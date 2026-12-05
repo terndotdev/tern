@@ -130,6 +130,14 @@ pub enum Kind {
         snapshot_at: String,
         settled_at: Option<String>,
     },
+    /// `thread.pull-request.watch`, which an agent's watch tools send (`watches`).
+    PullRequestWatch(Box<super::watches::WatchRequest>),
+    /// `thread.pull-request-watch.sync`, which only the watch reactor sends.
+    PullRequestWatchSync(Box<super::watches::WatchSync>),
+    /// `thread.pull-request-watch.checks-reopen`, which only the sync reactor sends.
+    PullRequestWatchChecksReopen,
+    /// `thread.pull-request-link.sync`, which only the sync reactor sends.
+    PullRequestLinkSync(Box<super::watches::LinkSync>),
 }
 
 impl Command {
@@ -168,6 +176,19 @@ impl Command {
             Kind::DeliveryFail { .. } => "runtime-request.delivery.fail",
             Kind::AutoSettle { .. } => "thread.auto-settle",
             Kind::Fork(_) => "thread.fork",
+            Kind::PullRequestWatch(_) => "thread.pull-request.watch",
+            Kind::PullRequestWatchSync(_) => "thread.pull-request-watch.sync",
+            Kind::PullRequestWatchChecksReopen => "thread.pull-request-watch.checks-reopen",
+            Kind::PullRequestLinkSync(_) => "thread.pull-request-link.sync",
+        }
+    }
+
+    /// The message the command dispatches: a message's own, or the wake a watch sync sends.
+    pub fn message_mut(&mut self) -> Option<&mut super::super::turns::intake::Message> {
+        match &mut self.kind {
+            Kind::Message(message) => Some(message),
+            Kind::PullRequestWatchSync(sync) => sync.wake.as_deref_mut(),
+            _ => None,
         }
     }
 }
@@ -358,6 +379,9 @@ pub fn decode(input: &Value) -> Result<Command, Refused> {
                 }
             }
         }
+        "thread.pull-request.watch" => Kind::PullRequestWatch(Box::new(
+            super::watches::WatchRequest::decode(object).ok_or_else(invalid)?,
+        )),
         "thread.archive" => Kind::Archive,
         "thread.unarchive" => Kind::Unarchive,
         "thread.pin" => Kind::Pin {

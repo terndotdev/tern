@@ -23,7 +23,10 @@ pub(crate) mod effects;
 pub mod launch;
 mod opens;
 pub mod pull_requests;
+pub mod watches;
 pub use tern_server_store::purge;
+pub mod pull_request_sync;
+pub mod pull_request_watch;
 pub(crate) mod records;
 pub mod scratch;
 mod settlement;
@@ -100,6 +103,8 @@ pub struct Threads {
     settle_scripts: settlement::SettleScripts,
     /// The continuations providers offered that are still being dispatched.
     continuations: continuations::Continuations,
+    /// Wakes the settlement sweep before its minute is up, when a pull request's state changed.
+    settle_wake: tokio::sync::Notify,
 }
 
 /// An error upstream's RPC encodes as a `Schema.Defect`: its name, message and cause.
@@ -593,6 +598,7 @@ impl Threads {
             preparations: launch::Preparations::default(),
             settle_scripts: Default::default(),
             continuations: Default::default(),
+            settle_wake: tokio::sync::Notify::new(),
         });
         let weak = Arc::downgrade(&threads);
         turns.set_effects_runner(Box::new(move |thread_id| {
@@ -710,7 +716,7 @@ impl Threads {
         // `ThreadMessageIntake`: a message's uploads are claimed for its thread before the
         // command is decided, and released again unless the stored message carries them.
         let mut command = command;
-        if let Kind::Message(message) = &mut command.kind {
+        if let Some(message) = command.message_mut() {
             message.limit = limit.clone();
         }
         let mut claimed_paths = Vec::new();
@@ -762,10 +768,11 @@ impl Threads {
             }
         }
         // A message after a provider switch carries a handoff the bridge prepares.
-        if let Kind::Message(message) = &mut command.kind {
+        let thread_id = command.thread_id.clone();
+        if let Some(message) = command.message_mut() {
             match self
                 .turns
-                .prepare_switch(&command.thread_id, message.fresh_context)
+                .prepare_switch(&thread_id, message.fresh_context)
                 .await
             {
                 Ok(prepared) => message.switch = prepared,
@@ -780,10 +787,11 @@ impl Threads {
             }
         }
         // So does a fork's first message.
-        if let Kind::Message(message) = &mut command.kind {
+        let thread_id = command.thread_id.clone();
+        if let Some(message) = command.message_mut() {
             match self
                 .turns
-                .prepare_fork(&command.thread_id, message.fresh_context)
+                .prepare_fork(&thread_id, message.fresh_context)
                 .await
             {
                 Ok(prepared) => message.fork = prepared,
@@ -798,10 +806,11 @@ impl Threads {
             }
         }
         // So does a message to an imported thread, with its transcript.
-        if let Kind::Message(message) = &mut command.kind {
+        let thread_id = command.thread_id.clone();
+        if let Some(message) = command.message_mut() {
             match self
                 .turns
-                .prepare_import(&command.thread_id, message.fresh_context)
+                .prepare_import(&thread_id, message.fresh_context)
                 .await
             {
                 Ok(prepared) => message.import = prepared,
@@ -1095,6 +1104,13 @@ impl Threads {
                     settled_at.as_deref(),
                     now,
                 )?,
+                Kind::PullRequestWatch(_)
+                | Kind::PullRequestWatchSync(_)
+                | Kind::PullRequestWatchChecksReopen
+                | Kind::PullRequestLinkSync(_) => {
+                    watches::decide(transaction, command, self.turns.as_ref(), now)
+                        .expect("a watch command")?
+                }
                 _ => decide::decide(transaction, command, now)?,
             };
             let refused = match decided {

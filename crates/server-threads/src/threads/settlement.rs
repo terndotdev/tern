@@ -637,9 +637,18 @@ impl Threads {
         tokio::spawn(async move {
             loop {
                 this.sweep().await;
-                tokio::time::sleep(SWEEP_INTERVAL).await;
+                tokio::select! {
+                    () = tokio::time::sleep(SWEEP_INTERVAL) => {}
+                    () = this.settle_wake.notified() => {}
+                }
             }
         });
+    }
+
+    /// Runs the sweep now rather than at its minute: upstream settles a thread as soon as its
+    /// pull request's snapshot says it merged.
+    pub fn settle_soon(&self) {
+        self.settle_wake.notify_one();
     }
 
     /// One sweep: each candidate the settings settle is settled.

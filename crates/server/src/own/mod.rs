@@ -232,6 +232,13 @@ impl Own {
         self.threads.settle_automatically();
     }
 
+    /// Starts the pull request sync and watches (`PullRequestSyncReactor`,
+    /// `PullRequestWatchReactor`), which read linked pull requests through the bridge.
+    pub fn follow_pull_requests(&self) {
+        self.threads
+            .follow_pull_requests(self.source_control.clone());
+    }
+
     /// Starts the scheduled task runner (`ScheduledTaskService`): runs a restart left are
     /// recorded as interrupted, then due tasks start every five seconds.
     pub fn run_scheduled_tasks(&self) {

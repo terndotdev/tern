@@ -144,6 +144,65 @@ impl SourceControl {
     }
 }
 
+/// Why a pull request read failed, as upstream's `PullRequestService` failed it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ReadFailure {
+    /// `PullRequestUnavailableError` or `PullRequestOperationError`; empty when the bridge or its
+    /// transport failed instead.
+    pub tag: String,
+    /// `PullRequestOperationError`'s `not-found`, or `PullRequestUnavailableError`'s reason.
+    pub reason: Option<String>,
+    /// The reason of the `PullRequestProviderError` an operation error carries.
+    pub provider_reason: Option<String>,
+    /// When a rate limit anywhere in the cause lifts.
+    pub retry_at: Option<f64>,
+    pub message: String,
+}
+
+impl ReadFailure {
+    fn transport(message: String) -> Self {
+        Self {
+            message,
+            ..Self::default()
+        }
+    }
+}
+
+impl SourceControl {
+    /// One of `PullRequestService`'s reads (`summary`, `detail`, `activity`, `threadComments`,
+    /// `stack`, `watchFingerprint`, `batchesReads`) in the bridge (`pullRequests.read`); `None`
+    /// without a bridge.
+    pub async fn read_pull_request(
+        &self,
+        method: &str,
+        input: Value,
+        options: Value,
+    ) -> Option<Result<Value, ReadFailure>> {
+        let answer = self
+            .request(
+                "pullRequests.read",
+                json!({ "method": method, "input": input, "options": options }),
+            )
+            .await?;
+        Some(match answer {
+            Ok(answer) => match exit(answer) {
+                Some(Exit::Success(value)) => Ok(value),
+                Some(Exit::Failure(error)) => Err(ReadFailure {
+                    tag: error["_tag"].as_str().unwrap_or_default().to_owned(),
+                    reason: error["reason"].as_str().map(str::to_owned),
+                    provider_reason: error["providerReason"].as_str().map(str::to_owned),
+                    retry_at: error["retryAt"].as_f64(),
+                    message: error["message"].as_str().unwrap_or_default().to_owned(),
+                }),
+                _ => Err(ReadFailure::transport(format!(
+                    "pullRequests.read {method}: the bridge answered oddly"
+                ))),
+            },
+            Err(error) => Err(ReadFailure::transport(error.to_string())),
+        })
+    }
+}
+
 fn exit(answer: Value) -> Option<Exit> {
     match answer.get("exit")?.as_str()? {
         "success" => Some(Exit::Success(answer.get("value")?.clone())),

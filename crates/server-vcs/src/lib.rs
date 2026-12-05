@@ -16,6 +16,7 @@
 mod checkout;
 pub mod git;
 mod provider;
+pub mod pull_requests;
 pub mod source_control;
 mod status;
 

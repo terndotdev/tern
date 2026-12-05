@@ -70,6 +70,7 @@ TAKES = {
     "own_rendered_files::differential": 36, "own_tracked_folders::differential": 36,
     "own_background_work::differential": 33, "own_manual_continuation::differential": 32,
     "own_composer_context::differential": 30, "own_source_control::differential": 30,
+    "own_pull_request_watch::differential": 40,
     "own_agent_tools::differential": 28, "own_fresh::differential": 28,
     "own_legacy_import::differential": 28, "own_mcp_sessions::differential": 26,
     "own_projects::differential": 25, "own_vcs::differential": 25,

@@ -50,6 +50,8 @@ const SERVED: &[&str] = &[
     "t3_thread_wait",
     "unlink_pull_request",
     "unlink_pull_requests",
+    "unwatch_pull_request",
+    "watch_pull_request",
 ];
 
 /// The fake agent's command, which records into `log`.

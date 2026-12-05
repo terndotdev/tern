@@ -45,6 +45,8 @@ const SERVED: &[&str] = &[
     "unlink_pull_request",
     "unlink_pull_requests",
     "list_thread_pull_requests",
+    "watch_pull_request",
+    "unwatch_pull_request",
     "t3_thread_list",
     "t3_thread_read",
     "t3_thread_send",
