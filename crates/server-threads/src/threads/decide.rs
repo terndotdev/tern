@@ -781,6 +781,10 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
         | Kind::BackgroundWorkSettle { .. }
         | Kind::DeliveryFail { .. }
         | Kind::AutoSettle { .. }
+        | Kind::PullRequestWatch(_)
+        | Kind::PullRequestWatchSync(_)
+        | Kind::PullRequestWatchChecksReopen
+        | Kind::PullRequestLinkSync(_)
         | Kind::Fork(_) => {
             unreachable!("decided elsewhere")
         }

@@ -253,18 +253,65 @@ fn start(
     let Some(Ok(app_thread)) = thread::read(transaction, thread_id)? else {
         return Ok(false);
     };
-    let runs = control::runs(transaction, thread_id)?;
+    let mut runs = control::runs(transaction, thread_id)?;
     if runs.iter().any(is_active) {
         return Ok(false);
     }
-    let stored = match &options.queued_run_id {
-        Some(id) => runs
-            .iter()
-            .find(|run| text(run, "id") == Some(id) && text(run, "status") == Some("queued")),
-        None => delivery_order(&runs)
-            .into_iter()
-            .find(|run| run.get("queueHeld") != Some(&json!(true))),
+    let pick = |runs: &[Map<String, Value>], queued_run_id: Option<&str>| -> Option<usize> {
+        let found = match queued_run_id {
+            Some(id) => runs
+                .iter()
+                .find(|run| text(run, "id") == Some(id) && text(run, "status") == Some("queued")),
+            None => delivery_order(runs)
+                .into_iter()
+                .find(|run| run.get("queueHeld") != Some(&json!(true))),
+        };
+        found.and_then(|found| runs.iter().position(|run| std::ptr::eq(run, found)))
     };
+    let stored_message = |run: &Map<String, Value>| match text(run, "userMessageId") {
+        Some(id) => control::message(transaction, thread_id, id),
+        None => Ok(None),
+    };
+    // A wake every pull request of which moved on is cancelled instead of started.
+    let mut target = options.queued_run_id.clone();
+    while let Some(index) = pick(&runs, target.as_deref()) {
+        let Some(message) = stored_message(&runs[index])? else {
+            break;
+        };
+        if !crate::threads::watches::stale_wake(transaction, &app_thread, &message)? {
+            break;
+        }
+        let now = iso(jiff::Timestamp::now().as_millisecond());
+        let mut events: Vec<Domain> =
+            control::cancellation(transaction, thread_id, &runs[index], &now)?
+                .iter()
+                .map(crate::threads::decide::Event::domain)
+                .collect();
+        write_system(transaction, &mut events)?;
+        runs = control::runs(transaction, thread_id)?;
+        target = None;
+    }
+    // A wake that outlived some of its pull requests tells only the current ones.
+    if let Some(index) = pick(&runs, target.as_deref())
+        && let Some(message) = stored_message(&runs[index])?
+        && let Some(mut rebuilt) =
+            crate::threads::watches::current_wake(transaction, &app_thread, &message)?
+    {
+        let now = iso(jiff::Timestamp::now().as_millisecond());
+        rebuilt.insert("updatedAt".into(), json!(now));
+        let run = &runs[index];
+        let mut events = vec![system_event(
+            "message.updated",
+            thread_id,
+            text(run, "id"),
+            text(run, "rootNodeId"),
+            text(run, "providerInstanceId").unwrap_or_default(),
+            &now,
+            rebuilt,
+        )];
+        write_system(transaction, &mut events)?;
+    }
+    let stored = pick(&runs, target.as_deref()).map(|index| &runs[index]);
     let Some(stored) = stored else {
         return Ok(false);
     };
@@ -283,7 +330,8 @@ fn start(
     }) else {
         return leave("its message is missing");
     };
-    if !starts_as_typed(&message)
+    let monitor_wake = crate::threads::watches::is_monitor_wake(&message);
+    if !(starts_as_typed(&message) || monitor_wake)
         || message
             .get("context")
             .is_some_and(|context| context.get("guest").is_some())
@@ -294,7 +342,8 @@ fn start(
         return leave("a requested result (the orchestration tools, not ported)");
     }
     let fresh = stored.get("freshContext") == Some(&json!(true));
-    let follows = message.get("followsThreadSelection") == Some(&json!(true));
+    // `followsCurrentConversation`: a monitor's wake runs on the thread's current model.
+    let follows = message.get("followsThreadSelection") == Some(&json!(true)) || monitor_wake;
     let thread_selection = app_thread
         .get("modelSelection")
         .cloned()
@@ -544,6 +593,9 @@ fn start(
     }
     super::intake::item_with_sender(&mut item, message.get("senderThreadId"));
     crate::composer_context::insert(&mut item, message.get("context"));
+    if let Some(Value::Object(notification)) = message.get("notification") {
+        super::intake::notification_item(&mut item, notification);
+    }
     // A fresh run releases the session of the active provider thread when it hosts one native
     // thread (`sessionsReleasedByFreshContext`). Nobody waits on a queued start, so a session
     // that runs background work stays up; own mode reads that work for the thread as a whole.

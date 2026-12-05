@@ -32,7 +32,7 @@ use tern_server_wire::schema::js_trim;
 pub use history::PageError;
 pub use projection::ReadError;
 pub use projection::fork_source_run_ids;
-pub use tool_output::rendered_attachment_id;
+pub use tool_output::{command_indicates_failure, rendered_attachment_id};
 
 /// `THREAD_RESUME_MAX_REPLAY_EVENTS`, `LIVE_STREAM_MAX_ITEMS` and the byte budget a client may
 /// fall behind by before its stream fails (`LiveStreamBudget.ts`).

@@ -809,6 +809,29 @@ pub fn decode_message(object: &Map<String, Value>) -> Result<Message, Undecoded>
     })
 }
 
+/// `notificationTurnItem`: an automatic message's item shows its notice instead of its text.
+pub(crate) fn notification_item(item: &mut Map<String, Value>, notification: &Map<String, Value>) {
+    for key in [
+        "createdBy",
+        "creationSource",
+        "type",
+        "messageId",
+        "inputIntent",
+        "text",
+        "context",
+        "attachments",
+        "modelSwitch",
+    ] {
+        item.shift_remove(key);
+    }
+    item.insert("type".into(), json!("notification"));
+    item.extend(
+        notification
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+}
+
 /// What intake needs to know of the providers: each instance's driver, from the settings, and
 /// whether a bridge can run turns.
 pub trait Providers {
@@ -817,7 +840,7 @@ pub trait Providers {
 }
 
 /// `OrchestratorSubagentThreadReadOnlyError`'s message.
-const SUBAGENT_READ_ONLY: &str = "This subagent is run by its provider and cannot take messages. Message the parent thread instead.";
+pub(crate) const SUBAGENT_READ_ONLY: &str = "This subagent is run by its provider and cannot take messages. Message the parent thread instead.";
 
 /// `isProviderNativeSubagentThread`.
 pub(crate) fn is_native_subagent(thread: &Thread) -> bool {
@@ -2081,25 +2104,7 @@ pub fn message(
     if let Some(Value::Object(notification)) = &stored_notification
         && let Some(item) = events.last_mut()
     {
-        for key in [
-            "createdBy",
-            "creationSource",
-            "type",
-            "messageId",
-            "inputIntent",
-            "text",
-            "context",
-            "attachments",
-            "modelSwitch",
-        ] {
-            item.payload.shift_remove(key);
-        }
-        item.payload.insert("type".into(), json!("notification"));
-        item.payload.extend(
-            notification
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone())),
-        );
+        notification_item(&mut item.payload, notification);
     }
     // The fork's transfer is consumed with the message that carried it.
     events.extend(fork_transfer("consumed"));
