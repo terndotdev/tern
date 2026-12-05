@@ -25,6 +25,8 @@ mod opens;
 pub mod pull_requests;
 pub mod watches;
 pub use tern_server_store::purge;
+pub mod pull_request_sync;
+pub mod pull_request_watch;
 pub(crate) mod records;
 pub mod scratch;
 mod settlement;

@@ -496,6 +496,7 @@ async fn run_own(
     own.import_legacy_transcripts_later();
     own.maintain_database();
     own.settle_threads_automatically();
+    own.follow_pull_requests();
     own.run_scheduled_tasks();
     if sessions.dev {
         let now_ms = jiff::Timestamp::now().as_millisecond();
