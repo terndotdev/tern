@@ -100,7 +100,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-server-scheduled` | Server, feature | Scheduled tasks in own mode: subscribe, upsert, setEnabled, delete and runNow, and the runner that starts due tasks. |
 | `tern-server-projects` | Server, feature | `projects.mutate`, which deletes a project's threads, and the folders a project works in (`folders`). |
 | `tern-server-threads` | Server, feature | Threads and turns in own mode: thread commands, their effects, launches and settlement (`threads`), and turns from a user's message to the settled run, with steering, forks, rollback and recovery (`turns`). |
-| `tern-server-vcs` | Server, feature | Git in own mode (refs, status, checkout and the `git` runner) and the source control providers in the bridge (`source_control`). |
+| `tern-server-vcs` | Server, feature | Git in own mode (refs, status, checkout and the `git` runner), the source control providers in the bridge (`source_control`), and how pull request sync and watches read a pull request (`pull_requests`). |
 | `tern-server-mcp` | Server, feature | The MCP sessions' credentials and the tools each thread is offered; the `/mcp` route, which reads `Own`, stays in `tern-server`. |
 | `tern-server-assets` | Server, feature | Uploads and their route, asset URLs and the asset route, and claiming a message's uploads for its thread. |
 | `tern-server-auth` | Server, feature | The credential a socket or request carries and DPoP, own mode's sessions, pairing links and tickets with the auth routes' answers (`access`), and the scope each RPC needs (`scopes`). |
