@@ -94,13 +94,19 @@ import { threadLaunch, threadManagement } from "./threads.ts";
 const SCOPE_HEADER = "x-tern-mcp-scope";
 const SECRET_HEADER = "x-tern-mcp-secret";
 
-/** The pull request tools own mode serves: the links of a thread, which Rust commits. */
+/**
+ * The pull request tools own mode serves: the links of a thread and its watches, which Rust
+ * decides and commits. Rust's reactors read the watched pull requests and wake the thread
+ * (`threads::pull_request_watch`).
+ */
 const SERVED_PULL_REQUEST_TOOLS = [
   "link_pull_request",
   "link_pull_requests",
   "unlink_pull_request",
   "unlink_pull_requests",
   "list_thread_pull_requests",
+  "watch_pull_request",
+  "unwatch_pull_request",
 ] as const;
 
 const ServedPullRequestsToolkit = Toolkit.make(
@@ -423,8 +429,17 @@ const servicesLayer = (
     providers,
     git,
     fromRuntime(sourceControl, ServerConfig.ServerConfig),
-    // Watches and review guides are not served (their tools are not registered).
-    partial(PullRequestWatchService.PullRequestWatchService, {}),
+    // Upstream's watch registration: the start read here, the watch decided and kept in Rust.
+    PullRequestWatchService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          partial(Orchestrator.OrchestratorV2, { getThreadShell, dispatch }),
+          fromRuntime(sourceControl, PullRequestService.PullRequestService),
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+    // Review guides are not served (their tools are not registered).
     partial(PullRequestReviewGuideService.PullRequestReviewGuideService, {}),
     fromRuntime(sourceControl, PullRequestService.PullRequestService),
     fromRuntime(sourceControl, GitManager.GitManager),
