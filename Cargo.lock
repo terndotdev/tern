@@ -7860,6 +7860,7 @@ dependencies = [
 name = "tern-server-vcs"
 version = "0.0.0"
 dependencies = [
+ "jiff",
  "regex",
  "rusqlite",
  "serde_json",

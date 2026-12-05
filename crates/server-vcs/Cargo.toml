@@ -12,6 +12,7 @@ layer = "server"
 tier = "feature"
 
 [dependencies]
+jiff.workspace = true
 regex = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }

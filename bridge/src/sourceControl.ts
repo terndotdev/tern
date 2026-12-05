@@ -29,6 +29,11 @@ import {
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
   ProjectId,
+  PullRequestActivity,
+  PullRequestDetail,
+  PullRequestStack,
+  PullRequestSummary,
+  PullRequestThreadCommentsResult,
   RepositoryIdentity,
   ThreadId,
   ThreadLinkedPullRequest,
@@ -42,6 +47,7 @@ import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -562,11 +568,89 @@ export const sourceControlMethods: Record<
         workflow.preparePullRequestThread(input),
       );
     }),
+  "pullRequests.read": (fields) => readPullRequest(fields),
   "threadPullRequests.link": (fields) =>
     linkPullRequest(fields).pipe(Effect.mapError(invalid("threadPullRequests.link"))),
   "threadPullRequests.unlink": (fields) =>
     unlinkPullRequest(fields).pipe(Effect.mapError(invalid("threadPullRequests.unlink"))),
 };
+
+const encodeRead = {
+  summary: Schema.encodeUnknownEffect(Schema.toCodecJson(PullRequestSummary)),
+  detail: Schema.encodeUnknownEffect(Schema.toCodecJson(PullRequestDetail)),
+  activity: Schema.encodeUnknownEffect(Schema.toCodecJson(PullRequestActivity)),
+  threadComments: Schema.encodeUnknownEffect(Schema.toCodecJson(PullRequestThreadCommentsResult)),
+  stack: Schema.encodeUnknownEffect(Schema.toCodecJson(Schema.NullOr(PullRequestStack))),
+};
+
+/** The reason and lift time of a rate limit anywhere in `error`'s causes (`rateLimitRetryAt`). */
+const rateLimitRetryAt = (error: unknown): number | undefined => {
+  let current: unknown = error;
+  while (current instanceof Error) {
+    const provider = current as { _tag?: unknown; reason?: unknown; retryAt?: unknown };
+    if (provider._tag === "PullRequestProviderError" && provider.reason === "rate-limited") {
+      return typeof provider.retryAt === "number" ? provider.retryAt : undefined;
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+};
+
+/**
+ * One of `PullRequestService`'s reads, which the pull request reactors in Rust make
+ * (`threads::pull_request_sync`, `threads::pull_request_watch`): its value encoded with the
+ * contract's schema, or the failure's tag, reasons and message, which is all they act on.
+ */
+const readPullRequest = Effect.fn("tern.readPullRequest")(function* (fields: Record<string, unknown>) {
+  const pullRequests = yield* PullRequestService.PullRequestService;
+  const input = fields.input as never;
+  const options = (fields.options ?? undefined) as never;
+  const method = String(fields.method);
+  const read: Effect.Effect<unknown, unknown> = (() => {
+    switch (method) {
+      case "summary":
+        return pullRequests.summary(input, options).pipe(Effect.flatMap(encodeRead.summary));
+      case "detail":
+        return pullRequests.detail(input).pipe(Effect.flatMap(encodeRead.detail));
+      case "activity":
+        return pullRequests.activity(input).pipe(Effect.flatMap(encodeRead.activity));
+      case "threadComments":
+        return pullRequests.threadComments(input).pipe(Effect.flatMap(encodeRead.threadComments));
+      case "stack":
+        return pullRequests.stack(input, options).pipe(Effect.flatMap(encodeRead.stack));
+      case "watchFingerprint":
+        return pullRequests.watchFingerprint(input);
+      case "batchesReads":
+        return pullRequests.batchesReads(input);
+      default:
+        return Effect.fail(new RpcError(ErrorCode.invalidParams, `pullRequests.read: no read ${method}`));
+    }
+  })();
+  const exit = yield* Effect.exit(read);
+  if (Exit.isSuccess(exit)) return { exit: "success", value: exit.value ?? null };
+  const error = Exit.findErrorOption(exit);
+  if (Option.isNone(error)) return yield* Effect.failCause(exit.cause as Cause.Cause<never>);
+  const failure = error.value as {
+    _tag?: string;
+    reason?: string;
+    message?: string;
+    cause?: { _tag?: string; reason?: string };
+  };
+  if (failure instanceof RpcError) return yield* Effect.fail(failure);
+  return {
+    exit: "failure",
+    error: {
+      _tag: failure._tag ?? "",
+      ...(failure.reason === undefined ? {} : { reason: failure.reason }),
+      ...(failure._tag === "PullRequestOperationError" &&
+      failure.cause?._tag === "PullRequestProviderError"
+        ? { providerReason: failure.cause.reason }
+        : {}),
+      ...(rateLimitRetryAt(failure) === undefined ? {} : { retryAt: rateLimitRetryAt(failure) }),
+      message: String(failure.message ?? failure),
+    },
+  };
+});
 
 const decodeLinks = Schema.decodeUnknownEffect(Schema.toCodecJson(Schema.Array(ThreadPullRequestLink)));
 const encodeLinks = Schema.encodeUnknownEffect(Schema.toCodecJson(Schema.Array(ThreadPullRequestLink)));
