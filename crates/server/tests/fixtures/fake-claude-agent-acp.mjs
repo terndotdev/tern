@@ -82,19 +82,16 @@ async function play(sessionId, ordinal, text) {
         state: { state: "idle", stopReason: "end_turn" },
       }),
     );
+    // The turn's one reply is the one before the subagent. A second would close the first, which
+    // the turn's end writes again as an answer; when a busy server reads the second reply and the
+    // end in one millisecond, that write changes nothing and its node is not written, so whether
+    // it is depended on the server's speed.
     frames.push(() =>
       update(sessionId, {
         sessionUpdate: "tool_call_update",
         toolCallId: agent,
         status: "completed",
         rawOutput: "Found three files.",
-      }),
-    );
-    frames.push(() =>
-      update(sessionId, {
-        sessionUpdate: "agent_message_chunk",
-        messageId: `reply-${ordinal}-b`,
-        content: { type: "text", text: "The survey is done." },
       }),
     );
   }
