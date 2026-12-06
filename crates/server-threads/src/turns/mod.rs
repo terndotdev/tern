@@ -166,6 +166,8 @@ pub struct Turns {
     adapters: OnceLock<Arc<Registry>>,
     /// The live sessions, by session id.
     sessions: tokio::sync::Mutex<HashMap<String, Arc<Session>>>,
+    /// Releases that must finish before their session ids can be reused.
+    closing_sessions: Mutex<HashMap<String, tokio::sync::watch::Receiver<()>>>,
     /// Where each session's events go, by session id.
     routes: Arc<Mutex<HashMap<String, Arc<Hub>>>>,
     /// Runs a thread's pending effects, once something queued one.
@@ -196,6 +198,7 @@ impl Turns {
             bridge: OnceLock::new(),
             adapters: OnceLock::new(),
             sessions: tokio::sync::Mutex::default(),
+            closing_sessions: Mutex::default(),
             routes: Arc::default(),
             run_effects: OnceLock::new(),
             commands: OnceLock::new(),

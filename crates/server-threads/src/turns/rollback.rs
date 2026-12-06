@@ -1104,7 +1104,7 @@ impl Turns {
                 })
                 .map_err(|error| error.to_string())
         };
-        if !session.busy.load(std::sync::atomic::Ordering::SeqCst) {
+        if session.consumers.load(std::sync::atomic::Ordering::SeqCst) == 0 {
             self.mark_idle(thread_id, &session);
         }
         let mut provider_thread = rolled?;
