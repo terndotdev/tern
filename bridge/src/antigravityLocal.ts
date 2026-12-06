@@ -612,27 +612,45 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
       AcpSessionRuntime.AcpSessionRuntime["Service"],
       "getEvents" | "drainEvents" | "setModel"
     >,
+    epoch: number,
   ) {
+    const isCurrentEpoch = initialCatalog.currentEpoch.pipe(
+      Effect.map((current) => current === epoch),
+    );
+    if (!(yield* isCurrentEpoch)) return;
     yield* provider.onSessionStarted(started);
     yield* Stream.runForEach(runtime.getEvents(), (event) => {
       if (event._tag === "EventStreamBarrier") {
         return Deferred.succeed(event.acknowledge, undefined).pipe(Effect.asVoid);
       }
       if (event._tag === "ConfigOptionsUpdated") {
-        return provider.onConfigOptionsUpdated(event.configOptions, { fromCatalogProbe: true });
+        return isCurrentEpoch.pipe(
+          Effect.flatMap((current) =>
+            current
+              ? provider.onConfigOptionsUpdated(event.configOptions, { fromCatalogProbe: true })
+              : Effect.void,
+          ),
+        );
       }
       return event._tag === "AvailableCommandsUpdated"
-        ? provider.onAvailableCommands(event.availableCommands)
+        ? isCurrentEpoch.pipe(
+            Effect.flatMap((current) =>
+              current ? provider.onAvailableCommands(event.availableCommands) : Effect.void,
+            ),
+          )
         : Effect.void;
     }).pipe(Effect.forkScoped);
     const configOptions = started.sessionSetupResult.configOptions ?? [];
     const current = configOptions.find((option) => option.id === "model")?.currentValue;
     if (antigravityThinkingConfig(configOptions) !== undefined && typeof current === "string") {
       for (const model of [...antigravityModelOptions(configOptions), { value: current }]) {
+        if (!(yield* isCurrentEpoch)) return;
         yield* runtime.setModel(model.value).pipe(Effect.ignore);
       }
     }
-    yield* runtime.drainEvents;
+    if (yield* isCurrentEpoch) {
+      yield* runtime.drainEvents;
+    }
   }, Effect.scoped);
 
   const runRefreshModels = Effect.fn("AntigravityLocal.refreshModels")(
@@ -645,16 +663,16 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
         yield* provider.onSignedOut;
         return;
       }
-      if (expectedEpoch !== undefined && (yield* initialCatalog.currentEpoch) !== epoch) {
+      if ((yield* initialCatalog.currentEpoch) !== epoch) {
         return;
       }
       yield* Ref.set(localAuthRef, auth);
       const runtime = yield* makeDisposableRuntime();
       const started = yield* runtime.start();
-      if (expectedEpoch !== undefined && (yield* initialCatalog.currentEpoch) !== epoch) {
+      if ((yield* initialCatalog.currentEpoch) !== epoch) {
         return;
       }
-      yield* publishCatalog(started, runtime);
+      yield* publishCatalog(started, runtime, epoch);
       yield* initialCatalog.markLoaded(epoch);
     },
     Effect.scoped,
