@@ -736,9 +736,10 @@ const main = async () => {
         }
         case "session.close": {
           const open = session(fields.sessionId);
+          // Rust has already removed this session's route. A separate ended notification
+          // could arrive after the reply and remove the replacement that reuses this id.
           sessions.delete(String(fields.sessionId));
           await run(Scope.close(open.scope, Exit.void));
-          peer.notify("session.ended", { sessionId: fields.sessionId });
           return null;
         }
         default: {

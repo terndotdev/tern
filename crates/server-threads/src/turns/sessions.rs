@@ -34,6 +34,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use rusqlite::OptionalExtension;
 use serde_json::{Map, Value, json};
+use tokio::sync::watch;
 
 use super::batch::Batch;
 use super::schemas;
@@ -48,6 +49,22 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 /// `NO_NATIVE_RESUME_IDLE_TIMEOUT_MS`: a released session comes back as a summary of the
 /// thread, so it stays longer.
 const NO_NATIVE_RESUME_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+struct ClosingSession<'a> {
+    turns: &'a Turns,
+    id: &'a str,
+    _done: watch::Sender<()>,
+}
+
+impl Drop for ClosingSession<'_> {
+    fn drop(&mut self) {
+        self.turns
+            .closing_sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(self.id);
+    }
+}
 
 impl Session {
     /// `capabilities.turns.supportsNativeResume`.
@@ -119,14 +136,26 @@ impl Turns {
 
     /// `markBusy`: a turn starts on the session, which keeps it.
     pub(super) fn mark_busy(&self, session: &Session) {
+        let mut idle = session
+            .idle_release
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         session.busy.store(true, Ordering::SeqCst);
-        session.cancel_idle_release();
+        if let Some(release) = idle.take() {
+            release.abort();
+        }
     }
 
     /// `markIdle`: the session's turn ended, so its idle release is scheduled again.
     pub(super) fn mark_idle(self: &Arc<Self>, thread_id: &str, session: &Arc<Session>) {
+        let mut idle = session
+            .idle_release
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         session.busy.store(false, Ordering::SeqCst);
-        session.cancel_idle_release();
+        if let Some(release) = idle.take() {
+            release.abort();
+        }
         if session.gone.load(Ordering::SeqCst) {
             let (turns, thread_id, session) = (self.clone(), thread_id.to_owned(), session.clone());
             tokio::spawn(async move { turns.write_release(&thread_id, &session).await });
@@ -141,25 +170,47 @@ impl Turns {
                 turns.release_if_still_idle(&thread_id, &session).await;
             }
         });
-        *session
-            .idle_release
+        *idle = Some(release.abort_handle());
+    }
+
+    /// Registers a close while holding the live sessions lock. A new runtime with this id
+    /// can open only after the old runtime has released its native conversation.
+    fn begin_close<'a>(&'a self, id: &'a str) -> ClosingSession<'a> {
+        let (done, closing) = watch::channel(());
+        self.closing_sessions
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(release.abort_handle());
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.to_owned(), closing);
+        ClosingSession {
+            turns: self,
+            id,
+            _done: done,
+        }
     }
 
     /// `releaseIfStillIdle`: releases the session unless a turn started on it or another
     /// session replaced it.
     async fn release_if_still_idle(&self, thread_id: &str, session: &Arc<Session>) {
-        {
+        let _closing = {
             let mut sessions = self.sessions.lock().await;
             let current = sessions
                 .get(&session.id)
                 .is_some_and(|live| Arc::ptr_eq(live, session));
-            if !current || session.busy.load(Ordering::SeqCst) {
+            let mut idle = session
+                .idle_release
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !current
+                || session.busy.load(Ordering::SeqCst)
+                || idle.as_ref().map(tokio::task::AbortHandle::id) != Some(tokio::task::id())
+            {
                 return;
             }
+            // The timer owns this teardown now. `close` must not abort it during cleanup.
+            idle.take();
             sessions.remove(&session.id);
-        }
+            self.begin_close(&session.id)
+        };
         self.release(thread_id, session).await;
     }
 
@@ -259,8 +310,9 @@ impl Turns {
                 }
                 _ => None,
             }
+            .map(|session| (session, self.begin_close(provider_session_id)))
         };
-        if let Some(session) = detached {
+        if let Some((session, _closing)) = detached {
             let released_at = iso(Timestamp::now().as_millisecond());
             let (db, thread, held) = (self.db.clone(), thread_id.to_owned(), session.clone());
             let expired = tokio::task::spawn_blocking(move || {
@@ -341,10 +393,10 @@ impl Turns {
             let mut sessions = self.sessions.lock().await;
             sessions
                 .remove(provider_session_id)
-                .map(|session| (session.thread_id.clone(), session))
+                .map(|session| (session, self.begin_close(provider_session_id)))
         };
-        if let Some((thread_id, session)) = released {
-            self.release(&thread_id, &session).await;
+        if let Some((session, _closing)) = released {
+            self.release(&session.thread_id, &session).await;
         }
     }
 
@@ -785,21 +837,65 @@ fn active_provider_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tern_server_provider::{AdapterError, Answer, Opened};
+    use std::sync::atomic::AtomicBool;
+    use tern_server_provider::{AdapterError, Answer, Opened, ProviderAdapter, Registry};
+    use tokio::sync::Notify;
 
-    /// A session whose runtime has gone.
-    struct Closed;
+    #[derive(Clone, Default)]
+    struct FakeProvider {
+        writer: Arc<AtomicBool>,
+        closing: Arc<Notify>,
+        finish_close: Arc<Notify>,
+    }
 
-    impl SessionRuntime for Closed {
+    impl ProviderAdapter for FakeProvider {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+        fn capabilities(&self, _: &str) -> Answer {
+            Box::pin(async { Err(AdapterError::Closed) })
+        }
+        fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
+            Box::pin(async { Err(AdapterError::Closed) })
+        }
+        fn try_handle_prompt_command(&self, _: Value) -> Answer {
+            Box::pin(async { Err(AdapterError::Closed) })
+        }
+        fn open_session(&self, _: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
+            let provider = self.clone();
+            Box::pin(async move {
+                assert_eq!(input["initialNativeThreadId"], "native");
+                if provider.writer.swap(true, Ordering::SeqCst) {
+                    return Err(AdapterError::Unavailable("active writer".into()));
+                }
+                Ok(Arc::new(provider) as Arc<dyn SessionRuntime>)
+            })
+        }
+    }
+
+    impl SessionRuntime for FakeProvider {
         fn adapter(&self) -> &'static str {
-            "closed"
+            self.name()
         }
         fn id(&self) -> &str {
             "s"
         }
         fn opened(&self) -> &Opened {
             static OPENED: std::sync::OnceLock<Opened> = std::sync::OnceLock::new();
-            OPENED.get_or_init(Opened::default)
+            OPENED.get_or_init(|| Opened {
+                provider_session: json!({
+                    "id": "s",
+                    "driver": "codex",
+                    "providerInstanceId": "codex",
+                    "status": "ready",
+                    "capabilities": { "turns": { "supportsNativeResume": true } },
+                    "updatedAt": "2026-12-01T00:00:00.000Z",
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+                ..Opened::default()
+            })
         }
         fn supports(&self, _: Operation) -> bool {
             false
@@ -811,8 +907,71 @@ mod tests {
             Box::pin(async { Err(AdapterError::Closed) })
         }
         fn close(&self) -> Answer<()> {
-            Box::pin(async { Err(AdapterError::Closed) })
+            let provider = self.clone();
+            Box::pin(async move {
+                provider.closing.notify_one();
+                provider.finish_close.notified().await;
+                provider.writer.store(false, Ordering::SeqCst);
+                Ok(())
+            })
         }
+    }
+
+    #[tokio::test]
+    async fn idle_release_closes_the_writer_before_reopening_the_same_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let turns = Turns::new(
+            Arc::new(crate::db::Database::open(dir.path()).unwrap()),
+            crate::settings::Settings::open(dir.path().join("settings.json")),
+            Arc::default(),
+        );
+        let provider = Arc::new(FakeProvider::default());
+        assert!(
+            turns
+                .adapters
+                .set(Arc::new(Registry::new(provider.clone())))
+                .is_ok()
+        );
+        turns.set_session_idle_timeout(Duration::from_millis(1));
+        let thread = json!({
+            "providerSessionId": "s",
+            "status": "idle",
+            "nativeThreadRef": { "nativeId": "native" },
+            "nativeMetadata": null,
+        });
+        let thread = thread.as_object().unwrap();
+        let first = turns
+            .session("t", thread, "codex", &Value::Null, &Value::Null)
+            .await
+            .unwrap();
+        turns.mark_idle("t", &first);
+
+        let deadline = Duration::from_secs(5);
+        tokio::time::timeout(deadline, provider.closing.notified())
+            .await
+            .expect("idle timer must reach the provider's close");
+        let reopen = turns.session("t", thread, "codex", &Value::Null, &Value::Null);
+        tokio::pin!(reopen);
+        assert!(
+            std::future::Future::poll(
+                reopen.as_mut(),
+                &mut std::task::Context::from_waker(std::task::Waker::noop()),
+            )
+            .is_pending()
+        );
+        assert!(
+            turns.sessions.try_lock().is_ok(),
+            "reopen must leave other sessions available while the writer closes"
+        );
+        provider.finish_close.notify_one();
+
+        let second = tokio::time::timeout(deadline, reopen)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert_eq!(second.id, first.id);
+        assert!(provider.writer.load(Ordering::SeqCst));
     }
 
     #[test]
@@ -833,7 +992,7 @@ mod tests {
             instance_id: "replay".into(),
             driver: "acpRegistry".into(),
             provider_session: std::sync::Mutex::new(opened.as_object().unwrap().clone()),
-            runtime: Arc::new(Closed),
+            runtime: Arc::new(FakeProvider::default()),
             loaded: Default::default(),
             hub: Default::default(),
             consumers: Default::default(),

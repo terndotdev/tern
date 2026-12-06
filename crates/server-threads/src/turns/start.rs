@@ -464,7 +464,6 @@ impl Turns {
         let opens_fresh_session = broken_native_thread
             && !context.provider_thread["nativeThreadRef"].is_null()
             && opened_fresh;
-        self.mark_busy(&session);
         let (pending_handoffs, _) = self
             .db
             .read(|transaction| {
@@ -1076,9 +1075,25 @@ impl Turns {
         runtime_policy: &Value,
     ) -> Result<(Arc<Session>, bool), String> {
         let thread_id = thread_id.to_owned();
-        let mut sessions = self.sessions.lock().await;
+        let held_id = provider_thread["providerSessionId"].as_str();
+        let mut sessions = loop {
+            let sessions = self.sessions.lock().await;
+            let closing = held_id.and_then(|id| {
+                self.closing_sessions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(id)
+                    .cloned()
+            });
+            let Some(mut closing) = closing else {
+                break sessions;
+            };
+            drop(sessions);
+            // The sender is dropped once teardown has finished.
+            let _ = closing.changed().await;
+        };
         // The provider thread's session, or with none named, the thread's on the instance.
-        let live = match provider_thread["providerSessionId"].as_str() {
+        let live = match held_id {
             Some(id) => sessions.get(id),
             None => sessions
                 .values()
@@ -1088,6 +1103,7 @@ impl Turns {
             && session.thread_id == thread_id
             && session.instance_id == instance_id
         {
+            self.mark_busy(session);
             self.mcp.touch(&thread_id);
             return Ok((session.clone(), false));
         }
@@ -1109,7 +1125,7 @@ impl Turns {
             }
             None => None,
         };
-        let session_id = provider_thread["providerSessionId"].as_str().map_or_else(
+        let session_id = held_id.map_or_else(
             || ids::provider_session(instance_id, &thread_id),
             str::to_owned,
         );
@@ -1196,6 +1212,7 @@ impl Turns {
                 batch.finish(transaction)
             })
             .map_err(|error: rusqlite::Error| error.to_string())?;
+        self.mark_busy(&session);
         sessions.insert(session_id, session.clone());
         Ok((session, true))
     }
