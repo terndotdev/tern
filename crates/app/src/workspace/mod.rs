@@ -1232,6 +1232,8 @@ impl Render for Workspace {
         let title_bar = self.render_title_bar(right_panel.is_some(), window, cx);
         let sidebar = (self.settings.is_none() && !self.sidebar_hidden)
             .then(|| self.render_sidebar(window, cx));
+        let sidebar_edge = (self.settings.is_none() && !self.sidebar_hidden)
+            .then(|| self.render_sidebar_edge(window, cx));
         // A separate window opens on the main window's display.
         self.floating.display = window.display(cx).map(|display| display.id());
         // The conversation, with the thread's floating player over it and
@@ -1437,6 +1439,7 @@ impl Render for Workspace {
                 Some((page, _)) => this.child(div().flex_1().min_h_0().child(page.clone())),
                 None => this.child(
                     h_flex()
+                        .relative()
                         .flex_1()
                         .min_h_0()
                         .children(sidebar)
@@ -1444,6 +1447,7 @@ impl Render for Workspace {
                             Some(archive) => this.child(self.render_archive_page(archive, cx)),
                             None => this.children(main).children(right_panel),
                         })
+                        .children(sidebar_edge)
                         .on_drag_move(cx.listener(
                             |this, event: &DragMoveEvent<right_panel::PanelResize>, window, cx| {
                                 this.drag_panel_edge(event.event.position.x, window, cx)
