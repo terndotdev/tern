@@ -61,6 +61,7 @@ mod attach;
 mod chips;
 mod composer;
 mod composer_menu;
+mod find;
 mod image_host;
 mod limit_recovery;
 mod menus;
@@ -441,6 +442,8 @@ pub struct ThreadView {
         Subscription,
         Option<FocusHandle>,
     )>,
+    /// Find, while it is open over the conversation.
+    find: Option<find::Find>,
     /// The right-click menu open over the conversation, where it opened.
     menu: Option<(
         Entity<gpui_kit::component::menu::PopupMenu>,
@@ -669,6 +672,7 @@ impl ThreadView {
             mention_menu: composer_menu::MenuState::default(),
             mcp_notices: Notices::default(),
             viewer: None,
+            find: None,
             menu: None,
         }
     }
@@ -685,6 +689,7 @@ impl ThreadView {
         self.composer.update(cx, |composer, cx| {
             composer.set_placeholder(strings.composer_placeholder, window, cx)
         });
+        self.relocalize_find(locale, window, cx);
         self.set_rows(cx);
         cx.notify();
     }
@@ -782,6 +787,8 @@ impl ThreadView {
         self.queue_notice = None;
         self.queue_show_all = false;
         self.queue_open.clear();
+        // Find belongs to the thread it was opened in.
+        self.drop_find();
         self.open = thread;
         self.draft = None;
         self.command_error = None;
@@ -922,6 +929,15 @@ impl Render for ThreadView {
             .relative()
             .size_full()
             .min_h_0()
+            .on_action(
+                cx.listener(|this, _: &gpui_kit::component::input::Escape, window, cx| {
+                    if this.find_open() {
+                        this.close_find(window, cx);
+                    } else {
+                        cx.propagate();
+                    }
+                }),
+            )
             // The rail is centered on the conversation and the composer
             // together, as upstream's minimap is on the timeline the composer
             // floats over, so a taller composer does not move it.
@@ -931,7 +947,14 @@ impl Render for ThreadView {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drop_files(paths, window, cx)
             }))
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(body)
+                    .children(self.render_find_bar(cx)),
+            )
             .when_some(self.closed.clone(), |this, reason| {
                 this.child(in_lane(
                     div()

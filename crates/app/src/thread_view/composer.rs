@@ -172,10 +172,13 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// Escape stops the run going, as the stop button does, once the `@`
-    /// and `/` menu, the suggestion and the text field have had it.
-    fn escape_stops(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
-        if self.thread.is_working() && !self.stopping {
+    /// Escape closes find while it is open, else stops the run going, as the
+    /// stop button does, once the `@` and `/` menu, the suggestion and the
+    /// text field have had it.
+    fn escape_stops(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_open() {
+            self.close_find(window, cx);
+        } else if self.thread.is_working() && !self.stopping {
             self.stop(cx);
         } else {
             cx.propagate();

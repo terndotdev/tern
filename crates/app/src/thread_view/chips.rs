@@ -26,6 +26,11 @@ pub(super) struct ChipText {
 }
 
 impl ChipText {
+    /// The Markdown its text view draws.
+    pub(super) fn source(&self) -> &SharedString {
+        &self.source
+    }
+
     /// The attachments its chips stand for.
     pub(super) fn attachments(&self) -> impl Iterator<Item = &SharedString> {
         self.chips.iter().filter_map(|chip| match chip {
@@ -151,6 +156,7 @@ pub(super) fn chip_text_view(
     sent: &[attach::SentImageRef],
     images: &attach::SentImages,
     view: &WeakEntity<ThreadView>,
+    marked: Option<&Entity<gpui_kit::component::text::TextViewState>>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -240,10 +246,14 @@ pub(super) fn chip_text_view(
         .with_link(theme.link)
         .with_selection(theme.selection)
         .with_dark(theme.is_dark());
-    base::text::TextView::markdown(
-        SharedString::from(format!("chips-{id}")),
-        text.source.clone(),
-    )
+    // A message with matches in its text is drawn from the state find marks.
+    match marked {
+        Some(state) => base::text::TextView::new(state),
+        None => base::text::TextView::markdown(
+            SharedString::from(format!("chips-{id}")),
+            text.source.clone(),
+        ),
+    }
     .selectable(false)
     .style(style)
     .plugin(MessageChips::new(id.clone(), looks, clickable, on_click))

@@ -170,7 +170,7 @@ impl Render for Example {
             .selectable(true)
             .markdown_block_parser(code_block::parse)
             .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
-                code_block::render(&message, node, None, window, cx)
+                code_block::render(&message, node, None, None, window, cx)
             });
         let file = self.file.render(FileMenu::default(), window, cx);
         let svg = self.svg.render(FileMenu::default(), window, cx);

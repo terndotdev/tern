@@ -3,6 +3,8 @@
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 
+use std::ops::Range;
+
 use tern_conversation::tool_output::ToolInput;
 
 use super::*;
@@ -39,14 +41,18 @@ impl ThreadView {
             (notice, StepRetry { run, pending })
         });
         let mut rows: Vec<Row> = Vec::new();
+        let shown_thread = self.shown_thread().cloned();
+        let working = self.working();
         let mut entries =
             self.thread
                 .timeline_with(&self.fetched, self.folder.as_deref(), self.locale);
+        // Find searches what the server holds, not what was just sent.
+        let searched = self.find.is_some().then_some(entries.len());
         // What was just sent shows after the conversation until the
         // server's copy takes its place, as upstream's optimistic rows.
         entries.extend(
             self.outbox
-                .shown(self.shown_thread())
+                .shown(shown_thread.as_ref())
                 .map(|sent| tern_conversation::timeline::Entry::Message(sent.as_message())),
         );
         #[cfg(debug_assertions)]
@@ -61,16 +67,26 @@ impl ThreadView {
             .map(|projection| projection.runs.as_slice())
             .unwrap_or_default();
         let closing = work_log::closing_answers(&entries);
+        if let (Some(find), Some(searched)) = (&mut self.find, searched) {
+            find.read_rows(&entries[..searched.min(entries.len())], self.locale);
+        }
         let shown = work_log::rows(
             entries,
             work_log::Context {
                 runs,
-                working: self.working(),
+                working,
                 open_turns: &self.open_turns,
                 open_groups: &self.open_groups,
                 locale: self.locale,
             },
         );
+        if let Some(find) = &mut self.find {
+            // The finished turn each row is folded in, for find to open.
+            find.set_folds(shown.iter().filter_map(|row| match row {
+                work_log::Row::Turn(turn) => Some(turn),
+                _ => None,
+            }));
+        }
         // What a folded turn changed shows after the rows of its turn that
         // stay, as it would after its last row.
         let mut folded: Option<TurnChanges> = None;
@@ -196,6 +212,7 @@ impl ThreadView {
             }
         });
         self.load_sent_images(cx);
+        self.find_refresh(cx);
     }
 
     /// Sets the thread's folder, which step labels show paths relative to
@@ -306,7 +323,10 @@ impl ThreadView {
                     self.set_rows(cx);
                 }
             }
-            Err(error) => self.thread.older_failed(cursor, error),
+            Err(error) => {
+                self.thread.older_failed(cursor, error);
+                self.find_refresh(cx);
+            }
         }
         cx.notify();
     }
@@ -377,6 +397,8 @@ impl ThreadView {
         let inset = self.lane_inset();
         let measures = self.measures.clone();
         let heights = self.message_heights.clone();
+        let paint = self.find_paint(cx);
+        let scroller_state = self.scroller.clone();
         // The list asks only for rows it was told about, and `set_rows` tells it
         // in the same update that replaces `rows`. The list spans the main
         // area and each row is centered. The message rail beside the column
@@ -384,9 +406,21 @@ impl ThreadView {
         let scroller = Scroller::new(
             "conversation",
             self.scroller.clone(),
-            move |index, _, cx| {
+            move |index, window, cx| {
+                // The selected match scrolls into its row once the list has
+                // brought the row into view.
+                let positioning = scroller_state.read(cx).is_positioning();
+                let marks = paint
+                    .as_ref()
+                    .and_then(|paint| paint.marks(&rows[index], positioning, window, cx));
+                let draw = RowDraw {
+                    expanded: &expanded,
+                    heights: &heights,
+                    view: &view,
+                    images: &images,
+                };
                 let row = in_lane(
-                    render_row(index, &rows[index], &expanded, &heights, &view, &images, cx),
+                    render_row(index, &rows[index], &draw, marks.as_ref(), cx),
                     width,
                     inset,
                 )
@@ -781,15 +815,27 @@ pub(super) fn step(
     }
 }
 
+/// Shared state each row reads while drawing.
+pub(super) struct RowDraw<'a> {
+    pub expanded: &'a HashSet<SharedString>,
+    pub heights: &'a Rc<RefCell<HashMap<SharedString, f32>>>,
+    pub view: &'a WeakEntity<ThreadView>,
+    pub images: &'a attach::SentImages,
+}
+
 pub(super) fn render_row(
     index: usize,
     row: &Row,
-    expanded: &HashSet<SharedString>,
-    heights: &Rc<RefCell<HashMap<SharedString, f32>>>,
-    view: &WeakEntity<ThreadView>,
-    images: &attach::SentImages,
+    draw: &RowDraw<'_>,
+    marks: Option<&find::RowMarks>,
     cx: &App,
 ) -> AnyElement {
+    let RowDraw {
+        expanded,
+        heights,
+        view,
+        images,
+    } = *draw;
     match row {
         Row::Message {
             id,
@@ -961,10 +1007,20 @@ pub(super) fn render_row(
                                     .relative()
                                     .whitespace_normal()
                                     .child(match chips {
-                                        Some(chips) => {
-                                            chips::chip_text_view(id, chips, sent, images, view, cx)
-                                        }
-                                        None => user_text(text, cx),
+                                        Some(chips) => chips::chip_text_view(
+                                            id,
+                                            chips,
+                                            sent,
+                                            images,
+                                            view,
+                                            marks.and_then(|marks| marks.text.as_ref()),
+                                            cx,
+                                        ),
+                                        None => user_text(
+                                            text,
+                                            marks.map_or(&[][..], |marks| &marks.plain[..]),
+                                            cx,
+                                        ),
                                     })
                                     .when(fold.is_none(), |this| this.child(measure)),
                             )
@@ -1120,6 +1176,7 @@ pub(super) fn render_row(
                                         cx.theme().foreground.opacity(0.9),
                                         *streaming,
                                         view,
+                                        marks,
                                         cx,
                                     )
                                     .on_link_click(|href, event, window, cx| {
@@ -1193,6 +1250,7 @@ pub(super) fn render_row(
                     theme.foreground,
                     false,
                     view,
+                    marks,
                     cx,
                 ))
                 .into_any_element()
@@ -1853,6 +1911,7 @@ pub(super) fn markdown(
     foreground: Hsla,
     streaming: bool,
     view: &WeakEntity<ThreadView>,
+    marks: Option<&find::RowMarks>,
     cx: &App,
 ) -> base::text::TextView {
     let folder = view.upgrade().and_then(|view| view.read(cx).folder.clone());
@@ -1923,19 +1982,24 @@ pub(super) fn markdown(
         })
         .with_dark(theme.is_dark());
     let message = id.clone();
-    base::text::TextView::markdown(id, text)
-        .selectable(true)
-        .style(style)
-        // List markers in the text's own color, as the browser draws them.
-        .list_style(StyleRefinement::default().text_color(foreground))
-        .markdown_block_parser(code_block::parse)
-        .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
-            code_block::render(&message, node, run.clone(), window, cx)
-        })
-        .markdown_block_parser(images::parse_media)
-        .markdown_block_renderer(images::MEDIA, move |node, window, cx| {
-            images::render_media(&media, node, window, cx)
-        })
+    let code_find = marks.and_then(|marks| marks.code.clone());
+    // A row with matches in its text is drawn from the state find marks.
+    match marks.and_then(|marks| marks.text.as_ref()) {
+        Some(state) => base::text::TextView::new(state),
+        None => base::text::TextView::markdown(id, text),
+    }
+    .selectable(true)
+    .style(style)
+    // List markers in the text's own color, as the browser draws them.
+    .list_style(StyleRefinement::default().text_color(foreground))
+    .markdown_block_parser(code_block::parse)
+    .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
+        code_block::render(&message, node, run.clone(), code_find.as_ref(), window, cx)
+    })
+    .markdown_block_parser(images::parse_media)
+    .markdown_block_renderer(images::MEDIA, move |node, window, cx| {
+        images::render_media(&media, node, window, cx)
+    })
 }
 
 /// How the answer's text fades in as it streams, as Component's
@@ -2113,9 +2177,11 @@ fn styled_output(output: &CommandText, cx: &App) -> StyledText {
 
 /// The user's words as typed, with each file mention shown by its file's
 /// name on a chip-like fill, as upstream draws it.
-fn user_text(text: &SharedString, cx: &App) -> AnyElement {
+/// A message of the user's as typed, its mentions named, with `found`, the
+/// ranges find marks and whether each is the selected match.
+fn user_text(text: &SharedString, found: &[(Range<usize>, bool)], cx: &App) -> AnyElement {
     let (shown, names) = tern_composer::composer_menu::show_mentions(text);
-    if names.is_empty() {
+    if names.is_empty() && found.is_empty() {
         return text.clone().into_any_element();
     }
     let style = HighlightStyle {
@@ -2123,8 +2189,28 @@ fn user_text(text: &SharedString, cx: &App) -> AnyElement {
         background_color: Some(cx.theme().input),
         ..Default::default()
     };
+    let colors = look::find_match(cx);
+    let marks = found.iter().map(|(range, active)| {
+        let (fill, text) = if *active {
+            (colors.active_fill, colors.active_text)
+        } else {
+            (colors.fill, colors.text)
+        };
+        (
+            range.clone(),
+            HighlightStyle {
+                color: Some(text),
+                background_color: Some(fill),
+                ..Default::default()
+            },
+        )
+    });
+    let highlights: Vec<_> =
+        combine_highlights(names.into_iter().map(|range| (range, style)), marks)
+            .filter(|(range, _)| range.end <= shown.len())
+            .collect();
     StyledText::new(shown)
-        .with_highlights(names.into_iter().map(|range| (range, style)))
+        .with_highlights(highlights)
         .into_any_element()
 }
 
