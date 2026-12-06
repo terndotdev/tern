@@ -1075,7 +1075,6 @@ impl Turns {
         }
         let session = self
             .session(
-                &bridge,
                 thread_id,
                 &context.provider_thread,
                 &context.instance_id,
@@ -1086,16 +1085,14 @@ impl Turns {
         let rolled = if context.runs.is_empty() {
             Ok(context.provider_thread.clone())
         } else {
-            bridge
-                .request(
-                    "thread.rollback",
+            session
+                .runtime
+                .run(
+                    tern_server_provider::Operation::RollbackThread,
                     json!({
-                        "sessionId": session.id,
-                        "input": {
-                            "providerThread": context.provider_thread,
-                            "target": context.target,
-                            "providerThreadTurns": context.provider_thread_turns,
-                        },
+                        "providerThread": context.provider_thread,
+                        "target": context.target,
+                        "providerThreadTurns": context.provider_thread_turns,
                     }),
                 )
                 .await

@@ -1,5 +1,6 @@
 //! Runs one Replay turn through the real provider bridge, from source, or packed when
-//! `TERN_BRIDGE` names the folder `scripts/bundle-bridge.sh` wrote.
+//! `TERN_BRIDGE` names the folder `scripts/bundle-bridge.sh` wrote. The turn goes through the
+//! adapter seam as own mode's do: the bridge-backed adapter opens the session and runs it.
 //!
 //! ```sh
 //! TERN_NODE=<node 26.13.1> TERN_UPSTREAM_DIR=<installed upstream checkout> \
@@ -20,7 +21,8 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tern_server::bridge::{Bridge, Command, Event, Handler, Options, RpcError};
+use tern_server::bridge::{Bridge, Command, Handler, Options, RpcError};
+use tern_server::provider::{BridgeAdapter, Operation, ProviderAdapter, SessionEvent};
 
 /// Answers the bridge's questions: no credentials are stored.
 struct Server;
@@ -125,7 +127,9 @@ async fn main() {
     });
     let mut options = Options::new(command, Arc::new(Server));
     options.initialize = Box::new(move || init.clone());
-    let (bridge, mut events) = Bridge::new(options);
+    let (bridge, bridge_events) = Bridge::new(options);
+    let (sink, mut events) = tokio::sync::mpsc::channel(256);
+    let adapter = BridgeAdapter::new(bridge.clone(), bridge_events, sink);
 
     let started = Instant::now();
     let client = bridge.client().await.expect("the bridge starts");
@@ -139,34 +143,32 @@ async fn main() {
         "cwd": project,
     });
     let now = "2026-12-02T00:00:00.000Z";
-    let opened = client
-        .request(
-            "session.open",
+    let session = adapter
+        .open_session(
+            "devReplay",
             json!({
-                "instanceId": "devReplay",
-                "input": {
-                    "threadId": "thread-e2e",
-                    "providerSessionId": "session-e2e",
-                    "modelSelection": selection,
-                    "runtimePolicy": policy,
-                },
+                "threadId": "thread-e2e",
+                "providerSessionId": "session-e2e",
+                "modelSelection": selection,
+                "runtimePolicy": policy,
             }),
         )
         .await
         .expect("session.open");
-    let session = opened["sessionId"].clone();
-    println!("session {session}, operations {}", opened["operations"]);
-    let thread = client
-        .request(
-            "thread.ensure",
+    let operations: Vec<&str> = Operation::ALL
+        .into_iter()
+        .filter(|operation| session.supports(*operation))
+        .map(Operation::method)
+        .collect();
+    println!("session {}, operations {operations:?}", session.id());
+    let thread = session
+        .run(
+            Operation::EnsureThread,
             json!({
-                "sessionId": session,
-                "input": {
-                    "threadId": "thread-e2e",
-                    "modelSelection": selection,
-                    "runtimePolicy": policy,
-                    "providerSessionId": "session-e2e",
-                },
+                "threadId": "thread-e2e",
+                "modelSelection": selection,
+                "runtimePolicy": policy,
+                "providerSessionId": "session-e2e",
             }),
         )
         .await
@@ -193,30 +195,27 @@ async fn main() {
         "deletedAt": null,
     });
     let turn_started = Instant::now();
-    client
-        .request(
-            "turn.start",
+    session
+        .run(
+            Operation::StartTurn,
             json!({
-                "sessionId": session,
-                "input": {
-                    "appThread": app_thread,
-                    "threadId": "thread-e2e",
-                    "runId": "run-e2e",
-                    "runOrdinal": 1,
-                    "providerTurnOrdinal": 1,
-                    "attemptId": "attempt-e2e",
-                    "rootNodeId": "node-e2e",
-                    "providerThread": thread,
-                    "message": {
-                        "messageId": "message-e2e",
-                        "text": "Show me what you can do",
-                        "attachments": [],
-                        "createdBy": "user",
-                        "creationSource": "web",
-                    },
-                    "modelSelection": selection,
-                    "runtimePolicy": policy,
+                "appThread": app_thread,
+                "threadId": "thread-e2e",
+                "runId": "run-e2e",
+                "runOrdinal": 1,
+                "providerTurnOrdinal": 1,
+                "attemptId": "attempt-e2e",
+                "rootNodeId": "node-e2e",
+                "providerThread": thread,
+                "message": {
+                    "messageId": "message-e2e",
+                    "text": "Show me what you can do",
+                    "attachments": [],
+                    "createdBy": "user",
+                    "creationSource": "web",
                 },
+                "modelSelection": selection,
+                "runtimePolicy": policy,
             }),
         )
         .await
@@ -229,21 +228,22 @@ async fn main() {
             .await
             .expect("an event in time")
             .expect("events");
-        let Event::Notification { method, params, .. } = event else {
-            panic!("the bridge exited: {event:?}");
+        let event = match event {
+            SessionEvent::Event { event, .. } => event,
+            SessionEvent::Exited { .. } | SessionEvent::Ended { .. } => {
+                panic!("the session ended: {event:?}")
+            }
+            SessionEvent::ContinuationOffer(_) => continue,
         };
-        if method != "session.event" {
-            continue;
-        }
-        let kind = params["event"]["type"].as_str().unwrap_or("?").to_owned();
+        let kind = event["type"].as_str().unwrap_or("?").to_owned();
         *kinds.entry(kind.clone()).or_default() += 1;
         if kind == "message.updated"
-            && let Some(message) = params["event"]["message"]["text"].as_str()
+            && let Some(message) = event["message"]["text"].as_str()
         {
             text = message.to_owned();
         }
         if kind == "turn.terminal" {
-            break params["event"].clone();
+            break event;
         }
     };
     println!(
@@ -263,9 +263,6 @@ async fn main() {
         .unwrap_or_default();
     println!("bridge startup {startup:?}, resident memory {rss} KB after the turn");
 
-    client
-        .request("session.close", json!({ "sessionId": session }))
-        .await
-        .expect("session.close");
+    session.close().await.expect("session.close");
     bridge.shutdown().await;
 }

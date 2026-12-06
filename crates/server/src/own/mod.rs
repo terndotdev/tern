@@ -273,7 +273,7 @@ impl Own {
     }
 
     /// Runs turns through a provider bridge started with `command`, which gets each settings
-    /// change. It starts now, as upstream loads its adapters when it starts, so the first turn
+    /// change and is every provider instance's adapter (`tern-server-provider`'s registry). It starts now, as upstream loads its adapters when it starts, so the first turn
     /// does not wait for it.
     pub fn attach_bridge(self: &Arc<Self>, command: bridge::Command) {
         let options = self.bridge_options(
@@ -302,7 +302,18 @@ impl Own {
                 }
             }
         });
-        self.turns.attach(bridge.clone(), turn_events);
+        // Every instance's adapter is the bridge's until a driver's Rust adapter takes its row.
+        let (sink, adapter_events) = tokio::sync::mpsc::channel(256);
+        let adapter: Arc<dyn tern_server_provider::ProviderAdapter> =
+            tern_server_provider::BridgeAdapter::new(bridge.clone(), turn_events, sink);
+        let adapters = tern_server_provider::registry::BUILT_IN_DRIVERS
+            .into_iter()
+            .fold(
+                tern_server_provider::Registry::new(adapter.clone()),
+                |registry, driver| registry.route(driver, adapter.clone()),
+            );
+        self.turns
+            .attach(bridge.clone(), Arc::new(adapters), adapter_events);
         self.providers.attach(bridge.clone());
         self.assets.attach(bridge.clone());
         self.source_control.attach(bridge.clone());

@@ -185,12 +185,10 @@ impl super::Turns {
             return Ok(None);
         };
         let adapter_turns = self
-            .ask_bridge(
-                "provider.capabilities",
-                json!({ "instanceId": read.instance }),
-            )
+            .capabilities(&read.instance)
             .await
-            .map(|capabilities| capabilities["turns"].clone());
+            .map(|capabilities| capabilities["turns"].clone())
+            .map_err(|error| error.to_string());
         // Only a turn running on a session is steered, and only on its own instance.
         let transition = match &read.session_capabilities {
             Some(capabilities)
@@ -198,18 +196,16 @@ impl super::Turns {
                     && !super::selection::selections_equal(&read.current, &read.target) =>
             {
                 Some(
-                    self.ask_bridge(
-                        "provider.planSelectionTransition",
+                    self.plan_selection_transition(
+                        &read.instance,
                         json!({
-                            "instanceId": read.instance,
-                            "input": {
-                                "current": read.current,
-                                "target": read.target,
-                                "sessionCapabilities": capabilities,
-                            },
+                            "current": read.current,
+                            "target": read.target,
+                            "sessionCapabilities": capabilities,
                         }),
                     )
-                    .await,
+                    .await
+                    .map_err(|error| error.to_string()),
                 )
             }
             _ => None,

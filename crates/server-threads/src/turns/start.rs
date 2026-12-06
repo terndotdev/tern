@@ -3,7 +3,7 @@
 //! (`provider-session.attached`), loads the provider thread (`ensureThread` the first time,
 //! `resumeThread` once the session lost it), writes the running transition in one transaction
 //! guarded by the run still starting, starts ingesting the session's events, then starts the turn.
-//! The effect succeeds once the bridge accepted the turn.
+//! The effect succeeds once the adapter accepted the turn.
 
 use std::sync::Arc;
 
@@ -18,6 +18,7 @@ use super::schemas::{self, PROVIDER_THREAD};
 use super::write::{self, Domain, Writer};
 use super::{Session, Turns};
 use crate::threads::thread::{self, iso};
+use tern_server_provider::{AdapterError, Operation};
 use tern_server_wire::schema::js_trim;
 
 /// What the start reads of a starting run.
@@ -404,9 +405,7 @@ impl Turns {
             && user_text
                 .trim_start_matches(tern_server_wire::schema::is_js_whitespace)
                 .starts_with('/')
-            && let Some(settle) = self
-                .command_before_start(&bridge, &context, &user_text)
-                .await?
+            && let Some(settle) = self.command_before_start(&context, &user_text).await?
         {
             let failed = settle.status == "failed";
             self.settle_before_start(&thread_id, text(&context.run, "id"), settle)
@@ -452,7 +451,6 @@ impl Turns {
         };
         let session = self
             .session(
-                &bridge,
                 &thread_id,
                 &context.provider_thread,
                 &instance_id,
@@ -477,7 +475,7 @@ impl Turns {
         // session holds none of the conversation: compacting it would summarize nothing.
         let native_id = context.provider_thread["nativeThreadRef"]["nativeId"].as_str();
         if compact
-            && !session.has_operation("thread.injectHistory")
+            && !session.has_operation(Operation::InjectHistory)
             && pending_handoffs.iter().any(|handoff| {
                 let delivery = &handoff["delivery"];
                 handoff["strategy"] == "full_thread_summary"
@@ -576,28 +574,24 @@ impl Turns {
                     .expect("an object")
                     .shift_remove("title");
             }
-            bridge
-                .request(
-                    "thread.ensure",
-                    json!({ "sessionId": session.id, "input": input }),
-                )
+            session
+                .runtime
+                .run(Operation::EnsureThread, input)
                 .await
                 .map_err(|error| Failure::BeforeRunning(error.to_string()))?
                 .as_object()
                 .cloned()
                 .unwrap_or_default()
         } else {
-            bridge
-                .request(
-                    "thread.resume",
+            session
+                .runtime
+                .run(
+                    Operation::ResumeThread,
                     json!({
-                        "sessionId": session.id,
-                        "input": {
-                            "providerThread": context.provider_thread,
-                            "threadId": thread_id,
-                            "modelSelection": model_selection,
-                            "runtimePolicy": runtime_policy,
-                        },
+                        "providerThread": context.provider_thread,
+                        "threadId": thread_id,
+                        "modelSelection": model_selection,
+                        "runtimePolicy": runtime_policy,
                     }),
                 )
                 .await
@@ -643,7 +637,10 @@ impl Turns {
             || missed
                 .as_ref()
                 .is_some_and(|missed| !missed.items.is_empty() || !missed.attachments.is_empty());
-        if context.resume && !session.has_operation("turn.resume") && !carries_pending_context {
+        if context.resume
+            && !session.has_operation(Operation::ResumeTurn)
+            && !carries_pending_context
+        {
             self.settle_before_start(
                 &thread_id,
                 text(&context.run, "id"),
@@ -667,7 +664,7 @@ impl Turns {
 
         // The running transition.
         let context_usage = self
-            .handoff_usage(&bridge, &session, &context, &loaded)
+            .handoff_usage(&session, &context, &loaded)
             .await
             .map_err(Failure::BeforeRunning)?;
         let now = iso(Timestamp::now().as_millisecond());
@@ -982,24 +979,22 @@ impl Turns {
         }
         // `/compact` alone runs the provider's compaction, which a session may not have.
         let operation = if resume {
-            Some("turn.resume")
+            Some(Operation::ResumeTurn)
         } else if !compact {
-            Some("turn.start")
+            Some(Operation::StartTurn)
         } else {
             session
-                .has_operation("thread.compact")
-                .then_some("thread.compact")
+                .has_operation(Operation::CompactThread)
+                .then_some(Operation::CompactThread)
         };
         let started = match operation {
             // Pending context that ended up delivered natively leaves a resume to the provider.
-            Some("turn.resume") if !session.has_operation("turn.resume") => {
+            Some(Operation::ResumeTurn) if !session.has_operation(Operation::ResumeTurn) => {
                 Err(failure(RESUME_UNSUPPORTED))
             }
-            Some(operation) => bridge
-                .request(
-                    operation,
-                    json!({ "sessionId": session.id, "input": input }),
-                )
+            Some(operation) => session
+                .runtime
+                .run(operation, input)
                 .await
                 .map(|_| ())
                 .map_err(|error| described(&error).unwrap_or_else(|| failure(&error.to_string()))),
@@ -1030,7 +1025,6 @@ impl Turns {
     /// The thread's live session, or a new one: `session.open`, then `provider-session.attached`.
     pub(super) async fn session(
         &self,
-        bridge: &Arc<tern_server_bridge::Bridge>,
         thread_id: &str,
         provider_thread: &Map<String, Value>,
         instance_id: &str,
@@ -1075,7 +1069,10 @@ impl Turns {
             || ids::provider_session(instance_id, &thread_id),
             str::to_owned,
         );
-        let hub = Arc::new(super::Hub::default());
+        let adapter = self
+            .adapter(instance_id)
+            .ok_or_else(|| "The provider bridge is not running.".to_owned())?;
+        let hub = Arc::new(super::Hub::new(adapter.name()));
         self.routes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1098,13 +1095,8 @@ impl Turns {
         if !version.is_null() {
             input["initialProviderItemIdentityVersion"] = version.clone();
         }
-        let opened = bridge
-            .request(
-                "session.open",
-                json!({ "instanceId": instance_id, "input": input }),
-            )
-            .await;
-        let opened = match opened {
+        let opened = adapter.open_session(instance_id, input).await;
+        let runtime = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 self.unroute(&session_id);
@@ -1114,10 +1106,7 @@ impl Turns {
                 return Err(error.to_string());
             }
         };
-        let provider_session = opened["providerSession"]
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
+        let provider_session = runtime.opened().provider_session.clone();
         let driver = provider_session
             .get("driver")
             .and_then(Value::as_str)
@@ -1129,12 +1118,8 @@ impl Turns {
             instance_id: instance_id.to_owned(),
             driver: driver.clone(),
             provider_session: std::sync::Mutex::new(provider_session.clone()),
-            operations: opened["operations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|name| name.as_str().map(str::to_owned))
-                .collect(),
+            ends_work_with_process: runtime.opened().background_tasks_end_with_process,
+            runtime,
             loaded: Default::default(),
             hub,
             consumers: Default::default(),
@@ -1145,7 +1130,6 @@ impl Turns {
             mcp_credential: std::sync::Mutex::new(
                 credential.map(|credential| (thread_id.clone(), credential)),
             ),
-            ends_work_with_process: opened["backgroundTasksEndWithProcess"] == true,
         });
         let now = iso(Timestamp::now().as_millisecond());
         let mut attached = [Domain {
@@ -1331,20 +1315,15 @@ impl Turns {
     }
 }
 
-/// `makeProviderFailure` for a turn that did not start, from a failure the bridge did not
+/// `makeProviderFailure` for a turn that did not start, from a failure the adapter did not
 /// describe.
 fn failure(message: &str) -> Value {
     json!({ "class": "provider_error", "message": message, "code": null, "retryable": null })
 }
 
-/// The failure the bridge described for a turn that did not start.
-fn described(error: &tern_server_bridge::BridgeError) -> Option<Value> {
-    let tern_server_bridge::BridgeError::Call(tern_server_bridge::CallError::Failed(failed)) =
-        error
-    else {
-        return None;
-    };
-    let failure = failed.data.as_ref()?.get("providerFailure")?;
+/// The failure the adapter described for a turn that did not start.
+fn described(error: &AdapterError) -> Option<Value> {
+    let failure = error.data()?.get("providerFailure")?;
     failure.is_object().then(|| failure.clone())
 }
 
@@ -1429,7 +1408,6 @@ impl Turns {
     /// holds (`canReuseContextUsage`, `getModelContextWindow`).
     async fn handoff_usage(
         &self,
-        bridge: &Arc<tern_server_bridge::Bridge>,
         session: &Session,
         context: &Context,
         loaded: &Map<String, Value>,
@@ -1478,16 +1456,13 @@ impl Turns {
         else {
             return Ok(previous_usage);
         };
-        let answer = bridge
-            .request(
-                "session.contextWindow",
-                json!({
-                    "sessionId": session.id,
-                    "modelSelection": selection,
-                    "previousSelection": previous_selection,
-                    "cwd": context.cwd,
-                }),
-            )
+        let answer = session
+            .runtime
+            .context_window(json!({
+                "modelSelection": selection,
+                "previousSelection": previous_selection,
+                "cwd": context.cwd,
+            }))
             .await
             .map_err(|error| error.to_string())?;
         let reported = previous_usage["maxTokens"]
@@ -1510,7 +1485,6 @@ impl Turns {
 
     async fn command_before_start(
         &self,
-        bridge: &Arc<tern_server_bridge::Bridge>,
         context: &Context,
         user_text: &str,
     ) -> Result<Option<Settle>, Failure> {
@@ -1564,19 +1538,17 @@ impl Turns {
             .provider_message
             .as_ref()
             .unwrap_or(&context.message);
-        let answer = bridge
-            .request(
-                "provider.tryHandlePromptCommand",
-                json!({
-                    "input": {
-                        "instanceId": instance,
-                        "text": crate::composer_context::message_for_provider(message),
-                        "hasAttachments": false,
-                        "sentByPerson": message["createdBy"] == "user"
-                            && message.get("scheduledTaskId").is_none(),
-                    },
-                }),
-            )
+        let adapter = self
+            .adapter(&instance)
+            .ok_or_else(|| Failure::BeforeRunning("The provider bridge is not running.".into()))?;
+        let answer = adapter
+            .try_handle_prompt_command(json!({
+                "instanceId": instance,
+                "text": crate::composer_context::message_for_provider(message),
+                "hasAttachments": false,
+                "sentByPerson": message["createdBy"] == "user"
+                    && message.get("scheduledTaskId").is_none(),
+            }))
             .await
             .map_err(|error| Failure::BeforeRunning(error.to_string()))?;
         if let Some(detail) = answer["failure"].as_str() {

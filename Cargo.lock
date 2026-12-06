@@ -7639,6 +7639,7 @@ dependencies = [
  "tern-server-mcp",
  "tern-server-projection",
  "tern-server-projects",
+ "tern-server-provider",
  "tern-server-scheduled",
  "tern-server-store",
  "tern-server-threads",
@@ -7802,9 +7803,14 @@ dependencies = [
 name = "tern-server-provider"
 version = "0.0.0"
 dependencies = [
+ "futures-util",
  "ring",
+ "serde",
  "serde_json",
+ "tern-server-bridge",
  "tern-server-wire",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 

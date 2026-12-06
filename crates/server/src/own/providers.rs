@@ -310,22 +310,13 @@ impl Providers {
     pub fn client_gone(&self, caller: &Caller) {
         self.notify("rpc.clientGone", caller.fields());
     }
-
-    /// Runs a session's MCP server sign-in in the bridge (`session.mcpSignIn`).
-    pub async fn mcp_sign_in(&self, params: Value) -> Result<Value, BridgeError> {
-        let Some(bridge) = self.bridge.get() else {
-            return Err(BridgeError::Call(bridge::CallError::Closed));
-        };
-        bridge.request("session.mcpSignIn", params).await
-    }
 }
 
 /// `provider.mcpSignIn.start` and `.complete`, as upstream's `McpSignIn` answers them: the
-/// thread's provider thread and its live session are found in own mode, and the bridge runs the
-/// session's sign-in. Failures other than the sign-in's own say only which server, as upstream
+/// thread's provider thread and its live session are found in own mode, and the session's
+/// adapter runs its sign-in. Failures other than the sign-in's own say only which server, as upstream
 /// keeps URLs and tokens out of them.
 pub async fn mcp_sign_in(
-    providers: &Providers,
     turns: &super::turns::Turns,
     payload: Option<Value>,
     start: bool,
@@ -368,7 +359,7 @@ pub async fn mcp_sign_in(
             format!("Couldn't finish the sign-in to {server}.")
         })
     };
-    let (provider_thread, session_id) = match turns
+    let (provider_thread, session) = match turns
         .mcp_sign_in_target(&thread_id, &provider_thread_id)
         .await
     {
@@ -381,7 +372,6 @@ pub async fn mcp_sign_in(
         }
     };
     let mut params = json!({
-        "sessionId": session_id,
         "operation": if start { "start" } else { "complete" },
         "providerThread": provider_thread,
         "server": server,
@@ -390,7 +380,10 @@ pub async fn mcp_sign_in(
         params["callbackUrl"] = json!(url);
     }
     let now = || super::iso(jiff::Timestamp::now().as_millisecond());
-    match providers.mcp_sign_in(params).await {
+    match session
+        .run(tern_server_provider::Operation::McpSignIn, params)
+        .await
+    {
         Ok(answer) if start => {
             let url = answer
                 .get("authorizationUrl")
@@ -406,28 +399,21 @@ pub async fn mcp_sign_in(
             ))
         }
         Ok(_) => Answer::Exit(Ok(json!({ "signedInAt": now() }))),
-        Err(BridgeError::Call(bridge::CallError::Failed(error))) => {
-            match error
-                .data
-                .as_ref()
-                .and_then(|data| data.get("_tag"))
-                .and_then(Value::as_str)
-            {
-                Some("ProviderMcpSignInError") => {
-                    Answer::Exit(Err(error.data.clone().unwrap_or_default()))
-                }
-                Some("ProviderAdapterSessionStoppedError") => stopped(),
-                tag => {
-                    tracing::warn!(
-                        thread_id,
-                        server,
-                        cause = tag.unwrap_or("unknown"),
-                        "mcp-sign-in.failed"
-                    );
-                    generic()
-                }
+        Err(error @ tern_server_provider::AdapterError::Failed(_)) => match error.tag() {
+            Some(tern_server_provider::error::MCP_SIGN_IN) => {
+                Answer::Exit(Err(error.data().cloned().unwrap_or_default()))
             }
-        }
+            Some(tern_server_provider::error::SESSION_STOPPED) => stopped(),
+            tag => {
+                tracing::warn!(
+                    thread_id,
+                    server,
+                    cause = tag.unwrap_or("unknown"),
+                    "mcp-sign-in.failed"
+                );
+                generic()
+            }
+        },
         Err(_) => stopped(),
     }
 }
