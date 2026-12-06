@@ -129,6 +129,9 @@ struct State {
     runtime_lost: bool,
     /// The provider turn the terminal of a turn that failed to start names.
     failed_turn_id: String,
+    /// A terminal that failed on the usage limit was stored, so the instance reads its limits
+    /// again.
+    refresh_usage: bool,
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -222,6 +225,7 @@ async fn consume(
         children: Children::default(),
         runtime_lost: false,
         failed_turn_id: ids::failed_provider_turn(&session.driver, &run.attempt),
+        refresh_usage: false,
     }));
     let stream = turns.batcher.stream(Some(Priority {
         thread_id: run.thread_id.clone(),
@@ -303,6 +307,19 @@ async fn consume(
         };
         if let Err(error) = written {
             break Some(error);
+        }
+        // Once the terminal is stored, as upstream's `ProviderEventIngestor` does, so the limits
+        // show without waiting for the next provider check.
+        if std::mem::take(&mut lock(&state).refresh_usage) {
+            let (turns, instance) = (turns.clone(), run.instance_id.clone());
+            tokio::spawn(async move {
+                turns
+                    .notify_running_bridge(
+                        "providers.refreshUsage",
+                        json!({ "instanceId": instance }),
+                    )
+                    .await;
+            });
         }
         if let Some(attempt) = started_attempt {
             turns.deliver_parked_steers(&run.thread_id, &attempt);
@@ -593,6 +610,12 @@ fn ingest_delivered(
     };
     let writers = vec![writer; events.len()];
     write_events(transaction, batch, &mut events, &writers)?;
+    if delivered["type"] == "turn.terminal"
+        && delivered["status"] == "failed"
+        && delivered["failure"]["class"] == "usage_limit"
+    {
+        state.refresh_usage = true;
+    }
     let mut followed = ingest::follow_up(transaction, &run.input(), delivered, &events)?;
     if !followed.is_empty() {
         let writers = vec![writer; followed.len()];
