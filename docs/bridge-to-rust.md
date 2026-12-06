@@ -50,7 +50,7 @@ The plan adds one core crate and eight feature crates:
 
 | Crate | Tier | Uses | Takes |
 | --- | --- | --- | --- |
-| `tern-server-provider` | Core | wire, bridge | The adapter seam: the `ProviderAdapter` and session runtime traits with the normalized event, error and runtime request types that `turns/ingest.rs` already decodes; the id allocator (`turns/ids.rs` moves here); the bridge-backed adapter. Every adapter, Rust or Node, sits behind it. |
+| `tern-server-provider` | Core | wire, bridge | The adapter seam: the `ProviderAdapter` and session runtime traits with the normalized event, error and runtime request types that `turns/ingest.rs` already decodes; the id allocator (`turns/ids.rs` moved here); the registry; the bridge-backed adapter. Every adapter, Rust or Node, sits behind it. |
 | `tern-server-terminals` | Feature | wire, store | The terminal manager and its history, the pty (`portable-pty`), port discovery (`sysinfo` and `lsof -F pcn`, as `PortScanner` reads it), setup scripts (`workspace.runScript`). |
 | `tern-server-text-generation` | Feature | provider, store, wire | Titles, branch names, commit messages and pull request text, with Claude (`claude -p`) and Codex (its CLI) in Rust and other providers through their adapter. |
 | `tern-server-devices` | Feature | wire, store | `DeviceService` with its hosts and the hub proxy, which `own/devices.rs` now reaches through the bridge. |
@@ -100,6 +100,12 @@ One PR per step. Each step:
 A step that is several PRs is stacked, each PR on the last.
 
 1. **18a. The adapter seam.** `tern-server-provider` takes the session runtime traits, the event types and the id allocator. The bridge-backed adapter implements them. `tern-server` composes an instance-to-adapter registry that `tern-server-threads` reaches through the trait. There is no protocol change. Later steps switch one registry row at a time.
+	Done (2026-12-06). What it holds:
+	- `ProviderAdapter` (capabilities, the selection transition plan, account commands, opening a session) and `SessionRuntime` (each `Operation` of upstream's runtime, the context window, closing). Inputs and answers stay JSON encoded as upstream's schemas, which the server already reads and stores.
+	- `ProviderEvent`, typed for Rust adapters to build, and `SessionEvent`, which carries a session's events, its end, a continuation offer and an adapter's exit to `Turns` on one channel. `AdapterError` keeps the bridge's error text, so what tern stores of a failure does not depend on the adapter.
+	- `ids`, the whole of `IdAllocator.ts` but the fixtures' ids, and `RuntimeRequests`, the table of open questions and approvals a Rust adapter waits on.
+	- `Registry`, one row per driver of `BUILT_IN_DRIVERS` and a fallback for the rest, all the `BridgeAdapter` now. An instance reaches its driver's row.
+	The bridge's other groups (checkpoints, handoffs with `handoffs.deliver`, workspaces, titles, terminals, devices) and the continuation requests (`continuation.*`) are still asked of the bridge directly; continuations move with the first adapter that offers them (18k).
 2. **18b. Documents and handoffs.** `document.ensureText` goes to `tern-server-assets`, a port of `documentTextWorker.ts` with its limits (16 MB, 15 s, two at once, the `.txt` sidecar). `handoffs.*` go to `tern-server-threads` beside `turns/handoff.rs`, with `handoffBudget`. They are small, have no dependencies, and need no provider.
 3. **18c. Checkpoints** go to `tern-server-vcs`, which already runs `git` for turns. Rust already sends the project and task folder stores the bridge reads (protocol 13), so `WorkspaceFolders` needs no new state.
 4. **18d. Terminals** go to `tern-server-terminals`: every terminal RPC, `subscribeTerminalMetadata`, the three `terminals.*` effects, port discovery and `workspace.runScript`. Setup scripts run in terminals, so they move together. `node-pty` (26 MB) leaves the bundle. The process table comes from `sysinfo`, which the server already uses. Upstream's native resource monitor binary is not shipped today, so its client's fallback is what tern sees and what Rust reproduces.
@@ -140,7 +146,7 @@ A step that is several PRs is stacked, each PR on the last.
 	- The Node floor becomes the SDK's `engines` (`>=18.14.0`), and `docs/server.md` changes with it.
 	- Size and memory are measured against the numbers above.
 
-Steps that share a crate are 18c, 18f, 18g and 18h (`tern-server-vcs`), which run in that order and can be stacked. 18b's two halves touch different crates and could split if a thread wants. 18d and 18e do not depend on each other and could run in parallel. 18k and 18l touch different crates and depend only on 18a.
+Steps that share a crate are 18c, 18f, 18g and 18h (`tern-server-vcs`), which run in that order and can be stacked. 18b's two halves touch different crates and could split if a thread wants. 18d and 18e do not depend on each other and could run in parallel. 18k and 18l touch different crates and depend only on 18a, which is done.
 
 ## How each step is checked
 

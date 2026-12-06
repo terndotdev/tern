@@ -110,6 +110,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-server-wire` | Server, core | The Effect RPC envelope on `/ws`, Effect Schema, Base64Url, an RPC's answer, and JavaScript's time and URI rules, as upstream writes them, and the body of an HTTP answer. |
 | `tern-server-files` | Server, core | The stateless reads of the disk: host resources, browsing, project file reads and search, and a folder's Git refs. |
 | `tern-server-bridge` | Server, core | The provider bridge's client: the Node process, its peer and codec. |
+| `tern-server-provider` | Server, core | The adapter seam: the provider adapter and session runtime traits, their events and errors, the id allocator, the runtime request flow, the instance-to-adapter registry and the bridge-backed adapter. |
 
 Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 
@@ -162,7 +163,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | Server | `tern-server` | every server crate below |
 | | `tern-server-scheduled` | `tern-server-store`, `tern-server-threads`, `tern-server-projects` |
 | | `tern-server-projects` | `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-threads` |
-| | `tern-server-threads` | `tern-server-bridge`, `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-mcp`, `tern-server-vcs` |
+| | `tern-server-threads` | `tern-server-bridge`, `tern-server-provider`, `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-mcp`, `tern-server-vcs` |
 | | `tern-server-vcs` | `tern-server-files`, `tern-server-bridge`, `tern-server-store`, `tern-server-projection` |
 | | `tern-server-mcp` | `tern-server-bridge`, `tern-server-store`, `tern-server-auth` |
 | | `tern-server-assets` | `tern-server-files`, `tern-server-bridge`, `tern-server-store` |
@@ -173,6 +174,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-server-wire` | |
 | | `tern-server-files` | |
 | | `tern-server-bridge` | |
+| | `tern-server-provider` | `tern-server-bridge` |
 
 Not every feature crate uses `tern-core`: `tern-composer-view`, `tern-devices-view`, `tern-terminal-view`, `tern-notifications-view`, `tern-work-board-view` and the interfaces do without it.
 
@@ -227,7 +229,7 @@ The server keeps apart from the app's four layers: nothing outside it uses a ser
 | --- | --- | --- |
 | **App** | `tern-server` (`crates/server`) | The binary and the composition: `Own`, which opens a base folder and wires the areas together, the `/ws` socket and its routing (`socket`), the HTTP routes (`http`, the `/mcp` route, the device hub proxy `devices`), the config stream (`config`), the environment descriptor, the runtime file, the provider registry's pass-through (`providers`), the fake bridge the tests run, and the tests and harnesses that run the binary or open `Own`. |
 | **Feature** | `tern-server-<area>` | One area of the server each: its state, its RPCs and its unit tests. |
-| **Core** | `tern-server-wire`, `tern-server-files`, `tern-server-bridge`, `tern-server-store` | What every area uses: how upstream writes things on the wire, the stateless reads of the disk, the bridge client, and the database with the files beside it. |
+| **Core** | `tern-server-wire`, `tern-server-files`, `tern-server-bridge`, `tern-server-provider`, `tern-server-store` | What every area uses: how upstream writes things on the wire, the stateless reads of the disk, the bridge client, the adapter seam every provider adapter sits behind, and the database with the files beside it. |
 
 Rules:
 
@@ -246,6 +248,7 @@ Rules:
 | `tern-server-wire` | Core | | `envelope.rs` (the Effect RPC envelope, which the socket and the read model's recorded tests read), `orchestration/schema.rs` (Effect Schema and JavaScript's string rules), `auth/encoding.rs` (Base64Url), the answer an RPC handler gives (`threads::Answer`), the times written as upstream writes them (`time`: `iso` and `parse_millis` from the thread row, `format_iso` from `own/projects.rs`), `encodeURIComponent` (`uri`, from `own/projects.rs`), and the HTTP body type (`own::Body`). |
 | `tern-server-files` | Core | | `reads/`: host resources, browsing, project file reads, search and its index, a folder's Git refs, with Node's paths and errors (`node`) and ICU's collation; `tests/reads.rs`, `tests/refs.rs` and `tests/support/`. |
 | `tern-server-bridge` | Core | | `bridge/`: the provider bridge's process, peer and codec, with the log time helper (`millis`) from `lib.rs`. |
+| `tern-server-provider` | Core | wire, bridge | Added by step 18a of [the bridge's move to Rust](bridge-to-rust.md), not split off: the `ProviderAdapter` and `SessionRuntime` traits with the normalized events and errors, the id allocator (`turns/ids.rs`, ported in full from `IdAllocator.ts`), the runtime request table Rust adapters share, the registry that `tern-server` composes and `tern-server-threads` reaches each instance's adapter through, and the bridge-backed adapter every row points at until a Rust adapter takes it. |
 | `tern-server-store` | Core | wire | `store/` (snapshot, source, the baseline and its migration ledger `ledger.txt`), `own/db.rs`, `own/lock.rs`, `own/secrets.rs`, `own/settings.rs` and `own/settings_secrets.rs` with their baseline JSON, `own/maintenance.rs`, `own/threads/purge.rs`, which maintenance and thread deletion both run, the projection's `SCHEMA_VERSION`, and `statev2-baseline.sql` (now `src/baseline/`), which `db.rs` creates a new database from; `tests/store.rs`. |
 | `tern-server-projection` | Feature | wire, files, store | The read model: `orchestration/` but `schema.rs` (the shell and its stream, search, turn items, repository identity and the project enrichment), the shell's RPCs (`own/shell.rs`, as `shell_reads`), a thread's reads (`own/reads/`), the V1 transcript import (`own/legacy.rs`) and the thread row (`own/threads/thread.rs`); `tests/{shell,search,turn_item,identity}.rs` with `fixture_db/`, their fixtures and recorders. The writers read through it. |
 | `tern-server-command-output` | Feature | wire, store | `own/command_output/`: `subscribeCommandOutput` and its terminal emulation. |
@@ -253,7 +256,7 @@ Rules:
 | `tern-server-assets` | Feature | wire, files, bridge, store | `own/assets/`: uploads, asset URLs and their routes, claims, with `image-extensions.json`. |
 | `tern-server-mcp` | Feature | wire, bridge, store, auth | `own/mcp.rs` but its route: the MCP sessions' credentials and the tools offered, device tools among them. |
 | `tern-server-vcs` | Feature | wire, files, bridge, store, projection | `own/vcs/` and `own/source_control.rs`: Git in own mode, the `git` runner turns use, and the source control providers in the bridge. |
-| `tern-server-threads` | Feature | wire, bridge, store, projection, assets, mcp, vcs | `own/threads/` and `own/turns/`: thread commands, effects, launches, settlement, and turns from intake to rollback. They call each other in both directions in nearly every module (about 200 references), so they share a crate, whose root names what they read beside them under `own`. |
+| `tern-server-threads` | Feature | wire, bridge, provider, store, projection, assets, mcp, vcs | `own/threads/` and `own/turns/`: thread commands, effects, launches, settlement, and turns from intake to rollback. They call each other in both directions in nearly every module (about 200 references), so they share a crate, whose root names what they read beside them under `own`. |
 | `tern-server-projects` | Feature | threads, projection, assets, store, wire | `own/projects.rs` (now `lib.rs`) and `own/folders.rs`: `projects.mutate`, which deletes a project's threads. |
 | `tern-server-scheduled` | Feature | threads, projects, store, wire | `own/scheduled_tasks/`: the tasks and their runner. |
 
