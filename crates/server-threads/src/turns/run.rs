@@ -335,10 +335,22 @@ async fn consume(
     };
     drop(stream);
     drop(events);
-    let (ended, finalized) = {
+    let (ended, finalized, broken) = {
         let state = lock(&state);
-        (state.terminal.is_none(), state.finalized)
+        let broken = state
+            .terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal["threadDisposition"] == "broken")
+            || state.latest_provider_thread["status"] == "error";
+        (state.terminal.is_none(), state.finalized, broken)
     };
+    if broken {
+        session
+            .loaded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&run.thread_id);
+    }
     // The provider's process is gone: what outlived the root run can never report again.
     let lost = session.lost.load(std::sync::atomic::Ordering::SeqCst);
     lock(&state).runtime_lost = lost;
