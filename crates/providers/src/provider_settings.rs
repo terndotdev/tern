@@ -47,7 +47,7 @@ impl Service {
         match self {
             Service::Codex => Some(&["login"]),
             Service::Claude => Some(&["auth", "login"]),
-            Service::Google => None,
+            Service::Google => Some(&["acp", "--login"]),
         }
     }
 
@@ -56,7 +56,7 @@ impl Service {
         match self {
             Service::Codex => Some("codex"),
             Service::Claude => Some("claude"),
-            Service::Google => None,
+            Service::Google => Some("agy"),
         }
     }
 }
@@ -172,10 +172,26 @@ pub fn provider<'a>(providers: &'a [ServerProvider], instance: &str) -> Option<&
 /// The settings to save to add Google: the default Antigravity instance,
 /// turned on, as upstream's Enable Antigravity does.
 pub fn google_to_add() -> (&'static str, Value) {
-    (
-        ANTIGRAVITY,
-        json!({ "driver": ANTIGRAVITY, "enabled": true }),
-    )
+    google_to_add_in(GoogleMode::Managed)
+}
+
+/// The settings to save to add Google in `mode`: local `agy` CLI (`Existing`)
+/// or the server-managed runtime (`Managed`).
+pub fn google_to_add_in(mode: GoogleMode) -> (&'static str, Value) {
+    match mode {
+        GoogleMode::Existing => (
+            ANTIGRAVITY,
+            json!({
+                "driver": ANTIGRAVITY,
+                "enabled": true,
+                "config": { "enabled": true, "setupMode": "existing" },
+            }),
+        ),
+        GoogleMode::Managed => (
+            ANTIGRAVITY,
+            json!({ "driver": ANTIGRAVITY, "enabled": true }),
+        ),
+    }
 }
 
 /// Whether a saved instance is on, as upstream's
@@ -198,6 +214,29 @@ pub fn is_enabled(saved: Option<&Value>, driver: &str) -> bool {
 pub enum CodexMode {
     Existing,
     Managed,
+}
+
+/// How Google runs: with the user's own `agy` CLI and its macOS Keychain
+/// sign-in, or with the server-managed ACP runtime and isolated profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoogleMode {
+    Existing,
+    Managed,
+}
+
+/// Google's mode in its saved settings. Saved instances without `setupMode`
+/// stay `Managed`, keeping compatibility with existing ACP instances and
+/// remote upstream servers.
+pub fn google_mode(saved: Option<&Value>) -> GoogleMode {
+    let mode = saved
+        .and_then(|saved| saved.get("config"))
+        .and_then(|config| config.get("setupMode"))
+        .and_then(Value::as_str);
+    if mode == Some("existing") {
+        GoogleMode::Existing
+    } else {
+        GoogleMode::Managed
+    }
 }
 
 /// Codex's mode in its saved settings, as upstream's `readCodexSetupMode`.
@@ -276,6 +315,19 @@ pub fn with_codex_mode(saved: Option<&Value>, mode: CodexMode) -> Value {
     let mode = match mode {
         CodexMode::Existing => "existing",
         CodexMode::Managed => "managed",
+    };
+    config.insert("setupMode".to_owned(), mode.into());
+    joined(instance, config)
+}
+
+/// Google saved in `mode`, turned on.
+pub fn with_google_mode(saved: Option<&Value>, mode: GoogleMode) -> Value {
+    let (mut instance, mut config) = instance_with(saved, ANTIGRAVITY);
+    instance.insert("enabled".to_owned(), true.into());
+    config.insert("enabled".to_owned(), true.into());
+    let mode = match mode {
+        GoogleMode::Existing => "existing",
+        GoogleMode::Managed => "managed",
     };
     config.insert("setupMode".to_owned(), mode.into());
     joined(instance, config)
@@ -850,6 +902,29 @@ pub fn has_runtime(service: Service, codex_mode: CodexMode) -> bool {
         Service::Google => true,
         Service::Codex => codex_mode == CodexMode::Managed,
         Service::Claude => false,
+    }
+}
+
+/// Whether the card shows a runtime row, taking Google's CLI mode and the
+/// server's own install capability into account. A remote upstream server
+/// that ignores `setupMode: "existing"` still reports `can_install: true` and
+/// keeps its runtime row.
+pub fn shows_runtime(
+    service: Service,
+    codex_mode: CodexMode,
+    google_mode: GoogleMode,
+    provider: &ServerProvider,
+) -> bool {
+    match service {
+        Service::Codex => codex_mode == CodexMode::Managed,
+        Service::Claude => false,
+        Service::Google => {
+            google_mode == GoogleMode::Managed
+                || provider
+                    .setup
+                    .as_ref()
+                    .is_some_and(|setup| setup.can_install)
+        }
     }
 }
 
@@ -1927,6 +2002,57 @@ mod tests {
             login_command(Service::Claude, Some("/opt/my tools/claude")).as_deref(),
             Some("'/opt/my tools/claude' auth login")
         );
-        assert_eq!(login_command(Service::Google, None), None);
+        assert_eq!(
+            login_command(Service::Google, None).as_deref(),
+            Some("agy acp --login")
+        );
+        assert_eq!(
+            login_command(Service::Google, Some("/opt/homebrew/bin/agy")).as_deref(),
+            Some("/opt/homebrew/bin/agy acp --login")
+        );
+    }
+
+    #[test]
+    fn google_mode_switches_between_local_agy_cli_and_managed_runtime() {
+        assert_eq!(google_mode(None), GoogleMode::Managed);
+        let (id, existing) = google_to_add_in(GoogleMode::Existing);
+        assert_eq!(id, "antigravity");
+        assert_eq!(google_mode(Some(&existing)), GoogleMode::Existing);
+        assert!(is_enabled(Some(&existing), "antigravity"));
+
+        let managed = with_google_mode(Some(&existing), GoogleMode::Managed);
+        assert_eq!(google_mode(Some(&managed)), GoogleMode::Managed);
+        let back = with_google_mode(Some(&managed), GoogleMode::Existing);
+        assert_eq!(google_mode(Some(&back)), GoogleMode::Existing);
+
+        let cli_provider = provider(
+            "antigravity",
+            "antigravity",
+            json!({ "setup": { "canAuthenticate": false, "canInstall": false } }),
+        );
+        assert!(!shows_runtime(
+            Service::Google,
+            CodexMode::Existing,
+            GoogleMode::Existing,
+            &cli_provider,
+        ));
+        assert!(shows_runtime(
+            Service::Google,
+            CodexMode::Existing,
+            GoogleMode::Managed,
+            &cli_provider,
+        ));
+        // A remote server that ignores `existing` still reports `canInstall: true`.
+        let remote_provider = provider(
+            "antigravity",
+            "antigravity",
+            json!({ "setup": server_setup() }),
+        );
+        assert!(shows_runtime(
+            Service::Google,
+            CodexMode::Existing,
+            GoogleMode::Existing,
+            &remote_provider,
+        ));
     }
 }

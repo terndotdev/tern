@@ -331,6 +331,7 @@ pub struct Workspace {
     _clock: Task<()>,
     /// Looks for a sign-in or sign-out with the Claude Code CLI.
     _claude_sign_in: Task<()>,
+    _google_sign_in: Task<()>,
     /// The queue of work the coordinating thread keeps, which the work
     /// board lists.
     work_queue: tern_work_board::queue::Queue,
@@ -565,6 +566,7 @@ impl Workspace {
             file_picker: WeakEntity::new_invalid(),
             visit_query: None,
             _claude_sign_in: limits::watch_claude_sign_in(cx),
+            _google_sign_in: limits::watch_google_sign_in(cx),
             work_queue: Default::default(),
             _work_queue: sidebar::watch_work_queue(cx),
             claude: Default::default(),

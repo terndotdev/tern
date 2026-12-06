@@ -7520,6 +7520,7 @@ dependencies = [
 name = "tern-providers"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
  "jiff",
  "serde",
  "serde_json",

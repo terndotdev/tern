@@ -58,6 +58,7 @@ import * as ResetCreditCoordinator from "#upstream/apps/server/src/provider/rese
 import * as SecretResolver from "#upstream/apps/server/src/secrets/SecretResolver.ts";
 import * as SettingsService from "#upstream/apps/server/src/serverSettings.ts";
 
+import { AntigravityDriverWithLocalCli } from "./antigravityLocal.ts";
 import { portScannerLayer } from "./terminals.ts";
 
 /** What `initialize` carries besides the protocol version and baseline. */
@@ -252,8 +253,12 @@ const providerHostLayer = (input: HostInput, feed: SettingsFeed, ask: AskServer)
     }),
   );
 
-/** Upstream's built-in drivers, every one of them. */
-export const HOSTED_DRIVERS = BUILT_IN_DRIVERS;
+/** Upstream's built-in drivers, with Antigravity extended for local `agy` CLI mode. */
+export const HOSTED_DRIVERS = BUILT_IN_DRIVERS.map((driver) =>
+  driver.driverKind === AntigravityDriverWithLocalCli.driverKind
+    ? AntigravityDriverWithLocalCli
+    : driver,
+);
 
 /** Cursor's SDK runs in a worker process started from upstream's server entry. */
 // From source, upstream's own entry runs the worker; the packed bridge's entry
