@@ -13,6 +13,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Map, Value, json};
 
 use super::ids;
+use crate::db::Database;
 use crate::threads::thread::{self, iso};
 
 /// One domain event (`OrchestrationV2DomainEvent`) and what its row records beside the payload.
@@ -239,9 +240,28 @@ pub fn store(
 }
 
 /// `promptHints`: the sequence of the last event that stored each subagent's prompt in full, by
-/// event type and subagent, most recently used last. Upstream keeps it in process memory.
-static PROMPT_HINTS: LazyLock<Mutex<Map<String, Value>>> = LazyLock::new(Mutex::default);
+/// event type and subagent, most recently used last, for each database file. Upstream keeps one
+/// map in its event store, which a server starts empty ([`forget_prompt_hints`]); one map for
+/// the process would point a server opened after another at the first one's sequences.
+static PROMPT_HINTS: LazyLock<Mutex<HashMap<String, Map<String, Value>>>> =
+    LazyLock::new(Mutex::default);
 const MAX_PROMPT_HINTS: usize = 4096;
+
+/// The database file a connection's prompt hints are kept under.
+fn hints_file(connection: &rusqlite::Connection) -> String {
+    connection.path().unwrap_or_default().to_owned()
+}
+
+/// Starts `db`'s prompt hints empty, as a server's event store does when it starts.
+pub fn forget_prompt_hints(db: &Database) {
+    let file = db.read::<_, rusqlite::Error>(|transaction| Ok(hints_file(transaction)));
+    if let Ok(file) = file {
+        PROMPT_HINTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&file);
+    }
+}
 
 /// The key an event's subagent prompt is kept under, for a subagent or its turn item.
 fn prompt_key(event: &Domain) -> Option<(String, &str)> {
@@ -269,13 +289,18 @@ pub fn append(
     writer: Writer<'_>,
 ) -> rusqlite::Result<i64> {
     let prompt = prompt_key(event);
-    let hint = prompt.as_ref().and_then(|(key, _)| {
-        PROMPT_HINTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(key)
-            .and_then(Value::as_i64)
-    });
+    let file = prompt.as_ref().map(|_| hints_file(transaction));
+    let hint = prompt
+        .as_ref()
+        .zip(file.as_ref())
+        .and_then(|((key, _), file)| {
+            PROMPT_HINTS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(file)
+                .and_then(|hints| hints.get(key))
+                .and_then(Value::as_i64)
+        });
     let (sequence, full): (i64, bool) = transaction
         .prepare_cached(
             "INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version, \
@@ -305,10 +330,11 @@ pub fn append(
             ],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-    if let Some((key, _)) = prompt {
-        let mut hints = PROMPT_HINTS
+    if let Some(((key, _), file)) = prompt.zip(file) {
+        let mut files = PROMPT_HINTS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let hints = files.entry(file).or_default();
         hints.shift_remove(&key);
         let anchor = match hint {
             Some(hint) if !full => hint,
@@ -1039,4 +1065,61 @@ fn kept_token_usage(
         out.insert("tokenUsage".to_owned(), usage);
     }
     Ok(Some(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A subagent's turn item asking `prompt`.
+    fn subagent(prompt: &str) -> Domain {
+        let payload = json!({ "id": "turn-item:subagent", "type": "subagent", "prompt": prompt });
+        Domain {
+            kind: "turn-item.updated",
+            thread_id: "t".to_owned(),
+            occurred_at: "2026-12-06T00:00:00.000Z".to_owned(),
+            payload: payload.as_object().unwrap().clone(),
+            ..Domain::default()
+        }
+    }
+
+    /// Appends `event` and returns whether its row borrows its prompt from another.
+    fn borrows(db: &Database, event: &Domain) -> bool {
+        db.write(|transaction| {
+            let sequence = append(transaction, event, Writer::default())?;
+            transaction.query_row(
+                "SELECT json_type(payload_json, '$.promptSequence') IS 'integer' \
+                 FROM orchestration_events WHERE sequence = ?1",
+                [sequence],
+                |row| row.get(0),
+            )
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_server_borrows_prompts_only_from_its_own_writes() {
+        let first = tempfile::tempdir().unwrap();
+        let db = Database::open(first.path()).unwrap();
+        forget_prompt_hints(&db);
+        assert!(!borrows(&db, &subagent("Survey")));
+        assert!(borrows(&db, &subagent("Survey")));
+        drop(db);
+
+        // A copy of the database, as another server opens it in the same process.
+        let second = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            first.path().join(crate::db::FILE_NAME),
+            second.path().join(crate::db::FILE_NAME),
+        )
+        .unwrap();
+        let copy = Database::open(second.path()).unwrap();
+        assert!(!borrows(&copy, &subagent("Survey")));
+
+        // The first database opened again, as a restarted server's.
+        let db = Database::open(first.path()).unwrap();
+        forget_prompt_hints(&db);
+        assert!(!borrows(&db, &subagent("Survey")));
+        assert!(borrows(&db, &subagent("Survey")));
+    }
 }

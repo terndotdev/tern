@@ -149,6 +149,7 @@ impl Own {
         let state = state_dir(&base_dir);
         let lock = lock::acquire(&state).map_err(OpenError::Lock)?;
         let db = Arc::new(db::Database::open(&state).map_err(OpenError::Database)?);
+        turns::write::forget_prompt_hints(&db);
         let settings = Settings::open(state.join("settings.json"));
         let access = access::Access::new(db.clone(), &state);
         let legacy = legacy::Legacy::new(db.clone());
