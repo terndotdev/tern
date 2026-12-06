@@ -11,12 +11,17 @@
 // - `BG-TIMER`: the same with `sleep 3600`, a timer upstream's adapter marks the agent waits on.
 // - `LIMIT`: fails the turn on Claude's usage limit (an API error with status 429).
 // - `SLOW`: starts answering and ends only when interrupted, as a long turn Stop ends.
+// - `RATE <percent>`: reports the session window's use in a `rate_limit_event`, as the CLI does
+//   before it answers, then answers OK.
+//
+// `LIMIT` and `RATE` record when they reported, in milliseconds since the epoch.
 // - an empty prompt, which the SDK sends to resume a turn the CLI was told to pick up
 //   (`CLAUDE_CODE_RESUME_INTERRUPTED_TURN`): answers RESUMED.
 // - anything else: answers OK.
 //
 // Every prompt and tool answer is a line of JSON in the file `FAKE_CLAUDE_LOG` names, which the
-// command that runs it sets.
+// command that runs it sets. With `FAKE_CLAUDE_USAGE` set, `get_usage` (the usage probe) answers
+// with the session window's use the JSON file it names holds (`{ "fiveHour": 10 }`).
 
 import * as Fs from "node:fs";
 import * as Readline from "node:readline";
@@ -29,6 +34,9 @@ if (args.includes("--version") || args.includes("-v")) {
 }
 
 const LOG = process.env.FAKE_CLAUDE_LOG;
+const USAGE = process.env.FAKE_CLAUDE_USAGE;
+/** When the session window resets: fixed, so every report of it agrees. */
+const RESETS_AT = "2099-01-01T00:00:00.000Z";
 const record = (entry) => {
   if (LOG !== undefined) Fs.appendFileSync(LOG, `${JSON.stringify(entry)}\n`);
 };
@@ -309,12 +317,30 @@ const turn = async (message) => {
   record({ event: "prompt", text });
   init();
   if (text.includes("LIMIT")) {
+    record({ event: "limit", at: Date.now() });
     result("API Error: 429 Rate limit reached.", {
       is_error: true,
       api_error_status: 429,
       stop_reason: null,
       terminal_reason: "api_error",
     });
+    return;
+  }
+  const rate = /RATE (\d+)/.exec(text);
+  if (rate !== null) {
+    record({ event: "rate", at: Date.now() });
+    send({
+      type: "rate_limit_event",
+      rate_limit_info: {
+        status: "allowed",
+        rateLimitType: "five_hour",
+        utilization: Number(rate[1]) / 100,
+        resetsAt: Date.parse(RESETS_AT) / 1000,
+      },
+      ...base(),
+    });
+    assistant([{ type: "text", text: "OK" }]);
+    result("OK");
     return;
   }
   if (text.includes("SLOW")) {
@@ -372,6 +398,14 @@ const control = (request) => {
       });
     case "mcp_status":
       return respond(request, { mcpServers: [] });
+    case "get_usage": {
+      if (USAGE === undefined) return respond(request);
+      const { fiveHour } = JSON.parse(Fs.readFileSync(USAGE, "utf8"));
+      return respond(request, {
+        rate_limits_available: true,
+        rate_limits: { five_hour: { utilization: fiveHour, resets_at: RESETS_AT } },
+      });
+    }
     case "interrupt": {
       respond(request);
       const end = slow;
