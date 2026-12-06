@@ -13,7 +13,7 @@ usage: git diff --name-only <base> <head> | scripts/ci-changes.py
 import fnmatch
 import sys
 
-JOBS = ("lint", "server", "client", "macos", "upstream", "bundle")
+JOBS = ("lint", "server", "client", "macos", "upstream")
 
 # The first rule a path matches says which jobs it needs. Patterns are fnmatch's,
 # where `*` also matches `/`.
@@ -27,20 +27,13 @@ RULES = [
     # The provider bridge, its packer and upstream's baseline.
     (
         (
-            "bridge/pack.config.ts",
-            "bridge/scripts/*",
-            "scripts/bundle-bridge.sh",
-            "UPSTREAM_REF",
-        ),
-        ("upstream", "bundle"),
-    ),
-    (
-        (
             "bridge/*",
+            "scripts/bundle-bridge.sh",
             "scripts/check-bridge.sh",
             "scripts/fetch-upstream.sh",
             "scripts/run-harnesses.sh",
             "scripts/smoke-server.mjs",
+            "UPSTREAM_REF",
         ),
         ("upstream",),
     ),
@@ -51,7 +44,8 @@ RULES = [
         ("scripts/check-colors.sh", "scripts/check-layers.py", "scripts/layers-allowed.txt"),
         ("lint",),
     ),
-    (("scripts/bundle-macos.sh",), ("bundle",)),
+    # The macOS release bundle runs on v* tags in release-bundle.yml, not in ci.yml.
+    (("scripts/bundle-macos.sh",), ()),
     # The workspace, the toolchain and CI itself: everything.
     (
         (

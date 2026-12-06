@@ -2,7 +2,7 @@
 
 CI is tern's last line of defense. Whatever can break what a user installs is caught by CI, not by the person who installs a build, and not by a thread remembering to run something locally. A kind of break CI cannot catch is written down below, with who checks it instead.
 
-`.github/workflows/ci.yml` runs on every pull request and on every push to `main`.
+`.github/workflows/ci.yml` runs on every pull request and on every push to `main`. `.github/workflows/release-bundle.yml` runs on `v*` release tags.
 
 ## The required check
 
@@ -29,28 +29,26 @@ Each job says what it guarantees once it passes.
 	- the bridge packs, and every module its chunks name beside themselves is in the pack (`scripts/bundle-bridge.sh`, which runs `bridge/scripts/check-pack.mjs`);
 	- `tern-server --own` starts on a scratch base folder with the packed bridge, takes the app's session, and the bridge's provider registry answers `server.refreshProviders` (`scripts/smoke-server.mjs`).
 - **harnesses**: the differential harnesses in `crates/server/tests` (the `#[ignore]` tests that start a scratch upstream server) find no difference between own mode and upstream (`scripts/run-harnesses.sh`). They run across ten named domain groups on Linux runners (`scripts/harness-groups.py`), two tests at a time on each; each runner builds only the test targets of its group, in the background while it restores upstream. See [Harnesses](#harnesses).
-- **bundle**: `scripts/bundle-macos.sh` builds `tern.app` in release, as it ships, and the `tern-server` and bridge inside it start and answer (`scripts/smoke-server.mjs`).
+- **bundle** (`.github/workflows/release-bundle.yml`, on `v*` release tags only): `scripts/bundle-macos.sh` builds `tern.app` in release, as it ships, and the `tern-server` and bridge inside it start and answer (`scripts/smoke-server.mjs`).
 - **check**: the required status above.
 
 All Rust jobs build with `--locked`, and clippy runs with `-D warnings`.
 
 ## When jobs run
 
-A push to `main` runs every job. A pull request runs the jobs its paths need (`scripts/ci-changes.py`):
+A push to `main` runs every job in `ci.yml`. A pull request runs the jobs its paths need (`scripts/ci-changes.py`):
 
 | The change touches | Jobs |
 | --- | --- |
-| `docs/`, Markdown files, `LICENSE` | none; `check` passes at once |
+| `docs/`, Markdown files, `LICENSE`, `scripts/bundle-macos.sh` | none; `check` passes at once |
 | `crates/server`, `crates/server-*` | lint, server, macos-clippy, macos-test, upstream, harnesses |
 | any other crate | lint, client-clippy, client-test, macos-clippy, macos-test |
-| `bridge/`, `scripts/check-bridge.sh`, `scripts/run-harnesses.sh`, `scripts/smoke-server.mjs`, `scripts/fetch-upstream.sh` | upstream, harnesses |
+| `bridge/`, `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/fetch-upstream.sh`, `scripts/run-harnesses.sh`, `scripts/smoke-server.mjs`, `UPSTREAM_REF` | upstream, harnesses |
 | `scripts/harness-groups.py` | lint, upstream, harnesses |
-| `bridge/pack.config.ts`, `bridge/scripts/`, `scripts/bundle-bridge.sh`, `UPSTREAM_REF` | upstream, harnesses, bundle |
-| `scripts/bundle-macos.sh` | bundle |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-gpui-packages.sh` | every job |
 | anything else | every job |
 
-The heavy jobs run beside the others, not after them. **bundle** builds in release on macOS, which takes several minutes, so a pull request runs it only when it touches what packs the app or its dependencies; every push to `main` runs it. Install only a `main` commit whose CI passed.
+The heavy jobs run beside the others, not after them. **bundle** builds in release on macOS, which takes several minutes, so it runs only on `v*` release tags in `.github/workflows/release-bundle.yml` rather than on pull requests or pushes to `main`. Install only a `main` commit or release tag whose CI passed.
 
 ## Harnesses
 
