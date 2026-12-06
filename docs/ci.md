@@ -19,7 +19,7 @@ Enable automatic code review for the repository in Codex settings. Select the tr
 Each job says what it guarantees once it passes.
 
 - **changes** decides which jobs the change needs, from the paths it touches (`scripts/ci-changes.py`; see [When jobs run](#when-jobs-run)).
-- **lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), and crates depend on lower layers only (`scripts/check-layers.py`, [crates](crates.md)). Nothing compiles.
+- **lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), crates depend on lower layers only (`scripts/check-layers.py`, [crates](crates.md)), and every differential harness belongs to one named CI group matching `ci.yml` (`scripts/harness-groups.py --check`). Nothing compiles.
 - **server**: `tern-server` and its `tern-server-*` crates pass clippy with `-D warnings` and every test on Linux (`cargo nextest`, then the doc tests). They do not use GPUI, so this job needs no system libraries.
 - **client-clippy** and **client-test**: the other crates do the same on Linux, as two jobs side by side, with the system libraries GPUI's Linux backend links against (`scripts/ci-gpui-packages.sh`, which installs them while the cache restores).
 - **macos-clippy**: the whole workspace passes clippy with `-D warnings` on macOS, which compiles every `cfg(target_os = "macos")` block.
@@ -28,7 +28,7 @@ Each job says what it guarantees once it passes.
 	- the provider bridge type checks with upstream's checker and compiler options (`scripts/check-bridge.sh`);
 	- the bridge packs, and every module its chunks name beside themselves is in the pack (`scripts/bundle-bridge.sh`, which runs `bridge/scripts/check-pack.mjs`);
 	- `tern-server --own` starts on a scratch base folder with the packed bridge, takes the app's session, and the bridge's provider registry answers `server.refreshProviders` (`scripts/smoke-server.mjs`).
-- **harnesses**: the differential harnesses in `crates/server/tests` (the `#[ignore]` tests that start a scratch upstream server) find no difference between own mode and upstream (`scripts/run-harnesses.sh`). They are split across ten Linux runners by how long each takes, two at a time on each; each runner builds only the test targets of its share, in the background while it restores upstream. See [Harnesses](#harnesses).
+- **harnesses**: the differential harnesses in `crates/server/tests` (the `#[ignore]` tests that start a scratch upstream server) find no difference between own mode and upstream (`scripts/run-harnesses.sh`). They run across ten named domain groups on Linux runners (`scripts/harness-groups.py`), two tests at a time on each; each runner builds only the test targets of its group, in the background while it restores upstream. See [Harnesses](#harnesses).
 - **bundle**: `scripts/bundle-macos.sh` builds `tern.app` in release, as it ships, and the `tern-server` and bridge inside it start and answer (`scripts/smoke-server.mjs`).
 - **check**: the required status above.
 
@@ -44,6 +44,7 @@ A push to `main` runs every job. A pull request runs the jobs its paths need (`s
 | `crates/server`, `crates/server-*` | lint, server, macos-clippy, macos-test, upstream, harnesses |
 | any other crate | lint, client-clippy, client-test, macos-clippy, macos-test |
 | `bridge/`, `scripts/check-bridge.sh`, `scripts/run-harnesses.sh`, `scripts/smoke-server.mjs`, `scripts/fetch-upstream.sh` | upstream, harnesses |
+| `scripts/harness-groups.py` | lint, upstream, harnesses |
 | `bridge/pack.config.ts`, `bridge/scripts/`, `scripts/bundle-bridge.sh`, `UPSTREAM_REF` | upstream, harnesses, bundle |
 | `scripts/bundle-macos.sh` | bundle |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-gpui-packages.sh` | every job |
@@ -65,6 +66,27 @@ A harness compares two servers that each run turns on their own clocks, so it co
 
 None is skipped.
 
+### Groups
+
+CI runs the harnesses in ten named matrix jobs (`harnesses (<group>)`), defined in `scripts/harness-groups.py` and mirrored in `.github/workflows/ci.yml`:
+
+| Group | Covers |
+| --- | --- |
+| `turns & sessions` | Core turns, launch titles, idle session release, manual continuation, fresh contexts, provider switches |
+| `steering & commands` | Slash commands and live turn steering |
+| `requests & limits` | Approvals, questions, queued turns, Stop, usage-limit stops and config stream updates |
+| `threads & forks` | Projects, thread commands, forks, and V1 transcript imports |
+| `thread & shell reads` | Thread subscriptions, history, search, and shell snapshots |
+| `agents & mcp` | MCP tool server, agent thread tools, session MCP setup, and provider-native subagents |
+| `restart recovery` | Crash/restart recovery and interrupted background work notes |
+| `background & schedules` | Scheduled tasks, pull-request watch wakes, and background commands/timers |
+| `git & checkpoints` | Git status/refs, Git actions, source control reads, checkpoints, rollbacks, and tracked folders/submodules |
+| `workspace & assets` | Terminals, worktree launches, automatic settlement, devices, attachments, rendered files, composer context, and document extraction |
+
+When adding a new `#[ignore]` test under `crates/server/tests/own*.rs` (other than `measure`), assign it to a group (and add its timing to `TAKES` once measured) in `scripts/harness-groups.py`. Both `lint` (`scripts/harness-groups.py --check`) and `scripts/run-harnesses.sh` fail if a test is unassigned, duplicated, or missing, or if `.github/workflows/ci.yml`'s `matrix.group` list or `save-if` group drifts from `scripts/harness-groups.py`.
+
+Locally, `./scripts/run-harnesses.sh --list-groups` shows the groups and estimated durations, and `./scripts/run-harnesses.sh --group "<name>"` (or `TERN_HARNESS_GROUP="<name>"`) runs one group.
+
 ## What stays manual
 
 - **How the UI looks.** CI runs the views' logic, not their pixels. The coordinator compares light and dark screenshots with T3 Code before a UI pull request merges.
@@ -80,7 +102,7 @@ A pull request's CI is the wall clock from its push to `check` passing. Jobs tha
 - Rust jobs restore a cache only `main` saves (`Swatinem/rust-cache`): each is hundreds of megabytes and the repository keeps 10 GB, so caches pull requests saved would push `main`'s out.
 - The upstream checkout, installed, is cached by `UPSTREAM_REF` and saved by `main` too.
 - Tests run with `cargo nextest`, which runs test binaries side by side.
-- Clippy and the tests of the client and of macOS run as separate jobs, and the harnesses on ten runners, so no job waits for another's build. A harness runner builds only the test targets of its share, while it restores upstream, and runs its share longest first, two at a time. `scripts/run-harnesses.sh` splits the harnesses by how long each took on CI; update its table when one grows.
+- Clippy and the tests of the client and of macOS run as separate jobs, and the harnesses across ten named domain groups, so no job waits for another's build. Each harness runner builds only the test targets of its group, while it restores upstream, and runs its group longest first, two at a time. `scripts/harness-groups.py` holds the group assignments and CI durations (`TAKES`); update it when a harness is added or grows so no group becomes a bottleneck.
 - The toolchain installs with the minimal profile (`rust-toolchain.toml`).
 
 ## Adding a check

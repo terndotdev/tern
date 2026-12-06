@@ -10,93 +10,80 @@
 # default: upstream/ here), Node 26.13.1 (TERN_NODE, default: node on PATH),
 # git and OpenSSL. TERN_HARNESS_JOBS sets how many run at once (default: 2),
 # TERN_HARNESS_ROOT where the scratch folders go (default: a new temporary
-# folder), and TERN_HARNESS_SHARD=<k>/<n> runs the k-th of n shares of the
-# tests, as CI's runners split them. Arguments filter the tests by name, as
-# `own_turns::differential` or just `own_turns`.
+# folder), and TERN_HARNESS_GROUP=<name> (or --group <name>) runs one named
+# domain group from scripts/harness-groups.py, as CI's matrix jobs split them.
+# Arguments filter the tests by name, as `own_turns::differential` or just
+# `own_turns`.
 #
 # Only the test targets the run needs are built. `--build-only` builds them and
 # stops, so CI builds while it restores upstream; the run after it finds them
-# built.
+# built. `--list-groups` prints the named groups and exits.
 #
-# usage: scripts/run-harnesses.sh [--build-only] [filter...]
+# usage: scripts/run-harnesses.sh [--build-only] [--group <name>] [filter...]
+#        scripts/run-harnesses.sh --list-groups
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cargo="${CARGO:-cargo}"
 build_only=""
-if [[ "${1:-}" == --build-only ]]; then
-	build_only=1
-	shift
+group="${TERN_HARNESS_GROUP:-}"
+if [[ -n "${TERN_HARNESS_SHARD:-}" ]]; then
+	echo "TERN_HARNESS_SHARD was replaced by TERN_HARNESS_GROUP / --group (see --list-groups)" >&2
+	exit 2
 fi
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	--build-only)
+		build_only=1
+		shift
+		;;
+	--list-groups)
+		exec python3 "$root/scripts/harness-groups.py" --list-groups
+		;;
+	--group)
+		if [[ $# -lt 2 || -z "$2" ]]; then
+			echo "--group requires a group name (see --list-groups)" >&2
+			exit 2
+		fi
+		group="$2"
+		shift 2
+		;;
+	--group=*)
+		group="${1#--group=}"
+		if [[ -z "$group" ]]; then
+			echo "--group requires a group name (see --list-groups)" >&2
+			exit 2
+		fi
+		shift
+		;;
+	--)
+		shift
+		break
+		;;
+	-*)
+		echo "unknown option: $1" >&2
+		echo "usage: scripts/run-harnesses.sh [--build-only] [--group <name>] [filter...]" >&2
+		exit 2
+		;;
+	*)
+		break
+		;;
+	esac
+done
 
 scratch="${TERN_HARNESS_ROOT:-$(mktemp -d "${TMPDIR:-/tmp}/tern-harness.XXXXXX")}"
 mkdir -p "$scratch"
 scratch="$(cd "$scratch" && pwd)"
 
-# `<target>\t<test>` for each ignored test the filters and the shard keep, read from the
-# sources so the shard is known before anything is built.
+# `<target>\t<test>` for each ignored test the group and filters keep, read from the
+# sources and validated against scripts/harness-groups.py before anything is built.
 # Every one of them, filtered or not, goes to `sources.txt`.
 tests="$scratch/tests.txt"
 sources="$scratch/sources.txt"
-python3 - "$root/crates/server/tests" "$sources" "${TERN_HARNESS_SHARD:-}" "$@" > "$tests" <<'PY'
-import pathlib, re, sys
-
-folder, sources, shard, filters = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4:]
-IGNORED = re.compile(r"#\[ignore\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)")
-every = [
-    (source.stem, test)
-    for source in sorted(folder.glob("own*.rs"))
-    for test in IGNORED.findall(source.read_text())
-    if test != "measure"
-]
-with open(sources, "w") as out:
-    out.writelines(f"{target}\t{test}\n" for target, test in every)
-found = [
-    (target, test)
-    for target, test in every
-    if not filters or any(f in (f"{target}::{test}", target) for f in filters)
-]
-
-# A shard takes the tests the longest first, each to the share with the least time so far,
-# by how long each took on CI's runners two at a time (seconds; a test not listed counts 30),
-# and runs its own the longest first, so the short ones fill in beside the long.
-TAKES = {
-    "own_agent_threads::differential": 76, "own_commands::differential": 76,
-    "own_limit_stop::differential": 74, "own_thread_reads::differential": 74,
-    "own_scheduled_tasks::differential": 60, "own_steering::differential": 54,
-    "own_forks::differential": 52, "own_restart_note::differential": 52,
-    "own_recovery::differential": 51, "own_requests::differential": 50,
-    "own_shell_reads::differential": 50, "own_turns::differential": 46,
-    "own_rendered_files::differential": 36, "own_tracked_folders::differential": 36,
-    "own_background_work::differential": 33, "own_manual_continuation::differential": 32,
-    "own_composer_context::differential": 30, "own_source_control::differential": 30,
-    "own_pull_request_watch::differential": 40,
-    "own_agent_tools::differential": 28, "own_fresh::differential": 28,
-    "own_legacy_import::differential": 28, "own_mcp_sessions::differential": 26,
-    "own_projects::differential": 25, "own_vcs::differential": 25,
-    "own_devices::differential": 24, "own_subagents::differential": 24,
-    "own_threads::differential": 24, "own_git_actions::differential": 22,
-    "own_imports::differential": 22, "own_checkpoints::differential": 21,
-    "own_rollback::differential": 21, "own_switch::differential": 18, "own_usage_limits::differential": 12,
-    "own_attachments::differential": 16, "own_documents::differential": 10, "own_turns::launch_titles": 10,
-    "own_workspace::automatic_settlement": 10, "own_turns::idle_release": 6,
-    "own_workspace::worktree_launches": 6, "own_workspace::terminals": 5,
-}
-takes = lambda test: TAKES.get("::".join(test), 30)
-longest_first = sorted(sorted(found), key=takes, reverse=True)
-if shard:
-    index, shards = (int(part) for part in shard.split("/"))
-    loads = [0] * shards
-    mine = []
-    for test in longest_first:
-        share = loads.index(min(loads))
-        loads[share] += takes(test)
-        if share == index - 1:
-            mine.append(test)
-    longest_first = mine
-for target, test in longest_first:
-    print(target, test, sep="\t")
-PY
+python3 "$root/scripts/harness-groups.py" --select \
+	--sources "$sources" \
+	--group "$group" \
+	-- "$@" > "$tests"
 count="$(wc -l < "$tests" | tr -d ' ')"
 if [[ "$count" -eq 0 ]]; then
 	echo "no harness matches" >&2
@@ -134,7 +121,11 @@ while read -r target executable; do
 	fi
 done < "$binaries"
 if [[ -n "$build_only" ]]; then
-	echo "built $count harnesses"
+	if [[ -n "$group" ]]; then
+		echo "built $count harnesses ($group)"
+	else
+		echo "built $count harnesses"
+	fi
 	exit 0
 fi
 
@@ -155,7 +146,11 @@ if [[ -z "$node" || "$("$node" --version)" != "v26.13.1" ]]; then
 fi
 node="$(cd "$(dirname "$node")" && pwd)/$(basename "$node")"
 jobs="${TERN_HARNESS_JOBS:-2}"
-echo "running $count harnesses, $jobs at a time, in $scratch"
+if [[ -n "$group" ]]; then
+	echo "running $count harnesses ($group), $jobs at a time, in $scratch"
+else
+	echo "running $count harnesses, $jobs at a time, in $scratch"
+fi
 
 # Runs the test on line $1 of the list, in an empty scratch folder of its own. A test that
 # fails fails the run: a harness compares two servers at points where both hold still, so a

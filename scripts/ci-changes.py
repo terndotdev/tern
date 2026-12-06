@@ -44,6 +44,8 @@ RULES = [
         ),
         ("upstream",),
     ),
+    # Harness group definitions are checked by lint and executed by harnesses.
+    (("scripts/harness-groups.py",), ("lint", "upstream")),
     # What lint checks besides the crates.
     (
         ("scripts/check-colors.sh", "scripts/check-layers.py", "scripts/layers-allowed.txt"),
