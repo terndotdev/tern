@@ -18,13 +18,13 @@ futures-util.workspace = true
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 jiff.workspace = true
 regex = "1"
-ring = "0.17"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
 tern-server-assets.workspace = true
 tern-server-bridge.workspace = true
 tern-server-mcp.workspace = true
 tern-server-projection.workspace = true
+tern-server-provider.workspace = true
 tern-server-store.workspace = true
 tern-server-vcs.workspace = true
 tern-server-wire.workspace = true

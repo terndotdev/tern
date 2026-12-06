@@ -1,7 +1,7 @@
 //! What a model selection change does to the thread's provider sessions, ported from
 //! `ProviderSwitchService.plan` and `decideProviderSessionTransition` for a change on the thread's
 //! own provider instance. The adapter classifies the change (`planSelectionTransition`, through
-//! the bridge) when the thread has a live session or a native provider thread; the plan then
+//! the instance's adapter) when the thread has a live session or a native provider thread; the plan then
 //! names the sessions the change releases.
 
 use serde_json::{Value, json};
@@ -146,12 +146,10 @@ impl Turns {
         if context.current["instanceId"] != target["instanceId"] {
             use super::intake::Providers;
             // `providerAdapters.get`: the bridge's registry is upstream's.
-            let Some(bridge) = self.bridge() else {
+            if self.bridge().is_none() {
                 return Err("the provider bridge is not running".to_owned());
-            };
-            if let Err(error) = bridge
-                .request("provider.capabilities", json!({ "instanceId": instance }))
-                .await
+            }
+            if let Err(error) = self.capabilities(instance).await
                 && error.to_string().contains("no provider instance")
             {
                 return Ok(Some(Plan {
@@ -207,23 +205,19 @@ impl Turns {
                 // No session record left to switch in place; the next session starts with it.
                 None => json!({ "type": "apply_on_next_turn" }),
                 Some(capabilities) => {
-                    let Some(bridge) = self.bridge() else {
+                    if self.bridge().is_none() {
                         return Err("the provider bridge is not running".to_owned());
-                    };
-                    bridge
-                        .request(
-                            "provider.planSelectionTransition",
-                            json!({
-                                "instanceId": instance,
-                                "input": {
-                                    "current": context.current,
-                                    "target": target,
-                                    "sessionCapabilities": capabilities,
-                                },
-                            }),
-                        )
-                        .await
-                        .map_err(|error| error.to_string())?
+                    }
+                    self.plan_selection_transition(
+                        instance,
+                        json!({
+                            "current": context.current,
+                            "target": target,
+                            "sessionCapabilities": capabilities,
+                        }),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?
                 }
             };
             match classified["type"].as_str() {
@@ -256,7 +250,9 @@ impl Turns {
             .lock()
             .await
             .values()
-            .filter(|session| session.has_operation("thread.applyModelSelection"))
+            .filter(|session| {
+                session.has_operation(tern_server_provider::Operation::ApplyModelSelection)
+            })
             .map(|session| session.id.clone())
             .collect();
         Ok(Some(Plan {

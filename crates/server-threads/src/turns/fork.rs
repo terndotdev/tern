@@ -691,8 +691,8 @@ impl super::Turns {
             return Err("the provider bridge is not running".to_owned());
         };
         let instance = &reading.instance;
-        let capabilities = bridge
-            .request("provider.capabilities", json!({ "instanceId": instance }))
+        let capabilities = self
+            .capabilities(instance)
             .await
             .map_err(|error| error.to_string())?;
         // `decideForkExecution`.

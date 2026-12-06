@@ -41,6 +41,7 @@ use super::start::write_events;
 use super::write::{Domain, Writer};
 use super::{Session, Turns};
 use crate::threads::thread::iso;
+use tern_server_provider::{Operation, SessionRuntime};
 
 /// `DEFAULT_IDLE_TIMEOUT_MS`.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
@@ -62,10 +63,9 @@ impl Session {
             .clone()
     }
 
-    /// Whether the bridge's runtime for this session has the operation (`session.open`'s
-    /// `operations`).
-    pub fn has_operation(&self, operation: &str) -> bool {
-        self.operations.iter().any(|name| name == operation)
+    /// Whether the session's runtime has the operation.
+    pub fn has_operation(&self, operation: Operation) -> bool {
+        self.runtime.supports(operation)
     }
 
     fn cancel_idle_release(&self) {
@@ -219,7 +219,7 @@ impl Turns {
         }
     }
 
-    /// The sessions of a bridge that exited: each is released, once the turn under way on it
+    /// The sessions of an adapter that exited: each is released, once the turn under way on it
     /// ended, as the stream it read closed.
     pub(super) async fn end_sessions(&self, ended: HashMap<String, Arc<Session>>) {
         for session in ended.into_values() {
@@ -243,11 +243,7 @@ impl Turns {
             self.mcp.release(&thread_id, &credential).await;
         }
         self.unroute(&session.id);
-        if let Some(bridge) = self.bridge()
-            && let Err(error) = bridge
-                .request("session.close", json!({ "sessionId": session.id }))
-                .await
-        {
+        if let Err(error) = session.runtime.close().await {
             tracing::warn!(session = session.id, %error, "a provider session did not close");
         }
     }
@@ -359,7 +355,7 @@ impl Turns {
         &self,
         thread_id: &str,
         provider_thread_id: &str,
-    ) -> Result<Result<(Map<String, Value>, String), bool>, String> {
+    ) -> Result<Result<(Map<String, Value>, Arc<dyn SessionRuntime>), bool>, String> {
         let db = self.db.clone();
         let (thread, id) = (thread_id.to_owned(), provider_thread_id.to_owned());
         let provider_thread = tokio::task::spawn_blocking(move || {
@@ -387,8 +383,8 @@ impl Turns {
             .cloned();
         match session {
             None => Ok(Err(false)),
-            Some(session) if !session.has_operation("session.mcpSignIn") => Ok(Err(true)),
-            Some(_) => Ok(Ok((provider_thread, session_id))),
+            Some(session) if !session.has_operation(Operation::McpSignIn) => Ok(Err(true)),
+            Some(session) => Ok(Ok((provider_thread, session.runtime.clone()))),
         }
     }
 
@@ -418,19 +414,17 @@ impl Turns {
             .values()
             .find(|session| session.id == session_id)
             .cloned();
-        let (Some(session), Some(bridge)) = (session, self.bridge()) else {
+        let Some(session) = session else {
             return Ok(());
         };
-        if !session.has_operation("thread.applyTitle") {
+        if !session.has_operation(Operation::ApplyThreadTitle) {
             return Ok(());
         }
-        bridge
-            .request(
-                "thread.applyTitle",
-                json!({
-                    "sessionId": session.id,
-                    "input": { "providerThread": provider_thread, "title": title },
-                }),
+        session
+            .runtime
+            .run(
+                Operation::ApplyThreadTitle,
+                json!({ "providerThread": provider_thread, "title": title }),
             )
             .await
             .map(|_| ())
@@ -485,21 +479,19 @@ impl Turns {
             return Ok(());
         }
         let session = self.sessions.lock().await.get(&session_id).cloned();
-        let (Some(session), Some(bridge)) = (session, self.bridge()) else {
+        let Some(session) = session else {
             return Ok(());
         };
-        if !session.has_operation("thread.applyModelSelection") {
+        if !session.has_operation(Operation::ApplyModelSelection) {
             return Ok(());
         }
-        bridge
-            .request(
-                "thread.applyModelSelection",
+        session
+            .runtime
+            .run(
+                Operation::ApplyModelSelection,
                 json!({
-                    "sessionId": session.id,
-                    "input": {
-                        "providerThread": provider_thread,
-                        "modelSelection": request["modelSelection"],
-                    },
+                    "providerThread": provider_thread,
+                    "modelSelection": request["modelSelection"],
                 }),
             )
             .await
@@ -793,6 +785,35 @@ fn active_provider_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tern_server_provider::{AdapterError, Answer, Opened};
+
+    /// A session whose runtime has gone.
+    struct Closed;
+
+    impl SessionRuntime for Closed {
+        fn adapter(&self) -> &'static str {
+            "closed"
+        }
+        fn id(&self) -> &str {
+            "s"
+        }
+        fn opened(&self) -> &Opened {
+            static OPENED: std::sync::OnceLock<Opened> = std::sync::OnceLock::new();
+            OPENED.get_or_init(Opened::default)
+        }
+        fn supports(&self, _: Operation) -> bool {
+            false
+        }
+        fn run(&self, _: Operation, _: Value) -> Answer {
+            Box::pin(async { Err(AdapterError::Closed) })
+        }
+        fn context_window(&self, _: Value) -> Answer {
+            Box::pin(async { Err(AdapterError::Closed) })
+        }
+        fn close(&self) -> Answer<()> {
+            Box::pin(async { Err(AdapterError::Closed) })
+        }
+    }
 
     #[test]
     fn a_released_session_is_stopped_without_its_startup_phase() {
@@ -812,7 +833,7 @@ mod tests {
             instance_id: "replay".into(),
             driver: "acpRegistry".into(),
             provider_session: std::sync::Mutex::new(opened.as_object().unwrap().clone()),
-            operations: Vec::new(),
+            runtime: Arc::new(Closed),
             loaded: Default::default(),
             hub: Default::default(),
             consumers: Default::default(),

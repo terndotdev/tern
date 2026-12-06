@@ -575,7 +575,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let begin = tag == "provider.mcpSignIn.start";
             start(socket, id, None, |socket, id, _| async move {
                 let own = &socket.own;
-                let answer = providers::mcp_sign_in(&own.providers, &own.turns, input, begin).await;
+                let answer = providers::mcp_sign_in(&own.turns, input, begin).await;
                 socket.finish_answer(&id, answer).await;
             })
             .await;

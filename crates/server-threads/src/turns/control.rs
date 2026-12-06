@@ -11,6 +11,8 @@ use rusqlite::OptionalExtension;
 use serde_json::{Map, Value, json};
 
 use super::{Session, Turns, queue, schemas};
+use tern_server_provider::Operation;
+use tern_server_provider::error::STEER_DECLINED;
 
 /// How long Stop waits for the stopped turn to settle (`awaitSettled`'s timeout).
 const SETTLE_WAIT: Duration = Duration::from_secs(2);
@@ -34,12 +36,9 @@ pub enum SteerFailed {
     Other(String),
 }
 
-/// The tag of the adapter error a declined steer fails with.
-const STEER_DECLINED: &str = "ProviderAdapterSteerDeclinedError";
-
 impl Turns {
     /// The `provider-turn.steer` effect: hands the steer's message to the running turn
-    /// (`steerTurn`). A steer for a session the bridge no longer holds is dropped, as upstream's.
+    /// (`steerTurn`). A steer for a session no adapter holds any more is dropped, as upstream's.
     pub async fn steer(&self, thread_id: &str, request: &Value) -> Result<(), SteerFailed> {
         let text = |key: &str| request[key].as_str().unwrap_or_default().to_owned();
         let (session_id, provider_thread_id, provider_turn_id, message_id) = (
@@ -63,8 +62,7 @@ impl Turns {
         {
             return Err(invalid());
         }
-        let (Some(session), Some(bridge)) = (self.live_session(&session_id).await, self.bridge())
-        else {
+        let Some(session) = self.live_session(&session_id).await else {
             return Ok(());
         };
         let db = self.db.clone();
@@ -115,19 +113,11 @@ impl Turns {
         if let Some(selection) = request.get("modelSelection") {
             input["modelSelection"] = selection.clone();
         }
-        let steered = bridge
-            .request(
-                "turn.steer",
-                json!({ "sessionId": session.id, "input": input }),
-            )
-            .await;
+        let steered = session.runtime.run(Operation::SteerTurn, input).await;
         let Err(error) = steered else {
             return Ok(());
         };
-        if let tern_server_bridge::BridgeError::Call(tern_server_bridge::CallError::Failed(failed)) =
-            &error
-            && failed.data.as_ref().and_then(|data| data["_tag"].as_str()) == Some(STEER_DECLINED)
-        {
+        if error.tag() == Some(STEER_DECLINED) {
             return Err(SteerFailed::Declined);
         }
         let now = self
@@ -141,7 +131,7 @@ impl Turns {
         Err(SteerFailed::Other(error.to_string()))
     }
 
-    /// The ids of the sessions the bridge holds.
+    /// The ids of the sessions the adapters hold.
     pub async fn live_sessions(&self) -> HashSet<String> {
         self.sessions
             .lock()
@@ -247,8 +237,7 @@ impl Turns {
                 "Runtime request {request_id} on thread {thread_id} is not ready for response execution."
             ));
         }
-        let (Some(session), Some(bridge)) = (self.live_session(&session_id).await, self.bridge())
-        else {
+        let Some(session) = self.live_session(&session_id).await else {
             return Err(format!("Provider session {session_id} is not active."));
         };
         let mut input = json!({ "requestId": request_id });
@@ -257,11 +246,9 @@ impl Turns {
                 input[key] = value.clone();
             }
         }
-        bridge
-            .request(
-                "runtimeRequest.respond",
-                json!({ "sessionId": session.id, "input": input }),
-            )
+        session
+            .runtime
+            .run(Operation::RespondToRuntimeRequest, input)
             .await
             .map(|_| ())
             .map_err(|error| error.to_string())
@@ -299,8 +286,7 @@ impl Turns {
         {
             return Err(invalid());
         }
-        let (Some(session), Some(bridge)) = (self.live_session(&session_id).await, self.bridge())
-        else {
+        let Some(session) = self.live_session(&session_id).await else {
             tracing::warn!(
                 session = session_id,
                 "Provider interrupt found no live session; treating as already stopped"
@@ -308,24 +294,22 @@ impl Turns {
             return Ok(());
         };
         // Settled turns still reach the adapter, which alone knows whether background work is left.
-        let interrupted = bridge
-            .request(
-                "turn.interrupt",
-                json!({
-                    "sessionId": session.id,
-                    "input": if restart_runtime {
-                        json!({
-                            "providerThread": provider_thread,
-                            "providerTurnId": provider_turn_id,
-                            "requestRuntimeRestart": true,
-                        })
-                    } else {
-                        json!({
-                            "providerThread": provider_thread,
-                            "providerTurnId": provider_turn_id,
-                        })
-                    },
-                }),
+        let interrupted = session
+            .runtime
+            .run(
+                Operation::InterruptTurn,
+                if restart_runtime {
+                    json!({
+                        "providerThread": provider_thread,
+                        "providerTurnId": provider_turn_id,
+                        "requestRuntimeRestart": true,
+                    })
+                } else {
+                    json!({
+                        "providerThread": provider_thread,
+                        "providerTurnId": provider_turn_id,
+                    })
+                },
             )
             .await;
         if let Err(error) = interrupted {

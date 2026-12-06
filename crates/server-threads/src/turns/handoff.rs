@@ -154,11 +154,9 @@ impl Turns {
                 .expect("an object")
                 .shift_remove("title");
         }
-        let replacement = bridge
-            .request(
-                "thread.ensure",
-                json!({ "sessionId": session.id, "input": input }),
-            )
+        let replacement = session
+            .runtime
+            .run(tern_server_provider::Operation::EnsureThread, input)
             .await
             .map_err(|error| error.to_string())?
             .as_object()

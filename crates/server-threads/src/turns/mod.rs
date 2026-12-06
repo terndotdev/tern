@@ -1,9 +1,10 @@
 //! Turns in own mode (`docs/server-orchestration.md`, "Turns in own mode"): a user's message
 //! starts a run (`intake`), the `provider-turn.start` effect opens a provider session through the
-//! bridge and starts the turn (`start`), the session's events are ingested as the run's events
-//! (`run`, `ingest`, `stream`, `batch`) until the turn ends and the run is settled, and the
-//! `checkpoint.capture` effect records the run's checkpoint (`checkpoint`). A session is let go
-//! of when a command detaches it or once it stayed idle (`sessions`).
+//! instance's adapter (`tern-server-provider`'s registry) and starts the turn (`start`), the
+//! session's events are ingested as the run's events (`run`, `ingest`, `stream`, `batch`) until
+//! the turn ends and the run is settled, and the `checkpoint.capture` effect records the run's
+//! checkpoint (`checkpoint`). A session is let go of when a command detaches it or once it stayed
+//! idle (`sessions`).
 //!
 //! Ported from `Orchestrator.ts` (`dispatchMessage`), `ProviderTurnStartService.ts`,
 //! `RunExecutionService.ts`, `ProviderEventIngestor.ts`, `ProviderCommitBatch.ts`,
@@ -21,7 +22,7 @@ pub use control::SteerFailed;
 mod diff;
 pub mod fork;
 mod handoff;
-pub mod ids;
+pub use tern_server_provider::ids;
 pub mod imported;
 mod ingest;
 pub mod intake;
@@ -54,10 +55,11 @@ use crate::db::Database;
 use crate::reads::Viewers;
 use crate::settings::Settings;
 use tern_server_bridge::{self as bridge, Bridge, RpcError};
+use tern_server_provider::{AdapterError, ProviderAdapter, Registry, SessionEvent, SessionRuntime};
 
-/// A provider session the bridge holds for one thread (`ProviderSessionManager`'s record).
+/// A provider session an adapter holds for one thread (`ProviderSessionManager`'s record).
 pub(crate) struct Session {
-    /// The provider session's id, which is also the bridge's.
+    /// The provider session's id, which is also its runtime's.
     pub id: String,
     /// The app thread it serves. A thread can hold more than one: a scheduled task's fresh
     /// session stays up beside the conversation's.
@@ -67,8 +69,8 @@ pub(crate) struct Session {
     /// What the adapter reports of the session (`runtime.providerSession`): as it opened, then
     /// as each `provider_session.updated` left it.
     pub provider_session: Mutex<Map<String, Value>>,
-    /// The bridge methods its runtime has (`session.open`'s `operations`).
-    pub operations: Vec<String>,
+    /// The adapter's runtime of the session.
+    pub runtime: Arc<dyn SessionRuntime>,
     /// The load key (`providerThreadLoadKey`) of the provider thread each app thread has
     /// loaded in this session.
     pub loaded: Mutex<HashMap<String, String>>,
@@ -81,9 +83,9 @@ pub(crate) struct Session {
     pub busy: std::sync::atomic::AtomicBool,
     /// The idle release scheduled once its last turn ended.
     pub idle_release: Mutex<Option<tokio::task::AbortHandle>>,
-    /// The bridge that held it exited: the turn under way ends, and the session is released then.
+    /// The adapter that held it exited: the turn under way ends, and the session is released then.
     pub gone: std::sync::atomic::AtomicBool,
-    /// Its provider process is gone (the bridge exited, or the session ended on its own), so
+    /// Its provider process is gone (its adapter exited, or the session ended on its own), so
     /// work that outlived its turn can never report again.
     pub lost: std::sync::atomic::AtomicBool,
     /// The thread and the MCP credential it was opened with, revoked when it closes.
@@ -97,11 +99,21 @@ pub(crate) struct Session {
 /// published after it subscribed, and decides which are its own.
 #[derive(Default)]
 pub(crate) struct Hub {
+    /// The adapter whose session it is.
+    adapter: &'static str,
     subscribers: Mutex<Vec<mpsc::UnboundedSender<Value>>>,
     closed: std::sync::atomic::AtomicBool,
 }
 
 impl Hub {
+    /// The hub of a session `adapter` opens.
+    pub fn new(adapter: &'static str) -> Self {
+        Self {
+            adapter,
+            ..Self::default()
+        }
+    }
+
     /// The events published from now on, until the session closes.
     pub fn subscribe(&self) -> mpsc::UnboundedReceiver<Value> {
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -141,12 +153,16 @@ pub type CommandSender = Box<dyn Fn(Value) -> BoxFuture<'static, ()> + Send + Sy
 /// Takes a continuation a provider offered (`continuation.offer`).
 pub type ContinuationHandler = Box<dyn Fn(&Value) + Send + Sync>;
 
-/// What runs turns: the bridge, the sessions it holds and the commit batcher.
+/// What runs turns: the adapters, the sessions they hold and the commit batcher.
 pub struct Turns {
     db: Arc<Database>,
     settings: Arc<Settings>,
     batcher: Arc<Batcher>,
+    /// The bridge, for what has not moved to Rust yet besides the adapters: checkpoints,
+    /// workspaces, handoffs, terminals and devices, titles and continuations.
     bridge: OnceLock<Arc<Bridge>>,
+    /// Which adapter runs each provider instance.
+    adapters: OnceLock<Arc<Registry>>,
     /// The live sessions, by session id.
     sessions: tokio::sync::Mutex<HashMap<String, Arc<Session>>>,
     /// Where each session's events go, by session id.
@@ -177,6 +193,7 @@ impl Turns {
             db,
             settings,
             bridge: OnceLock::new(),
+            adapters: OnceLock::new(),
             sessions: tokio::sync::Mutex::default(),
             routes: Arc::default(),
             run_effects: OnceLock::new(),
@@ -209,14 +226,16 @@ impl Turns {
         }
     }
 
-    /// Uses `bridge` to run turns and routes its events to sessions. A bridge that exits ends
-    /// every session it held.
+    /// Runs turns on the adapters `adapters` routes each instance to, and routes what their
+    /// sessions report (`events`) to the sessions. An adapter that exits ends every session it
+    /// held. `bridge` serves what has not moved out of it besides the adapters.
     pub fn attach(
         self: &Arc<Self>,
         bridge: Arc<Bridge>,
-        mut events: mpsc::Receiver<bridge::Event>,
+        adapters: Arc<Registry>,
+        mut events: mpsc::Receiver<SessionEvent>,
     ) {
-        if self.bridge.set(bridge).is_err() {
+        if self.bridge.set(bridge).is_err() || self.adapters.set(adapters).is_err() {
             return;
         }
         let turns = Arc::downgrade(self);
@@ -224,87 +243,100 @@ impl Turns {
             while let Some(event) = events.recv().await {
                 let Some(turns) = turns.upgrade() else { return };
                 match event {
-                    bridge::Event::Notification { method, params, .. } => {
-                        turns.route(&method, params).await;
-                    }
-                    bridge::Event::Exited { .. } => {
-                        tracing::warn!("the provider bridge exited; its sessions ended");
-                        for session in turns.sessions.lock().await.values() {
-                            session
-                                .lost
-                                .store(true, std::sync::atomic::Ordering::SeqCst);
-                        }
-                        let hubs = std::mem::take(
-                            &mut *turns
-                                .routes
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner),
-                        );
-                        for hub in hubs.values() {
-                            hub.close();
-                        }
-                        let ended = std::mem::take(&mut *turns.sessions.lock().await);
-                        turns.end_sessions(ended).await;
-                    }
+                    SessionEvent::Exited { adapter } => turns.adapter_exited(adapter).await,
+                    event => turns.route(event).await,
                 }
             }
         });
     }
 
-    async fn route(&self, method: &str, params: Value) {
-        if method == "continuation.offer" {
-            if let Some(handle) = self.continuations.get() {
-                handle(&params);
+    /// An adapter exited: the sessions it held ended.
+    async fn adapter_exited(&self, adapter: &str) {
+        tracing::warn!(adapter, "a provider adapter exited; its sessions ended");
+        for session in self.sessions.lock().await.values() {
+            if session.runtime.adapter() == adapter {
+                session
+                    .lost
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
             }
-            return;
         }
-        let Some(session_id) = params["sessionId"].as_str() else {
-            return;
+        let hubs: Vec<Arc<Hub>> = {
+            let mut routes = self
+                .routes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let gone: Vec<String> = routes
+                .iter()
+                .filter(|(_, hub)| hub.adapter == adapter)
+                .map(|(id, _)| id.clone())
+                .collect();
+            gone.iter().filter_map(|id| routes.remove(id)).collect()
         };
-        match method {
-            "session.event" => {
-                // The session's pump keeps suggestions out of the run, as upstream's does.
-                let event = &params["event"];
-                if event["type"] == "prompt_suggestion.updated" {
-                    self.suggest(event);
-                    return;
+        for hub in hubs {
+            hub.close();
+        }
+        let ended: HashMap<String, Arc<Session>> = {
+            let mut sessions = self.sessions.lock().await;
+            let (ended, kept) = std::mem::take(&mut *sessions)
+                .into_iter()
+                .partition(|(_, session)| session.runtime.adapter() == adapter);
+            *sessions = kept;
+            ended
+        };
+        self.end_sessions(ended).await;
+    }
+
+    async fn route(&self, event: SessionEvent) {
+        let (session_id, event) = match event {
+            SessionEvent::ContinuationOffer(params) => {
+                if let Some(handle) = self.continuations.get() {
+                    handle(&params);
                 }
-                let hub = self
-                    .routes
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(session_id)
-                    .cloned();
-                let Some(hub) = hub else { return };
-                // The session's own record and what belongs to no turn are written here; runs
-                // never take them.
-                if event["type"] == "provider_session.updated" {
-                    self.persist_session_update(session_id, event).await;
-                }
-                if let Some(thread_id) = session_scoped_thread(event) {
-                    self.ingest_session_scoped(session_id, &thread_id, event)
-                        .await;
-                    return;
-                }
-                hub.publish(event);
+                return;
             }
-            "session.ended" => {
-                if let Some(error) = params.get("error") {
+            SessionEvent::Exited { .. } => return,
+            SessionEvent::Ended { session_id, error } => {
+                if let Some(error) = error {
                     tracing::warn!(session = session_id, %error, "a provider session failed");
                 }
-                if let Some(session) = self.live_session(session_id).await {
+                if let Some(session) = self.live_session(&session_id).await {
                     session
                         .lost
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                 }
-                self.unroute(session_id);
+                self.unroute(&session_id);
                 self.sessions
                     .lock()
                     .await
                     .retain(|_, session| session.id != session_id);
+                return;
             }
-            _ => {}
+            SessionEvent::Event { session_id, event } => (session_id, event),
+        };
+        let session_id = session_id.as_str();
+        // The session's pump keeps suggestions out of the run, as upstream's does.
+        if event["type"] == "prompt_suggestion.updated" {
+            self.suggest(&event);
+            return;
         }
+        let hub = self
+            .routes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .cloned();
+        let Some(hub) = hub else { return };
+        // The session's own record and what belongs to no turn are written here; runs never take
+        // them.
+        if event["type"] == "provider_session.updated" {
+            self.persist_session_update(session_id, &event).await;
+        }
+        if let Some(thread_id) = session_scoped_thread(&event) {
+            self.ingest_session_scoped(session_id, &thread_id, &event)
+                .await;
+            return;
+        }
+        hub.publish(&event);
     }
 
     /// Stops routing a session's events, which ends every run's subscription to them.
@@ -458,6 +490,37 @@ impl Turns {
         self.bridge.get()
     }
 
+    /// The adapter that runs the instance: its driver's row of the registry, once the adapters
+    /// are attached.
+    pub(crate) fn adapter(&self, instance_id: &str) -> Option<Arc<dyn ProviderAdapter>> {
+        let adapters = self.adapters.get()?;
+        let settings = self.settings.current();
+        let driver = settings["providerInstances"][instance_id]["driver"]
+            .as_str()
+            .or_else(|| {
+                DEFAULT_INSTANCE_DRIVERS
+                    .contains(&instance_id)
+                    .then_some(instance_id)
+            });
+        Some(adapters.adapter(driver).clone())
+    }
+
+    /// `getCapabilities` of the instance's adapter.
+    pub(crate) async fn capabilities(&self, instance_id: &str) -> Result<Value, AdapterError> {
+        let adapter = self.adapter(instance_id).ok_or_else(not_attached)?;
+        adapter.capabilities(instance_id).await
+    }
+
+    /// `planSelectionTransition` of the instance's adapter.
+    pub(crate) async fn plan_selection_transition(
+        &self,
+        instance_id: &str,
+        input: Value,
+    ) -> Result<Value, AdapterError> {
+        let adapter = self.adapter(instance_id).ok_or_else(not_attached)?;
+        adapter.plan_selection_transition(instance_id, input).await
+    }
+
     /// One request to the bridge, which starts it if it is not running.
     pub(crate) async fn ask_bridge(&self, method: &str, params: Value) -> Result<Value, String> {
         let bridge = self
@@ -560,6 +623,11 @@ impl Turns {
             _ => stream::Mode::Paragraph,
         }
     }
+}
+
+/// Why there is no adapter to ask: none is attached.
+fn not_attached() -> AdapterError {
+    AdapterError::Unavailable("the provider bridge is not running".to_owned())
 }
 
 /// `sessionScopedArtifactThreadId`: the thread of an event that belongs to the session rather
