@@ -36,12 +36,6 @@ pub fn claude_mark() -> Hsla {
     rgb(0xd97757).into()
 }
 
-/// The mark of Google's Gemini, in Google's blue, which no theme color
-/// stands for.
-pub fn google_mark() -> Hsla {
-    rgb(0x4285f4).into()
-}
-
 /// A device's screen before its first frame arrives: black, as a screen that
 /// is off, in either theme.
 pub fn device_screen_off() -> Hsla {
