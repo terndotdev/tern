@@ -46,8 +46,8 @@ jobs:
             ./scripts/ci-changes.py --all | tee -a "$GITHUB_OUTPUT"
           fi
 
-  # Formatting, colors from the theme only (docs/ui.md) and crate layers
-  # (docs/crates.md). Nothing compiles.
+  # Formatting, colors from the theme only (docs/ui.md), crate layers
+  # (docs/crates.md) and harness group coverage (docs/ci.md). Nothing compiles.
   lint:
     needs: changes
     if: needs.changes.outputs.lint == 'true'
@@ -57,6 +57,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: ./scripts/check-colors.sh
       - run: ./scripts/check-layers.py
+      - run: ./scripts/harness-groups.py --check
 
   # tern-server and its areas on Linux: clippy with -D warnings and every
   # test. No GPUI, so no system libraries.
@@ -199,9 +200,10 @@ jobs:
           cargo build -p tern-server --locked
           node scripts/smoke-server.mjs target/debug/tern-server "$RUNNER_TEMP/bridge" "$RUNNER_TEMP/smoke"
 
-  # The differential harnesses, which compare own mode with upstream, split
-  # across Linux runners by how long each takes. Each runner builds only the
-  # test targets of its share, in the background while it restores upstream.
+  # The differential harnesses, which compare own mode with upstream, grouped by
+  # domain across Linux runners (scripts/harness-groups.py). Each runner builds
+  # only the test targets of its group, in the background while it restores
+  # upstream.
   harnesses:
     needs: changes
     if: needs.changes.outputs.upstream == 'true'
@@ -209,16 +211,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        group:
+          - turns & sessions
+          - steering & commands
+          - requests & limits
+          - threads & forks
+          - thread & shell reads
+          - agents & mcp
+          - restart recovery
+          - background & schedules
+          - git & checkpoints
+          - workspace & assets
     env:
       TERN_UPSTREAM_DIR: ${{ github.workspace }}/upstream
-      TERN_HARNESS_SHARD: ${{ matrix.shard }}/10
+      TERN_HARNESS_GROUP: ${{ matrix.group }}
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: harnesses
-          save-if: ${{ matrix.shard == 1 && github.ref == 'refs/heads/main' }}
+          save-if: ${{ matrix.group == 'turns & sessions' && github.ref == 'refs/heads/main' }}
       # The run below waits for this build, through cargo's lock, and shows
       # what failed in it.
       - run: nohup ./scripts/run-harnesses.sh --build-only > "$RUNNER_TEMP/harness-build.log" 2>&1 &
