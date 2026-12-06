@@ -7,6 +7,8 @@ use tern_server_bridge::{BridgeError, CallError, RpcError};
 pub const STEER_DECLINED: &str = "ProviderAdapterSteerDeclinedError";
 /// `ProviderAdapterSessionStoppedError`: no running session owns the thread.
 pub const SESSION_STOPPED: &str = "ProviderAdapterSessionStoppedError";
+/// `ProviderAdapterThreadInUseError`: another process owns writes on the native thread.
+pub const THREAD_IN_USE: &str = "ProviderAdapterThreadInUseError";
 /// `ProviderMcpSignInError`: an MCP server's sign-in failed, with its own fields.
 pub const MCP_SIGN_IN: &str = "ProviderMcpSignInError";
 
