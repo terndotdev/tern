@@ -94,6 +94,11 @@ pub fn resize_edge(dragging: bool, cx: &App) -> Stateful<Div> {
         .flex_col()
         .justify_center()
         .cursor_row_resize()
+        // Keep presses on the 3px overlap from reaching an editor, input, or
+        // selectable text behind the edge. GPUI runs `on_drag`/`on_click`'s
+        // pending-press listener before this bubble listener on the same
+        // element, so drag-to-resize and double-click-to-reset still fire.
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .h(px(2.))

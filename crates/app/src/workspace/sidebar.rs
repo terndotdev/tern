@@ -355,7 +355,6 @@ impl Workspace {
         let t = t(cx);
         let theme = cx.theme();
         let width = self.sidebar_width(window, cx);
-        let dragging = self.dragged_sidebar_width.is_some();
         let list = list(
             self.sidebar.state.clone(),
             cx.processor(|this, index: usize, window, cx| this.render_row(index, window, cx)),
@@ -415,7 +414,6 @@ impl Workspace {
                 )
             });
         v_flex()
-            .relative()
             .w(px(width))
             .flex_none()
             .h_full()
@@ -426,19 +424,28 @@ impl Workspace {
             .child(header)
             .child(div().flex_1().min_h_0().px_2().child(list))
             .child(self.render_sidebar_footer(cx))
-            .child(
-                right_panel::resize_edge("sidebar-edge", dragging, cx)
-                    .right(px(-3.))
-                    .on_drag(SidebarResize, |_, _, _, cx| {
-                        cx.new(|_| right_panel::NoDragImage)
-                    })
-                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                        if event.click_count() == 2 {
-                            this.dragged_sidebar_width = None;
-                            prefs::set_sidebar_width(width::DEFAULT, cx);
-                        }
-                    })),
-            )
+    }
+
+    /// The sidebar's right edge, drawn after the pane beside it so presses on
+    /// its overlap stop here before reaching what lies on either side.
+    pub(super) fn render_sidebar_edge(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let width = self.sidebar_width(window, cx);
+        let dragging = self.dragged_sidebar_width.is_some();
+        right_panel::resize_edge("sidebar-edge", dragging, cx)
+            .left(px(width - 3.))
+            .on_drag(SidebarResize, |_, _, _, cx| {
+                cx.new(|_| right_panel::NoDragImage)
+            })
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    this.dragged_sidebar_width = None;
+                    prefs::set_sidebar_width(width::DEFAULT, cx);
+                }
+            }))
     }
 
     /// The threads of the project on screen as the work board lists them.
