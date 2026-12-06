@@ -463,3 +463,16 @@ export const clientGone = (fields: Record<string, unknown>) =>
     const caller = decodeCaller(fields);
     return policy.removeRpcClient(caller.authSessionId, caller.rpcClientId);
   });
+
+/**
+ * `providers.refreshUsage`: a turn of the instance failed on its usage limit, so it reads its
+ * limits again, as `ProviderEventIngestor` does once it stored that terminal.
+ */
+export const refreshUsage = (fields: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    const instanceId = ProviderInstanceId.make(String(fields.instanceId ?? ""));
+    const instance = yield* instances.getInstance(instanceId);
+    if (!instance?.snapshot.refreshUsage) return;
+    yield* instance.snapshot.refreshUsage.pipe(Effect.ignoreCause({ log: true }));
+  });

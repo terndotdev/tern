@@ -423,6 +423,9 @@ const main = async () => {
         case "rpc.clientGone":
           void run(Providers.clientGone(fields)).catch(() => undefined);
           return;
+        case "providers.refreshUsage":
+          void run(Providers.refreshUsage(fields)).catch(() => undefined);
+          return;
         // What became of an offer (`ProviderContinuationService`): dropped, its run ended
         // before it started, or done with.
         case "continuation.clear":
