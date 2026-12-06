@@ -323,9 +323,6 @@ impl Turns {
             instance,
             items,
         } = reading;
-        let Some(bridge) = self.bridge() else {
-            return Err("the provider bridge is not running".to_owned());
-        };
         // `ensureContextHandoff`.
         let capabilities = self
             .capabilities(&instance)
@@ -363,32 +360,37 @@ impl Turns {
             switch.covered.first().map_or(0, ordinal_of),
             switch.covered.last().map_or(0, ordinal_of),
         );
-        let prepared = bridge
-            .request(
-                "handoffs.prepare",
-                json!({
-                    "threadId": thread_id,
-                    "targetRunId": run_id,
-                    "transferType": "provider_handoff",
-                    "fromProviderThreadIds": switch.from_provider_thread_ids(),
-                    "toProviderThreadId": target,
-                    "fromProviderInstanceId": latest["providerInstanceId"],
-                    "toProviderInstanceId": instance,
-                    "coveredRunOrdinals": { "from": first, "to": last },
-                    "strategy": switch.strategy(),
-                    "runs": switch.runs,
-                    "items": items,
-                    "createdAt": iso(jiff::Timestamp::now().as_millisecond()),
-                }),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
+        let created_at = iso(jiff::Timestamp::now().as_millisecond());
+        let run_values: Vec<Value> = switch.runs.iter().cloned().map(Value::Object).collect();
+        let item_values: Vec<Value> = items.into_iter().map(Value::Object).collect();
+        let prepared =
+            super::handoff_budget::prepare_provider_handoff(super::handoff_budget::PrepareInput {
+                thread_id,
+                source_thread_id: None,
+                target_run_id: &run_id,
+                transfer_type: Some("provider_handoff"),
+                transfer_id: None,
+                from_provider_thread_ids: switch
+                    .from_provider_thread_ids()
+                    .into_iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect(),
+                to_provider_thread_id: &target,
+                from_provider_instance_id: text(latest, "providerInstanceId").unwrap_or_default(),
+                to_provider_instance_id: &instance,
+                covered_from: first,
+                covered_to: last,
+                strategy: switch.strategy(),
+                runs: &run_values,
+                items: &item_values,
+                created_at: &created_at,
+            });
         Ok(Some(Prepared {
             ordinal,
             covered: switch.covered_ids(),
             target,
-            transfer_id: prepared["transferId"].clone(),
-            handoff: prepared["handoff"].clone(),
+            transfer_id: prepared.transfer_id,
+            handoff: prepared.handoff,
         }))
     }
 }

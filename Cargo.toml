@@ -12,6 +12,7 @@ publish = false
 alacritty_terminal = { version = "0.26", default-features = false }
 base64 = "0.23"
 bytes = "1"
+encoding_rs = "0.8"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 jiff = "1"
 markdown = "1"
@@ -22,6 +23,7 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+quick-xml = { version = "0.41", features = ["escape-html"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tern-backend = { path = "crates/backend" }
@@ -89,6 +91,7 @@ url = "2"
 # version, so it adds nothing to build.
 usvg = { version = "0.46", default-features = false }
 uuid = { version = "1", features = ["v4"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

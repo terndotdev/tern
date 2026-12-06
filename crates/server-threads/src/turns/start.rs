@@ -529,13 +529,7 @@ impl Turns {
         };
         let recovery = if recovering {
             match self
-                .recover_context(
-                    &bridge,
-                    &session,
-                    &context,
-                    &model_selection,
-                    &runtime_policy,
-                )
+                .recover_context(&session, &context, &model_selection, &runtime_policy)
                 .await
                 .map_err(Failure::BeforeRunning)?
             {
@@ -860,26 +854,28 @@ impl Turns {
         let mut carried_missed = false;
         if let Some(missed) = missed {
             if !missed.items.is_empty() {
-                let prepared = bridge
-                    .request(
-                        "handoffs.prepare",
-                        json!({
-                            "threadId": thread_id,
-                            "targetRunId": run_id,
-                            "fromProviderThreadIds": [context.provider_thread["id"]],
-                            "toProviderThreadId": context.provider_thread["id"],
-                            "fromProviderInstanceId": instance_id,
-                            "toProviderInstanceId": instance_id,
-                            "coveredRunOrdinals": { "from": missed.from, "to": missed.to },
-                            "strategy": "delta_since_target_last_seen",
-                            "runs": missed.runs,
-                            "items": missed.items,
-                            "createdAt": iso(Timestamp::now().as_millisecond()),
-                        }),
-                    )
-                    .await
-                    .map_err(|error| Failure::Running(error.to_string()))?;
-                handoffs.push(prepared["handoff"].clone());
+                let created_at = iso(Timestamp::now().as_millisecond());
+                let provider_thread_id_str = text(&context.provider_thread, "id");
+                let prepared = super::handoff_budget::prepare_provider_handoff(
+                    super::handoff_budget::PrepareInput {
+                        thread_id: &thread_id,
+                        source_thread_id: None,
+                        target_run_id: &run_id,
+                        transfer_type: None,
+                        transfer_id: None,
+                        from_provider_thread_ids: vec![provider_thread_id_str.to_owned()],
+                        to_provider_thread_id: provider_thread_id_str,
+                        from_provider_instance_id: &instance_id,
+                        to_provider_instance_id: &instance_id,
+                        covered_from: missed.from,
+                        covered_to: missed.to,
+                        strategy: "delta_since_target_last_seen",
+                        runs: &missed.runs,
+                        items: &missed.items,
+                        created_at: &created_at,
+                    },
+                );
+                handoffs.push(prepared.handoff);
             }
             // Missed images ride on the prompt, as history delivery is text only.
             if !compact && !slash_command {
@@ -900,32 +896,26 @@ impl Turns {
         if !handoffs.is_empty() {
             // The native context estimate only counts against a known model window, which the
             // providers own mode runs do not report.
-            let delivery = bridge
-                .request(
-                    "handoffs.deliver",
-                    json!({
-                        "sessionId": session.id,
-                        "handoffs": handoffs,
-                        "providerThread": running_thread,
-                        "modelSelection": model_selection,
-                        "cwd": context.cwd,
-                        "userText": budget_text,
-                        "attachments": attachments,
-                        "nativeContextEstimate": 0,
-                        "alreadyDeliveredItemIds": delivered_items,
-                        "deferInline": compact || slash_command,
-                    }),
-                )
-                .await;
+            let delivery = super::handoff_budget::deliver_context_handoffs(
+                session.runtime.as_ref(),
+                super::handoff_budget::DeliverInput {
+                    handoffs: &handoffs,
+                    provider_thread: &running_thread,
+                    model_selection: &model_selection,
+                    cwd: &context.cwd,
+                    user_text: &budget_text,
+                    attachments: &attachments,
+                    native_context_estimate: 0,
+                    already_delivered_item_ids: &delivered_items,
+                    defer_inline: compact || slash_command,
+                },
+                |records| self.persist_handoffs(&thread_id, &context.run, records),
+            )
+            .await;
             match delivery {
                 Ok(delivery) => {
-                    let list = |key: &str| delivery[key].as_array().cloned().unwrap_or_default();
-                    self.persist_handoffs(&thread_id, &context.run, &list("persisted"));
-                    delivered = list("delivered");
-                    delivery["context"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .clone_into(&mut delivered_context);
+                    delivered = delivery.delivered;
+                    delivered_context = delivery.context;
                 }
                 Err(error) => {
                     tracing::warn!(%error, "the kept conversation could not be handed over");
@@ -1611,20 +1601,34 @@ pub(super) fn with_sender_note(message: &Map<String, Value>, text: &str) -> Stri
     let field = |key: &str| message.get(key).and_then(Value::as_str);
     let agent = field("createdBy") == Some("agent");
     let quoted = |id: &str| serde_json::to_string(id).unwrap_or_default();
-    let note = match (agent, field("senderThreadId"), field("scheduledTaskId")) {
-        (true, Some(sender), _) => format!(
-            "[The agent in thread {} sent this message, not the user.]",
-            quoted(sender)
-        ),
-        (_, _, Some(task)) => format!(
-            "[Scheduled task {} sent this prompt, not the user typing in this chat.]",
-            quoted(task)
-        ),
-        (true, None, None) if field("creationSource") == Some("mcp") => {
-            "[This message came through the app's tools, not from the user typing in this chat.]"
-                .to_owned()
+    let linked_sender = message.get("linkedSender").and_then(Value::as_object);
+    let note = if agent
+        && let Some(linked) = linked_sender
+        && let (Some(sender), Some(env_id)) = (
+            linked.get("threadId").and_then(Value::as_str),
+            linked.get("environmentId").and_then(Value::as_str),
+        ) {
+        format!(
+            "[The agent in thread {} on linked environment {} sent this message, not the user.]",
+            quoted(sender),
+            quoted(env_id),
+        )
+    } else {
+        match (agent, field("senderThreadId"), field("scheduledTaskId")) {
+            (true, Some(sender), _) => format!(
+                "[The agent in thread {} sent this message, not the user.]",
+                quoted(sender)
+            ),
+            (_, _, Some(task)) => format!(
+                "[Scheduled task {} sent this prompt, not the user typing in this chat.]",
+                quoted(task)
+            ),
+            (true, None, None) if field("creationSource") == Some("mcp") => {
+                "[This message came through the app's tools, not from the user typing in this chat.]"
+                    .to_owned()
+            }
+            _ => return text.to_owned(),
         }
-        _ => return text.to_owned(),
     };
     if LEADING_COMMAND.is_match(text) {
         return text.to_owned();

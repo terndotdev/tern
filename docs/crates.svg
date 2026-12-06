@@ -52,7 +52,6 @@
 <path d="M1559.0,214 L1559.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-search-view → tern-search</title></path>
 <path d="M1559.0,214 C1559.0,287.0 1709.0,287.0 1709.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"><title>tern-search-view → tern-sidebar</title></path>
 <path d="M1559.0,214 C1559.0,242.0 1709.0,242.0 1709.0,270" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-search-view → tern-sidebar-interface</title></path>
-<path d="M396.5,1290 C396.5,1340.0 344.0,1340.0 344.0,1390" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-assets → tern-server-bridge</title></path>
 <path d="M396.5,1290 C396.5,1340.0 764.0,1340.0 764.0,1390" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-assets → tern-server-files</title></path>
 <path d="M396.5,1290 C396.5,1340.0 1604.0,1340.0 1604.0,1390" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-assets → tern-server-store</title></path>
 <path d="M921.5,1290 C921.5,1340.0 764.0,1340.0 764.0,1390" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-auth → tern-server-files</title></path>

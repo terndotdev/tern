@@ -52,7 +52,6 @@ import * as Stream from "effect/Stream";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { fixPath } from "#upstream/apps/server/src/os-jank.ts";
-import * as DocumentText from "#upstream/apps/server/src/provider/DocumentText.ts";
 
 import {
   type HostInput,
@@ -63,7 +62,6 @@ import {
   watchSettings,
 } from "./host.ts";
 import { checkpointMethods } from "./checkpoints.ts";
-import * as Handoffs from "./handoffs.ts";
 import { textGenerationMethods } from "./textGeneration.ts";
 import * as Providers from "./providers.ts";
 import * as Devices from "./devices.ts";
@@ -504,17 +502,6 @@ const main = async () => {
           await sourceControl?.dispose().catch(() => undefined);
           return null;
         }
-        case "document.ensureText":
-          return run(
-            Effect.gen(function* () {
-              if (typeof fields.path !== "string") {
-                return yield* Effect.fail(invalidParams("document.ensureText path", fields.path));
-              }
-              const documents = yield* DocumentText.DocumentText;
-              return { path: (yield* documents.ensure(fields.path)) ?? null };
-            }),
-            signal,
-          );
         case "mcp.address":
           if (mcp === undefined) throw new RpcError(ErrorCode.internal, "initialize first");
           return mcp.address(fields.secret);
@@ -696,12 +683,6 @@ const main = async () => {
             signal,
           );
         }
-        case "handoffs.prepare":
-          return run(Handoffs.prepare(fields), signal);
-        case "handoffs.prepareLegacyImport":
-          return run(Handoffs.prepareLegacyImport(fields), signal);
-        case "handoffs.deliver":
-          return run(Handoffs.deliver(session(fields.sessionId).runtime, fields), signal);
         case "continuation.dispatchIfCurrent": {
           // A guarded offer dispatches inside its adapter's check: Rust runs the dispatch when
           // asked back, and the answer says whether it ran.

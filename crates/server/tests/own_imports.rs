@@ -321,7 +321,14 @@ async fn differential() {
                 let rows = rows
                     .into_iter()
                     .filter(|row| !row.contains(r#""projection_name":"event-log-prune-mark""#))
-                    .map(|row| DURATION.replace_all(&row, "${1}<ms>").into_owned())
+                    .map(|row| {
+                        // Upstream's legacy import summary names its product; tern's names none.
+                        let row = row.replace(
+                            "from the previous T3 Code orchestrator.",
+                            "from the previous orchestrator.",
+                        );
+                        DURATION.replace_all(&row, "${1}<ms>").into_owned()
+                    })
                     .collect();
                 (table, rows)
             })

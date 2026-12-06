@@ -315,7 +315,6 @@ impl Own {
         self.turns
             .attach(bridge.clone(), Arc::new(adapters), adapter_events);
         self.providers.attach(bridge.clone());
-        self.assets.attach(bridge.clone());
         self.source_control.attach(bridge.clone());
         self.turns.mcp.attach(bridge.clone());
         self.devices.attach(bridge.clone());
