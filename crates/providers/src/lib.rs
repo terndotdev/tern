@@ -11,6 +11,7 @@ pub mod claude_add;
 pub mod claude_sign_in;
 pub mod claude_switch;
 pub mod claude_warning;
+pub mod google_accounts;
 pub mod model_picker;
 pub mod models;
 pub mod provider_settings;

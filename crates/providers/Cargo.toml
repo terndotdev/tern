@@ -17,6 +17,7 @@ part = "logic"
 testing = []
 
 [dependencies]
+base64.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
