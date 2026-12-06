@@ -1,0 +1,45 @@
+name: Release bundle
+
+# Builds tern.app as scripts/bundle-macos.sh ships it, in release, and verifies
+# that its bundled tern-server and provider bridge start and answer. Runs only
+# on release tags (v0.YYYYMMDD.N) rather than on PRs or main pushes (docs/ci.md).
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-bundle-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Tag caches are isolated per tag ref and cannot be reused across releases,
+  # so this job builds cleanly without saving caches that would evict main's.
+  bundle:
+    runs-on: macos-latest
+    env:
+      TERN_UPSTREAM_DIR: ${{ github.workspace }}/upstream
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.14.0
+      - run: |
+          ./scripts/fetch-upstream.sh
+          cd upstream
+          pnpm install --frozen-lockfile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      - run: ./scripts/bundle-macos.sh
+        env:
+          TERN_SIGN_IDENTITY: "-"
+      - run: |
+          app=target/release/tern.app
+          node scripts/smoke-server.mjs "$app/Contents/MacOS/tern-server" "$app/Contents/Resources/bridge" "$RUNNER_TEMP/smoke"
