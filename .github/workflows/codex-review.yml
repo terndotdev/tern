@@ -1,0 +1,79 @@
+name: Codex review
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_dispatch:
+    inputs:
+      pull-request:
+        description: Pull request number
+        required: true
+        type: number
+
+permissions:
+  pull-requests: read
+  statuses: write
+
+jobs:
+  publish:
+    name: Publish review status
+    # Read only through the API. Never check out or run code from the PR.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request &&
+      github.event.comment.user.login == 'chatgpt-codex-connector[bot]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    concurrency:
+      group: codex-review-${{ github.event.pull_request.number || github.event.issue.number || inputs.pull-request }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const repo = context.repo;
+            const pullNumber = Number(context.payload.pull_request?.number
+              ?? context.payload.issue?.number ?? context.payload.inputs?.['pull-request']);
+            if (!Number.isSafeInteger(pullNumber) || pullNumber < 1) {
+              throw new Error('A valid pull request number is required');
+            }
+
+            const pullRequest = { ...repo, pull_number: pullNumber };
+            const { data: pr } = await github.rest.pulls.get(pullRequest);
+            if (pr.state !== 'open' || pr.draft || pr.base.ref !== 'main') return;
+
+            const head = pr.head.sha;
+            const status = {
+              ...repo, sha: head, context: 'codex-review',
+              target_url: `${pr.html_url}#issuecomment-new`,
+            };
+            await github.rest.repos.createCommitStatus({
+              ...status, state: 'pending', description: 'Waiting for a clean Codex review of this commit',
+            });
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              ...repo, issue_number: pullNumber, per_page: 100,
+            });
+            const summary = comments.findLast(comment =>
+              comment.performed_via_github_app?.slug === 'chatgpt-codex-connector'
+              && comment.user?.login === 'chatgpt-codex-connector[bot]'
+              && comment.body?.startsWith('<!-- codex-pull-request-review-summary -->')
+            );
+            // The visible Completed label can accompany findings. Read the code review verdict.
+            const snapshot = summary?.body.match(/^<!-- codex-review-state:v1 (\{[^\r\n]*\}) -->\r?$/m);
+            if (!snapshot) return;
+            const review = JSON.parse(snapshot[1]).code_review;
+            if (review?.commit_sha !== head || review.status !== 'completed'
+                || review.has_any_findings !== false || review.has_unresolved_findings !== false) return;
+
+            const { data: current } = await github.rest.pulls.get(pullRequest);
+            if (current.state !== 'open' || current.draft || current.base.ref !== 'main'
+                || current.head.sha !== head) return;
+            await github.rest.repos.createCommitStatus({
+              ...status, state: 'success', description: 'Codex found no major issues in this commit',
+              target_url: summary.html_url,
+            });

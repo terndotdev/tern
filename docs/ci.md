@@ -6,7 +6,13 @@ CI is tern's last line of defense. Whatever can break what a user installs is ca
 
 ## The required check
 
-`main` requires one status, `check`. It needs every other job, and it passes when each job the change needs passed and each job it does not need was skipped. A job that failed or was cancelled fails it. The ruleset names `check` only, so jobs can be added, split or renamed without touching the repository's settings.
+`main` requires the CI status `check`. It needs every other job in `ci.yml`, and it passes when each job the change needs passed and each job it does not need was skipped. A job that failed or was cancelled fails it. CI jobs can be added, split or renamed without changing how the ruleset refers to `check`.
+
+## Codex review status
+
+`codex-review.yml` uses GitHub Actions' built-in token to publish a separate `codex-review` status for the head commit of an open pull request targeting `main`. The workflow reads the versioned review state in the ChatGPT Codex Connector's summary. The status stays pending until the summary records a completed code review with no findings for the full head SHA. A PR-level reaction can outlast the reviewed commit.
+
+Enable automatic code review for the repository in Codex settings. Select the trigger that reviews each push, or request a review of new commits with `@codex review`. After the workflow reaches `main`, use **Run workflow** with an open PR number to initialize its status if needed. Verify that the status changes from pending to success on a clean review, then add `codex-review` to the `main` ruleset's required statuses alongside `check`.
 
 ## Jobs
 
