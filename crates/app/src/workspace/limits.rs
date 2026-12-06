@@ -305,6 +305,62 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether any connected server on this Mac runs Google through the local
+    /// `agy` CLI, so the Keychain sign-in watch needs to poll.
+    pub(super) fn has_local_google_cli(&self) -> bool {
+        use tern_providers::provider_settings::{GoogleMode, google_mode};
+        self.servers.iter().any(|(key, server)| {
+            if !local_server::is_loopback(key.origin())
+                || server.status != ConnectionStatus::Connected
+            {
+                return false;
+            }
+            let Some(config) = server.config.as_ref() else {
+                return false;
+            };
+            config.providers.iter().any(|provider| {
+                provider.driver.as_deref() == Some(ANTIGRAVITY)
+                    && provider.enabled
+                    && google_mode(
+                        config
+                            .settings
+                            .provider_instances
+                            .get(&provider.instance_id),
+                    ) == GoogleMode::Existing
+            })
+        })
+    }
+
+    /// The `agy` CLI on this Mac signed in or out, or to another Google
+    /// account: recheck each enabled local-CLI Google instance on this Mac so
+    /// its status and models update at once.
+    fn google_sign_in_changed(&mut self, cx: &mut Context<Self>) {
+        use tern_providers::provider_settings::{GoogleMode, google_mode};
+        for (key, server) in self.servers.iter() {
+            if !local_server::is_loopback(key.origin())
+                || server.status != ConnectionStatus::Connected
+            {
+                continue;
+            }
+            let Some(config) = server.config.as_ref() else {
+                continue;
+            };
+            for provider in config.providers.iter().filter(|provider| {
+                provider.driver.as_deref() == Some(ANTIGRAVITY)
+                    && provider.enabled
+                    && google_mode(
+                        config
+                            .settings
+                            .provider_instances
+                            .get(&provider.instance_id),
+                    ) == GoogleMode::Existing
+            }) {
+                server.backend.recheck_sign_in(provider.instance_id.clone());
+            }
+        }
+        cx.notify();
+    }
+
     /// Asks the active server to read every provider's limits again.
     pub(super) fn refresh_limits(&mut self, cx: &mut Context<Self>) {
         if let Some(server) = self.servers.active_mut() {
@@ -605,6 +661,8 @@ fn debug_reset() -> Option<String> {
 
 /// The driver of Claude Code providers.
 const CLAUDE: &str = "claudeAgent";
+/// The driver of Google (Antigravity) providers.
+const ANTIGRAVITY: &str = "antigravity";
 
 /// Looks every couple of seconds at the Claude Code CLI's account on this
 /// Mac, off the UI thread, and tells the workspace when it changes.
@@ -636,6 +694,45 @@ pub(super) fn watch_claude_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
                 this.claude_signed_in(signed_in, cx);
                 if changed {
                     this.claude_sign_in_changed(cx);
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// Looks every couple of seconds at `agy`'s Keychain sign-in on this Mac
+/// while a connected local server has Google on in local CLI mode, and tells
+/// the workspace when the signed-in Google account changes.
+pub(super) fn watch_google_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
+    use tern_providers::google_accounts::{self, SignInWatch};
+    cx.spawn(async move |this, cx| {
+        let Some(cli) = crate::google_accounts::Cli::here() else {
+            return;
+        };
+        let mut watch = SignInWatch::default();
+        loop {
+            cx.background_executor().timer(google_accounts::POLL).await;
+            let active = this
+                .read_with(cx, |this, _| this.has_local_google_cli())
+                .unwrap_or(false);
+            if !active {
+                continue;
+            }
+            let cli = cli.clone();
+            let (back, changed) = cx
+                .background_spawn(async move {
+                    let account = cli.identity().map(|identity| identity.id);
+                    let changed = watch.changed(account);
+                    (watch, changed)
+                })
+                .await;
+            watch = back;
+            let alive = this.update(cx, |this, cx| {
+                if changed {
+                    this.google_sign_in_changed(cx);
                 }
             });
             if alive.is_err() {

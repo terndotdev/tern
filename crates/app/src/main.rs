@@ -1,6 +1,7 @@
 mod app_nap;
 mod claude_accounts;
 mod claude_switch_log;
+mod google_accounts;
 mod keybindings;
 mod keymap;
 mod l10n;
