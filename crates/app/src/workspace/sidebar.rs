@@ -548,8 +548,7 @@ impl Workspace {
                         models::short_name(&model.name, model.short_name.as_deref(), Some(driver))
                     },
                 );
-            let mark =
-                tern_providers_view::usage::provider_icon(Some(driver), 12., cx).into_any_element();
+            let mark = tern_providers_view::usage::provider_icon(Some(driver), 12., cx);
             Some((mark, model))
         });
         let named_instance = provider
@@ -1081,10 +1080,7 @@ impl Workspace {
                 thread,
                 project,
                 machine,
-                agent: &|cx| {
-                    tern_providers_view::usage::provider_icon(driver.as_deref(), 12., cx)
-                        .into_any_element()
-                },
+                agent: &|cx| tern_providers_view::usage::provider_icon(driver.as_deref(), 12., cx),
                 settings: &prefs.sidebar,
                 grouped,
                 working,

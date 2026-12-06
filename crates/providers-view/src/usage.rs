@@ -1,28 +1,53 @@
 //! A provider's usage: its mark, a window's meter and share used, and a
 //! window's row in its details.
 
+use std::sync::{Arc, OnceLock};
+
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::usage_limits::UsageWindow;
 use tern_providers::usage_limits::{self, Status};
 
+const ANTIGRAVITY_PNG: &[u8] = include_bytes!("../assets/providers/antigravity.png");
+
+fn antigravity_image() -> Arc<Image> {
+    static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
+    IMAGE
+        .get_or_init(|| {
+            Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                ANTIGRAVITY_PNG.to_vec(),
+            ))
+        })
+        .clone()
+}
+
+/// Codex's mark as an [`Icon`], for buttons whose `.icon(...)` slot takes an
+/// icon directly.
+pub(crate) fn codex_icon(size: f32, cx: &App) -> Icon {
+    Icon::default()
+        .data(include_bytes!("../assets/providers/openai.svg"))
+        .size(px(size))
+        .text_color(cx.theme().foreground)
+}
+
 /// A provider's mark: the logo upstream's web app shows for it, else a
 /// neutral glyph.
-pub fn provider_icon(driver: Option<&str>, size: f32, cx: &App) -> Icon {
+pub fn provider_icon(driver: Option<&str>, size: f32, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (svg, color): (&[u8], Hsla) = match driver {
-        Some("codex") => (
-            include_bytes!("../assets/providers/openai.svg"),
-            theme.foreground,
-        ),
+        Some("codex") => return codex_icon(size, cx).into_any_element(),
         Some("claudeAgent") => (
             include_bytes!("../assets/providers/claude.svg"),
             tern_ui::theme::claude_mark(),
         ),
-        Some("antigravity") => (
-            include_bytes!("../assets/providers/google.svg"),
-            tern_ui::theme::google_mark(),
-        ),
+        Some("antigravity") => {
+            return img(antigravity_image())
+                .size(px(size))
+                .flex_none()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element();
+        }
         Some("cursor") => (
             include_bytes!("../assets/providers/cursor.svg"),
             theme.foreground,
@@ -30,10 +55,15 @@ pub fn provider_icon(driver: Option<&str>, size: f32, cx: &App) -> Icon {
         _ => {
             return Icon::new(IconName::Bot)
                 .size(px(size))
-                .text_color(theme.muted_foreground);
+                .text_color(theme.muted_foreground)
+                .into_any_element();
         }
     };
-    Icon::default().data(svg).size(px(size)).text_color(color)
+    Icon::default()
+        .data(svg)
+        .size(px(size))
+        .text_color(color)
+        .into_any_element()
 }
 
 fn status_color(used_percent: f64, cx: &App) -> Hsla {
@@ -114,4 +144,25 @@ pub fn window_row(window: &UsageWindow, locale: tern_l10n::Locale, cx: &App) -> 
         .child(meter(window.used_percent, px(30.), cx))
         .child(percent_text(window.used_percent, cx))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::ImageFormat;
+
+    use super::antigravity_image;
+
+    #[test]
+    fn antigravity_image_is_cached_png() {
+        let first = antigravity_image();
+        let second = antigravity_image();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.format, ImageFormat::Png);
+        assert!(first.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let width = u32::from_be_bytes(first.bytes[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(first.bytes[20..24].try_into().unwrap());
+        assert_eq!((width, height), (128, 128));
+    }
 }

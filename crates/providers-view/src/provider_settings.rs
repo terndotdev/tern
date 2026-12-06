@@ -39,7 +39,7 @@ use tern_providers::provider_settings::{
 use crate::host::{self, ProvidersShown, ProvidersState, SetupState};
 use crate::prefs::Prefs;
 use crate::text::{ProviderStrings, t};
-use crate::usage::provider_icon;
+use crate::usage::{codex_icon, provider_icon};
 use tern_backend::SetupCall;
 use tern_ui::look::{self, Lucide};
 
@@ -595,7 +595,7 @@ impl ProvidersView {
                         .child(
                             Button::new("picker-continue")
                                 .primary()
-                                .icon(provider_icon(Some("codex"), 14., cx))
+                                .icon(codex_icon(14., cx))
                                 .label(pt.picker_continue)
                                 .on_click(move |_, window, cx| {
                                     let input = AuthStartInput {
@@ -1340,7 +1340,7 @@ impl ProvidersView {
                     AccountAction::SignIn if service == Service::Codex => Button::new(id)
                         .outline()
                         .small()
-                        .icon(provider_icon(Some("codex"), 14., cx))
+                        .icon(codex_icon(14., cx))
                         .label(pt.picker_continue),
                     AccountAction::SignIn => Button::new(id).outline().small().label(pt.sign_in),
                     AccountAction::RetrySignIn => {
@@ -1352,7 +1352,7 @@ impl ProvidersView {
                     AccountAction::ChooseAccount => Button::new(id)
                         .outline()
                         .small()
-                        .icon(provider_icon(Some("codex"), 14., cx))
+                        .icon(codex_icon(14., cx))
                         .label(if signed_in {
                             pt.change_account
                         } else {

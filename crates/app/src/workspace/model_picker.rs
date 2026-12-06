@@ -1596,7 +1596,7 @@ fn instance_icon(
         .map(|choice| choice.driver.as_deref());
     let initials = tern_providers::accounts::initials(name);
     if initials.is_empty() || !tern_providers::accounts::shows_badge(driver, listed) {
-        return icon.into_any_element();
+        return icon;
     }
     let theme = cx.theme();
     div()
