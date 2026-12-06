@@ -1,0 +1,16 @@
+# Security Policy
+
+## Credentials and sensitive data
+
+- Keep real API keys, access tokens, passwords, session cookies, and private keys out of source code, configuration examples, and test fixtures. Use clearly fake values in examples and fixtures. Load real credentials through the existing credential store or deployment secret mechanism.
+- Keep credentials out of logs, error messages, diagnostics, and test artifacts. If a real secret was committed or exposed, revoke or rotate it and notify the maintainers privately.
+- Use isolated data directories and fake credentials in tests. Use `TERN_KEYCHAIN=off` where the test would otherwise reach the login Keychain.
+
+## Trust boundaries
+
+- Preserve authentication and authorization when changing server routes or provider integrations. Validate caller-controlled paths and other inputs at the boundary where the code uses them to access files, run commands, or contact services.
+- Grant jobs and services only the permissions they need. A GitHub Actions job with write access must not run code supplied by a pull request.
+
+## Reporting
+
+Contact the maintainers privately with the affected version, impact, and steps to reproduce. Redact credentials and keep undisclosed vulnerabilities out of public issues and pull requests.
