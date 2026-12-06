@@ -886,10 +886,8 @@ async fn differential() {
     let scratch = scratch_dir();
     let root = scratch.join("workspace");
     workspace(&root);
-    let (upstream, upstream_server, own, own_server) =
+    let (upstream, upstream_server, _own, own_server) =
         servers(&checkout, &node, &scratch, &root).await;
-    // A notebook's text is extracted through the bridge, which takes a while to start.
-    assert!(own.assets.bridge_ready().await, "the bridge starts");
 
     let (upstream_steps, upstream_items) = script(&upstream_server, &root).await;
     let (own_steps, own_items) = script(&own_server, &root).await;

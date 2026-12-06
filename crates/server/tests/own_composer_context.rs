@@ -680,9 +680,8 @@ async fn differential() {
     let node = PathBuf::from(std::env::var("TERN_NODE").expect("TERN_NODE"));
     let scratch = scratch_dir();
     let root = scratch.join("workspace");
-    let (upstream, upstream_server, own, own_server) =
+    let (upstream, upstream_server, _own, own_server) =
         servers(&checkout, &node, &scratch, &root).await;
-    assert!(own.assets.bridge_ready().await, "the bridge starts");
 
     let upstream_steps = script(&upstream_server).await;
     let own_steps = script(&own_server).await;

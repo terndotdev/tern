@@ -102,7 +102,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-server-threads` | Server, feature | Threads and turns in own mode: thread commands, their effects, launches and settlement (`threads`), and turns from a user's message to the settled run, with steering, forks, rollback and recovery (`turns`). |
 | `tern-server-vcs` | Server, feature | Git in own mode (refs, status, checkout and the `git` runner), the source control providers in the bridge (`source_control`), and how pull request sync and watches read a pull request (`pull_requests`). |
 | `tern-server-mcp` | Server, feature | The MCP sessions' credentials and the tools each thread is offered; the `/mcp` route, which reads `Own`, stays in `tern-server`. |
-| `tern-server-assets` | Server, feature | Uploads and their route, asset URLs and the asset route, and claiming a message's uploads for its thread. |
+| `tern-server-assets` | Server, feature | Uploads and their route, asset URLs and the asset route, claiming a message's uploads for its thread, and office/RTF/EPUB/notebook document text extraction (`document`). |
 | `tern-server-auth` | Server, feature | The credential a socket or request carries and DPoP, own mode's sessions, pairing links and tickets with the auth routes' answers (`access`), and the scope each RPC needs (`scopes`). |
 | `tern-server-command-output` | Server, feature | `subscribeCommandOutput` and the terminal emulation it renders a command's output with. |
 | `tern-server-projection` | Server, feature | The read model: the shell and its stream, thread search, turn items, repository identity and the project enrichment, the shell's RPCs (`shell_reads`), a thread's reads (`reads`), the V1 transcript import (`legacy`), a message's composer context (`composer_context`) and the thread row (`thread`). |
@@ -166,7 +166,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-server-threads` | `tern-server-bridge`, `tern-server-provider`, `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-mcp`, `tern-server-vcs` |
 | | `tern-server-vcs` | `tern-server-files`, `tern-server-bridge`, `tern-server-store`, `tern-server-projection` |
 | | `tern-server-mcp` | `tern-server-bridge`, `tern-server-store`, `tern-server-auth` |
-| | `tern-server-assets` | `tern-server-files`, `tern-server-bridge`, `tern-server-store` |
+| | `tern-server-assets` | `tern-server-files`, `tern-server-store` |
 | | `tern-server-auth` | `tern-server-files`, `tern-server-store` |
 | | `tern-server-command-output` | `tern-server-store` |
 | | `tern-server-projection` | `tern-server-files`, `tern-server-store` |
@@ -253,7 +253,7 @@ Rules:
 | `tern-server-projection` | Feature | wire, files, store | The read model: `orchestration/` but `schema.rs` (the shell and its stream, search, turn items, repository identity and the project enrichment), the shell's RPCs (`own/shell.rs`, as `shell_reads`), a thread's reads (`own/reads/`), the V1 transcript import (`own/legacy.rs`) and the thread row (`own/threads/thread.rs`); `tests/{shell,search,turn_item,identity}.rs` with `fixture_db/`, their fixtures and recorders. The writers read through it. |
 | `tern-server-command-output` | Feature | wire, store | `own/command_output/`: `subscribeCommandOutput` and its terminal emulation. |
 | `tern-server-auth` | Feature | wire, files, store | `auth/` (credentials, DPoP), `own/access/` (sessions, pairing, tickets, the auth routes' answers) and `own/scopes.rs` with `rpc-scopes.json`; `tests/auth.rs` and `tests/issuance.rs` with their fixtures and recorders. |
-| `tern-server-assets` | Feature | wire, files, bridge, store | `own/assets/`: uploads, asset URLs and their routes, claims, with `image-extensions.json`. |
+| `tern-server-assets` | Feature | wire, files, store | `own/assets/`: uploads, asset URLs and their routes, claims, with `image-extensions.json`, plus document text extraction (`document`, moved from the bridge in step 18b). |
 | `tern-server-mcp` | Feature | wire, bridge, store, auth | `own/mcp.rs` but its route: the MCP sessions' credentials and the tools offered, device tools among them. |
 | `tern-server-vcs` | Feature | wire, files, bridge, store, projection | `own/vcs/` and `own/source_control.rs`: Git in own mode, the `git` runner turns use, and the source control providers in the bridge. |
 | `tern-server-threads` | Feature | wire, bridge, provider, store, projection, assets, mcp, vcs | `own/threads/` and `own/turns/`: thread commands, effects, launches, settlement, and turns from intake to rollback. They call each other in both directions in nearly every module (about 200 references), so they share a crate, whose root names what they read beside them under `own`. |

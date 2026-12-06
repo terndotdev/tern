@@ -78,7 +78,7 @@ TAKES = {
     "own_threads::differential": 24, "own_git_actions::differential": 22,
     "own_imports::differential": 22, "own_checkpoints::differential": 21,
     "own_rollback::differential": 21, "own_switch::differential": 18, "own_usage_limits::differential": 12,
-    "own_attachments::differential": 16, "own_turns::launch_titles": 10,
+    "own_attachments::differential": 16, "own_documents::differential": 10, "own_turns::launch_titles": 10,
     "own_workspace::automatic_settlement": 10, "own_turns::idle_release": 6,
     "own_workspace::worktree_launches": 6, "own_workspace::terminals": 5,
 }

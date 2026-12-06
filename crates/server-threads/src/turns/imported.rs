@@ -5,7 +5,7 @@
 //! is decided.
 
 use rusqlite::Transaction;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use super::rollback::records;
 use crate::threads::control;
@@ -159,9 +159,6 @@ impl super::Turns {
         else {
             return Ok(None);
         };
-        let Some(bridge) = self.bridge() else {
-            return Err("the provider bridge is not running".to_owned());
-        };
         let run_id = super::ids::run(thread_id, need.ordinal);
         let target = match need.reused {
             Some(id) => id,
@@ -171,20 +168,16 @@ impl super::Turns {
                 super::ids::provider_thread(&driver, &format!("pending:{run_id}"))
             }
         };
-        let handoff = bridge
-            .request(
-                "handoffs.prepareLegacyImport",
-                json!({
-                    "threadId": thread_id,
-                    "targetRunId": run_id,
-                    "toProviderThreadId": target,
-                    "toProviderInstanceId": need.instance,
-                    "items": need.items,
-                    "createdAt": iso(jiff::Timestamp::now().as_millisecond()),
-                }),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
+        let created_at = iso(jiff::Timestamp::now().as_millisecond());
+        let item_values: Vec<Value> = need.items.into_iter().map(Value::Object).collect();
+        let handoff = super::handoff_budget::prepare_legacy_import(
+            thread_id,
+            &run_id,
+            &target,
+            &need.instance,
+            &item_values,
+            &created_at,
+        );
         Ok(Some(Prepared {
             ordinal: need.ordinal,
             target,

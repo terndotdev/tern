@@ -7651,6 +7651,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "zip",
 ]
 
 [[package]]
@@ -7658,23 +7659,26 @@ name = "tern-server-assets"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "encoding_rs",
  "futures-util",
  "http-body-util",
  "hyper",
  "jiff",
+ "quick-xml",
  "regex",
  "ring",
  "rustix",
  "serde",
  "serde_json",
  "tempfile",
- "tern-server-bridge",
  "tern-server-files",
  "tern-server-store",
  "tern-server-wire",
  "tokio",
  "tracing",
+ "unicode-width",
  "uuid",
+ "zip",
 ]
 
 [[package]]
@@ -8600,6 +8604,12 @@ dependencies = [
  "sha1",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "typenum"
@@ -10506,6 +10516,25 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "zip"
+version = "9.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
+dependencies = [
+ "constant_time_eq",
+ "crc32fast",
+ "flate2",
+ "getrandom 0.4.3",
+ "indexmap",
+ "libc",
+ "memchr",
+ "nix",
+ "typed-path",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

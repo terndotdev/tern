@@ -230,7 +230,7 @@ const providerHostLayer = (input: HostInput, feed: SettingsFeed, ask: AskServer)
         shouldRunBackgroundWork: background.shouldRunScopeWork,
         resolveAttachmentPath: (attachment) =>
           resolveAttachmentPath({ attachmentsDir: config.attachmentsDir, attachment }),
-        // The text Rust had extracted beside an attachment (`document.ensureText`).
+        // The text Rust extracted beside an attachment (`tern-server-assets`).
         resolveExtractedTextPath: (path) =>
           DocumentText.resolveExtractedTextPath(path).pipe(Effect.provide(NodeServices.layer)),
         credentials: (namespace, bindingId) =>
@@ -299,8 +299,6 @@ export const makeHostLayer = (input: HostInput, feed: SettingsFeed, ask: AskServ
     // Port discovery, which the terminals and the drivers' agents register their processes with.
     portScannerLayer,
     ProviderInstallationGate.layer,
-    // Text extraction from office documents, which Rust asks for when one is uploaded or sent.
-    DocumentText.layer,
     AntigravityInstallation.AntigravityInstallation.layer,
     CodexInstallation.CodexInstallation.layer,
     CodexManagedTokenBroker.layer,

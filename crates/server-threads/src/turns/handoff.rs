@@ -6,12 +6,10 @@
 //! The start marks the old native thread broken, asks the session for a fresh one
 //! (`ensureThread` with `forceNewNativeThread`), and records a `full_thread_summary` handoff of
 //! the kept history with its transfer and a "Recovered context" item at the run's start. Before
-//! the turn starts, the bridge fits the handoff into the turn's budget (`handoffs.deliver`) and
-//! the prompt carries it ahead of the user's text (`withInlineContext`); the handoff is recorded
-//! `pending` on the native thread, then `inline` once the provider accepted the turn.
-//!
-//! The bridge summarizes and fits the history with upstream's `ContextHandoffService` and
-//! `deliverContextHandoffs`; Rust reads the records and writes what comes back.
+//! the turn starts, [`super::handoff_budget::deliver_context_handoffs`] fits the handoff into the
+//! turn's budget and the prompt carries it ahead of the user's text (`withInlineContext`); the
+//! handoff is recorded `pending` on the native thread, then `inline` once the provider accepted
+//! the turn.
 
 use std::sync::Arc;
 
@@ -20,12 +18,12 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 
 use super::batch::Batch;
+use super::handoff_budget::{self, PrepareInput};
 use super::schemas::ordered;
 use super::start::{run_current, write_events};
 use super::write::{self, Domain, Writer};
 use super::{Session, Turns};
 use crate::threads::thread::iso;
-use tern_server_bridge::Bridge;
 
 type Record = Map<String, Value>;
 
@@ -94,7 +92,6 @@ impl Turns {
     /// handoff it starts with. `Ok(None)` when the run is no longer starting.
     pub(super) async fn recover_context(
         self: &Arc<Self>,
-        bridge: &Arc<Bridge>,
         session: &Arc<Session>,
         context: &super::start::Context,
         model_selection: &Value,
@@ -185,28 +182,27 @@ impl Turns {
         let created_at = iso(Timestamp::now().as_millisecond());
         let provider_thread_id = text(provider_thread, "id").unwrap_or_default().to_owned();
         let from_instance = provider_thread["providerInstanceId"].clone();
-        let prepared = bridge
-            .request(
-                "handoffs.prepare",
-                json!({
-                    "threadId": thread_id,
-                    "targetRunId": run_id,
-                    "transferType": "provider_resume_fallback",
-                    "fromProviderThreadIds": [provider_thread_id],
-                    "toProviderThreadId": provider_thread_id,
-                    "fromProviderInstanceId": from_instance,
-                    "toProviderInstanceId": run_instance,
-                    "coveredRunOrdinals": { "from": from, "to": (run_ordinal - 1).max(from) },
-                    "strategy": "full_thread_summary",
-                    "runs": runs,
-                    "items": items,
-                    "createdAt": created_at,
-                }),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        let handoff = prepared["handoff"].clone();
-        let transfer_id = prepared["transferId"].clone();
+        let run_values: Vec<Value> = runs.iter().cloned().map(Value::Object).collect();
+        let item_values: Vec<Value> = items.into_iter().map(Value::Object).collect();
+        let prepared = handoff_budget::prepare_provider_handoff(PrepareInput {
+            thread_id: &thread_id,
+            source_thread_id: None,
+            target_run_id: &run_id,
+            transfer_type: Some("provider_resume_fallback"),
+            transfer_id: None,
+            from_provider_thread_ids: vec![provider_thread_id.clone()],
+            to_provider_thread_id: &provider_thread_id,
+            from_provider_instance_id: from_instance.as_str().unwrap_or_default(),
+            to_provider_instance_id: run_instance.as_str().unwrap_or_default(),
+            covered_from: from,
+            covered_to: (run_ordinal - 1).max(from),
+            strategy: "full_thread_summary",
+            runs: &run_values,
+            items: &item_values,
+            created_at: &created_at,
+        });
+        let handoff = prepared.handoff;
+        let transfer_id = prepared.transfer_id;
 
         // `recoveryRecords`.
         let previous = runs.iter().rfind(|run| {

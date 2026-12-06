@@ -1,0 +1,52 @@
+[
+  {
+    "name": "sample-docx",
+    "extension": ".docx",
+    "text": "# Main Title\n\n    ## Localized Section\n\n    ### Outline Subsection\n\n      Hello\n      ‑\n      world\n      [Note: Footnote body text]\n\n      漢字(かんじ)\n      \n         ChoiceText\n\n    MergedV\tSpanTwo\n\tColB\tColC\n\tAfterSkip"
+  },
+  {
+    "name": "sample-xlsx",
+    "extension": ".xlsx",
+    "text": "## Sheet: Data 1\nLine1 Line2 _x000A_ 😀\t\tInlineVal\ntrue\t45000 [Excel numFmtId=164; format=yyyy-mm-dd; date system 1904]\tSUM(A1:B1)"
+  },
+  {
+    "name": "sample-pptx",
+    "extension": ".pptx",
+    "text": "## Slide 1\n\n        Slide One Title\n\nNotes:\n\n        Presenter notes for slide one.\n\n## Slide 2\n\n        Key\t\tValue"
+  },
+  {
+    "name": "sample-odt",
+    "extension": ".odt",
+    "text": "# ODT Heading\n\n      Collapsed spaces  kept\ttabbed REVEALED\n\n      See[1: ODT note body] and 東京(とうきょう).\n\n      Before Diagram flow after.\n\n      A1\tRep\tRep"
+  },
+  {
+    "name": "sample-ods",
+    "extension": ".ods",
+    "text": "## Sheet: Budget\nItem\t42.5 USD\t0.25 [ODF value-type=percentage]\ttrue\n2026-12-06\n2026-12-06"
+  },
+  {
+    "name": "sample-odp",
+    "extension": ".odp",
+    "text": "## Slide 1\n\n        ODP Slide One\n\nNotes:\n\n          ODP speaker note."
+  },
+  {
+    "name": "sample-rtf",
+    "extension": ".rtf",
+    "text": "Hello world—café 한글😈 UnicodeDest[Note: Note text.]\nCell1 Cell2\tCol2"
+  },
+  {
+    "name": "sample-epub",
+    "extension": ".epub",
+    "text": "## Chapter 1\n\n    # Chapter One\n\n    Text with—entities… Icon next\n\n    漢(かん) and 字(じ)\n\n    UNTIL_FOUND_VISIBLE\n\n    x\n    SpanRow\tR1C2\n\tR2C2\nFoot1\tFoot2\n\n    code  line\n\n    Item A\nItem B"
+  },
+  {
+    "name": "sample-ipynb",
+    "extension": ".ipynb",
+    "text": "## Cell 1 (markdown)\n# Notebook Title\nSummary line.\n\n## Cell 2 (code)\nfor i in range(2):\n    print(i)\n\nOutput:\nDoneing 50%\nab!\n\n**bold fallback**\nValueError: bad input\nTraceback line\n\n## Cell 3 (raw)\nraw block"
+  },
+  {
+    "name": "invalid-rtf",
+    "extension": ".rtf",
+    "text": null
+  }
+]

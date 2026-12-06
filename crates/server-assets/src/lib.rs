@@ -10,6 +10,7 @@
 //! with an answer that names them, until a client of own mode sends them.
 
 pub mod claims;
+pub mod document;
 mod files;
 pub mod http;
 pub mod media;
@@ -17,12 +18,12 @@ pub mod names;
 mod signer;
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
+use document::DocumentText;
 use signer::Signer;
-use tern_server_bridge::Bridge;
 use tern_server_files::{ServerPaths, node};
 use tern_server_wire::schema::{js_trim, utf16_len};
 
@@ -41,10 +42,6 @@ const SWEEP_INTERVAL_MS: f64 = 15.0 * 60_000.0;
 const SUPPORTED_IMAGE_TYPES: &[&str] = &["image/gif", "image/jpeg", "image/png", "image/webp"];
 const MAX_IMAGE_BYTES: i64 = 10 * 1024 * 1024;
 pub const MAX_FILE_BYTES: i64 = 50 * 1024 * 1024;
-/// The documents `DocumentText` extracts text from.
-const DOCUMENT_EXTENSIONS: &[&str] = &[
-    "docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "epub", "ipynb",
-];
 
 pub struct Assets {
     /// `userdata/attachments`.
@@ -54,8 +51,8 @@ pub struct Assets {
     paths: ServerPaths,
     home: String,
     last_sweep: Mutex<Option<f64>>,
-    /// Extracts office documents' text (`DocumentText`), once own mode runs one.
-    bridge: OnceLock<Arc<Bridge>>,
+    /// Extracts office documents' text (`DocumentText`) directly in Rust.
+    documents: DocumentText,
 }
 
 /// A failure the RPC answers, or an input its schema refuses.
@@ -198,43 +195,18 @@ impl Assets {
             paths: ServerPaths::own(base_dir, state_dir),
             home: std::env::var("HOME").unwrap_or_default(),
             last_sweep: Mutex::new(None),
-            bridge: OnceLock::new(),
+            documents: DocumentText::new(),
         })
-    }
-
-    pub fn attach(&self, bridge: Arc<Bridge>) {
-        let _ = self.bridge.set(bridge);
-    }
-
-    /// Whether the bridge that extracts documents' text runs, once it has started.
-    pub async fn bridge_ready(&self) -> bool {
-        match self.bridge.get() {
-            Some(bridge) => bridge.client().await.is_ok(),
-            None => false,
-        }
     }
 
     pub fn attachments_dir(&self) -> &str {
         &self.attachments_dir
     }
 
-    /// `DocumentText.ensure`: the text extracted beside an office document, through the bridge.
-    /// Nothing for other files, or while no bridge runs.
+    /// `DocumentText.ensure`: the text extracted beside an office document into its `.txt`
+    /// sidecar. Nothing for other files or documents that fail extraction.
     pub async fn ensure_text(&self, path: &str) -> Option<String> {
-        let extension = path.rsplit('.').next()?.to_lowercase();
-        if !DOCUMENT_EXTENSIONS.contains(&extension.as_str()) {
-            return None;
-        }
-        let sidecar = format!("{path}.txt");
-        if Path::new(&sidecar).exists() {
-            return Some(sidecar);
-        }
-        let bridge = self.bridge.get()?;
-        let answer = bridge
-            .request("document.ensureText", json!({ "path": path }))
-            .await
-            .ok()?;
-        answer.get("path")?.as_str().map(str::to_owned)
+        self.documents.ensure(path).await
     }
 
     /// Sweeps stale uploads at most every 15 minutes, as `issueAttachmentUploadUrl` does.
