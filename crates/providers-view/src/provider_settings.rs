@@ -32,8 +32,8 @@ use tern_protocol::provider_setup::{
 use tern_protocol::server::ServerProvider;
 use tern_providers::accounts as provider_accounts;
 use tern_providers::provider_settings::{
-    self as settings, AccountAction, AccountLine, AuthMethodLabel, CodexMode, InstallAction,
-    InstallLine, KnownMessage, PathCheck, Service, Status, Tone,
+    self as settings, AccountAction, AccountLine, AuthMethodLabel, CodexMode, GoogleMode,
+    GoogleVia, InstallAction, InstallLine, KnownMessage, PathCheck, Service, Status, Tone,
 };
 
 use crate::host::{self, ProvidersShown, ProvidersState, SetupState};
@@ -491,8 +491,9 @@ impl ProvidersView {
         }
     }
 
-    /// Asks before adding Google, then adds its ACP instance.
-    fn confirm_add_google(window: &mut Window, cx: &mut App) {
+    /// Asks before adding Google, then adds its default Antigravity instance:
+    /// local `agy` CLI mode on this Mac, or the server-managed runtime remotely.
+    fn confirm_add_google(local: bool, window: &mut Window, cx: &mut App) {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let pt = pt(cx);
             tern_ui::surfaces::alert(alert, cx)
@@ -502,7 +503,12 @@ impl ProvidersView {
                 .cancel_text(t(cx).cancel)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
-                    let (id, instance) = settings::google_to_add();
+                    let mode = if local {
+                        GoogleMode::Existing
+                    } else {
+                        GoogleMode::Managed
+                    };
+                    let (id, instance) = settings::google_to_add_in(mode);
                     host::save_provider_instance(id, instance, cx);
                     true
                 })
@@ -693,6 +699,11 @@ impl ProvidersView {
             _ => theme.muted_foreground,
         };
 
+        let google_mode = settings::google_mode(saved);
+        let show_via_acp = instance.via.is_some()
+            && !(service == Service::Google
+                && google_mode == GoogleMode::Existing
+                && !provider.is_some_and(settings::signs_in_through_server));
         let switch_saved = saved.cloned();
         let switch_id = id.clone();
         let switch_driver = driver.clone();
@@ -750,7 +761,7 @@ impl ProvidersView {
                                 },
                             )
                             // How Google connects, as a detail beside its status.
-                            .when(instance.via.is_some(), |this| {
+                            .when(show_via_acp, |this| {
                                 this.child(
                                     div()
                                         .flex_none()
@@ -826,7 +837,14 @@ impl ProvidersView {
             if service == Service::Codex && primary {
                 rows.push(self.codex_mode_row(&id, saved, codex_mode, busy, cx));
             }
-            if settings::has_runtime(service, codex_mode) {
+            if service == Service::Google
+                && primary
+                && state.local
+                && instance.via == Some(GoogleVia::Antigravity)
+            {
+                rows.push(self.google_mode_row(&id, saved, google_mode, busy, cx));
+            }
+            if settings::shows_runtime(service, codex_mode, google_mode, provider) {
                 rows.push(
                     self.runtime_row(service, &id, provider, &setup, saved, enabled, busy, cx),
                 );
@@ -846,11 +864,13 @@ impl ProvidersView {
             rows.push(self.models_row(&id, provider, cx));
         }
         rows.extend(accounts);
-        if primary && provider_accounts::adds_instances(service) {
+        let offers_extra_instances = provider_accounts::adds_instances(service)
+            && (service != Service::Google || google_mode == GoogleMode::Managed);
+        if primary && offers_extra_instances {
             rows.push(self.add_account_row(service, state, cx));
         }
         if primary {
-            rows.push(self.path_row(service, provider, enabled, state.local, cx));
+            rows.push(self.path_row(service, provider, google_mode, enabled, state.local, cx));
         }
 
         let error = self.errors.get(&id).cloned();
@@ -989,7 +1009,10 @@ impl ProvidersView {
                     .icon(Lucide::Plus)
                     .label(pt.add_google)
                     .disabled(!state.connected)
-                    .on_click(|_, window, cx| Self::confirm_add_google(window, cx)),
+                    .on_click({
+                        let local = state.local;
+                        move |_, window, cx| Self::confirm_add_google(local, window, cx)
+                    }),
             )
             .into_any_element()
     }
@@ -1046,6 +1069,64 @@ impl ProvidersView {
         row(
             pt.codex_mode,
             help_text(pt.codex_mode_help, cx),
+            segmented.into_any_element(),
+            None,
+            cx,
+        )
+    }
+
+    fn google_mode_row(
+        &self,
+        instance: &str,
+        saved: Option<&Value>,
+        mode: GoogleMode,
+        busy: bool,
+        cx: &App,
+    ) -> AnyElement {
+        let pt = pt(cx);
+        let theme = cx.theme();
+        let options = [
+            (GoogleMode::Existing, pt.google_mode_existing),
+            (GoogleMode::Managed, pt.google_mode_managed),
+        ];
+        let segmented = h_flex()
+            .p_0p5()
+            .gap_0p5()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background.opacity(0.5))
+            .children(options.into_iter().map(|(value, label)| {
+                let chosen = value == mode;
+                let (instance, saved) = (instance.to_owned(), saved.cloned());
+                div()
+                    .id(SharedString::from(format!("google-mode-{value:?}")))
+                    .px_2p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .text_xs()
+                    .cursor_pointer()
+                    .map(|this| {
+                        if chosen {
+                            this.bg(theme.accent)
+                                .font_medium()
+                                .text_color(theme.accent_foreground)
+                        } else {
+                            this.text_color(theme.muted_foreground)
+                                .hover(|this| this.text_color(theme.foreground))
+                        }
+                    })
+                    .when(!chosen && !busy, |this| {
+                        this.on_click(move |_, _, cx| {
+                            let value = settings::with_google_mode(saved.as_ref(), value);
+                            host::save_provider_instance(&instance, value, cx);
+                        })
+                    })
+                    .child(label)
+            }));
+        row(
+            pt.google_mode,
+            help_text(pt.google_mode_help, cx),
             segmented.into_any_element(),
             None,
             cx,
@@ -1486,6 +1567,7 @@ impl ProvidersView {
         &mut self,
         service: Service,
         provider: Option<&ServerProvider>,
+        google_mode: GoogleMode,
         enabled: bool,
         local: bool,
         cx: &mut Context<Self>,
@@ -1559,9 +1641,13 @@ impl ProvidersView {
                 (_, None) => (pt.path_not_found_auto.to_owned(), theme.warning),
             },
         };
-        let help = match service.default_binary() {
-            Some(binary) => (pt.binary_path_help)(binary),
-            None => pt.runtime_path_help.to_owned(),
+        let help = if service == Service::Google && google_mode == GoogleMode::Managed {
+            pt.runtime_path_help.to_owned()
+        } else {
+            match service.default_binary() {
+                Some(binary) => (pt.binary_path_help)(binary),
+                None => pt.runtime_path_help.to_owned(),
+            }
         };
         let chosen = saved.is_some();
         let field = v_flex()
