@@ -2,7 +2,7 @@
 //! actions, the menus of its messages, links, commands and images, the image
 //! viewer, code blocks, MCP sign-ins, rewinds, the context meter, a sent
 //! message's sender and steer mark, approvals and questions, the file
-//! panel, and the notice that a file could not open. `docs/l10n.md`
+//! panel, the find bar, and the notice that a file could not open. `docs/l10n.md`
 //! governs how it reads.
 
 use gpui_kit::App;
@@ -81,6 +81,17 @@ pub struct Text {
     pub fork: &'static str,
     pub fork_tooltip: &'static str,
     pub plan: &'static str,
+
+    // Find in the conversation.
+    /// The find bar's placeholder.
+    pub find_in_thread: &'static str,
+    /// The menu item and the shortcut that open find.
+    pub menu_find_in_thread: &'static str,
+    pub find_previous: &'static str,
+    pub find_next: &'static str,
+    pub find_close: &'static str,
+    /// While the older pages load and nothing is found yet.
+    pub find_searching: &'static str,
     pub loading_output: &'static str,
     pub mcp_app_note: &'static str,
     /// The turn under way, with how long it has worked: "Working for 12s".
@@ -249,6 +260,12 @@ pub static EN: Text = Text {
     fork: "Fork",
     fork_tooltip: "Start a new thread from this answer",
     plan: "Plan",
+    find_in_thread: "Find in thread",
+    menu_find_in_thread: "Find in Thread",
+    find_previous: "Previous match",
+    find_next: "Next match",
+    find_close: "Close find",
+    find_searching: "Searching…",
     loading_output: "Loading output…",
     mcp_app_note: "This tool has an interactive view that tern can't show yet. Its result is above.",
     working_for: |duration| format!("Working for {duration}"),
@@ -398,6 +415,12 @@ pub static KO: Text = Text {
     fork: "분기",
     fork_tooltip: "이 답변에서 새 스레드 시작",
     plan: "계획",
+    find_in_thread: "스레드에서 찾기",
+    menu_find_in_thread: "스레드에서 찾기",
+    find_previous: "이전 결과",
+    find_next: "다음 결과",
+    find_close: "찾기 닫기",
+    find_searching: "찾는 중…",
     loading_output: "출력 불러오는 중…",
     mcp_app_note: "이 도구의 대화형 화면은 아직 tern에서 볼 수 없어요. 위에 결과만 보여요.",
     working_for: |duration| format!("작업 중 {duration}"),

@@ -115,6 +115,29 @@ pub fn message_surface(dark: bool) -> Hsla {
     SURFACES[usize::from(dark)]
 }
 
+/// The marks find leaves in the conversation, T3 Code's
+/// `--app-theme-search-match-*`: the fill behind every match and the text
+/// over it, then the same for the selected match.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FindMatch {
+    pub fill: Hsla,
+    pub text: Hsla,
+    pub active_fill: Hsla,
+    pub active_text: Hsla,
+}
+
+pub fn find_match(dark: bool) -> FindMatch {
+    static MATCHES: std::sync::LazyLock<[FindMatch; 2]> = std::sync::LazyLock::new(|| {
+        [LIGHT, DARK].map(|theme| FindMatch {
+            fill: read_surface(theme, "find_match"),
+            text: read_surface(theme, "find_match_text"),
+            active_fill: read_surface(theme, "find_match_active"),
+            active_text: read_surface(theme, "find_match_active_text"),
+        })
+    });
+    MATCHES[usize::from(dark)]
+}
+
 fn read_surface(theme: &str, name: &str) -> Hsla {
     let parsed = theme_entry(theme)["surfaces"][name]
         .as_str()
