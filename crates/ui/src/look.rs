@@ -53,6 +53,11 @@ pub fn message_surface(cx: &App) -> Hsla {
     crate::theme::message_surface(cx.theme().is_dark())
 }
 
+/// The marks find leaves on its matches in the conversation.
+pub fn find_match(cx: &App) -> crate::theme::FindMatch {
+    crate::theme::find_match(cx.theme().is_dark())
+}
+
 /// Sidebar rows, tabs and option rows, upstream's `rounded-md`
 /// (`--radius` less 2px).
 pub const RADIUS_MD: f32 = 6.;

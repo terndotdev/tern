@@ -260,7 +260,11 @@
         }
       },
       "surfaces": {
-        "message": "#ebebed"
+        "message": "#ebebed",
+        "find_match": "#ffde8b",
+        "find_match_text": "#21180a",
+        "find_match_active": "#eea52b",
+        "find_match_active_text": "#21180a"
       },
       "terminal": {
         "black": "#24292f",
@@ -550,7 +554,11 @@
         }
       },
       "surfaces": {
-        "message": "#1e1e1e"
+        "message": "#1e1e1e",
+        "find_match": "#8c6c1f",
+        "find_match_text": "#f5f5f5",
+        "find_match_active": "#eea52b",
+        "find_match_active_text": "#21180a"
       },
       "terminal": {
         "black": "#3b4048",

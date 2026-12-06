@@ -99,7 +99,7 @@ macro_rules! shortcut {
 
 /// Every command tern binds, in the order the settings list them, with the
 /// shortcut tern gives it. The ids are upstream's where it has the command.
-pub static SHORTCUTS: [Shortcut; 62] = [
+pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(General, "app.quit", Some("cmd-q"), None, Quit, |t| t
         .menu_quit),
     shortcut!(
@@ -154,10 +154,20 @@ pub static SHORTCUTS: [Shortcut; 62] = [
     ),
     shortcut!(Threads, "chat.new", Some("cmd-n"), None, NewThread, |t| t
         .menu_new_thread),
+    // Upstream's `mod+f`. The terminal keeps the key for itself, and the
+    // Files tab takes it for its own search box first.
+    shortcut!(
+        Threads,
+        "chat.find",
+        Some("cmd-f"),
+        None,
+        FindInThread,
+        |locale l| tern_conversation_view::text::text(l).menu_find_in_thread
+    ),
     shortcut!(
         Threads,
         "thread.find",
-        Some("cmd-f"),
+        None,
         None,
         FindThread,
         |locale l| tern_sidebar_view::text::text(l).menu_find_thread

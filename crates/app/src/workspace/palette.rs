@@ -52,6 +52,11 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
             Box::new(UndoThreadAction),
         ),
         command(
+            tern_conversation_view::text::t(cx).menu_find_in_thread,
+            t.menu_edit,
+            Box::new(FindInThread),
+        ),
+        command(
             sidebar_text(cx).menu_find_thread,
             t.menu_edit,
             Box::new(FindThread),

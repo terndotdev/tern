@@ -45,6 +45,9 @@ pub const PANE_MAX_WIDTH: f32 = 560.;
 /// How wide the file stays at least, beside the tree.
 pub const PANE_CONTENT_MIN_WIDTH: f32 = 256.;
 
+/// The key context of the Files tab, which takes Cmd-F for its own search box.
+pub const CONTEXT: &str = "FilesPanel";
+
 /// What the tab asks of the workspace.
 #[derive(Clone)]
 pub enum FilesEvent {
@@ -821,7 +824,7 @@ impl Render for FilesPanel {
         let t = t(cx);
         let root = v_flex()
             .id("files-panel")
-            .key_context("FilesPanel")
+            .key_context(CONTEXT)
             .track_focus(&self.focus)
             .size_full()
             .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)));

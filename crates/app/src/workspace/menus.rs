@@ -61,6 +61,7 @@ impl Workspace {
         &mut self,
         thread: ThreadId,
         modifiers: Modifiers,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if modifiers.platform || modifiers.shift {
@@ -79,7 +80,8 @@ impl Workspace {
             self.picked.clear();
             cx.notify();
         }
-        self.select(Some(thread), cx);
+        self.select(Some(thread.clone()), cx);
+        self.find_message_match(&thread, window, cx);
     }
 
     /// Runs one action on the picked threads it changes, then drops the pick.

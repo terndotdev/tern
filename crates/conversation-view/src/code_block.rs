@@ -27,6 +27,19 @@ const HEADER_HEIGHT: f32 = 30.;
 /// What runs a code block's shell command in a terminal of the thread.
 pub type RunCommand = Arc<dyn Fn(String, &mut Window, &mut App) + Send + Sync>;
 
+/// What find marks in a message's code blocks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodeFind {
+    pub query: SharedString,
+    /// Where each block with a match starts in the message's source.
+    pub blocks: Arc<[usize]>,
+    /// The selected match, when it is in a code block: where its block
+    /// starts and which of the block's matches it is.
+    pub active: Option<(usize, usize)>,
+    /// The navigation that selected it, while the view should scroll to it.
+    pub reveal: Option<u64>,
+}
+
 /// A code fence as parsed.
 struct Fence {
     lang: SharedString,
@@ -64,12 +77,14 @@ pub fn parse(node: &markdown_ast::Node, parse: &MarkdownParseContext<'_>) -> Opt
 
 /// The code block `node` of the message `message`. `run` runs a shell
 /// command in a terminal, given while the message has stopped streaming and
-/// the thread has a folder to run it in.
+/// the thread has a folder to run it in. `find` marks the matches of find
+/// in it.
 pub fn render(
     message: &SharedString,
     node: &MarkdownNode,
     run: Option<RunCommand>,
-    _window: &mut Window,
+    find: Option<&CodeFind>,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let Some(fence) = node.data::<Fence>() else {
@@ -80,7 +95,6 @@ pub fn render(
     let wrap = !cx
         .try_global::<Unwrapped>()
         .is_some_and(|unwrapped| unwrapped.0.contains(&key));
-    let theme = cx.theme();
     let strings = t(cx);
     let code = fence.code.clone();
     let id = SharedString::from(format!("{message}-code-{start}"));
@@ -151,7 +165,39 @@ pub fn render(
     }
     // Empty actions keep the text view from drawing the language in the
     // code's corner; the header already shows it.
-    let body = TextView::markdown(ElementId::Name(id.clone()), fenced(fence))
+    let find = find.filter(|find| find.blocks.contains(&start));
+    let body = match find {
+        Some(find) => {
+            let active = find
+                .active
+                .filter(|(block, _)| *block == start)
+                .map(|(_, at)| at);
+            let query = find.query.clone();
+            let state = crate::find_marks::marked_state(
+                SharedString::from(format!("{id}-find")),
+                &fenced(fence),
+                crate::find_marks::Marks {
+                    query: &find.query,
+                    active,
+                    reveal: find.reveal.filter(|_| active.is_some()),
+                },
+                // The view shows the code as it is, so its matches are the
+                // code's own, in order.
+                |rendered| {
+                    tern_conversation::find::occurrences(rendered.as_str(), &query)
+                        .into_iter()
+                        .map(Some)
+                        .collect()
+                },
+                window,
+                cx,
+            );
+            TextView::new(&state)
+        }
+        None => TextView::markdown(ElementId::Name(id.clone()), fenced(fence)),
+    };
+    let theme = cx.theme();
+    let body = body
         .code_block_actions(|_, _, _| div())
         .selectable(true)
         .style(gpui_kit::component::text::TextViewStyle::default().code_block(style));

@@ -163,6 +163,35 @@ impl Workspace {
         }));
     }
 
+    /// Opens find in `thread`, just opened from the sidebar, at the message
+    /// the search listed it for, as upstream's sidebar opens a message match.
+    pub(super) fn find_message_match(
+        &mut self,
+        thread: &ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let query = self.search.read(cx).value().to_string();
+        if !self
+            .found_in_messages(&query)
+            .iter()
+            .any(|listed| &listed.id == thread)
+        {
+            return;
+        }
+        let Some(found) = self
+            .message_search
+            .as_ref()
+            .and_then(|(_, matches)| matches.iter().find(|found| &found.thread_id == thread))
+        else {
+            return;
+        };
+        let find = tern_conversation::find::query_for_snippet(&found.snippet, &query);
+        let message = found.message_id.clone();
+        self.thread_view
+            .update(cx, |view, cx| view.open_find_at(find, message, window, cx));
+    }
+
     /// The threads to list for their messages under the current search.
     pub(super) fn found_in_messages(&self, query: &str) -> Vec<&ThreadShell> {
         match (&self.message_search, search::server_query(query)) {
@@ -1094,8 +1123,8 @@ impl Workspace {
         let id = thread.id.clone();
         let menu = self.thread_menu(thread, cx);
         let workspace = cx.weak_entity();
-        card.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            this.click_thread(id.clone(), event.modifiers(), cx)
+        card.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            this.click_thread(id.clone(), event.modifiers(), window, cx)
         }))
         .context_menu(move |popup, window, cx| {
             if menus::is_picked(&workspace, &menu.id, cx) {

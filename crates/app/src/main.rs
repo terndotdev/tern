@@ -50,6 +50,8 @@ gpui_kit::actions!(
         AddServer,
         /// Moves focus to the thread search.
         FindThread,
+        /// Finds text in the open thread's conversation.
+        FindInThread,
         /// Opens the thread listed above the one on screen.
         PreviousThread,
         /// Opens the thread listed below the one on screen.
@@ -205,6 +207,10 @@ pub(crate) fn set_menus(cx: &mut App) {
         Menu::new(t.menu_edit).items([
             MenuItem::action(sidebar_text(cx).undo_thread_action, UndoThreadAction),
             MenuItem::separator(),
+            MenuItem::action(
+                tern_conversation_view::text::t(cx).menu_find_in_thread,
+                FindInThread,
+            ),
             MenuItem::action(sidebar_text(cx).menu_find_thread, FindThread),
             MenuItem::action(search_text(cx).menu_find_in_project, ToggleProjectSearch),
         ]),

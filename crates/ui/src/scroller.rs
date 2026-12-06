@@ -29,6 +29,9 @@ const JUMP_BUTTON_TRANSITION: Duration = Duration::from_millis(200);
 /// keep told of every change.
 pub struct ScrollerState {
     list_state: ListState,
+    /// A row to bring `margin` below the top once the row before it is
+    /// measured, and the frames left to wait for that.
+    pending: Option<(usize, Pixels, u8)>,
 }
 
 impl ScrollerState {
@@ -45,7 +48,10 @@ impl ScrollerState {
                 let _ = weak_state.update(cx, |_, cx| cx.notify());
             });
         });
-        Self { list_state }
+        Self {
+            list_state,
+            pending: None,
+        }
     }
 
     pub fn item_count(&self) -> usize {
@@ -81,6 +87,13 @@ impl ScrollerState {
         }
         let neighbor = old_range.start.checked_sub(1);
         let touches_start = old_range.start == 0;
+        if let Some((index, margin, frames)) = self.pending {
+            if old_range.end <= index {
+                self.pending = Some((index - old_range.len() + count, margin, frames));
+            } else if old_range.start <= index {
+                self.pending = None;
+            }
+        }
         self.list_state.splice(old_range, count);
         // Every row but the last keeps room below it, and the first room
         // above it, so the rows next to the change measure again.
@@ -120,6 +133,7 @@ impl ScrollerState {
 
     /// Scrolls the row at `index` to the top, if it exists.
     pub fn scroll_to_item(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        self.pending = None;
         if index >= self.list_state.item_count() {
             return false;
         }
@@ -131,8 +145,81 @@ impl ScrollerState {
         true
     }
 
+    /// Scrolls the row at `index` to `margin` below the top, as upstream's
+    /// `scrollToIndex` with a `viewOffset`. The list cannot start above its
+    /// top row, so the row before it goes to the top first and, once it is
+    /// measured, the list scrolls into it.
+    pub fn scroll_to_item_below(&mut self, index: usize, margin: Pixels, cx: &mut Context<Self>) {
+        if index >= self.list_state.item_count() {
+            return;
+        }
+        let Some(before) = index.checked_sub(1) else {
+            self.pending = None;
+            self.scroll_to_item(index, cx);
+            return;
+        };
+        self.list_state.scroll_to(ListOffset {
+            item_ix: before,
+            offset_in_item: px(0.),
+        });
+        self.pending = Some((index, margin, 8));
+        cx.notify();
+    }
+
+    /// Whether a scroll that [`Self::scroll_to_item_below`] started has not
+    /// settled yet.
+    pub fn is_positioning(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Where the row at `index` was last laid out, if it is in view.
+    pub fn item_bounds(&self, index: usize) -> Option<Bounds<Pixels>> {
+        self.list_state.bounds_for_item(index)
+    }
+
+    /// The list's viewport on screen.
+    pub fn viewport(&self) -> Bounds<Pixels> {
+        self.list_state.viewport_bounds()
+    }
+
+    /// Finishes a scroll [`Self::scroll_to_item_below`] started, once the row
+    /// before its row is measured. Returns whether it waits for another frame.
+    fn settle(&mut self) -> bool {
+        let Some((index, margin, frames)) = self.pending else {
+            return false;
+        };
+        let before = index - 1;
+        if index >= self.list_state.item_count() {
+            self.pending = None;
+            return false;
+        }
+        match self.list_state.bounds_for_item(before) {
+            Some(bounds) => {
+                self.pending = None;
+                self.list_state.scroll_to(ListOffset {
+                    item_ix: before,
+                    offset_in_item: (bounds.size.height - margin).max(px(0.)),
+                });
+                false
+            }
+            None if frames > 0 => {
+                self.pending = Some((index, margin, frames - 1));
+                true
+            }
+            None => {
+                self.pending = None;
+                self.list_state.scroll_to(ListOffset {
+                    item_ix: index,
+                    offset_in_item: px(0.),
+                });
+                false
+            }
+        }
+    }
+
     /// Follows the newest row again and scrolls to it.
     pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
+        self.pending = None;
         self.list_state.set_follow_mode(FollowMode::Tail);
         self.list_state.scroll_to_end();
         cx.notify();
@@ -190,6 +277,11 @@ impl Styled for Scroller {
 impl RenderOnce for Scroller {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id.clone();
+        // A row brought below the top waits for the row before it to be
+        // measured, which takes a frame.
+        if self.state.update(cx, |state, _| state.settle()) {
+            window.request_animation_frame();
+        }
         let (list_state, scrolled_up) = {
             let state = self.state.read(cx);
             (state.list_state.clone(), state.is_scrolled_up())

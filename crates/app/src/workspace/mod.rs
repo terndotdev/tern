@@ -55,7 +55,7 @@ use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::thread_view::{CommandCatalog, ComposerParts, ThreadView, ThreadViewEvent};
 use crate::{
-    AddServer, CopyPullRequestNumber, FindThread, FloatScreen, NewThread, NextThread,
+    AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread, NextThread,
     OpenPullRequestInNewThread, PreviousThread, RegenerateTitle, StashChanges, SteerQueued,
     ToggleBranchPicker, ToggleChanges, ToggleDevices, ToggleDocker, ToggleModePicker,
     ToggleModelPicker, TogglePin, ToggleProjectSearch, TogglePullRequest, ToggleSettle,
@@ -888,6 +888,38 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Moves focus to the sidebar's thread search.
+    fn focus_thread_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_hidden = false;
+        self.leave_archive();
+        self.search.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// Opens find over the open thread's conversation, as upstream's
+    /// `chat.find`. A terminal and the Files tab keep the key for themselves,
+    /// and with no thread open it searches the threads instead.
+    fn find_in_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kept_by_panel = window.context_stack().iter().any(|context| {
+            context.contains(tern_terminal_view::CONTEXT)
+                || context.contains(tern_explorer_view::panel::CONTEXT)
+        });
+        if kept_by_panel {
+            cx.propagate();
+            return;
+        }
+        if self.selected.is_some()
+            && self.draft.is_none()
+            && self.settings.is_none()
+            && self.archive.is_none()
+        {
+            self.thread_view
+                .update(cx, |view, cx| view.open_find(window, cx));
+        } else {
+            self.focus_thread_search(window, cx);
+        }
+    }
+
     /// Opens a thread of any server, making its server the active one.
     pub(super) fn select_on(&mut self, thread: ServerThread, cx: &mut Context<Self>) {
         if !self.servers.is_active(&thread.server) {
@@ -1384,12 +1416,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SteerQueued, _, cx| {
                 this.thread_view.update(cx, |view, cx| view.steer_next(cx))
             }))
-            .on_action(cx.listener(|this, _: &FindThread, window, cx| {
-                this.sidebar_hidden = false;
-                this.leave_archive();
-                this.search.focus_handle(cx).focus(window, cx);
-                cx.notify();
-            }))
+            .on_action(
+                cx.listener(|this, _: &FindThread, window, cx| {
+                    this.focus_thread_search(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &FindInThread, window, cx| this.find_in_thread(window, cx)),
+            )
             // A drag on the floating player ends wherever it is let go.
             .on_drop(
                 cx.listener(|this, _: &mini_player::PlayerDrag, _, cx| this.end_player_drag(cx)),
