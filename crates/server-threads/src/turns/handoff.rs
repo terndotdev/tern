@@ -1,7 +1,8 @@
 //! Moving a turn to a fresh native session with the kept conversation handed over
 //! (`ProviderTurnStartService`: the resume decision, `prepareRecoveryHandoff`, `recoveryRecords`,
-//! and `startWithHandoffs`' delivery), for a provider that cannot truncate its conversation after
-//! a rewind kept turns (`rollback::native_session_misses_kept_turns`).
+//! and `startWithHandoffs`' delivery), when a provider cannot truncate its conversation after a
+//! rewind kept turns (`rollback::native_session_misses_kept_turns`) or when resuming an existing
+//! native session fails (`resume_failed`).
 //!
 //! The start marks the old native thread broken, asks the session for a fresh one
 //! (`ensureThread` with `forceNewNativeThread`), and records a `full_thread_summary` handoff of
@@ -50,6 +51,36 @@ pub(super) struct Recovery {
     pub item: Record,
 }
 
+/// Why the turn is moving to a fresh native session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecoveryReason {
+    NativeSessionLacksKeptTurns,
+    ResumeFailed {
+        /// The session was just opened without `initialNativeThreadId` because the stored
+        /// provider thread was already marked `"error"`, so its active native session is already
+        /// fresh and needs no forced replacement.
+        opens_fresh_session: bool,
+    },
+}
+
+impl RecoveryReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NativeSessionLacksKeptTurns => "native_session_lacks_kept_turns",
+            Self::ResumeFailed { .. } => "resume_failed",
+        }
+    }
+
+    fn force_new_native_thread(self) -> bool {
+        match self {
+            Self::NativeSessionLacksKeptTurns => true,
+            Self::ResumeFailed {
+                opens_fresh_session,
+            } => !opens_fresh_session,
+        }
+    }
+}
+
 /// What the recovery reads: the thread's runs, its context boundary and the kept history from
 /// the boundary to `run_ordinal` (`getTurnStartHistory`, less rolled back runs). Own mode refuses
 /// forked threads, so nothing is inherited.
@@ -96,6 +127,7 @@ impl Turns {
         context: &super::start::Context,
         model_selection: &Value,
         runtime_policy: &Value,
+        reason: RecoveryReason,
     ) -> Result<Option<(Record, Recovery)>, String> {
         let thread_id = text(&context.thread, "id").unwrap_or_default().to_owned();
         let run_id = text(&context.run, "id").unwrap_or_default().to_owned();
@@ -106,7 +138,7 @@ impl Turns {
         tracing::warn!(
             thread = thread_id,
             run = run_id,
-            reason = "native_session_lacks_kept_turns",
+            reason = reason.as_str(),
             "recovering provider context in a fresh native session"
         );
         // Until a replacement starts, a retry must not resume the abandoned native session.
@@ -128,6 +160,16 @@ impl Turns {
             if !self.write_if_starting(&thread_id, &run_id, &attempt_id, &mut events)? {
                 return Ok(None);
             }
+        } else {
+            let still_starting = self
+                .db
+                .read(|transaction| {
+                    run_current(transaction, &thread_id, &run_id, &attempt_id, "starting")
+                })
+                .map_err(|error| error.to_string())?;
+            if !still_starting {
+                return Ok(None);
+            }
         }
         session
             .loaded
@@ -143,8 +185,10 @@ impl Turns {
             "runtimePolicy": runtime_policy,
             "providerSessionId": session.id,
             "existingProviderThread": existing,
-            "forceNewNativeThread": true,
         });
+        if reason.force_new_native_thread() {
+            input["forceNewNativeThread"] = json!(true);
+        }
         if input["title"].is_null() {
             input
                 .as_object_mut()
@@ -160,10 +204,13 @@ impl Turns {
             .cloned()
             .unwrap_or_default();
         let native = |thread: &Record| {
-            thread
-                .get("nativeThreadRef")
-                .and_then(|reference| reference["nativeId"].as_str())
-                .map(str::to_owned)
+            let reference = thread.get("nativeThreadRef")?;
+            let native_id = reference.get("nativeId")?.as_str()?;
+            let driver = reference
+                .get("driver")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            Some((driver.to_owned(), native_id.to_owned()))
         };
         if native(&replacement).is_some() && native(&replacement) == native(provider_thread) {
             return Err("the provider returned its existing session when asked for a fresh one, so the conversation context could not be moved to a new session".into());

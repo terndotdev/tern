@@ -449,8 +449,8 @@ impl Turns {
                 }
             })
         };
-        let session = self
-            .session(
+        let (session, opened_fresh) = self
+            .open_session(
                 &thread_id,
                 &context.provider_thread,
                 &instance_id,
@@ -459,6 +459,11 @@ impl Turns {
             )
             .await
             .map_err(Failure::BeforeRunning)?;
+        let broken_native_thread = context.provider_thread["status"] == "error";
+        // Opened without the broken native id, a session that was not live starts fresh.
+        let opens_fresh_session = broken_native_thread
+            && !context.provider_thread["nativeThreadRef"].is_null()
+            && opened_fresh;
         self.mark_busy(&session);
         let (pending_handoffs, _) = self
             .db
@@ -527,9 +532,15 @@ impl Turns {
                 })
                 .map_err(|error| Failure::BeforeRunning(error.to_string()))?
         };
-        let recovery = if recovering {
+        let mut recovery = if recovering {
             match self
-                .recover_context(&session, &context, &model_selection, &runtime_policy)
+                .recover_context(
+                    &session,
+                    &context,
+                    &model_selection,
+                    &runtime_policy,
+                    super::handoff::RecoveryReason::NativeSessionLacksKeptTurns,
+                )
                 .await
                 .map_err(Failure::BeforeRunning)?
             {
@@ -543,12 +554,13 @@ impl Turns {
         // Load the provider thread into the session.
         let provider_thread_id = text(&context.provider_thread, "id").to_owned();
         let wanted = load_key(&context.provider_thread, &model_selection, &runtime_policy);
-        let already_loaded = session
-            .loaded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&thread_id)
-            == Some(&wanted);
+        let already_loaded = !broken_native_thread
+            && session
+                .loaded
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&thread_id)
+                == Some(&wanted);
         let loaded = if let Some((replacement, _)) = &recovery {
             replacement.clone()
         } else if already_loaded {
@@ -577,7 +589,7 @@ impl Turns {
                 .cloned()
                 .unwrap_or_default()
         } else {
-            session
+            match session
                 .runtime
                 .run(
                     Operation::ResumeThread,
@@ -589,10 +601,31 @@ impl Turns {
                     }),
                 )
                 .await
-                .map_err(|error| Failure::BeforeRunning(error.to_string()))?
-                .as_object()
-                .cloned()
-                .unwrap_or_default()
+            {
+                Ok(resumed) => resumed.as_object().cloned().unwrap_or_default(),
+                Err(error) if should_recover_resume_failure(&error) => {
+                    match self
+                        .recover_context(
+                            &session,
+                            &context,
+                            &model_selection,
+                            &runtime_policy,
+                            super::handoff::RecoveryReason::ResumeFailed {
+                                opens_fresh_session,
+                            },
+                        )
+                        .await
+                        .map_err(Failure::BeforeRunning)?
+                    {
+                        Some((replacement, recovered)) => {
+                            recovery = Some((replacement.clone(), recovered));
+                            replacement
+                        }
+                        None => return Ok(false),
+                    }
+                }
+                Err(error) => return Err(Failure::BeforeRunning(error.to_string())),
+            }
         };
         session
             .loaded
@@ -1021,6 +1054,27 @@ impl Turns {
         model_selection: &Value,
         runtime_policy: &Value,
     ) -> Result<Arc<Session>, String> {
+        self.open_session(
+            thread_id,
+            provider_thread,
+            instance_id,
+            model_selection,
+            runtime_policy,
+        )
+        .await
+        .map(|(session, _)| session)
+    }
+
+    /// Like [`Self::session`], also reporting whether a new session was opened (`true`) or a live
+    /// one was reused (`false`).
+    async fn open_session(
+        &self,
+        thread_id: &str,
+        provider_thread: &Map<String, Value>,
+        instance_id: &str,
+        model_selection: &Value,
+        runtime_policy: &Value,
+    ) -> Result<(Arc<Session>, bool), String> {
         let thread_id = thread_id.to_owned();
         let mut sessions = self.sessions.lock().await;
         // The provider thread's session, or with none named, the thread's on the instance.
@@ -1035,7 +1089,7 @@ impl Turns {
             && session.instance_id == instance_id
         {
             self.mcp.touch(&thread_id);
-            return Ok(session.clone());
+            return Ok((session.clone(), false));
         }
         // `prepareMcpSession`: a credential for T3's tools and the user's own MCP servers, which
         // the adapter reads as the session opens.
@@ -1143,7 +1197,7 @@ impl Turns {
             })
             .map_err(|error: rusqlite::Error| error.to_string())?;
         sessions.insert(session_id, session.clone());
-        Ok(session)
+        Ok((session, true))
     }
 
     /// What a thread's MCP session is prepared from: its project, its tool overrides and
@@ -1315,6 +1369,44 @@ fn failure(message: &str) -> Value {
 fn described(error: &AdapterError) -> Option<Value> {
     let failure = error.data()?.get("providerFailure")?;
     failure.is_object().then(|| failure.clone())
+}
+
+/// Whether a failed `ResumeThread` should recover in a fresh native session instead of failing the
+/// turn. Another process owning the native thread (`ProviderAdapterThreadInUseError`), an
+/// unresponsive provider whose outcome is unknown (`outcomeUnknown`), a cancelled call, or a lost
+/// bridge must not replace the session or mark the native thread broken.
+fn should_recover_resume_failure(error: &AdapterError) -> bool {
+    let AdapterError::Failed(failure) = error else {
+        return false;
+    };
+    if failure.code != tern_server_bridge::RpcError::FAILED {
+        return false;
+    }
+    if error.tag() == Some(tern_server_provider::error::THREAD_IN_USE) {
+        return false;
+    }
+    !error.data().is_some_and(outcome_unknown)
+}
+
+/// `outcomeUnknown`: the provider may have acted on a request it never answered, so a replacement
+/// session would split the conversation.
+fn outcome_unknown(value: &Value) -> bool {
+    if value.get("outcomeUnknown") == Some(&Value::Bool(true)) {
+        return true;
+    }
+    if value.get("_tag").and_then(Value::as_str) == Some("CodexAppServerUnresponsiveError") {
+        return true;
+    }
+    if value
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|name| {
+            name == "CodexAppServerUnresponsiveError" || name == "(CodexAppServerUnresponsiveError)"
+        })
+    {
+        return true;
+    }
+    value.get("cause").is_some_and(outcome_unknown)
 }
 
 /// `ProviderResumeUnsupportedError`.
@@ -1742,4 +1834,649 @@ fn measured_usage(
         .flatten();
     let earlier = earlier.and_then(|selection| serde_json::from_str(&selection).ok());
     Ok((measured, earlier))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use tern_server_bridge::{Bridge, Command, NoRequests, Options, RpcError};
+    use tern_server_provider::{Answer, Opened, ProviderAdapter, Registry, SessionRuntime};
+
+    use super::*;
+    use crate::db::Database;
+    use crate::reads::Viewers;
+    use crate::settings::Settings;
+
+    fn rpc_failed(message: &str, data: Option<Value>) -> AdapterError {
+        let mut error = RpcError::new(RpcError::FAILED, message);
+        error.data = data;
+        AdapterError::Failed(error)
+    }
+
+    #[test]
+    fn resume_failure_recovery_classification() {
+        assert!(should_recover_resume_failure(&rpc_failed(
+            "Failed to resume antigravity provider thread pt-1.",
+            Some(json!({
+                "_tag": "ProviderAdapterResumeThreadError",
+                "driver": "antigravity",
+                "providerSessionId": "s-1",
+                "providerThreadId": "pt-1",
+            })),
+        )));
+        assert!(!should_recover_resume_failure(&rpc_failed(
+            "thread in use",
+            Some(json!({
+                "_tag": tern_server_provider::error::THREAD_IN_USE,
+                "driver": "codex",
+                "providerThreadId": "pt-1",
+                "detail": "thread in use",
+            })),
+        )));
+        assert!(!should_recover_resume_failure(&rpc_failed(
+            "Failed to resume codex provider thread pt-1.",
+            Some(json!({
+                "_tag": "ProviderAdapterResumeThreadError",
+                "outcomeUnknown": true,
+            })),
+        )));
+        assert!(!should_recover_resume_failure(&rpc_failed(
+            "Failed to resume codex provider thread pt-1.",
+            Some(json!({
+                "_tag": "ProviderAdapterResumeThreadError",
+                "cause": { "_tag": "CodexAppServerUnresponsiveError", "method": "thread/resume" },
+            })),
+        )));
+        assert!(!should_recover_resume_failure(&rpc_failed(
+            "Failed to resume codex provider thread pt-1.",
+            Some(json!({
+                "_tag": "ProviderAdapterResumeThreadError",
+                "cause": { "name": "(CodexAppServerUnresponsiveError)", "message": "timed out" },
+            })),
+        )));
+        assert!(!should_recover_resume_failure(&AdapterError::Failed(
+            RpcError::new(RpcError::CANCELLED, "interrupted"),
+        )));
+        assert!(!should_recover_resume_failure(&AdapterError::Failed(
+            RpcError::new(RpcError::INTERNAL, "defect"),
+        )));
+        assert!(!should_recover_resume_failure(&AdapterError::Closed));
+        assert!(!should_recover_resume_failure(&AdapterError::Unavailable(
+            "bridge stopped".into(),
+        )));
+    }
+
+    struct FakeSession {
+        id: String,
+        opened: Opened,
+        resume_error: AdapterError,
+        new_native_id: String,
+        calls: Arc<Mutex<Vec<(Operation, Value)>>>,
+    }
+
+    impl SessionRuntime for FakeSession {
+        fn adapter(&self) -> &'static str {
+            "fake"
+        }
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn opened(&self) -> &Opened {
+            &self.opened
+        }
+        fn supports(&self, operation: Operation) -> bool {
+            operation.required()
+        }
+        fn run(&self, operation: Operation, input: Value) -> Answer {
+            self.calls.lock().unwrap().push((operation, input.clone()));
+            match operation {
+                Operation::ResumeThread => {
+                    let error = self.resume_error.clone();
+                    Box::pin(async move { Err(error) })
+                }
+                Operation::EnsureThread => {
+                    let native_id = self.new_native_id.clone();
+                    let session_id = self.id.clone();
+                    let existing = input["existingProviderThread"].clone();
+                    let mut thread = existing.as_object().cloned().unwrap_or_default();
+                    thread.insert("providerSessionId".into(), json!(session_id));
+                    thread.insert(
+                        "nativeThreadRef".into(),
+                        json!({
+                            "driver": "antigravity",
+                            "nativeId": native_id,
+                            "strength": "strong",
+                        }),
+                    );
+                    thread.insert("status".into(), json!("idle"));
+                    Box::pin(async move { Ok(Value::Object(thread)) })
+                }
+                Operation::StartTurn => Box::pin(async { Ok(Value::Null) }),
+                _ => Box::pin(async { Err(AdapterError::Closed) }),
+            }
+        }
+        fn context_window(&self, _: Value) -> Answer {
+            Box::pin(async { Ok(json!({ "window": null, "reuse": false })) })
+        }
+        fn close(&self) -> Answer<()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct FakeAdapter {
+        resume_error: AdapterError,
+        new_native_id: String,
+        open_inputs: Arc<Mutex<Vec<Value>>>,
+        calls: Arc<Mutex<Vec<(Operation, Value)>>>,
+    }
+
+    impl ProviderAdapter for FakeAdapter {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+        fn capabilities(&self, _: &str) -> Answer {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn try_handle_prompt_command(&self, _: Value) -> Answer {
+            Box::pin(async { Ok(json!({ "handled": false })) })
+        }
+        fn open_session(&self, _: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
+            self.open_inputs.lock().unwrap().push(input.clone());
+            let id = input["providerSessionId"]
+                .as_str()
+                .unwrap_or("s-1")
+                .to_owned();
+            let opened = Opened {
+                provider_session: json!({
+                    "id": id,
+                    "driver": "antigravity",
+                    "providerInstanceId": "antigravity",
+                    "threadId": input["threadId"],
+                    "status": "ready",
+                    "capabilities": {},
+                    "extensionStatuses": [],
+                    "createdAt": "2026-12-06T00:00:00.000Z",
+                    "updatedAt": "2026-12-06T00:00:00.000Z",
+                    "lastError": null,
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+                can_resume_after_restart: true,
+                background_tasks_end_with_process: false,
+            };
+            let runtime: Arc<dyn SessionRuntime> = Arc::new(FakeSession {
+                id,
+                opened,
+                resume_error: self.resume_error.clone(),
+                new_native_id: self.new_native_id.clone(),
+                calls: self.calls.clone(),
+            });
+            Box::pin(async move { Ok(runtime) })
+        }
+    }
+
+    struct Harness {
+        _dir: tempfile::TempDir,
+        db: Arc<Database>,
+        turns: Arc<Turns>,
+        open_inputs: Arc<Mutex<Vec<Value>>>,
+        calls: Arc<Mutex<Vec<(Operation, Value)>>>,
+    }
+
+    fn setup(provider_thread_status: &str, resume_error: AdapterError) -> Harness {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(dir.path()).unwrap());
+        let settings = Settings::open(dir.path().join("settings.json"));
+        let viewers = Arc::new(Viewers::default());
+        let turns = Turns::new(db.clone(), settings, viewers);
+        let (bridge, _bridge_events) = Bridge::new(Options::new(
+            Command::new("/usr/bin/true"),
+            Arc::new(NoRequests),
+        ));
+        let open_inputs = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let adapter: Arc<dyn ProviderAdapter> = Arc::new(FakeAdapter {
+            resume_error,
+            new_native_id: "new-native".into(),
+            open_inputs: open_inputs.clone(),
+            calls: calls.clone(),
+        });
+        let registry = Arc::new(Registry::new(adapter));
+        let (_tx, rx) = tokio::sync::mpsc::channel(1);
+        turns.attach(bridge, registry, rx);
+
+        let at = "2026-12-06T00:00:00.000Z";
+        let thread = json!({
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "t-1",
+            "projectId": "p-1",
+            "title": "Antigravity thread",
+            "providerInstanceId": "antigravity",
+            "modelSelection": { "instanceId": "antigravity", "model": "default" },
+            "runtimeMode": "full-access",
+            "interactionMode": "default",
+            "branch": null,
+            "worktreePath": null,
+            "pullRequests": [],
+            "activeProviderThreadId": "pt-1",
+            "lineage": {
+                "parentThreadId": null,
+                "relationshipToParent": null,
+                "rootThreadId": "t-1",
+                "sideChat": true,
+            },
+            "forkedFrom": null,
+            "createdAt": at,
+            "updatedAt": at,
+            "archivedAt": null,
+            "settledOverride": null,
+            "settledAt": null,
+            "snoozedUntil": null,
+            "snoozedAt": null,
+            "lastVisitedAt": null,
+            "deletedAt": null,
+        });
+        let provider_thread = json!({
+            "id": "pt-1",
+            "driver": "antigravity",
+            "providerInstanceId": "antigravity",
+            "providerSessionId": "s-1",
+            "appThreadId": "t-1",
+            "ownerNodeId": null,
+            "nativeThreadRef": {
+                "driver": "antigravity",
+                "nativeId": "old-native",
+                "strength": "strong",
+            },
+            "nativeConversationHeadRef": null,
+            "status": provider_thread_status,
+            "firstRunOrdinal": 1,
+            "lastRunOrdinal": 1,
+            "handoffIds": [],
+            "forkedFrom": null,
+            "pendingBackgroundTasks": [],
+            "contextUsage": null,
+            "nativeMetadata": null,
+            "goal": null,
+            "createdAt": at,
+            "updatedAt": at,
+        });
+        let prior_run = json!({
+            "id": "run-1",
+            "threadId": "t-1",
+            "ordinal": 1,
+            "providerInstanceId": "antigravity",
+            "modelSelection": { "instanceId": "antigravity", "model": "default" },
+            "providerThreadId": "pt-1",
+            "userMessageId": "m-1",
+            "rootNodeId": "node-1",
+            "activeAttemptId": "att-1",
+            "status": "completed",
+            "queuePosition": null,
+            "requestedAt": at,
+            "startedAt": at,
+            "completedAt": at,
+            "checkpointId": null,
+            "contextHandoffId": null,
+        });
+        let prior_item = json!({
+            "id": "item-1",
+            "threadId": "t-1",
+            "runId": "run-1",
+            "nodeId": "node-1",
+            "providerThreadId": "pt-1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1,
+            "status": "completed",
+            "title": null,
+            "startedAt": at,
+            "completedAt": at,
+            "updatedAt": at,
+            "type": "user_message",
+            "messageId": "m-1",
+            "text": "Earlier user prompt",
+            "attachments": [],
+        });
+        let starting_run = json!({
+            "id": "run-2",
+            "threadId": "t-1",
+            "ordinal": 2,
+            "providerInstanceId": "antigravity",
+            "modelSelection": { "instanceId": "antigravity", "model": "default" },
+            "providerThreadId": "pt-1",
+            "userMessageId": "m-2",
+            "rootNodeId": "node-2",
+            "activeAttemptId": "att-2",
+            "status": "starting",
+            "queuePosition": null,
+            "requestedAt": at,
+            "startedAt": null,
+            "completedAt": null,
+            "checkpointId": null,
+            "contextHandoffId": null,
+        });
+        let attempt = json!({
+            "id": "att-2",
+            "runId": "run-2",
+            "attemptOrdinal": 1,
+            "rootNodeId": "node-2",
+            "providerInstanceId": "antigravity",
+            "providerThreadId": "pt-1",
+            "providerTurnId": null,
+            "reason": "initial",
+            "status": "pending",
+            "startedAt": null,
+            "completedAt": null,
+        });
+        let root_node = json!({
+            "id": "node-2",
+            "threadId": "t-1",
+            "runId": "run-2",
+            "parentNodeId": null,
+            "rootNodeId": "node-2",
+            "kind": "root",
+            "providerInstanceId": "antigravity",
+            "providerThreadId": "pt-1",
+            "providerTurnId": null,
+            "checkpointScopeId": "scope-1",
+            "status": "pending",
+            "startedAt": null,
+            "completedAt": null,
+        });
+        let scope = json!({
+            "id": "scope-1",
+            "threadId": "t-1",
+            "cwd": dir.path().display().to_string(),
+            "createdAt": at,
+            "updatedAt": at,
+        });
+        let message = json!({
+            "id": "m-2",
+            "threadId": "t-1",
+            "role": "user",
+            "text": "Follow up message",
+            "attachments": [],
+            "createdBy": "user",
+            "creationSource": "web",
+            "createdAt": at,
+            "updatedAt": at,
+        });
+        db.write(|tx| {
+            thread::write(tx, thread.as_object().unwrap())?;
+            tx.execute(
+                "INSERT INTO orchestration_v2_projection_provider_threads \
+                 (provider_thread_id, thread_id, provider, provider_session_id, owner_node_id, \
+                  status, updated_at, payload_json, provider_instance_id) \
+                 VALUES ('pt-1', 't-1', 'antigravity', 's-1', NULL, ?1, ?2, ?3, 'antigravity')",
+                rusqlite::params![provider_thread_status, at, provider_thread.to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO orchestration_v2_projection_runs \
+                 (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, \
+                  payload_json, provider_instance_id) \
+                 VALUES ('run-1', 't-1', 1, 'antigravity', 'completed', ?1, ?1, ?2, 'antigravity')",
+                rusqlite::params![at, prior_run.to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO orchestration_v2_projection_turn_items \
+                 (turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id, \
+                  parent_item_id, type, status, ordinal, updated_at, payload_json) \
+                 VALUES ('item-1', 't-1', 'run-1', 'node-1', 'pt-1', NULL, NULL, \
+                         'user_message', 'completed', 1, ?1, ?2)",
+                rusqlite::params![at, prior_item.to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO orchestration_v2_projection_runs \
+                 (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, \
+                  payload_json, provider_instance_id) \
+                 VALUES ('run-2', 't-1', 2, 'antigravity', 'starting', ?1, NULL, ?2, 'antigravity')",
+                rusqlite::params![at, starting_run.to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO orchestration_v2_projection_run_attempts \
+                 (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, \
+                  provider_instance_id, provider_thread_id, provider_turn_id, status, payload_json) \
+                 VALUES ('att-2', 't-1', 'run-2', 1, 'node-2', 'antigravity', 'antigravity', \
+                         'pt-1', NULL, 'pending', ?1)",
+                [attempt.to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO orchestration_v2_projection_nodes \
+                 (node_id, thread_id, run_id, parent_node_id, root_node_id, kind, status, \
+                  provider_thread_id, provider_turn_id, started_at, completed_at, payload_json) \
+                 VALUES ('node-2', 't-1', 'run-2', NULL, 'node-2', 'root', 'pending', \
+                         'pt-1', NULL, NULL, NULL, ?1)",
+                [root_node.to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO orchestration_v2_projection_checkpoint_scopes \
+                 (scope_id, thread_id, run_id, node_id, provider_thread_id, kind, \
+                  ordinal_within_parent, advances_app_run_count, created_at, payload_json) \
+                 VALUES ('scope-1', 't-1', 'run-1', 'node-1', 'pt-1', 'root', 0, 1, ?1, ?2)",
+                rusqlite::params![at, scope.to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO orchestration_v2_projection_messages \
+                 (message_id, thread_id, run_id, node_id, role, streaming, created_at, \
+                  updated_at, payload_json, search_text) \
+                 VALUES ('m-2', 't-1', 'run-2', 'node-2', 'user', 0, ?1, ?1, ?2, \
+                         'Follow up message')",
+                rusqlite::params![at, message.to_string()],
+            )?;
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+
+        Harness {
+            _dir: dir,
+            db,
+            turns,
+            open_inputs,
+            calls,
+        }
+    }
+
+    fn stored_provider_thread(db: &Database) -> Value {
+        db.read(|tx| {
+            let raw: String = tx.query_row(
+                "SELECT payload_json FROM orchestration_v2_projection_provider_threads \
+                 WHERE provider_thread_id = 'pt-1'",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok::<_, rusqlite::Error>(serde_json::from_str(&raw).unwrap())
+        })
+        .unwrap()
+    }
+
+    fn stored_run_status(db: &Database) -> String {
+        db.read(|tx| {
+            tx.query_row(
+                "SELECT status FROM orchestration_v2_projection_runs WHERE run_id = 'run-2'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn resume_failure_recovers_in_fresh_native_session() {
+        let harness = setup(
+            "idle",
+            rpc_failed(
+                "Failed to resume antigravity provider thread pt-1.",
+                Some(json!({ "_tag": "ProviderAdapterResumeThreadError" })),
+            ),
+        );
+
+        harness.turns.start("t-1", "run-2").await.unwrap();
+
+        let calls = harness.calls.lock().unwrap().clone();
+        assert_eq!(calls[0].0, Operation::ResumeThread);
+        assert_eq!(calls[1].0, Operation::EnsureThread);
+        assert_eq!(calls[1].1["forceNewNativeThread"], json!(true));
+        assert!(calls[1].1["existingProviderThread"]["nativeThreadRef"].is_null());
+        assert_eq!(calls[2].0, Operation::StartTurn);
+        let prompt = calls[2].1["message"]["text"].as_str().unwrap();
+        assert!(
+            prompt.contains("Earlier user prompt"),
+            "prompt was: {prompt}"
+        );
+        assert!(prompt.contains("Follow up message"), "prompt was: {prompt}");
+
+        let pt = stored_provider_thread(&harness.db);
+        assert_eq!(pt["status"], "active");
+        assert_eq!(pt["nativeThreadRef"]["nativeId"], "new-native");
+        assert_eq!(stored_run_status(&harness.db), "running");
+
+        let recovered_items: i64 = harness
+            .db
+            .read(|tx| {
+                tx.query_row(
+                    "SELECT COUNT(*) FROM orchestration_v2_projection_turn_items \
+                     WHERE run_id = 'run-2' AND type = 'handoff'",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(recovered_items, 1);
+    }
+
+    #[tokio::test]
+    async fn broken_provider_thread_on_fresh_session_adopts_fresh_session_without_force_replace() {
+        let harness = setup(
+            "error",
+            rpc_failed(
+                "Failed to resume antigravity provider thread pt-1.",
+                Some(json!({ "_tag": "ProviderAdapterResumeThreadError" })),
+            ),
+        );
+
+        harness.turns.start("t-1", "run-2").await.unwrap();
+
+        let open_inputs = harness.open_inputs.lock().unwrap().clone();
+        assert!(open_inputs[0].get("initialNativeThreadId").is_none());
+
+        let calls = harness.calls.lock().unwrap().clone();
+        assert_eq!(calls[0].0, Operation::ResumeThread);
+        assert_eq!(calls[1].0, Operation::EnsureThread);
+        assert!(calls[1].1.get("forceNewNativeThread").is_none());
+        assert_eq!(calls[2].0, Operation::StartTurn);
+
+        let pt = stored_provider_thread(&harness.db);
+        assert_eq!(pt["status"], "active");
+        assert_eq!(pt["nativeThreadRef"]["nativeId"], "new-native");
+    }
+
+    #[tokio::test]
+    async fn broken_provider_thread_on_live_session_ignores_stale_loaded_cache() {
+        let harness = setup(
+            "error",
+            rpc_failed(
+                "Failed to resume antigravity provider thread pt-1.",
+                Some(json!({ "_tag": "ProviderAdapterResumeThreadError" })),
+            ),
+        );
+        // Pre-populate a live session with the broken thread still recorded in `loaded`.
+        let context = harness
+            .db
+            .read(|tx| read(tx, "t-1", "run-2"))
+            .unwrap()
+            .unwrap();
+        let runtime_policy = json!({
+            "runtimeMode": context.thread["runtimeMode"],
+            "interactionMode": context.thread["interactionMode"],
+            "cwd": context.cwd,
+        });
+        let session = harness
+            .turns
+            .session(
+                "t-1",
+                &context.provider_thread,
+                "antigravity",
+                &context.run["modelSelection"],
+                &runtime_policy,
+            )
+            .await
+            .unwrap();
+        session.loaded.lock().unwrap().insert(
+            "t-1".into(),
+            load_key(
+                &context.provider_thread,
+                &context.run["modelSelection"],
+                &runtime_policy,
+            ),
+        );
+
+        harness.turns.start("t-1", "run-2").await.unwrap();
+
+        let calls = harness.calls.lock().unwrap().clone();
+        assert_eq!(calls[0].0, Operation::ResumeThread);
+        assert_eq!(calls[1].0, Operation::EnsureThread);
+        assert_eq!(calls[1].1["forceNewNativeThread"], json!(true));
+        assert_eq!(calls[2].0, Operation::StartTurn);
+
+        let pt = stored_provider_thread(&harness.db);
+        assert_eq!(pt["status"], "active");
+        assert_eq!(pt["nativeThreadRef"]["nativeId"], "new-native");
+    }
+
+    #[tokio::test]
+    async fn thread_in_use_resume_failure_does_not_recover() {
+        let harness = setup(
+            "idle",
+            rpc_failed(
+                "Native thread is live in another process.",
+                Some(json!({ "_tag": tern_server_provider::error::THREAD_IN_USE })),
+            ),
+        );
+
+        let error = harness.turns.start("t-1", "run-2").await.unwrap_err();
+        assert!(error.contains("Native thread is live in another process."));
+
+        let calls = harness.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, Operation::ResumeThread);
+
+        let pt = stored_provider_thread(&harness.db);
+        assert_eq!(pt["status"], "idle");
+        assert_eq!(pt["nativeThreadRef"]["nativeId"], "old-native");
+        assert_eq!(stored_run_status(&harness.db), "failed");
+    }
+
+    #[tokio::test]
+    async fn outcome_unknown_resume_failure_does_not_recover() {
+        let harness = setup(
+            "idle",
+            rpc_failed(
+                "Failed to resume codex provider thread pt-1.",
+                Some(json!({
+                    "_tag": "ProviderAdapterResumeThreadError",
+                    "outcomeUnknown": true,
+                })),
+            ),
+        );
+
+        let error = harness.turns.start("t-1", "run-2").await.unwrap_err();
+        assert!(error.contains("Failed to resume codex provider thread pt-1."));
+
+        let calls = harness.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, Operation::ResumeThread);
+
+        let pt = stored_provider_thread(&harness.db);
+        assert_eq!(pt["status"], "idle");
+        assert_eq!(pt["nativeThreadRef"]["nativeId"], "old-native");
+        assert_eq!(stored_run_status(&harness.db), "failed");
+    }
 }
