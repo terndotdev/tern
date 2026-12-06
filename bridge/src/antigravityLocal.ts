@@ -97,6 +97,84 @@ interface LocalAuthState {
 
 const SIGNED_OUT: LocalAuthState = { authenticated: false };
 
+export interface InitialCatalogLatchState {
+  readonly phase: "idle" | "in-flight" | "loaded";
+  readonly epoch: number;
+  readonly attempt: number;
+}
+
+/**
+ * Deduplicates background initial model discovery while allowing retries after
+ * failures, timeouts, defects, interruptions, or sign-out/auth-required events.
+ */
+export const makeInitialCatalogLatch = Effect.fn("AntigravityLocal.makeInitialCatalogLatch")(
+  function* (scope: Scope.Scope) {
+    const stateRef = yield* Ref.make<InitialCatalogLatchState>({
+      phase: "idle",
+      epoch: 0,
+      attempt: 0,
+    });
+
+    const currentEpoch = Ref.get(stateRef).pipe(Effect.map((state) => state.epoch));
+
+    const reset = Ref.update(stateRef, (state) => ({
+      phase: "idle" as const,
+      epoch: state.epoch + 1,
+      attempt: state.attempt,
+    }));
+
+    const markLoaded = (epoch: number) =>
+      Ref.update(stateRef, (state) =>
+        state.epoch === epoch ? { ...state, phase: "loaded" as const } : state,
+      );
+
+    const releaseInFlight = (epoch: number, attempt: number) =>
+      Ref.update(stateRef, (state) =>
+        state.phase === "in-flight" && state.epoch === epoch && state.attempt === attempt
+          ? { ...state, phase: "idle" as const }
+          : state,
+      );
+
+    const trigger = (run: (epoch: number) => Effect.Effect<unknown, unknown>) =>
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          const claimed = yield* Ref.modify(stateRef, (state) => {
+            if (state.phase !== "idle") {
+              return [
+                Option.none<{ readonly epoch: number; readonly attempt: number }>(),
+                state,
+              ] as const;
+            }
+            const attempt = state.attempt + 1;
+            return [
+              Option.some({ epoch: state.epoch, attempt }),
+              { phase: "in-flight" as const, epoch: state.epoch, attempt },
+            ] as const;
+          });
+          if (Option.isNone(claimed)) return false;
+          const { epoch, attempt } = claimed.value;
+          const work = Effect.uninterruptible(
+            Effect.gen(function* () {
+              const current = yield* Ref.get(stateRef);
+              if (current.epoch !== epoch || current.attempt !== attempt) return;
+              yield* Effect.interruptible(run(epoch));
+            }).pipe(Effect.onExit(() => releaseInFlight(epoch, attempt))),
+          ).pipe(Effect.ignoreCause);
+          yield* Effect.forkIn(work, scope);
+          return true;
+        }),
+      );
+
+    return {
+      state: Ref.get(stateRef),
+      currentEpoch,
+      reset,
+      markLoaded,
+      trigger,
+    } as const;
+  },
+);
+
 /** Decodes a value from `security find-generic-password -w` or the fallback file. */
 function decodeKeyringValue(raw: string): string | null {
   const trimmed = raw.trim();
@@ -296,7 +374,7 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
   const { setupMode: _setupMode, ...upstreamConfig } = config;
   const settings = { ...upstreamConfig, enabled };
   const localAuthRef = yield* Ref.make<LocalAuthState>(SIGNED_OUT);
-  const initialCatalogRequested = yield* Ref.make(false);
+  const initialCatalog = yield* makeInitialCatalogLatch(instanceScope);
   let onAuthRequired: Effect.Effect<void> = Effect.void;
   let triggerInitialCatalog: Effect.Effect<void> = Effect.void;
 
@@ -392,6 +470,7 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
           Effect.tapError((cause): Effect.Effect<void> =>
             isAntigravitySignInRequiredError(cause)
               ? Ref.set(localAuthRef, SIGNED_OUT).pipe(
+                  Effect.andThen(initialCatalog.reset),
                   Effect.andThen(Effect.suspend(() => onAuthRequired)),
                 )
               : Effect.void,
@@ -486,7 +565,7 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
     if (auth.authenticated) {
       yield* Effect.suspend(() => triggerInitialCatalog);
     } else {
-      yield* Ref.set(initialCatalogRequested, false);
+      yield* initialCatalog.reset;
     }
     return {
       protocolVersion: 1,
@@ -556,18 +635,27 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
     yield* runtime.drainEvents;
   }, Effect.scoped);
 
-  const refreshModels = Effect.fn("AntigravityLocal.refreshModels")(
-    function* () {
+  const runRefreshModels = Effect.fn("AntigravityLocal.refreshModels")(
+    function* (expectedEpoch: number | undefined) {
+      const epoch = expectedEpoch ?? (yield* initialCatalog.currentEpoch);
       const auth = yield* readAuth;
-      yield* Ref.set(localAuthRef, auth);
       if (!auth.authenticated) {
-        yield* Ref.set(initialCatalogRequested, false);
+        yield* Ref.set(localAuthRef, auth);
+        yield* initialCatalog.reset;
         yield* provider.onSignedOut;
         return;
       }
+      if (expectedEpoch !== undefined && (yield* initialCatalog.currentEpoch) !== epoch) {
+        return;
+      }
+      yield* Ref.set(localAuthRef, auth);
       const runtime = yield* makeDisposableRuntime();
       const started = yield* runtime.start();
+      if (expectedEpoch !== undefined && (yield* initialCatalog.currentEpoch) !== epoch) {
+        return;
+      }
       yield* publishCatalog(started, runtime);
+      yield* initialCatalog.markLoaded(epoch);
     },
     Effect.scoped,
     Effect.timeoutOrElse({
@@ -596,11 +684,10 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
           }),
     ),
   );
-  triggerInitialCatalog = Effect.gen(function* () {
-    const alreadyLoaded = yield* Ref.getAndSet(initialCatalogRequested, true);
-    if (alreadyLoaded) return;
-    yield* refreshModels().pipe(Effect.ignore, Effect.forkIn(instanceScope));
-  });
+  const refreshModels = () => runRefreshModels(undefined);
+  triggerInitialCatalog = initialCatalog
+    .trigger((epoch) => runRefreshModels(epoch))
+    .pipe(Effect.asVoid);
   if ((yield* Ref.get(localAuthRef)).authenticated) {
     yield* triggerInitialCatalog;
   }
