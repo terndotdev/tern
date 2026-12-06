@@ -1,0 +1,21 @@
+[package]
+name = "tern-server-provider"
+description = "tern-server's adapter seam: the id allocator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer and tier; see docs/crates.md.
+[package.metadata.tern]
+layer = "server"
+tier = "core"
+
+[dependencies]
+ring = "0.17"
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+tern-server-wire.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
