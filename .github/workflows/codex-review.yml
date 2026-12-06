@@ -14,7 +14,6 @@ on:
         type: number
 
 permissions:
-  contents: read
   pull-requests: read
   statuses: write
 
@@ -59,26 +58,22 @@ jobs:
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...repo, issue_number: pullNumber, per_page: 100,
             });
-            for (const comment of comments.reverse()) {
-              // The PR-level thumbs-up can remain after a push. Use the result comment's SHA.
-              if (comment.performed_via_github_app?.slug !== 'chatgpt-codex-connector'
-                  || comment.user?.login !== 'chatgpt-codex-connector[bot]'
-                  || comment.created_at !== comment.updated_at
-                  || !comment.body?.startsWith("Codex Review: Didn't find any major issues.")) continue;
+            const summary = comments.findLast(comment =>
+              comment.performed_via_github_app?.slug === 'chatgpt-codex-connector'
+              && comment.user?.login === 'chatgpt-codex-connector[bot]'
+              && comment.body?.startsWith('<!-- codex-pull-request-review-summary -->')
+            );
+            // The visible Completed label can accompany findings. Read the code review verdict.
+            const snapshot = summary?.body.match(/^<!-- codex-review-state:v1 (\{[^\r\n]*\}) -->\r?$/m);
+            if (!snapshot) return;
+            const review = JSON.parse(snapshot[1]).code_review;
+            if (review?.commit_sha !== head || review.status !== 'completed'
+                || review.has_any_findings !== false || review.has_unresolved_findings !== false) return;
 
-              const reviewed = comment.body.match(/^\*\*Reviewed commit:\*\*[ \t]+`([0-9a-f]{7,40})`[ \t]*\r?$/m)?.[1];
-              if (!reviewed || !head.startsWith(reviewed)) continue;
-              if (reviewed !== head) {
-                const { data: commit } = await github.rest.repos.getCommit({ ...repo, ref: reviewed });
-                if (commit.sha !== head) continue;
-              }
-
-              const { data: current } = await github.rest.pulls.get(pullRequest);
-              if (current.state !== 'open' || current.draft || current.base.ref !== 'main'
-                  || current.head.sha !== head) return;
-              await github.rest.repos.createCommitStatus({
-                ...status, state: 'success', description: 'Codex found no major issues in this commit',
-                target_url: comment.html_url,
-              });
-              return;
-            }
+            const { data: current } = await github.rest.pulls.get(pullRequest);
+            if (current.state !== 'open' || current.draft || current.base.ref !== 'main'
+                || current.head.sha !== head) return;
+            await github.rest.repos.createCommitStatus({
+              ...status, state: 'success', description: 'Codex found no major issues in this commit',
+              target_url: summary.html_url,
+            });
