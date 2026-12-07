@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,15 @@ fn manager_in(dir: &Path) -> Arc<TerminalManager> {
     TerminalManager::new(dir.join("logs"), None, PortDiscovery::new()).unwrap()
 }
 
+/// Gives each test's zsh its own history file. Shells share `$HOME/.zsh_history` otherwise,
+/// and a shell killed while starting leaves its lock behind, stalling the next for 10 seconds.
+fn shell_env(cwd: &Path) -> Option<BTreeMap<String, String>> {
+    Some(BTreeMap::from([(
+        "ZDOTDIR".to_owned(),
+        cwd.to_string_lossy().into_owned(),
+    )]))
+}
+
 fn open_input(thread_id: &str, terminal_id: &str, cwd: &Path) -> OpenInput {
     OpenInput {
         thread_id: thread_id.into(),
@@ -26,7 +36,7 @@ fn open_input(thread_id: &str, terminal_id: &str, cwd: &Path) -> OpenInput {
         worktree_path: None,
         cols: Some(80),
         rows: Some(24),
-        env: None,
+        env: shell_env(cwd),
         provider_instance_id: None,
         stop_on_settle: false,
     }
@@ -40,7 +50,7 @@ fn attach_input(thread_id: &str, terminal_id: &str, cwd: &Path) -> AttachInput {
         worktree_path: None,
         cols: Some(80),
         rows: Some(24),
-        env: None,
+        env: shell_env(cwd),
         provider_instance_id: None,
         stop_on_settle: None,
         restart_if_not_running: false,
