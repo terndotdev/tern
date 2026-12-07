@@ -122,6 +122,10 @@ pub struct Message {
     /// `manualContinuationOfRunId`: the run a usage limit or Stop ended that the message resumes
     /// (`super::manual`).
     pub manual_continuation_of: Option<String>,
+    /// `usageLimitContinuationOfRunId`: the failed limited run that the recovery worker resumes.
+    pub usage_limit_continuation_of: Option<String>,
+    /// `usageLimitRecoveryRequestId`: the `limitRecovery.requestId` stamped when armed.
+    pub usage_limit_recovery_request_id: Option<String>,
     /// The handoff a message after a provider switch carries, prepared before it is decided.
     pub switch: Option<super::switch::Prepared>,
     /// The handoff a fork's first message carries, prepared before it is decided.
@@ -681,6 +685,8 @@ const MESSAGE_FIELDS: &[&str] = &[
     "deliveryIntent",
     "senderThreadId",
     "manualContinuationOfRunId",
+    "usageLimitContinuationOfRunId",
+    "usageLimitRecoveryRequestId",
 ];
 
 pub fn decode_message(object: &Map<String, Value>) -> Result<Message, Undecoded> {
@@ -782,6 +788,14 @@ pub fn decode_message(object: &Map<String, Value>) -> Result<Message, Undecoded>
         None => None,
         Some(_) => Some(trimmed(object, "manualContinuationOfRunId").ok_or(None)?),
     };
+    let usage_limit_continuation_of = match object.get("usageLimitContinuationOfRunId") {
+        None => None,
+        Some(_) => Some(trimmed(object, "usageLimitContinuationOfRunId").ok_or(None)?),
+    };
+    let usage_limit_recovery_request_id = match object.get("usageLimitRecoveryRequestId") {
+        None => None,
+        Some(_) => Some(trimmed(object, "usageLimitRecoveryRequestId").ok_or(None)?),
+    };
     Ok(Message {
         message_id: trimmed(object, "messageId").ok_or(None)?,
         text: text.clone(),
@@ -795,6 +809,8 @@ pub fn decode_message(object: &Map<String, Value>) -> Result<Message, Undecoded>
         notification: None,
         restart_continuation_of: None,
         manual_continuation_of,
+        usage_limit_continuation_of,
+        usage_limit_recovery_request_id,
         switch: None,
         fork: None,
         import: None,
@@ -1041,6 +1057,141 @@ pub fn in_repository(cwd: &str) -> bool {
         .map_or(true, |status| status.success())
 }
 
+/// Checks `usageLimitContinuationOfRunId` and `usageLimitRecoveryRequestId`.
+///
+/// Returns `Ok(Some(outcome))` when the request is stale or blocked (in which case upstream
+/// emits a no-op or requestId-bumping `thread.metadata-updated` and exits without starting a run),
+/// or `Ok(None)` when the continuation is current and may start.
+fn usage_limit_continuation(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    command_id: &str,
+    thread: &mut Thread,
+    source: &str,
+    request_id: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<Option<Result<Plan, Refusal>>> {
+    let runs = control::runs(transaction, thread_id)?;
+    let run = control::latest_executed(&runs)
+        .filter(|run| run.get("status").and_then(Value::as_str) == Some("failed"));
+    let failure = match run {
+        Some(run) => control::root_failure(transaction, run)?,
+        None => None,
+    };
+    let snapshot = tern_server_store::Snapshot::owned(transaction);
+    let shells = tern_server_projection::shell::threads(
+        &snapshot,
+        &tern_server_projection::shell::rows::Filter {
+            thread_id: Some(thread_id),
+            location: tern_server_projection::shell::rows::Location::Any,
+            thread_ids: None,
+            include_deleted: true,
+        },
+    )?;
+    let Ok(shells) = shells else {
+        return Ok(Some(Err(not_applied(
+            "a thread whose shell Rust does not read yet",
+        ))));
+    };
+    let shell_last_error_class = shells
+        .threads
+        .iter()
+        .chain(&shells.archived_threads)
+        .find(|shell| shell["id"].as_str() == Some(thread_id))
+        .and_then(|shell| shell["lastErrorClass"].as_str());
+    let has_pending_request: bool = transaction
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests \
+             WHERE thread_id = ?1 AND status = 'pending')",
+        )?
+        .query_row([thread_id], |row| row.get(0))?;
+    let recovery = thread
+        .get("limitRecovery")
+        .filter(|value| !value.is_null())
+        .cloned();
+    let recovery_auto_resume = recovery
+        .as_ref()
+        .and_then(|r| r.get("autoResume"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    let recovery_request_id = recovery
+        .as_ref()
+        .and_then(|r| r.get("requestId"))
+        .and_then(Value::as_str);
+    let recovery_run_id = recovery
+        .as_ref()
+        .and_then(|r| r.get("runId"))
+        .and_then(Value::as_str);
+    let recovery_reset_at = recovery
+        .as_ref()
+        .and_then(|r| r.get("resetAt"))
+        .and_then(Value::as_str);
+    let recovery_reset_ms = recovery_reset_at.and_then(thread::parse_millis);
+    let failure_class = failure
+        .as_ref()
+        .and_then(|f| f.get("class"))
+        .and_then(Value::as_str);
+    let failure_reset_at = failure
+        .as_ref()
+        .and_then(|f| f.get("resetAt"))
+        .and_then(Value::as_str);
+    let snoozed = thread
+        .millis("snoozedUntil")
+        .is_some_and(|until| until > now);
+    let stale = run.and_then(|r| r.get("id")).and_then(Value::as_str) != Some(source)
+        || failure_class != Some("usage_limit")
+        || shell_last_error_class != Some("usage_limit")
+        || !recovery_auto_resume
+        || recovery_request_id != request_id
+        || recovery_run_id != Some(source)
+        || recovery_reset_at != failure_reset_at
+        || recovery_reset_ms.is_none_or(|ms| ms > now)
+        || thread.archived()
+        || thread.deleted()
+        || thread.settled_override() == Some("settled")
+        || thread.provider_instance_id()
+            != run
+                .and_then(|r| r.get("providerInstanceId"))
+                .and_then(Value::as_str)
+        || has_pending_request
+        || snoozed;
+    if !stale {
+        return Ok(None);
+    }
+    if recovery_auto_resume
+        && recovery_request_id == request_id
+        && recovery_run_id == Some(source)
+        && snoozed
+        && let Some(rec) = &recovery
+    {
+        let bumped = match crate::threads::decide::limit_recovery_with(
+            rec,
+            &[("requestId", json!(command_id))],
+        ) {
+            Ok(bumped) => bumped,
+            Err(refusal) => return Ok(Some(Err(refusal))),
+        };
+        thread.set("limitRecovery", bumped);
+    }
+    let Ok(payload) = thread.encode() else {
+        return Ok(Some(Err(not_applied(
+            "a thread whose stored payload Rust cannot write back exactly",
+        ))));
+    };
+    Ok(Some(Ok(Plan {
+        events: vec![Event {
+            kind: "thread.metadata-updated",
+            thread_id: thread_id.to_owned(),
+            provider_instance_id: None,
+            occurred_at: iso(now),
+            thread: Some(payload.clone()),
+            payload,
+            ..Event::default()
+        }],
+        ..Plan::default()
+    })))
+}
+
 /// `dispatchMessage` for a user's message to an idle thread.
 pub fn message(
     transaction: &Transaction<'_>,
@@ -1074,6 +1225,19 @@ pub fn message(
             || !super::manual::resumable(transaction, thread_id, &thread, source)?)
     {
         return Ok(Err(Refusal::Dispatch(super::manual::REFUSED.to_owned())));
+    }
+    if let Some(source) = &message.usage_limit_continuation_of
+        && let Some(plan) = usage_limit_continuation(
+            transaction,
+            thread_id,
+            command_id,
+            &mut thread,
+            source,
+            message.usage_limit_recovery_request_id.as_deref(),
+            now,
+        )?
+    {
+        return Ok(plan);
     }
     if thread.deleted() || thread.archived() {
         return Ok(Err(not_applied(
@@ -1846,6 +2010,9 @@ pub fn message(
     }
     if let Some(source) = &message.manual_continuation_of {
         changes.push(("manualContinuationOfRunId", json!(source)));
+    }
+    if let Some(source) = &message.usage_limit_continuation_of {
+        changes.push(("usageLimitContinuationOfRunId", json!(source)));
     }
     let wakes = message.restart_continuation_of.is_some()
         || message.notification.is_some()

@@ -601,6 +601,11 @@ impl Turns {
         self.settings.current()
     }
 
+    /// Receives updated settings snapshots when settings change.
+    pub(crate) fn subscribe_settings(&self) -> tokio::sync::broadcast::Receiver<Value> {
+        self.settings.subscribe()
+    }
+
     /// What a settled thread's terminals do (`TerminalManager.closeOnSettle`).
     pub(crate) async fn settle_terminals(&self, thread_id: &str) {
         if let Err(error) = self

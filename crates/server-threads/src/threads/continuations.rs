@@ -128,6 +128,8 @@ impl Offer {
             })),
             restart_continuation_of: None,
             manual_continuation_of: None,
+            usage_limit_continuation_of: None,
+            usage_limit_recovery_request_id: None,
             switch: None,
             fork: None,
             import: None,

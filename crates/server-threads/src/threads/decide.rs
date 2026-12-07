@@ -14,7 +14,7 @@
 use rusqlite::Transaction;
 use serde_json::{Map, Value, json};
 
-use super::command::{Command, Kind};
+use super::command::{Command, Kind, LimitRecoveryUpdate};
 use super::opens::record_open;
 use super::records::{self, Work};
 use super::thread::{self, Thread, Unreadable, iso, parse_millis};
@@ -420,6 +420,14 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
     {
         return Ok(Err(refusal));
     }
+    if let Kind::MetadataUpdate {
+        limit_recovery: Some(Some(update)),
+        ..
+    } = kind
+        && let Err(refusal) = check_limit_recovery(transaction, id, &thread, &work, update, now)?
+    {
+        return Ok(Err(refusal));
+    }
     // Archive and settle detach every session bound to the thread, and a runtime mode change
     // the ones that cannot switch in place.
     if let Kind::ModelSelectionSet { plan, .. } = kind {
@@ -728,18 +736,89 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
             }
             "thread.marked-unread"
         }
-        Kind::Rename { title } => {
-            updated.set("title", json!(title));
-            updated.set("titleRenamed", json!(true));
-            updated.set("titleRegeneration", Value::Null);
-            updated.set("updatedAt", now_value.clone());
-            "thread.metadata-updated"
-        }
-        Kind::RegenerateTitle => {
-            updated.set(
-                "titleRegeneration",
-                json!({ "requestId": command.command_id, "startedAt": now_iso }),
-            );
+        Kind::MetadataUpdate {
+            title,
+            regenerate_title,
+            limit_recovery,
+        } => {
+            if let Some(title) = title {
+                updated.set("title", json!(title));
+                updated.set("titleRenamed", json!(true));
+            }
+            if let Some(recovery_update) = limit_recovery {
+                let old_recovery = thread
+                    .get("limitRecovery")
+                    .filter(|value| !value.is_null())
+                    .cloned();
+                let new_recovery = match recovery_update {
+                    None => Value::Null,
+                    Some(update) => {
+                        let previous = old_recovery.as_ref().filter(|prev| {
+                            prev.get("runId").and_then(Value::as_str)
+                                == Some(update.run_id.as_str())
+                                && prev.get("resetAt").and_then(Value::as_str)
+                                    == Some(update.reset_at.as_str())
+                        });
+                        let auto_resume = update.auto_resume.unwrap_or_else(|| {
+                            previous
+                                .and_then(|prev| prev.get("autoResume"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                        });
+                        let snooze = update.snooze.unwrap_or_else(|| {
+                            previous
+                                .and_then(|prev| prev.get("snooze"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                        });
+                        match encode(
+                            &LIMIT_RECOVERY,
+                            &json!({
+                                "requestId": command.command_id,
+                                "runId": update.run_id,
+                                "resetAt": update.reset_at,
+                                "autoResume": auto_resume,
+                                "snooze": snooze,
+                            }),
+                        ) {
+                            Some(encoded) => encoded,
+                            None => return Ok(Err(unreadable(Unreadable))),
+                        }
+                    }
+                };
+                updated.set("limitRecovery", new_recovery.clone());
+                let new_reset_ms = new_recovery
+                    .get("resetAt")
+                    .and_then(Value::as_str)
+                    .and_then(parse_millis);
+                if new_recovery.get("snooze") == Some(&json!(true))
+                    && let Some(reset_ms) = new_reset_ms
+                    && reset_ms > now
+                {
+                    updated.set("snoozedUntil", Value::String(iso(reset_ms)));
+                    updated.set("snoozedAt", now_value.clone());
+                } else if let Some(old) = &old_recovery
+                    && old.get("snooze").is_some_and(truthy)
+                    && let Some(snoozed_until_ms) = thread.millis("snoozedUntil")
+                    && old
+                        .get("resetAt")
+                        .and_then(Value::as_str)
+                        .and_then(parse_millis)
+                        == Some(snoozed_until_ms)
+                {
+                    updated.set("snoozedUntil", Value::Null);
+                    updated.set("snoozedAt", Value::Null);
+                    updated.set("lastSnoozeWakeAt", now_value.clone());
+                }
+            }
+            if *regenerate_title == Some(true) {
+                updated.set(
+                    "titleRegeneration",
+                    json!({ "requestId": command.command_id, "startedAt": now_iso }),
+                );
+            } else if *regenerate_title == Some(false) || title.is_some() {
+                updated.set("titleRegeneration", Value::Null);
+            }
             updated.set("updatedAt", now_value.clone());
             "thread.metadata-updated"
         }
@@ -848,7 +927,9 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
             }),
         ));
     }
-    if matches!(kind, Kind::Rename { .. }) && updated.text("title") != thread.text("title") {
+    if matches!(kind, Kind::MetadataUpdate { title: Some(_), .. })
+        && updated.text("title") != thread.text("title")
+    {
         let title = updated.text("title").unwrap_or_default();
         plan.effects.push(effect(
             command,
@@ -856,7 +937,13 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
             json!({ "type": "provider-session.apply-thread-title", "title": title }),
         ));
     }
-    if matches!(kind, Kind::RegenerateTitle) {
+    if matches!(
+        kind,
+        Kind::MetadataUpdate {
+            regenerate_title: Some(true),
+            ..
+        }
+    ) {
         plan.effects.push(effect(
             command,
             "thread-title.generate",
@@ -887,6 +974,67 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
         ));
     }
     Ok(Ok(plan))
+}
+
+/// Validates `thread.metadata.update` with `limitRecovery` against the latest executed run's
+/// usage-limit failure.
+fn check_limit_recovery(
+    transaction: &Transaction<'_>,
+    id: &str,
+    thread: &Thread,
+    work: &Work,
+    update: &LimitRecoveryUpdate,
+    now: i64,
+) -> rusqlite::Result<Result<(), Refusal>> {
+    let runs = super::control::runs(transaction, id)?;
+    let run = super::control::latest_executed(&runs)
+        .filter(|run| run.get("status").and_then(Value::as_str) == Some("failed"));
+    let failure = match run {
+        Some(run) => super::control::root_failure(transaction, run)?,
+        None => None,
+    };
+    let reset_ms = parse_millis(&update.reset_at);
+    if update.snooze == Some(true)
+        && let Some(reset_ms) = reset_ms
+        && reset_ms <= now
+    {
+        return Ok(Err(Refusal::Dispatch(
+            "The reset time has passed. Retry the thread manually.".to_owned(),
+        )));
+    }
+    if thread.settled_override() == Some("settled") {
+        return Ok(Err(Refusal::Dispatch(
+            "The thread is settled. Un-settle it to resume at the reset.".to_owned(),
+        )));
+    }
+    let run_at = run
+        .and_then(|run| {
+            run.get("completedAt")
+                .filter(|value| !value.is_null())
+                .or_else(|| run.get("requestedAt"))
+        })
+        .and_then(Value::as_str)
+        .and_then(parse_millis);
+    if reset_ms.is_none_or(|ms| run_at.is_some_and(|at| ms <= at))
+        || thread.archived()
+        || run.and_then(|run| run.get("id")).and_then(Value::as_str) != Some(update.run_id.as_str())
+        || failure
+            .as_ref()
+            .and_then(|failure| failure.get("class"))
+            .and_then(Value::as_str)
+            != Some("usage_limit")
+        || failure
+            .as_ref()
+            .and_then(|failure| failure.get("resetAt"))
+            .and_then(Value::as_str)
+            != Some(update.reset_at.as_str())
+        || !work.pending_requests.is_empty()
+    {
+        return Ok(Err(Refusal::Dispatch(
+            "The provider limit changed before recovery could be configured.".to_owned(),
+        )));
+    }
+    Ok(Ok(()))
 }
 
 /// A JavaScript truthy check for a stored object field.

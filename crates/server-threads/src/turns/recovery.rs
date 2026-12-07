@@ -19,8 +19,10 @@
 //! continuation and the next turn to mention (`restart_note`). A run that completed continues
 //! when such work was what it waited on.
 //!
-//! Not ported: delegated tasks, waiting runs, resends of scheduled and agent prompts, and usage
-//! limit resumes. A thread holding any of it is left as it is, with a warning.
+//! Not ported: delegated tasks, waiting runs, and resends of scheduled and agent prompts. A
+//! thread holding any of it is left as it is, with a warning.
+
+use std::collections::HashSet;
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -406,12 +408,6 @@ fn unported(projection: &Projection, live: &[&Record]) -> Option<&'static str> {
     }
     if live.iter().any(|run| status(run) == "waiting") {
         return Some("a run waiting on background work");
-    }
-    if live
-        .iter()
-        .any(|run| run.contains_key("usageLimitContinuationOfRunId"))
-    {
-        return Some("a usage limit resume");
     }
     if projection.thread["lineage"]["relationshipToParent"] == "subagent"
         && !is_native_subagent(&projection.thread)
@@ -1051,6 +1047,78 @@ fn reconcile(
             schemas::with(run, &changes, RUN),
         ));
     }
+    let unsent_resume_run_ids: Vec<String> = runs
+        .iter()
+        .filter(|run| {
+            run.get("startedAt").is_none_or(Value::is_null)
+                && run.contains_key("usageLimitContinuationOfRunId")
+        })
+        .filter_map(|run| text(run, "id").map(str::to_owned))
+        .collect();
+    if !unsent_resume_run_ids.is_empty()
+        && let Some(recovery) = projection
+            .thread
+            .get("limitRecovery")
+            .filter(|recovery| recovery.get("autoResume") == Some(&json!(true)))
+        && let Ok(updated_recovery) = crate::threads::decide::limit_recovery_with(
+            recovery,
+            &[("requestId", json!(command_id))],
+        )
+    {
+        let mut updated_thread = crate::threads::thread::Thread(projection.thread.clone());
+        updated_thread.set("limitRecovery", updated_recovery);
+        updated_thread.set("updatedAt", json!(now));
+        if let Ok(payload) = updated_thread.encode() {
+            events.push(Event {
+                kind: "thread.metadata-updated",
+                thread_id: thread_id.to_owned(),
+                provider_instance_id: None,
+                occurred_at: now.clone(),
+                thread: Some(payload.clone()),
+                payload,
+                ..Event::default()
+            });
+        }
+    }
+    let mut unsent_resume_prompt_ids: HashSet<String> = HashSet::new();
+    if !unsent_resume_run_ids.is_empty() {
+        let items = transaction
+            .prepare_cached(
+                "SELECT payload_json FROM orchestration_v2_projection_turn_items \
+                 WHERE thread_id = ?1 AND type = 'user_message' \
+                   AND run_id IN (SELECT value FROM json_each(?2)) \
+                 ORDER BY ordinal ASC, turn_item_id ASC",
+            )?
+            .query_map(
+                params![thread_id, json!(unsent_resume_run_ids).to_string()],
+                |row| row.get::<_, String>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for item in items
+            .into_iter()
+            .filter_map(|text| serde_json::from_str::<Record>(&text).ok())
+        {
+            if let Some(id) = text(&item, "id") {
+                unsent_resume_prompt_ids.insert(id.to_owned());
+            }
+            let active = nonterminal_item(status(&item));
+            let mut changes = vec![
+                ("inputIntent", json!("queued_turn")),
+                ("updatedAt", json!(now)),
+            ];
+            if active {
+                changes.push(("status", json!("cancelled")));
+                changes.push(("completedAt", json!(now)));
+            }
+            events.push(event(
+                "turn-item.updated",
+                text(&item, "runId"),
+                None,
+                None,
+                with(&item, &changes),
+            ));
+        }
+    }
     for question in &questions {
         events.push(event(
             "runtime-request.updated",
@@ -1183,6 +1251,7 @@ fn reconcile(
         for item in projection.items.iter().filter(|item| {
             let kind = text(item, "type").unwrap_or_default();
             item.get("runId") == run.get("id")
+                && !text(item, "id").is_some_and(|id| unsent_resume_prompt_ids.contains(id))
                 && text(item, "nodeId").is_none_or(|node| {
                     !message_request_nodes
                         .iter()
@@ -1212,7 +1281,9 @@ fn reconcile(
                 cancelled_item(item, &now),
             ));
         }
-        if status(run) == "queued" {
+        if status(run) == "queued"
+            || run_id.is_some_and(|id| unsent_resume_run_ids.iter().any(|unsent| unsent == id))
+        {
             continue;
         }
         let run_id_text = run_id.unwrap_or_default();

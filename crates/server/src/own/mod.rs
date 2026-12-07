@@ -233,6 +233,12 @@ impl Own {
         self.threads.settle_automatically();
     }
 
+    /// Starts the usage-limit recovery worker (`UsageLimitRecoveryWorker`), auto-arming eligible
+    /// usage-limit failures and resuming them once their reset/snooze window expires.
+    pub fn recover_limited_threads(&self) {
+        self.threads.recover_limited_threads();
+    }
+
     /// Starts the pull request sync and watches (`PullRequestSyncReactor`,
     /// `PullRequestWatchReactor`), which read linked pull requests through the bridge.
     pub fn follow_pull_requests(&self) {

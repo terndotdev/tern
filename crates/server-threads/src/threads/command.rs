@@ -15,14 +15,24 @@ pub struct Command {
     pub kind: Kind,
 }
 
+/// `OrchestrationV2LimitRecoveryUpdate`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitRecoveryUpdate {
+    pub run_id: String,
+    pub reset_at: String,
+    pub auto_resume: Option<bool>,
+    pub snooze: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
-    /// `thread.metadata.update` with a title.
-    Rename {
-        title: String,
+    /// `thread.metadata.update`: title, title regeneration, and/or usage-limit recovery.
+    MetadataUpdate {
+        title: Option<String>,
+        regenerate_title: Option<bool>,
+        /// `None` when omitted, `Some(None)` for `null`, `Some(Some(_))` for an object.
+        limit_recovery: Option<Option<LimitRecoveryUpdate>>,
     },
-    /// `thread.metadata.update` with `regenerateTitle: true` and no title.
-    RegenerateTitle,
     Archive,
     Unarchive,
     Pin {
@@ -144,7 +154,7 @@ impl Command {
     /// The command's `type`.
     pub fn kind_name(&self) -> &'static str {
         match &self.kind {
-            Kind::Rename { .. } | Kind::RegenerateTitle => "thread.metadata.update",
+            Kind::MetadataUpdate { .. } => "thread.metadata.update",
             Kind::Archive => "thread.archive",
             Kind::Unarchive => "thread.unarchive",
             Kind::Pin { .. } => "thread.pin",
@@ -261,7 +271,6 @@ const METADATA_NOT_APPLIED: &[&str] = &[
     "expectedBranch",
     "continuation",
     "expectedEmpty",
-    "limitRecovery",
     "linkedPullRequest",
 ];
 
@@ -360,23 +369,58 @@ pub fn decode(input: &Value) -> Result<Command, Refused> {
             {
                 return Err(not_applied(format!("`{key}` of `thread.metadata.update`")));
             }
-            let regenerate = object.get("regenerateTitle");
-            if regenerate.is_some_and(|regenerate| !regenerate.is_boolean()) {
-                return Err(invalid());
+            let title = optional_trimmed("title")?;
+            let regenerate_title = match object.get("regenerateTitle") {
+                None => None,
+                Some(Value::Bool(value)) => Some(*value),
+                Some(_) => return Err(invalid()),
+            };
+            if title.is_some() && regenerate_title == Some(true) {
+                return Err(not_applied(
+                    "`regenerateTitle` with a title in `thread.metadata.update`".to_owned(),
+                ));
             }
-            match (optional_trimmed("title")?, regenerate) {
-                (Some(_), Some(Value::Bool(true))) => {
-                    return Err(not_applied(
-                        "`regenerateTitle` with a title in `thread.metadata.update`".to_owned(),
-                    ));
+            let limit_recovery = match object.get("limitRecovery") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(Value::Object(recovery)) => {
+                    let run_id = trimmed(recovery, "runId").ok_or_else(invalid)?;
+                    let reset_at = recovery
+                        .get("resetAt")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .ok_or_else(invalid)?;
+                    let auto_resume = match recovery.get("autoResume") {
+                        None => None,
+                        Some(Value::Bool(value)) => Some(*value),
+                        Some(_) => return Err(invalid()),
+                    };
+                    let snooze = match recovery.get("snooze") {
+                        None => None,
+                        Some(Value::Bool(value)) => Some(*value),
+                        Some(_) => return Err(invalid()),
+                    };
+                    if auto_resume.is_none() && snooze.is_none() {
+                        return Err(invalid());
+                    }
+                    Some(Some(LimitRecoveryUpdate {
+                        run_id,
+                        reset_at,
+                        auto_resume,
+                        snooze,
+                    }))
                 }
-                (Some(title), _) => Kind::Rename { title },
-                (None, Some(Value::Bool(true))) => Kind::RegenerateTitle,
-                (None, _) => {
-                    return Err(not_applied(
-                        "`thread.metadata.update` without a title".to_owned(),
-                    ));
-                }
+                Some(_) => return Err(invalid()),
+            };
+            if title.is_none() && regenerate_title != Some(true) && limit_recovery.is_none() {
+                return Err(not_applied(
+                    "`thread.metadata.update` without a title".to_owned(),
+                ));
+            }
+            Kind::MetadataUpdate {
+                title,
+                regenerate_title,
+                limit_recovery,
             }
         }
         "thread.pull-request.watch" => Kind::PullRequestWatch(Box::new(
@@ -629,10 +673,59 @@ mod tests {
             "commandId": "c",
             "threadId": "t",
             "title": "New",
-            "limitRecovery": { "runId": "r", "resetAt": "2026-12-02T00:00:00.000Z", "snooze": true },
+            "branch": "main",
         }))
         .unwrap_err();
         assert!(matches!(refused, Refused::NotApplied { .. }));
+    }
+
+    #[test]
+    fn limit_recovery_metadata_updates_decode_objects_and_null() {
+        let update = decode(&json!({
+            "type": "thread.metadata.update",
+            "commandId": "c",
+            "threadId": "t",
+            "limitRecovery": { "runId": " r ", "resetAt": "2026-12-02T00:00:00.000Z", "snooze": true },
+        }))
+        .unwrap();
+        assert_eq!(
+            update.kind,
+            Kind::MetadataUpdate {
+                title: None,
+                regenerate_title: None,
+                limit_recovery: Some(Some(LimitRecoveryUpdate {
+                    run_id: "r".to_owned(),
+                    reset_at: "2026-12-02T00:00:00.000Z".to_owned(),
+                    auto_resume: None,
+                    snooze: Some(true),
+                })),
+            }
+        );
+
+        let cleared = decode(&json!({
+            "type": "thread.metadata.update",
+            "commandId": "c",
+            "threadId": "t",
+            "limitRecovery": null,
+        }))
+        .unwrap();
+        assert_eq!(
+            cleared.kind,
+            Kind::MetadataUpdate {
+                title: None,
+                regenerate_title: None,
+                limit_recovery: Some(None),
+            }
+        );
+
+        let empty_recovery = decode(&json!({
+            "type": "thread.metadata.update",
+            "commandId": "c",
+            "threadId": "t",
+            "limitRecovery": { "runId": "r", "resetAt": "2026-12-02T00:00:00.000Z" },
+        }))
+        .unwrap_err();
+        assert!(matches!(empty_recovery, Refused::Invalid { .. }));
     }
 
     #[test]
