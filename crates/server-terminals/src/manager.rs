@@ -830,21 +830,19 @@ impl TerminalManager {
     }
 
     pub fn subscribe_metadata(self: &Arc<Self>) -> MetadataSubscription {
-        let (raw_tx, mut raw_rx) = mpsc::unbounded_channel();
-        let id = self.next_sub_id.fetch_add(1, Ordering::Relaxed);
-        let terminals = {
-            let mut subs = self
-                .subscribers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            subs.insert(id, raw_tx);
+        // Register before snapshotting `sessions` so `subscribers` is never acquired
+        // ahead of `sessions` (all publishers call `publish_event` under `sessions`).
+        let (id, mut raw_rx) = self.register_raw_subscriber();
+        let (terminals, mut initial_sequences) = {
             let sessions = self
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut initial_sequences = HashMap::with_capacity(sessions.len());
             let mut list: Vec<(String, String, String, Value)> = sessions
-                .values()
-                .map(|s| {
+                .iter()
+                .map(|(key, s)| {
+                    initial_sequences.insert(key.clone(), s.event_sequence);
                     (
                         s.updated_at.clone(),
                         s.thread_id.clone(),
@@ -854,7 +852,10 @@ impl TerminalManager {
                 })
                 .collect();
             list.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-            list.into_iter().map(|(_, _, _, v)| v).collect::<Vec<_>>()
+            (
+                list.into_iter().map(|(_, _, _, v)| v).collect::<Vec<_>>(),
+                initial_sequences,
+            )
         };
         let initial = json!({
             "type": "snapshot",
@@ -868,6 +869,13 @@ impl TerminalManager {
                 let Some(manager) = manager.upgrade() else {
                     return;
                 };
+                let key = SessionKey::new(event.thread_id(), event.terminal_id());
+                if let Some(&floor) = initial_sequences.get(&key) {
+                    if event.sequence() <= floor {
+                        continue;
+                    }
+                    initial_sequences.remove(&key);
+                }
                 if let Some(meta) = manager.metadata_event_from_terminal_event(&event)
                     && tx.send(meta).is_err()
                 {
@@ -965,7 +973,7 @@ impl TerminalManager {
         let Some(shared) = self.shared_grid(&key.viewer_key()) else {
             return;
         };
-        let activity = {
+        {
             let mut sessions = self
                 .sessions
                 .lock()
@@ -987,7 +995,7 @@ impl TerminalManager {
             session.cols = shared.cols;
             session.rows = shared.rows;
             let seq = session.advance_sequence();
-            TerminalEvent::Activity {
+            self.publish_event(TerminalEvent::Activity {
                 thread_id: session.thread_id.clone(),
                 terminal_id: session.terminal_id.clone(),
                 sequence: seq,
@@ -995,9 +1003,8 @@ impl TerminalManager {
                 label: session.label(),
                 cols: Some(shared.cols),
                 rows: Some(shared.rows),
-            }
-        };
-        self.publish_event(activity);
+            });
+        }
     }
 
     fn resolve_launch_env(
@@ -1700,7 +1707,7 @@ impl TerminalManager {
 
         let Some((pty, mut rx, shell)) = spawned else {
             let message = last_error.unwrap_or_else(|| "Failed to spawn terminal shell".to_owned());
-            let event = {
+            {
                 let mut sessions = self
                     .sessions
                     .lock()
@@ -1715,17 +1722,16 @@ impl TerminalManager {
                 session.has_running_subprocess = false;
                 session.child_command_label = None;
                 let seq = session.advance_sequence();
-                TerminalEvent::Error {
+                self.publish_event(TerminalEvent::Error {
                     thread_id: session.thread_id.clone(),
                     terminal_id: session.terminal_id.clone(),
                     sequence: seq,
                     message,
-                }
-            };
+                });
+            }
             self.ports
                 .unregister_terminal(&key.thread_id, &key.terminal_id);
             self.evict_inactive_sessions_if_needed();
-            self.publish_event(event);
             return;
         };
 
@@ -1738,7 +1744,7 @@ impl TerminalManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(instance_id, Arc::new(tokio::sync::Mutex::new(None)));
 
-        let startup_event = {
+        {
             let mut sessions = self
                 .sessions
                 .lock()
@@ -1760,7 +1766,7 @@ impl TerminalManager {
             session.status = SessionStatus::Running;
             let seq = session.advance_sequence();
             let snap = session.snapshot(false);
-            if initial_start {
+            let startup_event = if initial_start {
                 TerminalEvent::Started {
                     thread_id: session.thread_id.clone(),
                     terminal_id: session.terminal_id.clone(),
@@ -1774,9 +1780,9 @@ impl TerminalManager {
                     sequence: seq,
                     snapshot: snap,
                 }
-            }
-        };
-        self.publish_event(startup_event);
+            };
+            self.publish_event(startup_event);
+        }
 
         let manager = Arc::downgrade(self);
         let key = key.clone();
@@ -1787,7 +1793,7 @@ impl TerminalManager {
                 };
                 match ev {
                     PtyEvent::Output(data) => {
-                        let (should_persist, event) = {
+                        let should_persist = {
                             let mut sessions = manager
                                 .sessions
                                 .lock()
@@ -1811,26 +1817,25 @@ impl TerminalManager {
                                 session.history.append(&sanitized.visible_text);
                             }
                             let seq = session.advance_sequence();
-                            (
-                                persisted,
-                                TerminalEvent::Output {
-                                    thread_id: session.thread_id.clone(),
-                                    terminal_id: session.terminal_id.clone(),
-                                    sequence: seq,
-                                    data,
-                                },
-                            )
+                            // Publish while still holding `sessions` so delivery order strictly
+                            // matches sequence order relative to concurrent `clear` / `exit`.
+                            manager.publish_event(TerminalEvent::Output {
+                                thread_id: session.thread_id.clone(),
+                                terminal_id: session.terminal_id.clone(),
+                                sequence: seq,
+                                data,
+                            });
+                            persisted
                         };
                         if should_persist {
                             manager.queue_persist(key.clone());
                         }
-                        manager.publish_event(event);
                     }
                     PtyEvent::Exit {
                         exit_code,
                         exit_signal,
                     } => {
-                        let event = {
+                        {
                             let mut sessions = manager
                                 .sessions
                                 .lock()
@@ -1852,21 +1857,18 @@ impl TerminalManager {
                             session.exit_code = exit_code;
                             session.exit_signal = exit_signal;
                             let seq = session.advance_sequence();
-                            Some(TerminalEvent::Exited {
+                            manager.publish_event(TerminalEvent::Exited {
                                 thread_id: session.thread_id.clone(),
                                 terminal_id: session.terminal_id.clone(),
                                 sequence: seq,
                                 exit_code,
                                 exit_signal,
-                            })
-                        };
+                            });
+                        }
                         manager.release_paste(instance_id).await;
                         manager
                             .ports
                             .unregister_terminal(&key.thread_id, &key.terminal_id);
-                        if let Some(event) = event {
-                            manager.publish_event(event);
-                        }
                         manager.evict_inactive_sessions_if_needed();
                         return;
                     }
@@ -2308,7 +2310,7 @@ impl TerminalManager {
             }
         };
 
-        let event = {
+        {
             let mut sessions = self
                 .sessions
                 .lock()
@@ -2337,7 +2339,7 @@ impl TerminalManager {
             session.cols = target_grid.cols;
             session.rows = target_grid.rows;
             let seq = session.advance_sequence();
-            TerminalEvent::Activity {
+            self.publish_event(TerminalEvent::Activity {
                 thread_id: session.thread_id.clone(),
                 terminal_id: session.terminal_id.clone(),
                 sequence: seq,
@@ -2345,9 +2347,8 @@ impl TerminalManager {
                 label: session.label(),
                 cols: Some(target_grid.cols),
                 rows: Some(target_grid.rows),
-            }
-        };
-        self.publish_event(event);
+            });
+        }
         Ok(())
     }
 
@@ -2355,7 +2356,7 @@ impl TerminalManager {
         let lock = self.thread_lock(&input.thread_id);
         let _guard = lock.lock().await;
         let key = SessionKey::new(&input.thread_id, &input.terminal_id);
-        let event = {
+        {
             let mut sessions = self
                 .sessions
                 .lock()
@@ -2368,15 +2369,16 @@ impl TerminalManager {
             };
             session.history.clear();
             let seq = session.advance_sequence();
-            TerminalEvent::Cleared {
+            // Publish `Cleared` while still holding `sessions` (and before awaiting persistence)
+            // so concurrent PTY output can never be published ahead of this clear event.
+            self.publish_event(TerminalEvent::Cleared {
                 thread_id: session.thread_id.clone(),
                 terminal_id: session.terminal_id.clone(),
                 sequence: seq,
                 pending_control_sequence: session.pending_history_control_sequence.clone(),
-            }
-        };
+            });
+        }
         self.flush_persist(&key).await;
-        self.publish_event(event);
         Ok(())
     }
 
@@ -2425,7 +2427,7 @@ impl TerminalManager {
         self.ports.unregister_terminal(thread_id, terminal_id);
         self.flush_persist(&key).await;
 
-        let removed = {
+        {
             let mut sessions = self
                 .sessions
                 .lock()
@@ -2434,19 +2436,18 @@ impl TerminalManager {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(key.clone());
-            sessions.remove(&key).is_some()
-        };
+            if sessions.remove(&key).is_some() {
+                self.publish_event(TerminalEvent::Closed {
+                    thread_id: thread_id.to_owned(),
+                    terminal_id: terminal_id.to_owned(),
+                    sequence: closed_seq,
+                });
+            }
+        }
         self.persist_locks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&key);
-        if removed {
-            self.publish_event(TerminalEvent::Closed {
-                thread_id: thread_id.to_owned(),
-                terminal_id: terminal_id.to_owned(),
-                sequence: closed_seq,
-            });
-        }
         if delete_history && let Err(error) = self.history_store.delete(thread_id, terminal_id) {
             tracing::warn!(
                 thread_id,
@@ -2717,7 +2718,7 @@ impl TerminalManager {
                     } else {
                         None
                     };
-                    let event = {
+                    {
                         let mut sessions = manager
                             .sessions
                             .lock()
@@ -2725,19 +2726,17 @@ impl TerminalManager {
                         let Some(session) = sessions.get_mut(&key) else {
                             continue;
                         };
-                        if session.status != SessionStatus::Running
-                            || session.pid != Some(pid)
-                            || session.process_instance_id != inst
-                            || (session.has_running_subprocess == inspect.has_running_subprocess
-                                && session.child_command_label == next_child_label)
+                        if session.status == SessionStatus::Running
+                            && session.pid == Some(pid)
+                            && session.process_instance_id == inst
+                            && (session.has_running_subprocess != inspect.has_running_subprocess
+                                || session.child_command_label != next_child_label)
                         {
-                            None
-                        } else {
                             session.has_running_subprocess = inspect.has_running_subprocess;
                             session.child_command_label = next_child_label.clone();
                             let seq = session.advance_sequence();
                             mark += 1;
-                            Some(TerminalEvent::Activity {
+                            manager.publish_event(TerminalEvent::Activity {
                                 thread_id: session.thread_id.clone(),
                                 terminal_id: session.terminal_id.clone(),
                                 sequence: seq,
@@ -2745,11 +2744,8 @@ impl TerminalManager {
                                 label: session.label(),
                                 cols: None,
                                 rows: None,
-                            })
+                            });
                         }
-                    };
-                    if let Some(event) = event {
-                        manager.publish_event(event);
                     }
                     let mut sorted_pids = inspect.process_ids;
                     sorted_pids.sort_unstable();
@@ -3913,6 +3909,164 @@ mod tests {
         let text = loaded.value();
         assert_eq!(text.matches("unique-line-1").count(), 1);
         assert_eq!(text.matches("unique-line-2").count(), 1);
+        manager.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn clear_publishes_cleared_event_before_flush_persist_and_subsequent_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager =
+            TerminalManager::new(dir.path().join("logs"), None, PortDiscovery::new()).unwrap();
+        let mut sub = manager.subscribe();
+        let _snap = manager
+            .open(OpenInput {
+                thread_id: "t-clear-order".into(),
+                terminal_id: "term-clear-order".into(),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                worktree_path: None,
+                cols: Some(80),
+                rows: Some(24),
+                env: None,
+                provider_instance_id: None,
+                stop_on_settle: false,
+            })
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(ev) = sub.receiver.recv().await {
+                if matches!(ev, TerminalEvent::Started { .. }) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        manager
+            .write(
+                WriteInput {
+                    thread_id: "t-clear-order".into(),
+                    terminal_id: "term-clear-order".into(),
+                    data: "echo before-clear\r".into(),
+                    binary: false,
+                    reply: false,
+                    expected_pid: None,
+                    bracketed_paste: None,
+                    plain_write: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut seen = String::new();
+            while let Some(ev) = sub.receiver.recv().await {
+                if let TerminalEvent::Output { data, .. } = ev {
+                    seen.push_str(&data);
+                    if seen.contains("before-clear") {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        let key = SessionKey::new("t-clear-order", "term-clear-order");
+        let persist_lock = manager.persist_lock(&key);
+        let (locked_tx, locked_rx) = oneshot::channel::<()>();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _guard = persist_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = locked_tx.send(());
+            let _ = release_rx.blocking_recv();
+        });
+        locked_rx.await.unwrap();
+
+        let clear_handle = tokio::spawn({
+            let manager = manager.clone();
+            async move {
+                manager
+                    .clear(ClearInput {
+                        thread_id: "t-clear-order".into(),
+                        terminal_id: "term-clear-order".into(),
+                    })
+                    .await
+            }
+        });
+
+        // Wait for `Cleared` BEFORE releasing `persist_lock`: it must be published before persistence completes.
+        let cleared_seq = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match sub.receiver.recv().await.unwrap() {
+                    TerminalEvent::Cleared { sequence, .. } => return sequence,
+                    TerminalEvent::Output { data, .. } => {
+                        assert!(
+                            !data.contains("after-clear"),
+                            "new output arrived before Cleared: {data:?}"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            !clear_handle.is_finished(),
+            "clear should still be awaiting flush_persist while persist_lock is held"
+        );
+
+        // Concurrent metadata subscription + PTY output while `clear` is blocked in `flush_persist`.
+        let _meta = manager.subscribe_metadata();
+        manager
+            .write(
+                WriteInput {
+                    thread_id: "t-clear-order".into(),
+                    terminal_id: "term-clear-order".into(),
+                    data: "echo after-clear\r".into(),
+                    binary: false,
+                    reply: false,
+                    expected_pid: None,
+                    bracketed_paste: None,
+                    plain_write: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let output_seq = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut seen = String::new();
+            while let Some(ev) = sub.receiver.recv().await {
+                if let TerminalEvent::Output { sequence, data, .. } = ev {
+                    assert!(
+                        sequence > cleared_seq,
+                        "expected Output sequence > cleared_seq ({cleared_seq}), got {sequence}"
+                    );
+                    seen.push_str(&data);
+                    if seen.contains("after-clear") {
+                        return sequence;
+                    }
+                }
+            }
+            panic!("subscription ended before after-clear output");
+        })
+        .await
+        .unwrap();
+        assert!(output_seq > cleared_seq);
+
+        let _ = release_tx.send(());
+        holder.join().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), clear_handle)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         manager.shutdown().await;
     }
 }
