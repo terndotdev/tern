@@ -718,6 +718,7 @@ pub struct TerminalManager {
     next_process_instance_id: AtomicU64,
     active_pastes: Mutex<HashMap<u64, Arc<tokio::sync::Mutex<Option<ActivePaste>>>>>,
     persisted_cursors: Mutex<HashMap<SessionKey, PersistenceCursor>>,
+    persist_locks: Mutex<HashMap<SessionKey, Arc<Mutex<()>>>>,
     persist_tx: mpsc::UnboundedSender<PersistCommand>,
     persist_rx: Mutex<Option<mpsc::UnboundedReceiver<PersistCommand>>>,
     self_weak: std::sync::OnceLock<std::sync::Weak<Self>>,
@@ -753,6 +754,7 @@ impl TerminalManager {
             next_process_instance_id: AtomicU64::new(1),
             active_pastes: Mutex::default(),
             persisted_cursors: Mutex::default(),
+            persist_locks: Mutex::default(),
             persist_tx,
             persist_rx: Mutex::new(Some(persist_rx)),
             self_weak: std::sync::OnceLock::new(),
@@ -1044,7 +1046,20 @@ impl TerminalManager {
         }
     }
 
+    fn persist_lock(&self, key: &SessionKey) -> Arc<Mutex<()>> {
+        self.persist_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key.clone())
+            .or_default()
+            .clone()
+    }
+
     fn persist_now(&self, key: &SessionKey) {
+        let lock = self.persist_lock(key);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prev = self
             .persisted_cursors
             .lock()
@@ -1135,22 +1150,20 @@ impl TerminalManager {
             .cols
             .zip(input.rows)
             .map(|(cols, rows)| Grid { cols, rows });
+        // Register viewer and subscriber under a cancellation-safe guard so dropping this future
+        // mid-flight releases both instead of leaving a phantom viewer grid behind.
         self.retain_viewer(&viewer_key, viewer_id, grid);
-
-        // Register before snapshotting/opening so events emitted concurrently land in `raw_rx`
-        // rather than falling through the gap before the subscriber is installed.
         let (sub_id, mut raw_rx) = self.register_raw_subscriber();
-        let result = self.attach_locked_inner(&input).await;
-        let initial_snapshot = match result {
-            Ok(snap) => snap,
-            Err(err) => {
-                self.remove_subscriber(sub_id);
-                if self.release_viewer(&viewer_key, viewer_id) {
-                    self.apply_shared_grid(&input.thread_id, &input.terminal_id);
-                }
-                return Err(err);
-            }
+        let mut guard = AttachGuard {
+            manager: self.clone(),
+            sub_id,
+            viewer_key: viewer_key.clone(),
+            viewer_id: viewer_id.to_owned(),
+            thread_id: input.thread_id.clone(),
+            terminal_id: input.terminal_id.clone(),
+            armed: true,
         };
+        let initial_snapshot = self.attach_locked_inner(&input).await?;
 
         let initial_seq = initial_snapshot
             .as_ref()
@@ -1166,7 +1179,7 @@ impl TerminalManager {
             }
         }
 
-        Ok(self.open_stream_subscription(
+        let stream = self.open_stream_subscription(
             sub_id,
             pre_queued,
             raw_rx,
@@ -1175,7 +1188,9 @@ impl TerminalManager {
             initial_snapshot,
             Some(viewer_key),
             Some(viewer_id.to_owned()),
-        ))
+        );
+        guard.armed = false;
+        Ok(stream)
     }
 
     pub async fn observe_stream(
@@ -1550,9 +1565,9 @@ impl TerminalManager {
 
         if need_stop {
             self.stop_process(&key).await;
-            self.persist_now(&key);
+            self.flush_persist(&key).await;
         } else if need_start {
-            self.persist_now(&key);
+            self.flush_persist(&key).await;
         }
 
         if need_start {
@@ -2110,7 +2125,7 @@ impl TerminalManager {
                 Ok(())
             }
             WritePhase::Start => {
-                loop {
+                let mut guard = loop {
                     let guard = paste_lock.lock().await;
                     match guard.as_ref() {
                         Some(active) if active.owner == viewer => {
@@ -2128,7 +2143,7 @@ impl TerminalManager {
                             drop(guard);
                             notified.await;
                         }
-                        None => break,
+                        None => break guard,
                     }
                     let alive = self
                         .sessions
@@ -2145,11 +2160,10 @@ impl TerminalManager {
                             terminal_id: input.terminal_id,
                         });
                     }
-                }
+                };
                 if bracketed && !input.data.starts_with(BRACKETED_PASTE_START) {
                     return Err(write_err("Missing start of bracketed paste".to_owned()));
                 }
-                let mut guard = paste_lock.lock().await;
                 write_data(&input.data, false).await?;
                 let finished = Arc::new(Notify::new());
                 let overlap = BRACKETED_PASTE_END.len() - 1;
@@ -2362,7 +2376,6 @@ impl TerminalManager {
             }
         };
         self.flush_persist(&key).await;
-        self.persist_now(&key);
         self.publish_event(event);
         Ok(())
     }
@@ -2410,7 +2423,6 @@ impl TerminalManager {
             .map_or(0, |s| s.event_sequence + 1);
         self.stop_process(&key).await;
         self.ports.unregister_terminal(thread_id, terminal_id);
-        self.persist_now(&key);
         self.flush_persist(&key).await;
 
         let removed = {
@@ -2424,6 +2436,10 @@ impl TerminalManager {
                 .insert(key.clone());
             sessions.remove(&key).is_some()
         };
+        self.persist_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&key);
         if removed {
             self.publish_event(TerminalEvent::Closed {
                 thread_id: thread_id.to_owned(),
@@ -2568,6 +2584,10 @@ impl TerminalManager {
             self.flush_persist(&key).await;
         }
         self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.persist_locks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
@@ -2811,14 +2831,35 @@ fn apply_attach_snapshot_retention(
     };
     let retained = crate::history::retain_snapshot(history, max_bytes);
     snapshot["history"] = json!(retained.history);
-    if supports_snapshot_sequence_state {
-        if let Some(state) = retained.sequence_state {
-            snapshot["historySequenceState"] = json!(state);
-        } else if let Some(obj) = snapshot.as_object_mut() {
-            obj.remove("historySequenceState");
-        }
+    if supports_snapshot_sequence_state && let Some(state) = retained.sequence_state {
+        snapshot["historySequenceState"] = json!(state);
     }
     snapshot
+}
+
+struct AttachGuard {
+    manager: Arc<TerminalManager>,
+    sub_id: u64,
+    viewer_key: String,
+    viewer_id: String,
+    thread_id: String,
+    terminal_id: String,
+    armed: bool,
+}
+
+impl Drop for AttachGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.manager.remove_subscriber(self.sub_id);
+            if self
+                .manager
+                .release_viewer(&self.viewer_key, &self.viewer_id)
+            {
+                self.manager
+                    .apply_shared_grid(&self.thread_id, &self.terminal_id);
+            }
+        }
+    }
 }
 
 fn spawn_persist_worker(
@@ -3613,6 +3654,265 @@ mod tests {
             .unwrap();
         assert!(res.is_ok(), "queued write failed: {res:?}");
 
+        manager.shutdown().await;
+    }
+
+    #[test]
+    fn retain_preserves_existing_snapshot_sequence_state_for_long_unfinished_control() {
+        let pending = format!("\x1b]0;{}", "x".repeat(5_000));
+        let snap = crate::sanitize::snapshot_history("prefix", &pending, true);
+        assert!(snap.sequence_state.is_some());
+        let wire = json!({
+            "history": snap.history,
+            "historySequenceState": snap.sequence_state,
+        });
+        let retained = apply_attach_snapshot_retention(wire, Some(3), true);
+        assert_eq!(retained["history"], "fix");
+        assert_eq!(retained["historySequenceState"], json!(snap.sequence_state));
+    }
+
+    #[tokio::test]
+    async fn attach_guard_releases_viewer_and_restores_grid_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager =
+            TerminalManager::new(dir.path().join("logs"), None, PortDiscovery::new()).unwrap();
+        let v1 = manager
+            .attach_stream(
+                AttachInput {
+                    thread_id: "t-cancel".into(),
+                    terminal_id: "term-cancel".into(),
+                    cwd: Some(dir.path().to_string_lossy().into_owned()),
+                    worktree_path: None,
+                    cols: Some(120),
+                    rows: Some(40),
+                    env: None,
+                    provider_instance_id: None,
+                    stop_on_settle: None,
+                    restart_if_not_running: false,
+                    resume: false,
+                    max_history_bytes: None,
+                    supports_snapshot_sequence_state: false,
+                },
+                "viewer-1",
+            )
+            .await
+            .unwrap();
+
+        let key = SessionKey::new("t-cancel", "term-cancel");
+        let viewer_key = key.viewer_key();
+        manager.retain_viewer(&viewer_key, "viewer-2", Some(Grid { cols: 40, rows: 12 }));
+        let (sub_id, _rx) = manager.register_raw_subscriber();
+        let guard = AttachGuard {
+            manager: manager.clone(),
+            sub_id,
+            viewer_key: viewer_key.clone(),
+            viewer_id: "viewer-2".into(),
+            thread_id: "t-cancel".into(),
+            terminal_id: "term-cancel".into(),
+            armed: true,
+        };
+        assert_eq!(
+            manager.shared_grid(&viewer_key),
+            Some(Grid { cols: 40, rows: 12 })
+        );
+        drop(guard);
+        assert_eq!(
+            manager.shared_grid(&viewer_key),
+            Some(Grid {
+                cols: 120,
+                rows: 40
+            })
+        );
+        assert!(
+            !manager
+                .subscribers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&sub_id)
+        );
+        drop(v1);
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_split_paste_starts_serialize_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager =
+            TerminalManager::new(dir.path().join("logs"), None, PortDiscovery::new()).unwrap();
+        let _snap = manager
+            .open(OpenInput {
+                thread_id: "t-race".into(),
+                terminal_id: "term-race".into(),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                worktree_path: None,
+                cols: Some(80),
+                rows: Some(24),
+                env: None,
+                provider_instance_id: None,
+                stop_on_settle: false,
+            })
+            .await
+            .unwrap();
+
+        manager
+            .write(
+                WriteInput {
+                    thread_id: "t-race".into(),
+                    terminal_id: "term-race".into(),
+                    data: "a".into(),
+                    binary: false,
+                    reply: false,
+                    expected_pid: None,
+                    bracketed_paste: None,
+                    plain_write: Some(WritePhase::Start),
+                },
+                Some("viewer-1"),
+            )
+            .await
+            .unwrap();
+
+        let mgr2 = manager.clone();
+        let start2 = tokio::spawn(async move {
+            mgr2.write(
+                WriteInput {
+                    thread_id: "t-race".into(),
+                    terminal_id: "term-race".into(),
+                    data: "b".into(),
+                    binary: false,
+                    reply: false,
+                    expected_pid: None,
+                    bracketed_paste: None,
+                    plain_write: Some(WritePhase::Start),
+                },
+                Some("viewer-2"),
+            )
+            .await
+        });
+        let mgr3 = manager.clone();
+        let start3 = tokio::spawn(async move {
+            mgr3.write(
+                WriteInput {
+                    thread_id: "t-race".into(),
+                    terminal_id: "term-race".into(),
+                    data: "c".into(),
+                    binary: false,
+                    reply: false,
+                    expected_pid: None,
+                    bracketed_paste: None,
+                    plain_write: Some(WritePhase::Start),
+                },
+                Some("viewer-3"),
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+
+        manager
+            .write(
+                WriteInput {
+                    thread_id: "t-race".into(),
+                    terminal_id: "term-race".into(),
+                    data: "a-end".into(),
+                    binary: false,
+                    reply: false,
+                    expected_pid: None,
+                    bracketed_paste: None,
+                    plain_write: Some(WritePhase::End),
+                },
+                Some("viewer-1"),
+            )
+            .await
+            .unwrap();
+
+        // Both waiting starts proceed sequentially once viewer-1 ends; each holds the active slot
+        // and only completes its own End after acquiring it. Let's observe the winner cleanly.
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let owner = {
+            let pastes = manager
+                .active_pastes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .values()
+                .next()
+                .cloned()
+                .unwrap();
+            pastes.lock().await.as_ref().map(|p| p.owner.clone())
+        }
+        .expect("one waiting Start must now own the active paste slot");
+        manager
+            .write(
+                WriteInput {
+                    thread_id: "t-race".into(),
+                    terminal_id: "term-race".into(),
+                    data: "winner-end".into(),
+                    binary: false,
+                    reply: false,
+                    expected_pid: None,
+                    bracketed_paste: None,
+                    plain_write: Some(WritePhase::End),
+                },
+                Some(&owner),
+            )
+            .await
+            .unwrap();
+
+        let r2 = tokio::time::timeout(Duration::from_secs(2), start2)
+            .await
+            .unwrap()
+            .unwrap();
+        let r3 = tokio::time::timeout(Duration::from_secs(2), start3)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(r2.is_ok(), "start2 failed: {r2:?}");
+        assert!(r3.is_ok(), "start3 failed: {r3:?}");
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn persist_now_and_flush_persist_do_not_duplicate_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager =
+            TerminalManager::new(dir.path().join("logs"), None, PortDiscovery::new()).unwrap();
+        let _snap = manager
+            .open(OpenInput {
+                thread_id: "t-dup".into(),
+                terminal_id: "term-dup".into(),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                worktree_path: None,
+                cols: Some(80),
+                rows: Some(24),
+                env: None,
+                provider_instance_id: None,
+                stop_on_settle: false,
+            })
+            .await
+            .unwrap();
+
+        let key = SessionKey::new("t-dup", "term-dup");
+        {
+            let mut sessions = manager
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let session = sessions.get_mut(&key).unwrap();
+            session.history.clear();
+            session.history.append("unique-line-1\nunique-line-2\n");
+        }
+
+        let m1 = manager.clone();
+        let k1 = key.clone();
+        let m2 = manager.clone();
+        let k2 = key.clone();
+        let (r1, ()) = tokio::join!(
+            tokio::task::spawn_blocking(move || m1.persist_now(&k1)),
+            async move { m2.flush_persist(&k2).await }
+        );
+        r1.unwrap();
+        let loaded = manager.history_store.load("t-dup", "term-dup").unwrap();
+        let text = loaded.value();
+        assert_eq!(text.matches("unique-line-1").count(), 1);
+        assert_eq!(text.matches("unique-line-2").count(), 1);
         manager.shutdown().await;
     }
 }

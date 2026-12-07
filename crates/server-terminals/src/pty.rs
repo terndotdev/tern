@@ -249,35 +249,39 @@ fn spawn_waiter_and_reader(
 }
 
 fn drain_valid_utf8(pending: &mut Vec<u8>) -> String {
-    match std::str::from_utf8(pending) {
-        Ok(s) => {
-            let out = s.to_owned();
-            pending.clear();
-            out
-        }
-        Err(err) => {
-            let valid_up_to = err.valid_up_to();
-            let mut out = String::new();
-            if valid_up_to > 0 {
-                out.push_str(
-                    std::str::from_utf8(&pending[..valid_up_to])
-                        .expect("valid prefix checked by from_utf8"),
-                );
+    let mut out = String::new();
+    let mut offset = 0;
+    loop {
+        match std::str::from_utf8(&pending[offset..]) {
+            Ok(valid) => {
+                out.push_str(valid);
+                offset = pending.len();
+                break;
             }
-            match err.error_len() {
-                None => {
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                if valid_up_to > 0 {
+                    out.push_str(
+                        std::str::from_utf8(&pending[offset..offset + valid_up_to])
+                            .expect("valid prefix checked by from_utf8"),
+                    );
+                    offset += valid_up_to;
+                }
+                match err.error_len() {
                     // Incomplete multi-byte sequence at the end; hold until next read.
-                    pending.drain(..valid_up_to);
-                }
-                Some(bad_len) => {
-                    out.push('\u{fffd}');
-                    pending.drain(..valid_up_to + bad_len);
-                    out.push_str(&drain_valid_utf8(pending));
+                    None => break,
+                    Some(bad_len) => {
+                        out.push('\u{fffd}');
+                        offset += bad_len;
+                    }
                 }
             }
-            out
         }
     }
+    if offset > 0 {
+        pending.drain(..offset);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -385,5 +389,19 @@ mod tests {
             }
         }
         assert_eq!(output, "xterm-256color");
+    }
+
+    #[test]
+    fn drains_large_runs_of_invalid_utf8_iteratively() {
+        let mut buf = vec![0xff; 16_384];
+        let emoji = "😀".as_bytes();
+        buf.extend_from_slice(b"hello ");
+        buf.extend_from_slice(&emoji[..2]);
+        let decoded = drain_valid_utf8(&mut buf);
+        assert_eq!(decoded, format!("{}hello ", "\u{fffd}".repeat(16_384)));
+        assert_eq!(buf, &emoji[..2]);
+        buf.extend_from_slice(&emoji[2..]);
+        assert_eq!(drain_valid_utf8(&mut buf), "😀");
+        assert!(buf.is_empty());
     }
 }
