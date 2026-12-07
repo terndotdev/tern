@@ -12,8 +12,11 @@ tier = "feature"
 
 [dependencies]
 anyhow = "1"
+encoding_rs.workspace = true
 portable-pty = "0.9"
+tempfile = "3"
 tern-server-wire.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

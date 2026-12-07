@@ -8297,8 +8297,11 @@ name = "tern-server-terminals"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "encoding_rs",
  "portable-pty",
+ "tempfile",
  "tern-server-wire",
+ "tracing",
 ]
 
 [[package]]

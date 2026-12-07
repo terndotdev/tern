@@ -34,22 +34,41 @@ pub fn history_paths(logs: &Path, thread: &str, terminal: &str) -> Vec<PathBuf> 
     if !paths.contains(&old) {
         paths.push(old);
     }
-    if terminal == DEFAULT_TERMINAL {
-        // The old JavaScript expression replaces each UTF-16 code unit separately.
-        let legacy: String = thread
-            .encode_utf16()
-            .map(|unit| match unit {
-                0x30..=0x39 | 0x41..=0x5a | 0x61..=0x7a | 0x2d | 0x2e | 0x5f => {
-                    char::from_u32(u32::from(unit)).unwrap()
-                }
-                _ => '_',
-            })
-            .collect();
-        if !legacy.to_ascii_lowercase().starts_with("terminal_") {
-            paths.push(logs.join(format!("{legacy}.log")));
-        }
+    if terminal == DEFAULT_TERMINAL
+        && let Some(legacy) = legacy_filename(thread)
+    {
+        paths.push(logs.join(legacy));
     }
     paths
+}
+
+fn legacy_filename(thread: &str) -> Option<String> {
+    // The old JavaScript expression replaces each UTF-16 code unit separately.
+    let legacy: String = thread
+        .encode_utf16()
+        .map(|unit| match unit {
+            0x30..=0x39 | 0x41..=0x5a | 0x61..=0x7a | 0x2d | 0x2e | 0x5f => {
+                char::from_u32(u32::from(unit)).unwrap()
+            }
+            _ => '_',
+        })
+        .collect();
+    (!legacy.to_ascii_lowercase().starts_with("terminal_")).then(|| format!("{legacy}.log"))
+}
+
+/// Whether `filename` belongs to any terminal history file of `thread`.
+pub fn matches_thread_history_file(thread: &str, filename: &str) -> bool {
+    if legacy_filename(thread).as_deref() == Some(filename) {
+        return true;
+    }
+    let encoded = format!("terminal_{}", base64url_encode(thread.as_bytes()));
+    let hashed = format!("terminal_sha256.{}", sha256_base64url(thread.as_bytes()));
+    [encoded, hashed].into_iter().any(|part| {
+        filename == format!("{part}.log")
+            || filename
+                .strip_prefix(&part)
+                .is_some_and(|rest| rest.starts_with('_'))
+    })
 }
 
 #[cfg(test)]
