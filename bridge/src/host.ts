@@ -58,8 +58,9 @@ import * as ResetCreditCoordinator from "#upstream/apps/server/src/provider/rese
 import * as SecretResolver from "#upstream/apps/server/src/secrets/SecretResolver.ts";
 import * as SettingsService from "#upstream/apps/server/src/serverSettings.ts";
 
+import * as PortScanner from "#upstream/apps/server/src/preview/PortScanner.ts";
+
 import { AntigravityDriverWithLocalCli } from "./antigravityLocal.ts";
-import { portScannerLayer } from "./terminals.ts";
 
 /** What `initialize` carries besides the protocol version and baseline. */
 export interface HostInput {
@@ -301,8 +302,8 @@ export const makeHostLayer = (input: HostInput, feed: SettingsFeed, ask: AskServ
     ProviderLatestVersions.layer,
     McpProviderSessions.layer,
     ProviderContinuationRequests.layer,
-    // Port discovery, which the terminals and the drivers' agents register their processes with.
-    portScannerLayer,
+    // Port discovery now runs in Rust; satisfy driver dependencies in the bridge host without scanning.
+    PortScanner.layerTest,
     ProviderInstallationGate.layer,
     AntigravityInstallation.AntigravityInstallation.layer,
     CodexInstallation.CodexInstallation.layer,

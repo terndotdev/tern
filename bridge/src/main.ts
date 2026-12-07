@@ -64,7 +64,6 @@ import {
 import { textGenerationMethods } from "./textGeneration.ts";
 import * as Providers from "./providers.ts";
 import * as Devices from "./devices.ts";
-import * as Terminals from "./terminals.ts";
 import { workspaceMethods } from "./workspace.ts";
 import { makeSourceControlRuntime, sourceControlMethods, sourceControlStreams } from "./sourceControl.ts";
 import * as Mcp from "./mcp.ts";
@@ -533,12 +532,6 @@ const main = async () => {
           return run(Providers.currentProviders, signal);
         case "rpc.call":
           return run(Providers.call(fields), signal);
-        case "terminals.closeThread":
-          return run(Terminals.closeThread(fields), signal);
-        case "terminals.closeOnSettle":
-          return run(Terminals.closeOnSettle(fields), signal);
-        case "terminals.hasActiveSubprocess":
-          return run(Terminals.hasActiveSubprocess(fields), signal);
         case "rpc.subscribe": {
           const streamId = String(fields.streamId);
           const controller = new AbortController();

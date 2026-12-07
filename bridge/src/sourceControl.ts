@@ -91,7 +91,6 @@ import {
   threadPullRequestsOf,
   visibleThreadPullRequests,
 } from "#upstream/apps/server/src/sourceControl/threadPullRequests.ts";
-import * as TerminalManager from "#upstream/apps/server/src/terminal/Manager.ts";
 import * as SourceControlProviderRegistry from "#upstream/apps/server/src/sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "#upstream/apps/server/src/textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "#upstream/apps/server/src/vcs/GitVcsDriver.ts";
@@ -398,19 +397,23 @@ export const makeSourceControlLayer = (
       ),
     ),
   );
-  // Setup scripts run in the main runtime's terminals. A thread's origin, which skips them for
-  // a fenced link, is read as none: own mode has no linked environments.
-  const setupScripts = ProjectSetupScriptRunner.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        projectsLayer(ask),
-        fromHost(host, TerminalManager.TerminalManager),
-        Layer.succeed(ProjectionStore.ProjectionStoreV2, {
-          getThreadShell: () => Effect.succeed(null),
-        } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+  // Setup scripts run in Rust (`workspace.runScript`).
+  const setupScripts = Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
+    runForThread: (scriptInput) =>
+      Effect.tryPromise(() =>
+        ask("workspace.runScript", {
+          threadId: scriptInput.threadId,
+          projectId: scriptInput.projectId,
+          projectCwd: scriptInput.projectCwd,
+          worktreePath: scriptInput.worktreePath,
+          trigger: scriptInput.trigger ?? "setup",
+          observeCompletion: false,
+        }),
+      ).pipe(
+        Effect.map((result) => result as ProjectSetupScriptRunner.ProjectSetupScriptRunnerResult),
+        Effect.mapError((cause) => cause as never),
       ),
-    ),
-  );
+  });
   const gitManager = GitManager.layer.pipe(
     Layer.provideMerge(pullRequests),
     Layer.provideMerge(
