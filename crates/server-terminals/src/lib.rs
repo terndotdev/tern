@@ -8,5 +8,6 @@ pub mod ports;
 pub mod process;
 pub mod pty;
 pub mod sanitize;
+pub mod scripts;
 pub mod store;
 pub mod viewers;
