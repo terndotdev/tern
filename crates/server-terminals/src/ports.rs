@@ -185,6 +185,20 @@ impl Drop for PortSubscription {
     }
 }
 
+/// Holds one discovery retain count until a `PortSubscription` takes it over.
+struct RetainGuard {
+    discovery: Arc<PortDiscovery>,
+    armed: bool,
+}
+
+impl Drop for RetainGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.discovery.release_retain();
+        }
+    }
+}
+
 pub struct PortDiscovery {
     listener_discovery: bool,
     terminal_processes: Mutex<HashMap<String, TerminalRegistration>>,
@@ -292,6 +306,12 @@ impl PortDiscovery {
         self.ensure_poll_loop();
         let normalized = normalize_configured_urls(&configured_urls);
         let was_idle = self.retain_count.fetch_add(1, Ordering::SeqCst) == 0;
+        // Own the retain count from here on: if the caller cancels this future during either
+        // scan below, dropping the guard releases the count instead of leaking it forever.
+        let mut retain = RetainGuard {
+            discovery: self.clone(),
+            armed: true,
+        };
         if was_idle {
             self.poll_tick().await;
         }
@@ -314,6 +334,8 @@ impl PortDiscovery {
                     sender,
                 },
             );
+        // `PortSubscription` now owns the count and releases it on drop.
+        retain.armed = false;
         PortSubscription {
             initial,
             updates,
@@ -327,6 +349,10 @@ impl PortDiscovery {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&id);
+        self.release_retain();
+    }
+
+    fn release_retain(&self) {
         let prev = self.retain_count.fetch_sub(1, Ordering::SeqCst);
         if prev == 1 {
             self.socket_owners
@@ -1570,6 +1596,47 @@ mod tests {
         );
         assert_eq!(parsed[1].port, 8000);
         assert!(!parsed[1].is_owned());
+    }
+
+    #[tokio::test]
+    async fn cancelling_subscribe_mid_initial_scan_releases_the_retain_count() {
+        let discovery = PortDiscovery::new();
+        // Hold the scan lock so the subscribe future parks inside its initial scan.
+        let scan_guard = discovery.scan_lock.lock().await;
+        let task = tokio::spawn({
+            let discovery = discovery.clone();
+            async move { discovery.subscribe(Vec::new()).await }
+        });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while discovery.retain_count.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("subscribe should retain discovery before its initial scan");
+        assert_eq!(discovery.retain_count.load(Ordering::SeqCst), 1);
+
+        task.abort();
+        assert!(task.await.err().is_some_and(|err| err.is_cancelled()));
+        assert_eq!(
+            discovery.retain_count.load(Ordering::SeqCst),
+            0,
+            "a cancelled subscribe must not leave discovery retained"
+        );
+        assert!(
+            discovery
+                .listeners
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        );
+        drop(scan_guard);
+
+        // A completed subscription still owns exactly one count and releases it on drop.
+        let subscription = discovery.subscribe(Vec::new()).await;
+        assert_eq!(discovery.retain_count.load(Ordering::SeqCst), 1);
+        drop(subscription);
+        assert_eq!(discovery.retain_count.load(Ordering::SeqCst), 0);
     }
 
     #[test]

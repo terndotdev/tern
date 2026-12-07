@@ -11,7 +11,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tern_server_store::settings::Settings;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::manager::{CloseInput, OpenInput, TerminalEvent, TerminalManager, WriteInput};
@@ -305,84 +305,26 @@ pub async fn run_script(
         let _ = ready_tx.send(status);
     });
 
-    let (completion_rx, completion_task) = if let (Some(mut sub), Some(pattern)) =
-        (completion_sub, sentinel_pattern)
-    {
-        let (done_tx, done_rx) = oneshot::channel::<Option<i64>>();
-        let target_thread = input.thread_id.clone();
-        let target_terminal = terminal_id.clone();
-        let handle = tokio::spawn(async move {
-            let mut line_buffer = String::new();
-            let mut settled: Option<Option<i64>> = None;
-            let prompt_notify = Arc::new(Notify::new());
-            loop {
-                tokio::select! {
-                    ev = sub.receiver.recv() => {
-                        let Some(ev) = ev else {
-                            let _ = done_tx.send(settled.flatten());
-                            return;
-                        };
-                        if ev.thread_id() != target_thread || ev.terminal_id() != target_terminal {
-                            continue;
-                        }
-                        match ev {
-                            TerminalEvent::Output { data, .. } => {
-                                line_buffer.push_str(&data);
-                                let normalized = line_buffer.replace("\r\n", "\n").replace('\r', "\n");
-                                let mut parts: Vec<&str> = normalized.split('\n').collect();
-                                let remainder = parts.pop().unwrap_or("");
-                                for line in parts {
-                                    if settled.is_none()
-                                        && let Some(caps) = pattern.captures(line)
-                                    {
-                                        let code = caps.get(1).and_then(|m| m.as_str().parse::<i64>().ok());
-                                        settled = Some(code);
-                                    }
-                                }
-                                let mut kept = remainder.to_owned();
-                                if kept.len() > PARTIAL_LINE_MAX_BYTES {
-                                    let mut start = kept.len() - PARTIAL_LINE_MAX_BYTES;
-                                    while !kept.is_char_boundary(start) {
-                                        start += 1;
-                                    }
-                                    kept = kept[start..].to_owned();
-                                }
-                                line_buffer = kept;
-                                if settled.is_some() && !line_buffer.is_empty() {
-                                    prompt_notify.notify_waiters();
-                                    let _ = done_tx.send(settled.flatten());
-                                    return;
-                                }
-                            }
-                            TerminalEvent::Exited { .. }
-                            | TerminalEvent::Closed { .. }
-                            | TerminalEvent::Error { .. } => {
-                                if settled.is_none() {
-                                    settled = Some(None);
-                                }
-                                let _ = done_tx.send(settled.flatten());
-                                return;
-                            }
-                            _ => {}
-                        }
-                    }
-                    () = async {
-                        if settled.is_some() {
-                            tokio::time::sleep(PROMPT_RETURN_TIMEOUT).await;
-                        } else {
-                            std::future::pending::<()>().await;
-                        }
-                    } => {
-                        let _ = done_tx.send(settled.flatten());
-                        return;
-                    }
-                }
-            }
-        });
-        (Some(done_rx), Some(handle))
-    } else {
-        (None, None)
-    };
+    let (completion_rx, completion_task) =
+        if let (Some(mut sub), Some(pattern)) = (completion_sub, sentinel_pattern) {
+            let (done_tx, done_rx) = oneshot::channel::<Option<i64>>();
+            let target_thread = input.thread_id.clone();
+            let target_terminal = terminal_id.clone();
+            let handle = tokio::spawn(async move {
+                let code = wait_for_completion(
+                    &mut sub.receiver,
+                    &target_thread,
+                    &target_terminal,
+                    &pattern,
+                    PROMPT_RETURN_TIMEOUT,
+                )
+                .await;
+                let _ = done_tx.send(code);
+            });
+            (Some(done_rx), Some(handle))
+        } else {
+            (None, None)
+        };
 
     let open_snap = match terminals
         .open(OpenInput {
@@ -560,6 +502,75 @@ pub async fn run_script(
     let mut res = started;
     res["exitCode"] = json!(exit_code);
     Ok(res)
+}
+
+/// Watches the target terminal for the completion sentinel and returns its exit code.
+///
+/// Once the sentinel is seen without trailing prompt text, completion falls back to a single
+/// deadline (`prompt_return_timeout` after the sentinel). The deadline is persistent: events from
+/// other terminals on the shared subscription must never push it back.
+async fn wait_for_completion(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<TerminalEvent>,
+    target_thread: &str,
+    target_terminal: &str,
+    pattern: &Regex,
+    prompt_return_timeout: Duration,
+) -> Option<i64> {
+    let mut line_buffer = String::new();
+    let mut settled: Option<Option<i64>> = None;
+    let mut deadline: Option<tokio::time::Instant> = None;
+    loop {
+        let ev = tokio::select! {
+            ev = receiver.recv() => ev,
+            () = async {
+                match deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => return settled.flatten(),
+        };
+        let Some(ev) = ev else {
+            return settled.flatten();
+        };
+        if ev.thread_id() != target_thread || ev.terminal_id() != target_terminal {
+            continue;
+        }
+        match ev {
+            TerminalEvent::Output { data, .. } => {
+                line_buffer.push_str(&data);
+                let normalized = line_buffer.replace("\r\n", "\n").replace('\r', "\n");
+                let mut parts: Vec<&str> = normalized.split('\n').collect();
+                let remainder = parts.pop().unwrap_or("");
+                for line in parts {
+                    if settled.is_none()
+                        && let Some(caps) = pattern.captures(line)
+                    {
+                        let code = caps.get(1).and_then(|m| m.as_str().parse::<i64>().ok());
+                        settled = Some(code);
+                        deadline = Some(tokio::time::Instant::now() + prompt_return_timeout);
+                    }
+                }
+                let mut kept = remainder.to_owned();
+                if kept.len() > PARTIAL_LINE_MAX_BYTES {
+                    let mut start = kept.len() - PARTIAL_LINE_MAX_BYTES;
+                    while !kept.is_char_boundary(start) {
+                        start += 1;
+                    }
+                    kept = kept[start..].to_owned();
+                }
+                line_buffer = kept;
+                if settled.is_some() && !line_buffer.is_empty() {
+                    return settled.flatten();
+                }
+            }
+            TerminalEvent::Exited { .. }
+            | TerminalEvent::Closed { .. }
+            | TerminalEvent::Error { .. } => {
+                return settled.unwrap_or(None);
+            }
+            _ => {}
+        }
+    }
 }
 
 async fn wait_for_shell_readiness(
@@ -760,6 +771,53 @@ mod tests {
         .await
         .expect("readiness deadline must not be starved by unrelated terminal output");
         assert_eq!(status, "quiet");
+        flood.abort();
+    }
+
+    #[tokio::test]
+    async fn completion_deadline_ignores_events_from_other_terminals() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let pattern = Regex::new("__T3_SETUP_DONE___tok:(-?\\d+)").unwrap();
+        // The sentinel arrives with no prompt text after it, so only the deadline can finish.
+        tx.send(TerminalEvent::Output {
+            thread_id: "target-thread".into(),
+            terminal_id: "target-term".into(),
+            sequence: 1,
+            data: "\n__T3_SETUP_DONE___tok:0\n".into(),
+        })
+        .unwrap();
+        let flood = tokio::spawn(async move {
+            let mut seq = 1;
+            loop {
+                seq += 1;
+                if tx
+                    .send(TerminalEvent::Output {
+                        thread_id: "other-thread".into(),
+                        terminal_id: "other-term".into(),
+                        sequence: seq,
+                        data: "noisy\n".into(),
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        let code = tokio::time::timeout(
+            Duration::from_millis(500),
+            wait_for_completion(
+                &mut rx,
+                "target-thread",
+                "target-term",
+                &pattern,
+                Duration::from_millis(60),
+            ),
+        )
+        .await
+        .expect("completion deadline must not be restarted by unrelated terminal output");
+        assert_eq!(code, Some(0));
         flood.abort();
     }
 
