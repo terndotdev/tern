@@ -10,5 +10,9 @@ publish.workspace = true
 layer = "server"
 tier = "feature"
 
+[dependencies]
+anyhow = "1"
+portable-pty = "0.9"
+
 [lints]
 workspace = true
