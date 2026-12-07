@@ -520,6 +520,7 @@ async fn run_own(
         () = signals.wait() => ExitCode::SUCCESS,
     };
     own.recover(own::turns::recovery::Trigger::Shutdown).await;
+    own.terminals.shutdown().await;
     clear_runtime_file();
     code
 }

@@ -47,10 +47,10 @@ pub fn is_temporary_branch(name: &str) -> bool {
 /// The project a launch prepares in, as the bridge gets it.
 #[derive(Debug, Clone)]
 pub(super) struct Project {
-    id: String,
+    pub(super) id: String,
     title: String,
-    root: String,
-    scripts: Value,
+    pub(super) root: String,
+    pub(super) scripts: Value,
     tracks_folders: bool,
 }
 
@@ -767,13 +767,20 @@ impl Threads {
                     .unwrap_or(false)
                 }
             };
-            let params = json!({
-                "threadId": thread_id,
-                "worktreePath": path,
-                "project": project.wire(),
-            });
             let ran = if permitted {
-                step(self.turns.ask_bridge("workspace.runScript", params).await)
+                let scripts: Vec<tern_server_terminals::scripts::ProjectScript> =
+                    serde_json::from_value(project.scripts.clone()).unwrap_or_default();
+                self.turns
+                    .run_script(tern_server_terminals::scripts::RunScriptInput {
+                        thread_id: thread_id.clone(),
+                        project_id: project.id.clone(),
+                        workspace_root: project.root.clone(),
+                        worktree_path: path.clone(),
+                        scripts,
+                        trigger: tern_server_terminals::scripts::ScriptTrigger::Setup,
+                        observe_completion: true,
+                    })
+                    .await
                     .map_err(|error| Failure::new("run-setup-script", error))?
             } else {
                 json!({ "status": "no-script" })

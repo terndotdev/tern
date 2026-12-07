@@ -94,6 +94,8 @@ pub(crate) struct Session {
     /// Its background tasks and tool calls end with its process
     /// (`backgroundTasksEndWithProcess`), so its release ends them.
     pub ends_work_with_process: bool,
+    /// Keeps port discovery aware that an agent process may have started a listener.
+    pub _agent_guard: Option<tern_server_terminals::ports::AgentGuard>,
 }
 
 /// The runs subscribed to a session's events (`makeEventSubscription`): each gets every event
@@ -164,6 +166,8 @@ pub struct Turns {
     bridge: OnceLock<Arc<Bridge>>,
     /// Git checkpoints (`tern-server-vcs`), run directly in Rust.
     checkpoints: Arc<crate::vcs::checkpoints::Checkpoints>,
+    /// Terminal sessions (`tern-server-terminals`), run directly in Rust.
+    terminals: OnceLock<Arc<tern_server_terminals::manager::TerminalManager>>,
     /// Which adapter runs each provider instance.
     adapters: OnceLock<Arc<Registry>>,
     /// The live sessions, by session id.
@@ -199,6 +203,7 @@ impl Turns {
             settings,
             bridge: OnceLock::new(),
             checkpoints: crate::vcs::checkpoints::Checkpoints::new(),
+            terminals: OnceLock::new(),
             adapters: OnceLock::new(),
             sessions: tokio::sync::Mutex::default(),
             closing_sessions: Mutex::default(),
@@ -231,6 +236,29 @@ impl Turns {
         if let Some(run) = self.run_effects.get() {
             run(thread_id);
         }
+    }
+
+    /// Hands the terminal manager over, which `Own` constructs.
+    pub fn attach_terminals(
+        &self,
+        terminals: Arc<tern_server_terminals::manager::TerminalManager>,
+    ) {
+        let _ = self.terminals.set(terminals);
+    }
+
+    pub(crate) fn track_agent(&self) -> Option<tern_server_terminals::ports::AgentGuard> {
+        self.terminals.get().map(|t| t.ports().track_agent())
+    }
+
+    /// Runs a project's setup or settle script in a thread terminal.
+    pub(crate) async fn run_script(
+        &self,
+        input: tern_server_terminals::scripts::RunScriptInput,
+    ) -> Result<Value, String> {
+        let Some(terminals) = self.terminals.get() else {
+            return Ok(json!({ "status": "no-script" }));
+        };
+        tern_server_terminals::scripts::run_script(terminals, &self.settings, input).await
     }
 
     /// Runs turns on the adapters `adapters` routes each instance to, and routes what their
@@ -572,11 +600,24 @@ impl Turns {
     }
 
     /// Stops every terminal of the thread and deletes their history
-    /// (`ResourceCleanupService.cleanupTerminals`), which the terminals' bridge runs.
+    /// (`ResourceCleanupService.cleanupTerminals`).
     pub(crate) async fn close_terminals(&self, thread_id: &str) -> Result<(), String> {
-        self.ask_running_bridge("terminals.closeThread", json!({ "threadId": thread_id }))
+        let Some(terminals) = self.terminals.get() else {
+            return Ok(());
+        };
+        terminals
+            .close(tern_server_terminals::manager::CloseInput {
+                thread_id: thread_id.to_owned(),
+                terminal_id: None,
+                delete_history: true,
+            })
             .await
-            .map(drop)
+            .map_err(|error| {
+                error.to_wire_json()["message"]
+                    .as_str()
+                    .unwrap_or("failed to close terminals")
+                    .to_owned()
+            })
     }
 
     /// Closes the thread's device sessions, so other threads can claim the devices
@@ -589,14 +630,10 @@ impl Turns {
 
     /// Whether a terminal of the thread still runs a program (`hasActiveSubprocess`).
     pub(crate) async fn has_active_terminal(&self, thread_id: &str) -> bool {
-        matches!(
-            self.ask_running_bridge(
-                "terminals.hasActiveSubprocess",
-                json!({ "threadId": thread_id })
-            )
-            .await,
-            Ok(Some(Value::Bool(true)))
-        )
+        let Some(terminals) = self.terminals.get() else {
+            return false;
+        };
+        terminals.has_active_subprocess(thread_id).await
     }
 
     /// The settings as they are now.
@@ -611,11 +648,8 @@ impl Turns {
 
     /// What a settled thread's terminals do (`TerminalManager.closeOnSettle`).
     pub(crate) async fn settle_terminals(&self, thread_id: &str) {
-        if let Err(error) = self
-            .ask_running_bridge("terminals.closeOnSettle", json!({ "threadId": thread_id }))
-            .await
-        {
-            tracing::warn!(thread_id, %error, "closing a settled thread's terminals failed");
+        if let Some(terminals) = self.terminals.get() {
+            terminals.close_on_settle(thread_id).await;
         }
     }
 

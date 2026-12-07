@@ -210,11 +210,11 @@ async fn interrupts_unknown_methods_and_pings_read_as_upstreams() {
     assert_eq!(exit["requestId"], "1");
     assert_eq!(exit["exit"]["cause"][0]["_tag"], "Interrupt");
 
-    send(&mut socket, request(2, "terminal.open", json!({}))).await;
+    send(&mut socket, request(2, "no.such.method", json!({}))).await;
     let exit = receive(&mut socket).await;
     assert_eq!(
         exit["exit"]["cause"][0],
-        json!({ "_tag": "Die", "defect": "Unknown request tag: terminal.open" })
+        json!({ "_tag": "Die", "defect": "Unknown request tag: no.such.method" })
     );
 
     send(&mut socket, json!({ "_tag": "Ping" })).await;

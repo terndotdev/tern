@@ -719,6 +719,8 @@ pub struct TerminalManager {
     active_pastes: Mutex<HashMap<u64, Arc<tokio::sync::Mutex<Option<ActivePaste>>>>>,
     persisted_cursors: Mutex<HashMap<SessionKey, PersistenceCursor>>,
     persist_tx: mpsc::UnboundedSender<PersistCommand>,
+    persist_rx: Mutex<Option<mpsc::UnboundedReceiver<PersistCommand>>>,
+    self_weak: std::sync::OnceLock<std::sync::Weak<Self>>,
     poll_started: AtomicBool,
     quiet_sessions: Mutex<HashMap<SessionKey, QuietState>>,
     base_env: BTreeMap<String, String>,
@@ -752,13 +754,35 @@ impl TerminalManager {
             active_pastes: Mutex::default(),
             persisted_cursors: Mutex::default(),
             persist_tx,
+            persist_rx: Mutex::new(Some(persist_rx)),
+            self_weak: std::sync::OnceLock::new(),
             poll_started: AtomicBool::new(false),
             quiet_sessions: Mutex::default(),
             base_env: current_base_env(),
         });
-        spawn_persist_worker(Arc::downgrade(&manager), persist_rx);
-        manager.ensure_subprocess_poll_loop();
+        let _ = manager.self_weak.set(Arc::downgrade(&manager));
+        manager.ensure_workers_started();
         Ok(manager)
+    }
+
+    fn ensure_workers_started(&self) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        if let Some(rx) = self
+            .persist_rx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            && let Some(weak) = self.self_weak.get()
+        {
+            spawn_persist_worker(weak.clone(), rx);
+        }
+        if let Some(weak) = self.self_weak.get()
+            && let Some(manager) = weak.upgrade()
+        {
+            manager.ensure_subprocess_poll_loop();
+        }
     }
 
     pub fn ports(&self) -> &Arc<PortDiscovery> {
@@ -1004,10 +1028,12 @@ impl TerminalManager {
     }
 
     fn queue_persist(&self, key: SessionKey) {
+        self.ensure_workers_started();
         let _ = self.persist_tx.send(PersistCommand::Schedule(key));
     }
 
     async fn flush_persist(&self, key: &SessionKey) {
+        self.ensure_workers_started();
         let (tx, rx) = oneshot::channel();
         if self
             .persist_tx
@@ -2487,7 +2513,9 @@ impl TerminalManager {
     }
 
     fn ensure_subprocess_poll_loop(self: &Arc<Self>) {
-        if self.poll_started.swap(true, Ordering::SeqCst) {
+        if tokio::runtime::Handle::try_current().is_err()
+            || self.poll_started.swap(true, Ordering::SeqCst)
+        {
             return;
         }
         let manager = Arc::downgrade(self);

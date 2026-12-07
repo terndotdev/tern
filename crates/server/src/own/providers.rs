@@ -8,13 +8,10 @@
 //!   `ProviderRegistry.streamChanges` feeds the config stream.
 //! - **Calls.** `rpc.call` runs upstream's handler for the method (`server.refreshProviders`,
 //!   `provider.consumeResetCredit`, `provider.auth.*`, `provider.install.*`,
-//!   `server.reportClientActivity`) and answers with its exit, encoded with the RPC's schemas.
-//!   `rpc.subscribe` runs a stream (`provider.auth.subscribe`, `provider.install.subscribe`),
-//!   whose elements come as `rpc.item` and whose end as `rpc.end`; dropping the subscription
-//!   sends `rpc.unsubscribe`.
-//! - **Terminals.** `terminal.write`, `.resize`, `.clear` and `.close` are calls and
-//!   `terminal.attach` and `subscribeTerminalMetadata` streams, run by upstream's terminal manager
-//!   in the bridge (`bridge/src/terminals.ts`), keyed by the socket as upstream keys a viewer.
+//!   `server.reportClientActivity`, `device.*`) and answers with its exit, encoded with the RPC's
+//!   schemas. `rpc.subscribe` runs a stream (`provider.auth.subscribe`,
+//!   `provider.install.subscribe`, `subscribeDeviceState`), whose elements come as `rpc.item` and
+//!   whose end as `rpc.end`; dropping the subscription sends `rpc.unsubscribe`.
 //! - **MCP server sign-in** (`provider.mcpSignIn.*`) is upstream's `McpSignIn`: own mode finds the
 //!   thread's provider thread and its live session, and the bridge runs the session's sign-in.
 //!
@@ -83,20 +80,6 @@ impl Drop for Subscription {
                 .notify("rpc.unsubscribe", json!({ "streamId": self.id }));
         }
     }
-}
-
-/// Whether `method` is one of the terminal methods, which the bridge runs with upstream's
-/// terminal manager.
-fn is_terminal(method: &str) -> bool {
-    method.starts_with("terminal.") || method == "subscribeTerminalMetadata"
-}
-
-/// What a terminal method ends with when no bridge runs: a defect, since upstream's terminal
-/// errors name a failed terminal operation, not a missing host.
-fn terminal_without_bridge(method: &str) -> Answer {
-    Answer::Defect(format!(
-        "{method}: tern-server runs terminals in the provider bridge, which is not running."
-    ))
 }
 
 /// The setup methods' error when no bridge runs, as upstream's `ProviderSetupError`.
@@ -256,9 +239,6 @@ impl Providers {
     /// Runs upstream's handler for a unary provider method.
     pub async fn call(&self, method: &str, payload: Option<Value>, caller: &Caller) -> Answer {
         let Some(bridge) = self.bridge.get() else {
-            if is_terminal(method) {
-                return terminal_without_bridge(method);
-            }
             return match method {
                 "server.refreshProviders" => Answer::Exit(Ok(json!({ "providers": [] }))),
                 "server.reportClientActivity" => Answer::Exit(Ok(Value::Null)),
@@ -279,9 +259,6 @@ impl Providers {
         caller: &Caller,
     ) -> Result<Subscription, Answer> {
         let Some(bridge) = self.bridge.get() else {
-            if is_terminal(method) {
-                return Err(terminal_without_bridge(method));
-            }
             return Err(Answer::Exit(Err(without_bridge(method, payload.as_ref()))));
         };
         let id = self.next_stream.fetch_add(1, Ordering::Relaxed).to_string();
