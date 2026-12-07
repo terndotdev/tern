@@ -364,7 +364,9 @@ fn open_clicked(identifier: String, cx: &mut App) {
     }
 }
 
-fn main() {
+fn main() -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    tern_paths::migrate_legacy()?;
     perf::init();
     gpui_kit::application()
         .with_assets(tern_ui::assets::AppAssets)
@@ -505,4 +507,5 @@ fn main() {
             cx.set_global(MainWindow(main_window));
             cx.activate(true);
         });
+    Ok(())
 }

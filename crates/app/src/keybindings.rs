@@ -1,7 +1,7 @@
 //! Keyboard shortcuts: tern's defaults with the user's changes over them.
 //!
 //! A shortcut is written as GPUI writes one, the modifiers and then the key
-//! joined by `-` (`cmd-shift-f`), and shown as macOS shows one (`⇧⌘F`). The
+//! joined by `-` (`cmd-shift-f`), and displayed using desktop modifier names. The
 //! commands and their defaults live with the app's actions. This module
 //! merges them with what the user changed, finds the commands a shortcut
 //! would collide with, and reads and writes the changes in the settings.
@@ -99,7 +99,7 @@ impl Keys {
         if !modifiers.is_empty() {
             for modifier in modifiers.split('-') {
                 let held = match modifier.to_lowercase().as_str() {
-                    "cmd" | "command" => &mut keys.cmd,
+                    "cmd" | "command" | "super" => &mut keys.cmd,
                     "ctrl" | "control" => &mut keys.ctrl,
                     "alt" | "option" => &mut keys.alt,
                     "shift" => &mut keys.shift,
@@ -157,6 +157,33 @@ impl Keys {
     /// order ⌃⌥⇧⌘, then the key, as `⇧⌘F`. Escape reads `Esc`, since its
     /// symbol looks like a reset arrow beside the list's reset buttons.
     pub fn symbols(&self) -> String {
+        if cfg!(target_os = "linux") {
+            let mut label = String::new();
+            for (held, prefix) in [
+                (self.ctrl, "Ctrl+"),
+                (self.alt, "Alt+"),
+                (self.shift, "Shift+"),
+                (self.cmd, "Super+"),
+                (self.function, "Fn+"),
+            ] {
+                if held {
+                    label.push_str(prefix);
+                }
+            }
+            let mut chars = self.key.chars();
+            match self.key.as_str() {
+                "escape" => label.push_str("Esc"),
+                "pageup" => label.push_str("Page Up"),
+                "pagedown" => label.push_str("Page Down"),
+                _ => {
+                    if let Some(first) = chars.next() {
+                        label.push(first.to_ascii_uppercase());
+                    }
+                    label.push_str(chars.as_str());
+                }
+            }
+            return label;
+        }
         let mut text = String::new();
         if self.function {
             text.push_str("fn");
@@ -372,7 +399,12 @@ pub fn resolve(commands: &[Command], overrides: &Overrides) -> Vec<Binding> {
             },
             None => Binding {
                 command: *command,
-                keys: command.default_keys(),
+                keys: command.default_keys().filter(|default| {
+                    !commands.iter().any(|other| {
+                        overlaps(command.context, other.context)
+                            && overrides.0.get(other.id).and_then(Option::as_ref) == Some(default)
+                    })
+                }),
                 changed: false,
             },
         })
@@ -473,6 +505,18 @@ mod tests {
     }
 
     #[test]
+    fn saved_override_takes_precedence_over_a_new_default() {
+        let saved = json!({"docker.toggle": "cmd-b"});
+        let overrides = Overrides::read(Some(&saved), &COMMANDS);
+        assert_eq!(shortcut_of(&overrides, "sidebar.toggle"), None);
+        assert_eq!(
+            shortcut_of(&overrides, "docker.toggle").as_deref(),
+            Some("cmd-b")
+        );
+        assert_eq!(overrides.write(), saved);
+    }
+
+    #[test]
     fn shortcuts_read_and_write_as_gpui_writes_them() {
         let find = keys("cmd-shift-f");
         assert!(find.cmd && find.shift && !find.ctrl && !find.alt);
@@ -512,6 +556,15 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_shortcuts_distinguish_ctrl_and_super() {
+        assert_eq!(keys("ctrl-shift-enter").symbols(), "Ctrl+Shift+Enter");
+        assert_eq!(Keys::from_query("Super+K"), Some(keys("cmd-k")));
+        assert_eq!(keys("cmd-k").symbols(), "Super+K");
+    }
+
+    #[test]
+    #[cfg(not(target_os = "linux"))]
     fn shortcuts_show_as_macos_shows_them() {
         assert_eq!(keys("cmd-shift-f").symbols(), "⇧⌘F");
         assert_eq!(keys("ctrl-alt-shift-cmd-k").symbols(), "⌃⌥⇧⌘K");
@@ -787,7 +840,15 @@ mod tests {
         assert!(matches("cmd-k", "Command Palette", palette));
         assert!(matches("⌘K", "Command Palette", palette));
         assert!(matches("cmd+k", "Command Palette", palette));
-        assert!(matches("⌘", "Command Palette", palette));
+        assert!(matches(
+            if cfg!(target_os = "linux") {
+                "Super"
+            } else {
+                "⌘"
+            },
+            "Command Palette",
+            palette
+        ));
         assert!(!matches("cmd+j", "Command Palette", palette));
         assert!(!matches("sidebar", "Command Palette", palette));
         // A command with no shortcut is found by its name only.

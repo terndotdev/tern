@@ -64,11 +64,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if modifiers.platform || modifiers.shift {
+        if modifiers.secondary(cx) || modifiers.shift {
             let order: Vec<ThreadId> = self.listing(cx).threads().cloned().collect();
             // The open thread counts only while the sidebar lists it.
             let open = self.selected.as_ref().filter(|open| order.contains(open));
-            if modifiers.platform {
+            if modifiers.secondary(cx) {
                 self.picked.toggle(&thread, open);
             } else {
                 self.picked.extend_to(&thread, &order, open);

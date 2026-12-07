@@ -50,6 +50,7 @@ tern-git.workspace = true
 tern-git-view.workspace = true
 tern-notifications.workspace = true
 tern-notifications-view.workspace = true
+tern-paths.workspace = true
 tern-protocol.workspace = true
 tern-providers.workspace = true
 tern-providers-interface.workspace = true

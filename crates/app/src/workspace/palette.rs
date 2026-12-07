@@ -360,6 +360,17 @@ impl Host for Workspace {
         self.backend()
     }
 
+    fn open_picked_file(
+        &mut self,
+        cwd: String,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let file = tern_conversation::file_links::FileLink { path, line: None };
+        self.open_in_tern(file, Some(cwd), window, cx);
+    }
+
     /// Opens a thread chosen in the palette, telling the server the query
     /// that picked it, so the thread ranks first for it next time.
     fn open_picked_thread(&mut self, thread: ThreadId, query: &str, cx: &mut Context<Self>) {

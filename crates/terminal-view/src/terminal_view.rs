@@ -49,9 +49,33 @@ const LINE_HEIGHT: f32 = 1.25;
 /// commands, as a text field's are not, so the keyboard settings leave them.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-c", TerminalCopy, Some(CONTEXT)),
-        KeyBinding::new("cmd-v", TerminalPaste, Some(CONTEXT)),
-        KeyBinding::new("cmd-a", TerminalSelectAll, Some(CONTEXT)),
+        KeyBinding::new(
+            if cfg!(target_os = "linux") {
+                "ctrl-shift-c"
+            } else {
+                "cmd-c"
+            },
+            TerminalCopy,
+            Some(CONTEXT),
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "linux") {
+                "ctrl-shift-v"
+            } else {
+                "cmd-v"
+            },
+            TerminalPaste,
+            Some(CONTEXT),
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "linux") {
+                "ctrl-shift-a"
+            } else {
+                "cmd-a"
+            },
+            TerminalSelectAll,
+            Some(CONTEXT),
+        ),
         // The window binds Tab to move focus; a shell completes with it.
         KeyBinding::new("tab", TerminalTab, Some(CONTEXT)),
         KeyBinding::new("shift-tab", TerminalBackTab, Some(CONTEXT)),

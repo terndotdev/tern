@@ -43,6 +43,9 @@ impl Workspace {
                 0.,
                 FULL_SCREEN_START - FULL_SCREEN_PADDING,
             )
+        } else if cfg!(target_os = "linux") {
+            // GPUI places the Linux window buttons in the layout itself.
+            (FULL_SCREEN_START, FULL_SCREEN_START, 0.)
         } else {
             (TRAFFIC_LIGHTS, TRAFFIC_LIGHTS, 0.)
         };

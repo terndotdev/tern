@@ -9,13 +9,12 @@ use std::io::Write as _;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
-use tern_connections::saved;
 
 /// How long the log grows before it starts over, keeping one older file.
 const MAX_BYTES: u64 = 256 * 1024;
 
 fn path() -> Option<PathBuf> {
-    Some(saved::dir()?.join("claude-switch.log"))
+    tern_paths::Directory::State.file("claude-switch.log")
 }
 
 /// Writes the decision `line`, stamped with the time.

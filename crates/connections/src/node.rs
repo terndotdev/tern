@@ -15,7 +15,11 @@ use tern_core::cli::{CheckError, error_text, is_executable};
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Where installers put Node.
+#[cfg(not(target_os = "linux"))]
 const KNOWN_BINARIES: [&str; 2] = ["/opt/homebrew/bin/node", "/usr/local/bin/node"];
+
+#[cfg(target_os = "linux")]
+const KNOWN_BINARIES: [&str; 2] = ["/usr/local/bin/node", "/usr/bin/node"];
 
 /// The version managers' folders of installed versions, under the home
 /// folder, each holding `<version>/bin/node`.
@@ -58,6 +62,8 @@ pub fn candidates(
     let Some(home) = home else {
         return candidates;
     };
+    #[cfg(target_os = "linux")]
+    add(home.join(".local/bin/node"));
     for folder in VERSION_FOLDERS {
         let folder = home.join(folder);
         let mut found: Vec<(Version, String)> = versions(&folder)
@@ -228,15 +234,19 @@ mod tests {
                 Some(home),
                 versions,
             ),
-            [
+            vec![
                 "/Users/me/bin/node",
                 "/opt/homebrew/bin/node",
                 "/usr/bin/node",
                 "/usr/local/bin/node",
+                #[cfg(target_os = "linux")]
+                "/Users/me/.local/bin/node",
                 "/Users/me/.local/share/mise/installs/node/26.13.1/bin/node",
                 "/Users/me/.nvm/versions/node/v22.16.0/bin/node",
             ]
+            .into_iter()
             .map(PathBuf::from)
+            .collect::<Vec<_>>()
         );
     }
 

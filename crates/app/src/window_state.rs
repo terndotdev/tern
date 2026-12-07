@@ -1,8 +1,7 @@
 //! How the main window was left, kept between launches.
 //!
-//! It lives in `~/Library/Application Support/tern/window.json`, beside
-//! `settings.json`. It is written a moment after every move, resize, zoom or
-//! full-screen change, not on quit, so a force quit still finds it.
+//! The state directory holds `window.json`. It is written shortly after each move,
+//! resize, zoom or full-screen change so it survives a force quit.
 
 use std::fs;
 use std::path::PathBuf;
@@ -41,8 +40,7 @@ struct Last {
 impl Global for Last {}
 
 fn path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/tern/window.json"))
+    tern_paths::Directory::State.file("window.json")
 }
 
 fn load() -> Option<Saved> {

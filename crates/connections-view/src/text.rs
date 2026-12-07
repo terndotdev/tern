@@ -1,5 +1,5 @@
 //! The servers' text, in English and Korean: the connect form, what it says
-//! about the server on this Mac, and the folder browser. `docs/l10n.md`
+//! about the server on this computer, and the folder browser. `docs/l10n.md`
 //! governs how it reads.
 
 use gpui_kit::App;
@@ -30,16 +30,16 @@ pub struct Text {
     pub server_session_rejected: fn(&str) -> String,
     pub session_unreadable: fn(&str) -> String,
     pub pairing_error: fn(&PairingError) -> String,
-    /// The connect form's card for this Mac's server while tern does not
+    /// The connect form's card for this computer's server while tern does not
     /// follow it.
     pub local_offer: &'static str,
     pub local_add: &'static str,
-    /// Pairing from the connect form with a server on this Mac.
+    /// Pairing from the connect form with a server on this computer.
     pub local_pair_refused: &'static str,
     /// tern's server would not start, with why.
     pub own_not_started: fn(&str) -> String,
     /// tern's server keeps stopping, with how it last exited.
-    pub own_stopped: fn(&str) -> String,
+    pub own_stopped: fn(&str, Option<&std::path::Path>) -> String,
     /// No Node to run tern's server.
     pub own_no_node: &'static str,
     pub add_project: &'static str,
@@ -67,18 +67,20 @@ static EN: Text = Text {
     },
     session_unreadable: |error| {
         format!(
-            "Could not read the saved session from the Keychain: {error}. Pair again to connect."
+            "Could not read the saved session from the credential store: {error}. Pair again to connect."
         )
     },
     pairing_error: PairingError::to_string,
-    local_offer: "tern runs a server on this Mac for you.",
-    local_add: "Use this Mac",
-    local_pair_refused: "tern runs the server on this Mac itself, so there's nothing to pair with here. Choose ‘Use this Mac’, or pair with a server on another machine.",
-    own_not_started: |reason| format!("tern's server on this Mac didn't start: {reason}"),
-    own_stopped: |status| {
-        format!(
-            "tern's server on this Mac keeps stopping ({status}). Its log is in ~/Library/Application Support/tern/tern-server.log."
-        )
+    local_offer: "tern runs a server on this computer for you.",
+    local_add: "Use this computer",
+    local_pair_refused: "tern runs the server on this computer itself, so there's nothing to pair with here. Choose ‘Use this computer’, or pair with a server on another machine.",
+    own_not_started: |reason| format!("tern's server on this computer didn't start: {reason}"),
+    own_stopped: |status, path| {
+        let mut text = format!("tern's local server keeps stopping ({status}).");
+        if let Some(path) = path {
+            text.push_str(&format!(" Log file: {}", path.display()));
+        }
+        text
     },
     own_no_node: "Node isn't installed or is too old. Install Node 24 or later, or choose it under ‘Local server’ in Settings",
     add_project: "Add project",
@@ -105,7 +107,9 @@ static KO: Text = Text {
         )
     },
     session_unreadable: |error| {
-        format!("키체인에서 저장된 세션을 읽지 못했어요: {error}. 다시 페어링해서 연결하세요.")
+        format!(
+            "자격 증명 저장소에서 저장된 세션을 읽지 못했어요: {error}. 다시 페어링해서 연결하세요."
+        )
     },
     pairing_error: |error| match error {
         PairingError::NoServer => "서버 주소를 입력하세요".to_owned(),
@@ -115,14 +119,16 @@ static KO: Text = Text {
         PairingError::Refused(reason) => format!("서버가 페어링 코드를 거부했어요: {reason}"),
         PairingError::Unreachable(reason) => format!("서버에 연결할 수 없어요: {reason}"),
     },
-    local_offer: "tern이 이 Mac에서 서버를 실행해요.",
-    local_add: "이 Mac 사용",
-    local_pair_refused: "이 Mac의 서버는 tern이 직접 실행해서 페어링할 필요가 없어요. ‘이 Mac 사용’을 누르거나 다른 컴퓨터의 서버와 페어링하세요.",
-    own_not_started: |reason| format!("이 Mac에서 tern 서버를 시작하지 못했어요: {reason}"),
-    own_stopped: |status| {
-        format!(
-            "이 Mac의 tern 서버가 계속 멈춰요({status}). 로그는 ~/Library/Application Support/tern/tern-server.log에 있어요."
-        )
+    local_offer: "tern이 이 컴퓨터에서 서버를 실행해요.",
+    local_add: "이 컴퓨터 사용",
+    local_pair_refused: "이 컴퓨터의 서버는 tern이 직접 실행해서 페어링할 필요가 없어요. ‘이 컴퓨터 사용’을 누르거나 다른 컴퓨터의 서버와 페어링하세요.",
+    own_not_started: |reason| format!("이 컴퓨터에서 tern 서버를 시작하지 못했어요: {reason}"),
+    own_stopped: |status, path| {
+        let mut text = format!("로컬 tern 서버가 계속 멈춰요({status}).");
+        if let Some(path) = path {
+            text.push_str(&format!(" 로그 위치: {}", path.display()));
+        }
+        text
     },
     own_no_node: "Node가 없거나 너무 오래된 버전이에요. Node 24 이상을 설치하거나 설정의 ‘로컬 서버’에서 위치를 선택하세요",
     add_project: "프로젝트 추가",

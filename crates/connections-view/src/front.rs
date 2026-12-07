@@ -122,7 +122,9 @@ fn decide_route<H: Host>(origin: String, delay: Duration, cx: &mut Context<H>) {
             match entry.restarts.after_exit(started_at.elapsed()) {
                 Some(wait) => decide_route(key, wait, cx),
                 None => {
-                    this.show_notice((t(cx).own_stopped)(&status).into());
+                    this.show_notice(
+                        (t(cx).own_stopped)(&status, decide::log_path().as_deref()).into(),
+                    );
                     cx.notify();
                 }
             }

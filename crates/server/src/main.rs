@@ -33,7 +33,7 @@ says otherwise (such as 2m, 1h or 30d).
 Once it listens, it prints `tern-server listening on http://<address:port>` to standard output.
 
 TERN_NODE names the Node that runs the provider bridge. The bridge is the packed one in
-TERN_BRIDGE, else the one beside tern-server in tern.app, else, with TERN_UPSTREAM_DIR (an
+TERN_BRIDGE, else the bridge installed with tern-server, else, with TERN_UPSTREAM_DIR (an
 installed upstream checkout), the bridge's source in this repository.
 
 Set RUST_LOG=tern_server=debug to log each RPC and how long it took.";
@@ -405,7 +405,7 @@ impl ShutdownSignals {
 }
 
 /// The provider bridge own mode runs, from the environment: the packed bridge in `TERN_BRIDGE`,
-/// else the one beside tern-server in `tern.app`, else the source with `TERN_UPSTREAM_DIR`. All
+/// else the bridge installed with tern-server, else the source with `TERN_UPSTREAM_DIR`. All
 /// run with `TERN_NODE`.
 fn bridge_command() -> Option<tern_server::bridge::Command> {
     let node = PathBuf::from(std::env::var_os("TERN_NODE")?);

@@ -812,9 +812,11 @@ pub fn packed_bridge(node: &Path, folder: &Path) -> bridge::Command {
     bridge::Command::new(node).arg(folder.join(PACKED_BRIDGE_ENTRY))
 }
 
-/// The packed bridge that ships beside the executable `exe`, in `tern.app`:
-/// `Contents/MacOS/tern-server` and `Contents/Resources/bridge`.
+/// The provider bridge installed with this executable.
 pub fn packed_bridge_beside(exe: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let folder = exe.parent()?.join("bridge");
+    #[cfg(not(target_os = "linux"))]
     let folder = exe.parent()?.parent()?.join("Resources/bridge");
     folder.join(PACKED_BRIDGE_ENTRY).is_file().then_some(folder)
 }

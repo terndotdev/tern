@@ -50,15 +50,15 @@ actions!(
 /// hand them to the picker while it is open.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-1", PickModel1, Some(CONTEXT)),
-        KeyBinding::new("cmd-2", PickModel2, Some(CONTEXT)),
-        KeyBinding::new("cmd-3", PickModel3, Some(CONTEXT)),
-        KeyBinding::new("cmd-4", PickModel4, Some(CONTEXT)),
-        KeyBinding::new("cmd-5", PickModel5, Some(CONTEXT)),
-        KeyBinding::new("cmd-6", PickModel6, Some(CONTEXT)),
-        KeyBinding::new("cmd-7", PickModel7, Some(CONTEXT)),
-        KeyBinding::new("cmd-8", PickModel8, Some(CONTEXT)),
-        KeyBinding::new("cmd-9", PickModel9, Some(CONTEXT)),
+        KeyBinding::new(tern_ui::primary_key!("1"), PickModel1, Some(CONTEXT)),
+        KeyBinding::new(tern_ui::primary_key!("2"), PickModel2, Some(CONTEXT)),
+        KeyBinding::new(tern_ui::primary_key!("3"), PickModel3, Some(CONTEXT)),
+        KeyBinding::new(tern_ui::primary_key!("4"), PickModel4, Some(CONTEXT)),
+        KeyBinding::new(tern_ui::primary_key!("5"), PickModel5, Some(CONTEXT)),
+        KeyBinding::new(tern_ui::primary_key!("6"), PickModel6, Some(CONTEXT)),
+        KeyBinding::new(tern_ui::primary_key!("7"), PickModel7, Some(CONTEXT)),
+        KeyBinding::new(tern_ui::primary_key!("8"), PickModel8, Some(CONTEXT)),
+        KeyBinding::new(tern_ui::primary_key!("9"), PickModel9, Some(CONTEXT)),
     ]);
 }
 
@@ -1125,7 +1125,20 @@ fn render_list(
                         .flex_none()
                         .gap_1p5()
                         .child(star)
-                        .children(jump.map(|jump| kbd(format!("⌘{}", jump + 1), cx))),
+                        .children(jump.map(|jump| {
+                            kbd(
+                                format!(
+                                    "{}{}",
+                                    if cfg!(target_os = "linux") {
+                                        "Ctrl+"
+                                    } else {
+                                        "⌘"
+                                    },
+                                    jump + 1
+                                ),
+                                cx,
+                            )
+                        })),
                 )
                 .into_any_element()
             }

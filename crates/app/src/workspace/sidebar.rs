@@ -665,7 +665,9 @@ impl Workspace {
                             Button::new("undo-thread-action")
                                 .ghost()
                                 .xsmall()
-                                .label(st.undo_with_shortcut)
+                                .label((st.undo_with_shortcut)(
+                                    crate::keymap::symbols_for("thread.undo", cx).as_deref(),
+                                ))
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.undo_thread_action(cx)),
                                 ),

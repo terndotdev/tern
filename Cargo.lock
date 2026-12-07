@@ -7580,6 +7580,7 @@ dependencies = [
  "tern-l10n",
  "tern-notifications",
  "tern-notifications-view",
+ "tern-paths",
  "tern-protocol",
  "tern-providers",
  "tern-providers-interface",
@@ -7660,6 +7661,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tern-core",
+ "tern-paths",
  "tern-protocol",
  "thiserror 2.0.21",
  "tokio",
@@ -7710,6 +7712,7 @@ version = "0.0.0"
 dependencies = [
  "gpui-kit",
  "image",
+ "tempfile",
  "tern-conversation",
  "tern-core",
  "tern-l10n",
@@ -7862,6 +7865,7 @@ dependencies = [
  "jiff",
  "serde_json",
  "tern-core",
+ "tern-paths",
  "tern-protocol",
 ]
 
@@ -7880,6 +7884,13 @@ dependencies = [
  "tern-protocol",
  "tern-ui",
  "tokio",
+]
+
+[[package]]
+name = "tern-paths"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

@@ -1,9 +1,9 @@
 //! The servers tern paired with, kept between launches.
 //!
-//! Their origins live in `~/Library/Application Support/tern/server.json`, in
+//! Their origins live in the configuration file `server.json`, in
 //! the order they were added, with the one the window showed last. Each
-//! session token lives in the login Keychain, as a generic password for
-//! service `tern` whose account is the server's origin.
+//! session token is stored by origin in the macOS login Keychain or in
+//! `tokens.json` in tern's data directory on Linux.
 //!
 //! Older versions kept one server, as `{"origin": …}`, and before that its
 //! token in the file too. Loading turns that into a list of one and moves the
@@ -104,15 +104,13 @@ mod keychain {
     }
 }
 
-/// The tokens in a file of their own beside `server.json`, by origin,
-/// readable only by the user: off macOS, where tern only builds for CI, and on
-/// macOS when `TERN_KEYCHAIN=off` keeps a test run out of the Keychain.
+/// File-backed secrets in tern's data directory, readable only by the user.
 mod token_file {
     use std::fs;
 
     use serde_json::{Map, Value};
 
-    use super::{StoreError, TokenStore, dir, write_private};
+    use super::{StoreError, TokenStore, write_private};
 
     /// The file, by its name in tern's folder.
     pub struct TokenFile(pub &'static str);
@@ -122,7 +120,7 @@ mod token_file {
     }
 
     fn read(name: &str) -> Result<Map<String, Value>, StoreError> {
-        let Some(dir) = dir() else {
+        let Some(dir) = tern_paths::Directory::Data.path() else {
             return Ok(Map::new());
         };
         match fs::read_to_string(dir.join(name)) {
@@ -133,7 +131,9 @@ mod token_file {
     }
 
     fn write(name: &str, tokens: &Map<String, Value>) -> Result<(), StoreError> {
-        let dir = dir().ok_or_else(|| StoreError("HOME is not set".to_owned()))?;
+        let dir = tern_paths::Directory::Data
+            .path()
+            .ok_or_else(|| StoreError("HOME is not set".to_owned()))?;
         let text = serde_json::to_string(tokens).map_err(refused)?;
         write_private(&dir.join(name), &text).map_err(refused)
     }
@@ -185,10 +185,9 @@ pub fn secrets(_kind: &str, file: &'static str) -> Box<dyn TokenStore> {
     Box::new(token_file::TokenFile(file))
 }
 
-/// tern's folder in Application Support.
+/// The desktop client's configuration directory.
 pub fn dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/tern"))
+    tern_paths::Directory::Config.path()
 }
 
 fn path() -> Option<PathBuf> {
@@ -296,10 +295,19 @@ fn load_from(file: SavedFile, old_format: bool, store: &dyn TokenStore) -> Loade
     let kept = file.map(|key, token| {
         let origin = key.origin().to_owned();
         match token {
-            // The file only holds a token tern wrote before it used the
-            // store, so it is at least as new as the stored one. If the store
-            // refuses it, the file keeps it and the next launch tries again.
             Some(token) => {
+                // A Linux server list imported from Application Support can
+                // predate a pairing already saved in the XDG data directory.
+                #[cfg(target_os = "linux")]
+                if let Ok(Some(bearer_token)) = store.get(&origin) {
+                    moved = true;
+                    saved.endpoints.push(Endpoint {
+                        origin,
+                        bearer_token,
+                    });
+                    return None;
+                }
+                // If the store refuses the token, keep it for the next launch.
                 let taken = store.set(&origin, token).is_ok();
                 moved |= taken;
                 saved.endpoints.push(Endpoint {
@@ -518,11 +526,22 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "linux"))]
     fn a_token_in_the_file_replaces_the_stored_one() {
         let store = MemoryStore::holding(&[(A, "stored")]);
         let loaded = load(&format!(r#"{{"origin":"{A}","token":"file"}}"#), &store);
         assert_eq!(loaded.saved.endpoints, [endpoint(A, "file")]);
         assert_eq!(store.token(A).as_deref(), Some("file"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_inline_token_from_application_support_keeps_a_newer_xdg_pairing() {
+        let store = MemoryStore::holding(&[(A, "new pairing")]);
+        let loaded = load(&format!(r#"{{"origin":"{A}","token":"legacy"}}"#), &store);
+        assert_eq!(loaded.saved.endpoints, [endpoint(A, "new pairing")]);
+        assert_eq!(store.token(A).as_deref(), Some("new pairing"));
+        assert_eq!(origins(&loaded.rewrite.unwrap()), [(A, None)]);
     }
 
     #[test]

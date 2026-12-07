@@ -48,6 +48,18 @@ pub trait Host: Sized + 'static {
     fn palette_focus(&self) -> &FocusHandle;
     /// The backend of the server on screen.
     fn palette_backend(&self) -> Option<&Backend>;
+    /// Opens a result using the host's viewer, or reads it in the text panel.
+    fn open_picked_file(
+        &mut self,
+        cwd: String,
+        path: String,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        if let Some(backend) = self.palette_backend() {
+            backend.read_file(cwd, path, None);
+        }
+    }
     /// Opens a thread chosen in the palette, telling the server the query
     /// that picked it.
     fn open_picked_thread(&mut self, thread: ThreadId, query: &str, cx: &mut Context<Self>);
@@ -507,10 +519,8 @@ impl<H: Host> FilePicker<H> {
             return;
         };
         window.close_dialog(cx);
-        let _ = self.workspace.update(cx, |workspace, _| {
-            if let Some(backend) = workspace.palette_backend() {
-                backend.read_file(cwd, path, None);
-            }
+        let _ = self.workspace.update(cx, |workspace, cx| {
+            workspace.open_picked_file(cwd, path, window, cx);
         });
     }
 
@@ -611,14 +621,10 @@ impl<H: Host> Render for FilePicker<H> {
             .empty(move |_, _, cx| empty_note(empty.clone(), cx))
             .group(CommandGroup::new().label(target.name).items(rows))
             .when(self.local, |command| {
-                command.footer(|_, _, cx| {
+                command.footer(|_, window, cx| {
                     let t = crate::text::t(cx);
-                    let hint = |keys: &'static str, label: &'static str| {
-                        h_flex()
-                            .gap_1()
-                            .child(Kbd::new(Keystroke::parse(keys).unwrap_or_default()))
-                            .child(label)
-                    };
+                    let hint =
+                        |key: Kbd, label: &'static str| h_flex().gap_1().child(key).child(label);
                     h_flex()
                         .w_full()
                         .h(px(tern_ui::surfaces::PALETTE_FOOTER_HEIGHT))
@@ -628,8 +634,18 @@ impl<H: Host> Render for FilePicker<H> {
                         .border_color(cx.theme().border)
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(hint("enter", t.open_file))
-                        .child(hint("cmd-enter", t.reveal_in_finder))
+                        .child(hint(
+                            Kbd::new(Keystroke::parse("enter").unwrap_or_default()),
+                            t.open_file,
+                        ))
+                        .when_some(
+                            Kbd::binding_for_action(
+                                &RevealPickedFile,
+                                Some(FILE_PICKER_CONTEXT),
+                                window,
+                            ),
+                            |footer, key| footer.child(hint(key, t.reveal_in_finder)),
+                        )
                 })
             });
         toggles(close_on_escape(div()))

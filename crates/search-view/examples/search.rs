@@ -179,8 +179,8 @@ fn main() {
             cx.set_global(text::SystemLocale(text::system_locale()));
             cx.set_global(text::ChosenLocale(None));
             cx.bind_keys([
-                KeyBinding::new("cmd-k", ToggleCommandPalette, None),
-                KeyBinding::new("cmd-p", ToggleFilePicker, None),
+                KeyBinding::new(tern_ui::primary_key!("k"), ToggleCommandPalette, None),
+                KeyBinding::new(tern_ui::primary_key!("p"), ToggleFilePicker, None),
             ]);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

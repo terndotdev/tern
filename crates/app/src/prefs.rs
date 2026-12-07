@@ -1,7 +1,4 @@
-//! The user's settings for this Mac, kept between launches.
-//!
-//! They live in `~/Library/Application Support/tern/settings.json`, beside
-//! the saved server.
+//! The desktop client's preferences, kept in the configuration directory.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -319,8 +316,7 @@ impl Appearance {
 impl Global for Prefs {}
 
 fn path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/tern/settings.json"))
+    tern_paths::Directory::Config.file("settings.json")
 }
 
 pub fn load() -> Prefs {

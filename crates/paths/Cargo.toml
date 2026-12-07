@@ -1,0 +1,16 @@
+[package]
+name = "tern-paths"
+description = "User directories for the tern desktop client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.tern]
+layer = "foundation"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

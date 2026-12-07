@@ -217,7 +217,7 @@ fn secrets() -> Box<dyn TokenStore> {
 }
 
 fn list_path() -> Option<PathBuf> {
-    Some(saved::dir()?.join("claude-accounts.json"))
+    tern_paths::Directory::Data.file("claude-accounts.json")
 }
 
 /// The accounts tern keeps. A list it cannot read is an empty one.

@@ -421,7 +421,7 @@ impl FilesPanel {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
-        if modifiers.platform && !modifiers.alt && !modifiers.shift && keystroke.key == "f" {
+        if modifiers.secondary(cx) && !modifiers.alt && !modifiers.shift && keystroke.key == "f" {
             cx.stop_propagation();
             self.focus_search(window, cx);
             return;

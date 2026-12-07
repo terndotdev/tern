@@ -9,3 +9,15 @@ pub mod scroller;
 pub mod surfaces;
 pub mod text;
 pub mod theme;
+
+/// A static shortcut using the desktop's primary accelerator.
+#[macro_export]
+macro_rules! primary_key {
+    ($key:literal) => {
+        if cfg!(target_os = "linux") {
+            concat!("ctrl-", $key)
+        } else {
+            concat!("cmd-", $key)
+        }
+    };
+}

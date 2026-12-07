@@ -100,12 +100,18 @@ macro_rules! shortcut {
 /// Every command tern binds, in the order the settings list them, with the
 /// shortcut tern gives it. The ids are upstream's where it has the command.
 pub static SHORTCUTS: [Shortcut; 63] = [
-    shortcut!(General, "app.quit", Some("cmd-q"), None, Quit, |t| t
-        .menu_quit),
+    shortcut!(
+        General,
+        "app.quit",
+        Some(tern_ui::primary_key!("q")),
+        None,
+        Quit,
+        |t| t.menu_quit
+    ),
     shortcut!(
         General,
         "settings.open",
-        Some("cmd-,"),
+        Some(tern_ui::primary_key!(",")),
         None,
         OpenSettings,
         |t| t.open_settings
@@ -123,7 +129,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         General,
         "commandPalette.toggle",
-        Some("cmd-k"),
+        Some(tern_ui::primary_key!("k")),
         None,
         ToggleCommandPalette,
         |locale l| tern_search_view::text::text(l).menu_command_palette
@@ -131,7 +137,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         General,
         "filePicker.toggle",
-        Some("cmd-p"),
+        Some(tern_ui::primary_key!("p")),
         None,
         ToggleFilePicker,
         |locale l| tern_search_view::text::text(l).menu_go_to_file
@@ -139,7 +145,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         General,
         "filePicker.reveal",
-        Some("cmd-enter"),
+        Some(tern_ui::primary_key!("enter")),
         Some(tern_search_view::palette::FILE_PICKER_CONTEXT),
         RevealPickedFile,
         |locale l| tern_search_view::text::text(l).reveal_picked_file
@@ -152,14 +158,20 @@ pub static SHORTCUTS: [Shortcut; 63] = [
         ToggleNotifications,
         |locale l| tern_notifications_view::text::text(l).notify_menu
     ),
-    shortcut!(Threads, "chat.new", Some("cmd-n"), None, NewThread, |t| t
-        .menu_new_thread),
+    shortcut!(
+        Threads,
+        "chat.new",
+        Some(tern_ui::primary_key!("n")),
+        None,
+        NewThread,
+        |t| t.menu_new_thread
+    ),
     // Upstream's `mod+f`. The terminal keeps the key for itself, and the
     // Files tab takes it for its own search box first.
     shortcut!(
         Threads,
         "chat.find",
-        Some("cmd-f"),
+        Some(tern_ui::primary_key!("f")),
         None,
         FindInThread,
         |locale l| tern_conversation_view::text::text(l).menu_find_in_thread
@@ -175,7 +187,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.previous",
-        Some("cmd-shift-["),
+        Some(tern_ui::primary_key!("shift-[")),
         None,
         PreviousThread,
         |locale l| tern_sidebar_view::text::text(l).previous_thread
@@ -183,7 +195,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.next",
-        Some("cmd-shift-]"),
+        Some(tern_ui::primary_key!("shift-]")),
         None,
         NextThread,
         |locale l| tern_sidebar_view::text::text(l).next_thread
@@ -191,7 +203,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.jump.1",
-        Some("cmd-1"),
+        Some(tern_ui::primary_key!("1")),
         None,
         JumpToThread1,
         |locale l| (tern_sidebar_view::text::text(l).jump_to_thread_n)(1)
@@ -199,7 +211,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.jump.2",
-        Some("cmd-2"),
+        Some(tern_ui::primary_key!("2")),
         None,
         JumpToThread2,
         |locale l| (tern_sidebar_view::text::text(l).jump_to_thread_n)(2)
@@ -207,7 +219,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.jump.3",
-        Some("cmd-3"),
+        Some(tern_ui::primary_key!("3")),
         None,
         JumpToThread3,
         |locale l| (tern_sidebar_view::text::text(l).jump_to_thread_n)(3)
@@ -215,7 +227,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.jump.4",
-        Some("cmd-4"),
+        Some(tern_ui::primary_key!("4")),
         None,
         JumpToThread4,
         |locale l| (tern_sidebar_view::text::text(l).jump_to_thread_n)(4)
@@ -223,7 +235,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.jump.5",
-        Some("cmd-5"),
+        Some(tern_ui::primary_key!("5")),
         None,
         JumpToThread5,
         |locale l| (tern_sidebar_view::text::text(l).jump_to_thread_n)(5)
@@ -231,7 +243,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.jump.6",
-        Some("cmd-6"),
+        Some(tern_ui::primary_key!("6")),
         None,
         JumpToThread6,
         |locale l| (tern_sidebar_view::text::text(l).jump_to_thread_n)(6)
@@ -239,7 +251,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.jump.7",
-        Some("cmd-7"),
+        Some(tern_ui::primary_key!("7")),
         None,
         JumpToThread7,
         |locale l| (tern_sidebar_view::text::text(l).jump_to_thread_n)(7)
@@ -247,7 +259,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.jump.8",
-        Some("cmd-8"),
+        Some(tern_ui::primary_key!("8")),
         None,
         JumpToThread8,
         |locale l| (tern_sidebar_view::text::text(l).jump_to_thread_n)(8)
@@ -255,7 +267,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.jump.9",
-        Some("cmd-9"),
+        Some(tern_ui::primary_key!("9")),
         None,
         JumpToThread9,
         |locale l| (tern_sidebar_view::text::text(l).jump_to_thread_n)(9)
@@ -263,7 +275,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.pin",
-        Some("cmd-shift-p"),
+        Some(tern_ui::primary_key!("shift-p")),
         None,
         TogglePin,
         |locale l| tern_sidebar_view::text::text(l).pin_or_unpin
@@ -271,7 +283,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.settle",
-        Some("cmd-shift-s"),
+        Some(tern_ui::primary_key!("shift-s")),
         None,
         ToggleSettle,
         |locale l| tern_sidebar_view::text::text(l).settle_or_unsettle
@@ -282,7 +294,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.undo",
-        Some("cmd-z"),
+        Some(tern_ui::primary_key!("z")),
         Some(workspace::CONTEXT),
         UndoThreadAction,
         |locale l| tern_sidebar_view::text::text(l).undo_thread_action
@@ -298,7 +310,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "thread.steerQueuedMessage",
-        Some("cmd-shift-enter"),
+        Some(tern_ui::primary_key!("shift-enter")),
         None,
         SteerQueued,
         |locale l| tern_composer_view::text::text(l).send_next_queued
@@ -314,7 +326,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Threads,
         "pullRequest.copyNumber",
-        Some("cmd-shift-k"),
+        Some(tern_ui::primary_key!("shift-k")),
         None,
         CopyPullRequestNumber,
         |locale l| tern_git_view::text::text(l).copy_pull_request_number
@@ -333,7 +345,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Composer,
         "modelPicker.toggle",
-        Some("cmd-shift-m"),
+        Some(tern_ui::primary_key!("shift-m")),
         None,
         ToggleModelPicker,
         |t| t.choose_model
@@ -341,7 +353,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Composer,
         "composer.mode",
-        Some("cmd-shift-a"),
+        Some(tern_ui::primary_key!("shift-a")),
         None,
         ToggleModePicker,
         |t| t.choose_permissions
@@ -349,7 +361,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Composer,
         "composer.workspace",
-        Some("cmd-shift-x"),
+        Some(tern_ui::primary_key!("shift-x")),
         None,
         ToggleWorkspacePicker,
         |locale l| tern_git_view::text::text(l).choose_workspace
@@ -357,7 +369,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Composer,
         "composer.branch",
-        Some("cmd-shift-g"),
+        Some(tern_ui::primary_key!("shift-g")),
         None,
         ToggleBranchPicker,
         |locale l| tern_git_view::text::text(l).choose_branch
@@ -365,7 +377,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Composer,
         "composer.previousWorktree",
-        Some("cmd-shift-l"),
+        Some(tern_ui::primary_key!("shift-l")),
         None,
         UsePreviousWorktree,
         |locale l| tern_git_view::text::text(l).use_previous_worktree
@@ -381,7 +393,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Composer,
         "composer.sendAlternate",
-        Some("cmd-enter"),
+        Some(tern_ui::primary_key!("enter")),
         Some(thread_view::COMPOSER_INPUT_CONTEXT),
         SendAlternate,
         |locale l| tern_composer_view::text::text(l).send_alternate
@@ -397,7 +409,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         View,
         "sidebar.toggle",
-        Some("cmd-b"),
+        Some(tern_ui::primary_key!("b")),
         None,
         ToggleSidebar,
         |locale l| tern_sidebar_view::text::text(l).toggle_sidebar
@@ -405,7 +417,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         View,
         "diff.toggle",
-        Some("cmd-d"),
+        Some(tern_ui::primary_key!("d")),
         None,
         ToggleChanges,
         |locale l| tern_git_view::text::text(l).toggle_changes
@@ -413,7 +425,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         View,
         "projectSearch.toggle",
-        Some("cmd-shift-f"),
+        Some(tern_ui::primary_key!("shift-f")),
         None,
         ToggleProjectSearch,
         |locale l| tern_search_view::text::text(l).menu_find_in_project
@@ -443,7 +455,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         View,
         "terminal.toggle",
-        Some("cmd-j"),
+        Some(tern_ui::primary_key!("j")),
         None,
         ToggleTerminal,
         |locale l| tern_terminal_view::text::text(l).toggle_terminal
@@ -451,7 +463,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         View,
         "threadPanel.toggle",
-        Some("cmd-shift-b"),
+        Some(tern_ui::primary_key!("shift-b")),
         None,
         ToggleThreadPanel,
         |t| t.toggle_thread_panel
@@ -542,7 +554,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Terminal,
         "terminal.new",
-        Some("cmd-t"),
+        Some(if cfg!(target_os = "linux") { "ctrl-shift-t" } else { "cmd-t" }),
         Some(tern_terminal_view::CONTEXT),
         NewTerminal,
         |locale l| tern_terminal_view::text::text(l).new_terminal
@@ -550,7 +562,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Terminal,
         "terminal.close",
-        Some("cmd-w"),
+        Some(if cfg!(target_os = "linux") { "ctrl-shift-w" } else { "cmd-w" }),
         Some(tern_terminal_view::CONTEXT),
         CloseTerminal,
         |locale l| tern_terminal_view::text::text(l).close_terminal
@@ -576,7 +588,7 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     shortcut!(
         Terminal,
         "terminal.clear",
-        Some("cmd-k"),
+        Some(if cfg!(target_os = "linux") { "ctrl-shift-k" } else { "cmd-k" }),
         Some(tern_terminal_view::CONTEXT),
         ClearTerminal,
         |locale l| tern_terminal_view::text::text(l).clear_terminal
@@ -595,7 +607,7 @@ pub fn find(id: &str) -> Option<&'static Shortcut> {
     SHORTCUTS.iter().find(|shortcut| shortcut.command.id == id)
 }
 
-/// The shortcut the command `id` has now, as macOS shows it, or `None`
+/// The shortcut the command `id` has now, as the desktop shows it, or `None`
 /// while it has none.
 pub fn symbols_for(id: &str, cx: &App) -> Option<String> {
     let overrides = prefs::get(cx).keybindings;
@@ -629,9 +641,27 @@ pub fn apply(cx: &mut App) {
         let Some(keys) = binding.keys else {
             continue;
         };
-        let context = shortcut
-            .command
-            .context
+        let mut context = shortcut.command.context.map(str::to_owned);
+        // Leave readline and job-control chords to a focused Linux terminal.
+        // The terminal toggle and shortcuts explicitly chosen by the user still work.
+        if cfg!(target_os = "linux")
+            && !binding.changed
+            && keys.ctrl
+            && !keys.alt
+            && !keys.shift
+            && !keys.cmd
+            && keys.key.len() == 1
+            && keys.key.as_bytes()[0].is_ascii_alphabetic()
+            && shortcut.command.id != "terminal.toggle"
+            && shortcut.command.context != Some(tern_terminal_view::CONTEXT)
+        {
+            context = Some(match context {
+                Some(predicate) => format!("({predicate}) && !Terminal"),
+                None => "!Terminal".into(),
+            });
+        }
+        let context = context
+            .as_deref()
             .and_then(|context| KeyBindingContextPredicate::parse(context).ok())
             .map(Rc::new);
         if let Ok(binding) = KeyBinding::load(

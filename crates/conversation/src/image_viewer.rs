@@ -376,9 +376,9 @@ pub enum ImageMenuItem {
     CopyRelativePath,
     /// A web image's address.
     CopyImageAddress,
-    RevealInFinder,
-    /// In the Preview app.
-    OpenInPreview,
+    RevealInFileManager,
+    /// In the external image viewer.
+    OpenExternally,
 }
 
 /// What an image's menu is built from.
@@ -389,13 +389,13 @@ pub struct ImageFacts<'a> {
     pub location: Option<&'a ImageLocation>,
     /// The thread's folder.
     pub folder: Option<&'a str>,
-    /// Whether the image's file is on this Mac, where Finder can show it.
+    /// Whether the image's file is local and can be revealed in the file manager.
     pub file_here: bool,
 }
 
 /// The items of an image's menu, in groups a separator apart. Items that
-/// cannot apply are left out: paths for an image with no file, and Finder
-/// for a file not on this Mac.
+/// cannot apply are left out: paths for an image with no file, and the file manager
+/// for a file that only exists on the server.
 pub fn menu_items(facts: ImageFacts<'_>) -> Vec<Vec<ImageMenuItem>> {
     use ImageMenuItem::*;
     let mut groups = Vec::new();
@@ -422,9 +422,9 @@ pub fn menu_items(facts: ImageFacts<'_>) -> Vec<Vec<ImageMenuItem>> {
     }
     let mut open = Vec::new();
     if facts.file_here && matches!(facts.location, Some(ImageLocation::File(_))) {
-        open.push(RevealInFinder);
+        open.push(RevealInFileManager);
     }
-    open.push(OpenInPreview);
+    open.push(OpenExternally);
     groups.push(open);
     groups
 }
@@ -596,7 +596,7 @@ mod tests {
                 vec![ViewLarger],
                 vec![CopyImage, SaveImage],
                 vec![CopyPath, CopyRelativePath],
-                vec![RevealInFinder, OpenInPreview],
+                vec![RevealInFileManager, OpenExternally],
             ]
         );
 
@@ -612,7 +612,7 @@ mod tests {
             vec![
                 vec![CopyImage, SaveImage],
                 vec![CopyPath],
-                vec![OpenInPreview]
+                vec![OpenExternally]
             ]
         );
 
@@ -623,7 +623,7 @@ mod tests {
             ..ImageFacts::default()
         });
         assert!(web.concat().contains(&CopyImageAddress));
-        assert!(!web.concat().contains(&RevealInFinder));
+        assert!(!web.concat().contains(&RevealInFileManager));
 
         // A sent image has no path at all.
         let sent = menu_items(ImageFacts::default());

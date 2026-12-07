@@ -1,7 +1,7 @@
 //! The threads whose notifications the user muted, kept between launches.
 //!
 //! Notifications are tern's own, not the server's, so this lives beside
-//! tern's settings in `~/Library/Application Support/tern/muted-threads.json`,
+//! tern's settings in `muted-threads.json`,
 //! each thread named by its key (`ServerThread::key` in `tern-connections`),
 //! since ids repeat across servers.
 
@@ -13,8 +13,7 @@ use std::path::PathBuf;
 pub struct Mutes(HashSet<String>);
 
 fn path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/tern/muted-threads.json"))
+    tern_paths::Directory::Config.file("muted-threads.json")
 }
 
 pub fn load() -> Mutes {

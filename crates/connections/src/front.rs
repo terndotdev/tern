@@ -54,13 +54,14 @@ pub fn own_args(base_dir: &Path) -> Vec<OsString> {
 
 /// tern's own folder the server serves, beside its other files.
 pub fn own_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/tern/server"))
+    tern_paths::Directory::Data.file("server")
 }
 
-/// The packed provider bridge beside tern's executable `exe`, in
-/// `tern.app/Contents/Resources/bridge`.
+/// The packed provider bridge in a Linux build or macOS app bundle.
 pub fn bridge_beside(exe: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let folder = exe.parent()?.join("bridge");
+    #[cfg(not(target_os = "linux"))]
     let folder = exe.parent()?.parent()?.join("Resources/bridge");
     folder.join("bin.mjs").is_file().then_some(folder)
 }
@@ -115,8 +116,20 @@ pub fn plan(situation: &Situation) -> Plan {
 
 /// Where the server writes its log.
 pub fn log_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/tern/tern-server.log"))
+    tern_paths::Directory::State.file("tern-server.log")
+}
+
+/// Desktop launchers can omit the directory containing the user's provider CLIs.
+#[cfg(target_os = "linux")]
+fn linux_server_path() -> Option<OsString> {
+    let bin = PathBuf::from(std::env::var_os("HOME")?).join(".local/bin");
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
+    let mut entries: Vec<_> = std::env::split_paths(&path).collect();
+    if !bin.is_absolute() || !bin.is_dir() || entries.contains(&bin) {
+        return None;
+    }
+    entries.push(bin);
+    std::env::join_paths(entries).ok()
 }
 
 /// The server tern runs. It stops when dropped.
@@ -169,6 +182,10 @@ impl Front {
             return Err(format!("{} is missing", binary.display()));
         }
         let mut command = Command::new(binary);
+        #[cfg(target_os = "linux")]
+        if let Some(path) = linux_server_path() {
+            command.env("PATH", path);
+        }
         command
             .args(&launch.args)
             .envs(launch.env.iter().map(|(key, value)| (key, value)))

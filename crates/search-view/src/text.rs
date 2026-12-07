@@ -75,7 +75,10 @@ static EN: Text = Text {
     menu_command_palette: "Command Palette…",
     menu_go_to_file: "Go to File…",
     menu_find_in_project: "Find in Project",
-    reveal_picked_file: "Reveal Picked File in Finder",
+    reveal_picked_file: tern_l10n::desktop_text(
+        "Reveal Picked File in Finder",
+        "Show Picked File in File Manager",
+    ),
 
     // The command palette.
     palette_placeholder: "Search commands, projects, and threads…",
@@ -93,7 +96,7 @@ static EN: Text = Text {
     no_files: "No files found.",
     open_a_thread_for_files: "Open a thread to search its project's files.",
     open_file: "Open",
-    reveal_in_finder: "Reveal in Finder",
+    reveal_in_finder: tern_l10n::desktop_text("Reveal in Finder", "Show in File Manager"),
 
     // The Search tab, which searches the text of the thread's files.
     search: "Search",
@@ -140,7 +143,10 @@ static KO: Text = Text {
     menu_command_palette: "명령 팔레트…",
     menu_go_to_file: "파일로 이동…",
     menu_find_in_project: "프로젝트에서 찾기",
-    reveal_picked_file: "고른 파일을 Finder에서 보기",
+    reveal_picked_file: tern_l10n::desktop_text(
+        "고른 파일을 Finder에서 보기",
+        "고른 파일을 파일 관리자에서 보기",
+    ),
 
     // The command palette.
     palette_placeholder: "명령, 프로젝트, 스레드 검색…",
@@ -158,7 +164,7 @@ static KO: Text = Text {
     no_files: "파일이 없어요.",
     open_a_thread_for_files: "스레드를 열면 그 프로젝트의 파일을 찾을 수 있어요.",
     open_file: "열기",
-    reveal_in_finder: "Finder에서 보기",
+    reveal_in_finder: tern_l10n::desktop_text("Finder에서 보기", "파일 관리자에서 보기"),
 
     // The Search tab, which searches the text of the thread's files.
     search: "검색",

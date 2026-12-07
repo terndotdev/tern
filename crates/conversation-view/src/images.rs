@@ -322,8 +322,8 @@ pub fn image_menu<V: ImageHost>(
                 ImageMenuItem::CopyPath => t.copy_path,
                 ImageMenuItem::CopyRelativePath => t.copy_relative_path,
                 ImageMenuItem::CopyImageAddress => t.image_copy_address,
-                ImageMenuItem::RevealInFinder => t.reveal_in_finder,
-                ImageMenuItem::OpenInPreview => t.image_open_in_preview,
+                ImageMenuItem::RevealInFileManager => t.reveal_in_finder,
+                ImageMenuItem::OpenExternally => t.image_open_in_preview,
             };
             let (items, view, folder) = (items.clone(), view.clone(), folder.clone());
             menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
@@ -373,16 +373,19 @@ fn act<V: ImageHost>(
                 copy(url.clone(), cx);
             }
         }
-        ImageMenuItem::RevealInFinder => {
+        ImageMenuItem::RevealInFileManager => {
             if let Some(path) = item.local_file() {
                 cx.reveal_path(path);
             }
         }
-        ImageMenuItem::CopyImage | ImageMenuItem::SaveImage | ImageMenuItem::OpenInPreview => {
+        ImageMenuItem::CopyImage | ImageMenuItem::SaveImage | ImageMenuItem::OpenExternally => {
             with_image(&item, view, cx, move |item, loaded, cx| match action {
                 ImageMenuItem::CopyImage => copy_image(&loaded, cx),
                 ImageMenuItem::SaveImage => save_image(item, loaded, cx),
-                _ => open_in_preview(item, loaded, cx),
+                _ => match image_path_for_external_open(item, &loaded) {
+                    Ok(path) => open_image_externally(path, cx),
+                    Err(error) => eprintln!("Could not prepare image: {error}"),
+                },
             });
         }
     }
@@ -469,26 +472,29 @@ fn save_image(item: &ViewerItem, loaded: Loaded, cx: &mut App) {
         .detach();
 }
 
-/// Opens the image in the Preview app: its file, or a copy in a folder of
-/// its own under the temporary folder when it has none.
-fn open_in_preview(item: &ViewerItem, loaded: Loaded, cx: &mut App) {
-    let path = match item.local_file() {
-        Some(path) => path.to_path_buf(),
-        None => {
-            let name = file_name_for(item, &loaded);
-            let folder = std::env::temp_dir()
-                .join("tern-images")
-                .join(format!("{}", loaded.image.id));
-            let path = folder.join(name);
-            if std::fs::create_dir_all(&folder)
-                .and_then(|_| std::fs::write(&path, &loaded.image.bytes))
-                .is_err()
-            {
-                return;
-            }
-            path
-        }
-    };
+/// Local files open in place. An attachment or remote file needs a local copy.
+fn image_path_for_external_open(item: &ViewerItem, loaded: &Loaded) -> std::io::Result<PathBuf> {
+    if let Some(path) = item.local_file() {
+        return Ok(path.to_owned());
+    }
+    let name = file_name_for(item, loaded);
+    let basename = Path::new(&name)
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("missing image filename"))?;
+    let folder = tempfile::Builder::new().prefix("tern-image-").tempdir()?;
+    let path = folder.path().join(basename);
+    std::fs::write(&path, &loaded.image.bytes)?;
+    // The viewer may still need the file after the opening command returns.
+    Ok(folder.keep().join(basename))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_image_externally(path: PathBuf, cx: &mut App) {
+    cx.open_with_system(&path);
+}
+
+#[cfg(target_os = "macos")]
+fn open_image_externally(path: PathBuf, cx: &mut App) {
     cx.background_executor()
         .spawn(async move {
             let _ = std::process::Command::new("open")

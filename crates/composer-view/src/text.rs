@@ -130,13 +130,19 @@ static EN: Text = Text {
     could_not_send: |reason| format!("Could not send: {reason}"),
     attach_error: AttachError::to_string,
     question_takes_no_files: "This question cannot accept attachments.",
-    click_to_steer: |shortcut| match shortcut {
-        Some(shortcut) => format!("Click to steer, ⌘-click or {shortcut} to queue"),
-        None => "Click to steer, ⌘-click to queue".into(),
+    click_to_steer: |shortcut| {
+        let modifier = tern_l10n::desktop_text("⌘", "Ctrl");
+        match shortcut {
+            Some(shortcut) => format!("Click to steer, {modifier}-click or {shortcut} to queue"),
+            None => format!("Click to steer, {modifier}-click to queue"),
+        }
     },
-    click_to_queue: |shortcut| match shortcut {
-        Some(shortcut) => format!("Click to queue, ⌘-click or {shortcut} to steer"),
-        None => "Click to queue, ⌘-click to steer".into(),
+    click_to_queue: |shortcut| {
+        let modifier = tern_l10n::desktop_text("⌘", "Ctrl");
+        match shortcut {
+            Some(shortcut) => format!("Click to queue, {modifier}-click or {shortcut} to steer"),
+            None => format!("Click to queue, {modifier}-click to steer"),
+        }
     },
 
     send_now: "Send now",
@@ -178,7 +184,10 @@ static EN: Text = Text {
     setting_skills_in_slash_menu_help: "Also list skills in the / command menu. Skills always show when you type $.",
     setting_skills_in_slash_menu_keywords: "skill slash command composer",
     setting_follow_up: "Follow-up behavior",
-    setting_follow_up_help: "What a message sent while a run goes does: wait for the run to end, or go into it now. Hold ⌘ while you click the send button, or press ⌘ + Enter, to do the other for one message.",
+    setting_follow_up_help: tern_l10n::desktop_text(
+        "What a message sent while a run goes does: wait for the run to end, or go into it now. Hold ⌘ while you click the send button, or press ⌘ + Enter, to do the other for one message.",
+        "What a message sent while a run goes does: wait for the run to end, or go into it now. Hold Ctrl while you click the send button, or press Ctrl + Enter, to do the other for one message.",
+    ),
     setting_follow_up_keywords: "follow-up queue steer send run composer",
     follow_up_queue: "Queue",
     follow_up_steer: "Steer",
@@ -223,21 +232,31 @@ static KO: Text = Text {
             "메시지 하나에 이미지는 합쳐서 80 MiB까지 첨부할 수 있어요".to_owned()
         }
     },
-    click_to_steer: |shortcut| match shortcut {
-        Some(shortcut) => {
-            format!(
-                "클릭하면 지금 보내요. ⌘ 키를 누른 채 클릭하거나 {shortcut} 키를 누르면 실행이 끝난 뒤 보내요"
-            )
+    click_to_steer: |shortcut| {
+        let modifier = tern_l10n::desktop_text("⌘", "Ctrl");
+        match shortcut {
+            Some(shortcut) => {
+                format!(
+                    "클릭하면 지금 보내요. {modifier} 키를 누른 채 클릭하거나 {shortcut} 키를 누르면 실행이 끝난 뒤 보내요"
+                )
+            }
+            None => format!(
+                "클릭하면 지금 보내요. {modifier} 키를 누른 채 클릭하면 실행이 끝난 뒤 보내요"
+            ),
         }
-        None => "클릭하면 지금 보내요. ⌘ 키를 누른 채 클릭하면 실행이 끝난 뒤 보내요".into(),
     },
-    click_to_queue: |shortcut| match shortcut {
-        Some(shortcut) => {
-            format!(
-                "클릭하면 실행이 끝난 뒤 보내요. ⌘ 키를 누른 채 클릭하거나 {shortcut} 키를 누르면 지금 보내요"
-            )
+    click_to_queue: |shortcut| {
+        let modifier = tern_l10n::desktop_text("⌘", "Ctrl");
+        match shortcut {
+            Some(shortcut) => {
+                format!(
+                    "클릭하면 실행이 끝난 뒤 보내요. {modifier} 키를 누른 채 클릭하거나 {shortcut} 키를 누르면 지금 보내요"
+                )
+            }
+            None => format!(
+                "클릭하면 실행이 끝난 뒤 보내요. {modifier} 키를 누른 채 클릭하면 지금 보내요"
+            ),
         }
-        None => "클릭하면 실행이 끝난 뒤 보내요. ⌘ 키를 누른 채 클릭하면 지금 보내요".into(),
     },
 
     send_now: "지금 보내기",
@@ -279,7 +298,10 @@ static KO: Text = Text {
     setting_skills_in_slash_menu_help: "/ 명령 메뉴에 스킬도 함께 보여요. $를 입력하면 스킬이 항상 보여요.",
     setting_skills_in_slash_menu_keywords: "skill 스킬 슬래시 명령 입력창",
     setting_follow_up: "실행 중에 보낸 메시지",
-    setting_follow_up_help: "실행 중에 보낸 메시지를 실행이 끝난 뒤 보낼지, 지금 실행에 보낼지 정해요. ⌘ 키를 누른 채 보내기 버튼을 누르거나 ⌘ + Enter를 누르면 그 메시지만 반대로 보내요.",
+    setting_follow_up_help: tern_l10n::desktop_text(
+        "실행 중에 보낸 메시지를 실행이 끝난 뒤 보낼지, 지금 실행에 보낼지 정해요. ⌘ 키를 누른 채 보내기 버튼을 누르거나 ⌘ + Enter를 누르면 그 메시지만 반대로 보내요.",
+        "실행 중에 보낸 메시지를 실행이 끝난 뒤 보낼지, 지금 실행에 보낼지 정해요. Ctrl 키를 누른 채 보내기 버튼을 누르거나 Ctrl + Enter를 누르면 그 메시지만 반대로 보내요.",
+    ),
     setting_follow_up_keywords: "follow-up queue steer 대기 지금 보내기 실행 입력창",
     follow_up_queue: "끝나면 보내기",
     follow_up_steer: "지금 보내기",

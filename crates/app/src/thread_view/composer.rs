@@ -442,7 +442,7 @@ impl ThreadView {
             // `ComposerPrimaryActions`; a ⌘-click sends the other way.
             let running = self.thread.run_under_way();
             let (icon, tooltip): (Lucide, SharedString) = if running {
-                let mode = self.dispatch_mode(window.modifiers().platform, cx);
+                let mode = self.dispatch_mode(window.modifiers().secondary(cx), cx);
                 let icon = if mode == DispatchMode::Queue {
                     Lucide::ListPlus
                 } else {
@@ -466,7 +466,7 @@ impl ThreadView {
                 .icon(Icon::new(icon).size_4())
                 .tooltip(tooltip)
                 .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                    this.send_with(event.modifiers().platform, window, cx)
+                    this.send_with(event.modifiers().secondary(cx), window, cx)
                 }))
                 .size_8()
                 .rounded(ButtonRounded::Size(px(16.)))
