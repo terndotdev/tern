@@ -172,6 +172,42 @@ describe("parseAgyUsageOutput", () => {
     assert.deepEqual(limits.unavailable, { reason: "unsupported" });
   });
 
+  for (const claudeGroupName of ["Claude models", "Claude and GPT models"]) {
+    it(`shows ${claudeGroupName} as Claude and keeps its limits separate from Gemini`, () => {
+      const fiveHour = { name: "Five Hour Limit Remaining", window: "5h" };
+      const weekly = { name: "Weekly Limit Remaining", window: "weekly" };
+      const payload = JSON.stringify({
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { ...fiveHour, id: "gemini-5h", remaining_fraction: 0.00611 },
+              { ...weekly, id: "gemini-weekly", remaining_fraction: 0.35102 },
+            ],
+          },
+          {
+            name: claudeGroupName,
+            buckets: [
+              { ...fiveHour, id: "3p-5h", remaining_fraction: 0.00001 },
+              { ...weekly, id: "3p-weekly", remaining_fraction: 0 },
+            ],
+          },
+        ],
+      });
+
+      const windows = parseAgyUsageOutput(payload, CHECKED_AT).windows;
+      assert.deepEqual(
+        windows.map(({ id, label, usedPercent }) => [id, label, usedPercent]),
+        [
+          ["3p-5h", "Session · Claude", 99.99],
+          ["gemini-5h", "Session · Gemini", 99.39],
+          ["3p-weekly", "Weekly · Claude", 100],
+          ["gemini-weekly", "Weekly · Gemini", 64.9],
+        ],
+      );
+    });
+  }
+
   it("returns probeFailed without leaking error text on ERROR status or malformed JSON", () => {
     const errorPayload = JSON.stringify({
       status: "ERROR",

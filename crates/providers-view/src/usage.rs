@@ -78,7 +78,7 @@ fn status_color(used_percent: f64, cx: &App) -> Hsla {
 /// How full a window is, as a short bar in its status color.
 pub fn meter(used_percent: f64, width: Pixels, cx: &App) -> Div {
     let theme = cx.theme();
-    let share = f32::from(usage_limits::percent(used_percent)) / 100.;
+    let share = (usage_limits::percent(used_percent) / 100.) as f32;
     div()
         .w(width)
         .h(px(5.))
@@ -102,7 +102,7 @@ pub fn percent_text(used_percent: f64, cx: &App) -> Div {
         _ => status_color(used_percent, cx),
     };
     div()
-        .w(px(36.))
+        .w(px(44.))
         .flex_shrink_0()
         .whitespace_nowrap()
         .text_right()
@@ -115,7 +115,12 @@ pub fn percent_text(used_percent: f64, cx: &App) -> Div {
 
 /// A window in the details: its name, when it resets, a small bar and the
 /// share used.
-pub fn window_row(window: &UsageWindow, locale: tern_l10n::Locale, cx: &App) -> AnyElement {
+pub fn window_row(
+    window: &UsageWindow,
+    label: String,
+    locale: tern_l10n::Locale,
+    cx: &App,
+) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     h_flex()
         .gap_2()
@@ -126,7 +131,7 @@ pub fn window_row(window: &UsageWindow, locale: tern_l10n::Locale, cx: &App) -> 
                 .truncate()
                 .text_size(px(11.))
                 .text_color(muted)
-                .child(usage_limits::label(window, locale)),
+                .child(label),
         )
         .children(
             window

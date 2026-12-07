@@ -143,6 +143,32 @@ pub fn scope(window: &UsageWindow) -> Option<String> {
     }
 }
 
+/// The selected provider's session limit. Antigravity's Claude and Gemini
+/// models each have their own session window.
+pub fn session_window<'a>(
+    provider: &ProviderLimits<'a>,
+    model: Option<&str>,
+) -> Option<&'a UsageWindow> {
+    let LimitsState::Windows(windows) = &provider.state else {
+        return None;
+    };
+    let mut sessions = windows
+        .iter()
+        .copied()
+        .filter(|window| window.kind == WindowKind::Session);
+    if provider.driver != Some("antigravity") {
+        return sessions.next();
+    }
+
+    let family = model.and_then(|model| model.split('-').next());
+    let scoped = family.and_then(|family| {
+        sessions
+            .clone()
+            .find(|window| scope(window).is_some_and(|scope| scope.eq_ignore_ascii_case(family)))
+    });
+    scoped.or_else(|| sessions.find(|window| scope(window).is_none()))
+}
+
 /// How near its limit a window is, which colors its bar and its share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -155,8 +181,8 @@ pub enum Status {
 /// percent shown, so the color and the number agree.
 pub fn status(used_percent: f64) -> Status {
     match percent(used_percent) {
-        used if used >= URGENT_PERCENT => Status::Urgent,
-        used if used >= WARNING_PERCENT => Status::Warning,
+        used if used >= f64::from(URGENT_PERCENT) => Status::Urgent,
+        used if used >= f64::from(WARNING_PERCENT) => Status::Warning,
         _ => Status::Ok,
     }
 }
@@ -249,13 +275,15 @@ impl ProviderChoices {
     }
 }
 
-/// The share used as a whole percent from 0 to 100.
-pub fn percent(used_percent: f64) -> u8 {
+/// The share used to one decimal place. Reserve 100 for an exhausted window.
+pub fn percent(used_percent: f64) -> f64 {
     if used_percent.is_nan() {
-        return 0;
+        return 0.;
     }
-    // Clamped first, so the cast cannot overflow.
-    used_percent.clamp(0., 100.).round() as u8
+    if 100. <= used_percent {
+        return 100.;
+    }
+    (used_percent.max(0.) * 10.).round().min(999.) / 10.
 }
 
 fn kind_name(kind: WindowKind, locale: Locale) -> Option<&'static str> {
@@ -278,6 +306,24 @@ pub fn label(window: &UsageWindow, locale: Locale) -> String {
         (Some(kind), None) => kind.to_owned(),
         (None, _) => window.label.clone(),
     }
+}
+
+/// The period alone when the window is shown under a model group heading.
+pub fn period_label(window: &UsageWindow, locale: Locale) -> String {
+    if window.kind == WindowKind::Session && window.window_duration_mins == Some(300) {
+        return duration(5 * HOUR, locale);
+    }
+    kind_name(window.kind, locale).map_or_else(
+        || {
+            window
+                .label
+                .split(" · ")
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        },
+        str::to_owned,
+    )
 }
 
 /// A window's name, short: the models it is for, else its
@@ -520,6 +566,49 @@ mod tests {
     }
 
     #[test]
+    fn session_summary_ignores_weekly_limits_and_other_antigravity_models() {
+        let windows = [
+            window("claude-5h", "session", "Session · Claude"),
+            window("gemini-weekly", "weekly", "Weekly · Gemini"),
+            window("gemini-5h", "session", "Session · Gemini"),
+        ];
+        let mut provider = ProviderLimits {
+            instance_id: "google",
+            driver: Some("antigravity"),
+            name: "Antigravity",
+            state: LimitsState::Windows(ordered(&windows)),
+            limits: None,
+        };
+        let session_id = |model| session_window(&provider, model).map(|window| window.id.as_str());
+        assert_eq!(session_id(Some("claude-sonnet-5-5")), Some("claude-5h"));
+        assert_eq!(session_id(Some("gemini-4-neon")), Some("gemini-5h"));
+        assert_eq!(session_id(Some("unrecognized-model")), None);
+
+        provider.state = LimitsState::Windows(ordered(&windows[..2]));
+        assert!(session_window(&provider, Some("gemini-4-neon")).is_none());
+    }
+
+    #[test]
+    fn session_summary_uses_the_provider_wide_session() {
+        let windows = [
+            window("weekly", "weekly", "Weekly"),
+            window("opus-5h", "session", "Session · Opus"),
+            window("session", "session", "Session"),
+        ];
+        let provider = ProviderLimits {
+            instance_id: "claude",
+            driver: Some("claude"),
+            name: "Claude",
+            state: LimitsState::Windows(ordered(&windows)),
+            limits: None,
+        };
+        assert_eq!(
+            session_window(&provider, Some("claude-sonnet-5-5")).map(|window| window.id.as_str()),
+            Some("session")
+        );
+    }
+
+    #[test]
     fn windows_go_session_weekly_then_model_specific() {
         let fable = window("seven_day_fable", "weekly", "Weekly · Fable");
         let mut scoped = window("gpt", "session", "Session");
@@ -560,8 +649,13 @@ mod tests {
         assert_eq!(label(&fable, Locale::English), "Weekly · Fable");
         assert_eq!(label(&fable, Locale::Korean), "주간 · Fable");
         assert_eq!(short_label(&fable, Locale::Korean), "Fable");
+        assert_eq!(period_label(&fable, Locale::Korean), "주간");
         let session = window("five_hour", "session", "Session");
         assert_eq!(short_label(&session, Locale::Korean), "세션");
+        let mut antigravity = window("gemini-5h", "session", "Session · Gemini");
+        antigravity.window_duration_mins = Some(300);
+        assert_eq!(period_label(&antigravity, Locale::Korean), "5시간");
+        assert_eq!(period_label(&antigravity, Locale::English), "5h");
         let other = window("credits", "other", "Credits");
         assert_eq!(label(&other, Locale::Korean), "Credits");
     }
@@ -571,10 +665,11 @@ mod tests {
         assert_eq!(status(0.), Status::Ok);
         assert_eq!(status(79.4), Status::Ok);
         // The color goes by the percent shown, which rounds.
-        assert_eq!(status(79.5), Status::Warning);
+        assert_eq!(status(79.96), Status::Warning);
         assert_eq!(status(80.), Status::Warning);
         assert_eq!(status(89.4), Status::Warning);
-        assert_eq!(status(89.6), Status::Urgent);
+        assert_eq!(status(89.6), Status::Warning);
+        assert_eq!(status(89.96), Status::Urgent);
         assert_eq!(status(90.), Status::Urgent);
         assert_eq!(status(130.), Status::Urgent);
         assert_eq!(status(f64::NAN), Status::Ok);
@@ -601,7 +696,7 @@ mod tests {
         // Of windows used alike, the first in order: the session.
         let alike = [
             used("seven_day", "weekly", "Weekly", 40.),
-            used("five_hour", "session", "Session", 40.2),
+            used("five_hour", "session", "Session", 40.02),
         ];
         assert_eq!(headline_id(&alike), Some("five_hour"));
     }
@@ -646,11 +741,14 @@ mod tests {
     }
 
     #[test]
-    fn shares_round_to_a_whole_percent() {
-        assert_eq!(percent(89.6), 90);
-        assert_eq!(percent(-3.), 0);
-        assert_eq!(percent(130.), 100);
-        assert_eq!(percent(f64::NAN), 0);
+    fn shares_round_to_tenths_and_reserve_one_hundred_for_exhaustion() {
+        assert_eq!(percent(64.90), 64.9);
+        assert_eq!(percent(99.39), 99.4);
+        assert_eq!(percent(99.99), 99.9);
+        assert_eq!(percent(100.), 100.);
+        assert_eq!(percent(-3.), 0.);
+        assert_eq!(percent(130.), 100.);
+        assert_eq!(percent(f64::NAN), 0.);
     }
 
     fn reset(at: &str, locale: Locale) -> Option<String> {

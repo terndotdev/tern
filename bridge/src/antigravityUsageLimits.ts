@@ -10,7 +10,6 @@ import type {
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import {
-  clampPercent,
   makeUnavailableUsageLimits,
   makeUsageLimits,
   resolveUsageLimitsAfterProbe,
@@ -115,7 +114,7 @@ function inferWindowKind(
 }
 
 function isPeriodOnlyLabel(text: string, windowText: string | undefined): boolean {
-  const normalized = text.trim().toLowerCase();
+  const normalized = text.trim().toLowerCase().replace(/\s+remaining$/u, "");
   if (windowText !== undefined && normalized === windowText.trim().toLowerCase()) {
     return true;
   }
@@ -146,6 +145,13 @@ function resolveScopeName(
   bucketName: string | undefined,
   windowText: string | undefined,
 ): string | undefined {
+  switch (groupName?.toLowerCase()) {
+    case "gemini models":
+      return "Gemini";
+    case "claude and gpt models":
+    case "claude models":
+      return "Claude";
+  }
   if (bucketName !== undefined && !isPeriodOnlyLabel(bucketName, windowText)) {
     return bucketName;
   }
@@ -250,7 +256,9 @@ export function parseAgyUsageOutput(
         continue;
       }
       const remaining = Math.max(0, Math.min(1, bucket.remaining_fraction));
-      const usedPercent = clampPercent(Math.round((1 - remaining) * 10_000) / 100);
+      const usedPercent = remaining === 0
+        ? 100
+        : Math.min(99.99, Math.round((1 - remaining) * 10_000) / 100);
       const bucketId = nonEmptyString(bucket.id);
       const bucketName = nonEmptyString(bucket.name);
       const windowText = nonEmptyString(bucket.window);
