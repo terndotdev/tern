@@ -1,6 +1,10 @@
 //! Small helpers the terminal modules share.
 
+use std::process::Output;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use tokio::process::Command;
 
 /// Locks a mutex and keeps using its data after a holder panicked.
 pub(crate) trait LockExt<T> {
@@ -23,6 +27,24 @@ pub(crate) fn now_iso() -> String {
 /// The last `max_bytes` of `text` or fewer, starting on a character boundary.
 pub(crate) fn utf8_tail(text: &str, max_bytes: usize) -> &str {
     &text[text.ceil_char_boundary(text.len().saturating_sub(max_bytes))..]
+}
+
+/// Why a bounded command gave no output.
+pub(crate) enum CommandFailure {
+    TimedOut,
+    Io(std::io::Error),
+}
+
+/// Runs `command` to completion, killing it if it still runs after `timeout`.
+pub(crate) async fn output_within(
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<Output, CommandFailure> {
+    command.kill_on_drop(true);
+    match tokio::time::timeout(timeout, command.output()).await {
+        Ok(result) => result.map_err(CommandFailure::Io),
+        Err(_) => Err(CommandFailure::TimedOut),
+    }
 }
 
 #[cfg(test)]

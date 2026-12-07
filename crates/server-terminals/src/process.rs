@@ -15,6 +15,7 @@ use serde_json::Value;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::sanitize::truncate_wire_label;
+use crate::util::output_within;
 
 pub const AGENT_THREAD_ENV: &str = "T3CODE_THREAD_ID";
 const SHELL_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -130,11 +131,9 @@ pub async fn read_foreground_process_group(terminal_pid: u32) -> Option<i32> {
 pub async fn read_foreground_process_group(terminal_pid: u32) -> Option<i32> {
     let mut cmd = tokio::process::Command::new("ps");
     cmd.args(["-o", "tpgid=", "-p", &terminal_pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(FOREGROUND_GROUP_LOOKUP_TIMEOUT, cmd.output())
+        .stderr(std::process::Stdio::null());
+    let output = output_within(&mut cmd, FOREGROUND_GROUP_LOOKUP_TIMEOUT)
         .await
-        .ok()?
         .ok()?;
     if !output.status.success() {
         return None;
@@ -378,12 +377,8 @@ pub async fn probe_shell_executable(
         .arg("for file do if [ -f \"$file\" ] && [ -x \"$file\" ]; then printf \"%s\" \"$file\"; exit 0; fi; done; exit 1")
         .arg("terminal-shell-probe")
         .args(&valid_paths)
-        .env_clear()
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(SHELL_LOOKUP_TIMEOUT, cmd.output())
-        .await
-        .ok()?
-        .ok()?;
+        .env_clear();
+    let output = output_within(&mut cmd, SHELL_LOOKUP_TIMEOUT).await.ok()?;
     if !output.status.success() {
         return None;
     }

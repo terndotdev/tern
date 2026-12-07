@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::process::AGENT_THREAD_ENV;
-use crate::util::LockExt;
+use crate::util::{CommandFailure, LockExt, output_within};
 
 use super::probe::WebProbeSnapshot;
 use super::{AgentOwner, DiscoveredLocalServer, PortDiscovery, TerminalOwner};
@@ -299,9 +299,8 @@ async fn read_agent_threads_os(
             .collect::<Vec<_>>()
             .join(",");
         let mut cmd = tokio::process::Command::new("ps");
-        cmd.args(["-E", "-ww", "-o", "pid=,ppid=,command=", "-p", &pid_list])
-            .kill_on_drop(true);
-        let Ok(Ok(output)) = tokio::time::timeout(super::PS_TIMEOUT, cmd.output()).await else {
+        cmd.args(["-E", "-ww", "-o", "pid=,ppid=,command=", "-p", &pid_list]);
+        let Ok(output) = output_within(&mut cmd, super::PS_TIMEOUT).await else {
             agent_scan_pending.store(true, Ordering::SeqCst);
             return HashMap::new();
         };
@@ -402,11 +401,10 @@ impl PortDiscovery {
         }
 
         let mut cmd = tokio::process::Command::new("lsof");
-        cmd.args(["-iTCP", "-sTCP:LISTEN", "-P", "-n", "-F", "pcn"])
-            .kill_on_drop(true);
-        let output = match tokio::time::timeout(LSOF_TIMEOUT, cmd.output()).await {
-            Ok(Ok(output)) => output,
-            Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+        cmd.args(["-iTCP", "-sTCP:LISTEN", "-P", "-n", "-F", "pcn"]);
+        let output = match output_within(&mut cmd, LSOF_TIMEOUT).await {
+            Ok(output) => output,
+            Err(CommandFailure::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 self.lsof_missing.store(true, Ordering::SeqCst);
                 return self.probe_web_servers(&[], configured_urls).await;
             }

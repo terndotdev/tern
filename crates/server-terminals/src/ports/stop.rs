@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
-use crate::util::LockExt;
+use crate::util::{CommandFailure, LockExt, output_within};
 
 use super::{PS_TIMEOUT, PortDiscovery, StopLocalServerError};
 
@@ -25,12 +25,15 @@ pub struct ProcessTableRow {
 
 async fn read_process_table() -> Result<HashMap<u32, ProcessTableRow>, StopLocalServerError> {
     let mut cmd = tokio::process::Command::new("ps");
-    cmd.args(["-A", "-o", "pid=,ppid=,pgid="])
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(PS_TIMEOUT, cmd.output())
+    cmd.args(["-A", "-o", "pid=,ppid=,pgid="]);
+    let output = output_within(&mut cmd, PS_TIMEOUT)
         .await
-        .map_err(|_| StopLocalServerError::SignalFailed("ps timed out".to_owned()))?
-        .map_err(|e| StopLocalServerError::SignalFailed(e.to_string()))?;
+        .map_err(|failure| {
+            StopLocalServerError::SignalFailed(match failure {
+                CommandFailure::TimedOut => "ps timed out".to_owned(),
+                CommandFailure::Io(e) => e.to_string(),
+            })
+        })?;
     if !output.status.success() {
         return Err(StopLocalServerError::SignalFailed(
             "ps exited with error".to_owned(),
