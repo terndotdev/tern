@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::viewers::Grid;
 
@@ -29,12 +29,33 @@ pub enum PtyEvent {
     },
 }
 
+type WriteRequest = (Vec<u8>, oneshot::Sender<anyhow::Result<()>>);
+
 /// Handle to a running PTY child process.
 pub struct PtyHandle {
     pub pid: u32,
     master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    write_tx: std::sync::mpsc::Sender<WriteRequest>,
     exited: watch::Receiver<bool>,
+}
+
+fn spawn_writer(
+    pid: u32,
+    mut writer: Box<dyn Write + Send>,
+) -> std::sync::mpsc::Sender<WriteRequest> {
+    let (write_tx, write_rx) = std::sync::mpsc::channel::<WriteRequest>();
+    let _ = std::thread::Builder::new()
+        .name(format!("pty-writer-{pid}"))
+        .spawn(move || {
+            while let Ok((bytes, reply)) = write_rx.recv() {
+                let result = writer
+                    .write_all(&bytes)
+                    .and_then(|()| writer.flush())
+                    .map_err(anyhow::Error::from);
+                let _ = reply.send(result);
+            }
+        });
+    write_tx
 }
 
 impl PtyHandle {
@@ -52,7 +73,16 @@ impl PtyHandle {
         command.args(args);
         command.cwd(cwd);
         command.env_clear();
+        if !env
+            .iter()
+            .any(|(key, value)| key == "TERM" && !value.is_empty())
+        {
+            command.env("TERM", "xterm-256color");
+        }
         for (key, value) in env {
+            if key == "TERM" && value.is_empty() {
+                continue;
+            }
             command.env(key, value);
         }
         let child = pair.slave.spawn_command(command)?;
@@ -64,6 +94,7 @@ impl PtyHandle {
         let (tx, rx) = mpsc::unbounded_channel();
         let (exit_tx, exit_rx) = watch::channel(false);
         let exit_status: ExitSlot = Arc::new(Mutex::new(None));
+        let write_tx = spawn_writer(pid, writer);
 
         spawn_waiter_and_reader(child, reader, tx, exit_tx, exit_status);
 
@@ -71,7 +102,7 @@ impl PtyHandle {
             Arc::new(Self {
                 pid,
                 master: Mutex::new(pair.master),
-                writer: Mutex::new(writer),
+                write_tx,
                 exited: exit_rx,
             }),
             rx,
@@ -85,14 +116,14 @@ impl PtyHandle {
             .resize(size(grid))
     }
 
-    pub fn write_bytes(&self, bytes: &[u8]) -> anyhow::Result<()> {
-        let mut writer = self
-            .writer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        writer.write_all(bytes)?;
-        writer.flush()?;
-        Ok(())
+    pub async fn write_bytes(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.write_tx
+            .send((bytes, reply_tx))
+            .map_err(|_| anyhow::anyhow!("PTY writer is closed"))?;
+        reply_rx
+            .await
+            .map_err(|_| anyhow::anyhow!("PTY writer exited before completing write"))?
     }
 
     pub fn exited_receiver(&self) -> watch::Receiver<bool> {
@@ -294,5 +325,65 @@ mod tests {
         buf.extend_from_slice(&"😀".as_bytes()[2..]);
         assert_eq!(drain_valid_utf8(&mut buf), "😀");
         assert!(buf.is_empty());
+    }
+
+    #[tokio::test]
+    async fn write_bytes_does_not_block_current_thread_runtime() {
+        let cwd = std::env::current_dir().unwrap();
+        let (pty, _rx) = PtyHandle::spawn(
+            Path::new("/bin/sh"),
+            &[
+                "-c".into(),
+                "stty -icanon -echo 2>/dev/null || true; sleep 10".into(),
+            ],
+            &cwd,
+            &[("PATH".into(), "/usr/bin:/bin".into())],
+            Grid { cols: 80, rows: 24 },
+        )
+        .unwrap();
+
+        let pty_writer = pty.clone();
+        let blocked_write = tokio::spawn(async move {
+            let payload = vec![b'x'; 512 * 1024];
+            let _ = pty_writer.write_bytes(payload).await;
+        });
+
+        // Verify the single-threaded runtime makes progress immediately while write_bytes is pending.
+        let tick = tokio::time::timeout(Duration::from_millis(200), async {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        })
+        .await;
+        assert!(
+            tick.is_ok(),
+            "Tokio runtime worker was blocked by PTY write"
+        );
+
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pty.pid as i32),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+        blocked_write.abort();
+    }
+
+    #[tokio::test]
+    async fn shell_defaults_term_when_omitted() {
+        let cwd = std::env::current_dir().unwrap();
+        let (_pty, mut rx) = PtyHandle::spawn(
+            Path::new("/bin/sh"),
+            &["-c".into(), "printf '%s' \"$TERM\"".into()],
+            &cwd,
+            &[("PATH".into(), "/usr/bin:/bin".into())],
+            Grid { cols: 80, rows: 24 },
+        )
+        .unwrap();
+        let mut output = String::new();
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                PtyEvent::Output(chunk) => output.push_str(&chunk),
+                PtyEvent::Exit { .. } => break,
+            }
+        }
+        assert_eq!(output, "xterm-256color");
     }
 }

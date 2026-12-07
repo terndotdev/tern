@@ -1137,10 +1137,14 @@ impl TerminalManager {
             .map(|(cols, rows)| Grid { cols, rows });
         self.retain_viewer(&viewer_key, viewer_id, grid);
 
+        // Register before snapshotting/opening so events emitted concurrently land in `raw_rx`
+        // rather than falling through the gap before the subscriber is installed.
+        let (sub_id, mut raw_rx) = self.register_raw_subscriber();
         let result = self.attach_locked_inner(&input).await;
         let initial_snapshot = match result {
             Ok(snap) => snap,
             Err(err) => {
+                self.remove_subscriber(sub_id);
                 if self.release_viewer(&viewer_key, viewer_id) {
                     self.apply_shared_grid(&input.thread_id, &input.terminal_id);
                 }
@@ -1148,7 +1152,24 @@ impl TerminalManager {
             }
         };
 
+        let initial_seq = initial_snapshot
+            .as_ref()
+            .and_then(|s| s.get("sequence"))
+            .and_then(Value::as_u64);
+        let mut pre_queued = Vec::new();
+        while let Ok(ev) = raw_rx.try_recv() {
+            if ev.thread_id() == input.thread_id
+                && ev.terminal_id() == input.terminal_id
+                && initial_seq.is_none_or(|seq| ev.sequence() > seq)
+            {
+                pre_queued.push(ev);
+            }
+        }
+
         Ok(self.open_stream_subscription(
+            sub_id,
+            pre_queued,
+            raw_rx,
             input.thread_id,
             input.terminal_id,
             initial_snapshot,
@@ -1164,12 +1185,15 @@ impl TerminalManager {
         let lock = self.thread_lock(&input.thread_id);
         let _guard = lock.lock().await;
         let key = SessionKey::new(&input.thread_id, &input.terminal_id);
+        let (sub_id, mut raw_rx) = self.register_raw_subscriber();
         let snapshot = {
             let sessions = self
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(session) = sessions.get(&key) else {
+                drop(sessions);
+                self.remove_subscriber(sub_id);
                 return Err(TerminalError::SessionLookup {
                     thread_id: input.thread_id,
                     terminal_id: input.terminal_id,
@@ -1177,7 +1201,20 @@ impl TerminalManager {
             };
             session.snapshot(input.supports_snapshot_sequence_state)
         };
+        let initial_seq = snapshot.get("sequence").and_then(Value::as_u64);
+        let mut pre_queued = Vec::new();
+        while let Ok(ev) = raw_rx.try_recv() {
+            if ev.thread_id() == input.thread_id
+                && ev.terminal_id() == input.terminal_id
+                && initial_seq.is_none_or(|seq| ev.sequence() > seq)
+            {
+                pre_queued.push(ev);
+            }
+        }
         Ok(self.open_stream_subscription(
+            sub_id,
+            pre_queued,
+            raw_rx,
             input.thread_id,
             input.terminal_id,
             Some(snapshot),
@@ -1205,21 +1242,28 @@ impl TerminalManager {
         }
     }
 
+    fn register_raw_subscriber(&self) -> (u64, mpsc::UnboundedReceiver<TerminalEvent>) {
+        let (raw_tx, raw_rx) = mpsc::unbounded_channel();
+        let sub_id = self.next_sub_id.fetch_add(1, Ordering::Relaxed);
+        self.subscribers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(sub_id, raw_tx);
+        (sub_id, raw_rx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn open_stream_subscription(
         self: &Arc<Self>,
+        sub_id: u64,
+        pre_queued: Vec<TerminalEvent>,
+        mut raw_rx: mpsc::UnboundedReceiver<TerminalEvent>,
         thread_id: String,
         terminal_id: String,
         initial_snapshot: Option<Value>,
         viewer_key: Option<String>,
         viewer_id: Option<String>,
     ) -> AttachStream {
-        let (raw_tx, mut raw_rx) = mpsc::unbounded_channel();
-        let sub_id = self.next_sub_id.fetch_add(1, Ordering::Relaxed);
-        self.subscribers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(sub_id, raw_tx);
-
         let initial_seq = initial_snapshot
             .as_ref()
             .and_then(|s| s.get("sequence"))
@@ -1234,18 +1278,17 @@ impl TerminalManager {
         let filter_terminal = terminal_id.clone();
         tokio::spawn(async move {
             let mut floor = initial_seq;
+            for event in pre_queued {
+                if should_forward_stream_event(&event, &filter_thread, &filter_terminal, &mut floor)
+                    && out_tx.send(event.to_attach_wire_json()).is_err()
+                {
+                    return;
+                }
+            }
             while let Some(event) = raw_rx.recv().await {
-                if event.thread_id() != filter_thread || event.terminal_id() != filter_terminal {
-                    continue;
-                }
-                if let Some(f) = floor {
-                    if event.is_state_reset() {
-                        floor = None;
-                    } else if event.sequence() <= f {
-                        continue;
-                    }
-                }
-                if out_tx.send(event.to_attach_wire_json()).is_err() {
+                if should_forward_stream_event(&event, &filter_thread, &filter_terminal, &mut floor)
+                    && out_tx.send(event.to_attach_wire_json()).is_err()
+                {
                     return;
                 }
             }
@@ -1324,7 +1367,7 @@ impl TerminalManager {
             )));
         }
 
-        let (has_pty, status, cur_cols, cur_rows, snap) = existing_info.unwrap();
+        let (has_pty, status, _, _, snap) = existing_info.unwrap();
         if !input.resume
             && !has_pty
             && let Some(cwd) = input.cwd.clone()
@@ -1355,34 +1398,17 @@ impl TerminalManager {
             )));
         }
 
-        let target_cols = input.cols.unwrap_or(cur_cols);
-        let target_rows = input.rows.unwrap_or(cur_rows);
-        if has_pty
-            && status == SessionStatus::Running
-            && (cur_cols != target_cols || cur_rows != target_rows)
-        {
-            self.resize_locked(
-                ResizeInput {
-                    thread_id: input.thread_id.clone(),
-                    terminal_id: input.terminal_id.clone(),
-                    cols: target_cols,
-                    rows: target_rows,
-                },
-                None,
-            )?;
-            let updated = self
-                .sessions
+        let snap = if has_pty && status == SessionStatus::Running {
+            self.apply_shared_grid(&input.thread_id, &input.terminal_id);
+            self.sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&key)
                 .map(|s| s.snapshot(input.supports_snapshot_sequence_state))
-                .unwrap_or(snap);
-            return Ok(Some(apply_attach_snapshot_retention(
-                updated,
-                input.max_history_bytes,
-                input.supports_snapshot_sequence_state,
-            )));
-        }
+                .unwrap_or(snap)
+        } else {
+            snap
+        };
 
         Ok(Some(apply_attach_snapshot_retention(
             snap,
@@ -1981,7 +2007,7 @@ impl TerminalManager {
             return Err(write_err("Invalid split terminal write".to_owned()));
         }
 
-        let write_data = |data: &str, binary: bool| -> Result<(), TerminalError> {
+        let write_data = |data: &str, binary: bool| {
             {
                 let mut sessions = self
                     .sessions
@@ -1996,14 +2022,25 @@ impl TerminalManager {
             } else {
                 data.as_bytes().to_vec()
             };
-            pty.write_bytes(&bytes)
-                .map_err(|e| write_err(e.to_string()))
+            let pty = pty.clone();
+            let thread_id = input.thread_id.clone();
+            let terminal_id = input.terminal_id.clone();
+            async move {
+                pty.write_bytes(bytes)
+                    .await
+                    .map_err(|e| TerminalError::Write {
+                        thread_id,
+                        terminal_id,
+                        terminal_pid: pid,
+                        cause: e.to_string(),
+                    })
+            }
         };
 
         let Some(phase) = phase else {
             // Wait for any active paste on this process to finish before normal writes.
             self.wait_active_paste(instance_id, &key, pid).await?;
-            return write_data(&input.data, input.binary);
+            return write_data(&input.data, input.binary).await;
         };
 
         let viewer = viewer_id.expect("checked above");
@@ -2048,7 +2085,7 @@ impl TerminalManager {
                 }
                 paste.last_write = Instant::now();
                 if phase == WritePhase::Continue {
-                    write_data(&input.data, false)?;
+                    write_data(&input.data, false).await?;
                     let combined = format!("{}{}", paste.trailing_data, input.data);
                     let overlap = BRACKETED_PASTE_END.len() - 1;
                     let start = combined.len().saturating_sub(overlap);
@@ -2065,7 +2102,7 @@ impl TerminalManager {
                     } else {
                         &input.data
                     };
-                    write_data(payload, false)?;
+                    write_data(payload, false).await?;
                 }
                 if let Some(finished_paste) = guard.take() {
                     finished_paste.finished.notify_waiters();
@@ -2074,44 +2111,46 @@ impl TerminalManager {
             }
             WritePhase::Start => {
                 loop {
-                    let notify = {
-                        let guard = paste_lock.lock().await;
-                        match guard.as_ref() {
-                            Some(active) if active.owner == viewer => {
-                                return Err(write_err(
-                                    "Split terminal write already active".to_owned(),
-                                ));
-                            }
-                            Some(active) => Some(active.finished.clone()),
-                            None => None,
+                    let guard = paste_lock.lock().await;
+                    match guard.as_ref() {
+                        Some(active) if active.owner == viewer => {
+                            return Err(write_err(
+                                "Split terminal write already active".to_owned(),
+                            ));
                         }
-                    };
-                    if let Some(notify) = notify {
-                        notify.notified().await;
-                        let alive = self
-                            .sessions
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .get(&key)
-                            .is_some_and(|s| {
-                                s.process_instance_id == instance_id
-                                    && s.status == SessionStatus::Running
-                            });
-                        if !alive {
-                            return Err(TerminalError::NotRunning {
-                                thread_id: input.thread_id,
-                                terminal_id: input.terminal_id,
-                            });
+                        Some(active) => {
+                            let notify = active.finished.clone();
+                            let notified = notify.notified();
+                            tokio::pin!(notified);
+                            // Register while `paste_lock` is held so `notify_waiters()` cannot fire
+                            // between dropping the lock and starting to await.
+                            notified.as_mut().enable();
+                            drop(guard);
+                            notified.await;
                         }
-                        continue;
+                        None => break,
                     }
-                    break;
+                    let alive = self
+                        .sessions
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(&key)
+                        .is_some_and(|s| {
+                            s.process_instance_id == instance_id
+                                && s.status == SessionStatus::Running
+                        });
+                    if !alive {
+                        return Err(TerminalError::NotRunning {
+                            thread_id: input.thread_id,
+                            terminal_id: input.terminal_id,
+                        });
+                    }
                 }
                 if bracketed && !input.data.starts_with(BRACKETED_PASTE_START) {
                     return Err(write_err("Missing start of bracketed paste".to_owned()));
                 }
                 let mut guard = paste_lock.lock().await;
-                write_data(&input.data, false)?;
+                write_data(&input.data, false).await?;
                 let finished = Arc::new(Notify::new());
                 let overlap = BRACKETED_PASTE_END.len() - 1;
                 let start = input.data.len().saturating_sub(overlap);
@@ -2140,7 +2179,9 @@ impl TerminalManager {
                             let elapsed = paste.last_write.elapsed();
                             if elapsed >= PASTE_IDLE_TIMEOUT {
                                 if paste.bracketed {
-                                    let _ = pty_clone.write_bytes(BRACKETED_PASTE_END.as_bytes());
+                                    let _ = pty_clone
+                                        .write_bytes(BRACKETED_PASTE_END.as_bytes().to_vec())
+                                        .await;
                                 }
                                 break;
                             }
@@ -2189,14 +2230,18 @@ impl TerminalManager {
             return Ok(());
         };
         loop {
-            let notify = {
-                let guard = paste_lock.lock().await;
-                guard.as_ref().map(|p| p.finished.clone())
-            };
-            let Some(notify) = notify else {
+            let guard = paste_lock.lock().await;
+            let Some(active) = guard.as_ref() else {
                 return Ok(());
             };
-            notify.notified().await;
+            let notify = active.finished.clone();
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            // Register while `paste_lock` is held so `notify_waiters()` cannot fire
+            // between dropping the lock and starting to await.
+            notified.as_mut().enable();
+            drop(guard);
+            notified.await;
             let alive = self
                 .sessions
                 .lock()
@@ -2502,14 +2547,30 @@ impl TerminalManager {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             sessions
-                .drain()
-                .filter_map(|(k, mut s)| s.pty.take().map(|p| (k, p)))
+                .iter_mut()
+                .filter_map(|(k, s)| s.pty.take().map(|p| (k.clone(), p)))
                 .collect()
         };
         for (key, pty) in taken {
             let exited = pty.exited_receiver();
             escalate_kill(pty.pid, exited, &key.thread_id, &key.terminal_id).await;
         }
+        // Flush every session (including exited ones still within the 250ms debounce window)
+        // before draining state.
+        let keys: Vec<SessionKey> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        for key in keys {
+            self.flush_persist(&key).await;
+        }
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 
     fn ensure_subprocess_poll_loop(self: &Arc<Self>) {
@@ -3141,6 +3202,25 @@ fn optional_env(value: Option<&Value>) -> Result<Option<BTreeMap<String, String>
     Ok(Some(map))
 }
 
+fn should_forward_stream_event(
+    event: &TerminalEvent,
+    thread_id: &str,
+    terminal_id: &str,
+    floor: &mut Option<u64>,
+) -> bool {
+    if event.thread_id() != thread_id || event.terminal_id() != terminal_id {
+        return false;
+    }
+    if let Some(f) = *floor {
+        if event.is_state_reset() {
+            *floor = None;
+        } else if event.sequence() <= f {
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3255,5 +3335,284 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn attach_applies_smaller_shared_grid_from_second_viewer() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_path_buf();
+        let ports = PortDiscovery::new();
+        let manager = TerminalManager::new(dir.path().join("logs"), None, ports).unwrap();
+
+        let _v1 = manager
+            .attach_stream(
+                AttachInput {
+                    thread_id: "t-grid".into(),
+                    terminal_id: "term-grid".into(),
+                    cwd: Some(cwd.to_string_lossy().into_owned()),
+                    worktree_path: None,
+                    cols: Some(120),
+                    rows: Some(40),
+                    env: None,
+                    provider_instance_id: None,
+                    stop_on_settle: None,
+                    restart_if_not_running: false,
+                    resume: false,
+                    max_history_bytes: None,
+                    supports_snapshot_sequence_state: false,
+                },
+                "viewer-1",
+            )
+            .await
+            .unwrap();
+        assert_eq!(_v1.initial["snapshot"]["cols"], 120);
+        assert_eq!(_v1.initial["snapshot"]["rows"], 40);
+
+        let v2 = manager
+            .attach_stream(
+                AttachInput {
+                    thread_id: "t-grid".into(),
+                    terminal_id: "term-grid".into(),
+                    cwd: Some(cwd.to_string_lossy().into_owned()),
+                    worktree_path: None,
+                    cols: Some(72),
+                    rows: Some(22),
+                    env: None,
+                    provider_instance_id: None,
+                    stop_on_settle: None,
+                    restart_if_not_running: false,
+                    resume: false,
+                    max_history_bytes: None,
+                    supports_snapshot_sequence_state: false,
+                },
+                "viewer-2",
+            )
+            .await
+            .unwrap();
+        assert_eq!(v2.initial["snapshot"]["cols"], 72);
+        assert_eq!(v2.initial["snapshot"]["rows"], 22);
+
+        drop(v2);
+        drop(_v1);
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_flushes_unpersisted_exited_and_running_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        let cwd = dir.path().to_path_buf();
+
+        {
+            let manager = TerminalManager::new(logs.clone(), None, PortDiscovery::new()).unwrap();
+            let mut stream = manager
+                .attach_stream(
+                    AttachInput {
+                        thread_id: "t-shut".into(),
+                        terminal_id: "term-shut".into(),
+                        cwd: Some(cwd.to_string_lossy().into_owned()),
+                        worktree_path: None,
+                        cols: Some(80),
+                        rows: Some(24),
+                        env: None,
+                        provider_instance_id: None,
+                        stop_on_settle: None,
+                        restart_if_not_running: false,
+                        resume: false,
+                        max_history_bytes: None,
+                        supports_snapshot_sequence_state: false,
+                    },
+                    "viewer-1",
+                )
+                .await
+                .unwrap();
+
+            manager
+                .write(
+                    WriteInput {
+                        thread_id: "t-shut".into(),
+                        terminal_id: "term-shut".into(),
+                        data: "printf 'SHUTDOWN_FLUSH_OK\\n'; exit 0\n".into(),
+                        binary: false,
+                        reply: false,
+                        expected_pid: None,
+                        bracketed_paste: None,
+                        plain_write: None,
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut exited = false;
+            while !exited && Instant::now() < deadline {
+                if let Ok(Some(ev)) =
+                    tokio::time::timeout(Duration::from_millis(500), stream.receiver.recv()).await
+                    && ev["type"] == "exited"
+                {
+                    exited = true;
+                }
+            }
+            assert!(exited, "expected exited event before shutdown");
+            drop(stream);
+            // Shutdown immediately inside the 250ms persist debounce window.
+            manager.shutdown().await;
+        }
+
+        let manager2 = TerminalManager::new(logs, None, PortDiscovery::new()).unwrap();
+        let snap = manager2
+            .open(OpenInput {
+                thread_id: "t-shut".into(),
+                terminal_id: "term-shut".into(),
+                cwd: cwd.to_string_lossy().into_owned(),
+                worktree_path: None,
+                cols: Some(80),
+                rows: Some(24),
+                env: None,
+                provider_instance_id: None,
+                stop_on_settle: false,
+            })
+            .await
+            .unwrap();
+        assert!(
+            snap["history"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("SHUTDOWN_FLUSH_OK"),
+            "persisted history after shutdown was: {:?}",
+            snap["history"]
+        );
+        manager2.shutdown().await;
+    }
+
+    #[test]
+    fn stream_filter_discards_pre_snapshot_resets_and_keeps_post_floor_events() {
+        let mut floor = Some(5);
+        let dup_output = TerminalEvent::Output {
+            thread_id: "t-1".into(),
+            terminal_id: "term-1".into(),
+            sequence: 5,
+            data: "old".into(),
+        };
+        assert!(!should_forward_stream_event(
+            &dup_output,
+            "t-1",
+            "term-1",
+            &mut floor
+        ));
+
+        let next_output = TerminalEvent::Output {
+            thread_id: "t-1".into(),
+            terminal_id: "term-1".into(),
+            sequence: 6,
+            data: "new".into(),
+        };
+        assert!(should_forward_stream_event(
+            &next_output,
+            "t-1",
+            "term-1",
+            &mut floor
+        ));
+
+        // After the session closes and restarts cleanly, a lower-sequence Started clears floor.
+        let restarted = TerminalEvent::Started {
+            thread_id: "t-1".into(),
+            terminal_id: "term-1".into(),
+            sequence: 1,
+            snapshot: json!({}),
+        };
+        assert!(should_forward_stream_event(
+            &restarted, "t-1", "term-1", &mut floor
+        ));
+        assert_eq!(floor, None);
+    }
+
+    #[tokio::test]
+    async fn wait_active_paste_wakes_even_if_paste_finishes_right_after_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_path_buf();
+        let manager =
+            TerminalManager::new(dir.path().join("logs"), None, PortDiscovery::new()).unwrap();
+
+        let snap = manager
+            .open(OpenInput {
+                thread_id: "t-paste".into(),
+                terminal_id: "term-paste".into(),
+                cwd: cwd.to_string_lossy().into_owned(),
+                worktree_path: None,
+                cols: Some(80),
+                rows: Some(24),
+                env: None,
+                provider_instance_id: None,
+                stop_on_settle: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(snap["status"], "running");
+
+        // Start a split write from viewer-1.
+        manager
+            .write(
+                WriteInput {
+                    thread_id: "t-paste".into(),
+                    terminal_id: "term-paste".into(),
+                    data: "one ".into(),
+                    binary: false,
+                    reply: false,
+                    expected_pid: None,
+                    bracketed_paste: None,
+                    plain_write: Some(WritePhase::Start),
+                },
+                Some("viewer-1"),
+            )
+            .await
+            .unwrap();
+
+        // Launch a concurrent normal write that blocks in `wait_active_paste`, then end the paste.
+        let waiter_mgr = manager.clone();
+        let waiter = tokio::spawn(async move {
+            waiter_mgr
+                .write(
+                    WriteInput {
+                        thread_id: "t-paste".into(),
+                        terminal_id: "term-paste".into(),
+                        data: "queued".into(),
+                        binary: false,
+                        reply: false,
+                        expected_pid: None,
+                        bracketed_paste: None,
+                        plain_write: None,
+                    },
+                    None,
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+
+        manager
+            .write(
+                WriteInput {
+                    thread_id: "t-paste".into(),
+                    terminal_id: "term-paste".into(),
+                    data: "two".into(),
+                    binary: false,
+                    reply: false,
+                    expected_pid: None,
+                    bracketed_paste: None,
+                    plain_write: Some(WritePhase::End),
+                },
+                Some("viewer-1"),
+            )
+            .await
+            .unwrap();
+
+        let res = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("queued write must not strand after split write completes")
+            .unwrap();
+        assert!(res.is_ok(), "queued write failed: {res:?}");
+
+        manager.shutdown().await;
     }
 }

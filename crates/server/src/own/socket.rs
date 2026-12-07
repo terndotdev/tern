@@ -1390,6 +1390,7 @@ async fn pump_terminal_stream(
     let mut queued_bytes: usize = 0;
     let mut lifecycle_count: usize = 0;
     let mut stream_ended = false;
+    let mut resync_floor: Option<u64> = None;
     let mut last_send = tokio::time::Instant::now() - TERMINAL_OUTPUT_COALESCE;
 
     loop {
@@ -1461,6 +1462,9 @@ async fn pump_terminal_stream(
                 match ev {
                     Some(first) => {
                         let mut push_event = |event: Value| {
+                            if !should_keep_after_resync(&mut resync_floor, &event) {
+                                return;
+                            }
                             let sz = terminal_event_size(&event);
                             if event.get("type").and_then(Value::as_str) != Some("output") {
                                 lifecycle_count += 1;
@@ -1477,6 +1481,10 @@ async fn pump_terminal_stream(
                                     terminal_id,
                                     supports_seq,
                                 );
+                                resync_floor = snap
+                                    .get("snapshot")
+                                    .and_then(|s| s.get("sequence"))
+                                    .and_then(Value::as_u64);
                                 let snap_sz = terminal_event_size(&snap);
                                 lifecycle_count = 1;
                                 queued_bytes = snap_sz;
@@ -1588,6 +1596,24 @@ async fn stream_discovered_local_servers(
     socket.finish(id, Ok(Value::Null)).await;
 }
 
+fn should_keep_after_resync(resync_floor: &mut Option<u64>, event: &Value) -> bool {
+    let event_type = event.get("type").and_then(Value::as_str);
+    if matches!(
+        event_type,
+        Some("snapshot" | "restarted" | "error" | "closed")
+    ) {
+        *resync_floor = None;
+        return true;
+    }
+    if let Some(floor) = *resync_floor
+        && let Some(seq) = event.get("sequence").and_then(Value::as_u64)
+        && seq <= floor
+    {
+        return false;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1599,5 +1625,27 @@ mod tests {
         assert_eq!(at("2026-12-01T06:31:58Z"), "2026-12-01T06:31:58.000Z");
         assert_eq!(at("2026-12-01T06:31:58.8669Z"), "2026-12-01T06:31:58.866Z");
         assert_eq!(at("2026-12-01T15:31:58+09:00"), "2026-12-01T06:31:58.000Z");
+    }
+
+    #[test]
+    fn resync_floor_discards_covered_events_until_newer_or_reset() {
+        let mut floor = Some(42);
+        assert!(!should_keep_after_resync(
+            &mut floor,
+            &serde_json::json!({ "type": "output", "sequence": 41, "data": "dup" })
+        ));
+        assert!(!should_keep_after_resync(
+            &mut floor,
+            &serde_json::json!({ "type": "output", "sequence": 42, "data": "dup" })
+        ));
+        assert!(should_keep_after_resync(
+            &mut floor,
+            &serde_json::json!({ "type": "output", "sequence": 43, "data": "fresh" })
+        ));
+        assert!(should_keep_after_resync(
+            &mut floor,
+            &serde_json::json!({ "type": "restarted", "sequence": 1 })
+        ));
+        assert_eq!(floor, None);
     }
 }

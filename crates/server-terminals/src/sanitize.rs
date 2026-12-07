@@ -413,7 +413,8 @@ fn find_escape_sequence_end(input: &str, start: usize) -> Option<usize> {
     Some(if matches!(bytes[cursor], 0x30..=0x7e) {
         cursor + 1
     } else {
-        start + 1
+        let step = input[start..].chars().next().map_or(1, char::len_utf8);
+        start + step
     })
 }
 
@@ -726,5 +727,12 @@ mod tests {
         let legacy = snapshot_history("abc", &long_osc, false);
         assert_eq!(legacy.history, "abc\x1b]");
         assert_eq!(legacy.sequence_state, None);
+    }
+
+    #[test]
+    fn malformed_escape_before_multibyte_utf8_stays_on_char_boundary() {
+        let out = sanitize_history_chunk("", "a\x1béc\x1b 😀ok");
+        assert_eq!(out.visible_text, "a\x1béc\x1b 😀ok");
+        assert!(out.pending_control_sequence.is_empty());
     }
 }

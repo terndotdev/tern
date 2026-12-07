@@ -293,72 +293,25 @@ pub async fn run_script(
     let (ready_tx, ready_rx) = oneshot::channel::<&'static str>();
     let target_thread = input.thread_id.clone();
     let target_terminal = terminal_id.clone();
-    tokio::spawn(async move {
-        let mut reading = false;
-        let mut carry = String::new();
-        let mut busy = false;
-        let mut activity: u64 = 0;
-        let mut ready_tx = Some(ready_tx);
-        loop {
-            let seen = activity;
-            tokio::select! {
-                ev = ready_sub.receiver.recv() => {
-                    let Some(ev) = ev else { return };
-                    if ev.thread_id() != target_thread || ev.terminal_id() != target_terminal {
-                        continue;
-                    }
-                    activity += 1;
-                    match ev {
-                        TerminalEvent::Started { .. } | TerminalEvent::Restarted { .. } => {
-                            busy = false;
-                            reading = false;
-                            carry.clear();
-                        }
-                        TerminalEvent::Activity { has_running_subprocess, .. } => {
-                            busy = has_running_subprocess;
-                        }
-                        TerminalEvent::Output { data, .. } => {
-                            let text = format!("{carry}{data}");
-                            let tail_start = text.len().saturating_sub(BRACKETED_PASTE_ON.len() - 1);
-                            let mut b = tail_start;
-                            while !text.is_char_boundary(b) {
-                                b += 1;
-                            }
-                            carry = text[b..].to_owned();
-                            reading = line_editor_reading(&text, reading);
-                            if reading {
-                                if let Some(tx) = ready_tx.take() {
-                                    let _ = tx.send("ready");
-                                }
-                                return;
-                            }
-                        }
-                        TerminalEvent::Exited { .. } | TerminalEvent::Closed { .. } => {
-                            if let Some(tx) = ready_tx.take() {
-                                let _ = tx.send("exited");
-                            }
-                            return;
-                        }
-                        _ => {}
-                    }
-                }
-                () = tokio::time::sleep(SHELL_QUIET_FALLBACK) => {
-                    if activity == seen && !busy {
-                        if let Some(tx) = ready_tx.take() {
-                            let _ = tx.send("quiet");
-                        }
-                        return;
-                    }
-                }
-            }
-        }
+    let ready_task = tokio::spawn(async move {
+        let status = wait_for_shell_readiness(
+            &mut ready_sub.receiver,
+            &target_thread,
+            &target_terminal,
+            SHELL_QUIET_FALLBACK,
+        )
+        .await;
+        drop(ready_sub);
+        let _ = ready_tx.send(status);
     });
 
-    let completion_rx = if let (Some(mut sub), Some(pattern)) = (completion_sub, sentinel_pattern) {
+    let (completion_rx, completion_task) = if let (Some(mut sub), Some(pattern)) =
+        (completion_sub, sentinel_pattern)
+    {
         let (done_tx, done_rx) = oneshot::channel::<Option<i64>>();
         let target_thread = input.thread_id.clone();
         let target_terminal = terminal_id.clone();
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let mut line_buffer = String::new();
             let mut settled: Option<Option<i64>> = None;
             let prompt_notify = Arc::new(Notify::new());
@@ -401,7 +354,9 @@ pub async fn run_script(
                                     return;
                                 }
                             }
-                            TerminalEvent::Exited { .. } | TerminalEvent::Closed { .. } => {
+                            TerminalEvent::Exited { .. }
+                            | TerminalEvent::Closed { .. }
+                            | TerminalEvent::Error { .. } => {
                                 if settled.is_none() {
                                     settled = Some(None);
                                 }
@@ -424,12 +379,12 @@ pub async fn run_script(
                 }
             }
         });
-        Some(done_rx)
+        (Some(done_rx), Some(handle))
     } else {
-        None
+        (None, None)
     };
 
-    let open_snap = terminals
+    let open_snap = match terminals
         .open(OpenInput {
             thread_id: input.thread_id.clone(),
             terminal_id: terminal_id.clone(),
@@ -442,12 +397,27 @@ pub async fn run_script(
             stop_on_settle: script.stop_on_settle.unwrap_or(false),
         })
         .await
-        .map_err(|err| {
-            format!(
+    {
+        Ok(snap) => snap,
+        Err(err) => {
+            ready_task.abort();
+            if let Some(handle) = completion_task {
+                handle.abort();
+            }
+            return Err(format!(
                 "openTerminal: {}",
                 err.to_wire_json()["message"].as_str().unwrap_or("failed")
-            )
-        })?;
+            ));
+        }
+    };
+
+    if let Some(error) = open_snapshot_error(&open_snap) {
+        ready_task.abort();
+        if let Some(handle) = completion_task {
+            handle.abort();
+        }
+        return Err(error);
+    }
 
     let shell = if open_snap["status"] == "running" {
         terminals.get_shell(&input.thread_id, &terminal_id).ok()
@@ -459,6 +429,10 @@ pub async fn run_script(
         (None, _) => (None, None),
         (Some(shell_name), Some(tok)) => {
             let Some(cs) = resolve_completion_shell(&shell_name) else {
+                ready_task.abort();
+                if let Some(handle) = completion_task {
+                    handle.abort();
+                }
                 terminals
                     .close_idle(&input.thread_id, Some(&terminal_id))
                     .await;
@@ -588,6 +562,80 @@ pub async fn run_script(
     Ok(res)
 }
 
+async fn wait_for_shell_readiness(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<TerminalEvent>,
+    target_thread: &str,
+    target_terminal: &str,
+    quiet_fallback: Duration,
+) -> &'static str {
+    let mut reading = false;
+    let mut carry = String::new();
+    let mut busy = false;
+    let mut deadline = tokio::time::Instant::now() + quiet_fallback;
+    loop {
+        tokio::select! {
+            ev = receiver.recv() => {
+                let Some(ev) = ev else { return "exited" };
+                if ev.thread_id() != target_thread || ev.terminal_id() != target_terminal {
+                    continue;
+                }
+                match ev {
+                    TerminalEvent::Started { .. } | TerminalEvent::Restarted { .. } => {
+                        busy = false;
+                        reading = false;
+                        carry.clear();
+                        deadline = tokio::time::Instant::now() + quiet_fallback;
+                    }
+                    TerminalEvent::Activity { has_running_subprocess, .. } => {
+                        busy = has_running_subprocess;
+                        deadline = tokio::time::Instant::now() + quiet_fallback;
+                    }
+                    TerminalEvent::Output { data, .. } => {
+                        deadline = tokio::time::Instant::now() + quiet_fallback;
+                        let text = format!("{carry}{data}");
+                        let tail_start = text.len().saturating_sub(BRACKETED_PASTE_ON.len() - 1);
+                        let mut b = tail_start;
+                        while !text.is_char_boundary(b) {
+                            b += 1;
+                        }
+                        carry = text[b..].to_owned();
+                        reading = line_editor_reading(&text, reading);
+                        if reading {
+                            return "ready";
+                        }
+                    }
+                    TerminalEvent::Exited { .. }
+                    | TerminalEvent::Closed { .. }
+                    | TerminalEvent::Error { .. } => {
+                        return "exited";
+                    }
+                    _ => {}
+                }
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                if !busy {
+                    return "quiet";
+                }
+                deadline = tokio::time::Instant::now() + quiet_fallback;
+            }
+        }
+    }
+}
+
+fn open_snapshot_error(open_snap: &Value) -> Option<String> {
+    if open_snap["status"] == "error" {
+        Some(
+            open_snap["lastStartupError"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Failed to start project script terminal.")
+                .to_owned(),
+        )
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -681,6 +729,52 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(worktree.join("done.txt")).unwrap(),
             "ok-script"
+        );
+    }
+
+    #[tokio::test]
+    async fn quiet_fallback_ignores_events_from_other_terminals() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let flood = tokio::spawn(async move {
+            for seq in 1..=20 {
+                let _ = tx.send(TerminalEvent::Output {
+                    thread_id: "other-thread".into(),
+                    terminal_id: "other-term".into(),
+                    sequence: seq,
+                    data: "noisy\n".into(),
+                });
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+
+        let status = tokio::time::timeout(
+            Duration::from_millis(150),
+            wait_for_shell_readiness(
+                &mut rx,
+                "target-thread",
+                "target-term",
+                Duration::from_millis(40),
+            ),
+        )
+        .await
+        .expect("readiness deadline must not be starved by unrelated terminal output");
+        assert_eq!(status, "quiet");
+        flood.abort();
+    }
+
+    #[test]
+    fn open_snapshot_error_reports_terminal_startup_failure() {
+        assert_eq!(open_snapshot_error(&json!({ "status": "running" })), None);
+        assert_eq!(
+            open_snapshot_error(
+                &json!({ "status": "error", "lastStartupError": "PTY spawn failed" })
+            ),
+            Some("PTY spawn failed".to_owned())
+        );
+        assert_eq!(
+            open_snapshot_error(&json!({ "status": "error" })),
+            Some("Failed to start project script terminal.".to_owned())
         );
     }
 }
