@@ -392,13 +392,18 @@ pub fn run_signal_item(run_id: &str, signal: &str) -> String {
     join("turn-item", &["run", run_id, "signal", signal])
 }
 
-/// `checkpointRefFor`: the Git ref a checkpoint names, from the first 32 hex digits of the
-/// scope id's SHA-256, encoded as unpadded base64url text.
-pub fn checkpoint_ref(scope_id: &str, ordinal: i64) -> String {
+/// `scopeRef`: a Git ref under a checkpoint scope (`ordinal/<n>` or `pre-rewind`), from the first
+/// 32 hex digits of the scope id's SHA-256 encoded as unpadded base64url text.
+pub fn checkpoint_scope_ref(scope_id: &str, name: &str) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, scope_id.as_bytes());
     let hex = hex(digest.as_ref());
     format!(
-        "refs/t3/orchestration-v2/checkpoints/{}/ordinal/{ordinal}",
+        "refs/t3/orchestration-v2/checkpoints/{}/{name}",
         tern_server_wire::encoding::base64url_encode(&hex.as_bytes()[..32])
     )
+}
+
+/// `checkpointRefFor`: the Git ref a checkpoint names (`ordinal/<ordinal>`).
+pub fn checkpoint_ref(scope_id: &str, ordinal: i64) -> String {
+    checkpoint_scope_ref(scope_id, &format!("ordinal/{ordinal}"))
 }

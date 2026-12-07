@@ -14,6 +14,7 @@
 //! ([`SourceControl`]).
 
 mod checkout;
+pub mod checkpoints;
 pub mod git;
 mod provider;
 pub mod pull_requests;

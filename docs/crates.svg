@@ -80,6 +80,7 @@
 <path d="M1709.0,1200 C1709.0,1295.0 344.0,1295.0 344.0,1390" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-bridge</title></path>
 <path d="M1709.0,1200 C1709.0,1295.0 764.0,1295.0 764.0,1390" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-files</title></path>
 <path d="M1709.0,1200 C1709.0,1228.0 1971.5,1228.0 1971.5,1256" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-projection</title></path>
+<path d="M1709.0,1200 C1709.0,1295.0 1184.0,1295.0 1184.0,1390" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-provider</title></path>
 <path d="M1709.0,1200 C1709.0,1295.0 1604.0,1295.0 1604.0,1390" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-server-vcs → tern-server-store</title></path>
 <path d="M1655.0,214 C1625.0,254 1625.0,320 1655.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-sidebar-view → tern-sidebar</title></path>
 <path d="M1109.0,394 C1109.0,444.0 484.0,444.0 484.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-terminal → tern-backend</title></path>
