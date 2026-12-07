@@ -12,7 +12,7 @@ CI is tern's last line of defense. Whatever can break what a user installs is ca
 
 `codex-review.yml` uses GitHub Actions' built-in token to publish a separate `codex-review` status for the head commit of an open pull request targeting `main`. The workflow reads the versioned review state in the ChatGPT Codex Connector's summary. The status stays pending until the summary records a completed code review with no findings for the full head SHA. A PR-level reaction can outlast the reviewed commit.
 
-Enable automatic code review for the repository in Codex settings. Select the trigger that reviews each push, or request a review of new commits with `@codex review`. After the workflow reaches `main`, use **Run workflow** with an open PR number to initialize its status if needed. Verify that the status changes from pending to success on a clean review, then add `codex-review` to the `main` ruleset's required statuses alongside `check`.
+Enable automatic code review for the repository in Codex settings with the trigger set to review when a pull request opens or becomes ready for review, and request follow-up reviews with `@codex review` only after batching fixes and verifying CI (see [Git](git.md#opening-and-updating-a-pull-request)). After the workflow reaches `main`, use **Run workflow** with an open PR number to initialize its status if needed. Verify that the status changes from pending to success on a clean review, then add `codex-review` to the `main` ruleset's required statuses alongside `check`.
 
 ## Jobs
 

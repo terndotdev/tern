@@ -12,3 +12,14 @@ A feature usually splits like this:
 4. English and Korean text in the feature's `text.rs`, or in `crates/app/src/l10n.rs` for a view the app draws, when the UI step does not already carry it.
 
 Refactors, renames and moves go in their own commits, ahead of the change that needs them, so the behavior change is not buried among them. Fixes from review go in new commits; do not rewrite pushed history unless asked.
+
+## Opening and updating a pull request
+
+To avoid spending automated review quota on failing CI commits or work-in-progress pushes:
+
+1. Run local formatting, clippy, and relevant tests first, then open the pull request as a **draft** (`gh pr create --draft`).
+2. Wait for CI (`check`) to pass before marking the pull request ready for review (`gh pr ready`), which runs the first automated Codex review.
+3. Address all CI failures and review findings together locally, verify all checks pass again, and push once.
+4. On each addressed Codex (or review) comment thread, reply with a link to the commit that fixed it and resolve the review thread.
+5. Comment `@codex review` **once** on the pull request (after all fixes are pushed) to review the updated head commit.
+
