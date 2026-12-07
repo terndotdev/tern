@@ -156,10 +156,7 @@ fn retained_history(history: &str, max_bytes: usize) -> String {
     if history.len() <= max_bytes {
         return history.to_owned();
     }
-    let mut start = history.len() - max_bytes;
-    while !history.is_char_boundary(start) {
-        start += 1;
-    }
+    let start = history.ceil_char_boundary(history.len() - max_bytes);
     let mut state = state_after(GROUND, &history[..start]);
     let retained = &history[start..];
     let mut end = 0;

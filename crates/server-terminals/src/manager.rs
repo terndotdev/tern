@@ -28,6 +28,7 @@ use crate::sanitize::{
     neutralize_inherited_history, sanitize_history_chunk, snapshot_history, wire_label,
 };
 use crate::store::HistoryStore;
+use crate::util::{LockExt, now_iso, utf8_tail};
 use crate::viewers::{Grid, Viewers};
 
 pub const DEFAULT_HISTORY_LINE_LIMIT: usize = 5_000;
@@ -771,11 +772,7 @@ impl TerminalManager {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
-        if let Some(rx) = self
-            .persist_rx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
+        if let Some(rx) = self.persist_rx.lock_unpoisoned().take()
             && let Some(weak) = self.self_weak.get()
         {
             spawn_persist_worker(weak.clone(), rx);
@@ -793,35 +790,25 @@ impl TerminalManager {
 
     fn thread_lock(&self, thread_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.thread_locks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_unpoisoned()
             .entry(thread_id.to_owned())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
     }
 
     fn remove_subscriber(&self, id: u64) {
-        self.subscribers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&id);
+        self.subscribers.lock_unpoisoned().remove(&id);
     }
 
     fn publish_event(&self, event: TerminalEvent) {
-        let mut subscribers = self
-            .subscribers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut subscribers = self.subscribers.lock_unpoisoned();
         subscribers.retain(|_, tx| tx.send(event.clone()).is_ok());
     }
 
     pub fn subscribe(self: &Arc<Self>) -> EventSubscription {
         let (tx, rx) = mpsc::unbounded_channel();
         let id = self.next_sub_id.fetch_add(1, Ordering::Relaxed);
-        self.subscribers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id, tx);
+        self.subscribers.lock_unpoisoned().insert(id, tx);
         EventSubscription {
             receiver: rx,
             id,
@@ -834,10 +821,7 @@ impl TerminalManager {
         // ahead of `sessions` (all publishers call `publish_event` under `sessions`).
         let (id, mut raw_rx) = self.register_raw_subscriber();
         let (terminals, mut initial_sequences) = {
-            let sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sessions = self.sessions.lock_unpoisoned();
             let mut initial_sequences = HashMap::with_capacity(sessions.len());
             let mut list: Vec<(String, String, String, Value)> = sessions
                 .iter()
@@ -909,10 +893,7 @@ impl TerminalManager {
             | TerminalEvent::Error { .. }
             | TerminalEvent::Activity { .. } => {
                 let key = SessionKey::new(event.thread_id(), event.terminal_id());
-                let sessions = self
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let sessions = self.sessions.lock_unpoisoned();
                 sessions.get(&key).map(|s| {
                     json!({
                         "type": "upsert",
@@ -924,10 +905,7 @@ impl TerminalManager {
     }
 
     fn retain_viewer(&self, viewer_key: &str, viewer_id: &str, grid: Option<Grid>) {
-        let mut viewers = self
-            .viewers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut viewers = self.viewers.lock_unpoisoned();
         viewers
             .entry(viewer_key.to_owned())
             .or_default()
@@ -935,10 +913,7 @@ impl TerminalManager {
     }
 
     fn release_viewer(&self, viewer_key: &str, viewer_id: &str) -> bool {
-        let mut viewers = self
-            .viewers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut viewers = self.viewers.lock_unpoisoned();
         let Some(entry) = viewers.get_mut(viewer_key) else {
             return false;
         };
@@ -951,17 +926,13 @@ impl TerminalManager {
 
     fn shared_grid(&self, viewer_key: &str) -> Option<Grid> {
         self.viewers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_unpoisoned()
             .get(viewer_key)
             .and_then(Viewers::shared_grid)
     }
 
     fn accepts_query_reply(&self, viewer_key: &str, viewer_id: Option<&str>) -> bool {
-        let mut viewers = self
-            .viewers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut viewers = self.viewers.lock_unpoisoned();
         match viewers.get_mut(viewer_key) {
             Some(entry) => entry.accepts_reply(viewer_id),
             None => viewer_id.is_none(),
@@ -974,10 +945,7 @@ impl TerminalManager {
             return;
         };
         {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sessions = self.sessions.lock_unpoisoned();
             let Some(session) = sessions.get_mut(&key) else {
                 return;
             };
@@ -1055,8 +1023,7 @@ impl TerminalManager {
 
     fn persist_lock(&self, key: &SessionKey) -> Arc<Mutex<()>> {
         self.persist_locks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_unpoisoned()
             .entry(key.clone())
             .or_default()
             .clone()
@@ -1064,19 +1031,10 @@ impl TerminalManager {
 
     fn persist_now(&self, key: &SessionKey) {
         let lock = self.persist_lock(key);
-        let _guard = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let prev = self
-            .persisted_cursors
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(key);
+        let _guard = lock.lock_unpoisoned();
+        let prev = self.persisted_cursors.lock_unpoisoned().remove(key);
         let update = {
-            let sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sessions = self.sessions.lock_unpoisoned();
             sessions
                 .get(key)
                 .map(|s| s.history.persistence_update(prev))
@@ -1090,8 +1048,7 @@ impl TerminalManager {
         {
             Ok(cursor) => {
                 self.persisted_cursors
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .lock_unpoisoned()
                     .insert(key.clone(), cursor);
             }
             Err(error) => {
@@ -1120,10 +1077,7 @@ impl TerminalManager {
 
     pub fn get_shell(&self, thread_id: &str, terminal_id: &str) -> Result<String, TerminalError> {
         let key = SessionKey::new(thread_id, terminal_id);
-        let sessions = self
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sessions = self.sessions.lock_unpoisoned();
         let Some(session) = sessions.get(&key) else {
             return Err(TerminalError::SessionLookup {
                 thread_id: thread_id.to_owned(),
@@ -1210,10 +1164,7 @@ impl TerminalManager {
         let key = SessionKey::new(&input.thread_id, &input.terminal_id);
         let (sub_id, mut raw_rx) = self.register_raw_subscriber();
         let snapshot = {
-            let sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sessions = self.sessions.lock_unpoisoned();
             let Some(session) = sessions.get(&key) else {
                 drop(sessions);
                 self.remove_subscriber(sub_id);
@@ -1248,10 +1199,7 @@ impl TerminalManager {
 
     pub fn resync_snapshot(&self, thread_id: &str, terminal_id: &str, supports_seq: bool) -> Value {
         let key = SessionKey::new(thread_id, terminal_id);
-        let sessions = self
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sessions = self.sessions.lock_unpoisoned();
         match sessions.get(&key) {
             Some(session) => json!({
                 "type": "snapshot",
@@ -1268,10 +1216,7 @@ impl TerminalManager {
     fn register_raw_subscriber(&self) -> (u64, mpsc::UnboundedReceiver<TerminalEvent>) {
         let (raw_tx, raw_rx) = mpsc::unbounded_channel();
         let sub_id = self.next_sub_id.fetch_add(1, Ordering::Relaxed);
-        self.subscribers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(sub_id, raw_tx);
+        self.subscribers.lock_unpoisoned().insert(sub_id, raw_tx);
         (sub_id, raw_rx)
     }
 
@@ -1336,10 +1281,7 @@ impl TerminalManager {
     ) -> Result<(Option<Value>, tokio::sync::OwnedMutexGuard<()>), TerminalError> {
         let key = SessionKey::new(&input.thread_id, &input.terminal_id);
         let existing_info = {
-            let sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sessions = self.sessions.lock_unpoisoned();
             sessions.get(&key).map(|s| {
                 (
                     s.pty.is_some(),
@@ -1352,11 +1294,7 @@ impl TerminalManager {
         };
 
         if existing_info.is_none() {
-            let closed = self
-                .closed_keys
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains(&key);
+            let closed = self.closed_keys.lock_unpoisoned().contains(&key);
             if input.resume && closed {
                 return Ok((None, guard));
             }
@@ -1433,8 +1371,7 @@ impl TerminalManager {
         let snap = if has_pty && status == SessionStatus::Running {
             self.apply_shared_grid(&input.thread_id, &input.terminal_id);
             self.sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lock_unpoisoned()
                 .get(&key)
                 .map(|s| s.snapshot(input.supports_snapshot_sequence_state))
                 .unwrap_or(snap)
@@ -1495,12 +1432,7 @@ impl TerminalManager {
         let rows = shared_grid.map(|g| g.rows).or(input.rows);
         let normalized_env = normalize_runtime_env(input.env);
 
-        let exists = {
-            self.sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(&key)
-        };
+        let exists = { self.sessions.lock_unpoisoned().contains_key(&key) };
 
         if !exists {
             self.flush_persist(&key).await;
@@ -1550,24 +1482,15 @@ impl TerminalManager {
             };
 
             {
-                let mut sessions = self
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut sessions = self.sessions.lock_unpoisoned();
                 sessions.insert(key.clone(), session);
-                self.closed_keys
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&key);
+                self.closed_keys.lock_unpoisoned().remove(&key);
             }
             self.evict_inactive_sessions_if_needed();
             self.start_session(&key, &input.cwd, input.worktree_path, cols, rows, true)
                 .await;
 
-            let sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sessions = self.sessions.lock_unpoisoned();
             return Ok(sessions
                 .get(&key)
                 .expect("inserted session exists")
@@ -1575,10 +1498,7 @@ impl TerminalManager {
         }
 
         let (need_stop, need_start, target_cols, target_rows, next_worktree) = {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sessions = self.sessions.lock_unpoisoned();
             let session = sessions.get_mut(&key).expect("session exists");
             session.stop_on_settle = input.stop_on_settle;
             let target_cols = cols.unwrap_or(session.cols);
@@ -1632,10 +1552,7 @@ impl TerminalManager {
             .await;
         } else {
             let need_resize = {
-                let sessions = self
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let sessions = self.sessions.lock_unpoisoned();
                 sessions
                     .get(&key)
                     .is_some_and(|s| s.cols != target_cols || s.rows != target_rows)
@@ -1653,10 +1570,7 @@ impl TerminalManager {
             }
         }
 
-        let sessions = self
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sessions = self.sessions.lock_unpoisoned();
         Ok(sessions
             .get(&key)
             .expect("session exists")
@@ -1674,10 +1588,7 @@ impl TerminalManager {
     ) {
         self.stop_process(key).await;
         let runtime_env = {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sessions = self.sessions.lock_unpoisoned();
             let Some(session) = sessions.get_mut(key) else {
                 return;
             };
@@ -1751,10 +1662,7 @@ impl TerminalManager {
         let Some((pty, mut rx, shell)) = spawned else {
             let message = last_error.unwrap_or_else(|| "Failed to spawn terminal shell".to_owned());
             {
-                let mut sessions = self
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut sessions = self.sessions.lock_unpoisoned();
                 let Some(session) = sessions.get_mut(key) else {
                     return;
                 };
@@ -1783,15 +1691,11 @@ impl TerminalManager {
             .fetch_add(1, Ordering::Relaxed);
         let pid = pty.pid;
         self.active_pastes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_unpoisoned()
             .insert(instance_id, Arc::new(tokio::sync::Mutex::new(None)));
 
         {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sessions = self.sessions.lock_unpoisoned();
             let Some(session) = sessions.get_mut(key) else {
                 drop(sessions);
                 let exited = pty.exited_receiver();
@@ -1837,10 +1741,7 @@ impl TerminalManager {
                 match ev {
                     PtyEvent::Output(data) => {
                         let should_persist = {
-                            let mut sessions = manager
-                                .sessions
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let mut sessions = manager.sessions.lock_unpoisoned();
                             let Some(session) = sessions.get_mut(&key) else {
                                 return;
                             };
@@ -1879,10 +1780,7 @@ impl TerminalManager {
                         exit_signal,
                     } => {
                         {
-                            let mut sessions = manager
-                                .sessions
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let mut sessions = manager.sessions.lock_unpoisoned();
                             let Some(session) = sessions.get_mut(&key) else {
                                 return;
                             };
@@ -1922,10 +1820,7 @@ impl TerminalManager {
 
     async fn stop_process(&self, key: &SessionKey) {
         let taken = {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sessions = self.sessions.lock_unpoisoned();
             let Some(session) = sessions.get_mut(key) else {
                 return;
             };
@@ -1958,11 +1853,7 @@ impl TerminalManager {
     }
 
     async fn release_paste(&self, instance_id: u64) {
-        let lock = self
-            .active_pastes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&instance_id);
+        let lock = self.active_pastes.lock_unpoisoned().remove(&instance_id);
         if let Some(lock) = lock {
             let mut guard = lock.lock().await;
             if let Some(paste) = guard.take() {
@@ -1972,10 +1863,7 @@ impl TerminalManager {
     }
 
     fn evict_inactive_sessions_if_needed(&self) {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut sessions = self.sessions.lock_unpoisoned();
         let mut inactive: Vec<(String, SessionKey)> = sessions
             .iter()
             .filter(|(_, s)| s.status != SessionStatus::Running)
@@ -1990,10 +1878,7 @@ impl TerminalManager {
                 .then(a.1.terminal_id.cmp(&b.1.terminal_id))
         });
         let to_evict = inactive.len() - MAX_RETAINED_INACTIVE_SESSIONS;
-        let mut closed = self
-            .closed_keys
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut closed = self.closed_keys.lock_unpoisoned();
         for (_, key) in inactive.into_iter().take(to_evict) {
             sessions.remove(&key);
             closed.insert(key);
@@ -2010,10 +1895,7 @@ impl TerminalManager {
         let bracketed = input.bracketed_paste.is_some();
 
         let (pty, pid, instance_id) = {
-            let sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sessions = self.sessions.lock_unpoisoned();
             let Some(session) = sessions.get(&key) else {
                 return Err(if input.expected_pid.is_some() {
                     TerminalError::ProcessChanged
@@ -2072,10 +1954,7 @@ impl TerminalManager {
 
         let write_data = |data: &str, binary: bool| {
             {
-                let mut sessions = self
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut sessions = self.sessions.lock_unpoisoned();
                 if let Some(s) = sessions.get_mut(&key) {
                     s.input_count += 1;
                 }
@@ -2109,8 +1988,7 @@ impl TerminalManager {
         let viewer = viewer_id.expect("checked above");
         let paste_lock = self
             .active_pastes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_unpoisoned()
             .get(&instance_id)
             .cloned();
         let Some(paste_lock) = paste_lock else {
@@ -2150,13 +2028,7 @@ impl TerminalManager {
                 if phase == WritePhase::Continue {
                     write_data(&input.data, false).await?;
                     let combined = format!("{}{}", paste.trailing_data, input.data);
-                    let overlap = BRACKETED_PASTE_END.len() - 1;
-                    let start = combined.len().saturating_sub(overlap);
-                    let mut boundary = start;
-                    while !combined.is_char_boundary(boundary) {
-                        boundary += 1;
-                    }
-                    paste.trailing_data = combined[boundary..].to_owned();
+                    paste.trailing_data = paste_end_overlap(&combined).to_owned();
                     return Ok(());
                 }
                 if phase != WritePhase::Abort || bracketed {
@@ -2193,15 +2065,9 @@ impl TerminalManager {
                         }
                         None => break guard,
                     }
-                    let alive = self
-                        .sessions
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .get(&key)
-                        .is_some_and(|s| {
-                            s.process_instance_id == instance_id
-                                && s.status == SessionStatus::Running
-                        });
+                    let alive = self.sessions.lock_unpoisoned().get(&key).is_some_and(|s| {
+                        s.process_instance_id == instance_id && s.status == SessionStatus::Running
+                    });
                     if !alive {
                         return Err(TerminalError::NotRunning {
                             thread_id: input.thread_id,
@@ -2215,13 +2081,7 @@ impl TerminalManager {
                 // A cancelled request must not leave the opening marker written without an owner
                 // or a timeout to close it, so the write and the paste setup run as one task.
                 let initial_write = write_data(&input.data, false);
-                let overlap = BRACKETED_PASTE_END.len() - 1;
-                let start = input.data.len().saturating_sub(overlap);
-                let mut boundary = start;
-                while !input.data.is_char_boundary(boundary) {
-                    boundary += 1;
-                }
-                let trailing_data = input.data[boundary..].to_owned();
+                let trailing_data = paste_end_overlap(&input.data).to_owned();
                 let owner = viewer.to_owned();
                 let manager = Arc::downgrade(self);
                 let paste_lock_clone = paste_lock.clone();
@@ -2265,8 +2125,7 @@ impl TerminalManager {
                             };
                             let still_same = manager
                                 .sessions
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .lock_unpoisoned()
                                 .get(&key_clone)
                                 .is_some_and(|s| s.process_instance_id == instance_id);
                             if !still_same {
@@ -2296,8 +2155,7 @@ impl TerminalManager {
     ) -> Result<(), TerminalError> {
         let Some(paste_lock) = self
             .active_pastes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_unpoisoned()
             .get(&instance_id)
             .cloned()
         else {
@@ -2316,14 +2174,9 @@ impl TerminalManager {
             notified.as_mut().enable();
             drop(guard);
             notified.await;
-            let alive = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(key)
-                .is_some_and(|s| {
-                    s.process_instance_id == instance_id && s.status == SessionStatus::Running
-                });
+            let alive = self.sessions.lock_unpoisoned().get(key).is_some_and(|s| {
+                s.process_instance_id == instance_id && s.status == SessionStatus::Running
+            });
             if !alive {
                 return Err(TerminalError::NotRunning {
                     thread_id: key.thread_id.clone(),
@@ -2355,10 +2208,7 @@ impl TerminalManager {
             rows: input.rows,
         };
         let target_grid = {
-            let mut viewers = self
-                .viewers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut viewers = self.viewers.lock_unpoisoned();
             match viewers.get_mut(&viewer_key) {
                 Some(entry) => match entry.resize(viewer_id, grid) {
                     Some(g) => g,
@@ -2369,10 +2219,7 @@ impl TerminalManager {
         };
 
         {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sessions = self.sessions.lock_unpoisoned();
             let Some(session) = sessions.get_mut(&key) else {
                 return Ok(());
             };
@@ -2415,10 +2262,7 @@ impl TerminalManager {
         let _guard = lock.lock().await;
         let key = SessionKey::new(&input.thread_id, &input.terminal_id);
         {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sessions = self.sessions.lock_unpoisoned();
             let Some(session) = sessions.get_mut(&key) else {
                 return Err(TerminalError::SessionLookup {
                     thread_id: input.thread_id,
@@ -2450,8 +2294,7 @@ impl TerminalManager {
         }
         let terminal_ids: Vec<String> = {
             self.sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lock_unpoisoned()
                 .keys()
                 .filter(|k| k.thread_id == input.thread_id)
                 .map(|k| k.terminal_id.clone())
@@ -2477,8 +2320,7 @@ impl TerminalManager {
         let key = SessionKey::new(thread_id, terminal_id);
         let closed_seq = self
             .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_unpoisoned()
             .get(&key)
             .map_or(0, |s| s.event_sequence + 1);
         self.stop_process(&key).await;
@@ -2486,14 +2328,8 @@ impl TerminalManager {
         self.flush_persist(&key).await;
 
         {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.closed_keys
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(key.clone());
+            let mut sessions = self.sessions.lock_unpoisoned();
+            self.closed_keys.lock_unpoisoned().insert(key.clone());
             if sessions.remove(&key).is_some() {
                 self.publish_event(TerminalEvent::Closed {
                     thread_id: thread_id.to_owned(),
@@ -2502,10 +2338,7 @@ impl TerminalManager {
                 });
             }
         }
-        self.persist_locks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&key);
+        self.persist_locks.lock_unpoisoned().remove(&key);
         if delete_history && let Err(error) = self.history_store.delete(thread_id, terminal_id) {
             tracing::warn!(
                 thread_id,
@@ -2521,8 +2354,7 @@ impl TerminalManager {
         let _guard = lock.lock().await;
         let running: Vec<(String, u32, Option<String>, u64)> = {
             self.sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lock_unpoisoned()
                 .values()
                 .filter_map(|s| {
                     if s.thread_id == thread_id
@@ -2555,8 +2387,7 @@ impl TerminalManager {
             let res = inspect_terminal_subprocess(&table, pid, shell.as_deref());
             let same_mark = self
                 .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lock_unpoisoned()
                 .get(&SessionKey::new(thread_id, &term_id))
                 .is_some_and(|s| s.activity_mark() == mark);
             if !res.has_running_subprocess && same_mark {
@@ -2571,8 +2402,7 @@ impl TerminalManager {
             let _guard = lock.lock().await;
             let stop_ids: Vec<String> = self
                 .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lock_unpoisoned()
                 .values()
                 .filter(|s| s.thread_id == thread_id && s.stop_on_settle)
                 .map(|s| s.terminal_id.clone())
@@ -2587,8 +2417,7 @@ impl TerminalManager {
     pub async fn has_active_subprocess(&self, thread_id: &str) -> bool {
         let running: Vec<(u32, Option<String>, bool)> = self
             .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_unpoisoned()
             .values()
             .filter_map(|s| {
                 if s.thread_id == thread_id
@@ -2617,10 +2446,7 @@ impl TerminalManager {
 
     pub async fn shutdown(&self) {
         let taken: Vec<(SessionKey, Arc<PtyHandle>)> = {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sessions = self.sessions.lock_unpoisoned();
             sessions
                 .iter_mut()
                 .filter_map(|(k, s)| s.pty.take().map(|p| (k.clone(), p)))
@@ -2632,24 +2458,12 @@ impl TerminalManager {
         }
         // Flush every session (including exited ones still within the 250ms debounce window)
         // before draining state.
-        let keys: Vec<SessionKey> = self
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .cloned()
-            .collect();
+        let keys: Vec<SessionKey> = self.sessions.lock_unpoisoned().keys().cloned().collect();
         for key in keys {
             self.flush_persist(&key).await;
         }
-        self.sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        self.persist_locks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        self.sessions.lock_unpoisoned().clear();
+        self.persist_locks.lock_unpoisoned().clear();
     }
 
     fn ensure_subprocess_poll_loop(self: &Arc<Self>) {
@@ -2669,8 +2483,7 @@ impl TerminalManager {
                 let running: Vec<(SessionKey, u32, u64, Option<String>, u64)> = {
                     manager
                         .sessions
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .lock_unpoisoned()
                         .iter()
                         .filter_map(|(k, s)| {
                             if s.status == SessionStatus::Running
@@ -2696,10 +2509,7 @@ impl TerminalManager {
                     continue;
                 }
                 let every_ticks = {
-                    let quiet = manager
-                        .quiet_sessions
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let quiet = manager.quiet_sessions.lock_unpoisoned();
                     running
                         .iter()
                         .map(|(k, _, inst, _, mark)| match quiet.get(k) {
@@ -2734,11 +2544,7 @@ impl TerminalManager {
                 let elapsed = started.elapsed();
 
                 let Some(table) = table else {
-                    manager
-                        .quiet_sessions
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clear();
+                    manager.quiet_sessions.lock_unpoisoned().clear();
                     failure_count = (failure_count + 1).min(30);
                     let delay = poll_delay(SUBPROCESS_POLL_INTERVAL, failure_count, elapsed);
                     tokio::time::sleep(delay).await;
@@ -2747,22 +2553,18 @@ impl TerminalManager {
                 failure_count = 0;
 
                 for (key, pid, inst, shell, mut mark) in running {
-                    let prev = manager
-                        .quiet_sessions
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(&key);
+                    let prev = manager.quiet_sessions.lock_unpoisoned().remove(&key);
                     let inspect = inspect_terminal_subprocess(&table, pid, shell.as_deref());
-                    let still_same = manager
-                        .sessions
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .get(&key)
-                        .is_some_and(|s| {
-                            s.status == SessionStatus::Running
-                                && s.pid == Some(pid)
-                                && s.process_instance_id == inst
-                        });
+                    let still_same =
+                        manager
+                            .sessions
+                            .lock_unpoisoned()
+                            .get(&key)
+                            .is_some_and(|s| {
+                                s.status == SessionStatus::Running
+                                    && s.pid == Some(pid)
+                                    && s.process_instance_id == inst
+                            });
                     if !still_same {
                         continue;
                     }
@@ -2777,10 +2579,7 @@ impl TerminalManager {
                         None
                     };
                     {
-                        let mut sessions = manager
-                            .sessions
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let mut sessions = manager.sessions.lock_unpoisoned();
                         let Some(session) = sessions.get_mut(&key) else {
                             continue;
                         };
@@ -2820,17 +2619,17 @@ impl TerminalManager {
                     } else {
                         None
                     };
-                    let mark_unchanged = manager
-                        .sessions
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .get(&key)
-                        .is_some_and(|s| {
-                            s.status == SessionStatus::Running
-                                && s.pid == Some(pid)
-                                && s.process_instance_id == inst
-                                && s.activity_mark() == mark
-                        });
+                    let mark_unchanged =
+                        manager
+                            .sessions
+                            .lock_unpoisoned()
+                            .get(&key)
+                            .is_some_and(|s| {
+                                s.status == SessionStatus::Running
+                                    && s.pid == Some(pid)
+                                    && s.process_instance_id == inst
+                                    && s.activity_mark() == mark
+                            });
                     if mark_unchanged {
                         let idle_snapshots = match prev {
                             Some(p)
@@ -2842,19 +2641,15 @@ impl TerminalManager {
                             }
                             _ => 1,
                         };
-                        manager
-                            .quiet_sessions
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .insert(
-                                key,
-                                QuietState {
-                                    process_instance_id: inst,
-                                    mark,
-                                    process_key,
-                                    idle_snapshots,
-                                },
-                            );
+                        manager.quiet_sessions.lock_unpoisoned().insert(
+                            key,
+                            QuietState {
+                                process_instance_id: inst,
+                                mark,
+                                process_key,
+                                idle_snapshots,
+                            },
+                        );
                     }
                 }
 
@@ -2997,10 +2792,9 @@ fn normalize_runtime_env(
     env.filter(|e| !e.is_empty())
 }
 
-fn now_iso() -> String {
-    jiff::Timestamp::now()
-        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string()
+/// The tail of a paste that could begin the closing marker split across writes.
+fn paste_end_overlap(data: &str) -> &str {
+    utf8_tail(data, BRACKETED_PASTE_END.len() - 1)
 }
 
 pub fn is_valid_env_key(key: &str) -> bool {
@@ -3777,13 +3571,7 @@ mod tests {
                 rows: 40
             })
         );
-        assert!(
-            !manager
-                .subscribers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(&sub_id)
-        );
+        assert!(!manager.subscribers.lock_unpoisoned().contains_key(&sub_id));
         drop(v1);
         manager.shutdown().await;
     }
@@ -3884,8 +3672,7 @@ mod tests {
         let owner = {
             let pastes = manager
                 .active_pastes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lock_unpoisoned()
                 .values()
                 .next()
                 .cloned()
@@ -3967,8 +3754,7 @@ mod tests {
         for _ in 0..200 {
             let lock = manager
                 .active_pastes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lock_unpoisoned()
                 .values()
                 .next()
                 .cloned()
@@ -4012,10 +3798,7 @@ mod tests {
 
         let key = SessionKey::new("t-dup", "term-dup");
         {
-            let mut sessions = manager
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sessions = manager.sessions.lock_unpoisoned();
             let session = sessions.get_mut(&key).unwrap();
             session.history.clear();
             session.history.append("unique-line-1\nunique-line-2\n");
@@ -4104,9 +3887,7 @@ mod tests {
         let (locked_tx, locked_rx) = oneshot::channel::<()>();
         let (release_tx, release_rx) = oneshot::channel::<()>();
         let holder = std::thread::spawn(move || {
-            let _guard = persist_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _guard = persist_lock.lock_unpoisoned();
             let _ = locked_tx.send(());
             let _ = release_rx.blocking_recv();
         });
@@ -4355,10 +4136,7 @@ mod tests {
         let wait_starting = tokio::time::timeout(Duration::from_secs(5), async move {
             loop {
                 let is_starting = {
-                    let sessions = manager_poll
-                        .sessions
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let sessions = manager_poll.sessions.lock_unpoisoned();
                     sessions
                         .get(&key_poll)
                         .is_some_and(|s| s.status == SessionStatus::Starting)

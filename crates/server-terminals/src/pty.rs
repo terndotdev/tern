@@ -9,6 +9,7 @@ use std::time::Duration;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::util::LockExt;
 use crate::viewers::Grid;
 
 fn size(grid: Grid) -> PtySize {
@@ -113,10 +114,7 @@ impl PtyHandle {
     }
 
     pub fn resize(&self, grid: Grid) -> anyhow::Result<()> {
-        self.master
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .resize(size(grid))
+        self.master.lock_unpoisoned().resize(size(grid))
     }
 
     pub fn cancel_writes(&self) {
@@ -205,18 +203,12 @@ fn spawn_waiter_and_reader(
             code: None,
             signal: None,
         });
-        *status_wait
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(status);
+        *status_wait.lock_unpoisoned() = Some(status);
         let _ = exit_tx.send(true);
         // Give the reader thread a brief window to drain any remaining buffered output and emit
         // Exit after it; if a background child still holds the slave fd open, emit Exit anyway.
         std::thread::sleep(Duration::from_millis(75));
-        if let Some(info) = status_wait
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(info) = status_wait.lock_unpoisoned().take() {
             let _ = tx_wait.send(PtyEvent::Exit {
                 exit_code: info.code,
                 exit_signal: info.signal,
@@ -248,11 +240,7 @@ fn spawn_waiter_and_reader(
         }
         // Wait briefly for waiter if reader hit EOF slightly before wait() completed.
         for _ in 0..40 {
-            if let Some(info) = exit_status
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-            {
+            if let Some(info) = exit_status.lock_unpoisoned().take() {
                 let _ = tx.send(PtyEvent::Exit {
                     exit_code: info.code,
                     exit_signal: info.signal,

@@ -22,6 +22,7 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use url::Url;
 
 use crate::process::AGENT_THREAD_ENV;
+use crate::util::{LockExt, now_iso};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const LSOF_TIMEOUT: Duration = Duration::from_secs(5);
@@ -267,10 +268,7 @@ impl PortDiscovery {
     ) {
         let key = format!("{thread_id}\0{terminal_id}");
         let pids: HashSet<u32> = process_ids.iter().copied().filter(|&p| p > 0).collect();
-        let mut map = self
-            .terminal_processes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut map = self.terminal_processes.lock_unpoisoned();
         if pids.is_empty() {
             map.remove(&key);
         } else {
@@ -289,10 +287,7 @@ impl PortDiscovery {
 
     pub fn unregister_terminal(&self, thread_id: &str, terminal_id: &str) {
         let key = format!("{thread_id}\0{terminal_id}");
-        self.terminal_processes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&key);
+        self.terminal_processes.lock_unpoisoned().remove(&key);
     }
 
     pub async fn scan(self: &Arc<Self>, configured_urls: &[String]) -> Vec<DiscoveredLocalServer> {
@@ -323,17 +318,14 @@ impl PortDiscovery {
         };
         let (sender, updates) = mpsc::unbounded_channel();
         let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
-        self.listeners
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                id,
-                ListenerEntry {
-                    configured_urls: normalized,
-                    last_snapshot: servers,
-                    sender,
-                },
-            );
+        self.listeners.lock_unpoisoned().insert(
+            id,
+            ListenerEntry {
+                configured_urls: normalized,
+                last_snapshot: servers,
+                sender,
+            },
+        );
         // `PortSubscription` now owns the count and releases it on drop.
         retain.armed = false;
         PortSubscription {
@@ -345,28 +337,16 @@ impl PortDiscovery {
     }
 
     fn release_subscription(&self, id: u64) {
-        self.listeners
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&id);
+        self.listeners.lock_unpoisoned().remove(&id);
         self.release_retain();
     }
 
     fn release_retain(&self) {
         let prev = self.retain_count.fetch_sub(1, Ordering::SeqCst);
         if prev == 1 {
-            self.socket_owners
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clear();
-            self.socket_owner_misses
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clear();
-            let mut threads = self
-                .agent_threads
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.socket_owners.lock_unpoisoned().clear();
+            self.socket_owner_misses.lock_unpoisoned().clear();
+            let mut threads = self.agent_threads.lock_unpoisoned();
             if threads.values().any(Option::is_some) {
                 self.agent_scan_pending.store(true, Ordering::SeqCst);
             }
@@ -394,10 +374,7 @@ impl PortDiscovery {
 
     async fn poll_tick(self: &Arc<Self>) {
         let configured_urls: Vec<String> = {
-            let listeners = self
-                .listeners
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let listeners = self.listeners.lock_unpoisoned();
             let mut urls = HashSet::new();
             for entry in listeners.values() {
                 for url in &entry.configured_urls {
@@ -411,10 +388,7 @@ impl PortDiscovery {
             self.scan_unlocked(&configured_urls).await
         };
         let scanned_at = now_iso();
-        let mut listeners = self
-            .listeners
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut listeners = self.listeners.lock_unpoisoned();
         for entry in listeners.values_mut() {
             let next = project_web_probe_snapshot(&snapshot, &entry.configured_urls);
             if entry.last_snapshot == next {
@@ -437,14 +411,10 @@ impl PortDiscovery {
         {
             let _guard = self.scan_lock.lock().await;
             self.socket_owners
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .lock_unpoisoned()
                 .retain(|_, (owner_pid, _)| *owner_pid != pid);
         }
-        self.agent_threads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&pid);
+        self.agent_threads.lock_unpoisoned().remove(&pid);
         self.agent_scan_pending.store(true, Ordering::SeqCst);
 
         let listed = self
@@ -502,10 +472,7 @@ impl PortDiscovery {
             return self.probe_web_servers(&[], configured_urls).await;
         }
         let terminal_owners: HashMap<u32, ServerOwner> = {
-            let map = self
-                .terminal_processes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let map = self.terminal_processes.lock_unpoisoned();
             let mut owners = HashMap::new();
             for reg in map.values() {
                 for &pid in &reg.process_ids {
@@ -522,8 +489,7 @@ impl PortDiscovery {
         };
         let cached_agent_active = self
             .agent_threads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_unpoisoned()
             .values()
             .any(Option::is_some);
         let agents_possible = self.running_agents.load(Ordering::SeqCst) > 0
@@ -605,11 +571,7 @@ impl PortDiscovery {
     }
 
     async fn read_agent_threads(&self, pids: &[u32]) -> HashMap<u32, Option<AgentListener>> {
-        let cached = self
-            .agent_threads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let cached = self.agent_threads.lock_unpoisoned().clone();
         let unread: Vec<u32> = pids
             .iter()
             .copied()
@@ -626,10 +588,7 @@ impl PortDiscovery {
                 next.insert(pid, val.clone());
             }
         }
-        *self
-            .agent_threads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = next.clone();
+        *self.agent_threads.lock_unpoisoned() = next.clone();
         next
     }
 
@@ -660,16 +619,8 @@ impl PortDiscovery {
             tables.iter().flat_map(|t| parse_proc_net_tcp(t)).collect();
         let inodes: HashSet<String> = listeners.iter().map(|(_, i)| i.clone()).collect();
         let (known, known_misses) = {
-            let owners = self
-                .socket_owners
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let misses = self
-                .socket_owner_misses
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
+            let owners = self.socket_owners.lock_unpoisoned().clone();
+            let misses = self.socket_owner_misses.lock_unpoisoned().clone();
             (owners, misses)
         };
         let unseen: HashSet<String> = inodes
@@ -703,14 +654,8 @@ impl PortDiscovery {
                 *misses.entry(inode).or_insert(0) += 1;
             }
         }
-        *self
-            .socket_owners
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = owners.clone();
-        *self
-            .socket_owner_misses
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = misses;
+        *self.socket_owners.lock_unpoisoned() = owners.clone();
+        *self.socket_owner_misses.lock_unpoisoned() = misses;
         let pids: Vec<u32> = owners
             .values()
             .map(|(pid, _)| *pid)
@@ -769,11 +714,7 @@ impl PortDiscovery {
         tls: &Arc<rustls::ClientConfig>,
     ) -> WebProbeSnapshot {
         let now = Instant::now();
-        let cached = self
-            .web_probe_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let cached = self.web_probe_cache.lock_unpoisoned().clone();
         let groups = make_web_probe_groups(servers, configured_urls);
         let mut results = Vec::with_capacity(groups.len());
         let mut to_probe = Vec::new();
@@ -818,10 +759,7 @@ impl PortDiscovery {
                 configured.insert(group.configured_key, srv);
             }
         }
-        *self
-            .web_probe_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = next_cache;
+        *self.web_probe_cache.lock_unpoisoned() = next_cache;
         WebProbeSnapshot {
             discovered: servers.iter().filter(|s| s.is_owned()).cloned().collect(),
             configured,
@@ -1472,12 +1410,6 @@ fn signal_group(group: i32, signal: Signal) -> Result<bool, StopLocalServerError
     }
 }
 
-fn now_iso() -> String {
-    jiff::Timestamp::now()
-        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1667,13 +1599,7 @@ mod tests {
             0,
             "a cancelled subscribe must not leave discovery retained"
         );
-        assert!(
-            discovery
-                .listeners
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty()
-        );
+        assert!(discovery.listeners.lock_unpoisoned().is_empty());
         drop(scan_guard);
 
         // A completed subscription still owns exactly one count and releases it on drop.

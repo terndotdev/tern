@@ -10,4 +10,5 @@ pub mod pty;
 pub mod sanitize;
 pub mod scripts;
 pub mod store;
+mod util;
 pub mod viewers;

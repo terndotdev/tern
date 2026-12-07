@@ -449,13 +449,7 @@ pub fn sanitize_history_chunk(pending: &str, data: &str) -> SanitizedChunk {
     let pending_scan_start = held
         .len()
         .checked_sub(1)
-        .map(|pos| {
-            let mut p = pos;
-            while !input.is_char_boundary(p) {
-                p -= 1;
-            }
-            p
-        })
+        .map(|pos| input.floor_char_boundary(pos))
         .unwrap_or(0);
 
     let mut visible = String::new();

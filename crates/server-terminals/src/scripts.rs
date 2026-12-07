@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::manager::{CloseInput, OpenInput, TerminalEvent, TerminalManager, WriteInput};
+use crate::util::utf8_tail;
 
 const COMPLETION_SENTINEL_PREFIX: &str = "__T3_SETUP_DONE__";
 const BRACKETED_PASTE_ON: &str = "\x1b[?2004h";
@@ -550,15 +551,7 @@ async fn wait_for_completion(
                         deadline = Some(tokio::time::Instant::now() + prompt_return_timeout);
                     }
                 }
-                let mut kept = remainder.to_owned();
-                if kept.len() > PARTIAL_LINE_MAX_BYTES {
-                    let mut start = kept.len() - PARTIAL_LINE_MAX_BYTES;
-                    while !kept.is_char_boundary(start) {
-                        start += 1;
-                    }
-                    kept = kept[start..].to_owned();
-                }
-                line_buffer = kept;
+                line_buffer = utf8_tail(remainder, PARTIAL_LINE_MAX_BYTES).to_owned();
                 if settled.is_some() && !line_buffer.is_empty() {
                     return settled.flatten();
                 }
@@ -604,12 +597,7 @@ async fn wait_for_shell_readiness(
                     TerminalEvent::Output { data, .. } => {
                         deadline = tokio::time::Instant::now() + quiet_fallback;
                         let text = format!("{carry}{data}");
-                        let tail_start = text.len().saturating_sub(BRACKETED_PASTE_ON.len() - 1);
-                        let mut b = tail_start;
-                        while !text.is_char_boundary(b) {
-                            b += 1;
-                        }
-                        carry = text[b..].to_owned();
+                        carry = utf8_tail(&text, BRACKETED_PASTE_ON.len() - 1).to_owned();
                         reading = line_editor_reading(&text, reading);
                         if reading {
                             return "ready";

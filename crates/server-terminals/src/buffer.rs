@@ -149,11 +149,7 @@ impl History {
             if first.text.len() <= excess {
                 self.drop_prefix(first.text.len());
             } else {
-                let mut end = excess;
-                while !first.text.is_char_boundary(end) {
-                    end += 1;
-                }
-                self.drop_prefix(end);
+                self.drop_prefix(first.text.ceil_char_boundary(excess));
             }
         }
         while self.sequence_state != 0 && !self.chunks.is_empty() {
