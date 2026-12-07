@@ -8298,6 +8298,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "portable-pty",
+ "tern-server-wire",
 ]
 
 [[package]]

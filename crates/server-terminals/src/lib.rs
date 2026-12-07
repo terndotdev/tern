@@ -2,5 +2,6 @@
 
 pub mod buffer;
 pub mod history;
+pub mod paths;
 pub mod pty;
 pub mod viewers;

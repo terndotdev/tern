@@ -13,6 +13,7 @@ tier = "feature"
 [dependencies]
 anyhow = "1"
 portable-pty = "0.9"
+tern-server-wire.workspace = true
 
 [lints]
 workspace = true

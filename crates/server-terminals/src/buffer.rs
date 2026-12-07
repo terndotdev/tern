@@ -20,6 +20,22 @@ pub struct History {
     max_bytes: usize,
     max_lines: usize,
     sequence_state: u32,
+    generation: usize,
+    appended_units: usize,
+}
+
+/// The on-disk position returned by the previous persistence update.
+#[derive(Clone, Copy, Debug)]
+pub struct PersistenceCursor {
+    generation: usize,
+    offset: usize,
+    file_bytes: usize,
+}
+
+pub struct PersistenceUpdate {
+    pub data: String,
+    pub append: bool,
+    pub cursor: PersistenceCursor,
 }
 
 impl History {
@@ -31,10 +47,14 @@ impl History {
             max_bytes,
             max_lines,
             sequence_state: 0,
+            generation: 0,
+            appended_units: 0,
         }
     }
 
     pub fn clear(&mut self) {
+        self.generation += 1;
+        self.appended_units = 0;
         self.chunks.clear();
         self.bytes = 0;
         self.lines = 0;
@@ -45,6 +65,7 @@ impl History {
         if text.is_empty() {
             return;
         }
+        self.appended_units += text.encode_utf16().count();
         if self.max_bytes == 0 || self.max_lines == 0 {
             self.clear();
             if self.max_bytes != 0 && text.ends_with('\n') {
@@ -148,6 +169,64 @@ impl History {
         }
         value
     }
+
+    /// Append only the output since the last flush when it is still retained and the file stays
+    /// bounded. Otherwise replace it with the current history.
+    pub fn persistence_update(&self, previous: Option<PersistenceCursor>) -> PersistenceUpdate {
+        let mut tail = None;
+        if let Some(cursor) = previous
+            && cursor.generation == self.generation
+            && let Some(mut remaining) = self.appended_units.checked_sub(cursor.offset)
+        {
+            let mut pieces = Vec::new();
+            let mut split_character = false;
+            for chunk in self.chunks.iter().rev() {
+                if remaining == 0 {
+                    break;
+                }
+                let mut start = chunk.text.len();
+                for (offset, ch) in chunk.text.char_indices().rev() {
+                    if remaining < ch.len_utf16() {
+                        split_character = true;
+                        break;
+                    }
+                    remaining -= ch.len_utf16();
+                    start = offset;
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+                pieces.push(&chunk.text[start..]);
+                if split_character {
+                    break;
+                }
+            }
+            if remaining == 0 && !split_character {
+                tail = Some(pieces.into_iter().rev().collect::<String>());
+            }
+        }
+        let append = tail.as_ref().zip(previous).is_some_and(|(data, cursor)| {
+            cursor
+                .file_bytes
+                .checked_add(data.len())
+                .is_some_and(|size| size <= self.max_bytes.saturating_mul(2))
+        });
+        let data = if append { tail.unwrap() } else { self.value() };
+        let file_bytes = if append {
+            previous.unwrap().file_bytes + data.len()
+        } else {
+            data.len()
+        };
+        PersistenceUpdate {
+            data,
+            append,
+            cursor: PersistenceCursor {
+                generation: self.generation,
+                offset: self.appended_units,
+                file_bytes,
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -188,5 +267,33 @@ mod tests {
             history.append(text);
             assert_eq!(history.value(), expected);
         }
+    }
+
+    #[test]
+    fn persistence_appends_then_compacts_and_clear_replaces() {
+        let mut history = History::new(3, 64);
+        let mut cursor = None;
+        let mut disk = String::new();
+        let mut compactions = 0;
+        for index in 0..100 {
+            history.append(&format!("line {index} 名\n"));
+            let update = history.persistence_update(cursor);
+            if update.append {
+                disk.push_str(&update.data);
+            } else {
+                compactions += 1;
+                disk = update.data;
+            }
+            cursor = Some(update.cursor);
+            assert!(disk.len() <= 128);
+            let mut restored = History::new(3, 64);
+            restored.append(&disk);
+            assert_eq!(restored.value(), history.value());
+        }
+        assert!(1 < compactions && compactions < 50);
+        history.clear();
+        let update = history.persistence_update(cursor);
+        assert!(!update.append);
+        assert_eq!(update.data, "");
     }
 }
