@@ -1,6 +1,6 @@
 # tern
 
-tern is an unofficial Rust + GPUI desktop client derived from the T3 Code source code. It targets macOS desktop only. Never use T3 Code's name, wordmark, logos or icons in the app or its assets (see the upstream TRADEMARK.md).
+tern is an unofficial Rust + GPUI desktop client derived from the T3 Code source code. It targets macOS and Linux desktops. Never use T3 Code's name, wordmark, logos or icons in the app or its assets (see the upstream TRADEMARK.md).
 
 ## Layout
 
@@ -35,7 +35,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 
 ## Commands
 
-- Run: `cargo run -p tern` (build `tern-server` first, `cargo build -p tern-server`). It runs `tern-server` on its own folder as this Mac's server, with Node for the agents, and reads nothing of T3 Code's (`docs/server.md`). Servers on other machines are added from the connect form with a pairing link or an address and code. To test it, point `HOME` at a scratch folder, never the live one, and set `TERN_KEYCHAIN=off` so it keeps tokens in that folder instead of the login Keychain. The saved servers are in `~/Library/Application Support/tern/server.json`, and this Mac's server keeps its data in `~/Library/Application Support/tern/server`. For development, `TERN_SERVER` (such as `ws://127.0.0.1:3773`) and `TERN_TOKEN` override it.
+- Run: `cargo run -p tern` (build `tern-server` first, `cargo build -p tern-server`). It runs `tern-server` with its own data directory as the local server, with Node for the agents, and reads nothing of T3 Code's (`docs/server.md`). Servers on other machines are added from the connect form with a pairing link or an address and code. To test it, point `HOME` at a scratch folder, never the live one, and set `TERN_KEYCHAIN=off` so it keeps tokens in that folder instead of the login Keychain. On Linux, isolate the XDG directories too (see AGENTS.md). On macOS the saved servers are in `~/Library/Application Support/tern/server.json`, and this Mac's server keeps its data in `~/Library/Application Support/tern/server`. For development, `TERN_SERVER` (such as `ws://127.0.0.1:3773`) and `TERN_TOKEN` override it.
 - Check before pushing: `cargo fmt --all` and `cargo clippy --workspace --all-targets --locked -- -D warnings`, then `cargo test --workspace --locked`.
 - There are no git hooks, on purpose. Do not add any.
 
@@ -50,7 +50,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 
 - Versions are `0.YYYYMMDD.N`: the release date, then the release count for that day starting at 0. Tags add a `v` prefix (`v0.20261130.0`).
 - Bump with `./scripts/bump-version.sh`. It updates `Cargo.toml` and `Cargo.lock`. Do not edit the version by hand.
-- There is no CD. `./scripts/bundle-macos.sh` builds `tern.app` in the release folder of cargo's target directory, and `--install` copies it to `/Applications`.
+- Releases are installed manually. On Linux, `./scripts/install-linux.sh` builds a per-user installation with the packed bridge. `./scripts/bundle-macos.sh` builds `tern.app` in the release folder of cargo's target directory, and `--install` copies it to `/Applications`.
 
 ## Git
 

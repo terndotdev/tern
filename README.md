@@ -6,11 +6,7 @@
 
 ## 상태
 
-초기 골격 단계예요. 다음 순서로 진행해요.
-
-1. GPUI 클라이언트가 upstream Node 서버에 붙어서, 스레드 목록, 채팅, 승인처럼 직접 쓰는 화면부터 동작하게 만들어요.
-2. 클라이언트와 서버가 함께 쓰는 와이어 타입을 `crates/protocol`로 옮겨요.
-3. 서버 기능을 하나씩 `crates/server`로 옮겨서 Node 서버를 대체해요.
+tern은 자체 Rust 서버에서 프로젝트와 대화를 저장해요. Codex와 Claude 같은 공급자는 현재 Node 브리지를 통해 실행해요. 기존 T3 Code 설치나 로컬 서버 페어링은 필요 없어요.
 
 ## 구조
 
@@ -32,21 +28,30 @@ upstream/      기준점 커밋의 체크아웃 (gitignore, scripts/fetch-upstre
 
 ## 실행
 
-macOS와 Xcode(Metal 셰이더 컴파일러 포함)가 필요해요. Rust 버전은 `rust-toolchain.toml`을 따라 rustup이 맞춰 줘요.
+Rust 버전은 `rust-toolchain.toml`을 따라요. 소스에서 설치본을 만들려면 브리지 빌드용 Node 26.13.1과 pnpm 12.14.0을 준비한 뒤 저장소 루트에서 실행하세요.
 
 ```sh
-git clone https://github.com/terndotdev/tern.git
-cd tern
-cargo run -p tern
+./scripts/fetch-upstream.sh
+pnpm --dir upstream install --frozen-lockfile
 ```
 
-아직 tern이 서버를 직접 띄우지 않아서, 실행 중인 서버 주소와 토큰을 환경 변수로 넘겨야 스레드 목록이 보여요.
+### Linux 데스크톱
+
+C/C++ 빌드 도구, Python 3, GPUI의 [Linux 라이브러리](scripts/ci-gpui-packages.sh)와 Vulkan 드라이버가 필요해요. KDE Wayland에서 아래 명령으로 사용자 계정에 설치한 뒤 앱 메뉴에서 **tern**을 선택하세요.
 
 ```sh
-TERN_SERVER=ws://127.0.0.1:3773 TERN_TOKEN=<토큰> cargo run -p tern
+./scripts/install-linux.sh
 ```
 
-빌드에는 upstream 코드가 필요 없어요. 포팅할 때 참고하려면 `./scripts/fetch-upstream.sh`로 받아 주세요.
+`~/.local/bin/tern`으로도 실행할 수 있어요. 설치 스크립트는 클라이언트와 자체 서버, 브리지를 `~/.local/lib/tern`에 함께 배치해요. `current`가 현재 설치본을 가리켜요. 이전 설치본은 실행 중인 앱이 계속 사용할 수 있도록 보관해요. 디버그 빌드로 설치하려면 `--debug`를 붙이세요.
+
+서버는 Linux에서 기본적으로 `~/.local/share/tern/server`에 대화를 저장해요. Node를 찾지 못하면 **설정 → 로컬 서버 → Node 경로**에서 지정하세요. 에이전트 대화에는 해당 공급자의 CLI와 로그인이 필요해요. [Linux 검증 및 남은 작업](docs/linux-porting-todo.md)
+
+### macOS
+
+Xcode와 Metal 셰이더 컴파일러가 필요해요. `./scripts/bundle-macos.sh`로 서버와 브리지가 포함된 `tern.app`을 만들어요.
+
+두 플랫폼 모두 개발 중에는 `cargo build --locked -p tern -p tern-server`로 Rust 바이너리를 만들 수 있어요. 소스 브리지로 실행할 때는 설치한 upstream 경로를 `TERN_UPSTREAM_DIR`에 지정하세요.
 
 ## upstream 기준점
 

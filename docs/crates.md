@@ -11,7 +11,7 @@ Four layers. Dependencies point down only, and a lower layer never knows an uppe
 | **App** | `tern` | The composition root: the window, the workspace shell, the settings page frame, prefs, menus and the key map. It wires each feature's implementation into the interfaces other features use. |
 | **Feature** | `tern-<feature>`, `tern-<feature>-view`, `tern-<feature>-interface` | One feature each: its logic, its views, its strings, its fakes and its example. |
 | **Core** | `tern-core`, `tern-backend`, `tern-command-output` | The connection with a generic call and subscribe, the shell state, and the small types several features share. A shared type that changes often, such as command output, gets a Core crate of its own. |
-| **Foundation** | `tern-protocol`, `tern-l10n`, `tern-ui` | Wire types; the locale and the text framework; the design system. |
+| **Foundation** | `tern-protocol`, `tern-l10n`, `tern-paths`, `tern-ui` | Desktop storage paths; wire types; the locale and the text framework; the design system. |
 
 The server's crates, `tern-server` and the `tern-server-<area>` crates under it, sit outside these layers. They may use only each other and `tern-protocol`, nothing else uses them, and inside they have tiers of their own (see The server's crates).
 
@@ -94,6 +94,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-backend` | Core | Runs the connection off the UI thread, with a generic call and subscribe a feature sends its own calls and streams through, and work on the connection at its start (`on_connect`) or at once (`with_connection`). It dials where its `Route` leads, at the server's address or at the server tern runs on this Mac, and moves the connection when the route changes. |
 | `tern-command-output` | Core | Command output, which the conversation and the Docker tab both show: the ANSI parsing and the styled lines, with GPUI highlights behind its `view` feature. |
 | `tern-protocol` | Foundation | Wire types shared by client and server, ported from `upstream/packages/contracts`. |
+| `tern-paths` | Foundation | Resolves desktop configuration, data and state directories and imports files from older Linux builds. |
 | `tern-l10n` | Foundation | The languages tern speaks (`Locale`) and picking a table of text by them. |
 | `tern-ui` | Foundation | The design system: theme, controls, icons, surfaces, the hover card and its timing (`hover_card`), and the language a window shows (`text.rs`). |
 | `tern-server` | Server, app | The Rust port of `upstream/apps/server` (`docs/server.md`): the binary and `Own`, over the server's other crates. |
@@ -141,11 +142,11 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-terminal-view` | `tern-terminal`, `tern-backend` |
 | | `tern-devices` | `tern-backend` |
 | | `tern-devices-view` | `tern-devices`, `tern-backend` |
-| | `tern-connections` | |
+| | `tern-connections` | `tern-paths` |
 | | `tern-connections-view` | `tern-connections`, `tern-backend` |
 | | `tern-explorer` | |
 | | `tern-explorer-view` | `tern-explorer` |
-| | `tern-notifications` | |
+| | `tern-notifications` | `tern-paths` |
 | | `tern-notifications-view` | `tern-notifications` |
 | | `tern-work-board` | |
 | | `tern-work-board-view` | `tern-work-board` |
@@ -158,6 +159,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-backend` | `tern-core` |
 | | `tern-command-output` | |
 | Foundation | `tern-protocol` | |
+| | `tern-paths` | |
 | | `tern-l10n` | |
 | | `tern-ui` | |
 | Server | `tern-server` | every server crate below |

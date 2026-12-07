@@ -21,7 +21,7 @@ Each job says what it guarantees once it passes.
 - **changes** decides which jobs the change needs, from the paths it touches (`scripts/ci-changes.py`; see [When jobs run](#when-jobs-run)).
 - **lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), crates depend on lower layers only (`scripts/check-layers.py`, [crates](crates.md)), and every differential harness belongs to one named CI group matching `ci.yml` (`scripts/harness-groups.py --check`). Nothing compiles.
 - **server**: `tern-server` and its `tern-server-*` crates pass clippy with `-D warnings` and every test on Linux (`cargo nextest`, then the doc tests). They do not use GPUI, so this job needs no system libraries.
-- **client-clippy** and **client-test**: the other crates do the same on Linux, as two jobs side by side, with the system libraries GPUI's Linux backend links against (`scripts/ci-gpui-packages.sh`, which installs them while the cache restores).
+- **client-clippy** and **client-test**: the other crates do the same on Linux, as two jobs side by side, with the system libraries GPUI's Linux backend links against (`scripts/ci-gpui-packages.sh`, which installs them while the cache restores). The Linux client test job also checks that the built desktop opens a visible X11 window under Xvfb.
 - **macos-clippy**: the whole workspace passes clippy with `-D warnings` on macOS, which compiles every `cfg(target_os = "macos")` block.
 - **macos-test**: the crates that have such code (`tern`, `tern-connections`, `tern-devices`, `tern-devices-view`, `tern-notifications-view`, `tern-ui`, `tern-server-files`) pass their tests on macOS, with `TERN_KEYCHAIN=off`.
 - **upstream**, against upstream at `UPSTREAM_REF` installed with Node 26.13.1 and pnpm 12.14.0:
@@ -29,6 +29,7 @@ Each job says what it guarantees once it passes.
 	- the bridge packs, and every module its chunks name beside themselves is in the pack (`scripts/bundle-bridge.sh`, which runs `bridge/scripts/check-pack.mjs`);
 	- `tern-server --own` starts on a scratch base folder with the packed bridge, takes the app's session, and the bridge's provider registry answers `server.refreshProviders` (`scripts/smoke-server.mjs`).
 - **harnesses**: the differential harnesses in `crates/server/tests` (the `#[ignore]` tests that start a scratch upstream server) find no difference between own mode and upstream (`scripts/run-harnesses.sh`). They run across ten named domain groups on Linux runners (`scripts/harness-groups.py`), two tests at a time on each; each runner builds only the test targets of its group, in the background while it restores upstream. See [Harnesses](#harnesses).
+- **linux-install** (release tags): installs the Linux client, server and bridge and asks the installed server for its providers without a bridge path override.
 - **bundle** (`.github/workflows/release-bundle.yml`, on `v*` release tags only): `scripts/bundle-macos.sh` builds `tern.app` in release, as it ships, and the `tern-server` and bridge inside it start and answer (`scripts/smoke-server.mjs`).
 - **check**: the required status above.
 
@@ -40,9 +41,10 @@ A push to `main` runs every job in `ci.yml`. A pull request runs the jobs its pa
 
 | The change touches | Jobs |
 | --- | --- |
-| `docs/`, Markdown files, `LICENSE`, `scripts/bundle-macos.sh` | none; `check` passes at once |
+| `docs/`, Markdown files, `LICENSE`, `scripts/bundle-macos.sh`, `scripts/install-linux.sh` | release tags only for the installers; `check` passes at once |
 | `crates/server`, `crates/server-*` | lint, server, macos-clippy, macos-test, upstream, harnesses |
 | any other crate | lint, client-clippy, client-test, macos-clippy, macos-test |
+| `scripts/smoke-linux-window.sh` | client-clippy, client-test |
 | `bridge/`, `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/fetch-upstream.sh`, `scripts/run-harnesses.sh`, `scripts/smoke-server.mjs`, `UPSTREAM_REF` | upstream, harnesses |
 | `scripts/harness-groups.py` | lint, upstream, harnesses |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-gpui-packages.sh` | every job |

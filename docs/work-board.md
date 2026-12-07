@@ -26,7 +26,7 @@ A debug build run with `TERN_FAKE_WORK_BOARD` set lists made-up threads in every
 
 ## The queue file
 
-The coordinator writes the queue to `~/Library/Application Support/tern/queue.json`, beside tern's settings. tern only reads it: it looks at the file's time and size every second and reads it again when either changes. Write it whole and in one go (write a temporary file and rename it over the old one), so tern never reads half a file.
+The coordinator writes the queue to `~/Library/Application Support/tern/queue.json` on macOS and Linux. tern only reads it: it looks at the file's time and size every second and reads it again when either changes. Write it whole and in one go (write a temporary file and rename it over the old one), so tern never reads half a file.
 
 ```json
 {
