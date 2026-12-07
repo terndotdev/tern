@@ -3,7 +3,7 @@
 //! Ported from `upstream/apps/server/src/preview/PortScanner.ts`.
 
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -906,10 +906,14 @@ async fn probe_web_url_with_tls(raw: &str, tls: &Arc<rustls::ClientConfig>) -> b
         return false;
     };
     let port = url_port(&url);
-    let addr = match host {
-        "localhost" | "0.0.0.0" => SocketAddr::from(([127, 0, 0, 1], port)),
+    // `localhost` can be served on either loopback family, as fetch resolves it upstream.
+    let addrs = match host {
+        "localhost" | "0.0.0.0" => vec![
+            SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+        ],
         other => match format!("{other}:{port}").parse::<SocketAddr>() {
-            Ok(addr) => addr,
+            Ok(addr) => vec![addr],
             Err(_) => return false,
         },
     };
@@ -929,7 +933,7 @@ async fn probe_web_url_with_tls(raw: &str, tls: &Arc<rustls::ClientConfig>) -> b
         .to_owned();
     let tls = tls.clone();
     let future = async move {
-        let stream = TcpStream::connect(addr).await.ok()?;
+        let stream = connect_first(&addrs).await?;
         if secure {
             let name = rustls_pki_types::ServerName::try_from(hostname).ok()?;
             let stream = tokio_rustls::TlsConnector::from(tls)
@@ -946,6 +950,15 @@ async fn probe_web_url_with_tls(raw: &str, tls: &Arc<rustls::ClientConfig>) -> b
         .ok()
         .flatten()
         .unwrap_or(false)
+}
+
+async fn connect_first(addrs: &[SocketAddr]) -> Option<TcpStream> {
+    for addr in addrs {
+        if let Ok(stream) = TcpStream::connect(addr).await {
+            return Some(stream);
+        }
+    }
+    None
 }
 
 async fn probe_http<S>(stream: S, path: &str, host: &str) -> Option<bool>
@@ -1559,6 +1572,37 @@ mod tests {
         });
         let url = format!("https://localhost:{}/", address.port());
         assert!(!probe_web_url_with_tls(&url, tls_config()).await);
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn localhost_probe_reaches_an_ipv6_only_listener() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let Ok(listener) = TcpListener::bind("[::1]:0").await else {
+            return;
+        };
+        let port = listener.local_addr().unwrap().port();
+        if TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 2048];
+            let _ = stream.read(&mut request).await.unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+        let url = format!("http://localhost:{port}/");
+        assert!(probe_web_url_with_tls(&url, tls_config()).await);
         task.await.unwrap();
     }
 
