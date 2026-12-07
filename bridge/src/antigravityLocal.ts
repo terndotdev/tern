@@ -4,6 +4,8 @@
 // `agy acp --login` code paste. When `setupMode` is unset or `"managed"`,
 // everything delegates unchanged to upstream's AntigravityDriver.
 
+import { createHash } from "node:crypto";
+
 import {
   AntigravitySettings,
   ProviderDriverKind,
@@ -24,11 +26,15 @@ import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
+import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import { resolveCommandPath } from "@t3tools/shared/shell";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -53,7 +59,11 @@ import {
   makeAntigravityAcpRuntime,
   OPEN_MODEL_ACCESS_RELEASE,
 } from "#upstream/apps/server/src/provider/acp/AntigravityAcpSupport.ts";
-import { isAntigravitySignInRequiredError } from "#upstream/apps/server/src/provider/antigravityAuthSupport.ts";
+import {
+  antigravityAuthUsesBrowser,
+  isAntigravitySignInRequiredError,
+  resolveAntigravityInstanceDirectories,
+} from "#upstream/apps/server/src/provider/antigravityAuthSupport.ts";
 import * as AntigravityInstallation from "#upstream/apps/server/src/provider/AntigravityInstallation.ts";
 import {
   AntigravityProbeIncompatibility,
@@ -76,6 +86,11 @@ import {
 } from "#upstream/apps/server/src/textGeneration/AntigravityTextGeneration.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
+import {
+  attachAntigravityUsageLimits,
+  probeAgyUsageLimits,
+} from "./antigravityUsageLimits.ts";
+
 const DRIVER = ProviderDriverKind.make("antigravity");
 const KEYCHAIN_SERVICE = "gemini";
 const KEYCHAIN_ACCOUNT = "antigravity";
@@ -91,8 +106,10 @@ export type AntigravityLocalSettings = typeof AntigravityLocalSettings.Type;
 
 interface LocalAuthState {
   readonly authenticated: boolean;
+  readonly accountKey?: string;
   readonly email?: string;
   readonly label?: string;
+  readonly tokenPath?: string;
 }
 
 const SIGNED_OUT: LocalAuthState = { authenticated: false };
@@ -207,16 +224,21 @@ function parseStoredToken(raw: string): LocalAuthState | null {
   const tokenRecord = token as Record<string, unknown>;
   const nonEmpty = (value: unknown): string | undefined =>
     typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
-  if (!nonEmpty(tokenRecord.refresh_token) && !nonEmpty(tokenRecord.access_token)) {
-    return null;
-  }
+  const credential = nonEmpty(tokenRecord.refresh_token) ?? nonEmpty(tokenRecord.access_token);
+  if (!credential) return null;
   const email = nonEmpty(record.id_token_email);
   const label = nonEmpty(record.tier_display_name) ?? nonEmpty(record.user_tier);
   return {
     authenticated: true,
+    // The CLI can omit the email. Keep an in-memory identity for that login.
+    accountKey: email ?? createHash("sha256").update(credential).digest("hex"),
     ...(email ? { email } : {}),
     ...(label ? { label } : {}),
   };
+}
+
+function matchesUsageAccount(account: string): (token: Uint8Array) => boolean {
+  return (token) => parseStoredToken(Buffer.from(token).toString("utf8"))?.accountKey === account;
 }
 
 /** Reads `agy`'s macOS Keychain entry via `/usr/bin/security`, or its fallback file. */
@@ -282,7 +304,7 @@ const readLocalAgyAuth = Effect.fn("AntigravityLocal.readAuth")(function* (input
     .pipe(Effect.orElseSucceed((): string | null => null));
   if (fileRaw !== null) {
     const parsed = parseStoredToken(fileRaw);
-    if (parsed !== null) return parsed;
+    if (parsed !== null) return { ...parsed, tokenPath: tokenFile };
   }
   return SIGNED_OUT;
 });
@@ -325,6 +347,18 @@ const STRIPPED_LOCAL_ENV_KEYS = new Set([
   "CHROME_CRASHPAD_PIPE_NAME",
 ]);
 
+const STRIPPED_MANAGED_USAGE_ENV_KEYS = new Set([
+  "ELECTRON_RUN_AS_NODE",
+  "CHROME_CRASHPAD_PIPE_NAME",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GEMINI_HOME",
+  "AGY_ACP_FORCE_FILE_STORAGE",
+  "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+  "AGY_CLI_DISABLE_AUTO_UPDATE",
+]);
+
 function localAgyEnvironment(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
@@ -332,6 +366,28 @@ function localAgyEnvironment(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
       env[key] = value;
     }
   }
+  env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+  return env;
+}
+
+function localUsageEnvironment(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = localAgyEnvironment(baseEnv);
+  if (baseEnv.TERN_KEYCHAIN === "off") {
+    env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "true";
+  }
+  return env;
+}
+
+function managedUsageEnvironment(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (!STRIPPED_MANAGED_USAGE_ENV_KEYS.has(key.toUpperCase())) {
+      env[key] = value;
+    }
+  }
+  env.SSH_CONNECTION = baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0";
+  env.AGY_ACP_FORCE_FILE_STORAGE = "1";
+  env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "true";
   env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
   return env;
 }
@@ -710,6 +766,37 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
     yield* triggerInitialCatalog;
   }
 
+  const usageSnapshot = yield* attachAntigravityUsageLimits({
+    scope: instanceScope,
+    snapshot: provider.snapshot,
+    refreshAccount: readAuth.pipe(Effect.tap((auth) => Ref.set(localAuthRef, auth)), Effect.asVoid),
+    resolveAccount: () =>
+      Ref.get(localAuthRef).pipe(Effect.map((auth) => auth.accountKey ?? null)),
+    probeUsage: (account) =>
+      Effect.gen(function* () {
+        const executablePath = yield* resolveExecutable().pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (executablePath === null) {
+          const checkedAt = DateTime.formatIso(yield* DateTime.now);
+          return makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
+        }
+        const { accountKey, tokenPath } = yield* Ref.get(localAuthRef);
+        if (accountKey !== account) return undefined;
+        return yield* probeAgyUsageLimits({
+          executablePath,
+          env: { ...localUsageEnvironment(processEnvironment), HOME: userHome },
+          ...(tokenPath === undefined
+            ? {}
+            : { profile: { tokenPath, matchesAccount: matchesUsageAccount(account) } }),
+        }).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+      }),
+  });
+
   const defaultModel = currentCatalog.pipe(Effect.map((catalog) => catalog?.defaultChatModel));
   const withProcess = <A, E, R>(_stop: Effect.Effect<void>, task: Effect.Effect<A, E, R>) => task;
 
@@ -719,7 +806,7 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
     makeRuntime,
     withProcess,
     defaultModel,
-    supportsNativeGoals: provider.snapshot.getSnapshot.pipe(
+    supportsNativeGoals: usageSnapshot.getSnapshot.pipe(
       Effect.map(
         (snapshot) => snapshot.slashCommands?.some((command) => command.name === "goal") === true,
       ),
@@ -757,10 +844,10 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
     displayName,
     accentColor,
     enabled,
-    snapshot: provider.snapshot,
+    snapshot: usageSnapshot,
     snapshotForCwd: (cwd) =>
       !enabled
-        ? provider.snapshot.getSnapshot
+        ? usageSnapshot.getSnapshot
         : discoverAntigravitySkills({ cwd, userHome, profileDirectory: geminiHome }).pipe(
             Effect.provideService(FileSystem.FileSystem, fileSystem),
             Effect.provideService(Path.Path, path),
@@ -781,6 +868,71 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
   } satisfies ProviderInstance;
 });
 
+const createManagedAgyInstance = Effect.fn("AntigravityLocal.createManaged")(function* (
+  input: Parameters<typeof AntigravityDriver.create>[0],
+): Effect.fn.Return<ProviderInstance, ProviderDriverError, AntigravityDriverEnv | Scope.Scope> {
+  const instance = yield* AntigravityDriver.create(input);
+  if (!antigravityAuthUsesBrowser(input.config.authMethod)) {
+    return instance;
+  }
+  const instanceScope = yield* Scope.Scope;
+  const digest = yield* Digest.Digest;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const host = yield* ProviderHost.ProviderHost;
+  const installation = yield* AntigravityInstallation.AntigravityInstallation;
+  const processEnvironment = yield* mergeProviderInstanceEnvironment(input.environment);
+  const directories = yield* resolveAntigravityInstanceDirectories(
+    host.paths.stateDir,
+    input.instanceId,
+  ).pipe(
+    Effect.provideService(Digest.Digest, digest),
+    Effect.provideService(Path.Path, path),
+    Effect.orElseSucceed(() => null),
+  );
+  if (directories === null) {
+    return instance;
+  }
+  const tokenFile = path.join(directories.profile, "antigravity-cli", "antigravity-oauth-token");
+  const readManagedAuth = fileSystem.readFileString(tokenFile).pipe(
+    Effect.map((raw) => parseStoredToken(raw)),
+    Effect.orElseSucceed(() => null),
+  );
+  const usageSnapshot = yield* attachAntigravityUsageLimits({
+    scope: instanceScope,
+    snapshot: instance.snapshot,
+    resolveAccount: () => readManagedAuth.pipe(Effect.map((auth) => auth?.accountKey ?? null)),
+    probeUsage: (account) =>
+      Effect.gen(function* () {
+        const executable = yield* installation
+          .resolve(input.config.binaryPath, processEnvironment)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (executable === null) {
+          const checkedAt = DateTime.formatIso(yield* DateTime.now);
+          return makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
+        }
+        return yield* probeAgyUsageLimits({
+          executablePath: executable.executablePath,
+          env: managedUsageEnvironment(processEnvironment),
+          profile: {
+            tokenPath: tokenFile,
+            directory: directories.profile,
+            matchesAccount: matchesUsageAccount(account),
+          },
+        }).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+      }),
+  });
+  return {
+    ...instance,
+    snapshot: usageSnapshot,
+  };
+});
+
 /** Antigravity driver with `setupMode: "existing"` routed to the local `agy` CLI. */
 export const AntigravityDriverWithLocalCli: ProviderDriver<
   AntigravityLocalSettings,
@@ -797,6 +949,6 @@ export const AntigravityDriverWithLocalCli: ProviderDriver<
       return createLocalAgyInstance(input);
     }
     const { setupMode: _setupMode, ...upstreamConfig } = input.config;
-    return AntigravityDriver.create({ ...input, config: upstreamConfig });
+    return createManagedAgyInstance({ ...input, config: upstreamConfig });
   },
 };

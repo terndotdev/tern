@@ -10,8 +10,9 @@ use gpui_kit::component::menu::ContextMenuExt as _;
 
 #[cfg(debug_assertions)]
 use tern_protocol::server::ServerProvider;
-use tern_protocol::usage_limits::{ResetOutcome, UsageLimits};
+use tern_protocol::usage_limits::{ResetOutcome, UsageLimits, UsageWindow};
 use tern_providers::usage_limits::{self, LimitsState};
+use tern_providers_interface::provider_status::instance_of;
 
 use super::*;
 use tern_providers_view::usage::{provider_icon, window_row};
@@ -37,10 +38,10 @@ impl Workspace {
 
     /// The limits section: every agent that reports limits and that the
     /// user did not hide, the one the thread sends to first, each with its
-    /// mark and name and a line per window, and the busiest window of them
-    /// for the section's folded line. Right-clicking the section reads the
-    /// limits again, opens an agent's usage page, redeems a reset credit and
-    /// chooses which agents show.
+    /// mark and name and a line per window. The heading shows the selected
+    /// agent's session usage. Right-clicking the section reads the limits
+    /// again, opens an agent's usage page, redeems a reset credit and chooses
+    /// which agents show.
     pub(super) fn render_limits(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
         let config = self.servers.active()?.config.as_ref()?;
         let items = usage_limits::providers(&config.providers);
@@ -54,20 +55,21 @@ impl Workspace {
                 .filter(|item| ids.iter().any(|id| id == item.instance_id))
                 .collect()
         };
-        // The agent the thread sends to first.
-        if let Some(instance) = self.composer_instance()
+        let mut summary = String::new();
+        if let Some(selection) = self.composer_selection()
+            && let Some(instance) = instance_of(&selection)
             && let Some(index) = shown
                 .iter()
-                .position(|item| item.instance_id == instance || is_debug_stand_in(item, &instance))
+                .position(|item| item.instance_id == instance || is_debug_stand_in(item, instance))
         {
             let own = shown.remove(index);
             shown.insert(0, own);
+            let model = selection.0.get("model").and_then(|model| model.as_str());
+            if let Some(window) = usage_limits::session_window(own, model) {
+                let percent = usage_limits::percent(window.used_percent);
+                summary = format!("{} {percent}%", own.name);
+            }
         }
-        let ids: Vec<String> = shown
-            .iter()
-            .map(|item| item.instance_id.to_owned())
-            .collect();
-        let summary = self.limits_summary(&ids);
         let workspace = cx.weak_entity();
         let body = if shown.is_empty() {
             note(t(cx).limits_all_hidden.into(), cx)
@@ -103,21 +105,9 @@ impl Workspace {
         let locale = text::locale(cx);
         let t = t(cx);
         let lines: Vec<AnyElement> = match &item.state {
-            LimitsState::Windows(windows) => windows
-                .iter()
-                .map(|window| {
-                    h_flex()
-                        .min_h(px(26.))
-                        .px(px(10.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(window_row(window, locale, cx)),
-                        )
-                        .into_any_element()
-                })
-                .collect(),
+            LimitsState::Windows(windows) => {
+                limit_rows(windows, item.driver == Some(ANTIGRAVITY), locale, cx)
+            }
             LimitsState::NeedsAccess => {
                 let workspace = workspace.clone();
                 let instance = item.instance_id.to_owned();
@@ -180,36 +170,11 @@ impl Workspace {
         v_flex().child(heading).children(lines).into_any_element()
     }
 
-    /// The provider instance the composer sends to.
-    fn composer_instance(&self) -> Option<String> {
+    /// The provider and model the composer sends to.
+    fn composer_selection(&self) -> Option<ModelSelection> {
         let target = self.settings_target()?;
         let (selection, _, _) = self.current_settings(&target)?;
-        selection.0.get("instanceId")?.as_str().map(str::to_owned)
-    }
-
-    /// The busiest window among `shown`, as "Claude 42%".
-    fn limits_summary(&self, shown: &[String]) -> String {
-        let Some(config) = self
-            .servers
-            .active()
-            .and_then(|server| server.config.as_ref())
-        else {
-            return String::new();
-        };
-        usage_limits::providers(&config.providers)
-            .iter()
-            .filter(|item| shown.iter().any(|id| id == item.instance_id))
-            .filter_map(|item| match &item.state {
-                LimitsState::Windows(windows) => windows
-                    .iter()
-                    .map(|window| usage_limits::percent(window.used_percent))
-                    .max()
-                    .map(|percent| (item.name.to_owned(), percent)),
-                _ => None,
-            })
-            .max_by_key(|(_, percent)| *percent)
-            .map(|(name, percent)| format!("{name} {percent}%"))
-            .unwrap_or_default()
+        Some(selection)
     }
 
     /// Whether a provider's limits were checked under a minute ago, while
@@ -425,6 +390,43 @@ impl Workspace {
         }
         cx.notify();
     }
+}
+
+/// Antigravity's model groups share separate quotas and reuse the same period names.
+fn limit_rows(
+    windows: &[&UsageWindow],
+    show_groups: bool,
+    locale: tern_l10n::Locale,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let mut groups: Vec<(Option<String>, Vec<AnyElement>)> = Vec::new();
+    for window in windows {
+        let scope = show_groups.then(|| usage_limits::scope(window)).flatten();
+        let label = if scope.is_some() {
+            usage_limits::period_label(window, locale)
+        } else {
+            usage_limits::label(window, locale)
+        };
+        let row = h_flex()
+            .min_h(px(26.))
+            .px(px(10.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(window_row(window, label, locale, cx)),
+            )
+            .into_any_element();
+        if let Some((_, rows)) = groups.iter_mut().find(|(name, _)| name == &scope) {
+            rows.push(row);
+        } else {
+            groups.push((scope, vec![row]));
+        }
+    }
+    groups
+        .into_iter()
+        .flat_map(|(scope, rows)| scope.map(|text| note(text, cx)).into_iter().chain(rows))
+        .collect()
 }
 
 /// A muted line in the limits section.
@@ -802,6 +804,18 @@ pub(super) fn add_debug_limits(providers: &mut Vec<ServerProvider>) {
         "resetCredits": { "availableCount": 1, "nextExpiresAt": at(4 * 24 * 60 + 90) },
         "externalUsage": { "label": "Usage dashboard", "url": "https://example.com/usage" },
     });
+    let mut antigravity = base("debug-antigravity", "Antigravity", "antigravity");
+    antigravity["usageLimits"] = serde_json::json!({
+        "checkedAt": checked,
+        "windows": [
+            { "id": "gemini_pro_5h", "kind": "session", "label": "Session · Gemini Pro",
+              "usedPercent": 48, "resetsAt": at(165), "windowDurationMins": 300 },
+            { "id": "gemini_pro_weekly", "kind": "weekly", "label": "Weekly · Gemini Pro",
+              "usedPercent": 82, "resetsAt": at(4 * 24 * 60 + 180), "windowDurationMins": 10080 },
+            { "id": "gemini_flash_5h", "kind": "session", "label": "Session · Gemini Flash",
+              "usedPercent": 15, "resetsAt": at(250), "windowDurationMins": 300 },
+        ],
+    });
     let mut cursor = base("debug-cursor", "Cursor", "cursor");
     cursor["usageLimits"] = serde_json::json!({
         "checkedAt": checked, "windows": [], "needsUsageAccess": true,
@@ -809,7 +823,7 @@ pub(super) fn add_debug_limits(providers: &mut Vec<ServerProvider>) {
     let mut grok = base("debug-grok", "Grok", "grok");
     grok["auth"] = serde_json::json!({ "status": "unauthenticated" });
     providers.retain(|provider| !provider.instance_id.starts_with("debug-"));
-    for made_up in [claude, codex, cursor, grok]
+    for made_up in [claude, codex, antigravity, cursor, grok]
         .into_iter()
         .filter_map(|provider| serde_json::from_value::<ServerProvider>(provider).ok())
     {

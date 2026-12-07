@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Type checks the provider bridge (bridge/src) against upstream at UPSTREAM_REF
-# with upstream's own checker (`effect-tsgo tsrs`) and compiler options
-# (tsconfig.base.json), as upstream checks its server.
+# Type checks the provider bridge against upstream at UPSTREAM_REF with its
+# checker (`effect-tsgo tsrs`) and compiler options (tsconfig.base.json),
+# then runs the bridge unit tests.
 #
 # The bridge's bare imports resolve from upstream's server package and
 # `#upstream/<path>` names a file in the checkout, as `bridge/src/dev.mjs`
@@ -36,6 +36,7 @@ fi
 stage="$(mktemp -d "${TMPDIR:-/tmp}/tern-bridge-check.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 cp -R "$root/bridge/src" "$stage/src"
+cp -R "$root/bridge/test" "$stage/test"
 cp "$root/bridge/package.json" "$stage/package.json"
 ln -s "$upstream/apps/server/node_modules" "$stage/node_modules"
 # Upstream's Effect lint rules are its style, not types: they stay off here.
@@ -50,7 +51,7 @@ cat > "$stage/tsconfig.json" <<JSON
     "lib": ["ESNext", "esnext.disposable"],
     "paths": { "#upstream/*": ["$upstream/*"] }
   },
-  "include": ["src"]
+  "include": ["src", "test"]
 }
 JSON
 
@@ -66,3 +67,5 @@ if [[ "$status" -ne 0 ]]; then
 	exit "$status"
 fi
 echo "the bridge type checks"
+mkdir "$stage/home"
+HOME="$stage/home" TERN_KEYCHAIN=off "$node" --test "$stage"/test/*.test.ts

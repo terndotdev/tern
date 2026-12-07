@@ -315,16 +315,19 @@ impl Workspace {
                     .font_medium()
                     .child(section_title(section, cx)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_right()
-                    .text_xs()
-                    .when(folded || section != Section::Workspace, |this| {
-                        this.child(summary)
-                    }),
+            .when(
+                !summary.is_empty() && (folded || section != Section::Workspace),
+                |heading| {
+                    heading.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_right()
+                            .text_xs()
+                            .child(summary),
+                    )
+                },
             )
             .on_click(move |_, _, cx| {
                 prefs::update_thread_sections(cx, |sections| sections.set_folded(section, !folded))
