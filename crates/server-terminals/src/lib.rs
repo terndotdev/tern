@@ -2,7 +2,9 @@
 
 pub mod buffer;
 pub mod history;
+pub mod manager;
 pub mod paths;
+pub mod ports;
 pub mod process;
 pub mod pty;
 pub mod sanitize;

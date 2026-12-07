@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use crate::buffer::{History, PersistenceCursor};
+use crate::buffer::{History, PersistenceCursor, PersistenceUpdate};
 use crate::history::{sequence_end, state_after};
 use crate::paths::{history_paths, matches_thread_history_file};
 
@@ -59,7 +59,16 @@ impl HistoryStore {
         history: &History,
         previous: Option<PersistenceCursor>,
     ) -> io::Result<PersistenceCursor> {
-        let update = history.persistence_update(previous);
+        self.write_update(thread, terminal, history.persistence_update(previous))
+    }
+
+    /// Writes a precomputed persistence update to disk.
+    pub fn write_update(
+        &self,
+        thread: &str,
+        terminal: &str,
+        update: PersistenceUpdate,
+    ) -> io::Result<PersistenceCursor> {
         if !update.append || !update.data.is_empty() {
             let path = &history_paths(&self.logs, thread, terminal)[0];
             let mut file = OpenOptions::new()
