@@ -124,9 +124,52 @@ pub fn read_foreground_process_group(terminal_pid: u32) -> Option<i32> {
     field.parse::<i32>().ok()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
+pub fn read_foreground_process_group(terminal_pid: u32) -> Option<i32> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("ps")
+        .args(["-o", "tpgid=", "-p", &terminal_pid.to_string()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = String::new();
+        let _ = stdout.read_to_string(&mut buf);
+        buf
+    });
+    let deadline = std::time::Instant::now() + SHELL_LOOKUP_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    }?;
+    let out = reader.join().ok()?;
+    if !status.success() {
+        return None;
+    }
+    parse_ps_tpgid_output(&out)
+}
+
+#[cfg(not(unix))]
 pub fn read_foreground_process_group(_terminal_pid: u32) -> Option<i32> {
     None
+}
+
+pub fn parse_ps_tpgid_output(raw: &str) -> Option<i32> {
+    let tpgid = raw.trim().parse::<i32>().ok()?;
+    (tpgid > 0).then_some(tpgid)
 }
 
 pub fn derive_subprocess_inspect(
@@ -774,5 +817,34 @@ mod tests {
         assert_eq!(candidates[0].shell, "/bin/bash");
         assert_eq!(candidates[1].shell, "/bin/zsh");
         assert_eq!(candidates[1].args, vec!["-o", "nopromptsp"]);
+    }
+
+    #[test]
+    fn parses_ps_tpgid_output_for_foreground_groups() {
+        assert_eq!(parse_ps_tpgid_output("  4321\n"), Some(4321));
+        assert_eq!(parse_ps_tpgid_output("0\n"), None);
+        assert_eq!(parse_ps_tpgid_output("-1\n"), None);
+        assert_eq!(parse_ps_tpgid_output(""), None);
+        assert_eq!(parse_ps_tpgid_output("tpgid"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_foreground_process_group_for_live_pty_child() {
+        let cwd = std::env::current_dir().unwrap();
+        let (pty, _rx) = crate::pty::PtyHandle::spawn(
+            Path::new("/bin/sh"),
+            &["-c".into(), "sleep 1".into()],
+            &cwd,
+            &[("PATH".into(), "/usr/bin:/bin".into())],
+            crate::viewers::Grid { cols: 80, rows: 24 },
+        )
+        .unwrap();
+        let tpgid = read_foreground_process_group(pty.pid);
+        assert!(
+            tpgid.is_some_and(|g| g > 0),
+            "expected valid tpgid, got {tpgid:?}"
+        );
+        let _ = signal_process(pty.pid, Signal::SIGKILL);
     }
 }
