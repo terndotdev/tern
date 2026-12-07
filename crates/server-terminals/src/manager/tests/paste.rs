@@ -1,0 +1,289 @@
+//! Split and bracketed pastes and the writes that wait for them.
+
+use super::*;
+
+#[tokio::test]
+async fn wait_active_paste_wakes_even_if_paste_finishes_right_after_unlock() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_path_buf();
+    let manager = manager_in(dir.path());
+
+    let snap = manager
+        .open(open_input("t-paste", "term-paste", &cwd))
+        .await
+        .unwrap();
+    assert_eq!(snap["status"], "running");
+
+    // Start a split write from viewer-1.
+    manager
+        .write(
+            split_write("t-paste", "term-paste", "one ", WritePhase::Start),
+            Some("viewer-1"),
+        )
+        .await
+        .unwrap();
+
+    // Launch a concurrent normal write that blocks in `wait_active_paste`, then end the paste.
+    let waiter_mgr = manager.clone();
+    let waiter = tokio::spawn(async move {
+        waiter_mgr
+            .write(write_input("t-paste", "term-paste", "queued"), None)
+            .await
+    });
+    tokio::task::yield_now().await;
+
+    manager
+        .write(
+            split_write("t-paste", "term-paste", "two", WritePhase::End),
+            Some("viewer-1"),
+        )
+        .await
+        .unwrap();
+
+    let res = tokio::time::timeout(Duration::from_secs(2), waiter)
+        .await
+        .expect("queued write must not strand after split write completes")
+        .unwrap();
+    assert!(res.is_ok(), "queued write failed: {res:?}");
+
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrent_split_paste_starts_serialize_without_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager_in(dir.path());
+    let _snap = manager
+        .open(open_input("t-race", "term-race", dir.path()))
+        .await
+        .unwrap();
+
+    manager
+        .write(
+            split_write("t-race", "term-race", "a", WritePhase::Start),
+            Some("viewer-1"),
+        )
+        .await
+        .unwrap();
+
+    let mgr2 = manager.clone();
+    let start2 = tokio::spawn(async move {
+        mgr2.write(
+            split_write("t-race", "term-race", "b", WritePhase::Start),
+            Some("viewer-2"),
+        )
+        .await
+    });
+    let mgr3 = manager.clone();
+    let start3 = tokio::spawn(async move {
+        mgr3.write(
+            split_write("t-race", "term-race", "c", WritePhase::Start),
+            Some("viewer-3"),
+        )
+        .await
+    });
+    tokio::task::yield_now().await;
+
+    manager
+        .write(
+            split_write("t-race", "term-race", "a-end", WritePhase::End),
+            Some("viewer-1"),
+        )
+        .await
+        .unwrap();
+
+    // Both waiting starts proceed sequentially once viewer-1 ends; each holds the active slot
+    // and only completes its own End after acquiring it. Let's observe the winner cleanly.
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let owner = {
+        let pastes = manager
+            .active_pastes
+            .lock_unpoisoned()
+            .values()
+            .next()
+            .cloned()
+            .unwrap();
+        pastes.lock().await.as_ref().map(|p| p.owner.clone())
+    }
+    .expect("one waiting Start must now own the active paste slot");
+    manager
+        .write(
+            split_write("t-race", "term-race", "winner-end", WritePhase::End),
+            Some(&owner),
+        )
+        .await
+        .unwrap();
+
+    let r2 = tokio::time::timeout(Duration::from_secs(2), start2)
+        .await
+        .unwrap()
+        .unwrap();
+    let r3 = tokio::time::timeout(Duration::from_secs(2), start3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(r2.is_ok(), "start2 failed: {r2:?}");
+    assert!(r3.is_ok(), "start3 failed: {r3:?}");
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelled_paste_start_still_owns_and_closes_its_paste() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager_in(dir.path());
+    manager
+        .open(open_input("t-cancel", "term-cancel", dir.path()))
+        .await
+        .unwrap();
+    let paste = |data: &str, phase| WriteInput {
+        bracketed_paste: Some(phase),
+        ..write_input("t-cancel", "term-cancel", data)
+    };
+
+    // The request is dropped while the opening marker is queued on the PTY writer.
+    let mut start =
+        Box::pin(manager.write(paste("\x1b[200~head", WritePhase::Start), Some("viewer")));
+    tokio::select! {
+        biased;
+        result = &mut start => result.unwrap(),
+        () = std::future::ready(()) => {}
+    }
+    drop(start);
+
+    let mut owned = false;
+    for _ in 0..200 {
+        let lock = manager
+            .active_pastes
+            .lock_unpoisoned()
+            .values()
+            .next()
+            .cloned()
+            .unwrap();
+        if lock.lock().await.is_some() {
+            owned = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        owned,
+        "the written start must still own a paste with a timeout"
+    );
+    manager
+        .write(paste("tail\x1b[201~", WritePhase::End), Some("viewer"))
+        .await
+        .unwrap();
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_process_signals_pty_before_awaiting_paste_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager_in(dir.path());
+    let mut sub = manager.subscribe();
+    manager
+        .open(open_input(
+            "t-blocked-paste",
+            "term-blocked-paste",
+            dir.path(),
+        ))
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(ev) = sub.receiver.recv().await {
+            if matches!(ev, TerminalEvent::Started { .. }) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    manager
+        .write(
+            write_input(
+                "t-blocked-paste",
+                "term-blocked-paste",
+                "stty -icanon -echo; printf 'paste-ready\\n'; exec sleep 600\r",
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut output = String::new();
+        while let Some(event) = sub.receiver.recv().await {
+            if let TerminalEvent::Output { data, .. } = event {
+                output.push_str(&data);
+                if output.contains("paste-ready\r\n") {
+                    return;
+                }
+            }
+        }
+        panic!("terminal exited before the command was ready");
+    })
+    .await
+    .unwrap();
+
+    let blocked_write = tokio::spawn({
+        let manager = manager.clone();
+        async move {
+            manager
+                .write(
+                    split_write(
+                        "t-blocked-paste",
+                        "term-blocked-paste",
+                        "X".repeat(65_536),
+                        WritePhase::Start,
+                    ),
+                    Some("viewer-1"),
+                )
+                .await
+        }
+    });
+    let key = SessionKey::new("t-blocked-paste", "term-blocked-paste");
+    let instance_id = manager
+        .sessions
+        .lock()
+        .unwrap()
+        .get(&key)
+        .unwrap()
+        .process_instance_id;
+    let paste = manager
+        .active_pastes
+        .lock()
+        .unwrap()
+        .get(&instance_id)
+        .unwrap()
+        .clone();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while paste.try_lock().is_ok() {
+            assert!(
+                !blocked_write.is_finished(),
+                "the PTY write must stay blocked"
+            );
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the blocked write must hold the paste lock");
+    assert!(!blocked_write.is_finished());
+
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        manager.close(CloseInput {
+            thread_id: "t-blocked-paste".into(),
+            terminal_id: Some("term-blocked-paste".into()),
+            delete_history: true,
+        }),
+    )
+    .await
+    .expect("close must not deadlock while split write holds paste_lock")
+    .unwrap();
+
+    let _ = tokio::time::timeout(Duration::from_secs(2), blocked_write)
+        .await
+        .expect("blocked write task should unwind after close cancels writes");
+    manager.shutdown().await;
+}
