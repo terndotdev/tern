@@ -19,6 +19,7 @@ To avoid spending automated review quota on failing CI commits or work-in-progre
 
 1. Run local formatting, clippy, and relevant tests first, then open the pull request as a **draft** (`gh pr create --draft`).
 2. Wait for CI (`check`) to pass before marking the pull request ready for review (`gh pr ready`), which runs the first automated Codex review.
-3. Address any CI failures and review findings together locally, verify all checks pass again, and push once.
-4. For every addressed Codex (or review) comment thread, reply with a link to the commit that fixed it and resolve the review thread, then comment `@codex review` once on the updated head commit.
+3. Address all CI failures and review findings together locally, verify all checks pass again, and push once.
+4. On each addressed Codex (or review) comment thread, reply with a link to the commit that fixed it and resolve the review thread.
+5. Comment `@codex review` **once** on the pull request (after all fixes are pushed) to review the updated head commit.
 
