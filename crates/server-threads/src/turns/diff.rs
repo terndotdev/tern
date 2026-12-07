@@ -1,9 +1,10 @@
-//! `orchestration.getTurnDiff` and `getFullThreadDiff`: upstream's `CheckpointDiffQuery` in the provider bridge
-//! (`bridge/src/checkpoints.ts`) diffs the checkpoint refs, on the thread's checkpoint context
-//! (`ProjectionStore.getCheckpointContext`) read here.
+//! `orchestration.getTurnDiff` and `getFullThreadDiff`: `tern-server-vcs`'s
+//! [`Checkpoints::turn_diff`](crate::vcs::checkpoints::Checkpoints::turn_diff) diffs the
+//! checkpoint refs on the thread's checkpoint context (`ProjectionStore.getCheckpointContext`)
+//! read here.
 //!
 //! As upstream's `ThreadManagementService` does, a pending V1 transcript is imported first; a
-//! thread that is missing or whose import fails is sent as none, which the query answers as a
+//! thread that is missing or whose import fails is passed as none, which the query answers as a
 //! thread it cannot find.
 
 use rusqlite::{OptionalExtension, Transaction};
@@ -87,7 +88,6 @@ impl Turns {
         method: &str,
         payload: Option<Value>,
     ) -> Answer {
-        let full = method == "orchestration.getFullThreadDiff";
         let thread_id = payload
             .as_ref()
             .and_then(|payload| payload.get("threadId"))
@@ -105,44 +105,8 @@ impl Turns {
             }
             _ => None,
         };
-        let Some(bridge) = self.bridge() else {
-            let (tag, message) = if full {
-                (
-                    "OrchestrationGetFullThreadDiffError",
-                    "Failed to load full thread diff",
-                )
-            } else {
-                ("OrchestrationGetTurnDiffError", "Failed to load turn diff")
-            };
-            return Answer::Exit(Err(json!({
-                "_tag": tag,
-                "message": message,
-                "cause": "tern-server diffs checkpoints through the provider bridge, which is not running.",
-            })));
-        };
-        let params = json!({
-            "method": method,
-            "payload": payload.unwrap_or(Value::Null),
-            "context": context.unwrap_or(Value::Null),
-        });
-        match bridge.request("checkpoints.turnDiff", params).await {
-            Ok(answer) => match answer.get("exit").and_then(Value::as_str) {
-                Some("success") => Answer::Exit(Ok(answer["value"].clone())),
-                Some("failure") => Answer::Exit(Err(answer["error"].clone())),
-                Some("defect") => Answer::Defect(answer["defect"].as_str().map_or_else(
-                    || format!("{method} payload does not match its schema"),
-                    str::to_owned,
-                )),
-                _ => Answer::Defect(format!("{method}: the bridge answered oddly")),
-            },
-            Err(tern_server_bridge::BridgeError::Call(tern_server_bridge::CallError::Failed(
-                error,
-            ))) if error.code == tern_server_bridge::RpcError::INVALID_PARAMS => {
-                Answer::Defect(format!("{method} payload does not match its schema"))
-            }
-            Err(error) => {
-                Answer::Defect(format!("{method} failed in the provider bridge: {error}"))
-            }
-        }
+        self.checkpoints
+            .turn_diff(method, payload.as_ref(), context.as_ref())
+            .await
     }
 }

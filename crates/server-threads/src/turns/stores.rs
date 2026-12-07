@@ -1,7 +1,7 @@
-//! What the bridge's `WorkspaceFolders` reads for a thread: its project (`ProjectStoreV2.get`)
-//! and the task folder its worktree is in (`TaskFolderStore.findContaining`). Upstream's service
-//! reads the disk itself; only these two records come from the database, so Rust sends them with
-//! each checkpoint request (`bridge/src/checkpoints.ts`).
+//! What `tern-server-vcs`'s `WorkspaceFolders` (`checkpoints::folders`) reads for a thread: its
+//! project (`ProjectStoreV2.get`) and the task folder its worktree is in
+//! (`TaskFolderStore.findContaining`). Only these two records come from the database, so Rust
+//! reads them once per checkpoint operation and passes them to `tern-server-vcs`.
 
 use std::path::{Component, Path, PathBuf};
 

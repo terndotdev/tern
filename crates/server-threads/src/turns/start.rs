@@ -273,22 +273,16 @@ fn running_provider_thread(
 /// upstream announces to the agent and grants it when they lie outside its folder; `None` when
 /// there are none or they cannot be read.
 pub(super) async fn runtime_workspace(
-    bridge: &Arc<tern_server_bridge::Bridge>,
+    checkpoints: &Arc<crate::vcs::checkpoints::Checkpoints>,
     stores: &Value,
 ) -> Option<Value> {
-    let thread = stores["thread"].clone();
-    if thread.is_null() {
-        return None;
-    }
-    let input = json!({ "thread": thread, "stores": stores["stores"] });
-    match bridge.request("checkpoints.threadWorkspace", input).await {
-        Ok(Value::Null) => None,
-        Ok(workspace) => Some(workspace),
-        Err(error) => {
-            tracing::warn!(%error, "could not resolve the thread's tracked folders");
-            None
-        }
-    }
+    let thread = crate::vcs::checkpoints::folders::ThreadRef::from_value(&stores["thread"])?;
+    let stores = crate::vcs::checkpoints::folders::ThreadStores::from_value(&stores["stores"]);
+    let checkpoints = checkpoints.clone();
+    tokio::task::spawn_blocking(move || checkpoints.thread_workspace(&thread, &stores))
+        .await
+        .ok()
+        .flatten()
 }
 
 impl Turns {
@@ -380,7 +374,7 @@ impl Turns {
 
     /// Starts the run's turn; whether its events are ingested, which settles it.
     async fn start_run(self: &Arc<Self>, context: Context) -> Result<bool, Failure> {
-        let Some(bridge) = self.bridge().cloned() else {
+        let Some(_bridge) = self.bridge().cloned() else {
             return Err(Failure::BeforeRunning(
                 "The provider bridge is not running.".into(),
             ));
@@ -422,26 +416,30 @@ impl Turns {
             "interactionMode": context.thread["interactionMode"],
             "cwd": context.cwd,
         });
-        if let Some(workspace) = runtime_workspace(&bridge, &stores).await {
+        if let Some(workspace) = runtime_workspace(&self.checkpoints, &stores).await {
             runtime_policy["workspace"] = workspace;
         }
         let model_selection = context.run["modelSelection"].clone();
         // `forkBaseline`: the folders' state before the turn, while the session opens. Side
         // chats share the parent's worktree; a snapshot would capture the parent's edits.
         let baseline = {
-            let bridge = bridge.clone();
-            let side_chat = stores["thread"].is_null();
-            let mut input = json!({
-                "scope": context.scope,
-                "ordinalWithinScope": (context.run["ordinal"].as_i64().unwrap_or(1) - 1).max(0),
-            });
-            input["thread"] = stores["thread"].clone();
-            input["stores"] = stores["stores"].clone();
+            let checkpoints = self.checkpoints.clone();
+            let thread = crate::vcs::checkpoints::folders::ThreadRef::from_value(&stores["thread"]);
+            let side_chat = thread.is_none();
+            let input = crate::vcs::checkpoints::BaselineInput {
+                scope: context.scope.clone(),
+                ordinal_within_scope: (context.run["ordinal"].as_i64().unwrap_or(1) - 1).max(0),
+                source_ordinal_within_scope: None,
+                thread,
+                stores: crate::vcs::checkpoints::folders::ThreadStores::from_value(
+                    &stores["stores"],
+                ),
+            };
             tokio::spawn(async move {
                 if side_chat {
                     return;
                 }
-                if let Err(error) = bridge.request("checkpoints.captureBaseline", input).await {
+                if let Err(error) = checkpoints.capture_baseline(input).await {
                     tracing::warn!(
                         %error,
                         "checkpoint baseline capture failed; starting provider without a baseline"
