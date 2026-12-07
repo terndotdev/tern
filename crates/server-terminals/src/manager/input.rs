@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::error::TerminalError;
 
@@ -105,9 +105,7 @@ pub fn is_valid_env_key(key: &str) -> bool {
 }
 
 pub fn decode_open_input(value: Option<&Value>) -> Result<OpenInput, TerminalError> {
-    let obj = value
-        .and_then(Value::as_object)
-        .ok_or_else(|| TerminalError::Defect("terminal.open payload must be an object".into()))?;
+    let obj = payload(value, "terminal.open")?;
     let thread_id = trimmed_non_empty(obj.get("threadId"), "threadId")?;
     let terminal_id = trimmed_id(obj.get("terminalId"), "terminalId")?;
     let cwd = trimmed_non_empty(obj.get("cwd"), "cwd")?;
@@ -117,10 +115,7 @@ pub fn decode_open_input(value: Option<&Value>) -> Result<OpenInput, TerminalErr
     let env = optional_env(obj.get("env"))?;
     let provider_instance_id =
         optional_trimmed(obj.get("providerInstanceId"), "providerInstanceId")?;
-    let stop_on_settle = obj
-        .get("stopOnSettle")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let stop_on_settle = flag(obj, "stopOnSettle");
     Ok(OpenInput {
         thread_id,
         terminal_id,
@@ -135,9 +130,7 @@ pub fn decode_open_input(value: Option<&Value>) -> Result<OpenInput, TerminalErr
 }
 
 pub fn decode_attach_input(value: Option<&Value>) -> Result<AttachInput, TerminalError> {
-    let obj = value
-        .and_then(Value::as_object)
-        .ok_or_else(|| TerminalError::Defect("terminal.attach payload must be an object".into()))?;
+    let obj = payload(value, "terminal.attach")?;
     let thread_id = trimmed_non_empty(obj.get("threadId"), "threadId")?;
     let terminal_id = trimmed_id(obj.get("terminalId"), "terminalId")?;
     let cwd = optional_trimmed(obj.get("cwd"), "cwd")?;
@@ -148,19 +141,13 @@ pub fn decode_attach_input(value: Option<&Value>) -> Result<AttachInput, Termina
     let provider_instance_id =
         optional_trimmed(obj.get("providerInstanceId"), "providerInstanceId")?;
     let stop_on_settle = obj.get("stopOnSettle").and_then(Value::as_bool);
-    let restart_if_not_running = obj
-        .get("restartIfNotRunning")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let resume = obj.get("resume").and_then(Value::as_bool).unwrap_or(false);
+    let restart_if_not_running = flag(obj, "restartIfNotRunning");
+    let resume = flag(obj, "resume");
     let max_history_bytes = obj
         .get("maxHistoryBytes")
         .and_then(Value::as_u64)
         .map(|v| v as usize);
-    let supports_snapshot_sequence_state = obj
-        .get("supportsSnapshotSequenceState")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let supports_snapshot_sequence_state = flag(obj, "supportsSnapshotSequenceState");
     Ok(AttachInput {
         thread_id,
         terminal_id,
@@ -179,15 +166,10 @@ pub fn decode_attach_input(value: Option<&Value>) -> Result<AttachInput, Termina
 }
 
 pub fn decode_observe_input(value: Option<&Value>) -> Result<ObserveInput, TerminalError> {
-    let obj = value.and_then(Value::as_object).ok_or_else(|| {
-        TerminalError::Defect("terminal.observe payload must be an object".into())
-    })?;
+    let obj = payload(value, "terminal.observe")?;
     let thread_id = trimmed_non_empty(obj.get("threadId"), "threadId")?;
     let terminal_id = trimmed_id(obj.get("terminalId"), "terminalId")?;
-    let supports_snapshot_sequence_state = obj
-        .get("supportsSnapshotSequenceState")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let supports_snapshot_sequence_state = flag(obj, "supportsSnapshotSequenceState");
     Ok(ObserveInput {
         thread_id,
         terminal_id,
@@ -196,9 +178,7 @@ pub fn decode_observe_input(value: Option<&Value>) -> Result<ObserveInput, Termi
 }
 
 pub fn decode_write_input(value: Option<&Value>) -> Result<WriteInput, TerminalError> {
-    let obj = value
-        .and_then(Value::as_object)
-        .ok_or_else(|| TerminalError::Defect("terminal.write payload must be an object".into()))?;
+    let obj = payload(value, "terminal.write")?;
     let thread_id = trimmed_non_empty(obj.get("threadId"), "threadId")?;
     let terminal_id = trimmed_id(obj.get("terminalId"), "terminalId")?;
     let data = obj
@@ -218,8 +198,8 @@ pub fn decode_write_input(value: Option<&Value>) -> Result<WriteInput, TerminalE
             "terminal.write plainWrite abort must match empty data".into(),
         ));
     }
-    let binary = obj.get("binary").and_then(Value::as_bool).unwrap_or(false);
-    let reply = obj.get("reply").and_then(Value::as_bool).unwrap_or(false);
+    let binary = flag(obj, "binary");
+    let reply = flag(obj, "reply");
     let expected_pid = match obj.get("expectedPid") {
         None => None,
         Some(v) => {
@@ -243,9 +223,7 @@ pub fn decode_write_input(value: Option<&Value>) -> Result<WriteInput, TerminalE
 }
 
 pub fn decode_resize_input(value: Option<&Value>) -> Result<ResizeInput, TerminalError> {
-    let obj = value
-        .and_then(Value::as_object)
-        .ok_or_else(|| TerminalError::Defect("terminal.resize payload must be an object".into()))?;
+    let obj = payload(value, "terminal.resize")?;
     let thread_id = trimmed_non_empty(obj.get("threadId"), "threadId")?;
     let terminal_id = trimmed_id(obj.get("terminalId"), "terminalId")?;
     let cols = optional_range(obj.get("cols"), 1, MAX_COLS, "cols")?
@@ -261,9 +239,7 @@ pub fn decode_resize_input(value: Option<&Value>) -> Result<ResizeInput, Termina
 }
 
 pub fn decode_clear_input(value: Option<&Value>) -> Result<ClearInput, TerminalError> {
-    let obj = value
-        .and_then(Value::as_object)
-        .ok_or_else(|| TerminalError::Defect("terminal.clear payload must be an object".into()))?;
+    let obj = payload(value, "terminal.clear")?;
     Ok(ClearInput {
         thread_id: trimmed_non_empty(obj.get("threadId"), "threadId")?,
         terminal_id: trimmed_id(obj.get("terminalId"), "terminalId")?,
@@ -271,18 +247,13 @@ pub fn decode_clear_input(value: Option<&Value>) -> Result<ClearInput, TerminalE
 }
 
 pub fn decode_close_input(value: Option<&Value>) -> Result<CloseInput, TerminalError> {
-    let obj = value
-        .and_then(Value::as_object)
-        .ok_or_else(|| TerminalError::Defect("terminal.close payload must be an object".into()))?;
+    let obj = payload(value, "terminal.close")?;
     let thread_id = trimmed_non_empty(obj.get("threadId"), "threadId")?;
     let terminal_id = match obj.get("terminalId") {
         None | Some(Value::Null) => None,
         Some(v) => Some(trimmed_id(Some(v), "terminalId")?),
     };
-    let delete_history = obj
-        .get("deleteHistory")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let delete_history = flag(obj, "deleteHistory");
     Ok(CloseInput {
         thread_id,
         terminal_id,
@@ -290,10 +261,22 @@ pub fn decode_close_input(value: Option<&Value>) -> Result<CloseInput, TerminalE
     })
 }
 
-pub(super) fn decode_phase(
-    value: Option<&Value>,
-    field: &str,
-) -> Result<Option<WritePhase>, TerminalError> {
+/// The params object of a `method` request.
+fn payload<'a>(
+    value: Option<&'a Value>,
+    method: &str,
+) -> Result<&'a Map<String, Value>, TerminalError> {
+    value
+        .and_then(Value::as_object)
+        .ok_or_else(|| TerminalError::Defect(format!("{method} payload must be an object")))
+}
+
+/// An optional boolean field, false when absent or not a boolean.
+fn flag(obj: &Map<String, Value>, field: &str) -> bool {
+    obj.get(field).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn decode_phase(value: Option<&Value>, field: &str) -> Result<Option<WritePhase>, TerminalError> {
     let Some(val) = value else {
         return Ok(None);
     };
@@ -306,10 +289,7 @@ pub(super) fn decode_phase(
     }
 }
 
-pub(super) fn trimmed_non_empty(
-    value: Option<&Value>,
-    field: &str,
-) -> Result<String, TerminalError> {
+fn trimmed_non_empty(value: Option<&Value>, field: &str) -> Result<String, TerminalError> {
     let raw = value
         .and_then(Value::as_str)
         .ok_or_else(|| TerminalError::Defect(format!("{field} must be a string")))?;
@@ -320,7 +300,7 @@ pub(super) fn trimmed_non_empty(
     Ok(trimmed.to_owned())
 }
 
-pub(super) fn trimmed_id(value: Option<&Value>, field: &str) -> Result<String, TerminalError> {
+fn trimmed_id(value: Option<&Value>, field: &str) -> Result<String, TerminalError> {
     let id = trimmed_non_empty(value, field)?;
     if id.encode_utf16().count() > MAX_TERMINAL_ID_UNITS {
         return Err(TerminalError::Defect(format!(
@@ -330,17 +310,14 @@ pub(super) fn trimmed_id(value: Option<&Value>, field: &str) -> Result<String, T
     Ok(id)
 }
 
-pub(super) fn optional_trimmed(
-    value: Option<&Value>,
-    field: &str,
-) -> Result<Option<String>, TerminalError> {
+fn optional_trimmed(value: Option<&Value>, field: &str) -> Result<Option<String>, TerminalError> {
     match value {
         None => Ok(None),
         Some(v) => trimmed_non_empty(Some(v), field).map(Some),
     }
 }
 
-pub(super) fn optional_trimmed_nullable(
+fn optional_trimmed_nullable(
     value: Option<&Value>,
     field: &str,
 ) -> Result<Option<String>, TerminalError> {
@@ -350,7 +327,7 @@ pub(super) fn optional_trimmed_nullable(
     }
 }
 
-pub(super) fn optional_range(
+fn optional_range(
     value: Option<&Value>,
     min: u16,
     max: u16,
@@ -366,9 +343,7 @@ pub(super) fn optional_range(
     Ok(Some(n as u16))
 }
 
-pub(super) fn optional_env(
-    value: Option<&Value>,
-) -> Result<Option<BTreeMap<String, String>>, TerminalError> {
+fn optional_env(value: Option<&Value>) -> Result<Option<BTreeMap<String, String>>, TerminalError> {
     let Some(val) = value else {
         return Ok(None);
     };

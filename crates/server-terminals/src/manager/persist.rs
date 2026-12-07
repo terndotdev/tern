@@ -9,7 +9,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::util::LockExt;
 
-use super::{TerminalManager, session::SessionKey};
+use super::TerminalManager;
+use super::session::SessionKey;
 
 const PERSIST_DEBOUNCE: Duration = Duration::from_millis(250);
 

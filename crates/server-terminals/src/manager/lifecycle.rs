@@ -2,8 +2,8 @@
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 
 use tokio::sync::mpsc;
 
@@ -16,9 +16,22 @@ use crate::sanitize::sanitize_history_chunk;
 use crate::util::{LockExt, now_iso};
 use crate::viewers::Grid;
 
-use super::{TerminalManager, event::TerminalEvent, session::SessionKey, session::SessionStatus};
+use super::TerminalManager;
+use super::event::TerminalEvent;
+use super::paste::PasteSlot;
+use super::session::{SessionKey, SessionStatus};
 
 const MAX_RETAINED_INACTIVE_SESSIONS: usize = 128;
+
+/// Kills the PTY's process without waiting, escalating to SIGKILL if it lingers.
+fn kill_in_background(pty: &PtyHandle, key: &SessionKey) {
+    let exited = pty.exited_receiver();
+    let pid = pty.pid;
+    let key = key.clone();
+    tokio::spawn(async move {
+        escalate_kill(pid, exited, &key.thread_id, &key.terminal_id).await;
+    });
+}
 
 impl TerminalManager {
     pub(super) async fn start_session(
@@ -103,19 +116,15 @@ impl TerminalManager {
             }
         }
 
-        let Some((pty, mut rx, shell)) = spawned else {
+        let Some((pty, rx, shell)) = spawned else {
             let message = last_error.unwrap_or_else(|| "Failed to spawn terminal shell".to_owned());
             {
                 let mut sessions = self.sessions.lock_unpoisoned();
                 let Some(session) = sessions.get_mut(key) else {
                     return;
                 };
-                session.status = SessionStatus::Error;
+                session.detach_process(SessionStatus::Error);
                 session.startup_error = Some(message.clone());
-                session.pid = None;
-                session.pty = None;
-                session.has_running_subprocess = false;
-                session.child_command_label = None;
                 let seq = session.advance_sequence();
                 self.publish_event(TerminalEvent::Error {
                     thread_id: session.thread_id.clone(),
@@ -136,18 +145,13 @@ impl TerminalManager {
         let pid = pty.pid;
         self.active_pastes
             .lock_unpoisoned()
-            .insert(instance_id, Arc::new(tokio::sync::Mutex::new(None)));
+            .insert(instance_id, PasteSlot::default());
 
         {
             let mut sessions = self.sessions.lock_unpoisoned();
             let Some(session) = sessions.get_mut(key) else {
                 drop(sessions);
-                let exited = pty.exited_receiver();
-                let thread_id = key.thread_id.clone();
-                let terminal_id = key.terminal_id.clone();
-                tokio::spawn(async move {
-                    escalate_kill(pid, exited, &thread_id, &terminal_id).await;
-                });
+                kill_in_background(&pty, key);
                 return;
             };
             session.pty = Some(pty.clone());
@@ -175,91 +179,102 @@ impl TerminalManager {
             self.publish_event(startup_event);
         }
 
-        let manager = Arc::downgrade(self);
-        let key = key.clone();
-        tokio::spawn(async move {
-            while let Some(ev) = rx.recv().await {
-                let Some(manager) = manager.upgrade() else {
+        tokio::spawn(Self::pump_pty_events(
+            Arc::downgrade(self),
+            key.clone(),
+            instance_id,
+            rx,
+        ));
+    }
+
+    /// Applies PTY events to the session until its process exits or is replaced.
+    async fn pump_pty_events(
+        manager: Weak<Self>,
+        key: SessionKey,
+        instance_id: u64,
+        mut rx: mpsc::UnboundedReceiver<PtyEvent>,
+    ) {
+        while let Some(event) = rx.recv().await {
+            let Some(manager) = manager.upgrade() else {
+                return;
+            };
+            match event {
+                PtyEvent::Output(data) => match manager.record_output(&key, instance_id, data) {
+                    None => return,
+                    Some(true) => manager.queue_persist(key.clone()),
+                    Some(false) => {}
+                },
+                PtyEvent::Exit {
+                    exit_code,
+                    exit_signal,
+                } => {
+                    manager
+                        .record_exit(&key, instance_id, exit_code, exit_signal)
+                        .await;
                     return;
-                };
-                match ev {
-                    PtyEvent::Output(data) => {
-                        let should_persist = {
-                            let mut sessions = manager.sessions.lock_unpoisoned();
-                            let Some(session) = sessions.get_mut(&key) else {
-                                return;
-                            };
-                            if session.process_instance_id != instance_id
-                                || session.status != SessionStatus::Running
-                            {
-                                return;
-                            }
-                            let sanitized = sanitize_history_chunk(
-                                &session.pending_history_control_sequence,
-                                &data,
-                            );
-                            session.pending_history_control_sequence =
-                                sanitized.pending_control_sequence;
-                            let persisted = !sanitized.visible_text.is_empty();
-                            if persisted {
-                                session.history.append(&sanitized.visible_text);
-                            }
-                            let seq = session.advance_sequence();
-                            // Publish while still holding `sessions` so delivery order strictly
-                            // matches sequence order relative to concurrent `clear` / `exit`.
-                            manager.publish_event(TerminalEvent::Output {
-                                thread_id: session.thread_id.clone(),
-                                terminal_id: session.terminal_id.clone(),
-                                sequence: seq,
-                                data,
-                            });
-                            persisted
-                        };
-                        if should_persist {
-                            manager.queue_persist(key.clone());
-                        }
-                    }
-                    PtyEvent::Exit {
-                        exit_code,
-                        exit_signal,
-                    } => {
-                        {
-                            let mut sessions = manager.sessions.lock_unpoisoned();
-                            let Some(session) = sessions.get_mut(&key) else {
-                                return;
-                            };
-                            if session.process_instance_id != instance_id
-                                || session.status != SessionStatus::Running
-                            {
-                                return;
-                            }
-                            session.pty = None;
-                            session.pid = None;
-                            session.has_running_subprocess = false;
-                            session.child_command_label = None;
-                            session.status = SessionStatus::Exited;
-                            session.pending_history_control_sequence.clear();
-                            session.exit_code = exit_code;
-                            session.exit_signal = exit_signal;
-                            let seq = session.advance_sequence();
-                            manager.publish_event(TerminalEvent::Exited {
-                                thread_id: session.thread_id.clone(),
-                                terminal_id: session.terminal_id.clone(),
-                                sequence: seq,
-                                exit_code,
-                                exit_signal,
-                            });
-                        }
-                        manager.release_paste(instance_id).await;
-                        manager
-                            .ports
-                            .unregister_terminal(&key.thread_id, &key.terminal_id);
-                        manager.evict_inactive_sessions_if_needed();
-                        return;
-                    }
                 }
             }
+        }
+    }
+
+    /// Adds output to the history and publishes it. Returns whether the history gained visible
+    /// text, or `None` once the session no longer runs this process.
+    fn record_output(&self, key: &SessionKey, instance_id: u64, data: String) -> Option<bool> {
+        let mut sessions = self.sessions.lock_unpoisoned();
+        let session = sessions
+            .get_mut(key)
+            .filter(|s| s.runs_instance(instance_id))?;
+        let sanitized = sanitize_history_chunk(&session.pending_history_control_sequence, &data);
+        session.pending_history_control_sequence = sanitized.pending_control_sequence;
+        let persisted = !sanitized.visible_text.is_empty();
+        if persisted {
+            session.history.append(&sanitized.visible_text);
+        }
+        let seq = session.advance_sequence();
+        // Publish while still holding `sessions` so delivery order strictly
+        // matches sequence order relative to concurrent `clear` / `exit`.
+        self.publish_event(TerminalEvent::Output {
+            thread_id: session.thread_id.clone(),
+            terminal_id: session.terminal_id.clone(),
+            sequence: seq,
+            data,
         });
+        Some(persisted)
+    }
+
+    /// Marks the session exited when its current process ends.
+    async fn record_exit(
+        &self,
+        key: &SessionKey,
+        instance_id: u64,
+        exit_code: Option<i64>,
+        exit_signal: Option<i64>,
+    ) {
+        {
+            let mut sessions = self.sessions.lock_unpoisoned();
+            let Some(session) = sessions
+                .get_mut(key)
+                .filter(|s| s.runs_instance(instance_id))
+            else {
+                return;
+            };
+            session.detach_process(SessionStatus::Exited);
+            session.pending_history_control_sequence.clear();
+            session.exit_code = exit_code;
+            session.exit_signal = exit_signal;
+            let seq = session.advance_sequence();
+            self.publish_event(TerminalEvent::Exited {
+                thread_id: session.thread_id.clone(),
+                terminal_id: session.terminal_id.clone(),
+                sequence: seq,
+                exit_code,
+                exit_signal,
+            });
+        }
+        self.release_paste(instance_id).await;
+        self.ports
+            .unregister_terminal(&key.thread_id, &key.terminal_id);
+        self.evict_inactive_sessions_if_needed();
     }
 
     pub(super) async fn stop_process(&self, key: &SessionKey) {
@@ -272,10 +287,7 @@ impl TerminalManager {
                 return;
             };
             let instance_id = session.process_instance_id;
-            session.pid = None;
-            session.has_running_subprocess = false;
-            session.child_command_label = None;
-            session.status = SessionStatus::Exited;
+            session.detach_process(SessionStatus::Exited);
             session.pending_history_control_sequence.clear();
             session.updated_at = now_iso();
             (pty, instance_id)
@@ -286,13 +298,7 @@ impl TerminalManager {
         pty.cancel_writes();
         self.ports
             .unregister_terminal(&key.thread_id, &key.terminal_id);
-        let exited = pty.exited_receiver();
-        let pid = pty.pid;
-        let thread_id = key.thread_id.clone();
-        let terminal_id = key.terminal_id.clone();
-        tokio::spawn(async move {
-            escalate_kill(pid, exited, &thread_id, &terminal_id).await;
-        });
+        kill_in_background(&pty, key);
         self.release_paste(instance_id).await;
     }
 

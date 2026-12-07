@@ -3,14 +3,16 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use tokio::sync::OwnedMutexGuard;
 
 use crate::util::LockExt;
 use crate::viewers::Grid;
 
-use super::{
-    TerminalManager, error::TerminalError, input::AttachInput, input::OpenInput,
-    session::SessionKey, session::SessionStatus, streams::AttachStream,
-};
+use super::TerminalManager;
+use super::error::TerminalError;
+use super::input::{AttachInput, OpenInput};
+use super::session::{SessionKey, SessionStatus};
+use super::streams::AttachStream;
 
 pub(super) fn apply_attach_snapshot_retention(
     mut snapshot: Value,
@@ -73,7 +75,7 @@ impl TerminalManager {
         // Register viewer and subscriber under a cancellation-safe guard so dropping this future
         // mid-flight releases both instead of leaving a phantom viewer grid behind.
         self.retain_viewer(&viewer_key, viewer_id, grid);
-        let (sub_id, mut raw_rx) = self.register_raw_subscriber();
+        let (sub_id, raw_rx) = self.register_raw_subscriber();
         let mut attach_guard = AttachGuard {
             manager: self.clone(),
             sub_id,
@@ -84,127 +86,44 @@ impl TerminalManager {
             armed: true,
         };
         let (initial_snapshot, _thread_guard) = self.attach_locked_inner(&input, guard).await?;
-
-        let initial_seq = initial_snapshot
-            .as_ref()
-            .and_then(|s| s.get("sequence"))
-            .and_then(Value::as_u64);
-        let mut pre_queued = Vec::new();
-        while let Ok(ev) = raw_rx.try_recv() {
-            if ev.thread_id() == input.thread_id
-                && ev.terminal_id() == input.terminal_id
-                && initial_seq.is_none_or(|seq| ev.sequence() > seq)
-            {
-                pre_queued.push(ev);
-            }
-        }
-
         let stream = self.open_stream_subscription(
             sub_id,
-            pre_queued,
             raw_rx,
             input.thread_id,
             input.terminal_id,
             initial_snapshot,
-            Some(viewer_key),
-            Some(viewer_id.to_owned()),
+            Some((viewer_key, viewer_id.to_owned())),
         );
         attach_guard.armed = false;
         Ok(stream)
     }
 
-    pub(super) async fn attach_locked_inner(
+    async fn attach_locked_inner(
         self: &Arc<Self>,
         input: &AttachInput,
-        guard: tokio::sync::OwnedMutexGuard<()>,
-    ) -> Result<(Option<Value>, tokio::sync::OwnedMutexGuard<()>), TerminalError> {
+        guard: OwnedMutexGuard<()>,
+    ) -> Result<(Option<Value>, OwnedMutexGuard<()>), TerminalError> {
         let key = SessionKey::new(&input.thread_id, &input.terminal_id);
-        let existing_info = {
-            let sessions = self.sessions.lock_unpoisoned();
-            sessions.get(&key).map(|s| {
-                (
-                    s.pty.is_some(),
-                    s.status,
-                    s.cols,
-                    s.rows,
-                    s.snapshot(input.supports_snapshot_sequence_state),
-                )
-            })
-        };
-
-        if existing_info.is_none() {
-            let closed = self.closed_keys.lock_unpoisoned().contains(&key);
-            if input.resume && closed {
+        let existing = self.sessions.lock_unpoisoned().get(&key).map(|s| {
+            (
+                s.pty.is_some(),
+                s.status,
+                s.snapshot(input.supports_snapshot_sequence_state),
+            )
+        });
+        let Some((has_pty, status, snap)) = existing else {
+            if input.resume && self.closed_keys.lock_unpoisoned().contains(&key) {
                 return Ok((None, guard));
             }
-            let Some(cwd) = input.cwd.clone() else {
-                return Err(TerminalError::SessionLookup {
-                    thread_id: input.thread_id.clone(),
-                    terminal_id: input.terminal_id.clone(),
-                });
-            };
-            let env =
-                self.resolve_launch_env(input.provider_instance_id.as_deref(), input.env.clone())?;
-            let (snap, guard) = self
-                .open_locked_detached(
-                    OpenInput {
-                        thread_id: input.thread_id.clone(),
-                        terminal_id: input.terminal_id.clone(),
-                        cwd,
-                        worktree_path: input.worktree_path.clone(),
-                        cols: input.cols,
-                        rows: input.rows,
-                        env,
-                        provider_instance_id: input.provider_instance_id.clone(),
-                        stop_on_settle: input.stop_on_settle.unwrap_or(false),
-                    },
-                    input.supports_snapshot_sequence_state,
-                    guard,
-                )
-                .await?;
-            return Ok((
-                Some(apply_attach_snapshot_retention(
-                    snap,
-                    input.max_history_bytes,
-                    input.supports_snapshot_sequence_state,
-                )),
-                guard,
-            ));
-        }
-
-        let (has_pty, status, _, _, snap) = existing_info.unwrap();
+            let cwd = input.cwd.clone().ok_or_else(|| key.lookup_error())?;
+            return self.open_for_attach(input, cwd, guard).await;
+        };
         if !input.resume
             && !has_pty
-            && let Some(cwd) = input.cwd.clone()
             && input.restart_if_not_running
+            && let Some(cwd) = input.cwd.clone()
         {
-            let env =
-                self.resolve_launch_env(input.provider_instance_id.as_deref(), input.env.clone())?;
-            let (snap, guard) = self
-                .open_locked_detached(
-                    OpenInput {
-                        thread_id: input.thread_id.clone(),
-                        terminal_id: input.terminal_id.clone(),
-                        cwd,
-                        worktree_path: input.worktree_path.clone(),
-                        cols: input.cols,
-                        rows: input.rows,
-                        env,
-                        provider_instance_id: input.provider_instance_id.clone(),
-                        stop_on_settle: input.stop_on_settle.unwrap_or(false),
-                    },
-                    input.supports_snapshot_sequence_state,
-                    guard,
-                )
-                .await?;
-            return Ok((
-                Some(apply_attach_snapshot_retention(
-                    snap,
-                    input.max_history_bytes,
-                    input.supports_snapshot_sequence_state,
-                )),
-                guard,
-            ));
+            return self.open_for_attach(input, cwd, guard).await;
         }
 
         let snap = if has_pty && status == SessionStatus::Running {
@@ -217,14 +136,43 @@ impl TerminalManager {
         } else {
             snap
         };
+        Ok((Some(input.retained_snapshot(snap)), guard))
+    }
 
-        Ok((
-            Some(apply_attach_snapshot_retention(
-                snap,
-                input.max_history_bytes,
-                input.supports_snapshot_sequence_state,
-            )),
-            guard,
-        ))
+    /// Opens or restarts the session an attach asked for, keeping the thread lock.
+    async fn open_for_attach(
+        self: &Arc<Self>,
+        input: &AttachInput,
+        cwd: String,
+        guard: OwnedMutexGuard<()>,
+    ) -> Result<(Option<Value>, OwnedMutexGuard<()>), TerminalError> {
+        let env =
+            self.resolve_launch_env(input.provider_instance_id.as_deref(), input.env.clone())?;
+        let open = OpenInput {
+            thread_id: input.thread_id.clone(),
+            terminal_id: input.terminal_id.clone(),
+            cwd,
+            worktree_path: input.worktree_path.clone(),
+            cols: input.cols,
+            rows: input.rows,
+            env,
+            provider_instance_id: input.provider_instance_id.clone(),
+            stop_on_settle: input.stop_on_settle.unwrap_or(false),
+        };
+        let (snap, guard) = self
+            .open_locked_detached(open, input.supports_snapshot_sequence_state, guard)
+            .await?;
+        Ok((Some(input.retained_snapshot(snap)), guard))
+    }
+}
+
+impl AttachInput {
+    /// The snapshot cut down to the history this attach asked for.
+    fn retained_snapshot(&self, snapshot: Value) -> Value {
+        apply_attach_snapshot_retention(
+            snapshot,
+            self.max_history_bytes,
+            self.supports_snapshot_sequence_state,
+        )
     }
 }

@@ -2,14 +2,16 @@
 
 use std::sync::Arc;
 
-use crate::process::{escalate_kill, inspect_terminal_subprocess, snapshot_process_table};
+use crate::process::{escalate_kill, inspect_terminal_subprocess};
 use crate::pty::PtyHandle;
 use crate::util::LockExt;
 
-use super::{
-    TerminalManager, error::TerminalError, event::TerminalEvent, input::ClearInput,
-    input::CloseInput, session::SessionKey, session::SessionStatus,
-};
+use super::TerminalManager;
+use super::error::TerminalError;
+use super::event::TerminalEvent;
+use super::input::{ClearInput, CloseInput};
+use super::session::SessionKey;
+use super::subprocess::process_table;
 
 impl TerminalManager {
     pub async fn clear(self: &Arc<Self>, input: ClearInput) -> Result<(), TerminalError> {
@@ -19,10 +21,7 @@ impl TerminalManager {
         {
             let mut sessions = self.sessions.lock_unpoisoned();
             let Some(session) = sessions.get_mut(&key) else {
-                return Err(TerminalError::SessionLookup {
-                    thread_id: input.thread_id,
-                    terminal_id: input.terminal_id,
-                });
+                return Err(key.lookup_error());
             };
             session.history.clear();
             let seq = session.advance_sequence();
@@ -71,12 +70,7 @@ impl TerminalManager {
         Ok(())
     }
 
-    pub(super) async fn close_session(
-        &self,
-        thread_id: &str,
-        terminal_id: &str,
-        delete_history: bool,
-    ) {
+    async fn close_session(&self, thread_id: &str, terminal_id: &str, delete_history: bool) {
         let key = SessionKey::new(thread_id, terminal_id);
         let closed_seq = self
             .sessions
@@ -112,46 +106,26 @@ impl TerminalManager {
     pub async fn close_idle(self: &Arc<Self>, thread_id: &str, terminal_id: Option<&str>) {
         let lock = self.thread_lock(thread_id);
         let _guard = lock.lock().await;
-        let running: Vec<(String, u32, Option<String>, u64)> = {
-            self.sessions
-                .lock_unpoisoned()
-                .values()
-                .filter_map(|s| {
-                    if s.thread_id == thread_id
-                        && s.status == SessionStatus::Running
-                        && let Some(pid) = s.pid
-                        && terminal_id.is_none_or(|id| id == s.terminal_id)
-                    {
-                        Some((
-                            s.terminal_id.clone(),
-                            pid,
-                            s.shell.clone(),
-                            s.activity_mark(),
-                        ))
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        };
+        let running = self.running_processes(|s| {
+            s.thread_id == thread_id && terminal_id.is_none_or(|id| id == s.terminal_id)
+        });
         if running.is_empty() {
             return;
         }
-        let Ok(table) = tokio::task::spawn_blocking(snapshot_process_table)
-            .await
-            .unwrap_or_else(|e| Err(anyhow::anyhow!(e)))
-        else {
+        let Some(table) = process_table().await else {
             return;
         };
-        for (term_id, pid, shell, mark) in running {
-            let res = inspect_terminal_subprocess(&table, pid, shell.as_deref()).await;
+        for process in running {
+            let res =
+                inspect_terminal_subprocess(&table, process.pid, process.shell.as_deref()).await;
             let same_mark = self
                 .sessions
                 .lock_unpoisoned()
-                .get(&SessionKey::new(thread_id, &term_id))
-                .is_some_and(|s| s.activity_mark() == mark);
+                .get(&process.key)
+                .is_some_and(|s| s.activity_mark() == process.mark);
             if !res.has_running_subprocess && same_mark {
-                self.close_session(thread_id, &term_id, false).await;
+                self.close_session(thread_id, &process.key.terminal_id, false)
+                    .await;
             }
         }
     }

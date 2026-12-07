@@ -1,21 +1,26 @@
 //! Writes, including split and bracketed pastes and their idle timeout.
 
-use std::sync::Arc;
-use std::time::Duration;
-use std::time::Instant;
+use std::future::Future;
+use std::ops::Deref;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
+use crate::pty::PtyHandle;
 use crate::util::{LockExt, utf8_tail};
 
-use super::{
-    TerminalManager, error::TerminalError, input::WriteInput, input::WritePhase,
-    session::SessionKey, session::SessionStatus,
-};
+use super::TerminalManager;
+use super::error::TerminalError;
+use super::input::{WriteInput, WritePhase};
+use super::session::{SessionKey, SessionStatus};
 
 const BRACKETED_PASTE_END: &str = "\x1b[201~";
 const BRACKETED_PASTE_START: &str = "\x1b[200~";
 const PASTE_IDLE_TIMEOUT: Duration = Duration::from_millis(15_000);
+
+/// The split write one process is taking, shared by its writes and its idle timeout.
+pub(super) type PasteSlot = Arc<tokio::sync::Mutex<Option<ActivePaste>>>;
 
 pub(super) struct ActivePaste {
     pub(super) owner: String,
@@ -25,19 +30,86 @@ pub(super) struct ActivePaste {
     pub(super) finished: Arc<Notify>,
 }
 
+impl ActivePaste {
+    /// Ends the paste in `slot`, if any, and wakes the writes waiting for it.
+    fn finish(slot: &mut Option<Self>) {
+        if let Some(paste) = slot.take() {
+            paste.finished.notify_waiters();
+        }
+    }
+}
+
 /// The tail of a paste that could begin the closing marker split across writes.
-pub(super) fn paste_end_overlap(data: &str) -> &str {
+fn paste_end_overlap(data: &str) -> &str {
     utf8_tail(data, BRACKETED_PASTE_END.len() - 1)
+}
+
+/// Waits until the paste `guard` holds finishes. It registers while the slot is still locked,
+/// so a `notify_waiters()` between unlocking and awaiting cannot be missed.
+async fn wait_for_paste(guard: impl Deref<Target = Option<ActivePaste>>) {
+    let Some(active) = guard.as_ref() else {
+        return;
+    };
+    let notify = active.finished.clone();
+    let notified = notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    drop(guard);
+    notified.await;
+}
+
+/// Writes one request's data to its PTY and counts each write as terminal input.
+struct PtyWriter<'a> {
+    manager: &'a TerminalManager,
+    key: &'a SessionKey,
+    pty: &'a Arc<PtyHandle>,
+}
+
+impl PtyWriter<'_> {
+    fn error(&self, cause: impl Into<String>) -> TerminalError {
+        TerminalError::Write {
+            thread_id: self.key.thread_id.clone(),
+            terminal_id: self.key.terminal_id.clone(),
+            terminal_pid: self.pty.pid,
+            cause: cause.into(),
+        }
+    }
+
+    /// Counts the input now and returns the write, which owns what it needs so it can outlive
+    /// the request.
+    fn write(
+        &self,
+        data: &str,
+        binary: bool,
+    ) -> impl Future<Output = Result<(), TerminalError>> + Send + use<> {
+        if let Some(session) = self.manager.sessions.lock_unpoisoned().get_mut(self.key) {
+            session.input_count += 1;
+        }
+        let bytes: Vec<u8> = if binary {
+            data.encode_utf16().map(|u| (u & 0xff) as u8).collect()
+        } else {
+            data.as_bytes().to_vec()
+        };
+        let pty = self.pty.clone();
+        let key = self.key.clone();
+        async move {
+            pty.write_bytes(bytes)
+                .await
+                .map_err(|e| TerminalError::Write {
+                    thread_id: key.thread_id,
+                    terminal_id: key.terminal_id,
+                    terminal_pid: pty.pid,
+                    cause: e.to_string(),
+                })
+        }
+    }
 }
 
 impl TerminalManager {
     pub(super) async fn release_paste(&self, instance_id: u64) {
-        let lock = self.active_pastes.lock_unpoisoned().remove(&instance_id);
-        if let Some(lock) = lock {
-            let mut guard = lock.lock().await;
-            if let Some(paste) = guard.take() {
-                paste.finished.notify_waiters();
-            }
+        let slot = self.active_pastes.lock_unpoisoned().remove(&instance_id);
+        if let Some(slot) = slot {
+            ActivePaste::finish(&mut *slot.lock().await);
         }
     }
 
@@ -49,267 +121,147 @@ impl TerminalManager {
         let key = SessionKey::new(&input.thread_id, &input.terminal_id);
         let phase = input.bracketed_paste.or(input.plain_write);
         let bracketed = input.bracketed_paste.is_some();
-
-        let (pty, pid, instance_id) = {
-            let sessions = self.sessions.lock_unpoisoned();
-            let Some(session) = sessions.get(&key) else {
-                return Err(if input.expected_pid.is_some() {
-                    TerminalError::ProcessChanged
-                } else {
-                    TerminalError::SessionLookup {
-                        thread_id: input.thread_id,
-                        terminal_id: input.terminal_id,
-                    }
-                });
-            };
-            if let Some(expected) = input.expected_pid
-                && (session.pid != Some(expected) || session.status != SessionStatus::Running)
-            {
-                return Err(TerminalError::ProcessChanged);
-            }
-            let Some(pty) = session.pty.as_ref() else {
-                if session.status == SessionStatus::Exited {
-                    return Ok(());
-                }
-                return Err(TerminalError::NotRunning {
-                    thread_id: input.thread_id,
-                    terminal_id: input.terminal_id,
-                });
-            };
-            if session.status != SessionStatus::Running {
-                if session.status == SessionStatus::Exited {
-                    return Ok(());
-                }
-                return Err(TerminalError::NotRunning {
-                    thread_id: input.thread_id,
-                    terminal_id: input.terminal_id,
-                });
-            }
-            (pty.clone(), pty.pid, session.process_instance_id)
+        let Some((pty, instance_id)) = self.write_target(&key, input.expected_pid)? else {
+            return Ok(());
         };
-
         if input.reply && !self.accepts_query_reply(&key.viewer_key(), viewer_id) {
             return Ok(());
         }
-
-        let write_err = |cause: String| TerminalError::Write {
-            thread_id: input.thread_id.clone(),
-            terminal_id: input.terminal_id.clone(),
-            terminal_pid: pid,
-            cause,
+        let writer = PtyWriter {
+            manager: self,
+            key: &key,
+            pty: &pty,
         };
-
         if phase.is_some()
             && (viewer_id.is_none()
                 || input.binary
                 || input.reply
                 || (input.bracketed_paste.is_some() && input.plain_write.is_some()))
         {
-            return Err(write_err("Invalid split terminal write".to_owned()));
+            return Err(writer.error("Invalid split terminal write"));
         }
-
-        let write_data = |data: &str, binary: bool| {
-            {
-                let mut sessions = self.sessions.lock_unpoisoned();
-                if let Some(s) = sessions.get_mut(&key) {
-                    s.input_count += 1;
-                }
-            }
-            let bytes: Vec<u8> = if binary {
-                data.encode_utf16().map(|u| (u & 0xff) as u8).collect()
-            } else {
-                data.as_bytes().to_vec()
-            };
-            let pty = pty.clone();
-            let thread_id = input.thread_id.clone();
-            let terminal_id = input.terminal_id.clone();
-            async move {
-                pty.write_bytes(bytes)
-                    .await
-                    .map_err(|e| TerminalError::Write {
-                        thread_id,
-                        terminal_id,
-                        terminal_pid: pid,
-                        cause: e.to_string(),
-                    })
-            }
-        };
 
         let Some(phase) = phase else {
             // Wait for any active paste on this process to finish before normal writes.
-            self.wait_active_paste(instance_id, &key, pid).await?;
-            return write_data(&input.data, input.binary).await;
+            self.wait_active_paste(instance_id, &key).await?;
+            return writer.write(&input.data, input.binary).await;
         };
-
         let viewer = viewer_id.expect("checked above");
-        let paste_lock = self
+        let Some(slot) = self
             .active_pastes
             .lock_unpoisoned()
             .get(&instance_id)
-            .cloned();
-        let Some(paste_lock) = paste_lock else {
-            return Err(TerminalError::NotRunning {
-                thread_id: input.thread_id,
-                terminal_id: input.terminal_id,
+            .cloned()
+        else {
+            return Err(key.not_running());
+        };
+        if phase == WritePhase::Start {
+            self.start_paste(&writer, slot, instance_id, viewer, bracketed, &input.data)
+                .await
+        } else {
+            continue_paste(&writer, &slot, viewer, bracketed, phase, &input.data).await
+        }
+    }
+
+    /// The PTY and process instance a write goes to, or `None` when the terminal already
+    /// exited and the write is dropped.
+    fn write_target(
+        &self,
+        key: &SessionKey,
+        expected_pid: Option<u32>,
+    ) -> Result<Option<(Arc<PtyHandle>, u64)>, TerminalError> {
+        let sessions = self.sessions.lock_unpoisoned();
+        let Some(session) = sessions.get(key) else {
+            return Err(if expected_pid.is_some() {
+                TerminalError::ProcessChanged
+            } else {
+                key.lookup_error()
             });
         };
-
-        match phase {
-            WritePhase::Continue | WritePhase::End | WritePhase::Abort => {
-                let mut guard = paste_lock.lock().await;
-                let Some(paste) = guard.as_mut() else {
-                    if phase == WritePhase::Abort {
-                        return Ok(());
-                    }
-                    return Err(write_err(
-                        "Split terminal write is no longer active".to_owned(),
-                    ));
-                };
-                if paste.owner != viewer || paste.bracketed != bracketed {
-                    if phase == WritePhase::Abort {
-                        return Ok(());
-                    }
-                    return Err(write_err(
-                        "Split terminal write is no longer active".to_owned(),
-                    ));
-                }
-                if bracketed
-                    && phase == WritePhase::End
-                    && !format!("{}{}", paste.trailing_data, input.data)
-                        .ends_with(BRACKETED_PASTE_END)
-                {
-                    return Err(write_err("Missing end of bracketed paste".to_owned()));
-                }
-                paste.last_write = Instant::now();
-                if phase == WritePhase::Continue {
-                    write_data(&input.data, false).await?;
-                    let combined = format!("{}{}", paste.trailing_data, input.data);
-                    paste.trailing_data = paste_end_overlap(&combined).to_owned();
-                    return Ok(());
-                }
-                if phase != WritePhase::Abort || bracketed {
-                    let payload = if phase == WritePhase::Abort {
-                        BRACKETED_PASTE_END
-                    } else {
-                        &input.data
-                    };
-                    write_data(payload, false).await?;
-                }
-                if let Some(finished_paste) = guard.take() {
-                    finished_paste.finished.notify_waiters();
-                }
-                Ok(())
-            }
-            WritePhase::Start => {
-                let mut guard = loop {
-                    let guard = paste_lock.clone().lock_owned().await;
-                    match guard.as_ref() {
-                        Some(active) if active.owner == viewer => {
-                            return Err(write_err(
-                                "Split terminal write already active".to_owned(),
-                            ));
-                        }
-                        Some(active) => {
-                            let notify = active.finished.clone();
-                            let notified = notify.notified();
-                            tokio::pin!(notified);
-                            // Register while `paste_lock` is held so `notify_waiters()` cannot fire
-                            // between dropping the lock and starting to await.
-                            notified.as_mut().enable();
-                            drop(guard);
-                            notified.await;
-                        }
-                        None => break guard,
-                    }
-                    let alive = self.sessions.lock_unpoisoned().get(&key).is_some_and(|s| {
-                        s.process_instance_id == instance_id && s.status == SessionStatus::Running
-                    });
-                    if !alive {
-                        return Err(TerminalError::NotRunning {
-                            thread_id: input.thread_id,
-                            terminal_id: input.terminal_id,
-                        });
-                    }
-                };
-                if bracketed && !input.data.starts_with(BRACKETED_PASTE_START) {
-                    return Err(write_err("Missing start of bracketed paste".to_owned()));
-                }
-                // A cancelled request must not leave the opening marker written without an owner
-                // or a timeout to close it, so the write and the paste setup run as one task.
-                let initial_write = write_data(&input.data, false);
-                let trailing_data = paste_end_overlap(&input.data).to_owned();
-                let owner = viewer.to_owned();
-                let manager = Arc::downgrade(self);
-                let paste_lock_clone = paste_lock.clone();
-                let key_clone = key.clone();
-                let pty_clone = pty.clone();
-                let setup = tokio::spawn(async move {
-                    initial_write.await?;
-                    let finished = Arc::new(Notify::new());
-                    *guard = Some(ActivePaste {
-                        owner,
-                        bracketed,
-                        last_write: Instant::now(),
-                        trailing_data,
-                        finished: finished.clone(),
-                    });
-                    drop(guard);
-                    tokio::spawn(async move {
-                        loop {
-                            let sleep_for = {
-                                let guard = paste_lock_clone.lock().await;
-                                let Some(paste) = guard.as_ref() else {
-                                    return;
-                                };
-                                let elapsed = paste.last_write.elapsed();
-                                if elapsed >= PASTE_IDLE_TIMEOUT {
-                                    if paste.bracketed {
-                                        let _ = pty_clone
-                                            .write_bytes(BRACKETED_PASTE_END.as_bytes().to_vec())
-                                            .await;
-                                    }
-                                    break;
-                                }
-                                PASTE_IDLE_TIMEOUT - elapsed
-                            };
-                            tokio::select! {
-                                () = tokio::time::sleep(sleep_for) => {}
-                                () = finished.notified() => return,
-                            }
-                            let Some(manager) = manager.upgrade() else {
-                                return;
-                            };
-                            let still_same = manager
-                                .sessions
-                                .lock_unpoisoned()
-                                .get(&key_clone)
-                                .is_some_and(|s| s.process_instance_id == instance_id);
-                            if !still_same {
-                                return;
-                            }
-                        }
-                        let mut guard = paste_lock_clone.lock().await;
-                        if let Some(paste) = guard.take() {
-                            paste.finished.notify_waiters();
-                        }
-                    });
-                    Ok(())
-                });
-                match setup.await {
-                    Ok(result) => result,
-                    Err(error) => Err(write_err(error.to_string())),
-                }
-            }
+        if let Some(expected) = expected_pid
+            && (session.pid != Some(expected) || session.status != SessionStatus::Running)
+        {
+            return Err(TerminalError::ProcessChanged);
         }
+        match &session.pty {
+            Some(pty) if session.status == SessionStatus::Running => {
+                Ok(Some((pty.clone(), session.process_instance_id)))
+            }
+            _ if session.status == SessionStatus::Exited => Ok(None),
+            _ => Err(key.not_running()),
+        }
+    }
+
+    fn is_running_instance(&self, key: &SessionKey, instance_id: u64) -> bool {
+        self.sessions
+            .lock_unpoisoned()
+            .get(key)
+            .is_some_and(|s| s.runs_instance(instance_id))
+    }
+
+    /// Starts `viewer`'s split write once no other viewer's paste holds the process.
+    async fn start_paste(
+        self: &Arc<Self>,
+        writer: &PtyWriter<'_>,
+        slot: PasteSlot,
+        instance_id: u64,
+        viewer: &str,
+        bracketed: bool,
+        data: &str,
+    ) -> Result<(), TerminalError> {
+        let mut guard = loop {
+            let guard = slot.clone().lock_owned().await;
+            match guard.as_ref() {
+                None => break guard,
+                Some(active) if active.owner == viewer => {
+                    return Err(writer.error("Split terminal write already active"));
+                }
+                Some(_) => wait_for_paste(guard).await,
+            }
+            if !self.is_running_instance(writer.key, instance_id) {
+                return Err(writer.key.not_running());
+            }
+        };
+        if bracketed && !data.starts_with(BRACKETED_PASTE_START) {
+            return Err(writer.error("Missing start of bracketed paste"));
+        }
+        // A cancelled request must not leave the opening marker written without an owner
+        // or a timeout to close it, so the write and the paste setup run as one task.
+        let initial_write = writer.write(data, false);
+        let trailing_data = paste_end_overlap(data).to_owned();
+        let owner = viewer.to_owned();
+        let timeout = IdlePaste {
+            manager: Arc::downgrade(self),
+            slot,
+            key: writer.key.clone(),
+            pty: writer.pty.clone(),
+            instance_id,
+        };
+        let setup = tokio::spawn(async move {
+            initial_write.await?;
+            let finished = Arc::new(Notify::new());
+            *guard = Some(ActivePaste {
+                owner,
+                bracketed,
+                last_write: Instant::now(),
+                trailing_data,
+                finished: finished.clone(),
+            });
+            drop(guard);
+            tokio::spawn(timeout.expire(finished));
+            Ok(())
+        });
+        setup
+            .await
+            .unwrap_or_else(|error| Err(writer.error(error.to_string())))
     }
 
     pub(super) async fn wait_active_paste(
         &self,
         instance_id: u64,
         key: &SessionKey,
-        _pid: u32,
     ) -> Result<(), TerminalError> {
-        let Some(paste_lock) = self
+        let Some(slot) = self
             .active_pastes
             .lock_unpoisoned()
             .get(&instance_id)
@@ -318,27 +270,110 @@ impl TerminalManager {
             return Ok(());
         };
         loop {
-            let guard = paste_lock.lock().await;
-            let Some(active) = guard.as_ref() else {
+            let guard = slot.lock().await;
+            if guard.is_none() {
                 return Ok(());
-            };
-            let notify = active.finished.clone();
-            let notified = notify.notified();
-            tokio::pin!(notified);
-            // Register while `paste_lock` is held so `notify_waiters()` cannot fire
-            // between dropping the lock and starting to await.
-            notified.as_mut().enable();
-            drop(guard);
-            notified.await;
-            let alive = self.sessions.lock_unpoisoned().get(key).is_some_and(|s| {
-                s.process_instance_id == instance_id && s.status == SessionStatus::Running
-            });
-            if !alive {
-                return Err(TerminalError::NotRunning {
-                    thread_id: key.thread_id.clone(),
-                    terminal_id: key.terminal_id.clone(),
-                });
+            }
+            wait_for_paste(guard).await;
+            if !self.is_running_instance(key, instance_id) {
+                return Err(key.not_running());
             }
         }
+    }
+}
+
+/// Continues, ends or aborts the split write `viewer` started.
+async fn continue_paste(
+    writer: &PtyWriter<'_>,
+    slot: &PasteSlot,
+    viewer: &str,
+    bracketed: bool,
+    phase: WritePhase,
+    data: &str,
+) -> Result<(), TerminalError> {
+    let mut guard = slot.lock().await;
+    let Some(paste) = guard
+        .as_mut()
+        .filter(|paste| paste.owner == viewer && paste.bracketed == bracketed)
+    else {
+        if phase == WritePhase::Abort {
+            return Ok(());
+        }
+        return Err(writer.error("Split terminal write is no longer active"));
+    };
+    if bracketed
+        && phase == WritePhase::End
+        && !format!("{}{data}", paste.trailing_data).ends_with(BRACKETED_PASTE_END)
+    {
+        return Err(writer.error("Missing end of bracketed paste"));
+    }
+    paste.last_write = Instant::now();
+    if phase == WritePhase::Continue {
+        writer.write(data, false).await?;
+        paste.trailing_data =
+            paste_end_overlap(&format!("{}{data}", paste.trailing_data)).to_owned();
+        return Ok(());
+    }
+    if phase != WritePhase::Abort || bracketed {
+        let payload = if phase == WritePhase::Abort {
+            BRACKETED_PASTE_END
+        } else {
+            data
+        };
+        writer.write(payload, false).await?;
+    }
+    ActivePaste::finish(&mut guard);
+    Ok(())
+}
+
+/// What a paste's idle timeout needs to close the paste on its process.
+struct IdlePaste {
+    manager: Weak<TerminalManager>,
+    slot: PasteSlot,
+    key: SessionKey,
+    pty: Arc<PtyHandle>,
+    instance_id: u64,
+}
+
+impl IdlePaste {
+    /// Closes a paste whose writer stopped: after `PASTE_IDLE_TIMEOUT` without a write, a
+    /// bracketed paste gets its closing marker and the slot is freed. It stops early when the
+    /// paste finishes or the process is replaced.
+    async fn expire(self, finished: Arc<Notify>) {
+        loop {
+            let sleep_for = {
+                let guard = self.slot.lock().await;
+                let Some(paste) = guard.as_ref() else {
+                    return;
+                };
+                let elapsed = paste.last_write.elapsed();
+                if elapsed >= PASTE_IDLE_TIMEOUT {
+                    if paste.bracketed {
+                        let _ = self
+                            .pty
+                            .write_bytes(BRACKETED_PASTE_END.as_bytes().to_vec())
+                            .await;
+                    }
+                    break;
+                }
+                PASTE_IDLE_TIMEOUT - elapsed
+            };
+            tokio::select! {
+                () = tokio::time::sleep(sleep_for) => {}
+                () = finished.notified() => return,
+            }
+            let Some(manager) = self.manager.upgrade() else {
+                return;
+            };
+            let still_same = manager
+                .sessions
+                .lock_unpoisoned()
+                .get(&self.key)
+                .is_some_and(|s| s.process_instance_id == self.instance_id);
+            if !still_same {
+                return;
+            }
+        }
+        ActivePaste::finish(&mut *self.slot.lock().await);
     }
 }

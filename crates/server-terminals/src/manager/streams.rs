@@ -9,10 +9,11 @@ use tokio::sync::mpsc;
 
 use crate::util::LockExt;
 
-use super::{
-    TerminalManager, error::TerminalError, event::TerminalEvent, input::ObserveInput,
-    session::SessionKey,
-};
+use super::TerminalManager;
+use super::error::TerminalError;
+use super::event::TerminalEvent;
+use super::input::ObserveInput;
+use super::session::SessionKey;
 
 pub struct EventSubscription {
     pub receiver: mpsc::UnboundedReceiver<TerminalEvent>,
@@ -168,10 +169,7 @@ impl TerminalManager {
         }
     }
 
-    pub(super) fn metadata_event_from_terminal_event(
-        &self,
-        event: &TerminalEvent,
-    ) -> Option<Value> {
+    fn metadata_event_from_terminal_event(&self, event: &TerminalEvent) -> Option<Value> {
         match event {
             TerminalEvent::Output { .. } | TerminalEvent::Cleared { .. } => None,
             TerminalEvent::Closed {
@@ -207,37 +205,22 @@ impl TerminalManager {
         let lock = self.thread_lock(&input.thread_id);
         let _guard = lock.lock().await;
         let key = SessionKey::new(&input.thread_id, &input.terminal_id);
-        let (sub_id, mut raw_rx) = self.register_raw_subscriber();
+        let (sub_id, raw_rx) = self.register_raw_subscriber();
         let snapshot = {
             let sessions = self.sessions.lock_unpoisoned();
             let Some(session) = sessions.get(&key) else {
                 drop(sessions);
                 self.remove_subscriber(sub_id);
-                return Err(TerminalError::SessionLookup {
-                    thread_id: input.thread_id,
-                    terminal_id: input.terminal_id,
-                });
+                return Err(key.lookup_error());
             };
             session.snapshot(input.supports_snapshot_sequence_state)
         };
-        let initial_seq = snapshot.get("sequence").and_then(Value::as_u64);
-        let mut pre_queued = Vec::new();
-        while let Ok(ev) = raw_rx.try_recv() {
-            if ev.thread_id() == input.thread_id
-                && ev.terminal_id() == input.terminal_id
-                && initial_seq.is_none_or(|seq| ev.sequence() > seq)
-            {
-                pre_queued.push(ev);
-            }
-        }
         Ok(self.open_stream_subscription(
             sub_id,
-            pre_queued,
             raw_rx,
             input.thread_id,
             input.terminal_id,
             Some(snapshot),
-            None,
             None,
         ))
     }
@@ -265,22 +248,32 @@ impl TerminalManager {
         (sub_id, raw_rx)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Streams `thread_id`/`terminal_id` events after `initial_snapshot` to a subscriber
+    /// registered before the snapshot was taken. `viewer` is the viewer key and id an attach
+    /// releases when the stream drops.
     pub(super) fn open_stream_subscription(
         self: &Arc<Self>,
         sub_id: u64,
-        pre_queued: Vec<TerminalEvent>,
         mut raw_rx: mpsc::UnboundedReceiver<TerminalEvent>,
         thread_id: String,
         terminal_id: String,
         initial_snapshot: Option<Value>,
-        viewer_key: Option<String>,
-        viewer_id: Option<String>,
+        viewer: Option<(String, String)>,
     ) -> AttachStream {
         let initial_seq = initial_snapshot
             .as_ref()
             .and_then(|s| s.get("sequence"))
             .and_then(Value::as_u64);
+        // Events published while the snapshot was taken are already queued.
+        let mut pre_queued = Vec::new();
+        while let Ok(ev) = raw_rx.try_recv() {
+            if ev.thread_id() == thread_id
+                && ev.terminal_id() == terminal_id
+                && initial_seq.is_none_or(|seq| ev.sequence() > seq)
+            {
+                pre_queued.push(ev);
+            }
+        }
         let initial = match initial_snapshot {
             Some(snapshot) => json!({ "type": "snapshot", "snapshot": snapshot }),
             None => json!({ "type": "closed", "threadId": thread_id, "terminalId": terminal_id }),
@@ -307,6 +300,7 @@ impl TerminalManager {
             }
         });
 
+        let (viewer_key, viewer_id) = viewer.unzip();
         AttachStream {
             initial,
             receiver: out_rx,

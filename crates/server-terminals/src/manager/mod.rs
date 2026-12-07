@@ -45,7 +45,7 @@ use crate::store::HistoryStore;
 use crate::util::LockExt;
 use crate::viewers::Viewers;
 
-use self::paste::ActivePaste;
+use self::paste::PasteSlot;
 use self::persist::{PersistCommand, spawn_persist_worker};
 use self::session::{SessionKey, SessionState};
 use self::subprocess::QuietState;
@@ -67,7 +67,7 @@ pub struct TerminalManager {
     subscribers: Mutex<HashMap<u64, mpsc::UnboundedSender<TerminalEvent>>>,
     next_sub_id: AtomicU64,
     next_process_instance_id: AtomicU64,
-    active_pastes: Mutex<HashMap<u64, Arc<tokio::sync::Mutex<Option<ActivePaste>>>>>,
+    active_pastes: Mutex<HashMap<u64, PasteSlot>>,
     persisted_cursors: Mutex<HashMap<SessionKey, PersistenceCursor>>,
     persist_locks: Mutex<HashMap<SessionKey, Arc<Mutex<()>>>>,
     persist_tx: mpsc::UnboundedSender<PersistCommand>,

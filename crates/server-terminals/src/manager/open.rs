@@ -1,25 +1,27 @@
 //! Opening sessions and resolving their launch environment.
 
-use crate::buffer::History;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use crate::buffer::History;
 use crate::process::{home_directory, resolve_provider_instance_env};
 use crate::sanitize::neutralize_inherited_history;
 use crate::util::{LockExt, now_iso};
 
+use super::error::TerminalError;
+use super::input::{OpenInput, ResizeInput};
+use super::session::{SessionKey, SessionState, SessionStatus};
 use super::{
     DEFAULT_HISTORY_BYTE_LIMIT, DEFAULT_HISTORY_LINE_LIMIT, DEFAULT_SNAPSHOT_HISTORY_BYTES,
-    TerminalManager, error::TerminalError, input::OpenInput, input::ResizeInput,
-    session::SessionKey, session::SessionState, session::SessionStatus,
+    TerminalManager,
 };
 
 const DEFAULT_OPEN_ROWS: u16 = 30;
 const DEFAULT_OPEN_COLS: u16 = 120;
 
-pub(super) async fn assert_valid_cwd(cwd: &str) -> Result<(), TerminalError> {
+async fn assert_valid_cwd(cwd: &str) -> Result<(), TerminalError> {
     let owned = cwd.to_owned();
     let meta = tokio::task::spawn_blocking(move || std::fs::metadata(&owned))
         .await
@@ -47,7 +49,7 @@ pub(super) async fn assert_valid_cwd(cwd: &str) -> Result<(), TerminalError> {
     Ok(())
 }
 
-pub(super) fn normalize_runtime_env(
+fn normalize_runtime_env(
     env: Option<BTreeMap<String, String>>,
 ) -> Option<BTreeMap<String, String>> {
     env.filter(|e| !e.is_empty())
@@ -100,24 +102,12 @@ impl TerminalManager {
         let key = SessionKey::new(thread_id, terminal_id);
         let sessions = self.sessions.lock_unpoisoned();
         let Some(session) = sessions.get(&key) else {
-            return Err(TerminalError::SessionLookup {
-                thread_id: thread_id.to_owned(),
-                terminal_id: terminal_id.to_owned(),
-            });
+            return Err(key.lookup_error());
         };
         if session.status != SessionStatus::Running {
-            return Err(TerminalError::NotRunning {
-                thread_id: thread_id.to_owned(),
-                terminal_id: terminal_id.to_owned(),
-            });
+            return Err(key.not_running());
         }
-        session
-            .shell
-            .clone()
-            .ok_or_else(|| TerminalError::NotRunning {
-                thread_id: thread_id.to_owned(),
-                terminal_id: terminal_id.to_owned(),
-            })
+        session.shell.clone().ok_or_else(|| key.not_running())
     }
 
     pub(super) async fn open_locked_detached(
@@ -150,7 +140,7 @@ impl TerminalManager {
         }
     }
 
-    pub(super) async fn open_locked(
+    async fn open_locked(
         self: &Arc<Self>,
         input: OpenInput,
         supports_snapshot_sequence_state: bool,

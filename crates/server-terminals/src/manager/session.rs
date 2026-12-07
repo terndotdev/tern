@@ -10,6 +10,10 @@ use crate::buffer::History;
 use crate::pty::PtyHandle;
 use crate::sanitize::{snapshot_history, wire_label};
 use crate::util::now_iso;
+use crate::viewers::Grid;
+
+use super::error::TerminalError;
+use super::event::TerminalEvent;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +40,20 @@ impl SessionKey {
 
     pub(super) fn viewer_key(&self) -> String {
         format!("{}\0{}", self.thread_id, self.terminal_id)
+    }
+
+    pub(super) fn lookup_error(&self) -> TerminalError {
+        TerminalError::SessionLookup {
+            thread_id: self.thread_id.clone(),
+            terminal_id: self.terminal_id.clone(),
+        }
+    }
+
+    pub(super) fn not_running(&self) -> TerminalError {
+        TerminalError::NotRunning {
+            thread_id: self.thread_id.clone(),
+            terminal_id: self.terminal_id.clone(),
+        }
     }
 }
 
@@ -74,6 +92,25 @@ impl SessionState {
         )
     }
 
+    /// Whether the session is still running process `instance_id`.
+    pub(super) fn runs_instance(&self, instance_id: u64) -> bool {
+        self.process_instance_id == instance_id && self.status == SessionStatus::Running
+    }
+
+    /// Whether the session is still running process `instance_id` as `pid`.
+    pub(super) fn runs(&self, pid: u32, instance_id: u64) -> bool {
+        self.runs_instance(instance_id) && self.pid == Some(pid)
+    }
+
+    /// Forgets the session's process once it stopped, leaving the session in `status`.
+    pub(super) fn detach_process(&mut self, status: SessionStatus) {
+        self.status = status;
+        self.pty = None;
+        self.pid = None;
+        self.has_running_subprocess = false;
+        self.child_command_label = None;
+    }
+
     pub(super) fn activity_mark(&self) -> u64 {
         self.event_sequence + self.input_count
     }
@@ -82,6 +119,21 @@ impl SessionState {
         self.event_sequence += 1;
         self.updated_at = now_iso();
         self.event_sequence
+    }
+
+    /// Advances the sequence for an activity change and returns its event. `grid` is the new
+    /// size when the change is a resize.
+    pub(super) fn activity_event(&mut self, grid: Option<Grid>) -> TerminalEvent {
+        let sequence = self.advance_sequence();
+        TerminalEvent::Activity {
+            thread_id: self.thread_id.clone(),
+            terminal_id: self.terminal_id.clone(),
+            sequence,
+            has_running_subprocess: self.has_running_subprocess,
+            label: self.label(),
+            cols: grid.map(|g| g.cols),
+            rows: grid.map(|g| g.rows),
+        }
     }
 
     pub(super) fn snapshot(&self, supports_snapshot_sequence_state: bool) -> Value {
