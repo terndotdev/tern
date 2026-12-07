@@ -1,0 +1,148 @@
+//! Terminal session manager: PTY lifecycle, per-viewer grid/reply ownership, history
+//! persistence, subprocess polling, and event/metadata streams.
+//!
+//! Ported from `upstream/apps/server/src/terminal/Manager.ts` and `OutputProtocol.ts`.
+
+mod attach;
+mod close;
+mod error;
+mod event;
+mod grid;
+mod input;
+mod lifecycle;
+mod open;
+mod paste;
+mod persist;
+mod session;
+mod streams;
+mod subprocess;
+#[cfg(test)]
+mod tests;
+
+pub use error::TerminalError;
+pub use event::TerminalEvent;
+pub use input::{
+    AttachInput, ClearInput, CloseInput, ObserveInput, OpenInput, ResizeInput, WriteInput,
+    WritePhase, decode_attach_input, decode_clear_input, decode_close_input, decode_observe_input,
+    decode_open_input, decode_resize_input, decode_write_input, is_valid_env_key,
+};
+pub use session::SessionStatus;
+pub use streams::{AttachStream, EventSubscription, MetadataSubscription};
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{Arc, Mutex};
+
+use tern_server_store::settings::Settings;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::buffer::PersistenceCursor;
+use crate::ports::PortDiscovery;
+use crate::process::current_base_env;
+use crate::store::HistoryStore;
+use crate::util::LockExt;
+use crate::viewers::Viewers;
+
+use self::paste::ActivePaste;
+use self::persist::{PersistCommand, spawn_persist_worker};
+use self::session::{SessionKey, SessionState};
+use self::subprocess::QuietState;
+
+pub const DEFAULT_HISTORY_LINE_LIMIT: usize = 5_000;
+pub const DEFAULT_HISTORY_BYTE_LIMIT: usize = 8 * 1024 * 1024;
+pub const DEFAULT_SNAPSHOT_HISTORY_BYTES: usize = 512 * 1024;
+
+pub struct TerminalManager {
+    history_store: Arc<HistoryStore>,
+    settings: Option<Arc<Settings>>,
+    ports: Arc<PortDiscovery>,
+    manager_id: String,
+    app_version: String,
+    sessions: Mutex<HashMap<SessionKey, SessionState>>,
+    closed_keys: Mutex<HashSet<SessionKey>>,
+    viewers: Mutex<HashMap<String, Viewers>>,
+    thread_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    subscribers: Mutex<HashMap<u64, mpsc::UnboundedSender<TerminalEvent>>>,
+    next_sub_id: AtomicU64,
+    next_process_instance_id: AtomicU64,
+    active_pastes: Mutex<HashMap<u64, Arc<tokio::sync::Mutex<Option<ActivePaste>>>>>,
+    persisted_cursors: Mutex<HashMap<SessionKey, PersistenceCursor>>,
+    persist_locks: Mutex<HashMap<SessionKey, Arc<Mutex<()>>>>,
+    persist_tx: mpsc::UnboundedSender<PersistCommand>,
+    persist_rx: Mutex<Option<mpsc::UnboundedReceiver<PersistCommand>>>,
+    self_weak: std::sync::OnceLock<std::sync::Weak<Self>>,
+    poll_started: AtomicBool,
+    quiet_sessions: Mutex<HashMap<SessionKey, QuietState>>,
+    base_env: BTreeMap<String, String>,
+}
+
+impl TerminalManager {
+    pub fn new(
+        logs_dir: impl Into<PathBuf>,
+        settings: Option<Arc<Settings>>,
+        ports: Arc<PortDiscovery>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let history_store = Arc::new(HistoryStore::new(
+            logs_dir,
+            DEFAULT_HISTORY_LINE_LIMIT,
+            DEFAULT_HISTORY_BYTE_LIMIT,
+        )?);
+        let (persist_tx, persist_rx) = mpsc::unbounded_channel();
+        let manager = Arc::new(Self {
+            history_store,
+            settings,
+            ports,
+            manager_id: Uuid::new_v4().to_string(),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            sessions: Mutex::default(),
+            closed_keys: Mutex::default(),
+            viewers: Mutex::default(),
+            thread_locks: Mutex::default(),
+            subscribers: Mutex::default(),
+            next_sub_id: AtomicU64::new(1),
+            next_process_instance_id: AtomicU64::new(1),
+            active_pastes: Mutex::default(),
+            persisted_cursors: Mutex::default(),
+            persist_locks: Mutex::default(),
+            persist_tx,
+            persist_rx: Mutex::new(Some(persist_rx)),
+            self_weak: std::sync::OnceLock::new(),
+            poll_started: AtomicBool::new(false),
+            quiet_sessions: Mutex::default(),
+            base_env: current_base_env(),
+        });
+        let _ = manager.self_weak.set(Arc::downgrade(&manager));
+        manager.ensure_workers_started();
+        Ok(manager)
+    }
+
+    fn ensure_workers_started(&self) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        if let Some(rx) = self.persist_rx.lock_unpoisoned().take()
+            && let Some(weak) = self.self_weak.get()
+        {
+            spawn_persist_worker(weak.clone(), rx);
+        }
+        if let Some(weak) = self.self_weak.get()
+            && let Some(manager) = weak.upgrade()
+        {
+            manager.ensure_subprocess_poll_loop();
+        }
+    }
+
+    pub fn ports(&self) -> &Arc<PortDiscovery> {
+        &self.ports
+    }
+
+    fn thread_lock(&self, thread_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.thread_locks
+            .lock_unpoisoned()
+            .entry(thread_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+}
