@@ -8297,11 +8297,25 @@ name = "tern-server-terminals"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "encoding_rs",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jiff",
+ "nix 0.32.0",
  "portable-pty",
+ "regex",
+ "serde",
+ "serde_json",
+ "sysinfo 0.40.5",
  "tempfile",
+ "tern-server-store",
  "tern-server-wire",
+ "tokio",
  "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]
