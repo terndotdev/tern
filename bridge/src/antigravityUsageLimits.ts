@@ -313,7 +313,11 @@ export const probeAgyUsageLimits = Effect.fn("AntigravityUsageLimits.probe")(fun
   readonly executablePath: string;
   readonly env: NodeJS.ProcessEnv;
   readonly timeout?: Duration.Input;
-  readonly profile?: { readonly tokenPath: string; readonly directory?: string };
+  readonly profile?: {
+    readonly tokenPath: string;
+    readonly directory?: string;
+    readonly matchesAccount?: (token: Uint8Array) => boolean;
+  };
 }): Effect.fn.Return<
   ServerProviderUsageLimits,
   never,
@@ -331,6 +335,7 @@ export const probeAgyUsageLimits = Effect.fn("AntigravityUsageLimits.probe")(fun
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const token = yield* fs.readFile(input.profile.tokenPath);
+        if (input.profile.matchesAccount?.(token) === false) return null;
         const home = yield* fs.makeTempDirectoryScoped({
           directory: input.profile.directory,
           prefix: "usage-",
@@ -423,10 +428,12 @@ export const attachAntigravityUsageLimits = Effect.fn(
 )(function* (input: {
   readonly scope: Scope.Scope;
   readonly snapshot: ManagedServerProvider;
+  /** Refreshes externally managed sign-in before the probe and before publishing. */
+  readonly refreshAccount?: Effect.Effect<void>;
   /** Returns the account identity key when signed in, or `null` when usage cannot be read. */
   readonly resolveAccount: (snapshot: ServerProvider) => Effect.Effect<string | null>;
   /** Probes current usage limits for the active Antigravity instance. */
-  readonly probeUsage: () => Effect.Effect<ServerProviderUsageLimits | undefined>;
+  readonly probeUsage: (account: string) => Effect.Effect<ServerProviderUsageLimits | undefined>;
 }): Effect.fn.Return<ManagedServerProvider> {
   const stateRef = yield* Ref.make<UsageState>(EMPTY_USAGE_STATE);
   const changesPubSub = yield* Effect.acquireRelease(
@@ -436,6 +443,14 @@ export const attachAntigravityUsageLimits = Effect.fn(
   const lastPublishedRef = yield* Ref.make<ServerProvider | undefined>(undefined);
   const refreshSemaphore = yield* Semaphore.make(1);
   const refreshQueued = yield* Ref.make<symbol | null>(null);
+  const probeSnapshot = Effect.gen(function* () {
+    const snapshot = yield* input.snapshot.getSnapshot;
+    if (!snapshot.enabled || !snapshot.installed || input.refreshAccount === undefined) {
+      return snapshot;
+    }
+    yield* input.refreshAccount;
+    return yield* input.snapshot.getSnapshot;
+  });
 
   const applyUsageToSnapshot = Effect.fnUntraced(function* (snapshot: ServerProvider) {
     if (!snapshot.enabled || !snapshot.installed || snapshot.auth.status === "unauthenticated") {
@@ -464,7 +479,7 @@ export const attachAntigravityUsageLimits = Effect.fn(
   });
 
   const runProbeOnce = Effect.fn("AntigravityUsageLimits.runProbeOnce")(function* () {
-    const before = yield* input.snapshot.getSnapshot;
+    const before = yield* probeSnapshot;
     if (!before.enabled || !before.installed || before.auth.status === "unauthenticated") {
       yield* Ref.set(stateRef, EMPTY_USAGE_STATE);
       yield* publish(withUsageLimits(before, undefined));
@@ -477,8 +492,8 @@ export const attachAntigravityUsageLimits = Effect.fn(
       return;
     }
     const beforeKey = accountKeyFor(before, beforeAccount);
-    const probed = yield* input.probeUsage();
-    const after = yield* input.snapshot.getSnapshot;
+    const probed = yield* input.probeUsage(beforeAccount);
+    const after = yield* probeSnapshot;
     if (!after.enabled || !after.installed || after.auth.status === "unauthenticated") {
       yield* Ref.set(stateRef, EMPTY_USAGE_STATE);
       yield* publish(withUsageLimits(after, undefined));
@@ -493,6 +508,8 @@ export const attachAntigravityUsageLimits = Effect.fn(
     const afterKey = accountKeyFor(after, afterAccount);
     // Discard if the account switched while the probe subprocess was running.
     if (beforeKey !== undefined && afterKey !== undefined && beforeKey !== afterKey) {
+      yield* Ref.set(stateRef, EMPTY_USAGE_STATE);
+      yield* publish(withUsageLimits(after, undefined));
       return;
     }
     const nextLimits = yield* Ref.modify(stateRef, (state) => {

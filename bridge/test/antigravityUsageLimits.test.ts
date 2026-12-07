@@ -268,13 +268,22 @@ test "$(cat "$token")" = fake-profile-token || exit 2
 printf '%s' "$HOME" > "$HOME_RECORD"
 printf '%s' '{"groups":[{"name":"Gemini","buckets":[{"id":"gemini-5h","remaining_fraction":0.25}]}]}'`,
       );
-      const limits = await Effect.runPromise(
-        probeAgyUsageLimits({
-          executablePath: bin,
-          env: { PATH: "/usr/bin:/bin", HOME: dir, HOME_RECORD: homeRecord },
-          profile: { tokenPath, directory: dir },
-        }).pipe(Effect.provide(NodeServices.layer)),
-      );
+      const probe = (expected: string) =>
+        Effect.runPromise(
+          probeAgyUsageLimits({
+            executablePath: bin,
+            env: { PATH: "/usr/bin:/bin", HOME: dir, HOME_RECORD: homeRecord },
+            profile: {
+              tokenPath,
+              directory: dir,
+              matchesAccount: (token) => Buffer.from(token).toString("utf8") === expected,
+            },
+          }).pipe(Effect.provide(NodeServices.layer)),
+        );
+      const mismatched = await probe("another-account");
+      assert.equal(mismatched.unavailable?.reason, "probeFailed");
+      assert.equal(fs.existsSync(homeRecord), false);
+      const limits = await probe("fake-profile-token");
       assert.equal(limits.windows[0]?.usedPercent, 75);
       const usedHome = fs.readFileSync(homeRecord, "utf8");
       assert.equal(path.dirname(usedHome), dir);
@@ -336,8 +345,10 @@ describe("attachAntigravityUsageLimits", () => {
         Effect.gen(function* () {
           const scope = yield* Scope.Scope;
           const snapshotRef = yield* Ref.make<ServerProvider>(makeSnapshot());
+          const liveSnapshotRef = yield* Ref.make(makeSnapshot());
           const pubsub = yield* PubSub.unbounded<ServerProvider>();
           let probeCalls = 0;
+          let switchDuringProbe: ServerProvider | undefined;
           let nextProbe = parseAgyUsageOutput(
             JSON.stringify({
               groups: [
@@ -362,13 +373,20 @@ describe("attachAntigravityUsageLimits", () => {
           const wrapped = yield* attachAntigravityUsageLimits({
             scope,
             snapshot: base,
+            refreshAccount: Ref.get(liveSnapshotRef).pipe(
+              Effect.flatMap((snapshot) => Ref.set(snapshotRef, snapshot)),
+            ),
             resolveAccount: (snap) =>
               Effect.succeed(
                 snap.auth.status === "authenticated" ? (snap.auth.email ?? "signed-in") : null,
               ),
             probeUsage: () =>
-              Effect.sync(() => {
+              Effect.gen(function* () {
                 probeCalls += 1;
+                if (switchDuringProbe !== undefined) {
+                  yield* Ref.set(liveSnapshotRef, switchDuringProbe);
+                  switchDuringProbe = undefined;
+                }
                 return nextProbe;
               }),
           });
@@ -377,7 +395,9 @@ describe("attachAntigravityUsageLimits", () => {
 
           yield* refresh;
           const first = yield* wrapped.getSnapshot;
-          assert.equal(first.usageLimits?.windows[0]?.usedPercent, 40);
+          assert.ok(first.usageLimits);
+          const aliceUsage = first.usageLimits;
+          assert.equal(aliceUsage.windows[0]?.usedPercent, 40);
           assert.ok(probeCalls >= 1);
 
           // A transient probe failure retains the previous good windows for the same account.
@@ -386,21 +406,36 @@ describe("attachAntigravityUsageLimits", () => {
           const kept = yield* wrapped.getSnapshot;
           assert.equal(kept.usageLimits?.windows[0]?.usedPercent, 40);
 
-          // Switching accounts clears the previous account's limits immediately.
+          // An external account switch is picked up even without a provider refresh.
           const bob = makeSnapshot({
             auth: { status: "authenticated", type: "oauth-personal", email: "bob@example.com" },
           });
-          yield* Ref.set(snapshotRef, bob);
+          yield* Ref.set(liveSnapshotRef, bob);
+          yield* refresh;
           const switched = yield* wrapped.getSnapshot;
-          assert.equal(switched.usageLimits, undefined);
+          assert.equal(switched.auth.email, "bob@example.com");
+          assert.deepEqual(switched.usageLimits?.windows, []);
+
+          // Discard usage from a probe if the account changes before it returns.
+          nextProbe = {
+            ...aliceUsage,
+            windows: aliceUsage.windows.map((window) => ({ ...window, usedPercent: 70 })),
+          };
+          yield* refresh;
+          assert.equal((yield* wrapped.getSnapshot).usageLimits?.windows[0]?.usedPercent, 70);
+          const alice = makeSnapshot();
+          switchDuringProbe = alice;
+          yield* refresh;
+          const switchedDuringProbe = yield* wrapped.getSnapshot;
+          assert.equal(switchedDuringProbe.auth.email, alice.auth.email);
+          assert.equal(switchedDuringProbe.usageLimits, undefined);
 
           // Signing out strips usageLimits.
           const signedOut = makeSnapshot({
             status: "warning",
             auth: { status: "unauthenticated", type: "oauth-personal" },
           });
-          yield* Ref.set(snapshotRef, signedOut);
-          yield* PubSub.publish(pubsub, signedOut);
+          yield* Ref.set(liveSnapshotRef, signedOut);
           yield* refresh;
           const afterSignOut = yield* wrapped.getSnapshot;
           assert.equal(afterSignOut.usageLimits, undefined);

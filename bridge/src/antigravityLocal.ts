@@ -4,6 +4,8 @@
 // `agy acp --login` code paste. When `setupMode` is unset or `"managed"`,
 // everything delegates unchanged to upstream's AntigravityDriver.
 
+import { createHash } from "node:crypto";
+
 import {
   AntigravitySettings,
   ProviderDriverKind,
@@ -104,6 +106,7 @@ export type AntigravityLocalSettings = typeof AntigravityLocalSettings.Type;
 
 interface LocalAuthState {
   readonly authenticated: boolean;
+  readonly accountKey?: string;
   readonly email?: string;
   readonly label?: string;
   readonly tokenPath?: string;
@@ -221,16 +224,21 @@ function parseStoredToken(raw: string): LocalAuthState | null {
   const tokenRecord = token as Record<string, unknown>;
   const nonEmpty = (value: unknown): string | undefined =>
     typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
-  if (!nonEmpty(tokenRecord.refresh_token) && !nonEmpty(tokenRecord.access_token)) {
-    return null;
-  }
+  const credential = nonEmpty(tokenRecord.refresh_token) ?? nonEmpty(tokenRecord.access_token);
+  if (!credential) return null;
   const email = nonEmpty(record.id_token_email);
   const label = nonEmpty(record.tier_display_name) ?? nonEmpty(record.user_tier);
   return {
     authenticated: true,
+    // The CLI can omit the email. Keep an in-memory identity for that login.
+    accountKey: email ?? createHash("sha256").update(credential).digest("hex"),
     ...(email ? { email } : {}),
     ...(label ? { label } : {}),
   };
+}
+
+function matchesUsageAccount(account: string): (token: Uint8Array) => boolean {
+  return (token) => parseStoredToken(Buffer.from(token).toString("utf8"))?.accountKey === account;
 }
 
 /** Reads `agy`'s macOS Keychain entry via `/usr/bin/security`, or its fallback file. */
@@ -761,11 +769,10 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
   const usageSnapshot = yield* attachAntigravityUsageLimits({
     scope: instanceScope,
     snapshot: provider.snapshot,
+    refreshAccount: readAuth.pipe(Effect.tap((auth) => Ref.set(localAuthRef, auth)), Effect.asVoid),
     resolveAccount: () =>
-      Ref.get(localAuthRef).pipe(
-        Effect.map((auth) => (auth.authenticated ? (auth.email ?? "signed-in") : null)),
-      ),
-    probeUsage: () =>
+      Ref.get(localAuthRef).pipe(Effect.map((auth) => auth.accountKey ?? null)),
+    probeUsage: (account) =>
       Effect.gen(function* () {
         const executablePath = yield* resolveExecutable().pipe(
           Effect.orElseSucceed(() => null),
@@ -774,11 +781,14 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
           const checkedAt = DateTime.formatIso(yield* DateTime.now);
           return makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
         }
-        const { tokenPath } = yield* Ref.get(localAuthRef);
+        const { accountKey, tokenPath } = yield* Ref.get(localAuthRef);
+        if (accountKey !== account) return undefined;
         return yield* probeAgyUsageLimits({
           executablePath,
           env: { ...localUsageEnvironment(processEnvironment), HOME: userHome },
-          ...(tokenPath === undefined ? {} : { profile: { tokenPath } }),
+          ...(tokenPath === undefined
+            ? {}
+            : { profile: { tokenPath, matchesAccount: matchesUsageAccount(account) } }),
         }).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -892,11 +902,8 @@ const createManagedAgyInstance = Effect.fn("AntigravityLocal.createManaged")(fun
   const usageSnapshot = yield* attachAntigravityUsageLimits({
     scope: instanceScope,
     snapshot: instance.snapshot,
-    resolveAccount: () =>
-      readManagedAuth.pipe(
-        Effect.map((auth) => (auth?.authenticated ? (auth.email ?? "signed-in") : null)),
-      ),
-    probeUsage: () =>
+    resolveAccount: () => readManagedAuth.pipe(Effect.map((auth) => auth?.accountKey ?? null)),
+    probeUsage: (account) =>
       Effect.gen(function* () {
         const executable = yield* installation
           .resolve(input.config.binaryPath, processEnvironment)
@@ -908,7 +915,11 @@ const createManagedAgyInstance = Effect.fn("AntigravityLocal.createManaged")(fun
         return yield* probeAgyUsageLimits({
           executablePath: executable.executablePath,
           env: managedUsageEnvironment(processEnvironment),
-          profile: { tokenPath: tokenFile, directory: directories.profile },
+          profile: {
+            tokenPath: tokenFile,
+            directory: directories.profile,
+            matchesAccount: matchesUsageAccount(account),
+          },
         }).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
