@@ -311,15 +311,15 @@ fn column_text(cell: &Cell) -> Read<Option<&str>> {
 
 /// `OrchestrationV2ProviderFailure`, as much as `threadErrorSummary` reads.
 #[derive(Debug, Clone, PartialEq)]
-struct Failure {
-    class: Value,
-    message: String,
-    code: Value,
-    reset_at: Value,
+pub(crate) struct Failure {
+    pub(crate) class: Value,
+    pub(crate) message: String,
+    pub(crate) code: Value,
+    pub(crate) reset_at: Value,
 }
 
 /// The `failure` of a stored error item, `None` for another item type.
-fn failure(payload: &str) -> Read<Option<Failure>> {
+pub(crate) fn failure(payload: &str) -> Read<Option<Failure>> {
     let item = exact_json(payload)?;
     let item = item.as_object().ok_or(Unported::Invalid)?;
     if item.get("type").and_then(Value::as_str) != Some("error") {
@@ -357,7 +357,7 @@ fn failure(payload: &str) -> Read<Option<Failure>> {
 
 /// `threadErrorSummary` (`packages/shared/src/orchestrationV2ThreadError.ts`): `lastError`,
 /// `lastErrorClass`, `lastErrorCode`, `usageLimitResetAt`.
-fn error_summary(failure: Option<&Failure>, session_error: Option<&str>) -> [Value; 4] {
+pub(crate) fn error_summary(failure: Option<&Failure>, session_error: Option<&str>) -> [Value; 4] {
     let current = match session_error {
         Some(error) if Some(error) != failure.map(|failure| failure.message.as_str()) => None,
         _ => failure,

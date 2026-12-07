@@ -243,6 +243,8 @@ pub fn message(
         })),
         restart_continuation_of: Some(source_run_id.to_owned()),
         manual_continuation_of: None,
+        usage_limit_continuation_of: None,
+        usage_limit_recovery_request_id: None,
         switch: None,
         fork: None,
         import: None,

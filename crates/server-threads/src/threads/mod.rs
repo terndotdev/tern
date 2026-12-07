@@ -21,6 +21,7 @@ pub mod control;
 pub(crate) mod decide;
 pub(crate) mod effects;
 pub mod launch;
+pub mod limit_recovery;
 mod opens;
 pub mod pull_requests;
 pub mod watches;
@@ -997,7 +998,18 @@ impl Threads {
                 }
             }
         }
-        self.db.write(|transaction| {
+        self.db
+            .write(|transaction| self.run_in_transaction(transaction, command, live, limit))
+    }
+
+    fn run_in_transaction(
+        &self,
+        transaction: &Transaction<'_>,
+        command: &Command,
+        live: &HashSet<String>,
+        limit: Option<&intake::Limit>,
+    ) -> rusqlite::Result<Outcome> {
+        {
             if let Some(receipt) = read_receipt(transaction, &command.command_id)? {
                 return Ok(replay(command, &receipt));
             }
@@ -1193,7 +1205,7 @@ impl Threads {
                 return Ok(replay(command, &receipt));
             }
             Ok(Outcome::Failed(refused))
-        })
+        }
     }
 
     /// Commits a command the server sends itself, an effect's follow-up, as a client's commits.

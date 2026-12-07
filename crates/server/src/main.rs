@@ -498,6 +498,7 @@ async fn run_own(
     own.settle_threads_automatically();
     own.follow_pull_requests();
     own.run_scheduled_tasks();
+    own.recover_limited_threads();
     if sessions.dev {
         let now_ms = jiff::Timestamp::now().as_millisecond();
         match own.access.issue_cli_session("tern-server --own", now_ms) {

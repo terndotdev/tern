@@ -14,6 +14,7 @@ pub mod composer_context;
 pub mod enrich;
 pub mod identity;
 pub mod legacy;
+pub mod limit_recovery;
 pub mod reads;
 pub mod search;
 pub mod shell;

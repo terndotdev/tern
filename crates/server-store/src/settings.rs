@@ -34,12 +34,16 @@ const APPLIED: &[&str] = &[
     "enableDeviceSupport",
     "enableAgentDeviceAccess",
     "deviceOnboardingCompleted",
+    "autoResumeLimitedThreads",
+    "snoozeLimitedThreads",
 ];
 /// The keys of `APPLIED` that are booleans written as they come (`device.configure` writes them).
 const FLAGS: &[&str] = &[
     "enableDeviceSupport",
     "enableAgentDeviceAccess",
     "deviceOnboardingCompleted",
+    "autoResumeLimitedThreads",
+    "snoozeLimitedThreads",
 ];
 
 /// The maps that hold a project's overrides: the entry itself, and the

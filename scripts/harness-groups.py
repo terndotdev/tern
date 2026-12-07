@@ -42,6 +42,7 @@ GROUPS = {
         "own_steering::differential",
     ),
     "requests & limits": (
+        "own_limit_recovery::differential",
         "own_limit_stop::differential",
         "own_requests::differential",
         "own_usage_limits::differential",
@@ -98,6 +99,7 @@ GROUPS = {
 TAKES = {
     "own_agent_threads::differential": 76,
     "own_commands::differential": 76,
+    "own_limit_recovery::differential": 58,
     "own_limit_stop::differential": 74,
     "own_thread_reads::differential": 74,
     "own_scheduled_tasks::differential": 60,
