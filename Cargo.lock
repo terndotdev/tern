@@ -8258,15 +8258,19 @@ dependencies = [
  "jiff",
  "regex",
  "rusqlite",
+ "rustix",
  "serde_json",
+ "tempfile",
  "tern-server-bridge",
  "tern-server-files",
  "tern-server-projection",
+ "tern-server-provider",
  "tern-server-store",
  "tern-server-wire",
  "tokio",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]

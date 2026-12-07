@@ -99,7 +99,6 @@ import * as VcsDriverRegistry from "#upstream/apps/server/src/vcs/VcsDriverRegis
 import * as VcsProcess from "#upstream/apps/server/src/vcs/VcsProcess.ts";
 import * as VcsProjectConfig from "#upstream/apps/server/src/vcs/VcsProjectConfig.ts";
 
-import { checkpointsLayer } from "./checkpoints.ts";
 import { type AskServer, type HostInput, type SettingsFeed, settingsLayer } from "./host.ts";
 import { ErrorCode, RpcError } from "./protocol.ts";
 
@@ -434,7 +433,6 @@ export const makeSourceControlLayer = (
     ),
   );
   return GitWorkflowService.layer.pipe(
-    Layer.provideMerge(checkpointsLayer),
     Layer.provideMerge(gitManager),
     Layer.provideMerge(textGeneration),
     Layer.provideMerge(registry),

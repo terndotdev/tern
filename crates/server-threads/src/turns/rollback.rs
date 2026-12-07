@@ -974,32 +974,26 @@ impl Turns {
         let Some(mut context) = context else {
             return Ok(());
         };
-        let Some(bridge) = self.bridge().cloned() else {
-            return Err(String::from("The provider bridge is not running.").into());
-        };
-        let root_scope = Value::Object(context.scope.clone());
-        let thread_stores = |rest: Value| {
-            let mut input = rest;
-            input["thread"] = context.stores["thread"].clone();
-            input["stores"] = context.stores["stores"].clone();
-            input
-        };
+        let thread_ref =
+            crate::vcs::checkpoints::folders::ThreadRef::from_value(&context.stores["thread"]);
+        let thread_stores =
+            crate::vcs::checkpoints::folders::ThreadStores::from_value(&context.stores["stores"]);
         // Before the provider conversation changes: a rewind with nothing to restore is refused.
         let repositories: Vec<Record> = if context.restores_repositories {
-            let read = bridge
-                .request(
-                    "checkpoints.repositoryScopes",
-                    thread_stores(json!({ "rootScope": root_scope })),
-                )
-                .await
-                .map_err(|error| error.to_string())?;
+            let checkpoints = self.checkpoints.clone();
+            let scope = context.scope.clone();
+            let thread = thread_ref.clone();
+            let stores = thread_stores.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                checkpoints.repository_scopes(&scope, thread.as_ref(), &stores)
+            })
+            .await
+            .map_err(|error| error.to_string())?;
             // Unknown repositories are not "none": the rewind would leave their changes unmentioned.
-            let Some(read) = read.as_array() else {
+            let Some(read) = read else {
                 return Err(String::from("The thread's repositories could not be read.").into());
             };
-            read.iter()
-                .filter_map(|scope| scope.as_object().cloned())
-                .collect()
+            read
         } else {
             Vec::new()
         };
@@ -1057,20 +1051,26 @@ impl Turns {
                 )
             })
             .collect();
-        let mut restore_targets: Vec<Value> = context
+        let mut restore_targets: Vec<crate::vcs::checkpoints::RestoreTarget> = context
             .restore
             .iter()
-            .map(|checkpoint| json!({ "scope": root_scope, "checkpoint": checkpoint }))
+            .map(|checkpoint| crate::vcs::checkpoints::RestoreTarget {
+                scope: context.scope.clone(),
+                checkpoint: checkpoint.clone(),
+            })
             .collect();
-        restore_targets.extend(
-            repository_targets
-                .iter()
-                .map(|(scope, checkpoint)| json!({ "scope": scope, "checkpoint": checkpoint })),
-        );
+        restore_targets.extend(repository_targets.iter().map(|(scope, checkpoint)| {
+            crate::vcs::checkpoints::RestoreTarget {
+                scope: scope.clone(),
+                checkpoint: checkpoint.clone(),
+            }
+        }));
         if context.restores_repositories && restore_targets.is_empty() {
             return Err(context.invalid_message.clone().into());
         }
-        if let Some(workspace) = super::start::runtime_workspace(&bridge, &context.stores).await {
+        if let Some(workspace) =
+            super::start::runtime_workspace(&self.checkpoints, &context.stores).await
+        {
             context.runtime_policy["workspace"] = workspace;
         }
         let session = self
@@ -1109,25 +1109,17 @@ impl Turns {
         }
         let mut provider_thread = rolled?;
         if !restore_targets.is_empty() {
-            let mut scopes = vec![root_scope.clone()];
-            scopes.extend(repositories.iter().cloned().map(Value::Object));
-            let restored = bridge
-                .request(
-                    "checkpoints.restore",
-                    json!({ "targets": restore_targets, "scopes": scopes }),
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-            if restored["restored"] != true {
+            let mut scopes = vec![context.scope.clone()];
+            scopes.extend(repositories.iter().cloned());
+            let restored = self.checkpoints.restore(&restore_targets, &scopes).await;
+            if !restored.restored {
                 return Err(Failed {
-                    cause: restored["cause"]
-                        .as_str()
-                        .unwrap_or("the restore failed")
-                        .to_owned(),
-                    message: restored["message"]
-                        .as_str()
-                        .unwrap_or(ROLLBACK_FAILED_MESSAGE)
-                        .to_owned(),
+                    cause: restored
+                        .cause
+                        .unwrap_or_else(|| "the restore failed".to_owned()),
+                    message: restored
+                        .message
+                        .unwrap_or_else(|| ROLLBACK_FAILED_MESSAGE.to_owned()),
                 });
             }
         }
@@ -1137,13 +1129,10 @@ impl Turns {
             .filter(|stale| text(stale, "scopeId") == text(&context.scope, "id"))
             .collect();
         if !scoped.is_empty() {
-            bridge
-                .request(
-                    "checkpoints.deleteStaleRefs",
-                    json!({ "scope": context.scope, "checkpoints": scoped }),
-                )
+            self.checkpoints
+                .delete_stale_refs(&context.scope, &scoped)
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(Failed::from)?;
         }
         // A rollback reuses the ordinals, and a snapshot left behind would pass for a later
         // turn's baseline; a failure is logged, not raised.
@@ -1152,15 +1141,15 @@ impl Turns {
             .iter()
             .filter_map(|run| run["ordinal"].as_i64())
             .collect();
-        if !ordinals.is_empty()
-            && let Err(error) = bridge
-                .request(
-                    "checkpoints.discardRepositorySnapshots",
-                    thread_stores(json!({ "rootScope": root_scope, "ordinals": ordinals })),
+        if !ordinals.is_empty() {
+            self.checkpoints
+                .discard_repository_snapshots(
+                    &context.scope,
+                    thread_ref.as_ref(),
+                    &thread_stores,
+                    &ordinals,
                 )
-                .await
-        {
-            tracing::warn!(%error, "stale repository snapshots kept");
+                .await;
         }
 
         let now = iso(Timestamp::now().as_millisecond());

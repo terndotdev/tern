@@ -164,7 +164,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-server-scheduled` | `tern-server-store`, `tern-server-threads`, `tern-server-projects` |
 | | `tern-server-projects` | `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-threads` |
 | | `tern-server-threads` | `tern-server-bridge`, `tern-server-provider`, `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-mcp`, `tern-server-vcs` |
-| | `tern-server-vcs` | `tern-server-files`, `tern-server-bridge`, `tern-server-store`, `tern-server-projection` |
+| | `tern-server-vcs` | `tern-server-files`, `tern-server-bridge`, `tern-server-store`, `tern-server-projection`, `tern-server-provider` |
 | | `tern-server-mcp` | `tern-server-bridge`, `tern-server-store`, `tern-server-auth` |
 | | `tern-server-assets` | `tern-server-files`, `tern-server-store` |
 | | `tern-server-auth` | `tern-server-files`, `tern-server-store` |
@@ -255,7 +255,7 @@ Rules:
 | `tern-server-auth` | Feature | wire, files, store | `auth/` (credentials, DPoP), `own/access/` (sessions, pairing, tickets, the auth routes' answers) and `own/scopes.rs` with `rpc-scopes.json`; `tests/auth.rs` and `tests/issuance.rs` with their fixtures and recorders. |
 | `tern-server-assets` | Feature | wire, files, store | `own/assets/`: uploads, asset URLs and their routes, claims, with `image-extensions.json`, plus document text extraction (`document`, moved from the bridge in step 18b). |
 | `tern-server-mcp` | Feature | wire, bridge, store, auth | `own/mcp.rs` but its route: the MCP sessions' credentials and the tools offered, device tools among them. |
-| `tern-server-vcs` | Feature | wire, files, bridge, store, projection | `own/vcs/` and `own/source_control.rs`: Git in own mode, the `git` runner turns use, and the source control providers in the bridge. |
+| `tern-server-vcs` | Feature | wire, files, bridge, store, projection, provider | `own/vcs/` and `own/source_control.rs`: Git in own mode, the `git` runner turns use, and the source control providers in the bridge. |
 | `tern-server-threads` | Feature | wire, bridge, provider, store, projection, assets, mcp, vcs | `own/threads/` and `own/turns/`: thread commands, effects, launches, settlement, and turns from intake to rollback. They call each other in both directions in nearly every module (about 200 references), so they share a crate, whose root names what they read beside them under `own`. |
 | `tern-server-projects` | Feature | threads, projection, assets, store, wire | `own/projects.rs` (now `lib.rs`) and `own/folders.rs`: `projects.mutate`, which deletes a project's threads. |
 | `tern-server-scheduled` | Feature | threads, projects, store, wire | `own/scheduled_tasks/`: the tasks and their runner. |

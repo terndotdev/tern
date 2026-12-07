@@ -159,9 +159,11 @@ pub struct Turns {
     db: Arc<Database>,
     settings: Arc<Settings>,
     batcher: Arc<Batcher>,
-    /// The bridge, for what has not moved to Rust yet besides the adapters: checkpoints,
-    /// workspaces, handoffs, terminals and devices, titles and continuations.
+    /// The bridge, for what has not moved to Rust yet besides the adapters: workspaces,
+    /// handoffs, terminals and devices, titles and continuations.
     bridge: OnceLock<Arc<Bridge>>,
+    /// Git checkpoints (`tern-server-vcs`), run directly in Rust.
+    checkpoints: Arc<crate::vcs::checkpoints::Checkpoints>,
     /// Which adapter runs each provider instance.
     adapters: OnceLock<Arc<Registry>>,
     /// The live sessions, by session id.
@@ -196,6 +198,7 @@ impl Turns {
             db,
             settings,
             bridge: OnceLock::new(),
+            checkpoints: crate::vcs::checkpoints::Checkpoints::new(),
             adapters: OnceLock::new(),
             sessions: tokio::sync::Mutex::default(),
             closing_sessions: Mutex::default(),
@@ -467,7 +470,7 @@ impl Turns {
         run_id: &str,
         scope_id: &str,
     ) -> Result<(), String> {
-        checkpoint::capture(&self.db, self.bridge(), thread_id, run_id, scope_id)
+        checkpoint::capture(&self.db, &self.checkpoints, thread_id, run_id, scope_id)
     }
 
     /// Reconciles the work a restart or shutdown left (`recovery`); after a restart, runs the

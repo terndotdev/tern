@@ -61,7 +61,6 @@ import {
   type SettingsFeed,
   watchSettings,
 } from "./host.ts";
-import { checkpointMethods } from "./checkpoints.ts";
 import { textGenerationMethods } from "./textGeneration.ts";
 import * as Providers from "./providers.ts";
 import * as Devices from "./devices.ts";
@@ -745,7 +744,6 @@ const main = async () => {
         default: {
           const sourceControlMethod =
             sourceControlMethods[method] ??
-            checkpointMethods[method] ??
             textGenerationMethods[method] ??
             workspaceMethods[method];
           if (sourceControlMethod !== undefined) {
