@@ -78,7 +78,7 @@ fn next(state: u32, unit: u16, c1: &mut Option<(u8, usize)>) -> u32 {
     mode
 }
 
-fn state_after(mut state: u32, text: &str) -> u32 {
+pub(super) fn state_after(mut state: u32, text: &str) -> u32 {
     if let Some(offset) = text.rfind('\x1b') {
         state = ESCAPE;
         for unit in text[offset + 1..].encode_utf16() {
@@ -96,6 +96,19 @@ fn state_after(mut state: u32, text: &str) -> u32 {
         }
     }
     state
+}
+
+pub(super) fn sequence_end(mut state: u32, text: &str) -> usize {
+    for (offset, ch) in text.char_indices() {
+        if state == GROUND {
+            return offset;
+        }
+        let mut units = [0; 2];
+        for unit in ch.encode_utf16(&mut units) {
+            state = next(state, *unit, &mut None);
+        }
+    }
+    text.len()
 }
 
 /// A wire snapshot's history and optional parser state for a prefix too long to include.
