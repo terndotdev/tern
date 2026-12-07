@@ -8307,6 +8307,8 @@ dependencies = [
  "nix 0.32.0",
  "portable-pty",
  "regex",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sysinfo 0.40.5",
@@ -8314,9 +8316,11 @@ dependencies = [
  "tern-server-store",
  "tern-server-wire",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]

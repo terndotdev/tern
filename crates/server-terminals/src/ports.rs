@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use http_body_util::Empty;
@@ -16,6 +16,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use url::Url;
@@ -731,6 +732,16 @@ impl PortDiscovery {
         servers: &[DiscoveredLocalServer],
         configured_urls: &[String],
     ) -> WebProbeSnapshot {
+        self.probe_web_servers_with_tls(servers, configured_urls, tls_config())
+            .await
+    }
+
+    async fn probe_web_servers_with_tls(
+        &self,
+        servers: &[DiscoveredLocalServer],
+        configured_urls: &[String],
+        tls: &Arc<rustls::ClientConfig>,
+    ) -> WebProbeSnapshot {
         let now = Instant::now();
         let cached = self
             .web_probe_cache
@@ -752,7 +763,7 @@ impl PortDiscovery {
         }
         for group in to_probe {
             let pid = group.server.pid;
-            let is_web = probe_web_url(&group.url).await;
+            let is_web = probe_web_url_with_tls(&group.url, tls).await;
             results.push((
                 group,
                 WebProbeCacheEntry {
@@ -841,11 +852,28 @@ fn make_web_probe_groups(
     groups
 }
 
-async fn probe_web_url(raw: &str) -> bool {
+fn tls_config() -> &'static Arc<rustls::ClientConfig> {
+    static TLS: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        Arc::new(
+            rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("supported TLS versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+        )
+    });
+    &TLS
+}
+
+async fn probe_web_url_with_tls(raw: &str, tls: &Arc<rustls::ClientConfig>) -> bool {
     let Ok(url) = Url::parse(raw) else {
         return false;
     };
-    if url.scheme() != "http" {
+    if !matches!(url.scheme(), "http" | "https") {
         return false;
     }
     let Some(host) = url.host_str() else {
@@ -868,50 +896,71 @@ async fn probe_web_url(raw: &str) -> bool {
     } else {
         host.to_owned()
     };
+    let secure = url.scheme() == "https";
+    let hostname = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
+    let tls = tls.clone();
     let future = async move {
         let stream = TcpStream::connect(addr).await.ok()?;
-        let io = TokioIo::new(stream);
-        let (mut sender, conn) = http1::handshake(io).await.ok()?;
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
-        let req = hyper::Request::builder()
-            .method("GET")
-            .uri(&path_and_query)
-            .header("host", &host_header)
-            .header("connection", "close")
-            .body(Empty::<Bytes>::new())
-            .ok()?;
-        let res = sender.send_request(req).await.ok()?;
-        let status = res.status().as_u16();
-        if matches!(status, 301 | 302 | 303 | 307 | 308)
-            && res
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| !v.trim().is_empty())
-        {
-            return Some(true);
+        if secure {
+            let name = rustls_pki_types::ServerName::try_from(hostname).ok()?;
+            let stream = tokio_rustls::TlsConnector::from(tls)
+                .connect(name, stream)
+                .await
+                .ok()?;
+            probe_http(stream, &path_and_query, &host_header).await
+        } else {
+            probe_http(stream, &path_and_query, &host_header).await
         }
-        if !(200..300).contains(&status) || status == 204 || status == 205 {
-            return Some(false);
-        }
-        let ct = res
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(';').next())
-            .map(|v| v.trim().to_ascii_lowercase());
-        Some(matches!(
-            ct.as_deref(),
-            Some("text/html" | "application/xhtml+xml")
-        ))
     };
     tokio::time::timeout(WEB_PROBE_TIMEOUT, future)
         .await
         .ok()
         .flatten()
         .unwrap_or(false)
+}
+
+async fn probe_http<S>(stream: S, path: &str, host: &str) -> Option<bool>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut sender, conn) = http1::handshake(TokioIo::new(stream)).await.ok()?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let req = hyper::Request::builder()
+        .method("GET")
+        .uri(path)
+        .header("host", host)
+        .header("connection", "close")
+        .body(Empty::<Bytes>::new())
+        .ok()?;
+    let res = sender.send_request(req).await.ok()?;
+    let status = res.status().as_u16();
+    if matches!(status, 301 | 302 | 303 | 307 | 308)
+        && res
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| !v.trim().is_empty())
+    {
+        return Some(true);
+    }
+    if !(200..300).contains(&status) || status == 204 || status == 205 {
+        return Some(false);
+    }
+    let ct = res
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase());
+    Some(matches!(
+        ct.as_deref(),
+        Some("text/html" | "application/xhtml+xml")
+    ))
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -1393,6 +1442,99 @@ fn now_iso() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn configured_https_preview_is_discovered_after_tls_probe() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        // These keys and certificates are generated solely for this test.
+        let ca = rustls_pki_types::CertificateDer::from(
+            include_bytes!("../tests/fixtures/preview-test-ca.der").to_vec(),
+        );
+        let cert = rustls_pki_types::CertificateDer::from(
+            include_bytes!("../tests/fixtures/preview-test-cert.der").to_vec(),
+        );
+        let key = rustls_pki_types::PrivatePkcs8KeyDer::from(
+            include_bytes!("../tests/fixtures/preview-test-key.der").to_vec(),
+        );
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let server = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key.into())
+            .unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca).unwrap();
+        let client = Arc::new(
+            rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(server))
+                .accept(stream)
+                .await
+                .unwrap();
+            let mut request = [0; 2048];
+            let n = stream.read(&mut request).await.unwrap();
+            assert!(
+                String::from_utf8_lossy(&request[..n]).starts_with("GET /preview?x=1 HTTP/1.1")
+            );
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+        let url = format!("https://localhost:{}/preview?x=1", address.port());
+        let configured = normalize_configured_urls(std::slice::from_ref(&url));
+        let discovery = PortDiscovery::new();
+        let snapshot = discovery
+            .probe_web_servers_with_tls(&[], &configured, &client)
+            .await;
+        assert_eq!(snapshot.configured.len(), 1);
+        assert_eq!(snapshot.configured.values().next().unwrap().url, url);
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn https_probe_rejects_untrusted_certificates() {
+        use tokio::net::TcpListener;
+
+        let cert = rustls_pki_types::CertificateDer::from(
+            include_bytes!("../tests/fixtures/preview-test-cert.der").to_vec(),
+        );
+        let key = rustls_pki_types::PrivatePkcs8KeyDer::from(
+            include_bytes!("../tests/fixtures/preview-test-key.der").to_vec(),
+        );
+        let server = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key.into())
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _ = tokio_rustls::TlsAcceptor::from(Arc::new(server))
+                .accept(stream)
+                .await;
+        });
+        let url = format!("https://localhost:{}/", address.port());
+        assert!(!probe_web_url_with_tls(&url, tls_config()).await);
+        task.await.unwrap();
+    }
 
     #[test]
     fn parses_lsof_output_and_clears_ownership_on_shared_ports() {

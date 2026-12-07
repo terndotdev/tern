@@ -37,6 +37,7 @@ pub struct PtyHandle {
     master: Mutex<Box<dyn MasterPty + Send>>,
     write_tx: std::sync::mpsc::Sender<WriteRequest>,
     exited: watch::Receiver<bool>,
+    closed: watch::Sender<bool>,
 }
 
 fn spawn_writer(
@@ -93,6 +94,7 @@ impl PtyHandle {
 
         let (tx, rx) = mpsc::unbounded_channel();
         let (exit_tx, exit_rx) = watch::channel(false);
+        let (closed_tx, _closed_rx) = watch::channel(false);
         let exit_status: ExitSlot = Arc::new(Mutex::new(None));
         let write_tx = spawn_writer(pid, writer);
 
@@ -104,6 +106,7 @@ impl PtyHandle {
                 master: Mutex::new(pair.master),
                 write_tx,
                 exited: exit_rx,
+                closed: closed_tx,
             }),
             rx,
         ))
@@ -116,14 +119,27 @@ impl PtyHandle {
             .resize(size(grid))
     }
 
+    pub fn cancel_writes(&self) {
+        self.closed.send_replace(true);
+    }
+
     pub async fn write_bytes(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
+        let mut closed = self.closed.subscribe();
+        if *closed.borrow() {
+            anyhow::bail!("PTY is closed");
+        }
         let (reply_tx, reply_rx) = oneshot::channel();
         self.write_tx
             .send((bytes, reply_tx))
             .map_err(|_| anyhow::anyhow!("PTY writer is closed"))?;
-        reply_rx
-            .await
-            .map_err(|_| anyhow::anyhow!("PTY writer exited before completing write"))?
+        tokio::select! {
+            res = reply_rx => {
+                res.map_err(|_| anyhow::anyhow!("PTY writer exited before completing write"))?
+            }
+            _ = closed.changed() => {
+                anyhow::bail!("PTY is closed");
+            }
+        }
     }
 
     pub fn exited_receiver(&self) -> watch::Receiver<bool> {
@@ -368,6 +384,25 @@ mod tests {
             nix::sys::signal::Signal::SIGKILL,
         );
         blocked_write.abort();
+    }
+
+    #[tokio::test]
+    async fn cancellation_is_remembered_before_a_writer_subscribes() {
+        let cwd = std::env::current_dir().unwrap();
+        let (pty, _rx) = PtyHandle::spawn(
+            Path::new("/bin/sh"),
+            &["-c".into(), "sleep 10".into()],
+            &cwd,
+            &[("PATH".into(), "/usr/bin:/bin".into())],
+            Grid { cols: 80, rows: 24 },
+        )
+        .unwrap();
+        pty.cancel_writes();
+        assert!(pty.write_bytes(b"ignored".to_vec()).await.is_err());
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pty.pid as i32),
+            nix::sys::signal::Signal::SIGKILL,
+        );
     }
 
     #[tokio::test]

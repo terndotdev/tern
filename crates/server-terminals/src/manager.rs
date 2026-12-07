@@ -1107,14 +1107,15 @@ impl TerminalManager {
 
     pub async fn open(self: &Arc<Self>, input: OpenInput) -> Result<Value, TerminalError> {
         let lock = self.thread_lock(&input.thread_id);
-        let _guard = lock.lock().await;
+        let guard = lock.lock_owned().await;
         let resolved_env =
             self.resolve_launch_env(input.provider_instance_id.as_deref(), input.env.clone())?;
         let resolved = OpenInput {
             env: resolved_env,
             ..input
         };
-        self.open_locked(resolved, false).await
+        let (snap, _guard) = self.open_locked_detached(resolved, false, guard).await?;
+        Ok(snap)
     }
 
     pub fn get_shell(&self, thread_id: &str, terminal_id: &str) -> Result<String, TerminalError> {
@@ -1150,7 +1151,7 @@ impl TerminalManager {
         viewer_id: &str,
     ) -> Result<AttachStream, TerminalError> {
         let lock = self.thread_lock(&input.thread_id);
-        let _guard = lock.lock().await;
+        let guard = lock.lock_owned().await;
         let key = SessionKey::new(&input.thread_id, &input.terminal_id);
         let viewer_key = key.viewer_key();
         let grid = input
@@ -1161,7 +1162,7 @@ impl TerminalManager {
         // mid-flight releases both instead of leaving a phantom viewer grid behind.
         self.retain_viewer(&viewer_key, viewer_id, grid);
         let (sub_id, mut raw_rx) = self.register_raw_subscriber();
-        let mut guard = AttachGuard {
+        let mut attach_guard = AttachGuard {
             manager: self.clone(),
             sub_id,
             viewer_key: viewer_key.clone(),
@@ -1170,7 +1171,7 @@ impl TerminalManager {
             terminal_id: input.terminal_id.clone(),
             armed: true,
         };
-        let initial_snapshot = self.attach_locked_inner(&input).await?;
+        let (initial_snapshot, _thread_guard) = self.attach_locked_inner(&input, guard).await?;
 
         let initial_seq = initial_snapshot
             .as_ref()
@@ -1196,7 +1197,7 @@ impl TerminalManager {
             Some(viewer_key),
             Some(viewer_id.to_owned()),
         );
-        guard.armed = false;
+        attach_guard.armed = false;
         Ok(stream)
     }
 
@@ -1331,7 +1332,8 @@ impl TerminalManager {
     async fn attach_locked_inner(
         self: &Arc<Self>,
         input: &AttachInput,
-    ) -> Result<Option<Value>, TerminalError> {
+        guard: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<(Option<Value>, tokio::sync::OwnedMutexGuard<()>), TerminalError> {
         let key = SessionKey::new(&input.thread_id, &input.terminal_id);
         let existing_info = {
             let sessions = self
@@ -1356,7 +1358,7 @@ impl TerminalManager {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains(&key);
             if input.resume && closed {
-                return Ok(None);
+                return Ok((None, guard));
             }
             let Some(cwd) = input.cwd.clone() else {
                 return Err(TerminalError::SessionLookup {
@@ -1366,8 +1368,8 @@ impl TerminalManager {
             };
             let env =
                 self.resolve_launch_env(input.provider_instance_id.as_deref(), input.env.clone())?;
-            let snap = self
-                .open_locked(
+            let (snap, guard) = self
+                .open_locked_detached(
                     OpenInput {
                         thread_id: input.thread_id.clone(),
                         terminal_id: input.terminal_id.clone(),
@@ -1380,13 +1382,17 @@ impl TerminalManager {
                         stop_on_settle: input.stop_on_settle.unwrap_or(false),
                     },
                     input.supports_snapshot_sequence_state,
+                    guard,
                 )
                 .await?;
-            return Ok(Some(apply_attach_snapshot_retention(
-                snap,
-                input.max_history_bytes,
-                input.supports_snapshot_sequence_state,
-            )));
+            return Ok((
+                Some(apply_attach_snapshot_retention(
+                    snap,
+                    input.max_history_bytes,
+                    input.supports_snapshot_sequence_state,
+                )),
+                guard,
+            ));
         }
 
         let (has_pty, status, _, _, snap) = existing_info.unwrap();
@@ -1397,8 +1403,8 @@ impl TerminalManager {
         {
             let env =
                 self.resolve_launch_env(input.provider_instance_id.as_deref(), input.env.clone())?;
-            let snap = self
-                .open_locked(
+            let (snap, guard) = self
+                .open_locked_detached(
                     OpenInput {
                         thread_id: input.thread_id.clone(),
                         terminal_id: input.terminal_id.clone(),
@@ -1411,13 +1417,17 @@ impl TerminalManager {
                         stop_on_settle: input.stop_on_settle.unwrap_or(false),
                     },
                     input.supports_snapshot_sequence_state,
+                    guard,
                 )
                 .await?;
-            return Ok(Some(apply_attach_snapshot_retention(
-                snap,
-                input.max_history_bytes,
-                input.supports_snapshot_sequence_state,
-            )));
+            return Ok((
+                Some(apply_attach_snapshot_retention(
+                    snap,
+                    input.max_history_bytes,
+                    input.supports_snapshot_sequence_state,
+                )),
+                guard,
+            ));
         }
 
         let snap = if has_pty && status == SessionStatus::Running {
@@ -1432,11 +1442,44 @@ impl TerminalManager {
             snap
         };
 
-        Ok(Some(apply_attach_snapshot_retention(
-            snap,
-            input.max_history_bytes,
-            input.supports_snapshot_sequence_state,
-        )))
+        Ok((
+            Some(apply_attach_snapshot_retention(
+                snap,
+                input.max_history_bytes,
+                input.supports_snapshot_sequence_state,
+            )),
+            guard,
+        ))
+    }
+
+    async fn open_locked_detached(
+        self: &Arc<Self>,
+        input: OpenInput,
+        supports_snapshot_sequence_state: bool,
+        guard: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<(Value, tokio::sync::OwnedMutexGuard<()>), TerminalError> {
+        let manager = self.clone();
+        let thread_id = input.thread_id.clone();
+        let terminal_id = input.terminal_id.clone();
+        // Run open/startup in an independent task holding the thread lock so cancelling the
+        // attaching request neither aborts shell spawning nor strands a `Starting` session.
+        match tokio::spawn(async move {
+            let result = manager
+                .open_locked(input, supports_snapshot_sequence_state)
+                .await;
+            (result, guard)
+        })
+        .await
+        {
+            Ok((Ok(snap), guard)) => Ok((snap, guard)),
+            Ok((Err(err), _guard)) => Err(err),
+            Err(join_err) => Err(TerminalError::History {
+                operation: "open",
+                thread_id,
+                terminal_id,
+                cause: join_err.to_string(),
+            }),
+        }
     }
 
     async fn open_locked(
@@ -1899,7 +1942,9 @@ impl TerminalManager {
             (pty, instance_id)
         };
         let (pty, instance_id) = taken;
-        self.release_paste(instance_id).await;
+        // Interrupt blocked PTY writes and signal the child before awaiting `paste_lock`,
+        // otherwise a blocked split write on a full PTY deadlocks `release_paste`.
+        pty.cancel_writes();
         self.ports
             .unregister_terminal(&key.thread_id, &key.terminal_id);
         let exited = pty.exited_receiver();
@@ -1909,6 +1954,7 @@ impl TerminalManager {
         tokio::spawn(async move {
             escalate_kill(pid, exited, &thread_id, &terminal_id).await;
         });
+        self.release_paste(instance_id).await;
     }
 
     async fn release_paste(&self, instance_id: u64) {
@@ -4067,6 +4113,250 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn stop_process_signals_pty_before_awaiting_paste_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager =
+            TerminalManager::new(dir.path().join("logs"), None, PortDiscovery::new()).unwrap();
+        let mut sub = manager.subscribe();
+        manager
+            .open(OpenInput {
+                thread_id: "t-blocked-paste".into(),
+                terminal_id: "term-blocked-paste".into(),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                worktree_path: None,
+                cols: Some(80),
+                rows: Some(24),
+                env: None,
+                provider_instance_id: None,
+                stop_on_settle: false,
+            })
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(ev) = sub.receiver.recv().await {
+                if matches!(ev, TerminalEvent::Started { .. }) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        manager
+            .write(
+                WriteInput {
+                    thread_id: "t-blocked-paste".into(),
+                    terminal_id: "term-blocked-paste".into(),
+                    data: "stty -icanon -echo; printf 'paste-ready\\n'; exec sleep 600\r".into(),
+                    binary: false,
+                    reply: false,
+                    expected_pid: None,
+                    bracketed_paste: None,
+                    plain_write: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut output = String::new();
+            while let Some(event) = sub.receiver.recv().await {
+                if let TerminalEvent::Output { data, .. } = event {
+                    output.push_str(&data);
+                    if output.contains("paste-ready\r\n") {
+                        return;
+                    }
+                }
+            }
+            panic!("terminal exited before the command was ready");
+        })
+        .await
+        .unwrap();
+
+        let blocked_write = tokio::spawn({
+            let manager = manager.clone();
+            async move {
+                manager
+                    .write(
+                        WriteInput {
+                            thread_id: "t-blocked-paste".into(),
+                            terminal_id: "term-blocked-paste".into(),
+                            data: "X".repeat(65_536),
+                            binary: false,
+                            reply: false,
+                            expected_pid: None,
+                            bracketed_paste: None,
+                            plain_write: Some(WritePhase::Start),
+                        },
+                        Some("viewer-1"),
+                    )
+                    .await
+            }
+        });
+        let key = SessionKey::new("t-blocked-paste", "term-blocked-paste");
+        let instance_id = manager
+            .sessions
+            .lock()
+            .unwrap()
+            .get(&key)
+            .unwrap()
+            .process_instance_id;
+        let paste = manager
+            .active_pastes
+            .lock()
+            .unwrap()
+            .get(&instance_id)
+            .unwrap()
+            .clone();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while paste.try_lock().is_ok() {
+                assert!(
+                    !blocked_write.is_finished(),
+                    "the PTY write must stay blocked"
+                );
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the blocked write must hold the paste lock");
+        assert!(!blocked_write.is_finished());
+
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            manager.close(CloseInput {
+                thread_id: "t-blocked-paste".into(),
+                terminal_id: Some("term-blocked-paste".into()),
+                delete_history: true,
+            }),
+        )
+        .await
+        .expect("close must not deadlock while split write holds paste_lock")
+        .unwrap();
+
+        let _ = tokio::time::timeout(Duration::from_secs(2), blocked_write)
+            .await
+            .expect("blocked write task should unwind after close cancels writes");
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn attach_cancellation_mid_startup_completes_for_reconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager =
+            TerminalManager::new(dir.path().join("logs"), None, PortDiscovery::new()).unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let key = SessionKey::new("t-cancel-start", "term-cancel-start");
+
+        let attach_fut = manager.attach_stream(
+            AttachInput {
+                thread_id: "t-cancel-start".into(),
+                terminal_id: "term-cancel-start".into(),
+                cwd: Some(cwd.clone()),
+                worktree_path: None,
+                cols: Some(80),
+                rows: Some(24),
+                env: None,
+                provider_instance_id: None,
+                stop_on_settle: None,
+                restart_if_not_running: true,
+                resume: false,
+                max_history_bytes: None,
+                supports_snapshot_sequence_state: true,
+            },
+            "viewer-1",
+        );
+
+        let manager_poll = manager.clone();
+        let key_poll = key.clone();
+        let wait_starting = tokio::time::timeout(Duration::from_secs(5), async move {
+            loop {
+                let is_starting = {
+                    let sessions = manager_poll
+                        .sessions
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    sessions
+                        .get(&key_poll)
+                        .is_some_and(|s| s.status == SessionStatus::Starting)
+                };
+                if is_starting {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+
+        tokio::select! {
+            _ = attach_fut => panic!("attach finished before we simulated client cancellation"),
+            res = wait_starting => res.unwrap(),
+        }
+
+        // Reconnect with `resume: true`: background startup must have completed with a live PTY.
+        let mut resumed = tokio::time::timeout(
+            Duration::from_secs(5),
+            manager.attach_stream(
+                AttachInput {
+                    thread_id: "t-cancel-start".into(),
+                    terminal_id: "term-cancel-start".into(),
+                    cwd: Some(cwd),
+                    worktree_path: None,
+                    cols: Some(80),
+                    rows: Some(24),
+                    env: None,
+                    provider_instance_id: None,
+                    stop_on_settle: None,
+                    restart_if_not_running: true,
+                    resume: true,
+                    max_history_bytes: None,
+                    supports_snapshot_sequence_state: true,
+                },
+                "viewer-2",
+            ),
+        )
+        .await
+        .expect("startup must release the thread lock")
+        .unwrap();
+        assert_eq!(resumed.initial["snapshot"]["status"], "running");
+        assert!(resumed.initial["snapshot"]["pid"].as_u64().is_some());
+
+        manager
+            .write(
+                WriteInput {
+                    thread_id: "t-cancel-start".into(),
+                    terminal_id: "term-cancel-start".into(),
+                    data: "echo recovered-after-cancel\r".into(),
+                    binary: false,
+                    reply: false,
+                    expected_pid: None,
+                    bracketed_paste: None,
+                    plain_write: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut seen = String::new();
+            while let Some(ev) = resumed.receiver.recv().await {
+                if ev["type"] == "output"
+                    && let Some(data) = ev["data"].as_str()
+                {
+                    seen.push_str(data);
+                    if seen.contains("recovered-after-cancel") {
+                        break;
+                    }
+                }
+            }
+            assert!(seen.contains("recovered-after-cancel"));
+        })
+        .await
+        .unwrap();
         manager.shutdown().await;
     }
 }
