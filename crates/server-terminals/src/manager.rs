@@ -2174,7 +2174,7 @@ impl TerminalManager {
             }
             WritePhase::Start => {
                 let mut guard = loop {
-                    let guard = paste_lock.lock().await;
+                    let guard = paste_lock.clone().lock_owned().await;
                     match guard.as_ref() {
                         Some(active) if active.owner == viewer => {
                             return Err(write_err(
@@ -2212,66 +2212,78 @@ impl TerminalManager {
                 if bracketed && !input.data.starts_with(BRACKETED_PASTE_START) {
                     return Err(write_err("Missing start of bracketed paste".to_owned()));
                 }
-                write_data(&input.data, false).await?;
-                let finished = Arc::new(Notify::new());
+                // A cancelled request must not leave the opening marker written without an owner
+                // or a timeout to close it, so the write and the paste setup run as one task.
+                let initial_write = write_data(&input.data, false);
                 let overlap = BRACKETED_PASTE_END.len() - 1;
                 let start = input.data.len().saturating_sub(overlap);
                 let mut boundary = start;
                 while !input.data.is_char_boundary(boundary) {
                     boundary += 1;
                 }
-                *guard = Some(ActivePaste {
-                    owner: viewer.to_owned(),
-                    bracketed,
-                    last_write: Instant::now(),
-                    trailing_data: input.data[boundary..].to_owned(),
-                    finished: finished.clone(),
-                });
+                let trailing_data = input.data[boundary..].to_owned();
+                let owner = viewer.to_owned();
                 let manager = Arc::downgrade(self);
                 let paste_lock_clone = paste_lock.clone();
                 let key_clone = key.clone();
                 let pty_clone = pty.clone();
-                tokio::spawn(async move {
-                    loop {
-                        let sleep_for = {
-                            let guard = paste_lock_clone.lock().await;
-                            let Some(paste) = guard.as_ref() else {
+                let setup = tokio::spawn(async move {
+                    initial_write.await?;
+                    let finished = Arc::new(Notify::new());
+                    *guard = Some(ActivePaste {
+                        owner,
+                        bracketed,
+                        last_write: Instant::now(),
+                        trailing_data,
+                        finished: finished.clone(),
+                    });
+                    drop(guard);
+                    tokio::spawn(async move {
+                        loop {
+                            let sleep_for = {
+                                let guard = paste_lock_clone.lock().await;
+                                let Some(paste) = guard.as_ref() else {
+                                    return;
+                                };
+                                let elapsed = paste.last_write.elapsed();
+                                if elapsed >= PASTE_IDLE_TIMEOUT {
+                                    if paste.bracketed {
+                                        let _ = pty_clone
+                                            .write_bytes(BRACKETED_PASTE_END.as_bytes().to_vec())
+                                            .await;
+                                    }
+                                    break;
+                                }
+                                PASTE_IDLE_TIMEOUT - elapsed
+                            };
+                            tokio::select! {
+                                () = tokio::time::sleep(sleep_for) => {}
+                                () = finished.notified() => return,
+                            }
+                            let Some(manager) = manager.upgrade() else {
                                 return;
                             };
-                            let elapsed = paste.last_write.elapsed();
-                            if elapsed >= PASTE_IDLE_TIMEOUT {
-                                if paste.bracketed {
-                                    let _ = pty_clone
-                                        .write_bytes(BRACKETED_PASTE_END.as_bytes().to_vec())
-                                        .await;
-                                }
-                                break;
+                            let still_same = manager
+                                .sessions
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .get(&key_clone)
+                                .is_some_and(|s| s.process_instance_id == instance_id);
+                            if !still_same {
+                                return;
                             }
-                            PASTE_IDLE_TIMEOUT - elapsed
-                        };
-                        tokio::select! {
-                            () = tokio::time::sleep(sleep_for) => {}
-                            () = finished.notified() => return,
                         }
-                        let Some(manager) = manager.upgrade() else {
-                            return;
-                        };
-                        let still_same = manager
-                            .sessions
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .get(&key_clone)
-                            .is_some_and(|s| s.process_instance_id == instance_id);
-                        if !still_same {
-                            return;
+                        let mut guard = paste_lock_clone.lock().await;
+                        if let Some(paste) = guard.take() {
+                            paste.finished.notify_waiters();
                         }
-                    }
-                    let mut guard = paste_lock_clone.lock().await;
-                    if let Some(paste) = guard.take() {
-                        paste.finished.notify_waiters();
-                    }
+                    });
+                    Ok(())
                 });
-                Ok(())
+                match setup.await {
+                    Ok(result) => result,
+                    Err(error) => Err(write_err(error.to_string())),
+                }
             }
         }
     }
@@ -3908,6 +3920,73 @@ mod tests {
             .unwrap();
         assert!(r2.is_ok(), "start2 failed: {r2:?}");
         assert!(r3.is_ok(), "start3 failed: {r3:?}");
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_paste_start_still_owns_and_closes_its_paste() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager =
+            TerminalManager::new(dir.path().join("logs"), None, PortDiscovery::new()).unwrap();
+        manager
+            .open(OpenInput {
+                thread_id: "t-cancel".into(),
+                terminal_id: "term-cancel".into(),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                worktree_path: None,
+                cols: Some(80),
+                rows: Some(24),
+                env: None,
+                provider_instance_id: None,
+                stop_on_settle: false,
+            })
+            .await
+            .unwrap();
+        let paste = |data: &str, phase| WriteInput {
+            thread_id: "t-cancel".into(),
+            terminal_id: "term-cancel".into(),
+            data: data.into(),
+            binary: false,
+            reply: false,
+            expected_pid: None,
+            bracketed_paste: Some(phase),
+            plain_write: None,
+        };
+
+        // The request is dropped while the opening marker is queued on the PTY writer.
+        let mut start =
+            Box::pin(manager.write(paste("\x1b[200~head", WritePhase::Start), Some("viewer")));
+        tokio::select! {
+            biased;
+            result = &mut start => result.unwrap(),
+            () = std::future::ready(()) => {}
+        }
+        drop(start);
+
+        let mut owned = false;
+        for _ in 0..200 {
+            let lock = manager
+                .active_pastes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .values()
+                .next()
+                .cloned()
+                .unwrap();
+            if lock.lock().await.is_some() {
+                owned = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            owned,
+            "the written start must still own a paste with a timeout"
+        );
+        manager
+            .write(paste("tail\x1b[201~", WritePhase::End), Some("viewer"))
+            .await
+            .unwrap();
         manager.shutdown().await;
     }
 
