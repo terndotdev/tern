@@ -18,6 +18,8 @@ use crate::sanitize::truncate_wire_label;
 
 pub const AGENT_THREAD_ENV: &str = "T3CODE_THREAD_ID";
 const SHELL_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(all(unix, not(target_os = "linux")))]
+const FOREGROUND_GROUP_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
 const DEFAULT_PROCESS_KILL_GRACE: Duration = Duration::from_millis(1_000);
 
 const TERMINAL_ENV_BLOCKLIST: &[&str] = &[
@@ -117,7 +119,7 @@ pub fn normalize_child_command_name(raw: &str) -> Option<String> {
 /// Reads `/proc/<pid>/stat` field 8 (`tpgid`) on Linux when childless shell-named processes are
 /// ambiguous.
 #[cfg(target_os = "linux")]
-pub fn read_foreground_process_group(terminal_pid: u32) -> Option<i32> {
+pub async fn read_foreground_process_group(terminal_pid: u32) -> Option<i32> {
     let stat = std::fs::read_to_string(format!("/proc/{terminal_pid}/stat")).ok()?;
     let after_comm = stat.rfind(')')? + 2;
     let field = stat.get(after_comm..)?.split(' ').nth(5)?;
@@ -125,45 +127,23 @@ pub fn read_foreground_process_group(terminal_pid: u32) -> Option<i32> {
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-pub fn read_foreground_process_group(terminal_pid: u32) -> Option<i32> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-
-    let mut child = Command::new("ps")
-        .args(["-o", "tpgid=", "-p", &terminal_pid.to_string()])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+pub async fn read_foreground_process_group(terminal_pid: u32) -> Option<i32> {
+    let mut cmd = tokio::process::Command::new("ps");
+    cmd.args(["-o", "tpgid=", "-p", &terminal_pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(FOREGROUND_GROUP_LOOKUP_TIMEOUT, cmd.output())
+        .await
+        .ok()?
         .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = String::new();
-        let _ = stdout.read_to_string(&mut buf);
-        buf
-    });
-    let deadline = std::time::Instant::now() + SHELL_LOOKUP_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Ok(None) | Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    }?;
-    let out = reader.join().ok()?;
-    if !status.success() {
+    if !output.status.success() {
         return None;
     }
-    parse_ps_tpgid_output(&out)
+    parse_ps_tpgid_output(&String::from_utf8_lossy(&output.stdout))
 }
 
 #[cfg(not(unix))]
-pub fn read_foreground_process_group(_terminal_pid: u32) -> Option<i32> {
+pub async fn read_foreground_process_group(_terminal_pid: u32) -> Option<i32> {
     None
 }
 
@@ -242,7 +222,7 @@ pub fn derive_subprocess_inspect(
     }
 }
 
-pub fn inspect_terminal_subprocess(
+pub async fn inspect_terminal_subprocess(
     table: &ProcessTable,
     terminal_pid: u32,
     shell: Option<&str>,
@@ -258,7 +238,7 @@ pub fn inspect_terminal_subprocess(
     if !has_childless_shell_child {
         return quick;
     }
-    let Some(group) = read_foreground_process_group(terminal_pid) else {
+    let Some(group) = read_foreground_process_group(terminal_pid).await else {
         return quick;
     };
     derive_subprocess_inspect(table, terminal_pid, shell, Some(group))
@@ -829,8 +809,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn reads_foreground_process_group_for_live_pty_child() {
+    #[tokio::test]
+    async fn reads_foreground_process_group_for_live_pty_child() {
         let cwd = std::env::current_dir().unwrap();
         let (pty, _rx) = crate::pty::PtyHandle::spawn(
             Path::new("/bin/sh"),
@@ -840,7 +820,7 @@ mod tests {
             crate::viewers::Grid { cols: 80, rows: 24 },
         )
         .unwrap();
-        let tpgid = read_foreground_process_group(pty.pid);
+        let tpgid = read_foreground_process_group(pty.pid).await;
         assert!(
             tpgid.is_some_and(|g| g > 0),
             "expected valid tpgid, got {tpgid:?}"

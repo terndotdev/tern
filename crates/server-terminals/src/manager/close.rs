@@ -144,7 +144,7 @@ impl TerminalManager {
             return;
         };
         for (term_id, pid, shell, mark) in running {
-            let res = inspect_terminal_subprocess(&table, pid, shell.as_deref());
+            let res = inspect_terminal_subprocess(&table, pid, shell.as_deref()).await;
             let same_mark = self
                 .sessions
                 .lock_unpoisoned()

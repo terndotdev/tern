@@ -54,10 +54,20 @@ impl TerminalManager {
             .await
             .ok()
             .and_then(Result::ok);
-        running.into_iter().any(|(pid, shell, last)| match &table {
-            Some(t) => inspect_terminal_subprocess(t, pid, shell.as_deref()).has_running_subprocess,
-            None => last,
-        })
+        for (pid, shell, last) in running {
+            let active = match &table {
+                Some(t) => {
+                    inspect_terminal_subprocess(t, pid, shell.as_deref())
+                        .await
+                        .has_running_subprocess
+                }
+                None => last,
+            };
+            if active {
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn ensure_subprocess_poll_loop(self: &Arc<Self>) {
@@ -148,7 +158,7 @@ impl TerminalManager {
 
                 for (key, pid, inst, shell, mut mark) in running {
                     let prev = manager.quiet_sessions.lock_unpoisoned().remove(&key);
-                    let inspect = inspect_terminal_subprocess(&table, pid, shell.as_deref());
+                    let inspect = inspect_terminal_subprocess(&table, pid, shell.as_deref()).await;
                     let still_same =
                         manager
                             .sessions
