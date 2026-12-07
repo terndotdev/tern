@@ -43,3 +43,25 @@ jobs:
       - run: |
           app=target/release/tern.app
           node scripts/smoke-server.mjs "$app/Contents/MacOS/tern-server" "$app/Contents/Resources/bridge" "$RUNNER_TEMP/smoke"
+
+  linux-install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./scripts/ci-gpui-packages.sh start
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.14.0
+      - run: |
+          ./scripts/fetch-upstream.sh
+          cd upstream
+          pnpm install --frozen-lockfile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      - run: ./scripts/ci-gpui-packages.sh wait
+      - run: ./scripts/install-linux.sh
+      - run: node scripts/smoke-server.mjs "$HOME/.local/bin/tern-server" --installed "$RUNNER_TEMP/smoke"

@@ -7,7 +7,7 @@
 // `PATH` of only Node and the system tools, whose shell profiles set the same `PATH`, since the
 // bridge puts its login shell's `PATH` first: it never reaches the developer's own CLIs or data.
 //
-// usage: node scripts/smoke-server.mjs <tern-server> <packed bridge> <empty scratch folder>
+// usage: node scripts/smoke-server.mjs <tern-server> <packed bridge or --installed> <empty scratch folder>
 // with TERN_NODE naming the Node 26.13.1 that runs the bridge (default: this Node).
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -16,7 +16,7 @@ import * as readline from "node:readline";
 
 const [server, bridge, scratchArg] = process.argv.slice(2);
 if (!server || !bridge || !scratchArg) {
-  console.error("usage: node scripts/smoke-server.mjs <tern-server> <packed bridge> <scratch>");
+  console.error("usage: node scripts/smoke-server.mjs <tern-server> <packed bridge or --installed> <scratch>");
   process.exit(2);
 }
 const node = process.env.TERN_NODE ?? process.execPath;
@@ -39,7 +39,8 @@ const child = spawn(
   server,
   ["--listen", "127.0.0.1:0", "--own", base, "--app-session", "--no-dev-session", "--exit-with-stdin"],
   {
-    env: { HOME: home, TMPDIR: tmp, PATH, TERN_NODE: node, TERN_BRIDGE: bridge, TERN_KEYCHAIN: "off" },
+    env: { HOME: home, TMPDIR: tmp, PATH, TERN_NODE: node, TERN_KEYCHAIN: "off",
+      ...(bridge === "--installed" ? {} : { TERN_BRIDGE: bridge }) },
     stdio: ["pipe", "pipe", "pipe"],
   },
 );

@@ -114,8 +114,11 @@ jobs:
       - run: ./scripts/ci-gpui-packages.sh wait
       - run: cargo nextest run --workspace --exclude 'tern-server*' --locked --no-fail-fast
       - run: cargo test --workspace --exclude 'tern-server*' --doc --locked
+      - run: cargo build --locked -p tern
+      - run: sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb xauth xdotool dbus
+      - run: dbus-run-session -- xvfb-run -a ./scripts/smoke-linux-window.sh target/debug/tern
 
-  # The whole workspace on macOS, which is all tern ships for: clippy
+  # The whole workspace on macOS: clippy
   # compiles every cfg(target_os = "macos") block, and the crates that have
   # such code run their tests here too, beside it.
   macos-clippy:
@@ -199,7 +202,8 @@ jobs:
       - if: ${{ !cancelled() }}
         run: |
           cargo build -p tern-server --locked
-          node scripts/smoke-server.mjs target/debug/tern-server "$RUNNER_TEMP/bridge" "$RUNNER_TEMP/smoke"
+          install target/debug/tern-server "$RUNNER_TEMP/tern-server"
+          node scripts/smoke-server.mjs "$RUNNER_TEMP/tern-server" --installed "$RUNNER_TEMP/smoke"
 
   # The differential harnesses, which compare own mode with upstream, grouped by
   # domain across Linux runners (scripts/harness-groups.py). Each runner builds

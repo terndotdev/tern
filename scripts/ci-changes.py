@@ -22,6 +22,7 @@ RULES = [
     (("docs/*", "*.md", "LICENSE", ".github/dependabot.yml", ".gitignore"), ()),
     # tern-server and its areas: no GPUI, but the harnesses and the bridge run them.
     (("crates/server/*", "crates/server-*"), ("lint", "server", "macos", "upstream")),
+    (("scripts/smoke-linux-window.sh",), ("client",)),
     # The client's crates.
     (("crates/*",), ("lint", "client", "macos")),
     # The provider bridge, its packer and upstream's baseline.
@@ -45,7 +46,7 @@ RULES = [
         ("lint",),
     ),
     # The macOS release bundle runs on v* tags in release-bundle.yml, not in ci.yml.
-    (("scripts/bundle-macos.sh",), ()),
+    (("scripts/bundle-macos.sh", "scripts/install-linux.sh"), ()),
     # The workspace, the toolchain and CI itself: everything.
     (
         (
