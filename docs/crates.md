@@ -99,6 +99,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-server` | Server, app | The Rust port of `upstream/apps/server` (`docs/server.md`): the binary and `Own`, over the server's other crates. |
 | `tern-server-scheduled` | Server, feature | Scheduled tasks in own mode: subscribe, upsert, setEnabled, delete and runNow, and the runner that starts due tasks. |
 | `tern-server-projects` | Server, feature | `projects.mutate`, which deletes a project's threads, and the folders a project works in (`folders`). |
+| `tern-server-terminals` | Server, feature | Terminal session viewer ownership and shared grid sizing. |
 | `tern-server-threads` | Server, feature | Threads and turns in own mode: thread commands, their effects, launches and settlement (`threads`), and turns from a user's message to the settled run, with steering, forks, rollback and recovery (`turns`). |
 | `tern-server-vcs` | Server, feature | Git in own mode (refs, status, checkout and the `git` runner), the source control providers in the bridge (`source_control`), and how pull request sync and watches read a pull request (`pull_requests`). |
 | `tern-server-mcp` | Server, feature | The MCP sessions' credentials and the tools each thread is offered; the `/mcp` route, which reads `Own`, stays in `tern-server`. |
@@ -256,6 +257,7 @@ Rules:
 | `tern-server-assets` | Feature | wire, files, store | `own/assets/`: uploads, asset URLs and their routes, claims, with `image-extensions.json`, plus document text extraction (`document`, moved from the bridge in step 18b). |
 | `tern-server-mcp` | Feature | wire, bridge, store, auth | `own/mcp.rs` but its route: the MCP sessions' credentials and the tools offered, device tools among them. |
 | `tern-server-vcs` | Feature | wire, files, bridge, store, projection, provider | `own/vcs/` and `own/source_control.rs`: Git in own mode, the `git` runner turns use, and the source control providers in the bridge. |
+| `tern-server-terminals` | Feature | | Terminal viewer ownership and shared grid sizing, for step 18d. |
 | `tern-server-threads` | Feature | wire, bridge, provider, store, projection, assets, mcp, vcs | `own/threads/` and `own/turns/`: thread commands, effects, launches, settlement, and turns from intake to rollback. They call each other in both directions in nearly every module (about 200 references), so they share a crate, whose root names what they read beside them under `own`. |
 | `tern-server-projects` | Feature | threads, projection, assets, store, wire | `own/projects.rs` (now `lib.rs`) and `own/folders.rs`: `projects.mutate`, which deletes a project's threads. |
 | `tern-server-scheduled` | Feature | threads, projects, store, wire | `own/scheduled_tasks/`: the tasks and their runner. |

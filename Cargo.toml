@@ -65,6 +65,7 @@ tern-server-projects = { path = "crates/server-projects" }
 tern-server-provider = { path = "crates/server-provider" }
 tern-server-scheduled = { path = "crates/server-scheduled" }
 tern-server-store = { path = "crates/server-store" }
+tern-server-terminals = { path = "crates/server-terminals" }
 tern-server-threads = { path = "crates/server-threads" }
 tern-server-vcs = { path = "crates/server-vcs" }
 tern-server-wire = { path = "crates/server-wire" }

@@ -8227,6 +8227,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-server-terminals"
+version = "0.0.0"
+
+[[package]]
 name = "tern-server-threads"
 version = "0.0.0"
 dependencies = [
