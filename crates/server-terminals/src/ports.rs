@@ -699,14 +699,14 @@ impl PortDiscovery {
         for (port, inode) in listeners {
             let sock_owner = owners.get(&inode);
             let owner = sock_owner.and_then(|(pid, _)| server_owners.get(pid));
-            if let Some(existing) = seen.get_mut(&port) {
-                if existing.pid.is_some() || sock_owner.is_none() {
-                    if owner.is_none() {
-                        existing.terminal = None;
-                        existing.agent = None;
-                    }
-                    continue;
+            if let Some(existing) = seen.get_mut(&port)
+                && (existing.pid.is_some() || sock_owner.is_none())
+            {
+                if owner.is_none() {
+                    existing.terminal = None;
+                    existing.agent = None;
                 }
+                continue;
             }
             seen.insert(
                 port,
@@ -1247,7 +1247,7 @@ async fn read_agent_threads_os(
                 }),
             );
         }
-        return out;
+        out
     }
     #[cfg(not(target_os = "linux"))]
     {
