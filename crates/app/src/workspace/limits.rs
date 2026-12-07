@@ -802,6 +802,18 @@ pub(super) fn add_debug_limits(providers: &mut Vec<ServerProvider>) {
         "resetCredits": { "availableCount": 1, "nextExpiresAt": at(4 * 24 * 60 + 90) },
         "externalUsage": { "label": "Usage dashboard", "url": "https://example.com/usage" },
     });
+    let mut antigravity = base("debug-antigravity", "Antigravity", "antigravity");
+    antigravity["usageLimits"] = serde_json::json!({
+        "checkedAt": checked,
+        "windows": [
+            { "id": "gemini_pro_5h", "kind": "session", "label": "Session · Gemini Pro",
+              "usedPercent": 48, "resetsAt": at(165), "windowDurationMins": 300 },
+            { "id": "gemini_pro_weekly", "kind": "weekly", "label": "Weekly · Gemini Pro",
+              "usedPercent": 82, "resetsAt": at(4 * 24 * 60 + 180), "windowDurationMins": 10080 },
+            { "id": "gemini_flash_5h", "kind": "session", "label": "Session · Gemini Flash",
+              "usedPercent": 15, "resetsAt": at(250), "windowDurationMins": 300 },
+        ],
+    });
     let mut cursor = base("debug-cursor", "Cursor", "cursor");
     cursor["usageLimits"] = serde_json::json!({
         "checkedAt": checked, "windows": [], "needsUsageAccess": true,
@@ -809,7 +821,7 @@ pub(super) fn add_debug_limits(providers: &mut Vec<ServerProvider>) {
     let mut grok = base("debug-grok", "Grok", "grok");
     grok["auth"] = serde_json::json!({ "status": "unauthenticated" });
     providers.retain(|provider| !provider.instance_id.starts_with("debug-"));
-    for made_up in [claude, codex, cursor, grok]
+    for made_up in [claude, codex, antigravity, cursor, grok]
         .into_iter()
         .filter_map(|provider| serde_json::from_value::<ServerProvider>(provider).ok())
     {

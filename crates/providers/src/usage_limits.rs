@@ -1019,4 +1019,42 @@ mod tests {
         }));
         assert!(matches!(states(&[kept])[..], [LimitsState::Windows(_)]));
     }
+
+    #[test]
+    fn antigravity_scoped_windows_order_localize_and_pick_headline() {
+        let agy = provider(json!({
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "displayName": "Antigravity",
+            "usageLimits": {
+                "checkedAt": "2026-12-07T00:00:00Z",
+                "windows": [
+                    { "id": "gemini_pro_weekly", "kind": "weekly", "label": "Weekly · Gemini Pro", "usedPercent": 82, "resetsAt": "2026-12-11T03:00:00Z", "windowDurationMins": 10080 },
+                    { "id": "gemini_flash_5h", "kind": "session", "label": "Session · Gemini Flash", "usedPercent": 15, "resetsAt": "2026-12-07T04:10:00Z", "windowDurationMins": 300 },
+                    { "id": "gemini_pro_5h", "kind": "session", "label": "Session · Gemini Pro", "usedPercent": 48, "resetsAt": "2026-12-07T02:45:00Z", "windowDurationMins": 300 },
+                ],
+            },
+        }));
+        let list = [agy];
+        let shown = providers(&list);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].driver, Some("antigravity"));
+        assert_eq!(shown[0].name, "Antigravity");
+        let LimitsState::Windows(windows) = &shown[0].state else {
+            panic!("expected windows, got {:?}", shown[0].state);
+        };
+        assert_eq!(
+            ids(windows),
+            ["gemini_flash_5h", "gemini_pro_5h", "gemini_pro_weekly"]
+        );
+        assert_eq!(label(windows[1], Locale::English), "Session · Gemini Pro");
+        assert_eq!(label(windows[1], Locale::Korean), "세션 · Gemini Pro");
+        assert_eq!(label(windows[2], Locale::English), "Weekly · Gemini Pro");
+        assert_eq!(label(windows[2], Locale::Korean), "주간 · Gemini Pro");
+        assert_eq!(status(windows[2].used_percent), Status::Warning);
+        assert_eq!(
+            headline(windows).map(|window| window.id.as_str()),
+            Some("gemini_pro_weekly")
+        );
+    }
 }
