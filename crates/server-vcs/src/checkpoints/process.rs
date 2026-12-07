@@ -39,8 +39,11 @@ const REPOSITORY_SELECTORS: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
 
+#[cfg(target_os = "macos")]
 const FULL_FSYNC_ARG: &str = "core.fsyncMethod=fsync";
+#[cfg(target_os = "macos")]
 const BATCH_FSYNC_ARG: &str = "core.fsyncMethod=batch";
+#[cfg(target_os = "macos")]
 const WRITEOUT_ONLY_FSYNC_ARG: &str = "core.fsyncMethod=writeout-only";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -328,10 +331,10 @@ impl VcsProcess {
     }
 
     async fn run_unbounded(&self, mut input: GitInput<'_>) -> Result<VcsOutput, VcsError> {
-        let mut result = self.spawn_once(&mut input).await?;
+        let result = self.spawn_once(&mut input).await?;
 
         #[cfg(target_os = "macos")]
-        if input.operation == CHECKPOINT_CAPTURE_OPERATION
+        let result = if input.operation == CHECKPOINT_CAPTURE_OPERATION
             && !input.allow_non_zero_exit
             && result.exit_code != 0
             && input
@@ -351,8 +354,10 @@ impl VcsProcess {
                     }
                 })
                 .collect();
-            result = self.spawn_once(&mut input).await?;
-        }
+            self.spawn_once(&mut input).await?
+        } else {
+            result
+        };
 
         if !input.allow_non_zero_exit && result.exit_code != 0 {
             if is_index_locked_stderr(&result.stderr) {
