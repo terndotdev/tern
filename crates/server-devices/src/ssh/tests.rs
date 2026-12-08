@@ -48,14 +48,14 @@ if '-L' in args:
     record()
     listen, port, remote_host, remote_port = args[args.index('-L') + 1].split(':')
     assert listen == remote_host == '127.0.0.1'
-    assert remote_port == '45678'
+    assert remote_port in ('45678', '45679')
     assert 'ControlMaster=no' in args and 'ControlPath=none' in args and 'ControlPersist=no' in args
     assert 'exec cat >/dev/null' in command
 
     class Hub(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args): pass
         def do_GET(self):
-            if self.path == '/readyz':
+            if self.path == '/readyz' or (self.path == '/health' and remote_port == '45679'):
                 self.send_response(200)
                 data = b'live'
             elif self.path == '/test/disconnect':
@@ -99,7 +99,9 @@ if 'exec node' in command:
         })
     if mode == 'start':
         result.update(hubPort=45678, hubToken='fake-hub-token')
-    if mode != 'stop':
+    if mode == 'agent-start':
+        result.update(daemonPort=45679, token='fake-agent-token')
+    if mode not in ('stop', 'stop-agent'):
         print(json.dumps(result))
     sys.exit(0)
 
@@ -462,4 +464,38 @@ async fn remote_command_quotes_each_argument() {
         quote("space and ;")
     ));
     assert_eq!(args.last(), Some(&json!(expected)));
+}
+
+#[tokio::test]
+async fn agent_daemon_gets_a_separate_forward_and_can_stop_independently() {
+    let fixture = Fixture::new();
+    let host = SshHost::new(fixture.connection("remote"), Arc::new(|_, _| {}));
+    host.ensure_ready(&|_, _| {}).await.unwrap();
+    assert!(host.agent_binding("emulator-5554").await.unwrap().is_some());
+    assert!(host.agent_binding("emulator-5554").await.unwrap().is_some());
+    let records = fixture.records();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|entry| entry["mode"] == "agent-start")
+            .count(),
+        1
+    );
+    assert!(
+        records
+            .iter()
+            .any(|entry| entry["args"].as_array().unwrap().iter().any(|arg| {
+                arg.as_str()
+                    .is_some_and(|arg| arg.ends_with(":127.0.0.1:45679"))
+            }))
+    );
+    host.stop_agent().await;
+    assert!(host.hub_ready().await.is_some());
+    assert!(
+        fixture
+            .records()
+            .iter()
+            .any(|entry| entry["mode"] == "stop-agent")
+    );
+    host.stop().await;
 }

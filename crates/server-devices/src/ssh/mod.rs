@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 
 use self::command::{Mode, Ssh};
-use self::forward::Forward;
+use self::forward::{AgentForward, Forward};
+use crate::agent::{Binding, release};
+use crate::cloud::Http;
 use crate::host::{
     Detail, DeviceHost, HostKind, HostResult, HostSummary, HostTask, PlatformAvailability,
     ToolVersions, unavailable,
@@ -52,6 +54,13 @@ struct Probe {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct AgentStarted {
+    daemon_port: u16,
+    token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Started {
     #[serde(flatten)]
     probe: Probe,
@@ -73,6 +82,8 @@ struct Inner {
     ssh: Arc<Ssh>,
     summary: Mutex<HostSummary>,
     connection: AsyncMutex<Connection>,
+    agent: AsyncMutex<Option<AgentForward>>,
+    agent_http: Http,
     report: Report,
 }
 
@@ -100,6 +111,8 @@ impl SshHost {
                 ssh: Arc::new(ssh),
                 summary: Mutex::new(summary),
                 connection: AsyncMutex::default(),
+                agent: AsyncMutex::default(),
+                agent_http: Http::default(),
                 report,
             }),
         }
@@ -306,7 +319,61 @@ impl Inner {
         }
     }
 
+    async fn bind_agent(&self, device_id: &str) -> HostResult<Option<Binding>> {
+        let mut agent = self.agent.lock().await;
+        if let Some(forward) = agent.as_mut()
+            && forward.alive()
+            && forward.endpoint.healthy(&self.agent_http).await
+        {
+            return Ok(Some(Binding::host(
+                forward.endpoint.clone(),
+                device_id.into(),
+            )));
+        }
+        if let Some(forward) = agent.take() {
+            forward.stop().await;
+        }
+        let output = self
+            .ssh
+            .bootstrap(Mode::AgentStart)
+            .await
+            .map_err(|reason| self.error(&reason))?;
+        let started = result_line::<AgentStarted>(&output.stdout)
+            .filter(|value| value.daemon_port != 0)
+            .ok_or_else(|| self.error("The SSH host did not report an agent-device endpoint."))?;
+        let result = AgentForward::start(
+            &self.ssh,
+            &self.agent_http,
+            started.daemon_port,
+            &started.token,
+        )
+        .await;
+        match result {
+            Ok(forward) => {
+                let binding = Binding::host(forward.endpoint.clone(), device_id.into());
+                *agent = Some(forward);
+                Ok(Some(binding))
+            }
+            Err(()) => {
+                let _ = self.ssh.bootstrap(Mode::StopAgent).await;
+                Err(self.error("Could not forward the SSH agent-device daemon."))
+            }
+        }
+    }
+
+    async fn stop_agent(&self) {
+        let mut agent = self.agent.lock().await;
+        if let Some(forward) = agent.take() {
+            forward.stop().await;
+            let _ = self.ssh.bootstrap(Mode::StopAgent).await;
+        }
+    }
+
     async fn stop(&self) {
+        let mut agent = self.agent.lock().await;
+        if let Some(forward) = agent.take() {
+            forward.stop().await;
+        }
         let mut state = self.connection.lock().await;
         state.generation = state.generation.wrapping_add(1);
         if let Some(forward) = state.forward.take() {
@@ -424,10 +491,6 @@ if (result.status !== 0 || !/^\s*V\S*[ \t]+libx264(?:[ \t]|$)/m.test((result.std
         Box::pin(async { self.inner.operations().await?.attach(device).await })
     }
 
-    fn release<'a>(&'a self, _session: &'a Session) -> HostTask<'a, ()> {
-        Box::pin(async { self.inner.operations().await.map(drop) })
-    }
-
     fn detail<'a>(&'a self, device: &'a Device) -> HostTask<'a, Detail> {
         Box::pin(async {
             if device.platform == DevicePlatform::Android {
@@ -456,6 +519,25 @@ if (result.status !== 0 || !/^\s*V\S*[ \t]+libx264(?:[ \t]|$)/m.test((result.std
 
     fn screenshot<'a>(&'a self, device: &'a Device) -> HostTask<'a, Bytes> {
         Box::pin(async { self.inner.operations().await?.screenshot(device).await })
+    }
+
+    fn agent_binding<'a>(&'a self, device_id: &'a str) -> HostTask<'a, Option<Binding>> {
+        Box::pin(self.inner.bind_agent(device_id))
+    }
+
+    fn release<'a>(&'a self, claim: &'a Session) -> HostTask<'a, ()> {
+        Box::pin(async {
+            self.inner.operations().await?;
+            let agent = self.inner.agent.lock().await;
+            if let Some(forward) = agent.as_ref() {
+                release(&self.inner.agent_http, &forward.endpoint, claim).await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn stop_agent(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.inner.stop_agent())
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {

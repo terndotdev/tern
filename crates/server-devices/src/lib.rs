@@ -110,6 +110,8 @@ impl DeviceService {
             let configs = json!({
                 "deviceHosts": current["deviceHosts"],
                 "easDeviceHosts": current["easDeviceHosts"],
+                "simlockDeviceHosts": current["simlockDeviceHosts"],
+                "simlockDeviceHostsEnabled": current["simlockDeviceHostsEnabled"],
                 "secretProviders": current["secretProviders"],
             });
             let configs = self.settings.for_bridge(&configs);
@@ -163,9 +165,16 @@ impl DeviceService {
         if self.shutting_down.load(Ordering::Acquire) {
             return;
         }
+        let state = self.state.snapshot();
         let enabled = enabled(&self.settings.current(), "enableDeviceSupport");
         for (summary, host) in self.all_hosts() {
-            if host.has_cloud_cleanup() {
+            if host.has_cloud_cleanup()
+                || (summary.kind == HostKind::Simlock
+                    && state
+                        .devices
+                        .iter()
+                        .any(|entry| entry.host_id == summary.id && entry.device.booted))
+            {
                 if enabled {
                     let _ = self.refresh(&summary, host.as_ref()).await;
                 } else {

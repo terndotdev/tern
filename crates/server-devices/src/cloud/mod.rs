@@ -1,5 +1,6 @@
 mod credential;
 pub(crate) mod eas;
+pub(crate) mod simlock;
 
 use std::{io, path::Path, time::Duration};
 
