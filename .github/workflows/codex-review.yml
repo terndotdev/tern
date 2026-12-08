@@ -68,7 +68,19 @@ jobs:
             if (!snapshot) return;
             const review = JSON.parse(snapshot[1]).code_review;
             if (review?.status !== 'completed' || typeof review.commit_sha !== 'string'
-                || review.has_any_findings !== false || review.has_unresolved_findings !== false) return;
+                || review.has_unresolved_findings !== false) return;
+            // `has_any_findings` can stay true after a clean follow-up review once an earlier
+            // review had findings, even when those were fixed and resolved (#337). The reviewed
+            // commit is clean when Codex left no finding on it and none is unresolved.
+            if (review.has_any_findings !== false) {
+              const findings = await github.paginate(github.rest.pulls.listReviewComments, {
+                ...pullRequest, per_page: 100,
+              });
+              if (findings.some(comment =>
+                comment.user?.login === 'chatgpt-codex-connector[bot]'
+                && !comment.in_reply_to_id
+                && comment.original_commit_id === review.commit_sha)) return;
+            }
 
             // A clean review of an earlier commit still holds when the pull request's own
             // changes are the same, as after a rebase that resolved nothing. The changes are
