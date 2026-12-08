@@ -4,9 +4,9 @@
 //! check reads only steps the current prompt added, read only, from the session's own unlinked
 //! database. Without that evidence a typed `refusal` still fails the turn.
 //!
-//! The user's own agy keeps its log in `antigravity-cli`, which tern's bridge reads with its own
-//! copy of the check (`bridge/src/antigravityTurnOutcome.ts`). That copy differs from upstream's,
-//! and [`AppDataDir::Local`] keeps its differences:
+//! The user's own agy keeps its log in `antigravity-cli`, which tern's bridge read with its own
+//! copy of the check (`bridge/src/antigravityTurnOutcome.ts`, until the switch in step 18k).
+//! That copy differs from upstream's, and [`AppDataDir::Local`] keeps its differences:
 //! - a missing `conversations` folder is a session yet to write its first step, when no part of
 //!   the way there is a link, where upstream proves nothing;
 //! - JSON quota bodies (`"reason": "QUOTA_EXHAUSTED"`) and `Individual quota reached` are usage

@@ -2,11 +2,10 @@
 //! `packages/provider-acp/src/server/adapter.ts` with the generic flavor of
 //! `makeAcpRegistryAdapterV2` (`packages/provider-acp-registry/src/server/adapter.ts`).
 //!
-//! [`AcpAdapter`] takes the `acpRegistry` row of the server's registry when
-//! `TERN_RUST_ADAPTERS` names `acp`, and the `antigravity` row when it names `antigravity`. It
-//! runs a local `acpRegistry` instance with a plain command, and an Antigravity instance that
-//! runs the user's own agy (`setupMode: "existing"`), itself, each with its driver's flavor, and
-//! hands every other instance to the adapter it wraps, the bridge's.
+//! [`AcpAdapter`] takes the `acpRegistry` and `antigravity` rows of the server's registry. It
+//! runs a local `acpRegistry` instance with a plain command and every Antigravity instance
+//! itself, each with its driver's flavor, and hands every other instance (the registry's agents
+//! and the agents upstream gives a flavor) to the adapter it wraps, the bridge's.
 //!
 //! - `host`: what the server lends the adapter.
 //! - `instance`: which instances it runs, and how their agent starts.
@@ -37,7 +36,7 @@ use tern_server_provider::adapter::{Answer, Opened, ProviderAdapter, SessionRunt
 use tern_server_provider::selection_transition::acp_selection_transition;
 
 use crate::antigravity::flavor::Antigravity;
-use crate::antigravity::local::{SetupMode, antigravity_instance};
+use crate::antigravity::local::antigravity_instance;
 pub use host::{AcpHost, AttachmentPath, InstanceSettings};
 pub use mcp::SelfInvocation;
 pub(crate) use session::image_mime_type_from_bytes;
@@ -85,8 +84,9 @@ impl AcpAdapter {
     }
 }
 
-/// [`AcpAdapter::resolve`] for the settings `entry`. A managed Antigravity instance stays on the
-/// bridge, which keeps its profile, installation and sign-in.
+/// [`AcpAdapter::resolve`] for the settings `entry`. A managed Antigravity instance's spawn comes
+/// from the provider registry, which keeps its profile, installation and sign-in
+/// (`AcpHost::antigravity`).
 fn resolve_instance(
     instance_id: &str,
     entry: &Value,
@@ -101,9 +101,9 @@ fn resolve_instance(
     if !drivers.antigravity {
         return None;
     }
-    let antigravity = antigravity_instance(entry, &host.environment)
-        .filter(|antigravity| antigravity.mode == SetupMode::Existing)?;
-    // The flavor resolves `agy` for each runtime, as upstream's `makeRuntime` does.
+    let antigravity = antigravity_instance(entry, &host.environment)?;
+    // The flavor makes each runtime's spawn, as upstream's `makeRuntime` does: the user's own
+    // agy, or what the registry prepares for a managed instance.
     let local = instance::LocalInstance {
         command: "agy".into(),
         args: vec!["acp".to_owned()],

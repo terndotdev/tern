@@ -165,7 +165,7 @@ fn failure_data(error: AdapterError) -> Value {
 }
 
 #[test]
-fn each_driver_runs_with_its_own_flavor_and_a_managed_instance_stays_on_the_bridge() {
+fn each_driver_runs_with_its_own_flavor_and_a_registry_agent_stays_on_the_bridge() {
     let dir = agy_folder();
     let host = AcpHost {
         instance: Arc::new(|_| None),
@@ -193,7 +193,15 @@ fn each_driver_runs_with_its_own_flavor_and_a_managed_instance_stays_on_the_brid
         driver(&entry(dir.path(), "existing"), both),
         Some("antigravity")
     );
-    assert_eq!(driver(&entry(dir.path(), "managed"), both), None);
+    assert_eq!(
+        driver(&entry(dir.path(), "managed"), both),
+        Some("antigravity")
+    );
+    let registry_agent = json!({
+        "driver": "acpRegistry",
+        "config": { "source": "registry", "agentId": "gemini" },
+    });
+    assert_eq!(driver(&registry_agent, both), None);
     assert_eq!(
         driver(
             &generic,
