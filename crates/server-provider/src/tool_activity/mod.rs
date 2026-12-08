@@ -3,7 +3,7 @@
 //!
 //! - this module: Claude's `Skill` tool, the JavaScript REPL tools and how an ACP tool call's
 //!   updates merge into its data.
-//! - [`presentation`]: what kind of action a call is, and its summary and detail.
+//! - `presentation`: what kind of action a call is, and its summary and detail.
 //!
 //! Strings are trimmed as JavaScript's `trim` does, and the patterns match white space as
 //! JavaScript's `\s` does, so U+FEFF counts as white space and U+0085 does not.
