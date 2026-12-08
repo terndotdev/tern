@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
 
-use super::finalize::TurnEnd;
+use super::finalize::{FinalizeOptions, TurnEnd};
 use super::prompt::PromptParts;
 use super::state::{ActiveTurn, State};
 use super::{DRIVER, Session};
@@ -141,86 +141,195 @@ impl Session {
         let outcome = self
             .send_prompt_when_idle(&runtime, &parts.prompt, &provider_turn_id, sequence)
             .await;
-        let mut state = self.lock();
-        if state.generation != generation {
-            return;
+        let settle = {
+            let mut state = self.lock();
+            if state.generation != generation {
+                return;
+            }
+            fn ours<'a>(state: &'a State, provider_turn_id: &str) -> Option<&'a ActiveTurn> {
+                state
+                    .active_turn
+                    .as_ref()
+                    .filter(|turn| turn.provider_turn_id == provider_turn_id && !turn.finalized)
+            }
+            match outcome {
+                Ok(result) => {
+                    let stop_reason = result["stopReason"].as_str();
+                    if !matches!(stop_reason, Some("cancelled" | "refusal" | "error")) {
+                        self.record_delivery(&mut state, &session_id, &provider_turn_id, &parts);
+                    }
+                    let Some(turn) = ours(&state, &provider_turn_id) else {
+                        return;
+                    };
+                    if turn.prompt_sequence != sequence {
+                        return;
+                    }
+                    let interrupted = turn.interrupted;
+                    let failure = if interrupted {
+                        None
+                    } else {
+                        stop_reason_failure(&result)
+                    };
+                    let status = if failure.is_some() {
+                        TurnEnd::Failed
+                    } else if stop_reason == Some("cancelled") {
+                        if interrupted {
+                            TurnEnd::Interrupted
+                        } else {
+                            TurnEnd::Cancelled
+                        }
+                    } else {
+                        TurnEnd::Completed
+                    };
+                    let defers = self.defers_finalize(&state) && !interrupted;
+                    if defers && let Some(turn) = state.active_turn.as_mut() {
+                        turn.prompt_settled = true;
+                        turn.prompt_settled_status = Some(status);
+                    }
+                    if failure.is_some() {
+                        self.terminalize_open_foreground_tools(
+                            &mut state,
+                            ProjectedToolStatus::Failed,
+                            false,
+                        );
+                        // Unlike a failed request, the agent survives an idle error, so its
+                        // subagents keep reporting to this run.
+                        let options = FinalizeOptions {
+                            child_turns_continue: self.has_surviving_background_work(&state),
+                        };
+                        self.finalize_turn_with(&mut state, status, failure, options);
+                        return;
+                    }
+                    // The flavor's file reads run off the lock; without them the turn settles here.
+                    if self.flavor.reports_subagents_at_work()
+                        || (defers && self.flavor.reads_pending_reply())
+                    {
+                        Some((status, defers))
+                    } else {
+                        self.settle_prompt_now(&mut state, status, defers, false);
+                        None
+                    }
+                }
+                Err(error) => {
+                    let Some(turn) = ours(&state, &provider_turn_id) else {
+                        return;
+                    };
+                    if turn.prompt_sequence != sequence {
+                        return;
+                    }
+                    let interrupted = turn.interrupted;
+                    let answered = matches!(error, AcpError::Request { .. });
+                    if !interrupted {
+                        self.terminalize_open_foreground_tools(
+                            &mut state,
+                            ProjectedToolStatus::Failed,
+                            answered,
+                        );
+                    }
+                    let cause = Failure::from(error);
+                    tracing::warn!(
+                        driver = DRIVER,
+                        provider_session_id = self.provider_session_id.as_str(),
+                        provider_turn_id = provider_turn_id.as_str(),
+                        cause = %cause.encode(),
+                        "orchestration-v2.acp-prompt-failed"
+                    );
+                    let end = if interrupted {
+                        TurnEnd::Interrupted
+                    } else {
+                        TurnEnd::Failed
+                    };
+                    self.finalize_turn(&mut state, end, Some(prompt_failure(&cause)));
+                    None
+                }
+            }
+        };
+        if let Some((status, defers)) = settle {
+            self.settle_prompt(&provider_turn_id, &session_id, status, defers)
+                .await;
         }
-        fn ours<'a>(state: &'a State, provider_turn_id: &str) -> Option<&'a ActiveTurn> {
+    }
+
+    /// The end of a prompt that did not fail, with the flavor's reads: subagents no longer at
+    /// work go idle, and whether the agent still writes a reply is asked.
+    async fn settle_prompt(
+        &self,
+        provider_turn_id: &str,
+        session_id: &str,
+        status: TurnEnd,
+        defers: bool,
+    ) {
+        self.idle_reported_subagents(provider_turn_id).await;
+        let open = |state: &State| {
             state
                 .active_turn
                 .as_ref()
-                .filter(|turn| turn.provider_turn_id == provider_turn_id && !turn.finalized)
-        }
-        match outcome {
-            Ok(result) => {
-                let stop_reason = result["stopReason"].as_str();
-                if !matches!(stop_reason, Some("cancelled" | "refusal" | "error")) {
-                    self.record_delivery(&mut state, &session_id, &provider_turn_id, &parts);
-                }
-                let Some(turn) = ours(&state, &provider_turn_id) else {
-                    return;
-                };
-                if turn.prompt_sequence != sequence {
-                    return;
-                }
-                let interrupted = turn.interrupted;
-                let failure = if interrupted {
-                    None
-                } else {
-                    stop_reason_failure(&result)
-                };
-                let status = if failure.is_some() {
-                    TurnEnd::Failed
-                } else if stop_reason == Some("cancelled") {
-                    if interrupted {
-                        TurnEnd::Interrupted
-                    } else {
-                        TurnEnd::Cancelled
-                    }
-                } else {
-                    TurnEnd::Completed
-                };
-                if failure.is_some() {
-                    self.terminalize_open_foreground_tools(
-                        &mut state,
-                        ProjectedToolStatus::Failed,
-                        false,
-                    );
-                }
-                self.finalize_turn(&mut state, status, failure);
+                .is_some_and(|turn| turn.provider_turn_id == provider_turn_id && !turn.finalized)
+        };
+        let asks_reply = {
+            let mut state = self.lock();
+            if !open(&state) {
+                return;
             }
-            Err(error) => {
-                let Some(turn) = ours(&state, &provider_turn_id) else {
-                    return;
-                };
-                if turn.prompt_sequence != sequence {
-                    return;
-                }
-                let interrupted = turn.interrupted;
-                let answered = matches!(error, AcpError::Request { .. });
-                if !interrupted {
-                    self.terminalize_open_foreground_tools(
-                        &mut state,
-                        ProjectedToolStatus::Failed,
-                        answered,
-                    );
-                }
-                let cause = Failure::from(error);
-                tracing::warn!(
-                    driver = DRIVER,
-                    provider_session_id = self.provider_session_id.as_str(),
-                    provider_turn_id = provider_turn_id.as_str(),
-                    cause = %cause.encode(),
-                    "orchestration-v2.acp-prompt-failed"
-                );
-                let end = if interrupted {
-                    TurnEnd::Interrupted
-                } else {
-                    TurnEnd::Failed
-                };
-                self.finalize_turn(&mut state, end, Some(prompt_failure(&cause)));
+            let interrupted = state
+                .active_turn
+                .as_ref()
+                .is_some_and(|turn| turn.interrupted);
+            let deferred =
+                defers && !interrupted && self.has_deferred_background_work(&state, None);
+            let asks_reply = !deferred
+                && defers
+                && status == TurnEnd::Completed
+                && !interrupted
+                && self.flavor.reads_pending_reply();
+            if !asks_reply {
+                self.settle_prompt_now(&mut state, status, defers, false);
             }
+            asks_reply
+        };
+        if !asks_reply {
+            return;
         }
+        let pending_reply = self.pending_reply(session_id).await;
+        let mut state = self.lock();
+        if !open(&state) {
+            return;
+        }
+        // The read ran off the lock, so a reply the agent began meanwhile also holds the turn;
+        // upstream reads it inside the callback permit, where no update lands.
+        let reply_open = state
+            .active_turn
+            .as_ref()
+            .is_some_and(|turn| turn.reply_open);
+        self.settle_prompt_now(&mut state, status, defers, pending_reply || reply_open);
+    }
+
+    /// The end of a prompt that did not fail: the turn completes, or waits for the work the
+    /// prompt left running or the reply the agent still writes.
+    fn settle_prompt_now(
+        &self,
+        state: &mut State,
+        status: TurnEnd,
+        defers: bool,
+        pending_reply: bool,
+    ) {
+        let interrupted = state
+            .active_turn
+            .as_ref()
+            .is_some_and(|turn| turn.interrupted);
+        let deferred = defers && !interrupted && self.has_deferred_background_work(state, None);
+        if deferred || pending_reply {
+            self.close_text_streams(state);
+            self.schedule_post_settle_hold_expiry(state);
+            if pending_reply {
+                if let Some(turn) = state.active_turn.as_mut() {
+                    turn.reply_open = true;
+                }
+                self.schedule_deferred_finalize(state);
+            }
+            return;
+        }
+        self.finalize_turn(state, status, None);
     }
 
     /// What a delivered prompt leaves: the instructions it carried, and the app context the

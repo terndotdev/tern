@@ -29,6 +29,9 @@ impl SessionRuntime for AcpSessionRuntime {
     }
 
     fn supports(&self, operation: Operation) -> bool {
+        if operation == Operation::AwaitBackgroundTasks {
+            return self.session.flavor.has_outliving_tools();
+        }
         matches!(
             operation,
             Operation::EnsureThread
@@ -62,6 +65,9 @@ impl SessionRuntime for AcpSessionRuntime {
                 Operation::SteerTurn => session.steer_turn(&input),
                 Operation::InterruptTurn => session.interrupt_turn(input).await,
                 Operation::RespondToRuntimeRequest => session.respond(input).await,
+                Operation::AwaitBackgroundTasks if session.flavor.has_outliving_tools() => {
+                    session.await_background_tasks(&input)
+                }
                 operation => {
                     let mut failure = tern_server_bridge::RpcError::new(
                         tern_server_bridge::RpcError::UNSUPPORTED,

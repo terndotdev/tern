@@ -22,6 +22,13 @@ pub(crate) enum TurnEnd {
     Cancelled,
 }
 
+/// What else a turn's end says (`finalizeTurn`'s options).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct FinalizeOptions {
+    /// `childTurnsContinue`: the agent survived a failed turn, so its subagents go on.
+    pub child_turns_continue: bool,
+}
+
 impl TurnEnd {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -87,11 +94,15 @@ impl Session {
         status: ProjectedToolStatus,
         unstarted_only: bool,
     ) {
-        let tools = match state.active_turn.as_ref() {
-            Some(turn) => turn.tools.values(),
+        let (tools, unawaited) = match state.active_turn.as_ref() {
+            Some(turn) => (turn.tools.values(), turn.unawaited_tool_call_ids.clone()),
             None => return,
         };
         for tool in tools {
+            // A tool the agent let go of runs on after the turn: it is detached, not completed.
+            if status == ProjectedToolStatus::Completed && unawaited.contains(&tool.tool_call_id) {
+                continue;
+            }
             let projected = tool_status(tool.status);
             // `acpCompletedTurnShouldTerminalizeTool`: a subagent's call ends with the subagent.
             if (projected != ProjectedToolStatus::Pending
@@ -180,6 +191,17 @@ impl Session {
 
     /// `finalizeTurn` for the active turn.
     pub(crate) fn finalize_turn(&self, state: &mut State, status: TurnEnd, failure: Option<Value>) {
+        self.finalize_turn_with(state, status, failure, FinalizeOptions::default());
+    }
+
+    /// [`Self::finalize_turn`], with what else the end says.
+    pub(crate) fn finalize_turn_with(
+        &self,
+        state: &mut State,
+        status: TurnEnd,
+        failure: Option<Value>,
+        options: FinalizeOptions,
+    ) {
         let Some(turn) = state.active_turn.as_mut() else {
             return;
         };
@@ -193,6 +215,8 @@ impl Session {
         };
         turn.finalized_status = Some(settled.as_str());
         turn.finalized = true;
+        // matches upstream on purpose (`finalizeTurn` settles them before `childTurnsContinue`
+        // is read), revisit after the 18k switch: a failed turn fails its children too.
         if self.flavor.subagents_idle_on_turn_completion() {
             let status = match settled {
                 TurnEnd::Completed => SubagentStatus::Idle,
@@ -261,7 +285,10 @@ impl Session {
         let thread_id = self.active_thread_id(state);
         self.report_agent_mode_changes(state, &thread_id);
         // Subagents still working go on past the turn (`carryoverSubagents`).
-        self.carry_over_subagents(state, settled == TurnEnd::Completed);
+        self.carry_over_subagents(
+            state,
+            settled == TurnEnd::Completed || options.child_turns_continue,
+        );
         let Some(mut turn) = state.active_turn.take() else {
             return;
         };
@@ -319,11 +346,14 @@ impl Session {
             reason: None,
             thread_disposition: "reusable".into(),
             prompt_dropped: None,
-            child_turns_continue: None,
+            child_turns_continue: options.child_turns_continue.then_some(true),
             retained_runtime_request_ids: None,
         })));
         self.report_runtime_gone(state);
         let _ = turn.completed.send(true);
+        if settled == TurnEnd::Completed {
+            self.detach_unawaited_tools(state, turn);
+        }
     }
 
     fn active_thread_id(&self, state: &State) -> String {

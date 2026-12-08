@@ -7,6 +7,7 @@
 //! - [`prompt`]: the prompt a turn sends (`resolvePromptParts`).
 //! - [`follow`]: the prompt's answer (`followPrompt`).
 //! - [`finalize`]: `finalizeTurn` and the items a turn's end settles.
+//! - [`deferred`]: a turn its prompt left with work running, completed once things are quiet.
 //! - [`text`]: the turn's text streams.
 //! - [`tools`]: tool calls and notices (`emitTool`, `emitNotice`).
 //! - [`plans`]: the agent's plans (`emitPlan`).
@@ -25,6 +26,7 @@
 
 mod answers;
 mod configure;
+mod deferred;
 mod finalize;
 mod follow;
 mod handler;
@@ -53,6 +55,9 @@ mod replace_tests;
 
 #[cfg(test)]
 mod subagent_tests;
+
+#[cfg(test)]
+mod deferred_tests;
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 

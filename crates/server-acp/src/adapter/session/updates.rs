@@ -20,6 +20,39 @@ use crate::model::{
 };
 use crate::policy::{acp_changed_paths_of_tool_call, merge_acp_changed_paths};
 
+/// `acpRootSessionUpdateIngestsOutput`: an update that shows the agent's reply going on.
+fn root_update_ingests_output(notification: &Value) -> bool {
+    let update = &notification["update"];
+    let shows = |content: &Value| {
+        acp_content_block_display_text(content).is_some_and(|text| !text.is_empty())
+    };
+    match update["sessionUpdate"].as_str().unwrap_or_default() {
+        "agent_message_chunk" | "agent_thought_chunk" => shows(&update["content"]),
+        "agent_message" | "agent_thought" => update["content"]
+            .as_array()
+            .is_some_and(|content| content.iter().any(shows)),
+        "tool_call"
+        | "tool_call_update"
+        | "plan"
+        | "plan_update"
+        | "plan_removed"
+        | "compaction_update"
+        | "compaction_summary_chunk" => {
+            parse_session_update_event(notification)
+                .events
+                .iter()
+                .any(|event| {
+                    matches!(
+                        event,
+                        AcpParsedSessionEvent::ToolCallUpdated { .. }
+                            | AcpParsedSessionEvent::PlanUpdated { .. }
+                    )
+                })
+        }
+        _ => false,
+    }
+}
+
 /// `acpIsMonitorChatter`.
 static MONITOR_CHATTER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)^\s*(?:<monitor-event\s|Monitor\s+["']?[0-9a-f-]{8,}["']?\s+ended)"#)
@@ -68,12 +101,26 @@ impl Session {
 
     /// `handleSessionUpdate`.
     fn handle_session_update(&self, state: &mut State, notification: &Value) {
+        self.note_prompt_progress(state, Some(notification));
         if self.project_agent_terminal_update(state, notification) {
+            return;
+        }
+        if self.project_detached_unawaited_tool(state, notification) {
             return;
         }
         let session_id = notification["sessionId"].as_str().unwrap_or_default();
         let update = &notification["update"];
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        if self.flavor.reply_ends_with_usage_update()
+            && let Some(turn) = state.active_turn.as_mut()
+            && turn.native_thread_id == session_id
+        {
+            if kind == "usage_update" {
+                self.reply_ended(state);
+            } else if root_update_ingests_output(notification) {
+                turn.reply_open = true;
+            }
+        }
         if kind == "usage_update" || kind == "session_info_update" {
             self.record_thread_state(state, notification);
             return;
@@ -91,6 +138,8 @@ impl Session {
             return;
         }
         if state.active_session_id.as_deref() != Some(session_id) {
+            // matches upstream on purpose (`handleSessionUpdate` returns before
+            // `rearmDeferredFinalize` for a child's update), revisit after the 18k switch.
             self.project_child_session_update(state, notification);
             return;
         }
@@ -216,6 +265,7 @@ impl Session {
                 }
             }
         }
+        self.rearm_deferred_finalize(state);
     }
 
     /// `tool_call_content_chunk`: streamed tool output, and the paths a diff chunk names.

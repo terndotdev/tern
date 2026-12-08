@@ -126,6 +126,8 @@ impl Session {
         state.compaction_markers.clear();
         state.completed_compaction_ids.clear();
         state.snapshot = Snapshot::default();
+        // The released commands died with the replaced agent.
+        self.fail_released_tools(state);
         // The carried-over subagents belonged to the replaced agent.
         if state.carryover.take().is_some() {
             self.stop_all_transcript_followers(state);
