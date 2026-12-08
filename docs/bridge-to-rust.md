@@ -220,6 +220,8 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	18k-25 (2026-12-08): the rest of `AntigravityChildWork.ts`: a subagent's transcript as timeline items, the children still working when a prompt ends, a reply the agent has yet to send, and the model it ran.
 
 	18k-26 (2026-12-08): what a prompt really ended as (`AntigravityTurnOutcome.ts`, with what the bridge's local mode adds in `antigravityTurnOutcome.ts`: a check before the conversations folder exists and its quota messages), and the sweep of the runtime temp folders an agy left (`AntigravitySessionFiles.ts`). The flavor wires these readers next.
+
+	18k-27 (2026-12-08): the Antigravity flavor, dormant behind `TERN_RUST_ADAPTERS=antigravity`: the runtime takes the options a driver sets (`sessionMeta`, a stdout line filter, a stderr handler that fails a start the agent needs a sign-in for, the session update transform, `setMode` and the step before a prompt), the adapter picks a flavor per instance, and `Antigravity` wires the ported hooks with its read repair, plans and served reads under one lock. An instance in tern's existing mode runs the user's own `agy acp` with its environment and reads `antigravity-cli`; a managed instance stays on the bridge until the switch adds `antigravity.prepareSpawn`.
 12. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the JSON-RPC client on `tern-server-bridge`'s codec, with a fake `codex`;
 	- sessions, threads and turns;
