@@ -3,13 +3,13 @@
 //! (`dispatchPreparedRunProgress`, `dispatchPreparedRunFail`, the expected values of
 //! `thread.metadata.update`).
 //!
-//! Rust keeps every write; the bridge runs the Git and the setup script with upstream's code
-//! (`bridge/src/workspace.ts`):
+//! Rust keeps every write; `tern-server-vcs` runs the Git (`worktrees`) and
+//! `tern-server-terminals` the setup script:
 //!
 //! - **Root.** The thread records the branch the launch named, or the one checked out.
 //! - **An existing worktree.** The thread records it with the branch the launch named, or the
 //!   one checked out there; the project's setup script runs in it.
-//! - **A new worktree.** The run shows "Preparing worktree"; the bridge makes the worktree on the
+//! - **A new worktree.** The run shows "Preparing worktree"; the worktree is made on the
 //!   branch the launch named, or a temporary one; the thread records it; a temporary branch is
 //!   renamed to a name generated from the first message while the run shows "Starting setup
 //!   script" and the setup script runs; then the run is released.
@@ -18,13 +18,16 @@
 //! the thread never recorded is removed with its branch. A rename that fails leaves a notice on
 //! the run, as upstream's does.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
+use std::time::Duration;
 
 use jiff::Timestamp;
-use regex::Regex;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 use tern_server_terminals::scripts::{RunScriptInput, ScriptTrigger};
+use tern_server_text_generation::{Error as GenerationError, Operation};
+use tern_server_vcs::worktrees;
+pub use tern_server_vcs::worktrees::is_temporary_branch;
 
 use super::decide::{Event, Plan, Refusal};
 use super::launch::{self, Failure, Launch, Strategy, commit_internal, record};
@@ -33,19 +36,10 @@ use super::{Answer, Threads};
 use crate::turns::intake::WORKSPACE_PREPARATION_INPUT;
 use crate::turns::{ids, schemas, write};
 
-/// `isTemporaryWorktreeBranch`: `t3/<8 hex>`, `t3-<8 hex>`, or the older `t3code` names.
-static TEMPORARY_BRANCH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"^(?:t3[-/][0-9a-f]{8}|t3code(?:[-/][0-9a-f]{8}|/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}))$",
-    )
-    .unwrap()
-});
+/// The agent waits for its branch name; a rate-limited provider would hold it for minutes.
+const BRANCH_NAME_TIMEOUT: Duration = Duration::from_secs(20);
 
-pub fn is_temporary_branch(name: &str) -> bool {
-    TEMPORARY_BRANCH.is_match(&name.trim().to_lowercase())
-}
-
-/// The project a launch prepares in, as the bridge gets it.
+/// The project a launch prepares in.
 #[derive(Debug, Clone)]
 pub struct Project {
     id: String,
@@ -74,13 +68,12 @@ impl Project {
         }
     }
 
-    pub(super) fn wire(&self) -> Value {
-        json!({
-            "id": self.id,
-            "title": self.title,
-            "workspaceRoot": self.root,
-            "scripts": self.scripts,
-        })
+    fn vcs(&self) -> worktrees::Project<'_> {
+        worktrees::Project {
+            id: &self.id,
+            title: &self.title,
+            workspace_root: &self.root,
+        }
     }
 }
 
@@ -399,12 +392,19 @@ fn failure_detail(failure: &Failure) -> String {
     )
 }
 
-/// What a bridge step answered: its value, or its error's message.
-fn step(answer: Result<Value, String>) -> Result<Value, Value> {
-    match answer {
-        Ok(answer) if answer["exit"] == "success" => Ok(answer["value"].clone()),
-        Ok(answer) => Err(answer["error"].clone()),
-        Err(error) => Err(json!({ "message": error })),
+/// What a launch into a new worktree asked for, or `None` for another strategy.
+fn worktree_base(strategy: &Strategy) -> Option<worktrees::Base<'_>> {
+    match strategy {
+        Strategy::Worktree {
+            base_ref,
+            branch,
+            start_from_origin,
+        } => Some(worktrees::Base {
+            base_ref,
+            branch: branch.as_deref(),
+            start_from_origin: *start_from_origin == Some(true),
+        }),
+        _ => None,
     }
 }
 
@@ -448,8 +448,8 @@ fn agent_may_run_project_commands(
 impl Threads {
     /// `checkWorktreeBase`, before a launch into a new worktree writes anything: a project that
     /// tracks other folders is refused, since upstream gives its worktree threads a task folder
-    /// (`TaskFolders.create`), which own mode does not lay out; then the bridge checks the base
-    /// and the branch.
+    /// (`TaskFolders.create`), which own mode does not lay out; then the base and the branch are
+    /// checked.
     pub(super) async fn check_worktree_base(&self, launch: &Launch) -> Result<(), Answer> {
         self.check_base(
             &launch.project_id,
@@ -469,9 +469,9 @@ impl Threads {
         strategy: &Strategy,
         command_id: Option<&str>,
     ) -> Result<(), Answer> {
-        if !matches!(strategy, Strategy::Worktree { .. }) {
+        let Some(base) = worktree_base(strategy) else {
             return Ok(());
-        }
+        };
         let db = self.db.clone();
         let (project, command) = (project_id.to_owned(), command_id.map(str::to_owned));
         let read = tokio::task::spawn_blocking(move || {
@@ -512,29 +512,10 @@ impl Threads {
                 }),
             ));
         }
-        let params = json!({ "project": project.wire(), "strategy": strategy.encode() });
-        match self
-            .turns
-            .ask_bridge("workspace.checkWorktreeBase", params)
-            .await
-        {
-            Ok(Value::Object(answer)) if answer.contains_key("error") => {
-                match answer["error"].get("tagged") {
-                    Some(error) if command_id.is_empty() && error.is_object() => {
-                        Err(Answer::Exit(Err(error.clone())))
-                    }
-                    _ => Err(wrap(
-                        answer["error"]["message"].clone(),
-                        answer["error"]["cause"].clone(),
-                    )),
-                }
-            }
-            Ok(_) => Ok(()),
-            // Without a bridge the preparation fails the run instead, as a failed check would.
-            Err(error) => {
-                tracing::warn!(%error, "a worktree's base was not checked");
-                Ok(())
-            }
+        match self.worktrees.check_base(&project.vcs(), &base).await {
+            Ok(()) => Ok(()),
+            Err(error) if command_id.is_empty() => Err(Answer::Exit(Err(error.tagged()))),
+            Err(error) => Err(wrap(json!(error.message), error.cause())),
         }
     }
 
@@ -662,12 +643,7 @@ impl Threads {
                 // is not renamed.
                 let recorded = match branch {
                     Some(branch) => Some(branch.clone()),
-                    None => self
-                        .turns
-                        .ask_bridge("workspace.currentBranch", json!({ "cwd": worktree_path }))
-                        .await
-                        .ok()
-                        .and_then(|branch| branch.as_str().map(str::to_owned)),
+                    None => self.worktrees.current_branch(worktree_path).await,
                 };
                 let renamed = branch.clone().filter(|branch| is_temporary_branch(branch));
                 (Some(worktree_path.clone()), recorded, renamed, None)
@@ -684,20 +660,17 @@ impl Threads {
                     .await
                     .map_err(update)?;
                 }
-                let params = json!({ "project": project.wire(), "strategy": strategy.encode() });
-                let created = step(
-                    self.turns
-                        .ask_bridge("workspace.createWorktree", params)
-                        .await,
-                )
-                .map_err(|error| Failure::new("provision-worktree", error))?;
-                let path = created["worktreePath"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                let branch = created["branch"].as_str().unwrap_or_default().to_owned();
-                let renamed = (created["temporary"] == true || is_temporary_branch(&branch))
-                    .then(|| branch.clone());
+                let base = worktree_base(strategy).expect("a new worktree's strategy");
+                let worktrees::Created {
+                    path,
+                    branch,
+                    temporary,
+                } = self
+                    .worktrees
+                    .create(&project.vcs(), &base, &self.turns.settings())
+                    .await
+                    .map_err(|error| Failure::new("provision-worktree", error.describe()))?;
+                let renamed = (temporary || is_temporary_branch(&branch)).then(|| branch.clone());
                 (
                     Some(path.clone()),
                     Some(branch.clone()),
@@ -841,13 +814,8 @@ impl Threads {
         path: &str,
         branch: &str,
     ) {
-        let params = json!({ "cwd": root, "path": path, "branch": branch });
-        if let Err(error) = step(
-            self.turns
-                .ask_bridge("workspace.removeWorktree", params)
-                .await,
-        ) {
-            tracing::warn!(%error, path, "an abandoned worktree was not removed");
+        if let Err(error) = self.worktrees.remove(root, path, Some(branch)).await {
+            tracing::warn!(error = %error.message, path, "an abandoned worktree was not removed");
             return;
         }
         let thread = thread_id.to_owned();
@@ -882,21 +850,19 @@ impl Threads {
         old: &str,
         (text, attachments): &(String, Vec<Value>),
     ) {
-        let params = json!({
-            "projectId": preparation.project_id,
-            "cwd": path,
-            "generationCwd": generation_cwd,
-            "oldBranch": old,
-            "message": { "text": text, "attachments": attachments },
-        });
-        let renamed = step(
-            self.turns
-                .ask_bridge("workspace.renameBranch", params)
-                .await,
-        );
+        let renamed = match self
+            .branch_name(&preparation.project_id, generation_cwd, text, attachments)
+            .await
+        {
+            Ok((name, exact)) => self
+                .worktrees
+                .rename_branch(path, old, &name, exact)
+                .await
+                .map_err(|error| error.message),
+            Err(error) => Err(error),
+        };
         match renamed {
-            Ok(renamed) => {
-                let branch = renamed["branch"].as_str().unwrap_or(old).to_owned();
+            Ok(branch) => {
                 let (thread, path_owned, old_owned) = (
                     preparation.thread_id.clone(),
                     path.to_owned(),
@@ -925,14 +891,57 @@ impl Threads {
                     tracing::warn!(%error, "the worktree's new branch was not recorded");
                 }
             }
-            Err(error) => {
-                let detail = error["message"].as_str().unwrap_or("").to_owned();
+            Err(detail) => {
                 tracing::warn!(%detail, "the worktree's branch was not renamed");
                 if let Some(run_id) = &preparation.run_id {
                     self.branch_rename_notice(&preparation.thread_id, run_id, old, &detail)
                         .await;
                 }
             }
+        }
+    }
+
+    /// `generateBranchNameFor`: a name for the branch generated in `cwd` from the first message,
+    /// in at most 20 seconds, with the settings' naming, and whether it is to be used exactly
+    /// (the `custom` naming mode). The bridge chooses the model, the source control writer's.
+    async fn branch_name(
+        &self,
+        project_id: &str,
+        cwd: &str,
+        text: &str,
+        attachments: &[Value],
+    ) -> Result<(String, bool), String> {
+        let settings = self.turns.settings();
+        let input = json!({
+            "naming": {
+                "mode": settings["branchNamingMode"],
+                "prefix": settings["branchNamePrefix"],
+                "instructions": settings["branchNameInstructions"],
+            },
+            "cwd": cwd,
+            "message": text,
+            "attachments": attachments,
+            "projectId": project_id,
+        });
+        let generation =
+            self.text_generation
+                .generate(self.turns.as_ref(), Operation::BranchName, input);
+        let generated = match tokio::time::timeout(BRANCH_NAME_TIMEOUT, generation).await {
+            Ok(generated) => generated,
+            Err(_) => Err(GenerationError::Generation(
+                Operation::BranchName.error("Timed out after 20 seconds."),
+            )),
+        };
+        match generated {
+            Ok(result) => Ok((
+                result["branch"].as_str().unwrap_or_default().to_owned(),
+                settings["branchNamingMode"] == "custom",
+            )),
+            Err(GenerationError::Generation(error)) => Err(format!(
+                "Text generation failed in {}: {}",
+                error.operation, error.detail
+            )),
+            Err(GenerationError::Other(error)) => Err(error),
         }
     }
 
