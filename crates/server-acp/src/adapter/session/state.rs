@@ -235,12 +235,23 @@ pub(crate) struct NativeBuild {
     pub options: Vec<(String, String)>,
 }
 
+/// A replacement runtime that is starting (`startReplacementAcpRuntime`'s candidate): its
+/// session updates wait until it is committed, and its end before then fails the replacement.
+pub(crate) struct Candidate {
+    pub generation: u64,
+    pub staged: Vec<Value>,
+    pub terminated: Option<AcpError>,
+}
+
 /// Everything a session keeps.
 pub(crate) struct State {
     pub item_identity_version: Option<u8>,
     pub runtime: Option<AcpRuntime>,
     /// `runtimeCallbackGeneration`: callbacks of an older runtime are ignored.
     pub generation: u64,
+    /// `runtimeCallbackGenerationCounter`: the last generation handed out.
+    pub generations: u64,
+    pub candidate: Option<Candidate>,
     pub runtime_restart_required: bool,
     pub provider_session: Map<String, Value>,
     pub active_turn: Option<ActiveTurn>,
@@ -288,6 +299,12 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// `allocateRuntimeCallbackGeneration`.
+    pub(crate) fn allocate_generation(&mut self) -> u64 {
+        self.generations += 1;
+        self.generations
+    }
+
     pub(crate) fn serial(&mut self) -> u64 {
         self.next_serial += 1;
         self.next_serial

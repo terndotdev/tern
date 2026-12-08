@@ -51,8 +51,8 @@ impl SessionRuntime for AcpSessionRuntime {
                 Operation::EnsureThread => session.ensure_thread(input).await,
                 Operation::ResumeThread => session.resume_thread(input).await,
                 Operation::ReadThreadSnapshot => session.read_thread_snapshot(input).await,
-                Operation::RollbackThread => session.rollback_thread(input),
-                Operation::ForkThread => session.fork_thread(input),
+                Operation::RollbackThread => session.rollback_thread(input).await,
+                Operation::ForkThread => session.fork_thread(input).await,
                 Operation::StartTurn => session.start_turn(input).await,
                 Operation::CompactThread => {
                     let mut input = input;

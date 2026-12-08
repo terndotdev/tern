@@ -1,18 +1,18 @@
-//! The thread operations (`ensureThread`, `resumeThread`, `readThreadSnapshot`, and the
-//! rollback and fork a later slice ports), a turn's Stop (`interruptTurn`) and the session's end
-//! (the `openSession` finalizer).
+//! The thread operations (`ensureThread`, `resumeThread`, `readThreadSnapshot`), a turn's Stop
+//! (`interruptTurn`) and the session's end (the `openSession` finalizer). Rollback and fork are
+//! in [`super::replace`].
 
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use tern_server_provider::{AdapterError, ids};
+use tern_server_provider::AdapterError;
 
 use super::finalize::TurnEnd;
+use super::replace::NewThread;
 use super::state::{PendingAnswer, Snapshot};
 use super::turn::{native_session_id, use_provider_thread_identity};
 use super::{DRIVER, Session, now};
 use crate::adapter::errors::{self, Failure};
-use crate::adapter::schema::object;
 use crate::rpc::AcpError;
 
 /// `ACP_STOP_CONFIRM_TIMEOUT_MS`.
@@ -25,52 +25,46 @@ impl Session {
     pub(crate) async fn ensure_thread(&self, input: Value) -> Result<Value, AdapterError> {
         let thread_id = input["threadId"].as_str().unwrap_or_default().to_owned();
         let _permit = self.transition.lock().await;
-        let ensured = (|| {
-            if input["forceNewNativeThread"] == true {
-                return Err(Failure::from(errors::protocol(
-                    DRIVER,
-                    "Replacing the ACP session is not ported to tern's Rust adapter yet",
-                )));
+        let force_new = input["forceNewNativeThread"] == true;
+        let ensured = async {
+            if force_new {
+                self.replace_native_thread(&thread_id).await?;
             }
             let mut state = self.lock();
             let Some(session_id) = state.active_session_id.clone() else {
-                return Err(
-                    errors::protocol(DRIVER, "ACP runtime did not produce a session id").into(),
-                );
+                return Err(Failure::from(errors::protocol(
+                    DRIVER,
+                    "ACP runtime did not produce a session id",
+                )));
             };
-            let now = now();
-            let context_usage = state
-                .context_usage_by_session
-                .get(&session_id)
-                .cloned()
-                .unwrap_or(Value::Null);
-            let thread = object(json!({
-                "id": ids::provider_thread_of(DRIVER, Some(&self.instance_id), &session_id),
-                "driver": DRIVER,
-                "providerInstanceId": self.instance_id,
-                "providerSessionId": self.provider_session_id,
-                "appThreadId": thread_id,
-                "ownerNodeId": null,
-                "nativeThreadRef": { "driver": DRIVER, "nativeId": session_id, "strength": "strong" },
-                "nativeConversationHeadRef": null,
-                "status": "idle",
-                "firstRunOrdinal": null,
-                "lastRunOrdinal": null,
-                "handoffIds": [],
-                "forkedFrom": null,
-                "contextUsage": context_usage,
-                "nativeMetadata": state
-                    .item_identity_version
-                    .map(|version| json!({ "itemIdentityVersion": version }))
+            let existing = &input["existingProviderThread"];
+            let replaces = force_new && existing.is_object();
+            // A replaced thread keeps its id and no usage, as upstream's `{...created, id}`.
+            let context_usage = match replaces {
+                true => Value::Null,
+                false => state
+                    .context_usage_by_session
+                    .get(&session_id)
+                    .cloned()
                     .unwrap_or(Value::Null),
-                "createdAt": now,
-                "updatedAt": now,
-            }));
+            };
+            let mut thread = self.new_provider_thread(NewThread {
+                app_thread_id: &thread_id,
+                session_id: &session_id,
+                item_identity_version: state.item_identity_version,
+                owner_node_id: Value::Null,
+                forked_from: Value::Null,
+                context_usage,
+            });
+            if replaces {
+                thread.insert("id".into(), existing["id"].clone());
+            }
             state
                 .provider_thread_by_session
                 .insert(session_id, thread.clone());
             Ok(thread)
-        })();
+        }
+        .await;
         match ensured {
             Ok(thread) => Ok(Value::Object(crate::adapter::schema::ordered(
                 &thread,
@@ -241,37 +235,6 @@ impl Session {
         }))
     }
 
-    /// `rollbackThread`: a replacement runtime on a forked session, which a later slice ports.
-    pub(crate) fn rollback_thread(&self, input: Value) -> Result<Value, AdapterError> {
-        let cause = Failure::from(errors::protocol(
-            DRIVER,
-            "Rolling back an ACP thread is not ported to tern's Rust adapter yet",
-        ));
-        Err(errors::rollback_thread(
-            DRIVER,
-            input["providerThread"]["id"].as_str().unwrap_or_default(),
-            &cause,
-        )
-        .into_adapter_error())
-    }
-
-    /// `forkThread`, which a later slice ports.
-    pub(crate) fn fork_thread(&self, input: Value) -> Result<Value, AdapterError> {
-        let cause = Failure::from(errors::protocol(
-            DRIVER,
-            "Forking an ACP thread is not ported to tern's Rust adapter yet",
-        ));
-        Err(errors::fork_thread(
-            DRIVER,
-            input["sourceProviderThread"]["id"]
-                .as_str()
-                .or_else(|| input["providerThread"]["id"].as_str())
-                .unwrap_or_default(),
-            &cause,
-        )
-        .into_adapter_error())
-    }
-
     /// `steerTurn`: the generic flavor has no steering.
     pub(crate) fn steer_turn(&self, input: &Value) -> Result<Value, AdapterError> {
         Err(errors::steer_unsupported(
@@ -370,7 +333,7 @@ impl Session {
             }
             // `closeNativeTransport`: callbacks of this runtime are ignored from now on, and
             // answers still on their way fail.
-            state.generation += 1;
+            state.generation = state.allocate_generation();
             let acknowledgements: Vec<_> = state.acknowledgements.drain().collect();
             let had_outstanding = !acknowledgements.is_empty();
             for (_, (_, sender)) in acknowledgements {

@@ -51,10 +51,17 @@ impl ClientHandler for Handler {
     }
 
     fn session_update(&self, notification: Value) -> BoxFuture<'static, ()> {
-        if let Some(session) = self.current() {
+        if let Some(session) = self.session.upgrade() {
             let mut state = session.lock();
             if state.generation == self.generation {
                 session.project_session_update(&mut state, &notification);
+            } else if let Some(candidate) = state
+                .candidate
+                .as_mut()
+                .filter(|candidate| candidate.generation == self.generation)
+            {
+                // A replacement's updates wait until it is committed.
+                candidate.staged.push(notification);
             }
         }
         Box::pin(async {})
@@ -66,14 +73,22 @@ impl ClientHandler for Handler {
         }
     }
 
-    fn terminated(&self, _error: AcpError) -> BoxFuture<'static, ()> {
+    fn terminated(&self, error: AcpError) -> BoxFuture<'static, ()> {
         // `handleRuntimeTerminationAtGeneration`: the open prompt fails with its transport, so
         // the generic flavor only marks the agent gone.
-        if let Some(session) = self.current() {
+        if let Some(session) = self.session.upgrade() {
             let mut state = session.lock();
             if state.generation == self.generation {
                 state.runtime_restart_required = true;
                 session.report_runtime_gone(&mut state);
+            } else if let Some(candidate) = state
+                .candidate
+                .as_mut()
+                .filter(|candidate| candidate.generation == self.generation)
+            {
+                // `handleCandidateTermination`: a replacement that ends before it is committed
+                // fails its replacement.
+                candidate.terminated.get_or_insert(error);
             }
         }
         Box::pin(async {})
