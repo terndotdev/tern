@@ -1,0 +1,28 @@
+[package]
+name = "tern-server-acp"
+description = "tern-server's ACP agents: the client, the generic ACP adapter and its drivers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer and tier; see docs/crates.md.
+[package.metadata.tern]
+layer = "server"
+tier = "feature"
+
+[dependencies]
+futures-util.workspace = true
+nix = { version = "0.32", default-features = false, features = ["signal"] }
+regex = "1"
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+tern-server-bridge.workspace = true
+tern-server-wire.workspace = true
+tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

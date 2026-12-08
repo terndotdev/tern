@@ -8098,6 +8098,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-server-acp"
+version = "0.0.0"
+dependencies = [
+ "futures-util",
+ "nix 0.32.0",
+ "regex",
+ "serde_json",
+ "tern-server-bridge",
+ "tern-server-wire",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "tern-server-assets"
 version = "0.0.0"
 dependencies = [
