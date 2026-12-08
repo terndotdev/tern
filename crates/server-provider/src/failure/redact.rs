@@ -20,16 +20,25 @@ static AUTHORIZATION: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)(?-u:\b)(Bearer|Basic)[{s}]+[^{s},;]+"));
 const CREDENTIAL_WORD: &str =
     "(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)";
+// Unlike upstream, which stops a quoted value at the first `"` or `'`, a value runs to its own
+// closing quote past escaped ones, or to the end of a cut-off text, so no part of a credential
+// with a quote in it is left behind.
 static QUOTED_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
     regex(&format!(
-        r#"(?i)(["'][A-Za-z0-9_-]*{CREDENTIAL_WORD}["'][{{s}}]*:[{{s}}]*["'])[^"']*(["'])"#
+        r#"(?i)(["'][A-Za-z0-9_-]*{CREDENTIAL_WORD}["'][{{s}}]*:[{{s}}]*")(?:[^"\\]|\\.)*\\?("|$)"#
+    ))
+});
+static SINGLE_QUOTED_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+    regex(&format!(
+        r#"(?i)(["'][A-Za-z0-9_-]*{CREDENTIAL_WORD}["'][{{s}}]*:[{{s}}]*')(?:[^'\\]|\\.)*\\?('|$)"#
     ))
 });
 /// `((?<![\w-])[\w-]*<word>\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)` without its lookbehind,
-/// which [`replace_assignments`] checks.
+/// which [`replace_assignments`] checks, with quoted values read as [`QUOTED_CREDENTIAL`] reads
+/// them.
 static ASSIGNED_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
     regex(&format!(
-        r#"(?i)([A-Za-z0-9_-]*{CREDENTIAL_WORD}(?-u:\b)[{{s}}]*[:=][{{s}}]*)(?:"[^"]*"|'[^']*'|[^{{s}},;]+)"#
+        r#"(?i)([A-Za-z0-9_-]*{CREDENTIAL_WORD}(?-u:\b)[{{s}}]*[:=][{{s}}]*)(?:"(?:[^"\\]|\\.)*\\?(?:"|$)|'(?:[^'\\]|\\.)*\\?(?:'|$)|[^{{s}},;]+)"#
     ))
 });
 static SECRET_KEY: LazyLock<Regex> =
@@ -110,6 +119,7 @@ pub(super) fn redact_provider_failure_text(value: &str) -> String {
     let text = URL.replace_all(&text, |captures: &Captures<'_>| redact_url(&captures[0]));
     let text = AUTHORIZATION.replace_all(&text, "${1} [REDACTED]");
     let text = QUOTED_CREDENTIAL.replace_all(&text, "${1}[REDACTED]${2}");
+    let text = SINGLE_QUOTED_CREDENTIAL.replace_all(&text, "${1}[REDACTED]${2}");
     let text = replace_assignments(&text);
     let text = SECRET_KEY.replace_all(&text, "[REDACTED]");
     js_trim(&text).to_owned()
@@ -142,5 +152,27 @@ mod tests {
             redact_provider_failure_text("see https://a.test/x?q=1), then\u{7}"),
             "see https://a.test/x), then"
         );
+    }
+
+    #[test]
+    fn redacts_all_of_a_quoted_credential_with_quotes_in_it() {
+        for (text, redacted) in [
+            (
+                r#"{"password":"prefix'secret-suffix"}"#,
+                r#"{"password":"[REDACTED]"}"#,
+            ),
+            (
+                r#"{"token":"a\"b-secret"} next"#,
+                r#"{"token":"[REDACTED]"} next"#,
+            ),
+            (
+                r#"{'secret': 'it"s-secret'}"#,
+                r#"{'secret': '[REDACTED]'}"#,
+            ),
+            (r#"{"api_key":"cut-off-sec"#, r#"{"api_key":"[REDACTED]"#),
+            (r#"password="a\"b-secret" ok"#, "password=[REDACTED] ok"),
+        ] {
+            assert_eq!(redact_provider_failure_text(text), redacted, "{text}");
+        }
     }
 }

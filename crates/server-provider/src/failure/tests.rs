@@ -141,10 +141,10 @@ fn preserves_actionable_t3_errors_wrapped_by_turn_startup() {
                 "_tag": "ProviderSetupError",
                 "instanceId": "codex",
                 "operation": "runtime",
-                "detail": "Codex 0.144.3 does not work with this T3 Code release.",
-                "message": "Codex 0.144.3 does not work with this T3 Code release.",
+                "detail": "Codex 0.144.3 does not work with this tern release.",
+                "message": "Codex 0.144.3 does not work with this tern release.",
             }),
-            "Codex 0.144.3 does not work with this T3 Code release.",
+            "Codex 0.144.3 does not work with this tern release.",
         ),
     ] {
         let cause = json!({

@@ -77,7 +77,7 @@ pub fn provider_process_exit_guidance(output: Option<&Value>) -> &'static str {
         .and_then(Value::as_str)
         .is_some_and(|output| PERMISSION_DENIED_OUTPUT.is_match(output))
     {
-        "It was denied access to a file or folder (EPERM). On macOS, allow T3 Code under System Settings > Privacy & Security > Files and Folders, or move the project out of Desktop, Documents, or Downloads, then retry the turn."
+        "It was denied access to a file or folder (EPERM). On macOS, allow tern under System Settings > Privacy & Security > Files and Folders, or move the project out of Desktop, Documents, or Downloads, then retry the turn."
     } else {
         "Check the server logs for the provider's output, then retry the turn."
     }
