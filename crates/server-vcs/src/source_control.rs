@@ -7,6 +7,9 @@
 //! Own mode started without a bridge has none to ask, and answers as upstream does when no
 //! source control CLI answers.
 
+pub mod github;
+mod process;
+
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{Value, json};
