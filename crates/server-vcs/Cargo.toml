@@ -20,6 +20,8 @@ hyper-rustls = { version = "0.27", default-features = false, features = ["http1"
 hyper-util = { workspace = true, features = ["client-proxy"] }
 jiff.workspace = true
 regex = "1"
+# `createWorktree` names a worktree folder by a SHA-256, as upstream does.
+ring = "0.17"
 rusqlite = { version = "0.43", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
@@ -32,6 +34,7 @@ tern-server-files.workspace = true
 tern-server-projection.workspace = true
 tern-server-provider.workspace = true
 tern-server-store.workspace = true
+tern-server-text-generation.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread"] }
 tower-service = "0.3"
