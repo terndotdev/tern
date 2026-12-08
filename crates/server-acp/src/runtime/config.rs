@@ -71,10 +71,16 @@ impl AcpRuntime {
             .session_write("session/set_config_option", payload)
             .await?;
         // An update the agent pushed while the write was in flight is newer than its answer.
-        if inner.lock().config_option_updates == updates_before {
-            inner
-                .config_options
-                .send_replace(setup_config_options(&response));
+        let mut state = inner.lock();
+        if state.config_option_updates == updates_before {
+            let config_options = setup_config_options(&response);
+            // As a pushed update does, so a later `set_mode` sees the mode this write chose.
+            if let Some(modes) =
+                model::parse_session_mode_state(&json!({ "configOptions": config_options }))
+            {
+                state.mode_state = Some(modes);
+            }
+            inner.config_options.send_replace(config_options);
             let _ = inner.events.send(super::RuntimeEvent::Parsed(
                 model::AcpParsedSessionEvent::ConfigOptionsUpdated {
                     config_options: setup_config_options(&response),

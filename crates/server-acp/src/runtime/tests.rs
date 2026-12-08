@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 
 use super::config::{ConfigValue, WriteOptions};
 use super::prompt::PromptHooks;
-use super::{AcpRuntime, ClientHandler, Options, RuntimeEvent};
+use super::{AcpRuntime, CancelBehavior, ClientHandler, Options, RuntimeEvent};
 use crate::model::AcpParsedSessionEvent as Parsed;
 use crate::rpc::AcpError;
 use crate::testing::FakeAgent;
@@ -295,18 +295,19 @@ async fn a_load_that_never_answers_is_loaded_once_its_replay_goes_quiet() {
     );
 }
 
+fn mode(current: &str) -> Value {
+    json!({
+        "id": "mode",
+        "name": "Mode",
+        "category": "mode",
+        "type": "select",
+        "currentValue": current,
+        "options": [{ "value": "a", "name": "A" }, { "value": "b", "name": "B" }, { "value": "c", "name": "C" }],
+    })
+}
+
 #[tokio::test]
 async fn a_mode_the_agent_pushes_during_a_mode_write_wins_over_its_answer() {
-    let mode = |current: &str| {
-        json!({
-            "id": "mode",
-            "name": "Mode",
-            "category": "mode",
-            "type": "select",
-            "currentValue": current,
-            "options": [{ "value": "a", "name": "A" }, { "value": "b", "name": "B" }, { "value": "c", "name": "C" }],
-        })
-    };
     let (runtime, _, mut agent) = started_with(options(), vec![mode("a")]).await;
     let write = tokio::spawn({
         let runtime = runtime.clone();
@@ -353,4 +354,50 @@ async fn a_late_answer_to_an_earlier_load_is_not_taken_for_a_later_ones() {
         .await;
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     assert_eq!(runtime.config_options()[0]["currentValue"], "a");
+}
+
+#[tokio::test]
+async fn a_mode_written_as_an_option_is_the_sessions_mode() {
+    let (runtime, _, mut agent) = started_with(options(), vec![mode("a")]).await;
+    let write = tokio::spawn({
+        let runtime = runtime.clone();
+        async move {
+            let value = ConfigValue::Text("b".into());
+            runtime
+                .set_config_option("mode", value, WriteOptions::default())
+                .await
+        }
+    });
+    let request = agent.expect("session/set_config_option").await;
+    agent
+        .answer(&request, json!({ "configOptions": [mode("b")] }))
+        .await;
+    write.await.unwrap().unwrap();
+    assert_eq!(runtime.mode_state().unwrap().current_mode_id, "b");
+}
+
+#[tokio::test]
+async fn a_prompt_whose_caller_stops_waiting_is_let_go() {
+    for behavior in [CancelBehavior::default(), CancelBehavior::WaitForPrompt] {
+        let (runtime, _, mut agent) = started_with(
+            Options {
+                cancel_behavior: behavior,
+                ..options()
+            },
+            vec![model_option("a")],
+        )
+        .await;
+        let prompt = tokio::spawn({
+            let runtime = runtime.clone();
+            async move { runtime.prompt(Map::new(), PromptHooks::default()).await }
+        });
+        agent.expect("session/prompt").await;
+        prompt.abort();
+        let _ = prompt.await;
+        assert!(runtime.inner().lock().active_prompt.is_none());
+        // An agent that waits for its prompt cannot be told it is over, so it is stopped.
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let stopped = runtime.started().is_err();
+        assert_eq!(stopped, behavior == CancelBehavior::WaitForPrompt);
+    }
 }

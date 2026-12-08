@@ -97,11 +97,17 @@ impl AcpRuntime {
             (task, completed_tx)
         };
         let mut task = task;
+        let mut release = Release {
+            inner: inner.clone(),
+            abort: task.abort_handle(),
+            completed: completed_tx,
+            armed: true,
+        };
         let released = match hooks.released {
             None => {
                 let response = join(&inner, &mut task).await;
                 close_segment(&inner);
-                finish(&inner, &task, &completed_tx).await;
+                release.finish();
                 drop(serialization);
                 return response;
             }
@@ -110,13 +116,14 @@ impl AcpRuntime {
         tokio::select! {
             response = join(&inner, &mut task) => {
                 close_segment(&inner);
-                finish(&inner, &task, &completed_tx).await;
+                release.finish();
                 drop(serialization);
                 response
             }
             _ = released => {
                 inner.lock().active_prompt = None;
-                completed_tx.send_replace(true);
+                release.completed.send_replace(true);
+                release.armed = false;
                 drop(serialization);
                 join(&inner, &mut task).await
             }
@@ -222,13 +229,48 @@ fn close_segment(inner: &Inner) {
     updates::close_assistant_segment(&mut state, &inner.events);
 }
 
-/// The prompt's release: a wait-for-prompt call that was interrupted retires the runtime.
-async fn finish(
-    inner: &Arc<Inner>,
-    task: &JoinHandle<Result<Value, AcpError>>,
-    completed: &watch::Sender<bool>,
-) {
-    task.abort();
-    inner.lock().active_prompt = None;
-    completed.send_replace(true);
+/// The prompt's release (upstream's `acquireUseRelease` release), which also runs when the
+/// caller stops waiting: dropping the call's handle alone would leave it running on the agent
+/// with no prompt a cancel can target.
+struct Release {
+    inner: Arc<Inner>,
+    abort: tokio::task::AbortHandle,
+    completed: watch::Sender<bool>,
+    armed: bool,
+}
+
+impl Release {
+    fn finish(&mut self) {
+        self.armed = false;
+        self.abort.abort();
+        self.inner.lock().active_prompt = None;
+        self.completed.send_replace(true);
+    }
+}
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.finish();
+        // A wait-for-prompt agent cannot be told the prompt is over, so it is stopped.
+        if self.inner.options.cancel_behavior == CancelBehavior::WaitForPrompt
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let runtime = AcpRuntime {
+                inner: self.inner.clone(),
+            };
+            handle.spawn(async move {
+                let error = AcpError::Transport {
+                    operation: None,
+                    method: Some("session/prompt".into()),
+                    detail: Some(
+                        "The ACP prompt stopped before the agent confirmed completion.".into(),
+                    ),
+                };
+                runtime.retire(error).await;
+            });
+        }
+    }
 }
