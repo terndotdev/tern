@@ -334,6 +334,9 @@ impl Session {
             // `closeNativeTransport`: callbacks of this runtime are ignored from now on, and
             // answers still on their way fail.
             state.generation = state.allocate_generation();
+            // A replacement still starting never commits: its start finds no candidate and
+            // its guard stops the agent.
+            state.candidate = None;
             let acknowledgements: Vec<_> = state.acknowledgements.drain().collect();
             let had_outstanding = !acknowledgements.is_empty();
             for (_, (_, sender)) in acknowledgements {

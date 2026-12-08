@@ -64,6 +64,9 @@ impl Session {
     ) -> Result<StartResult, Failure> {
         let generation = {
             let mut state = self.lock();
+            if state.closed {
+                return Err(AcpError::transport("The ACP session is closed").into());
+            }
             let generation = state.allocate_generation();
             state.candidate = Some(Candidate {
                 generation,
@@ -250,6 +253,9 @@ impl Session {
             forked_from.insert("providerTurnId".into(), turn.clone());
         }
         let mut state = self.lock();
+        // The cached snapshot stays as it is when the fork becomes the active session: this
+        // matches upstream on purpose (`forkThread` keeps `snapshot`), revisit after the 18k
+        // switch.
         state.active_session_id = Some(forked.session_id.clone());
         state.active_setup = Some(forked.clone());
         state.active_selection = None;

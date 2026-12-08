@@ -142,6 +142,34 @@ async fn a_rollback_whose_agent_fails_twice_keeps_the_running_agent() {
 }
 
 #[tokio::test]
+async fn a_replacement_still_starting_when_the_session_closes_never_commits() {
+    let (session, mut agents) = session(input(None), 2);
+    let mut next = agents.pop().unwrap();
+    open(&session, &mut agents[0], json!({})).await;
+    let rolling_back = tokio::spawn({
+        let session = session.clone();
+        async move {
+            session
+                .rollback_thread(json!({ "providerThread": provider_thread() }))
+                .await
+        }
+    });
+    let request = next.expect("initialize").await;
+    next.answer(
+        &request,
+        json!({ "protocolVersion": 1, "agentCapabilities": {} }),
+    )
+    .await;
+    let request = next.expect("session/new").await;
+    session.close().await;
+    next.answer(&request, json!({ "sessionId": "s2" })).await;
+    assert!(rolling_back.await.unwrap().is_err());
+    let state = session.lock();
+    assert!(state.runtime.is_none());
+    assert_ne!(state.active_session_id.as_deref(), Some("s2"));
+}
+
+#[tokio::test]
 async fn a_new_native_thread_keeps_the_threads_id() {
     let (session, mut agents) = session(input(None), 2);
     let mut next = agents.pop().unwrap();
