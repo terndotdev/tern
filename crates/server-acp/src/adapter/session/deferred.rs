@@ -118,6 +118,9 @@ impl Session {
         state: &State,
         ignore: Option<&dyn Fn(&AcpToolCallState) -> bool>,
     ) -> bool {
+        if self.wakes_on_detached_request(state) && state.wakes.agent_requests > 0 {
+            return true;
+        }
         let Some(turn) = state.active_turn.as_ref() else {
             return false;
         };

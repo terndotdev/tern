@@ -101,6 +101,22 @@ impl Session {
         transport_request_id: String,
         params: Value,
     ) -> Result<Value, AcpError> {
+        let cancelled = || Ok(json!({ "outcome": { "outcome": "cancelled" } }));
+        {
+            let state = self.lock();
+            // Only the root session's requests wake a run.
+            if self.wakes_on_detached_request(&state)
+                && params["sessionId"].as_str() != state.active_session_id.as_deref()
+            {
+                return cancelled();
+            }
+        }
+        let _hold = self.hold_request(generation);
+        match self.await_request_turn(generation).await {
+            None => return never().await,
+            Some(false) => return cancelled(),
+            Some(true) => {}
+        }
         let (receiver, request_id, turn_key, params) =
             match self.admit_permission(generation, &transport_request_id, &params) {
                 Admission::Stale => return never().await,
@@ -351,6 +367,12 @@ impl Session {
         transport_request_id: String,
         params: Value,
     ) -> Result<Value, AcpError> {
+        let _hold = self.hold_request(generation);
+        match self.await_request_turn(generation).await {
+            None => return never().await,
+            Some(false) => return Ok(json!({ "action": "cancel" })),
+            Some(true) => {}
+        }
         let (receiver, request_id, form) =
             match self.admit_elicitation(generation, &transport_request_id, &params) {
                 Admission::Stale => return never().await,

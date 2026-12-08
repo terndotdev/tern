@@ -15,6 +15,8 @@
 //!   the adapter still holds it current: Rust asks the bridge (`continuation.dispatchIfCurrent`),
 //!   which runs the dispatch inside the adapter's check by asking Rust back
 //!   (`continuation.run`).
+//! - **An offer an adapter in Rust makes** carries its callbacks (`OfferGuard`): its dispatch
+//!   runs inside the adapter's check directly, and a dropped offer clears it there.
 //! - **A run that ends before it started**, such as a queued wake the user cancelled, lets the
 //!   adapter release its wake (`continuation.endedWithoutStart`).
 //!
@@ -25,6 +27,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};
+use tern_server_provider::event::OfferGuard;
 use tern_server_wire::Answer;
 
 use super::command::{Command, Kind};
@@ -52,6 +55,8 @@ pub(crate) struct Offer {
     guarded: bool,
     /// The adapter wants to hear of a run that ends unstarted (`onRunEndedWithoutStarting`).
     watches_start: bool,
+    /// The callbacks of an offer an adapter in Rust made, which it keeps itself.
+    guard: Option<OfferGuard>,
 }
 
 /// A notification as upstream stores it: `OrchestrationV2NotificationSource` encodes a command
@@ -74,12 +79,21 @@ fn stored_notification(notification: &Value) -> Value {
 }
 
 impl Offer {
-    /// `continuation.offer`'s parameters.
-    pub fn read(params: &Value) -> Option<Self> {
+    /// `continuation.offer`'s parameters, or a Rust adapter's offer with its `guard` and the
+    /// id it is given here.
+    pub fn read(params: &Value, guard: Option<OfferGuard>) -> Option<Self> {
         let request = &params["request"];
         let text = |value: &Value| value.as_str().map(str::to_owned);
+        let id = match &guard {
+            Some(_) => {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                format!("rust-{next}")
+            }
+            None => params["offerId"].as_str()?.to_owned(),
+        };
         Some(Self {
-            id: params["offerId"].as_str()?.to_owned(),
+            id,
             thread_id: request["threadId"].as_str()?.to_owned(),
             provider_thread_id: text(&request["providerThreadId"]).unwrap_or_default(),
             detail: text(&request["detail"]),
@@ -94,6 +108,7 @@ impl Offer {
                 .is_some_and(|completion| !completion.is_null()),
             guarded: params["guarded"] == true,
             watches_start: params["watchesStart"] == true,
+            guard,
         })
     }
 
@@ -192,10 +207,22 @@ fn accepted(answer: &Answer) -> bool {
     matches!(answer, Answer::Exit(Ok(_)))
 }
 
+/// Why a dispatch did not go through.
+fn refusal(answer: Answer) -> String {
+    match answer {
+        Answer::Exit(Err(error)) => error["message"]
+            .as_str()
+            .map_or_else(|| error.to_string(), str::to_owned),
+        Answer::Defect(defect) => defect,
+        Answer::Exit(Ok(_)) => String::new(),
+    }
+}
+
 impl Threads {
-    /// `continuation.offer` from the bridge.
-    pub fn offer_continuation(self: &Arc<Self>, params: &Value) {
-        let Some(offer) = Offer::read(params) else {
+    /// `continuation.offer` from the bridge, or an offer an adapter in Rust made with its
+    /// `guard`.
+    pub fn offer_continuation(self: &Arc<Self>, params: &Value, guard: Option<OfferGuard>) {
+        let Some(offer) = Offer::read(params, guard) else {
             tracing::warn!(%params, "a continuation offer could not be read");
             return;
         };
@@ -235,7 +262,7 @@ impl Threads {
                     provider_thread = offer.provider_thread_id,
                     "a continuation's thread could not be read"
                 );
-                self.tell_offer("continuation.clear", &offer.id);
+                self.tell_offer("continuation.clear", offer);
                 return;
             }
         };
@@ -245,7 +272,7 @@ impl Threads {
                 provider_thread = offer.provider_thread_id,
                 "a continuation's thread is archived"
             );
-            self.tell_offer("continuation.clear", &offer.id);
+            self.tell_offer("continuation.clear", offer);
             return;
         }
         if offer.delegated {
@@ -253,7 +280,7 @@ impl Threads {
                 thread = offer.thread_id,
                 "a delegated task's completion offer was dropped"
             );
-            self.tell_offer("continuation.release", &offer.id);
+            self.tell_offer("continuation.release", offer);
             return;
         }
         // `projection.messages` is read with no message ids, so it is always empty.
@@ -262,7 +289,22 @@ impl Threads {
             .clone()
             .unwrap_or_else(|| ids::allocate_message(&offer.thread_id, 1));
         let command = offer.command(message_id.clone());
-        let dispatched = if offer.guarded {
+        let dispatched = if let Some(guard) = &offer.guard {
+            let this = self.clone();
+            let dispatch = Box::pin(async move {
+                let answer = this.dispatch_command(command, None).await;
+                if accepted(&answer) {
+                    Ok(())
+                } else {
+                    Err(refusal(answer))
+                }
+            });
+            match guard.0.dispatch_if_current(dispatch).await {
+                Some(Ok(())) => Ok(true),
+                Some(Err(error)) => Err(error),
+                None => Ok(false),
+            }
+        } else if offer.guarded {
             self.continuations
                 .guarded()
                 .insert(offer.id.clone(), command);
@@ -285,20 +327,14 @@ impl Threads {
             if accepted(&answer) {
                 Ok(true)
             } else {
-                Err(match answer {
-                    Answer::Exit(Err(error)) => error["message"]
-                        .as_str()
-                        .map_or_else(|| error.to_string(), str::to_owned),
-                    Answer::Defect(defect) => defect,
-                    Answer::Exit(Ok(_)) => String::new(),
-                })
+                Err(refusal(answer))
             }
         };
         match dispatched {
             Ok(true) if offer.watches_start => {
                 self.watch_continuation_start(offer.clone(), message_id);
             }
-            Ok(_) => self.tell_offer("continuation.release", &offer.id),
+            Ok(_) => self.tell_offer("continuation.release", offer),
             Err(error) => {
                 tracing::warn!(
                     thread = offer.thread_id,
@@ -306,7 +342,7 @@ impl Threads {
                     %error,
                     "a continuation was not dispatched"
                 );
-                self.tell_offer("continuation.clear", &offer.id);
+                self.tell_offer("continuation.clear", offer);
             }
         }
     }
@@ -343,13 +379,13 @@ impl Threads {
                             } else {
                                 "continuation.endedWithoutStart"
                             };
-                            this.tell_offer(method, &offer.id);
+                            this.tell_offer(method, &offer);
                             return;
                         }
                     }
                     // A replayed command made no run of its own.
                     Ok(Ok(None)) if run_id.is_none() => {
-                        this.tell_offer("continuation.release", &offer.id);
+                        this.tell_offer("continuation.release", &offer);
                         return;
                     }
                     Ok(Ok(None)) => {}
@@ -366,9 +402,17 @@ impl Threads {
         });
     }
 
-    /// Tells the bridge what became of an offer, when it still runs.
-    fn tell_offer(self: &Arc<Self>, method: &'static str, offer_id: &str) {
-        let (turns, offer_id) = (self.turns.clone(), offer_id.to_owned());
+    /// Tells the adapter what became of an offer: the Rust adapter that keeps it, or the
+    /// bridge when it still runs.
+    fn tell_offer(self: &Arc<Self>, method: &'static str, offer: &Offer) {
+        if let Some(guard) = &offer.guard {
+            // ACP's offers set no `onRunEndedWithoutStarting`; a released offer needs nothing.
+            if method == "continuation.clear" {
+                guard.0.clear_if_current();
+            }
+            return;
+        }
+        let (turns, offer_id) = (self.turns.clone(), offer.id.clone());
         tokio::spawn(async move {
             turns
                 .notify_running_bridge(method, json!({ "offerId": offer_id }))
@@ -413,21 +457,24 @@ mod tests {
 
     #[test]
     fn a_buffered_wake_comes_from_the_provider_with_its_notice() {
-        let offer = Offer::read(&json!({
-            "offerId": "7",
-            "watchesStart": true,
-            "request": {
-                "threadId": "t",
-                "providerThreadId": "p",
-                "driver": "claudeAgent",
-                "detail": null,
-                "notification": {
-                    "summary": "Command \"sleep\" finished",
-                    "outcome": "completed",
-                    "source": { "kind": "command" },
+        let offer = Offer::read(
+            &json!({
+                "offerId": "7",
+                "watchesStart": true,
+                "request": {
+                    "threadId": "t",
+                    "providerThreadId": "p",
+                    "driver": "claudeAgent",
+                    "detail": null,
+                    "notification": {
+                        "summary": "Command \"sleep\" finished",
+                        "outcome": "completed",
+                        "source": { "kind": "command" },
+                    },
                 },
-            },
-        }))
+            }),
+            None,
+        )
         .unwrap();
         assert!(offer.watches_start && !offer.guarded);
         let command = offer.command("m".to_owned());
@@ -452,16 +499,19 @@ mod tests {
 
     #[test]
     fn a_text_wake_comes_from_the_server_with_the_default_notice() {
-        let offer = Offer::read(&json!({
-            "offerId": "8",
-            "request": {
-                "threadId": "t",
-                "providerThreadId": "p",
-                "driver": "codex",
-                "detail": "The command exited.",
-                "delivery": "message_text",
-            },
-        }))
+        let offer = Offer::read(
+            &json!({
+                "offerId": "8",
+                "request": {
+                    "threadId": "t",
+                    "providerThreadId": "p",
+                    "driver": "codex",
+                    "detail": "The command exited.",
+                    "delivery": "message_text",
+                },
+            }),
+            None,
+        )
         .unwrap();
         let Kind::Message(message) = offer.command("m".to_owned()).kind else {
             panic!("not a message");

@@ -37,6 +37,11 @@ impl FakeAgent {
         self.lines.recv().await.expect("a line from tern")
     }
 
+    /// A line tern already wrote, if any.
+    pub(crate) fn try_next(&mut self) -> Option<Value> {
+        self.lines.try_recv().ok()
+    }
+
     /// The next line, which must be a request or notification of `method`.
     pub(crate) async fn expect(&mut self, method: &str) -> Value {
         let line = self.next().await;

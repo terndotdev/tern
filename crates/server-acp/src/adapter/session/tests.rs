@@ -109,7 +109,7 @@ async fn plain(runtime_mode: &str) -> Harness {
     .await
 }
 
-fn turn(text: &str, runtime_mode: &str) -> Value {
+pub(super) fn turn(text: &str, runtime_mode: &str) -> Value {
     json!({
         "threadId": "t1",
         "runId": "r1",

@@ -220,6 +220,19 @@ pub(crate) trait Flavor: Send + Sync + 'static {
         None
     }
 
+    /// `enablePostSettleContinuation`, read from the agent's `initialize` answer: the agent
+    /// works on after its turn ended, and what it says then is buffered for a continuation run
+    /// the session offers.
+    fn enables_post_settle_continuation(&self, _initialize: &Value) -> bool {
+        false
+    }
+
+    /// `wakeOnDetachedRequest`: a request the agent sends after its turn ended waits for a
+    /// continuation run, and one open holds a settled turn.
+    fn wake_on_detached_request(&self) -> bool {
+        false
+    }
+
     /// Whether the flavor has `hasPendingReply` at all.
     fn reads_pending_reply(&self) -> bool {
         false

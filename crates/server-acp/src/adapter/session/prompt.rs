@@ -33,6 +33,19 @@ pub(crate) struct PromptParts {
     pub compaction_marker: Option<u64>,
 }
 
+impl PromptParts {
+    /// A continuation run's: it sends no prompt.
+    pub(crate) fn none() -> Self {
+        Self {
+            prompt: Vec::new(),
+            instruction_state: None,
+            runtime_instructions: None,
+            app_context: Vec::new(),
+            compaction_marker: None,
+        }
+    }
+}
+
 /// `formatAcpAppContextEntry`.
 fn format_app_context_entry(entry: &Value) -> String {
     let key = entry["key"].as_str().unwrap_or_default();

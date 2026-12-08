@@ -161,9 +161,19 @@ impl Session {
             .into());
         }
         self.validate_model_selection(selection)?;
-        let parts = self.resolve_prompt_parts(input, &session_id).await?;
+        let wakes = self.begin_turn_wakes(&mut self.lock(), input);
+        // A continuation run consumes the wakes the agent sent instead of prompting it.
+        let parts = if wakes.continuation {
+            PromptParts::none()
+        } else {
+            self.resolve_prompt_parts(input, &session_id).await?
+        };
         let runtime = self.runtime()?;
         let (sequence, generation) = self.open_turn(input, &session_id, &parts);
+        if wakes.continuation {
+            self.drain_wakes(&mut self.lock(), wakes);
+            return Ok(());
+        }
         let Some(session) = self.arc() else {
             return Ok(());
         };
@@ -315,6 +325,8 @@ impl Session {
         // The carryover's subagents are this turn's again, and ends recorded between turns show.
         let carried = self.take_carryover(&mut state, session_id);
         self.project_deferred_carryover_terminals(&mut state, &carried);
+        // Requests the agent sent between turns waited for this one.
+        self.attach_turn(&mut state);
         (1, state.generation)
     }
 }
