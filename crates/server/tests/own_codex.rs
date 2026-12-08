@@ -11,7 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tern_server::own;
 
 use harness::*;
@@ -32,6 +32,7 @@ const TABLES: &[&str] = &[
 struct Replay {
     base: PathBuf,
     log: PathBuf,
+    binary: PathBuf,
 }
 
 impl Replay {
@@ -65,7 +66,7 @@ impl Replay {
             },
         });
         fs::write(userdata.join("settings.json"), settings.to_string()).unwrap();
-        Self { base, log }
+        Self { base, log, binary }
     }
 
     async fn run(&self, address: &str, db: &Path, workspace: &Path) {
@@ -185,4 +186,90 @@ async fn differential() {
     let own_rows = comparable_rows(own.db.path(), &scratch, true);
     let differences = table_differences(&upstream_rows, &own_rows);
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+/// Exercise the Rust client on the same executable used in the differential,
+/// before routing providers in own mode to the Rust adapter.
+#[tokio::test]
+#[ignore = "needs Node for the fake Codex app-server"]
+async fn rust_client() {
+    use tern_server_codex::methods::{Capabilities, ClientInfo, Initialize, ThreadStart};
+    use tern_server_codex::{Client, Event};
+
+    let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
+    let scratch = scratch_dir();
+    let workspace = scratch.join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let replay = Replay::setup(&scratch, "rust", &node, &workspace);
+    let mut command = tokio::process::Command::new(&replay.binary);
+    command
+        .arg("app-server")
+        .env_clear()
+        .env("HOME", &replay.base)
+        .env("CODEX_HOME", replay.base.join("codex-home"));
+    let (client, mut events) = Client::spawn(command).unwrap();
+    let initialized = client
+        .call(Initialize {
+            client_info: ClientInfo {
+                name: "tern".to_owned(),
+                title: "tern".to_owned(),
+                version: "test".to_owned(),
+            },
+            capabilities: Capabilities {
+                experimental_api: true,
+                opt_out_notification_methods: vec!["turn/diff/updated".to_owned()],
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        initialized.codex_home,
+        replay.base.join("codex-home").to_string_lossy()
+    );
+    client.notify("initialized", Value::Null).await.unwrap();
+    let thread = client
+        .call(ThreadStart {
+            cwd: workspace.to_string_lossy().into_owned(),
+        })
+        .await
+        .unwrap()
+        .thread;
+
+    let transcript: Value =
+        serde_json::from_str(include_str!("fixtures/codex-turn-replay.json")).unwrap();
+    let expected = transcript["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["type"] == "expect_outbound" && entry["label"] == "turn/start")
+        .unwrap();
+    let mut input = expected["frame"]["params"].clone();
+    input["cwd"] = json!(workspace);
+    input["threadId"] = json!(thread.id);
+    let started = client.request("turn/start", input).await.unwrap();
+    assert_eq!(started["turn"]["status"], "inProgress");
+    let collect = async {
+        let mut methods = Vec::new();
+        while let Some(Event::Notification { method, params }) = events.recv().await {
+            if method == "item/completed" {
+                assert_eq!(params["item"]["text"], ANSWER);
+            }
+            let completed = method == "turn/completed";
+            methods.push(method);
+            if completed {
+                break;
+            }
+        }
+        methods
+    };
+    let methods = tokio::time::timeout(Duration::from_secs(5), collect)
+        .await
+        .unwrap();
+    assert_eq!(
+        methods,
+        ["turn/started", "item/completed", "turn/completed"]
+    );
+    let events = fs::read_to_string(&replay.log).unwrap();
+    assert!(events.contains("replay-complete"), "{events}");
+    assert!(!events.contains("replay-error"), "{events}");
 }

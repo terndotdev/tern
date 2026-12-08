@@ -57,6 +57,7 @@ tern-search-view = { path = "crates/search-view" }
 tern-server-assets = { path = "crates/server-assets" }
 tern-server-auth = { path = "crates/server-auth" }
 tern-server-bridge = { path = "crates/server-bridge" }
+tern-server-codex = { path = "crates/server-codex" }
 tern-server-command-output = { path = "crates/server-command-output" }
 tern-server-files = { path = "crates/server-files" }
 tern-server-mcp = { path = "crates/server-mcp" }

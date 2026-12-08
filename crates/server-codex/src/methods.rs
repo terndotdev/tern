@@ -1,0 +1,75 @@
+//! Only the wire methods used by the client and its first replay.
+
+use serde::{Deserialize, Serialize};
+
+pub trait Request {
+    const METHOD: &'static str;
+    type Params: Serialize + Send;
+    type Result: for<'de> Deserialize<'de>;
+
+    fn params(self) -> Self::Params;
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Initialize {
+    pub client_info: ClientInfo,
+    pub capabilities: Capabilities,
+}
+
+#[derive(Serialize)]
+pub struct ClientInfo {
+    pub name: String,
+    pub title: String,
+    pub version: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    pub experimental_api: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opt_out_notification_methods: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Initialized {
+    pub user_agent: String,
+    pub codex_home: String,
+}
+
+impl Request for Initialize {
+    const METHOD: &'static str = "initialize";
+    type Params = Self;
+    type Result = Initialized;
+
+    fn params(self) -> Self::Params {
+        self
+    }
+}
+
+#[derive(Serialize)]
+pub struct ThreadStart {
+    pub cwd: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ThreadStarted {
+    pub thread: Thread,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Thread {
+    pub id: String,
+}
+
+impl Request for ThreadStart {
+    const METHOD: &'static str = "thread/start";
+    type Params = Self;
+    type Result = ThreadStarted;
+
+    fn params(self) -> Self::Params {
+        self
+    }
+}
