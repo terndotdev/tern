@@ -609,6 +609,33 @@ fn instance_enabled(instance: &Value) -> bool {
     })
 }
 
+/// `resolveTextGenerationSelectionEnabled`: whether the text generator or provider instance a
+/// selection names is on, for a project when `project_id` names one.
+pub fn text_generation_selection_enabled(
+    settings: &Value,
+    project_id: Option<&str>,
+    instance_id: &str,
+) -> bool {
+    if let Some(generator) = settings["textGenerators"].get(instance_id) {
+        // `enabled` decodes to true when the file leaves it out.
+        return generator["enabled"] != false;
+    }
+    let project_override = project_id.and_then(|project| {
+        settings["projectSettingsOverrides"][project]["providerInstances"][instance_id]["enabled"]
+            .as_bool()
+    });
+    if let Some(enabled) = project_override {
+        return enabled;
+    }
+    match settings["providerInstances"].get(instance_id) {
+        Some(instance) => instance_enabled(instance),
+        None => text_generation_table()
+            .default_instances_enabled
+            .iter()
+            .any(|id| id == instance_id),
+    }
+}
+
 /// `resolveTextGenerationProvider`, which upstream applies to every settings value it hands
 /// out: a selection whose provider is off gives way to the first provider that is on
 /// (`fallbackTextGenerationModelSelection`), and stays when none is.
