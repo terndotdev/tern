@@ -9,6 +9,7 @@ use serde_json::Value;
 use tern_server_provider::mcp_sessions::McpSessions;
 
 use super::mcp::SelfInvocation;
+use crate::antigravity::host::AntigravityHost;
 
 /// A provider instance's settings entry by its id.
 pub type InstanceSettings = Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;
@@ -33,4 +34,6 @@ pub struct AcpHost {
     pub attachments_dir: PathBuf,
     /// The server's version, which Antigravity's `clientInfo` carries.
     pub server_version: String,
+    /// The provider registry's side of Antigravity instances.
+    pub antigravity: Arc<dyn AntigravityHost>,
 }

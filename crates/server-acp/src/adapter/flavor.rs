@@ -409,6 +409,13 @@ pub(crate) trait Flavor: Send + Sync + 'static {
     /// `onSessionEvent`: every runtime event of the current agent, with the session's folder.
     fn on_session_event(&self, _event: &RuntimeEvent, _cwd: &str) {}
 
+    /// A `start` wrapper's tap on success (Antigravity's `onSessionStarted`): `resumed` when
+    /// the session the runtime resumed is the one it started.
+    fn on_session_started(&self, _started: &StartResult, _cwd: &str, _resumed: bool) {}
+
+    /// A `start` wrapper's tap on failure.
+    fn on_start_failed(&self, _error: &AcpError) {}
+
     /// Whether the flavor has `applyModelSelection` at all; the session then checks no model
     /// against what the agent advertises.
     fn applies_model_selection(&self) -> bool {

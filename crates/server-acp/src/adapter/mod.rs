@@ -81,13 +81,14 @@ impl AcpAdapter {
     /// on the bridge.
     fn resolve(&self, instance_id: &str) -> Option<(instance::LocalInstance, Arc<dyn Flavor>)> {
         let entry = (self.host.instance)(instance_id)?;
-        resolve_instance(&entry, &self.host, self.drivers)
+        resolve_instance(instance_id, &entry, &self.host, self.drivers)
     }
 }
 
 /// [`AcpAdapter::resolve`] for the settings `entry`. A managed Antigravity instance stays on the
 /// bridge, which keeps its profile, installation and sign-in.
 fn resolve_instance(
+    instance_id: &str,
     entry: &Value,
     host: &AcpHost,
     drivers: Drivers,
@@ -111,7 +112,9 @@ fn resolve_instance(
         custom_models: Vec::new(),
     };
     let flavor = Antigravity::new(
+        instance_id,
         antigravity,
+        host.antigravity.clone(),
         host.attachments_dir.display().to_string(),
         host.server_version.clone(),
     );

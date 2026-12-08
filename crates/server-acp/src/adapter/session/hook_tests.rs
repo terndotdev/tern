@@ -135,6 +135,7 @@ fn host_with(path: &std::path::Path) -> Arc<AcpHost> {
         resolve_attachment_path: Arc::new(move |_| Some(path.clone())),
         attachments_dir: "/attachments".into(),
         server_version: "0.0.0".into(),
+        antigravity: Arc::new(crate::antigravity::host::NoAntigravityHost),
     })
 }
 

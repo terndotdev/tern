@@ -26,6 +26,7 @@ pub(super) fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeA
         resolve_attachment_path: Arc::new(|_| None),
         attachments_dir: "/attachments".into(),
         server_version: "0.0.0".into(),
+        antigravity: Arc::new(crate::antigravity::host::NoAntigravityHost),
     });
     let (sink, _events) = mpsc::channel(1024);
     let state = open::initial_state(&input);

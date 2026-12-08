@@ -82,7 +82,7 @@ impl Session {
         };
         let runtime = self.make_runtime(generation, None, thread_id).await?;
         guard.runtime = Some(runtime.clone());
-        let started = runtime.start().await?;
+        let started = self.start_tapped(&runtime, None).await?;
         let previous = {
             let mut state = self.lock();
             let candidate = state

@@ -449,3 +449,27 @@ async fn a_prompt_whose_turn_stopped_before_it_went_out_is_not_sent() {
         .await;
     next.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn the_registry_stopping_the_process_it_lent_ends_the_agent() {
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let mut options = options();
+    options.spawn = crate::rpc::Spawn {
+        command: "/bin/sleep".to_owned(),
+        args: vec!["30".to_owned()],
+        cwd: None,
+        env: None,
+    };
+    options.hooks.stop = Some(stopped);
+    let (runtime, _events) = AcpRuntime::spawn(options, Arc::new(Client)).unwrap();
+    let initialize = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.initialize().await }
+    });
+    stop.send(true).unwrap();
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(10), initialize)
+        .await
+        .expect("the stopped agent's call ends")
+        .unwrap();
+    assert!(answer.is_err());
+}

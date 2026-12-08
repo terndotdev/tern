@@ -114,6 +114,9 @@ impl AcpRuntime {
 async fn start_once(runtime: &AcpRuntime) -> Result<StartResult, AcpError> {
     let initialize_result = runtime.initialize().await?;
     let inner = runtime.inner();
+    if let Some(check) = &inner.options.hooks.after_initialize {
+        check(&initialize_result).await?;
+    }
     if inner.options.authenticate_eagerly {
         // The configured method decides: Antigravity takes methods it does not list.
         let method_id = inner.options.auth_method_id.clone().unwrap_or_default();
