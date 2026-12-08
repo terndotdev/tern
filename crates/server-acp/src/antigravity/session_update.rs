@@ -1,5 +1,8 @@
-//! Antigravity's `session/update` notifications as the shared adapter reads them, with their tool
-//! payloads bounded. A notification is its params as sent.
+//! Antigravity's `session/update` notifications as the shared adapter reads them: tool payloads
+//! bounded, reads tern served reported as completed, and `update_steps` calls as plans. A
+//! notification is its params as sent.
+
+use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
 use tern_server_provider::t3_mcp_tools::resolve_t3_mcp_tool_id;
@@ -31,6 +34,166 @@ fn with_update(notification: &Value, update: Map<String, Value>) -> Value {
 fn is_object(value: Option<&Value>) -> bool {
     // `Predicate.isObject` holds for arrays too.
     matches!(value, Some(Value::Object(_) | Value::Array(_)))
+}
+
+const CLIENT_READ_TITLES: [&str; 2] = ["Running client_view_file", "Run client_view_file?"];
+
+/// `antigravityClientReadPath`: the file a `client_view_file` call reads.
+fn client_read_path(update: &Map<String, Value>) -> Option<String> {
+    let title = update.get("title").and_then(Value::as_str)?;
+    if !CLIENT_READ_TITLES.contains(&title) {
+        return None;
+    }
+    let located = update
+        .get("locations")
+        .and_then(|locations| locations.get(0))
+        .and_then(|location| location.get("path"))
+        .filter(|path| !path.is_null());
+    let target = located.or_else(|| {
+        update
+            .get("rawInput")
+            .filter(|input| is_object(Some(input)))
+            .and_then(|input| input.get("absolute_path"))
+    });
+    target
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+}
+
+/// How tern answered an agent's `fs/read_text_file` request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadOutcome {
+    Served,
+    Refused,
+}
+
+struct OpenRead {
+    path: String,
+    session_id: String,
+    outcome: Option<ReadOutcome>,
+}
+
+/// The call a served read completes (`attempted`'s answer).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServedRead {
+    pub session_id: String,
+    pub tool_call_id: String,
+}
+
+/// `makeAntigravityReadRepair`: the agent never completes a subagent's `client_view_file` call,
+/// then fails every open call with the next unrelated step error. Reads tern served are reported
+/// as completed instead.
+#[derive(Default)]
+pub struct AntigravityReadRepair {
+    /// By tool call id, in the order the calls were announced.
+    open_reads: Vec<(String, OpenRead)>,
+    // The agent runs a client tool in a background task, so its request can precede the
+    // announcement.
+    early_outcomes: Vec<(String, ReadOutcome)>,
+}
+
+impl AntigravityReadRepair {
+    /// A repair with nothing open.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `reset`: earlier turns' rows are already settled, and their unanswered reads must not take
+    /// credit.
+    pub fn reset(&mut self) {
+        self.open_reads.clear();
+        self.early_outcomes.clear();
+    }
+
+    /// `attempted`: each `fs/read_text_file` request answers the oldest open read of its path, in
+    /// order. Returns the call a served read completes, so tern can report it without waiting.
+    pub fn attempted(&mut self, path: &str, served: bool) -> Option<ServedRead> {
+        let outcome = if served {
+            ReadOutcome::Served
+        } else {
+            ReadOutcome::Refused
+        };
+        let open = self
+            .open_reads
+            .iter_mut()
+            .find(|(_, read)| read.path == path && read.outcome.is_none());
+        if let Some((tool_call_id, read)) = open {
+            read.outcome = Some(outcome);
+            return served.then(|| ServedRead {
+                session_id: read.session_id.clone(),
+                tool_call_id: tool_call_id.clone(),
+            });
+        }
+        self.early_outcomes.push((path.to_owned(), outcome));
+        None
+    }
+
+    fn position(&self, tool_call_id: &str) -> Option<usize> {
+        self.open_reads
+            .iter()
+            .position(|(id, _)| id == tool_call_id)
+    }
+
+    /// `repair`: the notification, with a served read reported as completed.
+    pub fn repair(&mut self, notification: Value) -> Value {
+        let Some(update) = tool_call_update(&notification) else {
+            return notification;
+        };
+        let tool_call_id = update
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if let Some(path) = client_read_path(update)
+            && self.position(&tool_call_id).is_none()
+        {
+            let early = self
+                .early_outcomes
+                .iter()
+                .position(|(early, _)| *early == path);
+            let outcome = early.map(|index| self.early_outcomes.remove(index).1);
+            let session_id = notification
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            self.open_reads.push((
+                tool_call_id.clone(),
+                OpenRead {
+                    path,
+                    session_id,
+                    outcome,
+                },
+            ));
+        }
+        let served = self
+            .position(&tool_call_id)
+            .and_then(|index| self.open_reads[index].1.outcome)
+            == Some(ReadOutcome::Served);
+        let status = update.get("status").and_then(Value::as_str);
+        if matches!(status, Some("pending" | "in_progress")) {
+            if !served {
+                return notification;
+            }
+            let mut update = update.clone();
+            update.insert("status".to_owned(), json!("completed"));
+            return with_update(&notification, update);
+        }
+        if !matches!(status, Some("completed" | "failed")) {
+            return notification;
+        }
+        if let Some(index) = self.position(&tool_call_id) {
+            self.open_reads.remove(index);
+        }
+        if status == Some("completed") || !served {
+            return notification;
+        }
+        let mut update = update.clone();
+        update.shift_remove("rawOutput");
+        update.insert("status".to_owned(), json!("completed"));
+        with_update(&notification, update)
+    }
 }
 
 /// `omitToolSummary`.
@@ -203,4 +366,78 @@ pub fn normalize_antigravity_session_update(notification: Value) -> Value {
         update.insert("_meta".to_owned(), meta.unwrap_or(Value::Null));
     }
     with_update(&notification, update)
+}
+
+/// `antigravityUpdateSteps`: an `update_steps` call's steps as ACP plan entries.
+fn update_steps(raw_input: Option<&Value>) -> Option<Vec<Value>> {
+    let steps = raw_input
+        .filter(|input| is_object(Some(input)))?
+        .get("steps")?
+        .as_array()?;
+    Some(
+        steps
+            .iter()
+            .filter_map(|step| {
+                let title = step.get("title")?.as_str()?;
+                let status = match step.get("status") {
+                    Some(Value::String(status)) if status == "done" => "completed",
+                    Some(Value::String(status)) => status.as_str(),
+                    _ => "pending",
+                };
+                Some(json!({ "content": title, "priority": "medium", "status": status }))
+            })
+            .collect(),
+    )
+}
+
+/// `makeAntigravityUpdateStepsPlans`: agy reports its `update_steps` checklist only as tool calls,
+/// never as ACP `plan` updates. Each call carrying steps becomes a plan update; its other updates
+/// name it by id only and are dropped.
+#[derive(Default)]
+pub struct AntigravityUpdateStepsPlans {
+    calls: HashSet<String>,
+}
+
+impl AntigravityUpdateStepsPlans {
+    /// Plans with no call open.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The notification as it is shown: the plan an `update_steps` call carries, `None` for an
+    /// update of one that carries no steps, and any other notification as it is.
+    pub fn apply(&mut self, notification: Value) -> Option<Value> {
+        let Some(update) = tool_call_update(&notification) else {
+            return Some(notification);
+        };
+        fn text(value: Option<&Value>) -> &str {
+            value.and_then(Value::as_str).unwrap_or("")
+        }
+        let key = format!(
+            "{}\u{0}{}",
+            text(notification.get("sessionId")),
+            text(update.get("toolCallId"))
+        );
+        let titled = update.get("title").and_then(Value::as_str) == Some("Run update_steps");
+        let kind_fits = match update.get("kind") {
+            None | Some(Value::Null) => true,
+            Some(kind) => kind.as_str() == Some("other"),
+        };
+        if titled && kind_fits {
+            self.calls.insert(key.clone());
+        }
+        if !self.calls.contains(&key) {
+            return Some(notification);
+        }
+        if matches!(
+            update.get("status").and_then(Value::as_str),
+            Some("completed" | "failed")
+        ) {
+            self.calls.remove(&key);
+        }
+        let entries = update_steps(update.get("rawInput"))?;
+        let mut plan = notification.clone();
+        plan["update"] = json!({ "sessionUpdate": "plan", "entries": entries });
+        Some(plan)
+    }
 }

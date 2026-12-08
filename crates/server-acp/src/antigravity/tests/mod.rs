@@ -1,7 +1,10 @@
 //! Ported from upstream's `AntigravityEditLocation.test.ts` and `AntigravityProtocol.test.ts`.
 
 mod edit_location;
+mod requests;
+mod served_reads;
 mod session_updates;
+mod subagents;
 mod swarm;
 mod tool_results;
 
