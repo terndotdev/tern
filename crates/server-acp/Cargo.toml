@@ -15,6 +15,7 @@ tier = "feature"
 futures-util.workspace = true
 nix = { version = "0.32", default-features = false, features = ["signal"] }
 regex = "1"
+serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
 tern-server-bridge.workspace = true
 tern-server-provider.workspace = true
