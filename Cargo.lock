@@ -8117,6 +8117,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "tempfile",
  "tern-server-bridge",
  "tern-server-provider",
  "tern-server-wire",
