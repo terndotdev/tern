@@ -142,9 +142,11 @@ impl TerminalManager {
         }
 
         let Some(phase) = phase else {
-            // Wait for any active paste on this process to finish before normal writes.
-            self.wait_active_paste(instance_id, &key).await?;
-            return writer.write(&input.data, input.binary).await;
+            return self
+                .write_between_pastes(instance_id, &key, || {
+                    writer.write(&input.data, input.binary)
+                })
+                .await;
         };
         let viewer = viewer_id.expect("checked above");
         let Some(slot) = self
@@ -256,23 +258,32 @@ impl TerminalManager {
             .unwrap_or_else(|error| Err(writer.error(error.to_string())))
     }
 
-    pub(super) async fn wait_active_paste(
+    /// Runs a normal write once no paste holds the process. The slot stays locked until the
+    /// write is done, as upstream checks and writes in one synchronous step, so another
+    /// viewer's paste cannot start between the check and the write and take this input inside.
+    pub(super) async fn write_between_pastes<W>(
         &self,
         instance_id: u64,
         key: &SessionKey,
-    ) -> Result<(), TerminalError> {
+        write: impl FnOnce() -> W,
+    ) -> Result<(), TerminalError>
+    where
+        W: Future<Output = Result<(), TerminalError>>,
+    {
         let Some(slot) = self
             .active_pastes
             .lock_unpoisoned()
             .get(&instance_id)
             .cloned()
         else {
-            return Ok(());
+            return write().await;
         };
         loop {
             let guard = slot.lock().await;
             if guard.is_none() {
-                return Ok(());
+                let written = write().await;
+                drop(guard);
+                return written;
             }
             wait_for_paste(guard).await;
             if !self.is_running_instance(key, instance_id) {

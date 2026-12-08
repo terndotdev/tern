@@ -2,8 +2,76 @@
 
 use super::*;
 
+/// Polls `future` once, returning its output if it finished.
+async fn poll_once<F: Future + Unpin>(future: &mut F) -> Option<F::Output> {
+    tokio::select! {
+        biased;
+        output = future => Some(output),
+        () = std::future::ready(()) => None,
+    }
+}
+
 #[tokio::test]
-async fn wait_active_paste_wakes_even_if_paste_finishes_right_after_unlock() {
+async fn paste_cannot_start_while_a_normal_write_is_being_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager_in(dir.path());
+    manager
+        .open(open_input("t-order", "term-order", dir.path()))
+        .await
+        .unwrap();
+    let key = SessionKey::new("t-order", "term-order");
+    let (instance_id, slot) = manager
+        .active_pastes
+        .lock_unpoisoned()
+        .iter()
+        .map(|(id, slot)| (*id, slot.clone()))
+        .next()
+        .unwrap();
+
+    // A normal write that found no paste and is still being written.
+    let (finish_write, written) = oneshot::channel::<()>();
+    let mut plain = Box::pin(
+        manager.write_between_pastes(instance_id, &key, move || async move {
+            written.await.unwrap();
+            Ok(())
+        }),
+    );
+    assert!(poll_once(&mut plain).await.is_none());
+
+    // Another viewer's paste waits for it instead of queuing its opening marker around the
+    // input; a paste that took the slot would have counted that marker as input already.
+    let input_count = || manager.sessions.lock_unpoisoned()[&key].input_count;
+    let before = input_count();
+    let mut start = Box::pin(manager.write(
+        split_write("t-order", "term-order", "paste", WritePhase::Start),
+        Some("viewer-b"),
+    ));
+    assert!(poll_once(&mut start).await.is_none());
+    assert_eq!(
+        input_count(),
+        before,
+        "a paste started while a normal write was being written"
+    );
+
+    finish_write.send(()).unwrap();
+    plain.await.unwrap();
+    start.await.unwrap();
+    assert_eq!(
+        slot.lock().await.as_ref().map(|paste| paste.owner.as_str()),
+        Some("viewer-b")
+    );
+    manager
+        .write(
+            split_write("t-order", "term-order", "", WritePhase::End),
+            Some("viewer-b"),
+        )
+        .await
+        .unwrap();
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn queued_write_wakes_even_if_paste_finishes_right_after_unlock() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().to_path_buf();
     let manager = manager_in(dir.path());
@@ -23,7 +91,7 @@ async fn wait_active_paste_wakes_even_if_paste_finishes_right_after_unlock() {
         .await
         .unwrap();
 
-    // Launch a concurrent normal write that blocks in `wait_active_paste`, then end the paste.
+    // Launch a concurrent normal write that waits for the paste, then end the paste.
     let waiter_mgr = manager.clone();
     let waiter = tokio::spawn(async move {
         waiter_mgr
@@ -143,10 +211,8 @@ async fn cancelled_paste_start_still_owns_and_closes_its_paste() {
     // The request is dropped while the opening marker is queued on the PTY writer.
     let mut start =
         Box::pin(manager.write(paste("\x1b[200~head", WritePhase::Start), Some("viewer")));
-    tokio::select! {
-        biased;
-        result = &mut start => result.unwrap(),
-        () = std::future::ready(()) => {}
+    if let Some(result) = poll_once(&mut start).await {
+        result.unwrap();
     }
     drop(start);
 
