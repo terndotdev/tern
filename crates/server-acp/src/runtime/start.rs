@@ -242,7 +242,8 @@ pub(crate) fn session_mcp_servers(
     }
 }
 
-/// `sessionSetupFields`: the extra folders, and the agent's own roots when it takes them.
+/// `sessionSetupFields`: the extra folders, the agent's own roots when it takes them, and the
+/// driver's `_meta`.
 fn session_setup_fields(inner: &Inner, initialize_result: &Value) -> Map<String, Value> {
     let options = &inner.options;
     let mut directories = options.additional_directories.clone();
@@ -254,6 +255,15 @@ fn session_setup_fields(inner: &Inner, initialize_result: &Value) -> Map<String,
     let mut fields = Map::new();
     if !directories.is_empty() {
         fields.insert("additionalDirectories".into(), json!(directories));
+    }
+    if let Some(meta) = options
+        .hooks
+        .session_meta
+        .as_ref()
+        .and_then(|meta| meta(initialize_result))
+        .filter(|meta| !meta.is_null())
+    {
+        fields.insert("_meta".into(), meta);
     }
     fields
 }
