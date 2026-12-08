@@ -50,6 +50,8 @@ mod updates;
 mod wakes;
 mod watchdog;
 
+pub(crate) use prompt::image_mime_type_from_bytes;
+
 #[cfg(test)]
 mod tests;
 

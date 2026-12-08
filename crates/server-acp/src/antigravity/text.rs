@@ -1,7 +1,7 @@
 //! Antigravity's bounded tool text: what a long text keeps, and the marks a cut leaves. Lengths
 //! and cuts count UTF-16 code units, as upstream's do.
 
-use crate::model::js::utf16_len;
+use crate::model::js::{js_prefix, utf16_len};
 
 /// `TOOL_TEXT_LIMIT`: the most a tool text keeps.
 pub const TOOL_TEXT_LIMIT: usize = 8_000;
@@ -77,4 +77,20 @@ pub(crate) fn bound_command_line(text: &str, limit: usize) -> String {
         return text.to_owned();
     }
     format!("{}{COMMAND_LINE_TRUNCATED}", utf16_head(text, limit))
+}
+
+/// `boundQuestionText`: the head of a long question or choice, with `...`.
+pub(crate) fn bound_question_text(text: &str, limit: usize) -> String {
+    if utf16_len(text) <= limit {
+        return text.to_owned();
+    }
+    format!("{}...", utf16_head(text, limit - 3))
+}
+
+/// The head of a long warning, with `...`. Upstream does not drop a split surrogate here.
+pub(crate) fn bound_warning_text(text: &str, limit: usize) -> String {
+    if utf16_len(text) <= limit {
+        return text.to_owned();
+    }
+    format!("{}...", js_prefix(text, limit - 3))
 }
