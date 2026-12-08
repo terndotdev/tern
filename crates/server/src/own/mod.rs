@@ -111,6 +111,8 @@ pub struct Own {
     pub scheduled_tasks: Arc<scheduled_tasks::ScheduledTasks>,
     /// The stateless reads: host resources, browsing, file reads and search.
     pub file_reads: Arc<crate::reads::Reads>,
+    /// The `tern-server` program agents run for its subcommands, when it is not this process's.
+    server_program: OnceLock<PathBuf>,
     _lock: lock::OwnerLock,
 }
 
@@ -228,6 +230,7 @@ impl Own {
             devices: devices::DeviceHub::new(),
             scheduled_tasks,
             file_reads,
+            server_program: OnceLock::new(),
             _lock: lock,
         }))
     }
@@ -305,6 +308,21 @@ impl Own {
     /// Runs turns through a provider bridge started with `command`, which gets each settings
     /// change and is every provider instance's adapter (`tern-server-provider`'s registry). It starts now, as upstream loads its adapters when it starts, so the first turn
     /// does not wait for it.
+    /// Names the `tern-server` program agents run for its subcommands (`acp-mcp-bridge`), for a
+    /// server that runs inside another program, such as a test.
+    pub fn set_server_program(&self, program: PathBuf) {
+        let _ = self.server_program.set(program);
+    }
+
+    /// The `tern-server` program: the one set, else this process's.
+    pub(crate) fn server_program(&self) -> PathBuf {
+        self.server_program
+            .get()
+            .cloned()
+            .or_else(|| std::env::current_exe().ok())
+            .unwrap_or_else(|| PathBuf::from("tern-server"))
+    }
+
     pub fn attach_bridge(self: &Arc<Self>, command: bridge::Command) {
         let options = self.bridge_options(
             command.clone(),

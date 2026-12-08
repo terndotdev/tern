@@ -13,7 +13,11 @@ tier = "feature"
 
 [dependencies]
 base64.workspace = true
+bytes.workspace = true
 futures-util.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 jiff.workspace = true
 nix = { version = "0.32", default-features = false, features = ["signal"] }
 regex = "1"

@@ -218,6 +218,7 @@ pub fn fake_github_client(
 /// upstream's home.
 pub async fn start_own_with(base_dir: &Path, tools: Tools) -> (Arc<Own>, String) {
     let own = Own::open_with(base_dir, base_dir, tools).unwrap();
+    own.set_server_program(env!("CARGO_BIN_EXE_tern-server").into());
     let token = own
         .access
         .issue_cli_session("harness", jiff::Timestamp::now().as_millisecond())
