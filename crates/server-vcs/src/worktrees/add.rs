@@ -99,7 +99,8 @@ impl Worktrees {
             .check_out(cwd, &path, new_branch, &workers, sparse.as_deref())
             .await
         {
-            // A worktree that failed keeps nothing it can be found by; its branch goes too.
+            // Its branch goes too. A failed hook keeps its worktree, as Git does and upstream keeps
+            // it, and Git then refuses to delete the branch checked out there.
             if let Err(cleanup) = self.delete_branch(cwd, new_branch, true).await {
                 tracing::warn!(error = %cleanup.message, "could not clean up a failed worktree or its branch");
             }

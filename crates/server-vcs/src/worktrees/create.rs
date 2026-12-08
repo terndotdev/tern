@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::check::revision;
 use super::remote::RemoteBranch;
 use super::run::{Error, Result};
-use super::{Base, Project, Worktrees, is_temporary_branch};
+use super::{Base, Project, Worktrees, is_temporary_branch, project_setting};
 
 /// The worktree a launch got: where it is, its branch, and whether that branch is a temporary
 /// name to rename.
@@ -27,15 +27,16 @@ struct Start {
     base_ref_name: String,
 }
 
-/// `buildTemporaryWorktreeBranchName`, or under the static naming the settings choose
+/// `buildTemporaryWorktreeBranchName`, or under the static naming the project's settings choose
 /// (`branchNamingMode`, `branchNamePrefix`), the same token under their prefix.
-fn temporary_branch(settings: &Value) -> String {
+fn temporary_branch(settings: &Value, project_id: &str) -> String {
     let token: String = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
     let branch = format!("t3/{token}");
-    if settings["branchNamingMode"] != "static" {
+    if project_setting(settings, project_id, "branchNamingMode") != "static" {
         return branch;
     }
-    let naming = json!({ "mode": "static", "prefix": settings["branchNamePrefix"] });
+    let prefix = project_setting(settings, project_id, "branchNamePrefix");
+    let naming = json!({ "mode": "static", "prefix": prefix });
     tern_server_text_generation::generated_branch_name(&token, &naming)
 }
 
@@ -61,7 +62,7 @@ impl Worktrees {
         let temporary = base.branch.is_none();
         let mut branch = match base.branch {
             Some(branch) => branch.to_owned(),
-            None => temporary_branch(settings),
+            None => temporary_branch(settings, project.id),
         };
 
         let mut start = Start {
@@ -186,15 +187,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_temporary_branch_is_named_as_the_settings_say() {
-        let dynamic = temporary_branch(&json!({ "branchNamingMode": "auto" }));
+    fn a_temporary_branch_is_named_as_the_projects_settings_say() {
+        let dynamic = temporary_branch(&json!({ "branchNamingMode": "auto" }), "p");
         assert!(is_temporary_branch(&dynamic), "{dynamic}");
-        let plain =
-            temporary_branch(&json!({ "branchNamingMode": "static", "branchNamePrefix": "t3" }));
+        let settings = json!({
+            "branchNamingMode": "static",
+            "branchNamePrefix": "t3",
+            "projectSettingsOverrides": { "p": { "branchNamePrefix": "me/x y" } },
+        });
+        let plain = temporary_branch(&settings, "other");
         assert!(is_temporary_branch(&plain), "{plain}");
-        let prefixed = temporary_branch(
-            &json!({ "branchNamingMode": "static", "branchNamePrefix": "me/x y" }),
-        );
+        let prefixed = temporary_branch(&settings, "p");
         assert!(prefixed.starts_with("me/x-y/"), "{prefixed}");
     }
 
