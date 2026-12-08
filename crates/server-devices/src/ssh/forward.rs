@@ -1,0 +1,166 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::Empty;
+use hyper::Request;
+use hyper_util::client::legacy::Client;
+use hyper_util::rt::TokioExecutor;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::net::TcpListener;
+use tokio::process::Child;
+use tokio::task::JoinHandle;
+use url::Url;
+
+use super::{
+    Started,
+    command::{Ssh, connect_error},
+};
+use crate::hub::{Discovery, HubEndpoint, HubOperations};
+
+pub(super) struct Forward {
+    child: Child,
+    stderr: Reader,
+    pub endpoint: HubEndpoint,
+    pub origin: Url,
+    pub operations: Arc<HubOperations>,
+    pub node_path: String,
+    pub discovery: Discovery,
+}
+
+struct Reader {
+    task: JoinHandle<()>,
+    text: Arc<Mutex<String>>,
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+pub(super) struct Error {
+    pub retry: bool,
+    pub message: String,
+}
+
+impl Forward {
+    pub async fn start(ssh: &Arc<Ssh>, started: &Started) -> Result<Self, Error> {
+        let reserved = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|_| retry("Could not reserve a loopback port for SSH."))?;
+        let port = reserved
+            .local_addr()
+            .map_err(|_| retry("Could not read the loopback port for SSH."))?
+            .port();
+        drop(reserved);
+        let mut child = ssh
+            .forward(port, started.hub_port)
+            .map_err(|_| retry("Could not start the SSH device port forward."))?;
+        let stderr = Reader::start(child.stderr.take().expect("SSH stderr is piped"));
+        let origin = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("a loopback URL");
+        let endpoint = HubEndpoint::new(origin.clone(), Some(&started.hub_token))
+            .ok_or_else(|| retry("The SSH host did not send a usable device hub token."))?;
+        let discovery = super::discovery(&started.probe.platforms);
+        let operations = Arc::new(HubOperations::new(
+            ssh.config.id.clone(),
+            endpoint.clone(),
+            ssh.clone(),
+            discovery,
+        ));
+        let mut forward = Self {
+            child,
+            stderr,
+            origin,
+            endpoint,
+            operations,
+            node_path: started.probe.node_path.clone(),
+            discovery,
+        };
+        let waited = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if !forward.alive() {
+                    // The stderr task can still have a final diagnostic to read from the pipe.
+                    let _ = (&mut forward.stderr.task).await;
+                    let stderr = forward.stderr.text.lock().expect("SSH diagnostic lock");
+                    let error = forward
+                        .child
+                        .try_wait()
+                        .ok()
+                        .flatten()
+                        .and_then(|status| status.code())
+                        .filter(|code| *code == 255)
+                        .and_then(|_| connect_error(&ssh.config.target, &stderr));
+                    return Err(error.map_or_else(
+                        || retry("The SSH device port forward exited."),
+                        |message| Error {
+                            retry: false,
+                            message,
+                        },
+                    ));
+                }
+                if healthy(&forward.origin).await && forward.alive() {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err(retry("The forwarded device hub did not answer.")));
+        waited?;
+        Ok(forward)
+    }
+
+    pub fn alive(&mut self) -> bool {
+        self.child.try_wait().is_ok_and(|status| status.is_none())
+    }
+
+    pub async fn stop(mut self) {
+        drop(self.child.stdin.take());
+        let _ = self.child.kill().await;
+    }
+}
+
+fn retry(message: &str) -> Error {
+    Error {
+        retry: true,
+        message: message.into(),
+    }
+}
+
+pub(super) async fn healthy(origin: &Url) -> bool {
+    let Ok(request) = Request::builder()
+        .uri(origin.join("readyz").expect("a readiness URL").as_str())
+        .body(Empty::<Bytes>::new())
+    else {
+        return false;
+    };
+    let client = Client::builder(TokioExecutor::new()).build_http();
+    tokio::time::timeout(Duration::from_secs(2), client.request(request))
+        .await
+        .is_ok_and(|result| result.is_ok_and(|response| response.status() == hyper::StatusCode::OK))
+}
+
+impl Reader {
+    fn start(mut input: impl AsyncRead + Unpin + Send + 'static) -> Self {
+        let text = Arc::new(Mutex::new(String::new()));
+        let task = tokio::spawn({
+            let text = text.clone();
+            async move {
+                let mut chunk = [0; 4096];
+                while let Ok(read) = input.read(&mut chunk).await {
+                    if read == 0 {
+                        break;
+                    }
+                    let mut text = text.lock().expect("SSH diagnostic lock");
+                    text.push_str(&String::from_utf8_lossy(&chunk[..read]));
+                    if text.len() > 4096 {
+                        let cut = text.ceil_char_boundary(text.len() - 4096);
+                        text.drain(..cut);
+                    }
+                }
+            }
+        });
+        Self { task, text }
+    }
+}

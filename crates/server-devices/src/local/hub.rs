@@ -22,10 +22,11 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use url::Url;
 
-use super::{android::AndroidSdk, process::Processes, tools::Tools};
+use super::{android::AndroidSdk, tools::Tools};
 use crate::HostStatus;
 use crate::host::{DeviceTool, HostResult};
 use crate::hub::{Discovery, HubEndpoint, HubOperations};
+use crate::process::Processes;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);

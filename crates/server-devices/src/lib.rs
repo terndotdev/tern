@@ -4,9 +4,13 @@ mod host;
 pub mod hub;
 mod lifecycle;
 mod local;
+mod process;
 mod rpc;
+mod ssh;
 mod state;
 
+use futures_util::{StreamExt, stream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{path::Path, sync::Arc};
 
 use serde_json::{Map, Value, json};
@@ -24,10 +28,14 @@ pub use state::{Device, HUB_BASE_PATH, HostStatus, LOCAL_HOST_ID, Session, Subsc
 use host::{operation, unavailable};
 use state::{HostStatusEntry, ListedDevice, State, StateFeed};
 
+type HostEntry = (HostSummary, Arc<dyn DeviceHost>);
+
 pub struct DeviceService {
     settings: Arc<Settings>,
-    hosts: Vec<(HostSummary, Arc<dyn DeviceHost>)>,
-    state: StateFeed,
+    hosts: Vec<HostEntry>,
+    ssh: Option<ssh::Registry>,
+    shutting_down: AtomicBool,
+    state: Arc<StateFeed>,
     /// Readiness, discovery and session changes share a lock, so cleanup never releases a
     /// reopened claim and discovery cannot restore inventory after device support is disabled.
     lifecycle: Arc<Mutex<()>>,
@@ -35,10 +43,12 @@ pub struct DeviceService {
 
 impl DeviceService {
     pub fn local(settings: Arc<Settings>, base: &Path, cwd: &Path) -> Self {
-        Self::new(
+        let mut devices = Self::new(
             settings,
             [Arc::new(local::LocalHost::new(base, cwd)) as Arc<dyn DeviceHost>],
-        )
+        );
+        devices.ssh = Some(ssh::Registry::new(base, cwd));
+        devices
     }
 
     pub fn new(
@@ -60,7 +70,9 @@ impl DeviceService {
         Self {
             settings,
             hosts,
-            state: StateFeed::new(state),
+            ssh: None,
+            shutting_down: AtomicBool::new(false),
+            state: Arc::new(StateFeed::new(state)),
             lifecycle: Arc::default(),
         }
     }
@@ -69,31 +81,64 @@ impl DeviceService {
         self.state.subscribe()
     }
 
-    fn host(&self, id: &str) -> HostResult<&(HostSummary, Arc<dyn DeviceHost>)> {
-        self.hosts.iter().find(|(summary, _)| summary.id == id).ok_or_else(|| {
-            json!({ "_tag": "DeviceHostUnavailableError", "hostId": id, "reason": "Unknown host." })
-        })
+    fn host(&self, id: &str) -> HostResult<HostEntry> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(
+                json!({ "_tag": "DeviceHostUnavailableError", "hostId": id, "reason": "The device service is stopping." }),
+            );
+        }
+        self.hosts.iter().find(|(summary, _)| summary.id == id).cloned()
+            .or_else(|| self.ssh.as_ref().and_then(|ssh| ssh.get(id)))
+            .ok_or_else(|| json!({ "_tag": "DeviceHostUnavailableError", "hostId": id, "reason": "Unknown host." }))
+    }
+
+    fn all_hosts(&self) -> Vec<HostEntry> {
+        let mut hosts = self.hosts.clone();
+        if let Some(ssh) = &self.ssh {
+            hosts.extend(ssh.entries());
+        }
+        hosts
+    }
+
+    async fn sync_config(&self) {
+        if let Some(ssh) = &self.ssh {
+            ssh.reconcile(&self.state, &self.settings.current(), &self.hosts)
+                .await;
+        }
+    }
+
+    /// Apply edits to saved hosts even when clients are only watching the state stream.
+    /// The watcher is owned by own mode's server task.
+    pub async fn watch_host_settings(self: Arc<Self>) {
+        if self.ssh.is_none() {
+            return;
+        }
+        let mut changes = self.settings.subscribe();
+        // Subscribe first so changes during initial discovery are applied too.
+        loop {
+            {
+                let _lifecycle = self.lifecycle.lock().await;
+                self.sync_config().await;
+            }
+            match changes.recv().await {
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    }
+
+    /// Stop local tools and remote hubs while the server can still close their transports.
+    pub async fn shutdown_hosts(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        let _lifecycle = self.lifecycle.lock().await;
+        stream::iter(self.all_hosts())
+            .for_each_concurrent(4, |(_, host)| async move { host.stop().await })
+            .await;
     }
 
     fn update_status(&self, id: &str, status: HostStatus, detail: Option<String>) {
-        self.state.publish(|state| {
-            if id == LOCAL_HOST_ID {
-                state.host_status = status;
-                state.host_status_detail = Some(detail.clone());
-            }
-            let entry =
-                state
-                    .host_statuses
-                    .entry(id.to_owned())
-                    .or_insert_with(|| HostStatusEntry {
-                        status,
-                        detail: None,
-                        android_discovery_incomplete: false,
-                        incomplete_platforms: Vec::new(),
-                    });
-            entry.status = status;
-            entry.detail = detail;
-        });
+        self.state
+            .publish(|state| update_status(state, id, status, detail));
     }
 
     async fn ready(&self, summary: &HostSummary, host: &dyn DeviceHost) -> HostResult<()> {
@@ -192,14 +237,14 @@ impl DeviceService {
 
     async fn list(&self) {
         if enabled(&self.settings.current(), "enableDeviceSupport") {
-            for (summary, host) in &self.hosts {
-                self.list_host(summary, host.as_ref()).await;
+            for (summary, host) in self.all_hosts() {
+                self.list_host(&summary, host.as_ref()).await;
             }
         }
     }
 
     async fn inspect(&self) {
-        for (summary, host) in &self.hosts {
+        for (summary, host) in self.all_hosts() {
             let result = host.inspect().await;
             self.state.publish(|state| {
                 let known = state.hosts.iter_mut().find(|known| known.id == summary.id).expect("known host");
@@ -232,7 +277,7 @@ impl DeviceService {
             .await
             .map_err(|cause| operation("configure", "settings_failed", cause))?;
         let is_enabled = enabled(&settings, "enableDeviceSupport");
-        for (_, host) in &self.hosts {
+        for (_, host) in self.all_hosts() {
             if !is_enabled {
                 host.stop().await;
             } else if input["agentAccessEnabled"] == false {
@@ -254,6 +299,24 @@ impl DeviceService {
         self.list().await;
         Ok(())
     }
+}
+
+fn update_status(state: &mut State, id: &str, status: HostStatus, detail: Option<String>) {
+    if id == LOCAL_HOST_ID {
+        state.host_status = status;
+        state.host_status_detail = Some(detail.clone());
+    }
+    let entry = state
+        .host_statuses
+        .entry(id.to_owned())
+        .or_insert_with(|| HostStatusEntry {
+            status,
+            detail: None,
+            android_discovery_incomplete: false,
+            incomplete_platforms: Vec::new(),
+        });
+    entry.status = status;
+    entry.detail = detail;
 }
 
 fn enabled(settings: &Value, key: &str) -> bool {

@@ -8,12 +8,10 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use super::{
-    LocalPlatform,
-    process::{Processes, executable},
-};
+use super::LocalPlatform;
 use crate::host::{Detail, HostResult, HostTask, PlatformAvailability, operation};
 use crate::hub::{HubCommands, ProcessLimits};
+use crate::process::{Processes, executable};
 use crate::{Device, DevicePlatform};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -239,7 +237,12 @@ fn limits(seconds: u64) -> ProcessLimits {
     }
 }
 
-async fn adb(commands: &Processes, serial: &str, args: &[&str], name: &str) -> HostResult<String> {
+async fn adb(
+    commands: &dyn HubCommands,
+    serial: &str,
+    args: &[&str],
+    name: &str,
+) -> HostResult<String> {
     let mut full = vec!["-s", serial];
     full.extend_from_slice(args);
     match commands.run(adb_name(), &full, limits(20)).await {
@@ -259,7 +262,7 @@ async fn adb(commands: &Processes, serial: &str, args: &[&str], name: &str) -> H
 }
 
 async fn shell(
-    commands: &Processes,
+    commands: &dyn HubCommands,
     serial: &str,
     args: &[&str],
     name: &str,
@@ -293,7 +296,7 @@ static FOCUS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"m(?:CurrentFocus|FocusedApp)=\w+\{[^ ]+ u\d+ ([^/ ]+)/").unwrap()
 });
 
-async fn read_detail(commands: &Processes, serial: &str) -> Detail {
+pub(crate) async fn read_detail(commands: &dyn HubCommands, serial: &str) -> Detail {
     let (night, font, animator, wifi, focused) = tokio::join!(
         shell(commands, serial, &["cmd", "uimode", "night"], "appearance"),
         shell(
@@ -367,7 +370,11 @@ async fn read_detail(commands: &Processes, serial: &str) -> Detail {
     }
 }
 
-async fn action(commands: &Processes, serial: &str, input: &Value) -> HostResult<()> {
+pub(crate) async fn action(
+    commands: &dyn HubCommands,
+    serial: &str,
+    input: &Value,
+) -> HostResult<()> {
     let kind = input["type"].as_str().unwrap_or_default();
     let value = input["value"].as_str().unwrap_or_default();
     let app = input["appId"].as_str().unwrap_or_default();
@@ -483,7 +490,7 @@ async fn action(commands: &Processes, serial: &str, input: &Value) -> HostResult
     Ok(())
 }
 
-async fn orientation(commands: &Processes, serial: &str, value: &str) -> HostResult<()> {
+async fn orientation(commands: &dyn HubCommands, serial: &str, value: &str) -> HostResult<()> {
     static SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"size: (\d+)x(\d+)").unwrap());
     let size = shell(commands, serial, &["wm", "size"], "orientation")
         .await
@@ -535,7 +542,7 @@ async fn orientation(commands: &Processes, serial: &str, value: &str) -> HostRes
 }
 
 async fn permission(
-    commands: &Processes,
+    commands: &dyn HubCommands,
     serial: &str,
     app: &str,
     input: &Value,

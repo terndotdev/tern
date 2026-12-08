@@ -145,12 +145,22 @@ impl StateFeed {
     }
 
     pub fn publish(&self, update: impl FnOnce(&mut State)) {
-        self.snapshot.send_modify(|state| {
+        self.publish_if(|state| {
             update(state);
+            true
+        });
+    }
+
+    pub fn publish_if(&self, update: impl FnOnce(&mut State) -> bool) {
+        self.snapshot.send_if_modified(|state| {
+            if !update(state) {
+                return false;
+            }
             state.revision += 1;
             if self.changes.receiver_count() > 0 {
                 let _ = self.changes.send(Arc::new(state.wire()));
             }
+            true
         });
     }
 

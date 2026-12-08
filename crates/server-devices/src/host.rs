@@ -24,6 +24,19 @@ pub trait DeviceHost: Send + Sync {
         Box::pin(async { Ok(self.summary()) })
     }
 
+    fn platform_availability(
+        &self,
+        platform: DevicePlatform,
+    ) -> HostTask<'_, Option<PlatformAvailability>> {
+        Box::pin(async move {
+            Ok(self
+                .summary()
+                .platforms
+                .into_iter()
+                .find(|entry| entry.platform == platform))
+        })
+    }
+
     fn ensure_ready<'a>(
         &'a self,
         _phase: &'a (dyn Fn(HostStatus, Option<String>) + Send + Sync),
@@ -127,7 +140,7 @@ pub struct HostSummary {
     pub tool_inspection_error: Option<String>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, serde::Deserialize)]
 pub struct PlatformAvailability {
     pub platform: DevicePlatform,
     pub available: bool,
@@ -135,13 +148,13 @@ pub struct PlatformAvailability {
     pub reason: Option<String>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, serde::Deserialize)]
 pub struct ToolVersions {
     pub hub: ToolVersion,
     pub agent: ToolVersion,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolVersion {
     pub required_version: String,

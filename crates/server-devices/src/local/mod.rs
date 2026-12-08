@@ -1,11 +1,10 @@
 //! The local host owns the packaged tools and loopback hub. Each device platform owns
 //! its discovery and platform commands.
 
-mod android;
+pub(crate) mod android;
 mod hub;
 mod ios;
-mod process;
-mod tools;
+pub(crate) mod tools;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -17,11 +16,11 @@ use serde_json::Value;
 use self::android::{Android, AndroidSdk};
 use self::hub::Hub;
 use self::ios::Ios;
-use self::process::Processes;
 use crate::host::{
     Detail, DeviceHost, DeviceTool, HostKind, HostSummary, HostTask, Inventory, unavailable,
 };
 use crate::hub::HubReady;
+use crate::process::Processes;
 use crate::{Device, DevicePlatform, HostStatus, LOCAL_HOST_ID};
 
 trait LocalPlatform: Send + Sync {
