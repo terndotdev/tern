@@ -17,7 +17,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 
 ## Code
 
-- Write code that is kind to the people who use it and read it, and leaves no gaps: handle every failure and edge case, tell the user plainly what went wrong and what to do next, and keep the code easy to follow. Take the slower path when the faster one would leave a gap.
+- Write code that is kind to the people who use it and read it, leaving no loose ends: handle every failure and edge case, tell the user plainly what went wrong and what to do next, and keep the code easy to follow. Take the extra time rather than cutting corners.
 
 ## Porting
 
