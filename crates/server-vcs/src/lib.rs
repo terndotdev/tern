@@ -20,6 +20,7 @@ mod provider;
 pub mod pull_requests;
 pub mod source_control;
 mod status;
+pub mod worktrees;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
