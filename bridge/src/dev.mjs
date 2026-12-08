@@ -3,7 +3,8 @@
 // ./src/dev.mjs src/main.ts`. Bare imports resolve as they would inside
 // upstream's server, and `#upstream/<path>` names a file in the checkout.
 import { registerHooks } from "node:module";
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const upstream = process.env.TERN_UPSTREAM_DIR?.replace(/\/+$/, "");
 if (!upstream) {
@@ -14,11 +15,27 @@ const upstreamUrl = pathToFileURL(`${upstream}/`).href;
 // Bare specifiers resolve from upstream's server package, which depends on
 // every provider package the bridge loads.
 const anchor = pathToFileURL(`${upstream}/apps/server/src/bin.ts`).href;
+// The drivers get Claude's and Codex's text generation from `textGenerationLaunch.ts`, which
+// alone imports upstream's (`pack.config.ts` does the same).
+// Resolved URLs name real paths, so these do too.
+const real = (url) => pathToFileURL(realpathSync(fileURLToPath(url))).href;
+const launch = real(new URL("./textGenerationLaunch.ts", import.meta.url));
+const replaced = new Set(
+  ["ClaudeTextGeneration.ts", "CodexTextGeneration.ts"].map((file) =>
+    real(new URL(`apps/server/src/textGeneration/${file}`, upstreamUrl)),
+  ),
+);
+
+const redirect = (resolved, context) =>
+  replaced.has(resolved.url) && context.parentURL !== launch ? { ...resolved, url: launch } : resolved;
 
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier.startsWith("#upstream/")) {
-      return next(new URL(specifier.slice("#upstream/".length), upstreamUrl).href, context);
+      return redirect(
+        next(new URL(specifier.slice("#upstream/".length), upstreamUrl).href, context),
+        context,
+      );
     }
     const bare =
       !specifier.startsWith(".") &&
@@ -28,6 +45,6 @@ registerHooks({
     if (bare && context.parentURL && !context.parentURL.startsWith(upstreamUrl)) {
       return next(specifier, { ...context, parentURL: anchor });
     }
-    return next(specifier, context);
+    return redirect(next(specifier, context), context);
   },
 });

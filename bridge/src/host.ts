@@ -85,7 +85,7 @@ export interface HostInput {
 }
 
 /** Asks Rust; see `Bridge to server requests` in the protocol. */
-export type AskServer = (method: string, params: unknown) => Promise<unknown>;
+export type AskServer = (method: string, params: unknown, signal?: AbortSignal) => Promise<unknown>;
 
 /** Asking Rust, for the handlers that need it. */
 export class ServerAsk extends Context.Service<ServerAsk, { readonly ask: AskServer }>()(
