@@ -425,3 +425,27 @@ async fn a_load_its_caller_gives_up_on_does_not_hold_back_the_sessions_updates()
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     assert_eq!(runtime.config_options()[0]["currentValue"], "c");
 }
+
+#[tokio::test]
+async fn a_prompt_whose_turn_stopped_before_it_went_out_is_not_sent() {
+    let (runtime, _, mut agent) = started().await;
+    let hooks = PromptHooks {
+        stopped: Some(Box::new(|| true)),
+        ..PromptHooks::default()
+    };
+    let answer = runtime.prompt(Map::new(), hooks).await.unwrap();
+    assert_eq!(answer, json!({ "stopReason": "cancelled" }));
+    let mut payload = Map::new();
+    payload.insert("prompt".into(), json!("next"));
+    let next = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.prompt(payload, PromptHooks::default()).await }
+    });
+    // The first message the agent reads is the next prompt: the stopped one never went out.
+    let request = agent.expect("session/prompt").await;
+    assert_eq!(request["params"]["prompt"], "next");
+    agent
+        .answer(&request, json!({ "stopReason": "end_turn" }))
+        .await;
+    next.await.unwrap().unwrap();
+}

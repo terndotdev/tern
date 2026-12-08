@@ -1,0 +1,284 @@
+//! Following a turn's prompt (`followPrompt`): a busy agent gets it again, and the answer
+//! settles the turn.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Map, Value};
+use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
+
+use super::finalize::TurnEnd;
+use super::prompt::PromptParts;
+use super::state::{ActiveTurn, State};
+use super::{DRIVER, Session};
+use crate::adapter::errors::Failure;
+use crate::adapter::tool_item::{ProjectedToolStatus, acp_unfinished_stop_message};
+use crate::rpc::AcpError;
+use crate::runtime::AcpRuntime;
+use crate::runtime::prompt::PromptHooks;
+
+/// `ACP_BUSY_PROMPT_RETRY_INTERVAL`.
+const BUSY_PROMPT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
+/// `acpRegistryPromptFailure` for the generic flavor: the agent's own message and code when it
+/// answered with an error.
+pub(crate) fn prompt_failure(cause: &Failure) -> Value {
+    let encoded = cause.encode();
+    match cause.acp() {
+        Some(AcpError::Request { code, message, .. }) => {
+            let code = code.to_string();
+            make_provider_failure(&ProviderFailureInput {
+                cause: Some(&encoded),
+                message: Some(message),
+                code: Some(&code),
+                class: Some("provider_error"),
+                ..ProviderFailureInput::default()
+            })
+        }
+        _ => make_provider_failure(&ProviderFailureInput {
+            cause: Some(&encoded),
+            class: Some("provider_error"),
+            ..ProviderFailureInput::default()
+        }),
+    }
+}
+
+/// `stopReasonFailure`: an idle error, or a stop the agent did not finish.
+fn stop_reason_failure(result: &Value) -> Option<Value> {
+    let stop_reason = result["stopReason"].as_str();
+    if stop_reason == Some("error") {
+        let error = &result["error"];
+        let code = error["code"].as_i64().unwrap_or(-32603);
+        let message = error["message"]
+            .as_str()
+            .unwrap_or("Provider turn failed.")
+            .to_owned();
+        let data = error.get("data").filter(|data| !data.is_null()).cloned();
+        let cause = AcpError::Request {
+            code,
+            message,
+            data: data.map(Box::new),
+            method: None,
+        };
+        return Some(prompt_failure(&cause.into()));
+    }
+    let message = acp_unfinished_stop_message(stop_reason)?;
+    Some(make_provider_failure(&ProviderFailureInput {
+        message: Some(message),
+        code: stop_reason,
+        class: Some("provider_error"),
+        ..ProviderFailureInput::default()
+    }))
+}
+
+fn is_agent_busy(error: &AcpError) -> bool {
+    matches!(error, AcpError::Request { message, .. } if message.starts_with("Agent is already processing"))
+}
+
+impl Session {
+    /// Whether the turn the prompt belongs to was stopped, or another prompt replaced it.
+    fn prompt_stopped(&self, provider_turn_id: &str, sequence: u64) -> bool {
+        let state = self.lock();
+        state.active_turn.as_ref().is_none_or(|turn| {
+            turn.provider_turn_id != provider_turn_id
+                || turn.interrupted
+                || turn.finalized
+                || turn.prompt_sequence != sequence
+        })
+    }
+
+    /// `sendPromptWhenIdle`: a busy agent gets the prompt again a second later.
+    async fn send_prompt_when_idle(
+        &self,
+        runtime: &AcpRuntime,
+        prompt: &[Value],
+        provider_turn_id: &str,
+        sequence: u64,
+    ) -> Result<Value, AcpError> {
+        loop {
+            let mut payload = Map::new();
+            payload.insert("prompt".into(), Value::Array(prompt.to_vec()));
+            let session = self.me.clone();
+            let turn = provider_turn_id.to_owned();
+            let hooks = PromptHooks {
+                stopped: Some(Box::new(move || {
+                    session
+                        .upgrade()
+                        .is_none_or(|session| session.prompt_stopped(&turn, sequence))
+                })),
+                ..PromptHooks::default()
+            };
+            match runtime.prompt(payload, hooks).await {
+                Err(error)
+                    if is_agent_busy(&error)
+                        && !self.prompt_stopped(provider_turn_id, sequence) =>
+                {
+                    tokio::time::sleep(BUSY_PROMPT_RETRY_INTERVAL).await;
+                    if self.prompt_stopped(provider_turn_id, sequence) {
+                        return Err(error);
+                    }
+                }
+                outcome => return outcome,
+            }
+        }
+    }
+
+    /// `followPrompt`: the prompt's answer settles the turn.
+    pub(crate) async fn follow_prompt(
+        self: Arc<Self>,
+        runtime: AcpRuntime,
+        sequence: u64,
+        generation: u64,
+        parts: PromptParts,
+    ) {
+        let (provider_turn_id, session_id) = {
+            let state = self.lock();
+            let Some(turn) = &state.active_turn else {
+                return;
+            };
+            (turn.provider_turn_id.clone(), turn.native_thread_id.clone())
+        };
+        let outcome = self
+            .send_prompt_when_idle(&runtime, &parts.prompt, &provider_turn_id, sequence)
+            .await;
+        let mut state = self.lock();
+        if state.generation != generation {
+            return;
+        }
+        fn ours<'a>(state: &'a State, provider_turn_id: &str) -> Option<&'a ActiveTurn> {
+            state
+                .active_turn
+                .as_ref()
+                .filter(|turn| turn.provider_turn_id == provider_turn_id && !turn.finalized)
+        }
+        match outcome {
+            Ok(result) => {
+                let stop_reason = result["stopReason"].as_str();
+                if !matches!(stop_reason, Some("cancelled" | "refusal" | "error")) {
+                    self.record_delivery(&mut state, &session_id, &provider_turn_id, &parts);
+                }
+                let Some(turn) = ours(&state, &provider_turn_id) else {
+                    return;
+                };
+                if turn.prompt_sequence != sequence {
+                    return;
+                }
+                let interrupted = turn.interrupted;
+                let failure = if interrupted {
+                    None
+                } else {
+                    stop_reason_failure(&result)
+                };
+                let status = if failure.is_some() {
+                    TurnEnd::Failed
+                } else if stop_reason == Some("cancelled") {
+                    if interrupted {
+                        TurnEnd::Interrupted
+                    } else {
+                        TurnEnd::Cancelled
+                    }
+                } else {
+                    TurnEnd::Completed
+                };
+                if failure.is_some() {
+                    self.terminalize_open_foreground_tools(
+                        &mut state,
+                        ProjectedToolStatus::Failed,
+                        false,
+                    );
+                }
+                self.finalize_turn(&mut state, status, failure);
+            }
+            Err(error) => {
+                let Some(turn) = ours(&state, &provider_turn_id) else {
+                    return;
+                };
+                if turn.prompt_sequence != sequence {
+                    return;
+                }
+                let interrupted = turn.interrupted;
+                let answered = matches!(error, AcpError::Request { .. });
+                if !interrupted {
+                    self.terminalize_open_foreground_tools(
+                        &mut state,
+                        ProjectedToolStatus::Failed,
+                        answered,
+                    );
+                }
+                let cause = Failure::from(error);
+                tracing::warn!(
+                    driver = DRIVER,
+                    provider_session_id = self.provider_session_id.as_str(),
+                    provider_turn_id = provider_turn_id.as_str(),
+                    cause = %cause.encode(),
+                    "orchestration-v2.acp-prompt-failed"
+                );
+                let end = if interrupted {
+                    TurnEnd::Interrupted
+                } else {
+                    TurnEnd::Failed
+                };
+                self.finalize_turn(&mut state, end, Some(prompt_failure(&cause)));
+            }
+        }
+    }
+
+    /// What a delivered prompt leaves: the instructions it carried, and the app context the
+    /// agent now has, unless a compaction since then dropped them.
+    fn record_delivery(
+        &self,
+        state: &mut State,
+        session_id: &str,
+        provider_turn_id: &str,
+        parts: &PromptParts,
+    ) {
+        if let Some(instruction_state) = &parts.instruction_state {
+            state
+                .prompt_instruction_states
+                .insert(session_id.to_owned(), instruction_state.clone());
+        }
+        if let Some(instructions) = &parts.runtime_instructions {
+            state
+                .prompt_runtime_instructions
+                .insert(session_id.to_owned(), instructions.clone());
+        }
+        let marker = state.compaction_markers.get(session_id).copied();
+        let delivered = state.active_turn.as_mut().filter(|turn| {
+            turn.provider_turn_id == provider_turn_id
+                && !turn.interrupted
+                && (!turn.finalized || turn.finalized_status == Some("completed"))
+        });
+        if let Some(turn) = delivered
+            && !parts.app_context.is_empty()
+            && marker == parts.compaction_marker
+        {
+            let fresh: Vec<&(String, String)> = parts
+                .app_context
+                .iter()
+                .filter(|(key, _)| {
+                    turn.app_context_committed_sequence
+                        .get(key)
+                        .copied()
+                        .unwrap_or(0)
+                        < 1
+                })
+                .collect();
+            for (key, _) in &fresh {
+                turn.app_context_committed_sequence.insert(key.clone(), 1);
+            }
+            let seen = state
+                .delivered_app_context
+                .entry(session_id.to_owned())
+                .or_default();
+            for (key, text) in fresh {
+                seen.insert(key.clone(), text.clone());
+            }
+        }
+        if parts.instruction_state.is_some()
+            && let Some(observed) = parts.compaction_marker
+            && marker == Some(observed)
+        {
+            state.compaction_markers.remove(session_id);
+        }
+    }
+}

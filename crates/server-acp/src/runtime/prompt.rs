@@ -35,6 +35,10 @@ pub struct PromptHooks {
     /// Lets the next prompt go out while this one's answer is still held; this call still
     /// returns the answer.
     pub released: Option<oneshot::Receiver<()>>,
+    /// Asked when the prompt would go out, under the lock every cancel takes: a prompt whose
+    /// turn was stopped meanwhile is not sent and reads as cancelled. Without it, a Stop before
+    /// the prompt went out would send its cancel first and the prompt after it.
+    pub stopped: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl AcpRuntime {
@@ -50,6 +54,9 @@ impl AcpRuntime {
             let _dispatch = inner.prompt_dispatch.lock().await;
             let _permit = inner.notifications.lock().await;
             let started = self.started()?;
+            if hooks.stopped.as_ref().is_some_and(|stopped| stopped()) {
+                return Ok(json!({ "stopReason": "cancelled" }));
+            }
             {
                 let mut state = inner.lock();
                 updates::close_assistant_segment(&mut state, &inner.events);
