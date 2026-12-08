@@ -905,6 +905,36 @@ The bridge must call back into the server in only a few places:
 - The stop hook asks whether a wake is pending (`:14187-14193`).
 - Continuation offers carry callbacks (`packages/provider-core/src/server/ProviderContinuationRequests.ts:9-29`).
 
+### Rust adapters behind `TERN_RUST_ADAPTERS`
+
+A driver's Rust adapter takes its row of the registry only when `TERN_RUST_ADAPTERS`, a comma-separated list of names read once when `attach_bridge` builds the registry (`RustAdapters` in `tern-server-provider`), names it; without it every row stays the bridge's. `crates/server/src/own/rust_adapters.rs` builds the registry: the bridge's adapter for every built-in driver, then each enabled Rust adapter routed in place of its driver's row. The first is `acp` (`tern-server-acp`'s `adapter`, step 18k), the generic flavor of `makeAcpAdapterV2` for `acpRegistry`.
+
+- **It wraps the bridge's adapter.** A Rust adapter decides per instance what it runs and hands every other call to the bridge's adapter it holds. `acp` runs a `source: "local"` instance whose command is an absolute path to a file and none of the agents upstream gives a flavor of its own (agy, omp, OpenCode, Copilot, Kimi, claude-agent-acp, Droid, GLM, Mistral Vibe, Command Code); `getCapabilities`, `planSelectionTransition` and `openSession` of any other instance, and `tryHandlePromptCommand` always, go to the bridge.
+- **What the server lends it.** An `AcpHost`: the instance's settings entry as the bridge gets it (secrets resolved), read when a session opens; the environment the bridge runs with, which the agent starts from; how the bridge runs itself, for the stdio MCP entry that still runs the bridge's `acp-mcp-bridge` (protocol unchanged); the threads' MCP sessions (`McpSessions`, which `Mcp::session` answers once `prepare` ran); and `resolveAttachmentPath`.
+- **One sink.** The Rust adapter sends `SessionEvent::Event` to the same sink as the bridge's adapter, so the turns ingest both the same way. A session's events leave in the order its state changed: they are queued while the session's lock is held and a task per session forwards them.
+- **The turn wiring.** The server calls `openSession`, then the session's operations, as with the bridge. A Rust session keeps its state under one lock and takes the transition permit (`runtimeTransitionPermit`) for every operation that changes its runtime. `startTurn` returns once the turn shows as running and its prompt is sent from a task; the prompt's answer settles the turn (`followPrompt`, `finalizeTurn`), which emits `provider_turn.updated`, `provider_thread.updated` and `turn.terminal`. `interruptTurn` waits for that end, `respondToRuntimeRequest` waits until the answer reached the agent's input. Errors are upstream's tagged errors, encoded as the bridge encodes them (`toRpcError`), with the `providerFailure` it adds to a turn start.
+- **What the generic slice leaves to later ones**, with an error where upstream would act: `rollbackThread`, `forkThread` and `ensureThread` with `forceNewNativeThread` (a replacement runtime), the MCP stdio bridge in Rust, `takeToolResult` and `takeHtmlRender`, the user's own MCP servers, and the flavors' subagents, background work, continuations and wake buffers, whose instances stay on the bridge.
+
+#### Adding a driver's Rust adapter
+
+A driver's port (Codex in 18l, Claude in 18n) plugs in the same way, so each lands dormant and is compared with the bridge before it takes over:
+
+1. **Pick its name.** One lowercase word for `TERN_RUST_ADAPTERS` (`acp`, `codex`, `claude`), independent of the driver's id.
+2. **Implement `ProviderAdapter`, wrapping the bridge's.** Its constructor takes what the server lends it and the bridge's adapter, and every call it does not run yet goes to that adapter. A driver with one adapter for all its instances can still hand some to the bridge, as `acp` does.
+3. **Register its row.** In `rust_adapters::registry`, after the built-in rows:
+
+   ```rust
+   if rust.enabled("codex") {
+       let adapter: Arc<dyn ProviderAdapter> = CodexAdapter::new(/* host */, bridge_adapter.clone(), sink.clone());
+       registry = registry.route("codex", adapter);
+   }
+   ```
+
+   `route` replaces the row, so the order of the `if`s does not matter. Lend it what it needs through its own host type, built here from `Own`, as `acp_host` does; the feature crate stays free of `tern-server`.
+4. **Send its events to the same sink.** `SessionEvent::Event` in the order the session's state changed, so the turns ingest it as they ingest the bridge's.
+5. **Run the harnesses with and without it.** `scripts/run-harnesses.sh` passes `TERN_RUST_ADAPTERS` through, so `TERN_RUST_ADAPTERS=codex scripts/run-harnesses.sh own_codex` runs the Rust path and the same command without it the bridge's. Both must pass before the switch.
+6. **Switch in its own PR.** Make the row Rust by default, drop the name from the list's meaning (or keep it as a way back while both exist), remove the bridge's path for that driver, and bump `PROTOCOL_VERSION` only in that PR.
+
 ### Shape of the bridge
 
 - **One Node process** started and supervised by `tern-server` (`crates/server-bridge`). It hosts upstream's own provider drivers unchanged, through upstream's own `ProviderInstanceRegistry`, behind a small JSON-RPC wrapper. Each driver's `ProviderAdapterV2` is the instance's `orchestrationAdapter`.
