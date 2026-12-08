@@ -186,6 +186,8 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	18k-8 (2026-12-08): `failure` (`makeProviderFailure`, the failure and retry turn items, known failure messages, redaction and reset times), `grep_output`, `media_preview` and `mcp_tool_presentation` in `tern-server-provider`.
 
 	18k-9 (2026-12-08): `instructions`, `selection_transition`, `attachment_prompt` and `mcp_sessions` (what an adapter reads of a thread's prepared MCP session) in `tern-server-provider`, and `session_config` (`sessionConfig.ts`) in `tern-server-acp`.
+
+	18k-10 (2026-12-08): `model::permission` and `model::terminal` (the permission and terminal parts of `runtimeModel.ts`) and `elicitation` (`elicitationForm.ts`).
 12. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the JSON-RPC client on `tern-server-bridge`'s codec, with a fake `codex`;
 	- sessions, threads and turns;
