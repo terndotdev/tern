@@ -5,7 +5,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 
+use super::deferred::DetachedTools;
+use super::finalize::TurnEnd;
 use super::subagents::{Carryover, SubagentKey, Subagents, TurnSubagents};
 use crate::model::{AcpAgentTerminalState, AcpToolCallState, AcpUnreadToolCalls};
 use crate::policy::AcpClientPolicyGrants;
@@ -138,6 +141,17 @@ pub(crate) struct ActiveTurn {
     pub completed: watch::Sender<bool>,
     /// `subagents`, `subagentsBySessionId` and `pendingSubagentNotifications`.
     pub subagents: TurnSubagents,
+    /// How the prompt ended, for a turn its background work holds open.
+    pub prompt_settled_status: Option<TurnEnd>,
+    /// `backgroundFinalizeGeneration`: a deferred finalize armed before the last change is
+    /// stale.
+    pub background_finalize_generation: u64,
+    /// `replyOpen`: the agent is still writing a reply after the prompt ended.
+    pub reply_open: bool,
+    /// `lastProgressAt`: when the agent last showed it was working.
+    pub last_progress_at: Instant,
+    /// `unawaitedToolCallIds`: outliving tools the agent chose not to wait for.
+    pub unawaited_tool_call_ids: HashSet<String>,
 }
 
 impl ActiveTurn {
@@ -302,6 +316,9 @@ pub(crate) struct State {
     pub carryover: Option<Carryover>,
     /// `trailingTranscriptDrains`: subagents whose closing reply is still read.
     pub trailing_transcript_drains: HashSet<SubagentKey>,
+    /// `detachedUnawaitedTools`: outliving tools a completed turn did not wait for, with the
+    /// turn that shows them.
+    pub detached_tools: DetachedTools,
     /// The pipes the next runtimes run on instead of a process, in tests.
     #[cfg(test)]
     pub test_pipes: Vec<(tokio::io::DuplexStream, tokio::io::DuplexStream)>,

@@ -3,6 +3,10 @@
 //! hooks Antigravity or the generic path uses are ported: the ones only the dropped drivers set
 //! (`docs/bridge-to-rust.md`, "Decided") are not.
 
+use std::time::Duration;
+
+use serde_json::Value;
+
 use crate::model::AcpToolCallState;
 
 /// A subagent's status (`AcpAdapterV2SubagentUpdate["status"]`).
@@ -159,6 +163,74 @@ pub(crate) trait Flavor: Send + Sync + 'static {
     ) -> Result<Vec<TranscriptEntry>, String> {
         Ok(Vec::new())
     }
+
+    /// `deferFinalizeForBackgroundWork`, read from the agent's `initialize` answer: a turn
+    /// whose prompt ended waits for the work it left running before it completes.
+    fn defers_finalize_for_background_work(&self, _initialize: &Value) -> bool {
+        false
+    }
+
+    /// `replyEndsWithUsageUpdate`: the agent's reply ends with a `usage_update`, so output after
+    /// the prompt ended holds the turn open until one comes.
+    fn reply_ends_with_usage_update(&self) -> bool {
+        false
+    }
+
+    /// Whether the flavor has `toolOutlivesPrompt` at all.
+    fn has_outliving_tools(&self) -> bool {
+        false
+    }
+
+    /// `toolOutlivesPrompt`: a running tool that goes on after the prompt ends, which a settled
+    /// turn waits for.
+    fn tool_outlives_prompt(&self, _tool_call: &AcpToolCallState) -> bool {
+        false
+    }
+
+    /// `postSettleCommandHold`'s `timeout`, when the flavor has one.
+    fn post_settle_command_hold(&self) -> Option<CommandHold> {
+        None
+    }
+
+    /// `postSettleCommandHold.isCommand`: a tool that is a command the hold covers.
+    fn is_held_command(&self, _tool_call: &AcpToolCallState) -> bool {
+        false
+    }
+
+    /// `subagentsOutlivingPrompt`: of `native_task_ids`, the subagents of the root session
+    /// still at work; `None` when the flavor cannot tell. It reads local files, so it is called
+    /// off the session's lock.
+    fn subagents_outliving_prompt(
+        &self,
+        _session_id: &str,
+        _native_task_ids: &[String],
+    ) -> Option<Vec<String>> {
+        None
+    }
+
+    /// Whether the flavor has `subagentsOutlivingPrompt` at all.
+    fn reports_subagents_at_work(&self) -> bool {
+        false
+    }
+
+    /// `hasPendingReply`: whether the agent is still writing a reply the session has not
+    /// shown; `None` when the flavor cannot tell. It reads local files, so it is called off the
+    /// session's lock.
+    fn has_pending_reply(&self, _session_id: &str) -> Option<bool> {
+        None
+    }
+
+    /// Whether the flavor has `hasPendingReply` at all.
+    fn reads_pending_reply(&self) -> bool {
+        false
+    }
+}
+
+/// `postSettleCommandHold`: how long a settled turn waits on a running command with nothing
+/// else going on before it completes anyway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CommandHold {
+    pub timeout: Duration,
 }
 
 /// The generic flavor (`makeAcpRegistryAdapterV2`'s for a plain agent).

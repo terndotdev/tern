@@ -1,7 +1,7 @@
 //! A turn: `startTurn` sets the session up for it and opens the turn; the prompt is built in
 //! [`super::prompt`] and followed in [`super::follow`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 use std::time::Duration;
@@ -264,6 +264,11 @@ impl Session {
             app_context_committed_sequence: HashMap::new(),
             completed: watch::channel(false).0,
             subagents: Default::default(),
+            prompt_settled_status: None,
+            background_finalize_generation: 0,
+            reply_open: false,
+            last_progress_at: tokio::time::Instant::now(),
+            unawaited_tool_call_ids: HashSet::new(),
         };
         self.emit(ProviderEvent::ProviderTurnUpdated {
             driver: DRIVER.into(),

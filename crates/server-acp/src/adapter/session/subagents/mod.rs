@@ -210,7 +210,11 @@ impl ActiveSubagent {
                 .all(|kind| *kind == "assistant_message")
     }
 
-    fn update_of(&self, status: SubagentStatus, result: Option<String>) -> SubagentUpdate {
+    pub(crate) fn update_of(
+        &self,
+        status: SubagentStatus,
+        result: Option<String>,
+    ) -> SubagentUpdate {
         SubagentUpdate {
             native_task_id: self.task.native_task_id.clone(),
             prompt: self.task.prompt.clone(),

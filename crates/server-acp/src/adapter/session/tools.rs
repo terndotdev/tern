@@ -54,8 +54,18 @@ pub(crate) fn should_persist_tool_update(
 }
 
 impl Session {
-    /// `emitTool`.
+    /// `emitTool`: the tool shows, and a settled turn it no longer holds may complete.
     pub(crate) fn emit_tool(
+        &self,
+        state: &mut State,
+        incoming: AcpToolCallState,
+        projected: Option<ProjectedToolStatus>,
+    ) {
+        self.show_tool(state, incoming, projected);
+        self.rearm_deferred_finalize(state);
+    }
+
+    fn show_tool(
         &self,
         state: &mut State,
         incoming: AcpToolCallState,

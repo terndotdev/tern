@@ -301,9 +301,10 @@ async fn an_end_reported_after_a_failed_turn_shows_when_the_next_turn_starts() {
     let mut harness = opened(&Arc::new(Tasks::default())).await;
     let (prompt, _) = start(&mut harness, "review", "full-access").await;
     spawn(&mut harness).await;
+    // The prompt itself failed, so nothing says the agent goes on with its subagents.
     harness
         .agent
-        .answer(&prompt, json!({ "stopReason": "refusal" }))
+        .fail(&prompt, -32000, "Model overloaded")
         .await;
     assert_eq!(harness.next("turn.terminal").await["status"], "failed");
     task(
@@ -322,6 +323,30 @@ async fn an_end_reported_after_a_failed_turn_shows_when_the_next_turn_starts() {
     }
     start(&mut harness, "again", "full-access").await;
     assert!(harness.runtime.session.lock().carryover.is_none());
+    let ended = until(&mut harness, subagent("completed")).await;
+    assert_eq!(ended.last().unwrap()["subagent"]["result"], "Done.");
+}
+
+#[tokio::test]
+async fn subagents_go_on_past_a_turn_the_agent_ended_with_an_error() {
+    let mut harness = opened(&Arc::new(Tasks::default())).await;
+    let (prompt, _) = start(&mut harness, "review", "full-access").await;
+    spawn(&mut harness).await;
+    // The agent answered the prompt, so it survives the error and its subagent goes on.
+    harness
+        .agent
+        .answer(&prompt, json!({ "stopReason": "refusal" }))
+        .await;
+    let terminal = harness.next("turn.terminal").await;
+    assert_eq!(terminal["status"], "failed");
+    assert_eq!(terminal["childTurnsContinue"], true);
+    task(
+        &mut harness,
+        "tool_call_update",
+        "completed",
+        json!({ "result": "Done." }),
+    )
+    .await;
     let ended = until(&mut harness, subagent("completed")).await;
     assert_eq!(ended.last().unwrap()["subagent"]["result"], "Done.");
 }

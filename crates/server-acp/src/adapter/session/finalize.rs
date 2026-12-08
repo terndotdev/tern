@@ -22,6 +22,13 @@ pub(crate) enum TurnEnd {
     Cancelled,
 }
 
+/// What else a turn's end says (`finalizeTurn`'s options).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct FinalizeOptions {
+    /// `childTurnsContinue`: the agent survived a failed turn, so its subagents go on.
+    pub child_turns_continue: bool,
+}
+
 impl TurnEnd {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -180,6 +187,17 @@ impl Session {
 
     /// `finalizeTurn` for the active turn.
     pub(crate) fn finalize_turn(&self, state: &mut State, status: TurnEnd, failure: Option<Value>) {
+        self.finalize_turn_with(state, status, failure, FinalizeOptions::default());
+    }
+
+    /// [`Self::finalize_turn`], with what else the end says.
+    pub(crate) fn finalize_turn_with(
+        &self,
+        state: &mut State,
+        status: TurnEnd,
+        failure: Option<Value>,
+        options: FinalizeOptions,
+    ) {
         let Some(turn) = state.active_turn.as_mut() else {
             return;
         };
@@ -261,7 +279,10 @@ impl Session {
         let thread_id = self.active_thread_id(state);
         self.report_agent_mode_changes(state, &thread_id);
         // Subagents still working go on past the turn (`carryoverSubagents`).
-        self.carry_over_subagents(state, settled == TurnEnd::Completed);
+        self.carry_over_subagents(
+            state,
+            settled == TurnEnd::Completed || options.child_turns_continue,
+        );
         let Some(mut turn) = state.active_turn.take() else {
             return;
         };
@@ -319,11 +340,14 @@ impl Session {
             reason: None,
             thread_disposition: "reusable".into(),
             prompt_dropped: None,
-            child_turns_continue: None,
+            child_turns_continue: options.child_turns_continue.then_some(true),
             retained_runtime_request_ids: None,
         })));
         self.report_runtime_gone(state);
         let _ = turn.completed.send(true);
+        if settled == TurnEnd::Completed {
+            self.detach_unawaited_tools(state, turn);
+        }
     }
 
     fn active_thread_id(&self, state: &State) -> String {

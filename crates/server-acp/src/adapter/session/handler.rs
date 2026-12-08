@@ -74,12 +74,13 @@ impl ClientHandler for Handler {
     }
 
     fn terminated(&self, error: AcpError) -> BoxFuture<'static, ()> {
-        // `handleRuntimeTerminationAtGeneration`: the open prompt fails with its transport, so
-        // the generic flavor only marks the agent gone.
+        // `handleRuntimeTerminationAtGeneration`: an open prompt fails with its transport; a
+        // turn held open after its prompt ended has no prompt to fail it.
         if let Some(session) = self.session.upgrade() {
             let mut state = session.lock();
             if state.generation == self.generation {
                 state.runtime_restart_required = true;
+                session.runtime_terminated(&mut state);
                 session.report_runtime_gone(&mut state);
             } else if let Some(candidate) = state
                 .candidate

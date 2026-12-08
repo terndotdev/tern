@@ -75,6 +75,7 @@ pub(crate) fn initial_state(input: &Value) -> State {
         subagents: Default::default(),
         carryover: None,
         trailing_transcript_drains: HashSet::new(),
+        detached_tools: Default::default(),
         #[cfg(test)]
         test_pipes: Vec::new(),
     }
