@@ -1,0 +1,452 @@
+//! Starting the agent (`spawnAcpRuntime`, `startAcpRuntime`), opening the session
+//! (`openSession`'s body), loading another session into it (`activateSession`), and what the
+//! provider session reports of the runtime (`reportStartupPhase`, `reportRuntimeGone`,
+//! `refreshModelSwitchCapability`).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde_json::{Map, Value, json};
+use tokio::sync::{mpsc, watch};
+
+use super::handler::Handler;
+use super::state::{Snapshot, State};
+use super::{DRIVER, Negotiated, Session, now};
+use crate::adapter::capabilities::{can_switch_model_in_session, negotiated_capabilities};
+use crate::adapter::errors::{self, Failure};
+use crate::adapter::mcp::McpContext;
+use crate::adapter::schema;
+use crate::model::{AcpParsedSessionEvent, AcpUnreadToolCalls};
+use crate::policy::AcpClientPolicyGrants;
+use crate::rpc::{AcpError, Spawn};
+use crate::runtime::{AcpRuntime, Options, RuntimeEvent, StartResult};
+
+/// A session's state before its agent starts.
+pub(crate) fn initial_state(input: &Value) -> State {
+    let item_identity_version = match input.get("initialProviderItemIdentityVersion") {
+        Some(version) if version == 2 => Some(2),
+        Some(_) => None,
+        None if input.get("initialNativeThreadId").is_none() => Some(2),
+        None => None,
+    };
+    State {
+        item_identity_version,
+        runtime: None,
+        generation: 0,
+        runtime_restart_required: false,
+        provider_session: Map::new(),
+        active_turn: None,
+        active_session_id: None,
+        loading_session_id: None,
+        active_setup: None,
+        initial_activation_failure: None,
+        latest_runtime_policy: input["runtimePolicy"].clone(),
+        provider_thread_by_session: HashMap::new(),
+        plans_by_session: HashMap::new(),
+        context_usage_by_session: HashMap::new(),
+        native_metadata_by_session: HashMap::new(),
+        active_selection: None,
+        active_interaction_mode: None,
+        configured_modes: Vec::new(),
+        configured_runtime_mode: None,
+        prompt_instruction_states: HashMap::new(),
+        prompt_runtime_instructions: HashMap::new(),
+        compaction_markers: HashMap::new(),
+        next_marker: 0,
+        completed_compaction_ids: Default::default(),
+        delivered_app_context: HashMap::new(),
+        advertised_commands: watch::channel(HashMap::new()).0,
+        pending_requests: HashMap::new(),
+        acknowledgements: HashMap::new(),
+        next_elicitation_ordinal: 0,
+        snapshot: Snapshot::default(),
+        agent_terminals: HashMap::new(),
+        embedded_terminals: HashMap::new(),
+        tool_call_ids_by_agent_terminal: HashMap::new(),
+        unread_tool_calls: AcpUnreadToolCalls::new(),
+        policy_grants: AcpClientPolicyGrants::new(),
+        native_build_configuration: HashMap::new(),
+        open_configured: false,
+        pending_late_setup: None,
+        next_serial: 0,
+        closed: false,
+        #[cfg(test)]
+        test_pipes: Vec::new(),
+    }
+}
+
+impl Session {
+    /// The runtime now, or the error a call on a stopped one gets.
+    pub(crate) fn runtime(&self) -> Result<AcpRuntime, Failure> {
+        self.lock()
+            .runtime
+            .clone()
+            .ok_or_else(|| AcpError::transport("The ACP runtime is not running").into())
+    }
+
+    /// `readMcpContext`.
+    pub(crate) fn mcp_context(&self, thread_id: &str) -> McpContext {
+        McpContext::of(
+            self.host.mcp.read(thread_id).as_ref(),
+            &self.host.invocation,
+        )
+    }
+
+    /// `makeRuntimeInput` for the generic flavor.
+    fn runtime_options(&self, context: &McpContext, resume: Option<&str>) -> Options {
+        let mut env = self.instance.env.clone();
+        if let Some(process) = &context.process_environment {
+            env.extend(process.clone());
+        }
+        let cwd = self.cwd();
+        let policy = &self.input["runtimePolicy"];
+        Options {
+            spawn: Spawn {
+                command: self.instance.command.display().to_string(),
+                args: self.instance.args.clone(),
+                cwd: Some(cwd.clone().into()),
+                env: Some(env),
+            },
+            cwd,
+            resume_session_id: resume.map(str::to_owned),
+            interrupt_prompt_on_cancel: Some(false),
+            client_capabilities: json!({
+                "fs": { "readTextFile": false, "writeTextFile": false },
+                "terminal": false,
+                "elicitation": { "form": {} },
+            }),
+            client_info: json!({ "name": "t3-code", "version": "0.0.0" }),
+            auth_method_id: self.instance.auth_method_id.clone(),
+            mcp_servers: context.servers.clone(),
+            acp_mcp_servers: context.acp_servers.clone(),
+            http_mcp_servers: context.http_servers.clone(),
+            extra_roots: policy["workspace"]["extraRoots"]
+                .as_array()
+                .map(|roots| {
+                    roots
+                        .iter()
+                        .filter_map(|root| root.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            custom_models: self.instance.custom_models.clone(),
+            ..Options::default()
+        }
+    }
+
+    /// `spawnAcpRuntime`: a new agent process, the old one stopped, with the handlers of the
+    /// current generation.
+    pub(crate) async fn spawn_runtime(&self, resume: Option<&str>) -> Result<AcpRuntime, Failure> {
+        let previous = self.lock().runtime.take();
+        if let Some(previous) = previous {
+            previous.close().await;
+        }
+        let context = self.mcp_context(self.thread_id());
+        let options = self.runtime_options(&context, resume);
+        let generation = self.lock().generation;
+        let handler = Arc::new(Handler {
+            session: self.me.clone(),
+            generation,
+        });
+        #[cfg(test)]
+        let pipes = {
+            let mut state = self.lock();
+            (!state.test_pipes.is_empty()).then(|| state.test_pipes.remove(0))
+        };
+        #[cfg(not(test))]
+        let pipes: Option<(tokio::io::DuplexStream, tokio::io::DuplexStream)> = None;
+        let (runtime, events) = match pipes {
+            Some((reader, writer)) => AcpRuntime::connect(options, handler, None, reader, writer),
+            None => AcpRuntime::spawn(options, handler)?,
+        };
+        self.follow_runtime_events(events, generation, runtime.clone());
+        self.lock().runtime = Some(runtime.clone());
+        Ok(runtime)
+    }
+
+    /// The runtime's events: barriers are acknowledged, a config change may open the model
+    /// switch, and a late `session/load` answer replaces the provisional setup.
+    fn follow_runtime_events(
+        &self,
+        mut events: mpsc::UnboundedReceiver<RuntimeEvent>,
+        generation: u64,
+        runtime: AcpRuntime,
+    ) {
+        let session = self.me.clone();
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                let session = match &event {
+                    RuntimeEvent::Barrier(_) => None,
+                    _ => session.upgrade(),
+                };
+                match event {
+                    RuntimeEvent::Barrier(acknowledge) => {
+                        let _ = acknowledge.send(());
+                    }
+                    RuntimeEvent::Parsed(AcpParsedSessionEvent::ConfigOptionsUpdated {
+                        ..
+                    }) => {
+                        let Some(session) = session else { return };
+                        let mut state = session.lock();
+                        if state.generation == generation {
+                            session.refresh_model_switch_capability(&mut state, &runtime);
+                        }
+                    }
+                    RuntimeEvent::SessionSetupAdopted(result) => {
+                        let Some(session) = session else { return };
+                        let mut state = session.lock();
+                        if state.generation != generation {
+                            continue;
+                        }
+                        if state.open_configured {
+                            session.adopt_late_session_setup(&mut state, &runtime, result);
+                        } else {
+                            state.pending_late_setup = Some(result);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    /// `adoptLateSessionSetup`.
+    pub(crate) fn adopt_late_session_setup(
+        &self,
+        state: &mut State,
+        runtime: &AcpRuntime,
+        result: StartResult,
+    ) {
+        if state
+            .active_setup
+            .as_ref()
+            .is_none_or(|current| current.session_id != result.session_id)
+        {
+            return;
+        }
+        state.active_setup = Some(result);
+        state.active_selection = None;
+        state.active_interaction_mode = None;
+        self.refresh_model_switch_capability(state, runtime);
+    }
+
+    /// `startAcpRuntime`.
+    pub(crate) async fn start_runtime(&self, resume: Option<&str>) -> Result<StartResult, Failure> {
+        if let Some(resume) = resume {
+            self.lock().loading_session_id = Some(resume.to_owned());
+        }
+        let started = async {
+            let runtime = self.spawn_runtime(resume).await?;
+            Ok::<_, Failure>(runtime.start().await?)
+        }
+        .await;
+        if started.is_err() {
+            self.lock().loading_session_id = None;
+        }
+        started
+    }
+
+    /// `openSession`'s body: the agent started (or its earlier session loaded) and configured.
+    pub(crate) async fn open(&self) -> Result<(), Failure> {
+        let initial = self.input["initialNativeThreadId"]
+            .as_str()
+            .map(str::to_owned);
+        let started = match self.start_runtime(initial.as_deref()).await {
+            Ok(started) => started,
+            Err(Failure::Acp(error))
+                if initial.is_some()
+                    && matches!(error.method(), Some("session/load" | "session/resume")) =>
+            {
+                {
+                    let mut state = self.lock();
+                    state.initial_activation_failure =
+                        Some((initial.clone().unwrap_or_default(), error));
+                    state.item_identity_version = Some(2);
+                    state.runtime_restart_required = false;
+                }
+                self.start_runtime(None).await?
+            }
+            Err(error) => return Err(error),
+        };
+        {
+            let mut state = self.lock();
+            state.active_session_id = Some(started.session_id.clone());
+            state.loading_session_id = None;
+            state.active_setup = Some(started.clone());
+        }
+        let runtime = self.runtime()?;
+        runtime.drain_events().await;
+        let capabilities =
+            negotiated_capabilities(&started.initialize_result, &started.session_setup_result);
+        let agent = &started.initialize_result["agentCapabilities"];
+        let negotiated = Negotiated {
+            can_load: agent["loadSession"] == true,
+            can_resume: !agent["sessionCapabilities"]["resume"].is_null(),
+            image_prompts: agent["promptCapabilities"]["image"] == true,
+            can_close: !agent["sessionCapabilities"]["close"].is_null(),
+        };
+        let _ = self.negotiated.set(negotiated);
+        let selection = self.input["modelSelection"].clone();
+        let policy = self.input["runtimePolicy"].clone();
+        self.configure_session(&runtime, &started, &selection, &policy)
+            .await?;
+        let mut state = self.lock();
+        state.active_selection = Some(selection.clone());
+        state.active_interaction_mode = policy["interactionMode"].as_str().map(str::to_owned);
+        let created_at = now();
+        let mut capabilities = capabilities;
+        let can_switch = capabilities["sessions"]["supportsModelSwitchInSession"] == true
+            || can_switch_model_in_session(
+                &runtime.config_options(),
+                state
+                    .active_setup
+                    .as_ref()
+                    .map(|setup| &setup.session_setup_result["models"]),
+            );
+        capabilities["sessions"]["supportsModelSwitchInSession"] = json!(can_switch);
+        state.provider_session = crate::adapter::schema::object(json!({
+            "id": self.provider_session_id,
+            "driver": DRIVER,
+            "providerInstanceId": self.instance_id,
+            "status": "ready",
+            "cwd": self.cwd(),
+            "model": selection["model"],
+            "capabilities": capabilities,
+            "createdAt": created_at,
+            "updatedAt": created_at,
+            "lastError": null,
+        }));
+        self.report_runtime_gone(&mut state);
+        state.open_configured = true;
+        if let Some(late) = state.pending_late_setup.take() {
+            self.adopt_late_session_setup(&mut state, &runtime, late);
+        }
+        Ok(())
+    }
+
+    /// `activateSession`: `session/load` (or `session/resume`) of `session_id` on the runtime.
+    pub(crate) async fn activate_session(&self, session_id: &str) -> Result<StartResult, Failure> {
+        {
+            let mut state = self.lock();
+            if state
+                .initial_activation_failure
+                .as_ref()
+                .is_some_and(|(id, _)| id == session_id)
+                && let Some((_, error)) = state.initial_activation_failure.take()
+            {
+                return Err(error.into());
+            }
+        }
+        let activation = self.mcp_context(self.thread_id()).activation();
+        let negotiated = self.negotiated.get().cloned();
+        let (can_load, can_resume) = negotiated
+            .map(|negotiated| (negotiated.can_load, negotiated.can_resume))
+            .unwrap_or((false, false));
+        self.lock().loading_session_id = Some(session_id.to_owned());
+        let activated = async {
+            if !can_load && !can_resume {
+                return Err(errors::protocol(
+                    DRIVER,
+                    format!("ACP driver cannot load or resume session {session_id}"),
+                )
+                .into());
+            }
+            self.report_startup_phase(&mut self.lock(), Some("resume"));
+            let runtime = self.runtime()?;
+            let result = if can_load {
+                runtime.load_session(session_id, Some(&activation)).await
+            } else {
+                runtime.resume_session(session_id, Some(&activation)).await
+            };
+            result.map_err(Failure::from)
+        }
+        .await;
+        let mut state = self.lock();
+        if activated.is_err() {
+            state.loading_session_id = None;
+        }
+        self.report_startup_phase(&mut state, None);
+        activated
+    }
+
+    /// `restartRuntimeAfterTeardownIfRequired`: a new agent after the last one exited.
+    pub(crate) async fn restart_runtime_if_required(&self) -> Result<bool, Failure> {
+        if !self.lock().runtime_restart_required {
+            return Ok(false);
+        }
+        self.report_startup_phase(&mut self.lock(), Some("launch"));
+        if let Err(error) = self.spawn_runtime(None).await {
+            self.report_startup_phase(&mut self.lock(), None);
+            return Err(error);
+        }
+        let mut state = self.lock();
+        state.runtime_restart_required = false;
+        state.active_session_id = None;
+        state.active_setup = None;
+        state.active_selection = None;
+        state.active_interaction_mode = None;
+        state.prompt_instruction_states.clear();
+        state.prompt_runtime_instructions.clear();
+        state.delivered_app_context.clear();
+        state.compaction_markers.clear();
+        state.completed_compaction_ids.clear();
+        state.snapshot = Snapshot::default();
+        Ok(true)
+    }
+
+    /// `reportStartupPhase`: `launch` while the next turn has to start a new agent.
+    pub(crate) fn report_startup_phase(&self, state: &mut State, requested: Option<&str>) {
+        if state.provider_session.is_empty() {
+            return;
+        }
+        let phase = requested.map(str::to_owned).or_else(|| {
+            (state.runtime_restart_required && state.active_turn.is_none())
+                .then(|| "launch".to_owned())
+        });
+        let current = state
+            .provider_session
+            .get("startupPhase")
+            .and_then(Value::as_str);
+        if current == phase.as_deref() {
+            return;
+        }
+        let mut session = state.provider_session.clone();
+        session.remove("startupPhase");
+        if let Some(phase) = phase {
+            session.insert("startupPhase".into(), json!(phase));
+        }
+        session.insert("updatedAt".into(), json!(now()));
+        state.provider_session = schema::provider_session(&session);
+        self.emit_provider_session(&state.provider_session);
+    }
+
+    /// `reportRuntimeGone`.
+    pub(crate) fn report_runtime_gone(&self, state: &mut State) {
+        if !state.provider_session.contains_key("startupPhase") {
+            self.report_startup_phase(state, None);
+        }
+    }
+
+    /// `refreshModelSwitchCapability`: options that first offer a model after setup open the
+    /// switch; it never closes again.
+    pub(crate) fn refresh_model_switch_capability(&self, state: &mut State, runtime: &AcpRuntime) {
+        if state.provider_session.is_empty()
+            || state.provider_session["capabilities"]["sessions"]["supportsModelSwitchInSession"]
+                == true
+        {
+            return;
+        }
+        let models = state
+            .active_setup
+            .as_ref()
+            .map(|setup| setup.session_setup_result["models"].clone());
+        if !can_switch_model_in_session(&runtime.config_options(), models.as_ref()) {
+            return;
+        }
+        let mut session = state.provider_session.clone();
+        session["capabilities"]["sessions"]["supportsModelSwitchInSession"] = json!(true);
+        session.insert("updatedAt".into(), json!(now()));
+        state.provider_session = session;
+        self.emit_provider_session(&state.provider_session);
+    }
+}
