@@ -6,7 +6,9 @@
 //! them, whether an answer reached the agent), which a typed client hides.
 //!
 //! - [`rpc`]: the agent's process and the JSON-RPC connection on its stdio.
+//! - [`handshake`]: `initialize` and authentication.
 //! - [`stderr`]: what the agent writes to stderr, as error reports show it.
 
+pub mod handshake;
 pub mod rpc;
 pub mod stderr;
