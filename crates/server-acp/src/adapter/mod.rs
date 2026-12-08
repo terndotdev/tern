@@ -27,7 +27,8 @@ mod session;
 pub(crate) mod tool_item;
 mod usage;
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use flavor::Flavor;
 use serde_json::Value;
@@ -57,6 +58,9 @@ pub struct AcpAdapter {
     bridge: Arc<dyn ProviderAdapter>,
     sink: EventSink,
     drivers: Drivers,
+    /// The `acpRegistry` instances whose agent answered as an ACP v2 agent, which the bridge's
+    /// adapter runs until tern's client speaks v2.
+    speak_v2: Arc<Mutex<HashSet<String>>>,
 }
 
 impl AcpAdapter {
@@ -73,14 +77,25 @@ impl AcpAdapter {
             bridge,
             sink,
             drivers,
+            speak_v2: Arc::default(),
         })
     }
 
     /// The instance as the adapter runs it, with its driver's flavor, or `None` when it stays
     /// on the bridge.
     fn resolve(&self, instance_id: &str) -> Option<(instance::LocalInstance, Arc<dyn Flavor>)> {
+        if self.v2_agent(instance_id) {
+            return None;
+        }
         let entry = (self.host.instance)(instance_id)?;
         resolve_instance(instance_id, &entry, &self.host, self.drivers)
+    }
+
+    fn v2_agent(&self, instance_id: &str) -> bool {
+        self.speak_v2
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(instance_id)
     }
 }
 
@@ -149,6 +164,7 @@ impl ProviderAdapter for AcpAdapter {
             return self.bridge.open_session(instance_id, input);
         };
         let state = session::open::initial_state(&input);
+        let bridge_input = input.clone();
         let session = session::Session::new(
             instance_id,
             input,
@@ -158,9 +174,23 @@ impl ProviderAdapter for AcpAdapter {
             state,
             flavor,
         );
+        let bridge = self.bridge.clone();
+        let speak_v2 = self.speak_v2.clone();
+        let instance_id = instance_id.to_owned();
         Box::pin(async move {
             if let Err(cause) = session.open().await {
                 session.close().await;
+                // Upstream's client speaks both generations of ACP and tern's only v1, so a v2
+                // agent of the generic path opens on the bridge's adapter, now and from then on.
+                if session.driver == flavor::Generic.driver()
+                    && matches!(&cause, errors::Failure::Acp(error) if crate::handshake::speaks_v2(error))
+                {
+                    speak_v2
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(instance_id.clone());
+                    return bridge.open_session(&instance_id, bridge_input).await;
+                }
                 return Err(errors::open_session(
                     session.driver,
                     &session.provider_session_id,

@@ -642,3 +642,95 @@ async fn a_pending_edit_is_placed_at_its_line_in_the_file_it_changes() {
     // The file still holds the old text, so the hunk sits at its line, not at line 1.
     assert!(edit.to_string().contains("@@ -10,1 +10,1 @@"), "{edit}");
 }
+
+/// The bridge's adapter, counting the sessions it was asked to open.
+#[derive(Default)]
+struct CountingBridge {
+    opened: std::sync::atomic::AtomicUsize,
+}
+
+impl ProviderAdapter for CountingBridge {
+    fn name(&self) -> &'static str {
+        "bridge"
+    }
+    fn capabilities(&self, _: &str) -> Answer {
+        Box::pin(async { Ok(json!("bridge")) })
+    }
+    fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
+        Box::pin(async { Ok(Value::Null) })
+    }
+    fn try_handle_prompt_command(&self, _: Value) -> Answer {
+        Box::pin(async { Ok(Value::Null) })
+    }
+    fn open_session(&self, _: &str, _: Value) -> Answer<Arc<dyn SessionRuntime>> {
+        self.opened
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Err(AdapterError::Closed) })
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_speaks_acp_v2_opens_on_the_bridge_from_then_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let starts = dir.path().join("starts");
+    let agent = dir.path().join("v2-agent");
+    // Answers `initialize` as a v2 agent does, with `info`.
+    executable(
+        &agent,
+        &format!(
+            "#!/bin/sh\necho started >> '{starts}'\nread line\n\
+             id=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\n\
+             printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"protocolVersion\":2,\"info\":{{\"name\":\"v2\"}},\"capabilities\":{{}}}}}}\\n' \"$id\"\n\
+             exec sleep 30\n",
+            starts = starts.display(),
+        ),
+    );
+    let entry = json!({
+        "driver": "acpRegistry",
+        "config": { "source": "local", "commandPath": agent, "commandArgs": [] },
+    });
+    let host = AcpHost {
+        instance: Arc::new(move |_| Some(entry.clone())),
+        environment: HashMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]),
+        invocation: SelfInvocation::default(),
+        mcp: Arc::new(NoMcpSessions),
+        resolve_attachment_path: Arc::new(|_| None),
+        attachments_dir: "/attachments".into(),
+        server_version: "1.2.3".into(),
+        antigravity: Arc::new(NoAntigravityHost),
+    };
+    let bridge = Arc::new(CountingBridge::default());
+    let (sink, _events): (EventSink, _) = mpsc::channel(1024);
+    let adapter = AcpAdapter::new(
+        host,
+        bridge.clone(),
+        sink,
+        Drivers {
+            acp_registry: true,
+            ..Drivers::default()
+        },
+    );
+    let input = || {
+        json!({
+            "providerSessionId": "ps1",
+            "threadId": "t1",
+            "modelSelection": { "instanceId": "v2", "model": "default" },
+            "runtimePolicy": policy(dir.path()),
+        })
+    };
+    let opened = |adapter: &Arc<AcpAdapter>| {
+        let opening = adapter.open_session("v2", input());
+        async move {
+            tokio::time::timeout(Duration::from_secs(20), opening)
+                .await
+                .expect("the open ends")
+        }
+    };
+    assert!(matches!(opened(&adapter).await, Err(AdapterError::Closed)));
+    assert!(matches!(opened(&adapter).await, Err(AdapterError::Closed)));
+    let opens = bridge.opened.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(opens, 2);
+    // The agent started once: the second open went to the bridge.
+    assert_eq!(std::fs::read_to_string(&starts).unwrap(), "started\n");
+    assert_eq!(adapter.capabilities("v2").await.unwrap(), json!("bridge"));
+}
