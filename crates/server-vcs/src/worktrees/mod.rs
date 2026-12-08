@@ -66,7 +66,7 @@ pub fn is_temporary_branch(name: &str) -> bool {
 
 /// A project's value of a project-scoped setting (`resolveProjectSettings`): its override when
 /// it has one, else the server's.
-fn project_setting<'a>(settings: &'a Value, project_id: &str, key: &str) -> &'a Value {
+pub fn project_setting<'a>(settings: &'a Value, project_id: &str, key: &str) -> &'a Value {
     match settings["projectSettingsOverrides"][project_id].get(key) {
         Some(value) => value,
         None => &settings[key],

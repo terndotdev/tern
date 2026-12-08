@@ -902,8 +902,9 @@ impl Threads {
     }
 
     /// `generateBranchNameFor`: a name for the branch generated in `cwd` from the first message,
-    /// in at most 20 seconds, with the settings' naming, and whether it is to be used exactly
-    /// (the `custom` naming mode). The bridge chooses the model, the source control writer's.
+    /// in at most 20 seconds, with the project's naming settings, and whether it is to be used
+    /// exactly (the `custom` naming mode). The bridge chooses the model, the source control
+    /// writer's.
     async fn branch_name(
         &self,
         project_id: &str,
@@ -912,11 +913,13 @@ impl Threads {
         attachments: &[Value],
     ) -> Result<(String, bool), String> {
         let settings = self.turns.settings();
+        let setting = |key| worktrees::project_setting(&settings, project_id, key);
+        let mode = setting("branchNamingMode").clone();
         let input = json!({
             "naming": {
-                "mode": settings["branchNamingMode"],
-                "prefix": settings["branchNamePrefix"],
-                "instructions": settings["branchNameInstructions"],
+                "mode": mode,
+                "prefix": setting("branchNamePrefix"),
+                "instructions": setting("branchNameInstructions"),
             },
             "cwd": cwd,
             "message": text,
@@ -935,7 +938,7 @@ impl Threads {
         match generated {
             Ok(result) => Ok((
                 result["branch"].as_str().unwrap_or_default().to_owned(),
-                settings["branchNamingMode"] == "custom",
+                mode == "custom",
             )),
             Err(GenerationError::Generation(error)) => Err(format!(
                 "Text generation failed in {}: {}",
