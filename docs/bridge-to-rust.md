@@ -91,13 +91,32 @@ Nothing else stays in Node. No settings feed, secrets, registry, or upstream cod
 
 ## Order
 
-One PR per step. Each step:
+Each step:
 
 - moves one group;
 - removes its methods from `bridge/src` and `crates/server-bridge` and bumps `PROTOCOL_VERSION` in both;
 - leaves tern working, since everything not yet moved still runs in the bridge as before.
 
-A step that is several PRs is stacked, each PR on the last.
+A step is as many PRs as the size limit in [git.md](git.md#size) needs (about 2,000 changed lines, never over 3,000), stacked, each on the last. 18a to 18d were one PR each, and 18d came to about 11,000 lines. From 18e on:
+
+- The Rust side lands dormant. An adapter is registered only behind an opt-in (`TERN_RUST_ADAPTERS`, read when the `Registry` is built), and a group's Rust handlers are used only once their switch PR merges. The harnesses set the opt-in, so each PR is compared against upstream as the port grows.
+- The step's last PR is the switch. It makes Rust the default, removes the bridge's code for the group, and bumps `PROTOCOL_VERSION`. Only that PR changes the protocol.
+
+The planned slices, from the line counts above (a Rust port has come to about twice the upstream lines it replaces, tests included):
+
+| Step | Expected size | PRs | Slices |
+| --- | --- | --- | --- |
+| 18e | about 4,200 | 2 | Claude with the crate and trait; Codex, `own_titles` and the switch |
+| 18f | 3,000 to 4,000 | 2 | Worktree checks, creation and removal; the current branch and renaming, with the switch |
+| 18g | 8,000 to 12,000 | 5 | The GitHub HTTPS client and token; remote status, context and repository identity; checks and resolving a pull request; the pull request reads in two parts, the second with the switch |
+| 18h | 8,000 to 10,000 | 4 to 5 | Commit; push; opening a pull request with generated text; preparing a pull request thread; linking, unlinking and the thread asks, with the switch |
+| 18i | about 12,000 | 6 | The service, its state stream and `devices.closeThread`; the hub proxy; iOS (`xcrun simctl`); Android (`adb`, `emulator`); SSH; Simlock, EAS and `agent-device`, with the switch |
+| 18j | about 10,000 | 5 to 6 | The `/mcp` server and sessions; one per toolkit (thread, orchestrator, project, pull requests, device); the switch |
+| 18k | about 20,000 | 10 to 12 | Connection and handshake; the content and tool call mapping; sessions and turns; runtime requests and elicitations; rollback and fork; the MCP stdio bridge; the registry agents; Grok; Kiro and Fx; Antigravity's driver, then its installation and usage; the switch |
+| 18l | 15,000 to 20,000 | 8 to 10 | The codec client and fake `codex`; sessions and threads; turn items in two parts; approvals; steering and interrupts; rollback, fork and compaction; usage limits; status, installation and the token broker; the switch |
+| 18n | 15,000 to 20,000 | 8 to 10 | The Node pipe; sessions; messages in two parts; tools and `canUseTool`; elicitations and hooks; subagents, background tasks and plans; resume, fork and rollback; compaction, MCP sign-in and model changes; the switch, with upstream's adapter kept behind a setting |
+| 18o | 8,000 to 10,000 | 4 to 5 | Status and the list; models and the manifest; usage limits; sign-in; installation and the background policy, with the switch |
+| 18p | mostly deletions | 2 to 3 | The bridge package and bundle; the settings feed and asks; docs and measurements |
 
 1. **18a. The adapter seam.** `tern-server-provider` takes the session runtime traits, the event types and the id allocator. The bridge-backed adapter implements them. `tern-server` composes an instance-to-adapter registry that `tern-server-threads` reaches through the trait. There is no protocol change. Later steps switch one registry row at a time.
 	Done (2026-12-06). What it holds:
@@ -125,14 +144,14 @@ A step that is several PRs is stacked, each PR on the last.
 	The watches PR (2026-12-06) took the pull request sync and watches ahead of 18g and 18h: their decisions, evaluation, wake text and deciders are Rust's (`tern-server-vcs`'s `pull_requests`, `tern-server-threads`), and only the reads go to the bridge, through one ask (`pullRequests.read`: `summary`, `detail`, `activity`, `threadComments`, `stack`, `watchFingerprint`). 18g replaces that ask with the GitHub reads it ports. `watch_pull_request` and `unwatch_pull_request` stay upstream's handlers in the bridge until 18j, as the link tools do ([server-orchestration.md](server-orchestration.md#pull-request-sync-and-watches-in-own-mode)).
 9. **18i. Devices** go to `tern-server-devices`: `device.*`, `subscribeDeviceState`, the hub proxy in-process, and `devices.closeThread`, with the local (`xcrun simctl`, `adb`, `emulator`, `agent-device`), SSH, Simlock and EAS hosts.
 10. **18j. Agent tools** go to `tern-server-agent-tools` and `tern-server-mcp`: the `/mcp` server, the served toolkits, and `mcpSessions.prepare` and `.clear`. The tool list (names, descriptions, input schemas) is recorded from upstream by `bridge/scripts/record-own-baseline.ts`, as the settings defaults are. The 14 thread tool asks become direct calls. This comes after 18h and 18i, since the pull request and device tools call them. After 18j the bridge hosts only providers.
-11. **18k. ACP agents** go to `tern-server-acp` (17c, folded in). It is four PRs:
+11. **18k. ACP agents** go to `tern-server-acp` (17c, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the ACP client and the generic driver's sessions and turns;
 	- runtime requests, rollback and fork, and the agents' MCP stdio bridge (`mcp/AcpMcpStdioBridge.ts` 456), as a `tern-server` subcommand in place of the bridge's `acp-mcp-bridge` entry;
 	- the registry agents (`provider-acp-registry`), Grok, Kiro and Fx;
 	- Antigravity with its installation and usage.
 
 	It goes before Codex because the dev Replay agent every turn harness runs is an ACP agent (`apps/server/scripts/dev-replay-agent.ts`, seeded as `devReplay`). From the first PR on, every existing turn differential compares the Rust adapter with upstream's at no cost.
-12. **18l. Codex** goes to `tern-server-codex` (17b, folded in, with its five PRs as planned there):
+12. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the JSON-RPC client on `tern-server-bridge`'s codec, with a fake `codex`;
 	- sessions, threads and turns;
 	- runtime requests, steering and interrupts;
@@ -141,7 +160,7 @@ A step that is several PRs is stacked, each PR on the last.
 
 	Only the app-server methods the adapter calls are typed, by hand with `serde`, not the 56,590-line generated schema. The driver's status, usage reader, installation (1,062), managed token broker and Codex text generation come with it.
 13. **18m. The other providers: none.** The user dropped Cursor, Muse, Pi and OpenCode. They keep running on upstream's adapters until 18p removes them with the rest of upstream, and nothing is ported for them.
-14. **18n. The Claude adapter.** A new `bridge/` program that tern writes on the SDK, with the protocol above, and `tern-server-claude` for the mapping. It is four PRs:
+14. **18n. The Claude adapter.** A new `bridge/` program that tern writes on the SDK, with the protocol above, and `tern-server-claude` for the mapping, in these parts, each one or more PRs as the table above splits them:
 	- the Node pipe with sessions, turns and messages;
 	- tools, runtime requests (`canUseTool`, elicitations), the hooks, subagents, background tasks and plans;
 	- resume, fork and rollback through the session files, compaction, MCP sign-in and model changes;
