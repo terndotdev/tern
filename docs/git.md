@@ -26,7 +26,7 @@ A feature larger than that becomes several pull requests, stacked, each on the l
 
 To avoid spending automated review quota on failing CI commits or work-in-progress pushes:
 
-1. Run local formatting, clippy, and relevant tests first, then open the pull request as a **draft** (`gh pr create --draft`).
+1. Run local formatting, clippy, and relevant tests first, then open the pull request as a **draft** (`gh pr create --draft --assignee @me`). The assignee is whoever answers for the pull request: the person who opened it, or for an agent's pull request, the account it runs as. When it does work from an issue, its body says `Closes #<issue>` (`Part of #<issue>` for one slice of a stack, and `Closes` on the last slice), and it is assigned to the issue's assignee as well.
 2. Wait for CI (`check`) to pass before marking the pull request ready for review (`gh pr ready`), which runs the first automated Codex review.
 3. Address all CI failures and review findings together locally, verify all checks pass again, and push once.
 4. On each addressed Codex (or review) comment thread, reply with a link to the commit that fixed it and resolve the review thread.
