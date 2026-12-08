@@ -14,6 +14,7 @@ mod subagents;
 mod support;
 mod swarm;
 mod tool_results;
+mod turn_outcome;
 
 use serde_json::{Value, json};
 

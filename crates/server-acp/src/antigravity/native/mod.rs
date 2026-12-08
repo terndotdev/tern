@@ -12,6 +12,7 @@
 //! - [`entries`]: a transcript as the subagent timeline's entries.
 //! - [`child_work`]: the subagent transcript and child work reads.
 //! - [`activity`]: children still at work, a pending reply and the model a session ran.
+//! - [`turn_outcome`]: a failure a clean stop hid, from the session's own log.
 //!
 //! Upstream reads every record under `antigravity-acp`, the app data folder of the agy it starts
 //! itself. tern also runs the user's own agy, which keeps its app data in `antigravity-cli` (its
@@ -25,6 +26,7 @@ pub mod paths;
 pub mod proto;
 pub mod records;
 pub mod transcript;
+pub mod turn_outcome;
 
 /// The folder below the profile where agy keeps its app data (`--app-data-dir`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
