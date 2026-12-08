@@ -1,5 +1,5 @@
 //! What the generic adapter decides, against the FakeAgent: how a turn settles from the
-//! prompt's answer, and what Stop does.
+//! prompt's answer, what an approval answers, and what Stop and `/compact` do.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -195,6 +195,94 @@ async fn a_second_turn_is_refused_while_one_runs() {
 }
 
 #[tokio::test]
+async fn an_approval_answers_the_agent_with_the_option_chosen() {
+    let mut harness = plain("approval-required").await;
+    let (prompt, _) = start(&mut harness, "edit it", "approval-required").await;
+    harness
+        .agent
+        .send(json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s1",
+                "toolCall": { "toolCallId": "c1", "kind": "edit", "title": "Edit a.rs" },
+                "options": [
+                    { "optionId": "once", "name": "Allow", "kind": "allow_once" },
+                    { "optionId": "always", "name": "Always", "kind": "allow_always" },
+                    { "optionId": "no", "name": "Reject", "kind": "reject_once" },
+                ],
+            },
+        }))
+        .await;
+    let request = harness.next("runtime_request.updated").await;
+    assert_eq!(request["runtimeRequest"]["kind"], "file-change");
+    assert_eq!(request["runtimeRequest"]["status"], "pending");
+    let request_id = request["runtimeRequest"]["id"].as_str().unwrap().to_owned();
+    let answered = tokio::spawn({
+        let session = harness.runtime.session.clone();
+        let request_id = request_id.clone();
+        async move {
+            session
+                .respond(json!({ "requestId": request_id, "decision": "acceptForSession" }))
+                .await
+        }
+    });
+    let answer = harness.agent.next().await;
+    assert_eq!(answer["id"], 7);
+    assert_eq!(
+        answer["result"],
+        json!({ "outcome": { "outcome": "selected", "optionId": "always" } })
+    );
+    answered
+        .await
+        .unwrap()
+        .expect("the answer reached the agent");
+    let error = harness
+        .runtime
+        .session
+        .respond(json!({ "requestId": request_id, "decision": "accept" }))
+        .await
+        .expect_err("answered once");
+    assert_eq!(
+        failure_data(error)["cause"]["detail"],
+        format!("No pending ACP runtime request {request_id}")
+    );
+    harness
+        .agent
+        .answer(&prompt, json!({ "stopReason": "end_turn" }))
+        .await;
+    assert_eq!(harness.next("turn.terminal").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn full_access_approves_without_asking() {
+    let mut harness = plain("full-access").await;
+    start(&mut harness, "run it", "full-access").await;
+    harness
+        .agent
+        .send(json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s1",
+                "toolCall": { "toolCallId": "c1", "kind": "execute" },
+                "options": [
+                    { "optionId": "once", "name": "Allow", "kind": "allow_once" },
+                    { "optionId": "no", "name": "Reject", "kind": "reject_once" },
+                ],
+            },
+        }))
+        .await;
+    let answer = harness.agent.next().await;
+    assert_eq!(
+        answer["result"],
+        json!({ "outcome": { "outcome": "selected", "optionId": "once" } })
+    );
+}
+
+#[tokio::test]
 async fn stop_cancels_the_prompt_and_waits_for_the_turn_to_end() {
     let mut harness = plain("full-access").await;
     let (prompt, provider_turn_id) = start(&mut harness, "hi", "full-access").await;
@@ -216,6 +304,32 @@ async fn stop_cancels_the_prompt_and_waits_for_the_turn_to_end() {
         .await;
     stopping.await.unwrap().expect("the turn stopped");
     assert_eq!(harness.next("turn.terminal").await["status"], "interrupted");
+}
+
+#[tokio::test(start_paused = true)]
+async fn compact_needs_the_agents_compact_command() {
+    let mut harness = plain("full-access").await;
+    let error = harness
+        .runtime
+        .run(Operation::CompactThread, turn("anything", "full-access"))
+        .await
+        .expect_err("refused");
+    let data = failure_data(error);
+    assert_eq!(data["cause"]["_tag"], "ProviderCompactionUnsupportedError");
+    assert_eq!(data["refusedBeforePrompt"], true);
+
+    harness
+        .agent
+        .update(
+            "s1",
+            json!({
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [{ "name": "compact", "description": "Compact" }],
+            }),
+        )
+        .await;
+    let (prompt, _) = start(&mut harness, "/compact", "full-access").await;
+    assert_eq!(prompt["params"]["prompt"][0]["text"], "/compact");
 }
 
 #[tokio::test(start_paused = true)]

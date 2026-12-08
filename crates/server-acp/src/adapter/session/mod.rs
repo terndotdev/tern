@@ -8,39 +8,41 @@
 //! - [`follow`]: the prompt's answer (`followPrompt`).
 //! - [`finalize`]: `finalizeTurn` and the items a turn's end settles.
 //! - [`text`]: the turn's text streams.
-//! - `tools`: tool calls and notices (`emitTool`, `emitNotice`).
-//! - `plans`: the agent's plans (`emitPlan`).
-//! - `updates`: `handleSessionUpdate` and the loaded history.
-//! - `requests`: approvals and questions.
-//! - `answers`: their answers, and the requests a Stop cancels.
+//! - [`tools`]: tool calls and notices (`emitTool`, `emitNotice`).
+//! - [`plans`]: the agent's plans (`emitPlan`).
+//! - [`updates`]: `handleSessionUpdate` and the loaded history.
+//! - [`requests`]: approvals and questions.
+//! - [`answers`]: their answers, and the requests a Stop cancels.
 //! - [`handler`]: what the agent's runtime calls back.
 //! - [`threads`]: the thread operations, Stop and close.
 //! - [`runtime`]: the session as the server holds it, each operation run on the [`Session`].
-//!
-//! The modules in plain text land in the next slices; [`pending`] stands in for what they
-//! provide until then.
 //!
 //! Events are sent while the lock is held, so they leave in the order the state changed; a task
 //! forwards them to the server's sink. Operations that change the runtime take the transition
 //! permit (`runtimeTransitionPermit`) and never hold the lock across an await.
 
+mod answers;
 mod configure;
 mod finalize;
 mod follow;
 mod handler;
 pub(crate) mod open;
-mod pending;
+mod plans;
 mod prompt;
+mod requests;
 mod runtime;
 pub(crate) mod state;
 mod text;
 mod threads;
+mod tools;
 mod turn;
+mod updates;
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod open_tests;
-#[cfg(test)]
-mod tests;
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
