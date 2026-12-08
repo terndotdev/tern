@@ -27,6 +27,7 @@ tern-server-projection.workspace = true
 tern-server-provider.workspace = true
 tern-server-store.workspace = true
 tern-server-terminals.workspace = true
+tern-server-text-generation.workspace = true
 tern-server-vcs.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["process", "rt-multi-thread"] }

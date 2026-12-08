@@ -1,6 +1,7 @@
 //! The No project's folders, ported from `project/ManagedProjectFolders.ts`
 //! (`scratchFolderRoot`, `folderForThread`) and `@t3tools/shared/path`
-//! (`foldLatinDiacritics`): each No project thread works in a folder of its own, directly in
+//! (`foldLatinDiacritics`, which `tern-server-text-generation` keeps for branch names too):
+//! each No project thread works in a folder of its own, directly in
 //! `<base dir>/scratch`.
 //!
 //! A database copied from another base dir keeps that base's scratch folders. Own mode moves
@@ -10,7 +11,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use icu_normalizer::DecomposingNormalizerBorrowed;
 use jiff::Timestamp;
 use rusqlite::Transaction;
 use serde_json::json;
@@ -25,58 +25,9 @@ pub fn scratch_root(state_dir: &Path) -> Option<PathBuf> {
     Some(state_dir.parent()?.join("scratch"))
 }
 
-/// Latin letters NFKD leaves whole (ł, ø, ß) or splits with a spacing mark (Ŀ, ŉ).
-const LATIN_FOLDS: &[(char, &str)] = &[
-    ('Ŀ', "L"),
-    ('ŀ', "l"),
-    ('ŉ', "n"),
-    ('Đ', "D"),
-    ('đ', "d"),
-    ('Ð', "D"),
-    ('ð', "d"),
-    ('ß', "ss"),
-    ('ẞ', "SS"),
-    ('Ł', "L"),
-    ('ł', "l"),
-    ('Ø', "O"),
-    ('ø', "o"),
-    ('Æ', "AE"),
-    ('æ', "ae"),
-    ('Œ', "OE"),
-    ('œ', "oe"),
-    ('Þ', "TH"),
-    ('þ', "th"),
-    ('Ħ', "H"),
-    ('ħ', "h"),
-    ('ı', "i"),
-    ('ĸ', "q"),
-    ('Ŋ', "N"),
-    ('ŋ', "n"),
-    ('Ŧ', "T"),
-    ('ŧ', "t"),
-];
-
-/// `foldLatinDiacritics`: accented Latin letters folded to ASCII; other scripts pass through.
-fn fold_latin_diacritics(text: &str) -> String {
-    let folded: String = text
-        .chars()
-        .map(|letter| {
-            LATIN_FOLDS
-                .iter()
-                .find(|(from, _)| *from == letter)
-                .map_or_else(|| letter.to_string(), |(_, to)| (*to).to_owned())
-        })
-        .collect();
-    DecomposingNormalizerBorrowed::new_nfkd()
-        .normalize(&folded)
-        .chars()
-        .filter(|c| !('\u{0300}'..='\u{036f}').contains(c))
-        .collect()
-}
-
 /// `folderWords`: up to five ASCII words of the text, at most 48 characters.
 fn folder_words(text: &str) -> String {
-    let lower = fold_latin_diacritics(text).to_lowercase();
+    let lower = tern_server_text_generation::fold_latin_diacritics(text).to_lowercase();
     let words: Vec<&str> = lower
         .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
         .filter(|word| !word.is_empty())
