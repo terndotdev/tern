@@ -7,6 +7,7 @@
 //! - [`prompt`]: the prompt a turn sends (`resolvePromptParts`).
 //! - [`follow`]: the prompt's answer (`followPrompt`).
 //! - [`finalize`]: `finalizeTurn` and the items a turn's end settles.
+//! - [`watchdog`]: a prompt the agent went silent on, and what it really ended as.
 //! - [`wakes`]: what the agent says between turns, and the continuation runs it is offered.
 //! - [`deferred`]: a turn its prompt left with work running, completed once things are quiet.
 //! - [`text`]: the turn's text streams.
@@ -45,6 +46,7 @@ mod tools;
 mod turn;
 mod updates;
 mod wakes;
+mod watchdog;
 
 #[cfg(test)]
 mod tests;
@@ -63,6 +65,9 @@ mod deferred_tests;
 
 #[cfg(test)]
 mod wake_tests;
+
+#[cfg(test)]
+mod watchdog_tests;
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 

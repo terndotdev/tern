@@ -403,7 +403,9 @@ impl Session {
     /// `notePromptProgress`: the agent showed it works on the turn, its own session or a
     /// subagent's.
     pub(crate) fn note_prompt_progress(&self, state: &mut State, notification: Option<&Value>) {
-        if self.flavor.post_settle_command_hold().is_none() {
+        if self.flavor.post_settle_command_hold().is_none()
+            && self.flavor.prompt_inactivity_timeout().is_none()
+        {
             return;
         }
         if let Some(notification) = notification {

@@ -12,6 +12,7 @@ use super::prompt::PromptParts;
 use super::state::{ActiveTurn, State};
 use super::{DRIVER, Session};
 use crate::adapter::errors::Failure;
+use crate::adapter::flavor::PromptOutcome;
 use crate::adapter::tool_item::{ProjectedToolStatus, acp_unfinished_stop_message};
 use crate::rpc::AcpError;
 use crate::runtime::AcpRuntime;
@@ -138,9 +139,44 @@ impl Session {
             };
             (turn.provider_turn_id.clone(), turn.native_thread_id.clone())
         };
+        let check = if self.flavor.prompt_inactivity_timeout().is_some()
+            || self.flavor.watch_prompt_outcome_armed()
+        {
+            self.arm_outcome_check(&session_id).await
+        } else {
+            None
+        };
+        self.watch_prompt_inactivity(&provider_turn_id, generation, check.clone());
         let outcome = self
             .send_prompt_when_idle(&runtime, &parts.prompt, &provider_turn_id, sequence)
             .await;
+        // The wire settled before the answer is taken, so Stop sees the prompt ended.
+        let interrupted = {
+            let mut state = self.lock();
+            let turn = state
+                .active_turn
+                .as_mut()
+                .filter(|turn| turn.provider_turn_id == provider_turn_id);
+            match turn {
+                Some(turn) if outcome.is_ok() && turn.prompt_sequence == sequence => {
+                    turn.prompt_wire_settled = true;
+                    turn.interrupted
+                }
+                Some(turn) => turn.interrupted,
+                None => true,
+            }
+        };
+        // `watchPromptOutcome`: a failure a clean stop hid. An ACP v2 agent reports a failed
+        // prompt through its stop reason instead.
+        let hidden = match (&outcome, &check) {
+            (Ok(result), Some(check))
+                if !interrupted
+                    && !matches!(result["stopReason"].as_str(), Some("error" | "cancelled")) =>
+            {
+                Self::check_outcome(check, result.clone(), false).await
+            }
+            _ => None,
+        };
         let settle = {
             let mut state = self.lock();
             if state.generation != generation {
@@ -165,10 +201,21 @@ impl Session {
                         return;
                     }
                     let interrupted = turn.interrupted;
+                    let hidden = match hidden {
+                        Some(PromptOutcome::Failed {
+                            failure,
+                            thread_disposition,
+                        }) if !interrupted => Some((failure, thread_disposition)),
+                        _ => None,
+                    };
+                    if hidden.is_some() {
+                        state.runtime_restart_required = true;
+                    }
+                    let (hidden_failure, thread_disposition) = hidden.unzip();
                     let failure = if interrupted {
                         None
                     } else {
-                        stop_reason_failure(&result)
+                        hidden_failure.or_else(|| stop_reason_failure(&result))
                     };
                     let status = if failure.is_some() {
                         TurnEnd::Failed
@@ -196,6 +243,7 @@ impl Session {
                         // subagents keep reporting to this run.
                         let options = FinalizeOptions {
                             child_turns_continue: self.has_surviving_background_work(&state),
+                            thread_disposition,
                         };
                         self.finalize_turn_with(&mut state, status, failure, options);
                         return;
