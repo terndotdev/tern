@@ -194,7 +194,14 @@ fn dedupe(rows: &[Value]) -> Vec<Value> {
                 continue;
             }
         }
-        let workflow = text(&row["checkSuite"]["workflowRun"]["workflow"], "name").unwrap_or("");
+        let workflow = &row["checkSuite"]["workflowRun"]["workflow"];
+        let workflow_name = text(workflow, "name").unwrap_or("");
+        let workflow_id = text(workflow, "id");
+        let key = (
+            workflow_id,
+            workflow_id.is_none().then_some(workflow_name),
+            name,
+        );
         let date = if status == "pending" {
             "9999-12-31T23:59:59Z"
         } else {
@@ -205,12 +212,12 @@ fn dedupe(rows: &[Value]) -> Vec<Value> {
         };
         let entry = Entry {
             name,
-            workflow,
+            workflow: workflow_name,
             status,
             date,
             row,
         };
-        match positions.get(&(workflow, name)).copied() {
+        match positions.get(&key).copied() {
             Some(index) => {
                 let kept: &mut Entry<'_> = &mut entries[index];
                 if chronological(date, kept.date) {
@@ -218,7 +225,7 @@ fn dedupe(rows: &[Value]) -> Vec<Value> {
                 }
             }
             None => {
-                positions.insert((workflow, name), entries.len());
+                positions.insert(key, entries.len());
                 entries.push(entry);
             }
         }
@@ -273,5 +280,25 @@ mod tests {
         let kept = dedupe(&rows);
         assert_eq!(kept[0]["name"], "lint");
         assert_eq!(kept[1]["status"], "pending");
+    }
+
+    #[test]
+    fn equal_workflow_and_job_names_do_not_hide_a_failure_from_another_workflow() {
+        let row = |id: &str, conclusion: &str, completed_at: &str| {
+            json!({
+                "name": "test", "status": "COMPLETED", "conclusion": conclusion,
+                "completedAt": completed_at,
+                "checkSuite": {"workflowRun": {"workflow": {"id": id, "name": "CI"}}},
+            })
+        };
+        let kept = dedupe(&[
+            row("workflow-1", "FAILURE", "2026-01-01T00:01:00Z"),
+            row("workflow-2", "FAILURE", "2026-01-01T00:02:00Z"),
+            row("workflow-2", "SUCCESS", "2026-01-01T00:03:00Z"),
+        ]);
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(kept[0]["name"], "CI / test");
+        assert_eq!(kept[0]["status"], "failure");
+        assert_eq!(kept[1]["status"], "success");
     }
 }

@@ -76,14 +76,17 @@ impl Reads {
     }
 
     async fn read_branch_reference(&self, repo: &Repository, head: &str) -> Result<Value, Error> {
-        if let Some(row) = self.read_head(repo, head, true).await?.into_iter().next() {
-            return Ok(row);
+        for open in [true, false] {
+            if let Some(row) = self
+                .read_head(repo, head, open)
+                .await?
+                .into_iter()
+                .find(|row| repo.matches_pull_request_head(row))
+            {
+                return Ok(row);
+            }
         }
-        self.read_head(repo, head, false)
-            .await?
-            .into_iter()
-            .next()
-            .ok_or(Error::NotFound)
+        Err(Error::NotFound)
     }
 
     pub(super) async fn checks(&self, db: Arc<Database>, input: Option<Value>) -> Answer {

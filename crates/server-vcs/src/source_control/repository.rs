@@ -264,17 +264,10 @@ impl Reads {
                 .unwrap_or_else(|err| err.into_inner());
             pr = match read {
                 Ok(records) => {
-                    let matches_head = |row: &&Value| {
-                        let repo = format!("{}/{}", key.head.owner, key.head.name);
-                        row["headRepository"]["nameWithOwner"]
-                            .as_str()
-                            .is_some_and(|name| name.eq_ignore_ascii_case(&repo))
-                            || (row["headRepository"].is_null()
-                                && row["headRepositoryOwner"]["login"]
-                                    .as_str()
-                                    .is_some_and(|name| name.eq_ignore_ascii_case(&key.head.owner)))
-                    };
-                    let mut matches: Vec<_> = records.iter().filter(matches_head).collect();
+                    let mut matches: Vec<_> = records
+                        .iter()
+                        .filter(|row| key.head.matches_pull_request_head(row))
+                        .collect();
                     matches.sort_by_key(|row| {
                         (
                             row["state"] == "OPEN",
@@ -370,6 +363,17 @@ impl Reads {
 }
 
 impl Repository {
+    pub(super) fn matches_pull_request_head(&self, row: &Value) -> bool {
+        let repo = format!("{}/{}", self.owner, self.name);
+        row["headRepository"]["nameWithOwner"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&repo))
+            || (row["headRepository"].is_null()
+                && row["headRepositoryOwner"]["login"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&self.owner)))
+    }
+
     fn parse(remote: &str) -> Option<Self> {
         if !matches!(recognize_remote(remote), Some("github" | "unknown")) {
             return None;
