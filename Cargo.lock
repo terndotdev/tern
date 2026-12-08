@@ -8075,6 +8075,7 @@ dependencies = [
  "serde_json",
  "sysinfo 0.40.5",
  "tempfile",
+ "tern-server-acp",
  "tern-server-assets",
  "tern-server-auth",
  "tern-server-bridge",

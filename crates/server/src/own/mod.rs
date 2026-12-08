@@ -42,6 +42,7 @@ pub use tern_server_projects as projects;
 pub mod providers;
 pub use tern_server_projection::reads;
 pub mod runtime;
+mod rust_adapters;
 pub use tern_server_scheduled as scheduled_tasks;
 #[cfg(test)]
 mod scheduled_tasks_tests;
@@ -306,7 +307,7 @@ impl Own {
     /// does not wait for it.
     pub fn attach_bridge(self: &Arc<Self>, command: bridge::Command) {
         let options = self.bridge_options(
-            command,
+            command.clone(),
             Arc::new(Requests {
                 own: Arc::downgrade(self),
             }),
@@ -331,16 +332,12 @@ impl Own {
                 }
             }
         });
-        // Every instance's adapter is the bridge's until a driver's Rust adapter takes its row.
+        // Every instance's adapter is the bridge's, but for the drivers whose Rust adapter
+        // `TERN_RUST_ADAPTERS` turns on (`rust_adapters`).
         let (sink, adapter_events) = tokio::sync::mpsc::channel(256);
         let adapter: Arc<dyn tern_server_provider::ProviderAdapter> =
-            tern_server_provider::BridgeAdapter::new(bridge.clone(), turn_events, sink);
-        let adapters = tern_server_provider::registry::BUILT_IN_DRIVERS
-            .into_iter()
-            .fold(
-                tern_server_provider::Registry::new(adapter.clone()),
-                |registry, driver| registry.route(driver, adapter.clone()),
-            );
+            tern_server_provider::BridgeAdapter::new(bridge.clone(), turn_events, sink.clone());
+        let adapters = rust_adapters::registry(self, &command, adapter, sink);
         self.turns
             .attach(bridge.clone(), Arc::new(adapters), adapter_events);
         self.providers.attach(bridge.clone());

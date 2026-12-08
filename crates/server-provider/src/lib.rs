@@ -42,5 +42,5 @@ pub use adapter::{Answer, Opened, Operation, ProviderAdapter, SessionRuntime};
 pub use bridge::BridgeAdapter;
 pub use error::AdapterError;
 pub use event::{EventSink, ProviderEvent, SessionEvent};
-pub use registry::Registry;
+pub use registry::{Registry, RustAdapters};
 pub use runtime_requests::RuntimeRequests;
