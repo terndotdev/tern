@@ -10,9 +10,11 @@
 //! - [`runtime`]: one agent process and its root session.
 //! - [`model`]: what the agent's notifications and requests mean.
 //! - [`policy`]: what the client lets an agent do on its own.
+//! - [`elicitation`]: an agent's form questions.
 //! - [`session_config`]: the session's options as the composer offers them.
 //! - [`stderr`]: what the agent writes to stderr, as error reports show it.
 
+pub mod elicitation;
 pub mod handshake;
 pub mod model;
 pub mod policy;
