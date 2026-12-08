@@ -166,12 +166,22 @@ pub(crate) fn compaction_unsupported(driver: &str, provider_thread_id: &str) -> 
     )
 }
 
-/// `ProviderAdapterOpenSessionError`.
-pub(crate) fn open_session(driver: &str, provider_session_id: &str, cause: &Failure) -> Tagged {
+/// `ProviderAdapterOpenSessionError`, with `requiresSignIn` when the flavor says the user's
+/// sign-in would fix it.
+pub(crate) fn open_session(
+    driver: &str,
+    provider_session_id: &str,
+    requires_sign_in: bool,
+    cause: &Failure,
+) -> Tagged {
+    let mut fields = json!({ "driver": driver, "providerSessionId": provider_session_id });
+    if requires_sign_in {
+        fields["requiresSignIn"] = json!(true);
+    }
     Tagged::new(
         "ProviderAdapterOpenSessionError",
         format!("Failed to open {driver} provider session {provider_session_id}."),
-        json!({ "driver": driver, "providerSessionId": provider_session_id }),
+        fields,
         Some(cause.encode()),
     )
 }

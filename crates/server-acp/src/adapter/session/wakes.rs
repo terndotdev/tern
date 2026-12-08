@@ -17,10 +17,10 @@ use serde_json::{Value, json};
 use tern_server_provider::event::{ContinuationGuard, Dispatch, OfferGuard};
 use tokio::sync::watch;
 
+use super::Session;
 use super::finalize::TurnEnd;
 use super::state::State;
 use super::updates::{is_monitor_chatter, root_update_ingests_output};
-use super::{DRIVER, Session};
 use crate::model::{
     AcpParsedSessionEvent, AcpToolCallStatus, acp_content_block_display_text,
     parse_session_update_event,
@@ -152,7 +152,7 @@ impl Session {
             generation: wakes.generation,
         };
         tracing::info!(
-            driver = DRIVER,
+            driver = self.driver,
             provider_session_id = self.provider_session_id.as_str(),
             thread_id = thread_id.as_str(),
             provider_thread_id = provider_thread_id.as_str(),
@@ -162,7 +162,7 @@ impl Session {
             json!({
                 "threadId": thread_id,
                 "providerThreadId": provider_thread_id,
-                "driver": DRIVER,
+                "driver": self.driver,
                 "detail": null,
             }),
             OfferGuard(Arc::new(guard)),

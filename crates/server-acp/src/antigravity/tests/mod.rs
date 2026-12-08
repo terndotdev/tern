@@ -1,9 +1,11 @@
 //! Ported from upstream's `AntigravityEditLocation.test.ts` and `AntigravityProtocol.test.ts`.
 
 mod activity;
+mod auth;
 mod child_work;
 mod client_files;
 mod edit_location;
+mod local;
 mod native_kit;
 mod prompt;
 mod requests;

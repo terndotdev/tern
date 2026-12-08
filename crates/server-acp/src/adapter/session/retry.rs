@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tern_server_provider::failure::{ProviderFailureItemContext, make_provider_retry_turn_item};
 
 use super::state::{ActiveTurn, ProviderRetry, State};
-use super::{DRIVER, Session, now};
+use super::{Session, now};
 
 impl Session {
     /// `reportProviderRetry`: the turn of `session_id` goes on after `failure`.
@@ -48,7 +48,7 @@ impl Session {
         let Some(retry) = turn.provider_retry.clone() else {
             return;
         };
-        self.emit_turn_item(&retry_item(turn, &retry, status));
+        self.emit_turn_item(&retry_item(self.driver, turn, &retry, status));
         if status != "running" {
             turn.provider_retry = None;
         }
@@ -56,6 +56,7 @@ impl Session {
 }
 
 fn retry_item(
+    driver: &str,
     turn: &ActiveTurn,
     retry: &ProviderRetry,
     status: &str,
@@ -64,7 +65,7 @@ fn retry_item(
     let node_id = Some(turn.root_node_id());
     let context = ProviderFailureItemContext {
         id: None,
-        driver: DRIVER,
+        driver,
         thread_id: turn.thread_id(),
         run_id,
         node_id,

@@ -16,7 +16,7 @@ use tern_server_provider::subagent_projection::{
 use tokio::sync::watch;
 
 use super::super::state::State;
-use super::super::{DRIVER, NativeIds, Session, native_ref, now};
+use super::super::{NativeIds, Session, now};
 use super::SubagentKey;
 use crate::adapter::flavor::{
     Sibling, SubagentStatus, TranscriptEntry, TranscriptKind, TranscriptRequest,
@@ -110,7 +110,7 @@ impl Session {
             .or_insert_with(|| entry.created_at.clone().unwrap_or_else(|| now.clone()))
             .clone();
         let ordinal = subagent.child_ordinal(&native_item_id);
-        let reference = native_ref(&native_item_id, "strong");
+        let reference = self.native_ref(&native_item_id, "strong");
         let child_thread_id = subagent.child_thread_id.clone();
         let child_root_node_id = subagent.child_root_node_id.clone();
         let provider_thread_id = subagent.task.provider_thread_id.clone();
@@ -167,7 +167,7 @@ impl Session {
                     root_node_id: &child_root_node_id,
                     provider_thread_id: provider_thread_id.as_deref(),
                     provider_turn_id: None,
-                    native_item_ref: native_ref(&native_item_id, "weak"),
+                    native_item_ref: self.native_ref(&native_item_id, "weak"),
                     role: if user { "user" } else { "assistant" },
                     text,
                     ordinal,
@@ -500,7 +500,7 @@ impl Session {
                     subagent.task.updated_at = now();
                     let record = subagent.task.record();
                     session.emit(ProviderEvent::SubagentUpdated {
-                        driver: DRIVER.into(),
+                        driver: session.driver.into(),
                         subagent: record,
                     });
                 }
@@ -513,7 +513,7 @@ impl Session {
             state.trailing_transcript_drains.remove(&key);
             if let Some(subagent) = state.subagents.get(key) {
                 session.emit(ProviderEvent::SubagentUpdated {
-                    driver: DRIVER.into(),
+                    driver: session.driver.into(),
                     subagent: subagent.task.record(),
                 });
             }

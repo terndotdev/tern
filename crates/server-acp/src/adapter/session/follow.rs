@@ -8,10 +8,10 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
 
+use super::Session;
 use super::finalize::{FinalizeOptions, TurnEnd};
 use super::prompt::PromptParts;
 use super::state::{ActiveTurn, State};
-use super::{DRIVER, Session};
 use crate::adapter::errors::Failure;
 use crate::adapter::flavor::PromptOutcome;
 use crate::adapter::tool_item::{ProjectedToolStatus, acp_unfinished_stop_message};
@@ -209,7 +209,7 @@ impl Session {
                 if !interrupted
                     && !matches!(result["stopReason"].as_str(), Some("error" | "cancelled")) =>
             {
-                Self::check_outcome(check, result.clone(), false).await
+                Self::check_outcome(self.driver, check, result.clone(), false).await
             }
             _ => None,
         };
@@ -348,7 +348,7 @@ impl Session {
                     }
                     let cause = Failure::from(error);
                     tracing::warn!(
-                        driver = DRIVER,
+                        driver = self.driver,
                         provider_session_id = self.provider_session_id.as_str(),
                         provider_turn_id = provider_turn_id.as_str(),
                         cause = %cause.encode(),

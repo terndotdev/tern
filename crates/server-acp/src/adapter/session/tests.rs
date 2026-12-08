@@ -24,6 +24,8 @@ pub(super) fn host() -> Arc<AcpHost> {
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
+        attachments_dir: "/attachments".into(),
+        server_version: "0.0.0".into(),
     })
 }
 
@@ -124,6 +126,11 @@ impl Opening {
             events,
             task,
         }
+    }
+
+    /// Why the session did not open.
+    pub(super) async fn failure(self) -> crate::adapter::errors::Failure {
+        self.task.await.unwrap().expect_err("the open fails")
     }
 
     /// The opened session.

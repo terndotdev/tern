@@ -27,7 +27,7 @@ use tokio::sync::watch;
 
 use super::replace::NewThread;
 use super::state::State;
-use super::{DRIVER, NativeIds, Session, native_ref, now};
+use super::{NativeIds, Session, native_ref, now};
 use crate::adapter::flavor::{SubagentStatus, SubagentUpdate, TranscriptEntry};
 use crate::adapter::schema;
 use crate::model::AcpToolCallState;
@@ -44,6 +44,8 @@ pub(crate) type SubagentKey = u64;
 #[derive(Debug, Clone)]
 pub(crate) struct Task {
     pub id: String,
+    /// The session's driver.
+    pub driver: &'static str,
     pub thread_id: String,
     pub run_id: Value,
     pub parent_node_id: String,
@@ -72,11 +74,11 @@ impl Task {
             "parentNodeId": self.parent_node_id,
             "origin": "provider_native",
             "createdBy": "agent",
-            "driver": DRIVER,
+            "driver": self.driver,
             "providerInstanceId": self.provider_instance_id,
             "providerThreadId": self.provider_thread_id,
             "childThreadId": self.child_thread_id,
-            "nativeTaskRef": native_ref(&self.native_task_id, "strong"),
+            "nativeTaskRef": native_ref(self.driver, &self.native_task_id, "strong"),
             "prompt": self.prompt,
             "title": self.title,
             "model": self.model,
@@ -412,7 +414,7 @@ impl Session {
             .to_owned();
         let node_id = ids.node(&native_task_id);
         let child_thread_id = ids::subagent_thread(
-            DRIVER,
+            self.driver,
             Some(&instance_id),
             &format!("{}:task:{native_task_id}", turn.native_thread_id),
             &HashSet::new(),
@@ -422,6 +424,7 @@ impl Session {
         let turn_item_ordinal = turn.item_ordinal(&native_task_id);
         let subagent = ActiveSubagent {
             task: Task {
+                driver: self.driver,
                 id: node_id.clone(),
                 thread_id: turn.thread_id().to_owned(),
                 run_id: turn.run_id().clone(),
@@ -500,7 +503,7 @@ impl Session {
             creation_source: "provider",
         });
         self.emit(ProviderEvent::AppThreadCreated {
-            driver: DRIVER.into(),
+            driver: self.driver.into(),
             app_thread: schema::app_thread(&thread),
             create_only: None,
         });
@@ -513,7 +516,7 @@ impl Session {
             root_node_id: &child_root_node_id,
             provider_thread_id: None,
             provider_turn_id: None,
-            native_item_ref: native_ref(&prompt_item_id, "weak"),
+            native_item_ref: self.native_ref(&prompt_item_id, "weak"),
             role: "user",
             text: &update.prompt,
             ordinal: 100,
@@ -584,7 +587,7 @@ impl Session {
             return;
         };
         let task = &subagent.task;
-        let reference = native_ref(&task.native_task_id, "strong");
+        let reference = self.native_ref(&task.native_task_id, "strong");
         let status = task.status.as_str();
         self.emit_node(&schema::object(json!({
             "id": task.id,
@@ -621,7 +624,7 @@ impl Session {
             "completedAt": task.completed_at,
         })));
         self.emit(ProviderEvent::SubagentUpdated {
-            driver: DRIVER.into(),
+            driver: self.driver.into(),
             subagent: task.record(),
         });
         self.emit_turn_item(&schema::object(json!({
@@ -642,7 +645,7 @@ impl Session {
             "type": "subagent",
             "subagentId": task.id,
             "origin": "provider_native",
-            "driver": DRIVER,
+            "driver": self.driver,
             "providerInstanceId": task.provider_instance_id,
             "childThreadId": subagent.child_thread_id,
             "prompt": task.prompt,
@@ -745,7 +748,7 @@ impl Session {
             root_node_id: &subagent.child_root_node_id,
             provider_thread_id: subagent.task.provider_thread_id.as_deref(),
             provider_turn_id: None,
-            native_item_ref: native_ref(native_item_id, "weak"),
+            native_item_ref: self.native_ref(native_item_id, "weak"),
             role: "assistant",
             text: &text,
             ordinal,

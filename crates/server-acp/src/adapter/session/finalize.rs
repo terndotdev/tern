@@ -7,7 +7,7 @@ use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure}
 use tern_server_provider::ids;
 
 use super::state::{ActiveTurn, State};
-use super::{DRIVER, Session, native_ref, now};
+use super::{Session, native_ref, now};
 use crate::adapter::flavor::SubagentStatus;
 use crate::adapter::schema;
 use crate::adapter::schema::object;
@@ -65,6 +65,7 @@ fn no_attachments(message: &Value) -> bool {
 
 /// `providerTurnPayload`. `gemini` reads the prompts' usage as `geminiPromptUsage` says.
 pub(crate) fn provider_turn_payload(
+    driver: &str,
     turn: &ActiveTurn,
     status: &str,
     completed_at: Option<&str>,
@@ -75,7 +76,7 @@ pub(crate) fn provider_turn_payload(
         "providerThreadId": turn.provider_thread_id(),
         "nodeId": turn.root_node_id(),
         "runAttemptId": turn.input.get("attemptId").cloned().unwrap_or(Value::Null),
-        "nativeTurnRef": native_ref(&turn.native_turn_id, "weak"),
+        "nativeTurnRef": native_ref(driver, &turn.native_turn_id, "weak"),
         "ordinal": turn.provider_turn_ordinal(),
         "status": status,
         "startedAt": turn.started_at,
@@ -192,7 +193,7 @@ impl Session {
         state.active_selection = Some(selection);
         state.configured_modes = live;
         self.emit(ProviderEvent::ThreadModelSelectionUpdated {
-            driver: DRIVER.into(),
+            driver: self.driver.into(),
             thread_id: thread_id.to_owned(),
             instance_id,
             changes,
@@ -275,17 +276,17 @@ impl Session {
             let native_item_id = format!("{}:compaction", turn.native_turn_id);
             let ordinal = turn.item_ordinal(&native_item_id);
             let item = object(json!({
-                "id": ids::provider_item(DRIVER, &native_item_id),
+                "id": ids::provider_item(self.driver, &native_item_id),
                 "threadId": turn.thread_id(),
                 "runId": turn.run_id(),
                 "nodeId": turn.root_node_id(),
                 "providerThreadId": turn.provider_thread_id(),
                 "providerTurnId": turn.provider_turn_id,
-                "nativeItemRef": native_ref(&native_item_id, "weak"),
+                "nativeItemRef": self.native_ref(&native_item_id, "weak"),
                 "parentItemId": null,
                 "ordinal": ordinal,
                 "type": "compaction",
-                "driver": DRIVER,
+                "driver": self.driver,
                 "status": "completed",
                 "title": "Context compacted",
                 "startedAt": turn.started_at,
@@ -306,6 +307,7 @@ impl Session {
             return;
         };
         let mut provider_turn = provider_turn_payload(
+            self.driver,
             &turn,
             settled.as_str(),
             Some(&now),
@@ -321,7 +323,7 @@ impl Session {
             provider_turn.insert("model".into(), json!(model));
         }
         self.emit(ProviderEvent::ProviderTurnUpdated {
-            driver: DRIVER.into(),
+            driver: self.driver.into(),
             thread_id: Some(turn.thread_id().to_owned()),
             provider_turn,
             retained_runtime_request_ids: None,
@@ -361,7 +363,7 @@ impl Session {
                 .unwrap_or_default()
         });
         self.emit(ProviderEvent::TurnTerminal(Box::new(TurnTerminal {
-            driver: DRIVER.into(),
+            driver: self.driver.into(),
             provider_thread_id: turn.provider_thread_id().to_owned(),
             provider_turn_id: turn.provider_turn_id.clone(),
             run_ordinal: run_ordinal.as_u64().unwrap_or(0),

@@ -6,7 +6,7 @@ use tern_server_provider::ids;
 use tern_server_wire::uri::encode_uri_component;
 
 use super::state::{PlanOrigin, PlanState, State};
-use super::{DRIVER, NativeIds, Session, native_ref, now};
+use super::{NativeIds, Session, now};
 use crate::adapter::schema::object;
 use crate::adapter::tool_item::non_empty_text;
 use crate::model::{AcpPlanStepStatus, AcpPlanUpdate};
@@ -48,7 +48,7 @@ impl Session {
                     encode_uri_component(native_plan_id)
                 );
                 PlanState {
-                    id: ids::allocate_plan(turn.thread_id(), DRIVER, turn.run_id().as_str()),
+                    id: ids::allocate_plan(turn.thread_id(), self.driver, turn.run_id().as_str()),
                     started_at: now.clone(),
                     origin: PlanOrigin {
                         run_id: turn.run_id().clone(),
@@ -141,7 +141,7 @@ impl Session {
         }
         let completed = plan["status"] == "completed" || plan["status"] == "superseded";
         let todo = plan["kind"] == "todo_list";
-        let reference = native_ref(&origin.native_item_id, "weak");
+        let reference = self.native_ref(&origin.native_item_id, "weak");
         let completed_at = if completed { json!(now) } else { Value::Null };
         let thread_id = self.thread_id_of(state);
         self.emit_node(&object(json!({
@@ -162,7 +162,7 @@ impl Session {
             "completedAt": completed_at,
         })));
         self.emit(tern_server_provider::ProviderEvent::PlanUpdated {
-            driver: DRIVER.into(),
+            driver: self.driver.into(),
             plan: crate::adapter::schema::plan(&plan),
         });
         let mut item = object(json!({

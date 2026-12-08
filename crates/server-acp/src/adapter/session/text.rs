@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use super::state::{State, TextKind, TextSegment};
-use super::{NativeIds, Session, native_ref, now};
+use super::{NativeIds, Session, now};
 use crate::adapter::schema::object;
 use crate::adapter::tool_item::acp_unnamed_text_ends_inside_code;
 
@@ -40,7 +40,7 @@ impl Session {
         };
         let now = now();
         let ordinal = turn.item_ordinal(&segment.native_item_id);
-        let reference = native_ref(&segment.native_item_id, "weak");
+        let reference = self.native_ref(&segment.native_item_id, "weak");
         let status = if completed { "completed" } else { "running" };
         let completed_at = if completed { json!(now) } else { Value::Null };
         if kind != TextKind::User && emits_node {

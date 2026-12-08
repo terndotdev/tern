@@ -18,9 +18,15 @@
 //! - [`prompt`]: a message's prompt blocks with its attachments (`buildAntigravityPrompt`).
 //! - [`client_files`]: the files the agent reads through tern (`AntigravityClientFiles.ts`).
 //! - [`native`]: what agy keeps on disk: session steps, children's transcripts and inboxes.
+//! - [`auth`]: the sign-in link agy prints, which fails a session's start as "sign in first".
+//! - [`local`]: the instance's settings, and the existing mode's `agy acp`.
+//! - `flavor`: the adapter's Antigravity flavor, every hook on the helpers above.
 
+pub mod auth;
 pub mod client_files;
 pub mod edit_location;
+pub(crate) mod flavor;
+pub mod local;
 pub mod native;
 pub mod payload;
 pub mod prompt;

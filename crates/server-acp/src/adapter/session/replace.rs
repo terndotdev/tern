@@ -7,7 +7,7 @@ use tern_server_provider::{AdapterError, ids};
 
 use super::state::{Candidate, Snapshot, State};
 use super::turn::{native_session_id, use_provider_thread_identity};
-use super::{DRIVER, Session, now};
+use super::{Session, now};
 use crate::adapter::errors::{self, Failure};
 use crate::adapter::schema;
 use crate::rpc::AcpError;
@@ -28,14 +28,14 @@ impl Session {
     pub(crate) fn new_provider_thread(&self, thread: NewThread<'_>) -> Map<String, Value> {
         let now = now();
         schema::object(json!({
-            "id": ids::provider_thread_of(DRIVER, Some(&self.instance_id), thread.session_id),
-            "driver": DRIVER,
+            "id": ids::provider_thread_of(self.driver, Some(&self.instance_id), thread.session_id),
+            "driver": self.driver,
             "providerInstanceId": self.instance_id,
             "providerSessionId": self.provider_session_id,
             "appThreadId": thread.app_thread_id,
             "ownerNodeId": thread.owner_node_id,
             "nativeThreadRef": {
-                "driver": DRIVER,
+                "driver": self.driver,
                 "nativeId": thread.session_id,
                 "strength": "strong",
             },
@@ -80,7 +80,7 @@ impl Session {
             generation,
             runtime: None,
         };
-        let runtime = self.make_runtime(generation, None, thread_id)?;
+        let runtime = self.make_runtime(generation, None, thread_id).await?;
         guard.runtime = Some(runtime.clone());
         let started = runtime.start().await?;
         let previous = {
@@ -143,7 +143,7 @@ impl Session {
             // The generic flavor reports no background work.
             if state.active_turn.is_some() {
                 return Err(errors::protocol(
-                    DRIVER,
+                    self.driver,
                     "Cannot replace ACP session while a turn or background work is active",
                 )
                 .into());
@@ -165,7 +165,7 @@ impl Session {
             .await
             .map_err(|cause| {
                 errors::rollback_thread(
-                    DRIVER,
+                    self.driver,
                     provider_thread["id"].as_str().unwrap_or_default(),
                     &cause,
                 )
@@ -178,7 +178,7 @@ impl Session {
             let mut state = self.lock();
             if let Some(turn) = &state.active_turn {
                 return Err(errors::protocol(
-                    DRIVER,
+                    self.driver,
                     format!(
                         "Cannot roll back ACP provider thread {} while turn {} is active",
                         provider_thread["id"].as_str().unwrap_or_default(),
@@ -202,7 +202,7 @@ impl Session {
         metadata.insert("itemIdentityVersion".into(), json!(2));
         thread.insert(
             "nativeThreadRef".into(),
-            json!({ "driver": DRIVER, "nativeId": replacement.session_id, "strength": "strong" }),
+            json!({ "driver": self.driver, "nativeId": replacement.session_id, "strength": "strong" }),
         );
         thread.insert("nativeConversationHeadRef".into(), Value::Null);
         thread.insert("nativeMetadata".into(), Value::Object(metadata));
@@ -220,7 +220,7 @@ impl Session {
         let _permit = self.transition.lock().await;
         self.fork_unlocked(&input).await.map_err(|cause| {
             errors::fork_thread(
-                DRIVER,
+                self.driver,
                 input["sourceProviderThread"]["id"]
                     .as_str()
                     .unwrap_or_default(),
@@ -238,17 +238,17 @@ impl Session {
         restarted?;
         if self.lock().provider_session["capabilities"]["threads"]["canForkThread"] != true {
             return Err(
-                errors::protocol(DRIVER, "ACP driver did not negotiate session/fork").into(),
+                errors::protocol(self.driver, "ACP driver did not negotiate session/fork").into(),
             );
         }
         if !forks_session_head(input) {
             return Err(errors::protocol(
-                DRIVER,
+                self.driver,
                 "ACP session/fork can only fork the current session head",
             )
             .into());
         }
-        let source_session_id = native_session_id(source)?;
+        let source_session_id = native_session_id(self.driver, source)?;
         let target_thread_id = input["targetThreadId"].as_str().unwrap_or_default();
         let activation = self.mcp_context(target_thread_id).activation();
         let runtime: AcpRuntime = self.runtime()?;

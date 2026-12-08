@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use tern_server_provider::mcp_tool_presentation::mcp_tool_presentation;
 
 use super::state::State;
-use super::{DRIVER, NativeIds, Session, native_ref, now};
+use super::{NativeIds, Session, now};
 use crate::adapter::flavor::SubagentStatus;
 use crate::adapter::schema::object;
 use crate::adapter::tool_item::{
@@ -134,7 +134,7 @@ impl Session {
         };
         let ordinal = turn.item_ordinal(&native_item_id);
         let node_id = ids.node(&native_item_id);
-        let reference = native_ref(&tool_call.tool_call_id, "strong");
+        let reference = self.native_ref(&tool_call.tool_call_id, "strong");
         let started_at = turn
             .tool_started_at
             .entry(tool_call.tool_call_id.clone())
@@ -188,7 +188,7 @@ impl Session {
         let item = if tool_call.tool_call_id.starts_with("acp-compaction:") {
             let mut item = base;
             item.insert("type".into(), json!("compaction"));
-            item.insert("driver".into(), json!(DRIVER));
+            item.insert("driver".into(), json!(self.driver));
             let summary = (status == ProjectedToolStatus::Failed)
                 .then(|| {
                     tool_call
@@ -473,7 +473,7 @@ impl Session {
             "nodeId": turn.root_node_id(),
             "providerThreadId": turn.provider_thread_id(),
             "providerTurnId": turn.provider_turn_id,
-            "nativeItemRef": native_ref(&native_item_id, "weak"),
+            "nativeItemRef": self.native_ref(&native_item_id, "weak"),
             "parentItemId": null,
             "ordinal": ordinal,
             "type": "system_notice",

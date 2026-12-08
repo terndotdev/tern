@@ -119,10 +119,6 @@ lazy_regex!(
 pub(crate) type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 /// The system clock.
-#[allow(
-    dead_code,
-    reason = "Antigravity's flavor watches prompts on the system clock"
-)]
 pub(crate) fn system_clock() -> Clock {
     Arc::new(|| {
         SystemTime::now()
@@ -664,7 +660,6 @@ impl PromptOutcomeCheck for OutcomeCheck {
 
 /// `watchAntigravityPromptOutcome`: arms the check before the prompt is sent, noting where the
 /// session's log ends.
-#[allow(dead_code, reason = "Antigravity's flavor watches its prompts")]
 pub(crate) fn watch_prompt_outcome(
     profile_directory: &Path,
     app_data: AppDataDir,

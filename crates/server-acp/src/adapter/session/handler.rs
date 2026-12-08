@@ -1,6 +1,7 @@
 //! What one runtime generation calls back (`makeRuntimeInput`'s handlers). A runtime that was
 //! replaced still holds its handler; every callback checks its generation first
-//! (`runRuntimeCallbackAtGeneration`).
+//! (`runRuntimeCallbackAtGeneration`). What the flavor's `makeRuntime` wraps around the
+//! runtime's updates and reads runs here, under the runtime's own lock.
 
 use std::sync::{Arc, Weak};
 
@@ -8,6 +9,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use super::Session;
+use crate::adapter::flavor::RuntimeUpdates;
 use crate::model::unread_tool_call_update;
 use crate::rpc::AcpError;
 use crate::runtime::ClientHandler;
@@ -15,6 +17,10 @@ use crate::runtime::ClientHandler;
 pub(crate) struct Handler {
     pub session: Weak<Session>,
     pub generation: u64,
+    /// What the flavor wraps around this runtime's updates and reads.
+    pub updates: Option<Arc<dyn RuntimeUpdates>>,
+    /// The flavor's `updates` semaphore: a served read takes turns with the agent's updates.
+    pub update_permit: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Handler {
@@ -22,6 +28,22 @@ impl Handler {
         let session = self.session.upgrade()?;
         let current = session.lock().generation == self.generation;
         current.then_some(session)
+    }
+
+    /// The adapter's `handleSessionUpdate` handler: the update projected when its runtime is
+    /// current, staged when it is the candidate's.
+    fn project(session: &Session, generation: u64, notification: Value) {
+        let mut state = session.lock();
+        if state.generation == generation {
+            session.project_session_update(&mut state, &notification);
+        } else if let Some(candidate) = state
+            .candidate
+            .as_mut()
+            .filter(|candidate| candidate.generation == generation)
+        {
+            // A replacement's updates wait until it is committed.
+            candidate.staged.push(notification);
+        }
     }
 }
 
@@ -43,6 +65,8 @@ impl ClientHandler for Handler {
                 state.open_agent_requests.insert(request_id.clone());
             }
         }
+        let updates = self.updates.clone();
+        let permit = self.update_permit.clone();
         Box::pin(async move {
             let Some(session) = session else {
                 return std::future::pending().await;
@@ -56,7 +80,15 @@ impl ClientHandler for Handler {
                 "elicitation/create" => session.elicitation(generation, request_id, params).await,
                 "fs/read_text_file" if session.flavor.reads_text_files() => {
                     let cwd = session.policy_cwd();
-                    session.flavor.read_text_file(params, cwd).await
+                    let path = params["path"].as_str().unwrap_or_default().to_owned();
+                    let read = session.flavor.read_text_file(params, cwd).await;
+                    if let Some(updates) = updates {
+                        let _permit = permit.lock().await;
+                        if let Some(update) = updates.read_attempted(&path, read.is_ok()) {
+                            Self::project(&session, generation, update);
+                        }
+                    }
+                    read
                 }
                 _ => Err(AcpError::method_not_found(&method)),
             }
@@ -64,20 +96,20 @@ impl ClientHandler for Handler {
     }
 
     fn session_update(&self, notification: Value) -> BoxFuture<'static, ()> {
-        if let Some(session) = self.session.upgrade() {
-            let mut state = session.lock();
-            if state.generation == self.generation {
-                session.project_session_update(&mut state, &notification);
-            } else if let Some(candidate) = state
-                .candidate
-                .as_mut()
-                .filter(|candidate| candidate.generation == self.generation)
-            {
-                // A replacement's updates wait until it is committed.
-                candidate.staged.push(notification);
+        let Some(session) = self.session.upgrade() else {
+            return Box::pin(async {});
+        };
+        let Some(updates) = self.updates.clone() else {
+            Self::project(&session, self.generation, notification);
+            return Box::pin(async {});
+        };
+        let (generation, permit) = (self.generation, self.update_permit.clone());
+        Box::pin(async move {
+            let _permit = permit.lock().await;
+            if let Some(update) = updates.update(notification) {
+                Self::project(&session, generation, update);
             }
-        }
-        Box::pin(async {})
+        })
     }
 
     fn responded(&self, request_id: String, written: Result<(), AcpError>) {

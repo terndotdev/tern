@@ -309,6 +309,8 @@ async fn the_agent_ending_fails_the_turn_it_held() {
     Handler {
         session: Arc::downgrade(&harness.runtime.session),
         generation,
+        updates: None,
+        update_permit: Default::default(),
     }
     .terminated(AcpError::transport("gone"))
     .await;

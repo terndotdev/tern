@@ -6,7 +6,7 @@ use tern_server_provider::mcp_tool_presentation::mcp_tool_presentation;
 
 use super::super::state::State;
 use super::super::tools::should_persist_tool_update;
-use super::super::{NativeIds, Session, native_ref, now};
+use super::super::{NativeIds, Session, now};
 use super::SubagentKey;
 use crate::adapter::schema;
 use crate::adapter::tool_item::{
@@ -191,7 +191,7 @@ impl Session {
             "nodeId": subagent.child_root_node_id,
             "providerThreadId": subagent.task.provider_thread_id,
             "providerTurnId": null,
-            "nativeItemRef": native_ref(&item_key, "strong"),
+            "nativeItemRef": self.native_ref(&item_key, "strong"),
             "parentItemId": null,
             "ordinal": ordinal,
             "status": status.as_str(),

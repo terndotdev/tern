@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use super::state::{PendingAnswer, PendingRequest, State};
-use super::{DRIVER, Session, now};
+use super::{Session, now};
 use crate::adapter::errors::{self, Failure};
 use crate::rpc::AcpError;
 
@@ -52,7 +52,7 @@ impl Session {
 
     pub(crate) fn emit_runtime_request(&self, thread_id: &str, request: &Map<String, Value>) {
         self.emit(tern_server_provider::ProviderEvent::RuntimeRequestUpdated {
-            driver: DRIVER.into(),
+            driver: self.driver.into(),
             thread_id: Some(thread_id.to_owned()),
             runtime_request: request.clone(),
         });
@@ -112,7 +112,7 @@ impl Session {
                     .filter(|pending| pending.generation == generation)
                 else {
                     return Err(Failure::from(errors::protocol(
-                        DRIVER,
+                        self.driver,
                         format!("No pending ACP runtime request {request_id}"),
                     )));
                 };
@@ -125,7 +125,7 @@ impl Session {
                         let Some(decision) = input["decision"].as_str() else {
                             pending.answer = Some(PendingAnswer::Approval(answer));
                             return Err(errors::protocol(
-                                DRIVER,
+                                self.driver,
                                 format!("ACP approval request {request_id} requires a decision"),
                             )
                             .into());
@@ -136,7 +136,7 @@ impl Session {
                 };
                 if !settled {
                     return Err(errors::protocol(
-                        DRIVER,
+                        self.driver,
                         format!("ACP runtime request {request_id} was already resolved"),
                     )
                     .into());
@@ -172,7 +172,8 @@ impl Session {
         match outcome {
             Ok(()) => Ok(Value::Null),
             Err(cause) => Err(
-                errors::runtime_request_response(DRIVER, &request_id, &cause).into_adapter_error(),
+                errors::runtime_request_response(self.driver, &request_id, &cause)
+                    .into_adapter_error(),
             ),
         }
     }

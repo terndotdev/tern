@@ -10,7 +10,7 @@ use tern_server_provider::ids;
 use tokio::sync::oneshot;
 
 use super::state::{PendingAnswer, PendingRequest, State};
-use super::{DRIVER, NativeIds, Session, native_ref, now};
+use super::{NativeIds, Session, now};
 use crate::adapter::flavor::{PermissionQuestion, PermissionRespond};
 use crate::adapter::schema::object;
 use crate::elicitation::{ElicitationQuestionForm, parse_elicitation_form, with_optional_choices};
@@ -359,14 +359,14 @@ impl Session {
             return String::new();
         };
         let request_id = ids::allocate_runtime_request(
-            DRIVER,
+            self.driver,
             Some(&turn.provider_turn_id),
             Some(&native_request_id),
         );
         let now = now();
         let node_id = ids::runtime_request_node(&request_id);
         let request_kind = provider_request_kind(&parsed.kind);
-        let reference = native_ref(&native_request_id, "weak");
+        let reference = self.native_ref(&native_request_id, "weak");
         let ordinal = turn.item_ordinal(&format!(
             "{}:approval:{native_request_id}",
             turn.native_turn_id
@@ -626,19 +626,19 @@ impl Session {
             return String::new();
         };
         let request_id = ids::allocate_runtime_request(
-            DRIVER,
+            self.driver,
             Some(&turn.provider_turn_id),
             Some(native_request_id),
         );
         let now = now();
         let node_id = ids.node(native_item_id);
-        let reference = native_ref(native_item_id, "weak");
+        let reference = self.native_ref(native_item_id, "weak");
         let ordinal = turn.item_ordinal(native_item_id);
         let runtime_request = object(json!({
             "id": request_id,
             "nodeId": node_id,
             "providerTurnId": turn.provider_turn_id,
-            "nativeRequestRef": native_ref(native_request_id, "weak"),
+            "nativeRequestRef": self.native_ref(native_request_id, "weak"),
             "kind": "user_input",
             "status": "pending",
             "responseCapability": { "type": "live", "providerSessionId": self.provider_session_id },

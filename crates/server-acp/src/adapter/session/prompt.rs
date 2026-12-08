@@ -15,8 +15,8 @@ use tern_server_provider::instructions::runtime::{
     RuntimeInstructionsInput, build_runtime_instructions,
 };
 
+use super::Session;
 use super::state::InstructionState;
-use super::{DRIVER, Session};
 use crate::adapter::errors::{self, Failure};
 use crate::adapter::flavor::AttachmentPromptInput;
 
@@ -153,7 +153,7 @@ impl Session {
             previous.as_ref(),
         );
         let runtime_instructions = build_runtime_instructions(&RuntimeInstructionsInput {
-            harness: self.flavor.harness_name().unwrap_or(DRIVER),
+            harness: self.flavor.harness_name().unwrap_or(self.driver),
             agent_feedback: Some(if instruction_state.has_t3_mcp {
                 input["agentFeedback"].as_str().unwrap_or("off")
             } else {
@@ -182,7 +182,7 @@ impl Session {
         prompt.extend(attachment_blocks);
         if prompt.is_empty() {
             return Err(errors::protocol(
-                DRIVER,
+                self.driver,
                 "ACP turn requires non-empty text or attachments",
             )
             .into());
@@ -263,7 +263,7 @@ impl Session {
             .await
             .map_err(|cause| {
                 errors::protocol_with(
-                    DRIVER,
+                    self.driver,
                     "Failed to build ACP attachment prompt",
                     None,
                     Some(Value::String(cause)),
@@ -285,12 +285,12 @@ impl Session {
             let id = attachment["id"].as_str().unwrap_or_default();
             let Some(path) = (self.host.resolve_attachment_path)(attachment) else {
                 return Err(
-                    errors::protocol(DRIVER, format!("Invalid attachment id '{id}'")).into(),
+                    errors::protocol(self.driver, format!("Invalid attachment id '{id}'")).into(),
                 );
             };
             let bytes = tokio::fs::read(&path).await.map_err(|_| {
                 Failure::from(errors::protocol_with(
-                    DRIVER,
+                    self.driver,
                     format!("Failed to read attachment '{id}'"),
                     Some("attachment_unreadable"),
                     None,
