@@ -154,9 +154,15 @@ impl Turn {
                 run_ordinal: self.context.run_ordinal,
                 status: status.to_owned(),
                 failure: (status == "failed").then(|| {
+                    let message = native
+                        .error
+                        .as_ref()
+                        .and_then(|error| error["message"].as_str())
+                        .filter(|message| !message.trim().is_empty())
+                        .unwrap_or("Codex turn failed.");
                     map(json!({
                         "class": "provider_error", "code": null, "retryable": null,
-                        "message": "Codex turn failed.",
+                        "message": message,
                     }))
                 }),
                 failure_item_ordinal: None,
