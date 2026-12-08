@@ -1,0 +1,188 @@
+//! Codex's app-server through own mode and upstream, on the same replay
+//! transcript. Both sides run a fake binary with their own scratch Codex home.
+//!
+//! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> \
+//!   cargo test -p tern-server --test own_codex -- --ignored differential --nocapture
+
+mod harness;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::json;
+use tern_server::own;
+
+use harness::*;
+
+const INSTANCE: &str = "replay-codex";
+const THREAD: &str = "t-codex";
+const PROMPT: &str = "Replay a Codex turn.";
+const ANSWER: &str = "Codex replay finished.";
+const DISPATCH: &str = "orchestration.dispatchCommand";
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+const TABLES: &[&str] = &[
+    "orchestration_v2_projection_provider_threads",
+    "orchestration_v2_projection_provider_turns",
+    "orchestration_v2_projection_messages",
+    "orchestration_v2_projection_turn_items",
+];
+
+struct Replay {
+    base: PathBuf,
+    log: PathBuf,
+}
+
+impl Replay {
+    fn setup(scratch: &Path, side: &str, node: &Path, workspace: &Path) -> Self {
+        let base = scratch.join(side);
+        let home = base.join("codex-home");
+        let userdata = base.join("userdata");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&userdata).unwrap();
+        let binary = base.join("codex");
+        let log = base.join("codex-replay.jsonl");
+        let fixtures = Path::new(FIXTURES);
+        let args = [
+            node,
+            &fixtures.join("fake-codex.mjs"),
+            &fixtures.join("codex-turn-replay.json"),
+            workspace,
+            log.as_path(),
+        ]
+        .map(|path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''")))
+        .join(" ");
+        fs::write(&binary, format!("#!/bin/sh\nexec {args} \"$@\"\n")).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = json!({
+            "providerInstances": {
+                INSTANCE: {
+                    "displayName": "Codex (replay)",
+                    "driver": "codex",
+                    "config": { "binaryPath": binary, "homePath": home },
+                },
+            },
+        });
+        fs::write(userdata.join("settings.json"), settings.to_string()).unwrap();
+        Self { base, log }
+    }
+
+    async fn run(&self, address: &str, db: &Path, workspace: &Path) {
+        let mut socket = open(address).await;
+        let project = json!({
+            "type": "project.create", "commandId": "s-p-main", "projectId": "p-main",
+            "title": "Codex replay", "workspaceRoot": workspace,
+        });
+        let reply = call(&mut socket, 1, "projects.mutate", &project).await;
+        assert_eq!(reply["_tag"], "Success", "{reply}");
+
+        let mut create = replay::create_thread(THREAD, "default");
+        create["modelSelection"] = json!({ "instanceId": INSTANCE, "model": "gpt-5.4" });
+        let reply = call(&mut socket, 2, DISPATCH, &create).await;
+        assert_eq!(reply["_tag"], "Success", "{reply}");
+
+        let mut message = replay::message(THREAD, 0);
+        message["text"] = json!(PROMPT);
+        let reply = call(&mut socket, 3, DISPATCH, &message).await;
+        assert_eq!(reply["_tag"], "Success", "{reply}");
+
+        let settled = async {
+            replay::settle(db, THREAD, 1).await;
+            replay::effects_done(db, THREAD).await;
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_secs(25), settled)
+                .await
+                .is_ok(),
+            "Codex did not settle ({})",
+            self.base.display()
+        );
+        let events = fs::read_to_string(&self.log).unwrap_or_default();
+        assert!(
+            events.contains("replay-complete"),
+            "incomplete replay: {events}"
+        );
+        assert!(!events.contains("replay-error"), "{events}");
+    }
+}
+
+/// The current bridge orchestration opens a per-thread session. Upstream's
+/// Codex driver shares one app-server per instance. Compare the projected
+/// native thread, turns and items while keeping that existing difference
+/// explicit. With a native Codex adapter the session IDs must also match.
+fn comparable_rows(
+    db: &Path,
+    scratch: &Path,
+    bridge_session: bool,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut rows = dump(db, scratch, Some(TABLES));
+    if bridge_session {
+        let local = format!("provider-session:provider-instance:{INSTANCE}:thread:{THREAD}:<uuid>");
+        let shared = format!("provider-session:provider-instance:{INSTANCE}:shared");
+        let sessions = rows
+            .get_mut("orchestration_v2_projection_provider_threads")
+            .expect("provider threads projection");
+        assert_eq!(sessions.len(), 1, "{sessions:?}");
+        assert!(sessions[0].contains(&local), "{sessions:?}");
+        sessions[0] = sessions[0].replace(&local, &shared);
+    }
+    rows
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
+async fn differential() {
+    let checkout = PathBuf::from(std::env::var_os("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
+    let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
+    let scratch = scratch_dir();
+    let workspace = scratch.join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
+
+    let upstream_replay = Replay::setup(&scratch, "upstream", &node, &workspace);
+    let upstream = start_upstream_with(
+        &checkout,
+        &node,
+        &scratch,
+        &[
+            ("PATH", path.clone()),
+            ("npm_config_offline", "true".to_owned()),
+        ],
+    );
+    let upstream_db = upstream.base_dir.join("userdata/statev2.sqlite");
+    let upstream_address = format!(
+        "ws://127.0.0.1:{}/ws?orchestrationProtocol=2#{}",
+        upstream.port, upstream.token
+    );
+    upstream_replay
+        .run(&upstream_address, &upstream_db, &workspace)
+        .await;
+
+    let own_replay = Replay::setup(&scratch, "own", &node, &workspace);
+    let bridge_home = scratch.join("bridge-home");
+    fs::create_dir(&bridge_home).unwrap();
+    let (own, own_address) = start_own_with(&own_replay.base, scratch_tools(&bridge_home)).await;
+    let mut command = own::source_bridge(&node, &checkout)
+        .env("HOME", &bridge_home)
+        .env("PATH", path)
+        .env("TMPDIR", &scratch)
+        .env("npm_config_offline", "true");
+    command.clear_env = true;
+    own.attach_bridge(command);
+    own_replay
+        .run(&own_address, own.db.path(), &workspace)
+        .await;
+
+    let upstream_rows = comparable_rows(&upstream_db, &scratch, false);
+    assert!(
+        upstream_rows
+            .values()
+            .flatten()
+            .any(|row| row.contains(ANSWER)),
+        "{upstream_rows:#?}"
+    );
+    let own_rows = comparable_rows(own.db.path(), &scratch, true);
+    let differences = table_differences(&upstream_rows, &own_rows);
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
