@@ -92,7 +92,7 @@ pub enum Error {
     InvalidJson,
     #[error("GitHub refused the credential for {0}")]
     Authentication(Host),
-    #[error("GitHub could not find the requested resource, or the credential cannot see it")]
+    #[error("GitHub could not find the requested resource, or the credential cannot see it.")]
     NotFound,
     #[error("GitHub API rate limit exceeded")]
     RateLimit { retry_at: Option<u64> },
@@ -138,6 +138,22 @@ impl Client {
             .await
     }
 
+    pub(in crate::source_control) async fn authorize<'a>(
+        &'a self,
+        host: &'a Host,
+    ) -> Result<Authorized<'a>, Error> {
+        let token = self.credentials.token(host).await?;
+        let mut authorization =
+            hyper::header::HeaderValue::from_str(&format!("Bearer {}", token.as_str()))
+                .map_err(|_| Error::CredentialLookup(host.clone()))?;
+        authorization.set_sensitive(true);
+        Ok(Authorized {
+            http: &self.http,
+            host,
+            authorization,
+        })
+    }
+
     async fn request(
         &self,
         host: &Host,
@@ -145,17 +161,48 @@ impl Client {
         method: Method,
         body: Option<Value>,
     ) -> Result<Response, Error> {
+        // Validate the endpoint before asking gh for a credential.
         let url = host.uri(api)?;
-        let token = self.credentials.token(host).await?;
-        let mut authorization =
-            hyper::header::HeaderValue::from_str(&format!("Bearer {}", token.as_str()))
-                .map_err(|_| Error::CredentialLookup(host.clone()))?;
-        authorization.set_sensitive(true);
-        let graphql = matches!(api, Api::Graphql);
-        self.http
-            .send(url, method, authorization, body)
+        self.authorize(host)
             .await?
-            .checked(host, graphql)
+            .request(url, method, body, matches!(api, Api::Graphql))
+            .await
+    }
+}
+
+pub(in crate::source_control) struct Authorized<'a> {
+    http: &'a Http,
+    host: &'a Host,
+    authorization: hyper::header::HeaderValue,
+}
+
+impl Authorized<'_> {
+    pub(in crate::source_control) async fn rest(&self, path: &str) -> Result<Value, Error> {
+        let url = self.host.uri(Api::Rest(path))?;
+        Ok(self.request(url, Method::GET, None, false).await?.body)
+    }
+
+    pub(in crate::source_control) async fn graphql(
+        &self,
+        query: &str,
+        variables: Value,
+    ) -> Result<Response, Error> {
+        let url = self.host.uri(Api::Graphql)?;
+        let body = serde_json::json!({ "query": query, "variables": variables });
+        self.request(url, Method::POST, Some(body), true).await
+    }
+
+    async fn request(
+        &self,
+        url: Uri,
+        method: Method,
+        body: Option<Value>,
+        graphql: bool,
+    ) -> Result<Response, Error> {
+        self.http
+            .send(url, method, self.authorization.clone(), body)
+            .await?
+            .checked(self.host, graphql)
     }
 }
 

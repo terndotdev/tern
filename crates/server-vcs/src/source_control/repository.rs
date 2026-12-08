@@ -23,7 +23,7 @@ use super::process::Process;
 const STATUS_CAPACITY: usize = 128;
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const GIT_OUTPUT_LIMIT: usize = 512 * 1024;
-const PULL_REQUEST_FIELDS: &str = "number title url baseRefName headRefName headRefOid state \
+pub(super) const PULL_REQUEST_FIELDS: &str = "number title url baseRefName headRefName headRefOid state \
     isDraft mergedAt closedAt updatedAt isCrossRepository headRepository { name nameWithOwner } \
     headRepositoryOwner { login }";
 
@@ -124,7 +124,7 @@ impl Reads {
         identity
     }
 
-    async fn git(&self, cwd: &str, args: &[&str]) -> Option<String> {
+    pub(super) async fn git(&self, cwd: &str, args: &[&str]) -> Option<String> {
         let mut command = Command::new("git");
         command.arg("-C").arg(cwd).args(args);
         clear_repository_selectors(command.as_std_mut());
@@ -177,6 +177,10 @@ impl Reads {
             })
             .unwrap_or(preferred);
         Some(remote.repository.clone())
+    }
+
+    pub(super) async fn repository(&self, cwd: &str) -> Option<Repository> {
+        self.target(cwd, &self.remotes(cwd).await).await
     }
 
     async fn head(&self, cwd: &str, details: &Value) -> Option<StatusKey> {

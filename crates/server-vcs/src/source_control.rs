@@ -9,6 +9,7 @@
 
 pub mod github;
 mod process;
+mod pulls;
 mod repository;
 
 use std::future::Future;
@@ -109,6 +110,23 @@ impl SourceControl {
             wait.recv()
                 .unwrap_or(Err(BridgeError::Call(bridge::CallError::Closed))),
         )
+    }
+
+    pub(crate) async fn github_checks(
+        &self,
+        db: Arc<tern_server_store::db::Database>,
+        input: Option<Value>,
+    ) -> Option<tern_server_wire::Answer> {
+        let (github, _) = self.github.get()?;
+        Some(github.checks(db, input).await)
+    }
+
+    pub(crate) async fn github_resolve(
+        &self,
+        input: Option<Value>,
+    ) -> Option<tern_server_wire::Answer> {
+        let (github, _) = self.github.get()?;
+        Some(github.resolve_pr(input).await)
     }
 
     /// Runs upstream's handler for `method` on `payload` (`pullRequests.checks`,
