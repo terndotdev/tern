@@ -8,6 +8,7 @@ use tern_server_bridge::codec::{Id, Message, RpcError, WireFormat};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 use crate::methods::Request;
 
@@ -81,14 +82,37 @@ impl State {
     }
 }
 
-struct RemovePending<'a> {
-    state: &'a State,
+struct RemovePending {
+    state: Arc<State>,
     id: Id,
 }
 
-impl Drop for RemovePending<'_> {
+impl Drop for RemovePending {
     fn drop(&mut self) {
         self.state.lock().replies.remove(&self.id);
+    }
+}
+
+struct QueuedRequest {
+    remove: RemovePending,
+    reply: oneshot::Receiver<Result<Value, RpcError>>,
+    deadline: Instant,
+    method: String,
+}
+
+impl QueuedRequest {
+    async fn receive(self) -> Result<Value, Error> {
+        let Self {
+            remove: _remove,
+            reply,
+            deadline,
+            method,
+        } = self;
+        tokio::time::timeout_at(deadline, reply)
+            .await
+            .map_err(|_| Error::Timeout(method))?
+            .map_err(|_| Error::Closed)?
+            .map_err(Error::Rpc)
     }
 }
 
@@ -147,12 +171,28 @@ impl Client {
     }
 
     pub async fn call<R: Request>(&self, request: R) -> Result<R::Result, Error> {
+        self.begin_call(request).await?.await
+    }
+
+    /// Enqueue a typed request and hand off its reply without retaining the
+    /// client that owns the connection.
+    pub(crate) async fn begin_call<R: Request>(
+        &self,
+        request: R,
+    ) -> Result<impl Future<Output = Result<R::Result, Error>> + use<R>, Error> {
         let params = serde_json::to_value(request.params()).map_err(|_| Error::Encode)?;
-        let result = self.request(R::METHOD, params).await?;
-        serde_json::from_value(result).map_err(|_| Error::Decode(R::METHOD))
+        let queued = self.begin_request(R::METHOD, params).await?;
+        Ok(async move {
+            let result = queued.receive().await?;
+            serde_json::from_value(result).map_err(|_| Error::Decode(R::METHOD))
+        })
     }
 
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, Error> {
+        self.begin_request(method, params).await?.receive().await
+    }
+
+    async fn begin_request(&self, method: &str, params: Value) -> Result<QueuedRequest, Error> {
         let (id, reply) = {
             let mut pending = self.state.lock();
             if pending.closed {
@@ -167,8 +207,8 @@ impl Client {
             pending.replies.insert(id.clone(), send);
             (id, receive)
         };
-        let _remove = RemovePending {
-            state: &self.state,
+        let remove = RemovePending {
+            state: self.state.clone(),
             id: id.clone(),
         };
         let message = Message::Request {
@@ -176,12 +216,16 @@ impl Client {
             method: method.to_owned(),
             params,
         };
-        tokio::time::timeout(REQUEST_TIMEOUT, async {
-            self.send(message).await?;
-            reply.await.map_err(|_| Error::Closed)?.map_err(Error::Rpc)
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        tokio::time::timeout_at(deadline, self.send(message))
+            .await
+            .map_err(|_| Error::Timeout(method.to_owned()))??;
+        Ok(QueuedRequest {
+            remove,
+            reply,
+            deadline,
+            method: method.to_owned(),
         })
-        .await
-        .map_err(|_| Error::Timeout(method.to_owned()))?
     }
 
     pub async fn notify(&self, method: &str, params: Value) -> Result<(), Error> {

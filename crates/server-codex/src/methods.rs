@@ -94,11 +94,9 @@ impl Request for ThreadResume {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ThreadId<'a> {
-    pub thread_id: &'a str,
+pub(crate) struct Unsubscribe {
+    pub thread_id: String,
 }
-
-pub(crate) struct Unsubscribe<'a>(pub &'a str);
 
 #[derive(Deserialize)]
 pub(crate) struct Unsubscribed {
@@ -113,12 +111,12 @@ pub(crate) enum UnsubscribeStatus {
     Unsubscribed,
 }
 
-impl<'a> Request for Unsubscribe<'a> {
+impl Request for Unsubscribe {
     const METHOD: &'static str = "thread/unsubscribe";
-    type Params = ThreadId<'a>;
+    type Params = Self;
     type Result = Unsubscribed;
 
     fn params(self) -> Self::Params {
-        ThreadId { thread_id: self.0 }
+        self
     }
 }

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tern_server_bridge::codec::RpcError;
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 
@@ -17,7 +18,9 @@ use crate::{Client, Error, Event, Incoming};
 const EVENT_BUFFER: usize = 128;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
-type CloseSignal = Arc<watch::Sender<bool>>;
+type CloseOutcome = Result<(), RpcError>;
+type CloseSignal = Arc<watch::Sender<Option<CloseOutcome>>>;
+type CloseWaiter = watch::Receiver<Option<CloseOutcome>>;
 type ThreadLock = tokio::sync::Mutex<()>;
 
 #[derive(Default)]
@@ -51,36 +54,38 @@ impl ClosingThreads {
 
     fn confirm_closed(&self, id: &str) {
         if let Some(signal) = self.lock().remove(id) {
-            signal.send_replace(true);
+            signal.send_replace(Some(Ok(())));
         }
     }
 
-    fn clear_if_current(&self, id: &str, signal: &CloseSignal) {
+    fn take_if_current(&self, id: &str, signal: &CloseSignal) -> Option<CloseSignal> {
         let mut closing = self.lock();
         if closing
             .get(id)
             .is_some_and(|current| Arc::ptr_eq(current, signal))
         {
-            closing.remove(id);
+            return closing.remove(id);
         }
+        None
     }
 
-    fn pending(&self, id: &str) -> Option<watch::Receiver<bool>> {
+    fn pending(&self, id: &str) -> Option<CloseWaiter> {
         self.lock().get(id).map(|signal| signal.subscribe())
     }
 }
 
-/// Cleanup after timeout, request failure or cancellation. A later close may
-/// already be waiting, so remove only this invocation's entry.
-struct RemoveClose<'a> {
+/// Withdraw a close if its request never made it onto the connection's queue.
+struct UnqueuedClose<'a> {
     table: &'a ClosingThreads,
     thread_id: &'a str,
-    signal: CloseSignal,
+    signal: Option<CloseSignal>,
 }
 
-impl Drop for RemoveClose<'_> {
+impl Drop for UnqueuedClose<'_> {
     fn drop(&mut self) {
-        self.table.clear_if_current(self.thread_id, &self.signal);
+        if let Some(signal) = &self.signal {
+            self.table.take_if_current(self.thread_id, signal);
+        }
     }
 }
 
@@ -138,7 +143,9 @@ impl Session {
         let lifecycle = self.lifecycle.lock_for(thread_id);
         let _guard = lifecycle.lock().await;
         if let Some(closing) = self.closing.pending(thread_id) {
-            wait_closed(closing).await?;
+            // If unsubscribe was rejected, no close from this session can
+            // still race the resume.
+            let _ = wait_for_close(closing).await?;
         }
         let resume = || ThreadResume {
             thread_id: thread_id.to_owned(),
@@ -154,7 +161,7 @@ impl Session {
             }
             Err(Error::Rpc(error)) if error.message.contains(" is closing") => {
                 if let Some(closing) = self.closing.pending(thread_id) {
-                    wait_closed(closing).await?;
+                    let _ = wait_for_close(closing).await?;
                     self.client.call(resume()).await?
                 } else {
                     return Err(Error::Rpc(error));
@@ -176,7 +183,7 @@ impl Session {
             match closing.get(thread_id) {
                 Some(signal) => Err(signal.subscribe()),
                 None => {
-                    let signal = Arc::new(watch::channel(false).0);
+                    let signal = Arc::new(watch::channel(None).0);
                     closing.insert(thread_id.to_owned(), signal.clone());
                     Ok(signal)
                 }
@@ -184,30 +191,65 @@ impl Session {
         };
         let signal = match close {
             Ok(signal) => signal,
-            Err(pending) => return wait_closed(pending).await,
+            Err(pending) => return wait_for_close(pending).await?.map_err(Error::Rpc),
         };
-        let _remove = RemoveClose {
+        let mut unqueued = UnqueuedClose {
             table: &self.closing,
             thread_id,
-            signal: signal.clone(),
+            signal: Some(signal.clone()),
         };
-        let reply = self.client.call(Unsubscribe(thread_id)).await?;
-        match reply.status {
-            UnsubscribeStatus::NotLoaded | UnsubscribeStatus::NotSubscribed => {
-                self.closing.confirm_closed(thread_id);
-                Ok(())
+        let reply = self
+            .client
+            .begin_call(Unsubscribe {
+                thread_id: thread_id.to_owned(),
+            })
+            .await?;
+        unqueued.signal = None;
+
+        // The request is now on the wire queue. Process its reply even if
+        // the caller is cancelled while awaiting it.
+        let pending = signal.subscribe();
+        let closing = self.closing.clone();
+        let thread_id = thread_id.to_owned();
+        tokio::spawn(async move {
+            let result = reply.await;
+            match &result {
+                Ok(reply)
+                    if matches!(
+                        reply.status,
+                        UnsubscribeStatus::NotLoaded | UnsubscribeStatus::NotSubscribed
+                    ) =>
+                {
+                    if let Some(signal) = closing.take_if_current(&thread_id, &signal) {
+                        signal.send_replace(Some(Ok(())));
+                    }
+                }
+                Err(Error::Rpc(error)) => {
+                    if let Some(signal) = closing.take_if_current(&thread_id, &signal) {
+                        signal.send_replace(Some(Err(error.clone())));
+                    }
+                }
+                _ => {}
             }
-            UnsubscribeStatus::Unsubscribed => wait_closed(signal.subscribe()).await,
-        }
+            result
+        })
+        .await
+        .map_err(|_| Error::Closed)??;
+        // A close whose confirmation times out remains pending until the
+        // app-server emits thread/closed or the connection ends.
+        wait_for_close(pending).await?.map_err(Error::Rpc)
     }
 }
 
-async fn wait_closed(mut closing: watch::Receiver<bool>) -> Result<(), Error> {
-    tokio::time::timeout(CLOSE_TIMEOUT, closing.wait_for(|closed| *closed))
+async fn wait_for_close(mut closing: CloseWaiter) -> Result<CloseOutcome, Error> {
+    let outcome = tokio::time::timeout(CLOSE_TIMEOUT, closing.wait_for(Option::is_some))
         .await
         .map_err(|_| Error::ThreadCloseTimeout)?
-        .map(|_| ())
-        .map_err(|_| Error::Closed)
+        .map_err(|_| Error::Closed)?;
+    Ok(outcome
+        .as_ref()
+        .expect("a close outcome was published")
+        .clone())
 }
 
 fn archived(message: &str) -> bool {
