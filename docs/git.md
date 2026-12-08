@@ -2,7 +2,7 @@
 
 ## Commits in a pull request
 
-A pull request keeps the size of one feature, but its commits are split into logical steps, so a reviewer can read it one step at a time. Each commit builds and passes `cargo test`.
+A pull request keeps the size of one feature, up to the limit in [Size](#size), and its commits are split into logical steps, so a reviewer can read it one step at a time. Each commit builds and passes `cargo test`.
 
 A feature usually splits like this:
 
@@ -12,6 +12,15 @@ A feature usually splits like this:
 4. English and Korean text in the feature's `text.rs`, or in `crates/app/src/l10n.rs` for a view the app draws, when the UI step does not already carry it.
 
 Refactors, renames and moves go in their own commits, ahead of the change that needs them, so the behavior change is not buried among them. Fixes from review go in new commits; do not rewrite pushed history unless asked.
+
+## Size
+
+A pull request aims at 1,500 to 2,000 changed lines and stays under 3,000. `Cargo.lock` and recorded fixtures do not count. Each review, and each `@codex review` after a fix, reads the whole diff, so a large pull request costs its size again on every round. #330 (about 11,000 lines) was read four times.
+
+A feature larger than that becomes several pull requests, stacked, each on the last, and each opened without waiting for the one below it to pass CI or review:
+
+- Each one is a slice a reviewer can read on its own, with its own tests, and leaves `main` working when it merges.
+- New code that replaces old code can land dormant, behind an opt-in such as an environment variable the tests and harnesses set, so it is checked as it grows. A last, small pull request makes it the default and removes the old code.
 
 ## Opening and updating a pull request
 
