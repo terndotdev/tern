@@ -1,4 +1,4 @@
-//! Own mode's device support against upstream's, with devices turned off, so neither side
+//! Own mode's bridge and Rust device paths against upstream, with devices turned off so neither side
 //! installs a tool, starts a hub or reaches a simulator: the `device.*` answers and the device
 //! state stream, a settings write through `device.configure`, the hub proxy's refusals and its
 //! answer while no hub runs, and an archive whose cleanup releases the thread's devices.
@@ -93,6 +93,16 @@ fn script() -> Vec<(&'static str, &'static str, Value)> {
             "device.detail",
             json!({ "deviceId": "d" }),
         ),
+        (
+            "action while off",
+            "device.action",
+            json!({ "deviceId": "d", "type": "shake" }),
+        ),
+        (
+            "shutdown while off",
+            "device.shutdown",
+            json!({ "deviceId": "d", "platform": "android" }),
+        ),
     ]
 }
 
@@ -168,6 +178,16 @@ async fn cleanup_effects(db: &Path) -> Vec<(String, String)> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs an installed upstream checkout and Node"]
 async fn differential() {
+    compare(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an installed upstream checkout and Node"]
+async fn differential_rust() {
+    compare(true).await;
+}
+
+async fn compare(rust_devices: bool) {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "warn".to_owned()))
         .with_writer(std::io::stderr)
@@ -198,7 +218,6 @@ async fn differential() {
         "Success"
     );
     drop(socket);
-    tokio::time::sleep(Duration::from_secs(1)).await;
 
     let own_base = scratch.join("own");
     harness::copy_database(&upstream_db, &own_base.join("userdata"));
@@ -211,6 +230,11 @@ async fn differential() {
         std::fs::write(own_base.join("userdata/settings.json"), settings).unwrap();
     }
     let (own, own_address) = start_own(&own_base).await;
+    if rust_devices {
+        own.turns.attach_device_service(std::sync::Arc::new(
+            tern_server_devices::DeviceService::local(own.settings.clone()),
+        ));
+    }
     own.attach_bridge(bridge_command(&node, &checkout, &scratch));
     let own_port: u16 = own_address
         .trim_start_matches("ws://127.0.0.1:")
@@ -244,8 +268,9 @@ async fn differential() {
         }
     }
 
-    // The state stream's first element is the state the calls left.
-    let mut first = Vec::new();
+    // The first element is the state the calls left. The next configuration reaches the
+    // existing subscription and advances its revision.
+    let mut snapshots = Vec::new();
     for socket in [&mut upstream_socket, &mut own_socket] {
         start_stream(socket, 50, "subscribeDeviceState", &json!({})).await;
         let mut streamed = Streamed {
@@ -260,16 +285,40 @@ async fn differential() {
             Duration::from_secs(20),
         )
         .await;
-        first.push(comparable(
-            &streamed.items.first().cloned().unwrap_or(Value::Null),
-            &roots,
-        ));
+        let first = streamed
+            .items
+            .first()
+            .expect("initial device state")
+            .clone();
+        let updated = call_beside(
+            socket,
+            51,
+            "device.configure",
+            &json!({ "agentAccessEnabled": false }),
+            50,
+            &mut streamed,
+        )
+        .await;
+        assert_eq!(updated["_tag"], "Success");
+        if streamed.items.len() < 2 {
+            collect(
+                socket,
+                50,
+                &mut streamed,
+                |items| items.len() >= 2,
+                Duration::from_secs(20),
+            )
+            .await;
+        }
+        let next = &streamed.items[1];
+        assert!(next["revision"].as_u64() > first["revision"].as_u64());
+        assert_eq!(next["agentAccessEnabled"], false);
+        snapshots.push([comparable(&first, &roots), comparable(next, &roots)]);
     }
-    assert_ne!(first[0], Value::Null, "upstream streams the device state");
-    if first[0] != first[1] {
+    if snapshots[0] != snapshots[1] {
         differences.push(format!(
-            "subscribeDeviceState:\n  upstream {}\n  own      {}",
-            first[0], first[1]
+            "subscribeDeviceState:\n  upstream {:?}\n  own      {:?}",
+            snapshots[0], snapshots[1],
         ));
     }
 
