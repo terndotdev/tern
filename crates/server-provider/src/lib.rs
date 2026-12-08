@@ -8,25 +8,31 @@
 //! - [`ids`]: the id allocator (`IdAllocator.ts`), so every adapter names its rows as upstream's
 //!   does.
 //! - [`runtime_requests`]: the questions and approvals a session waits on.
+//! - [`mcp_sessions`]: what an adapter reads of a thread's prepared MCP session.
 //! - What every Rust adapter shares, ported from upstream's `shared` and `provider-core`
 //!   packages: [`tool_activity`], [`t3_mcp_tools`], [`text_diff`] (jsdiff's patches),
-//!   [`tool_output`], [`grep_output`], [`media_preview`], [`mcp_tool_presentation`] and
-//!   [`failure`] (a provider failure and its turn items); [`js`] reads strings as JavaScript does.
+//!   [`tool_output`], [`grep_output`], [`media_preview`], [`mcp_tool_presentation`],
+//!   [`failure`] (a provider failure and its turn items), [`instructions`],
+//!   [`selection_transition`] and [`attachment_prompt`]; [`js`] reads strings as JavaScript does.
 //! - [`registry`]: which adapter runs each instance; [`bridge`]: the adapter that reaches
 //!   upstream's adapters in the bridge.
 
 pub mod adapter;
+pub mod attachment_prompt;
 pub mod bridge;
 pub mod error;
 pub mod event;
 pub mod failure;
 pub mod grep_output;
 pub mod ids;
+pub mod instructions;
 pub mod js;
+pub mod mcp_sessions;
 pub mod mcp_tool_presentation;
 pub mod media_preview;
 pub mod registry;
 pub mod runtime_requests;
+pub mod selection_transition;
 pub mod t3_mcp_tools;
 pub mod text_diff;
 pub mod tool_activity;
