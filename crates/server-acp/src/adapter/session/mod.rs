@@ -72,6 +72,9 @@ mod watchdog_tests;
 #[cfg(test)]
 mod hook_tests;
 
+#[cfg(test)]
+mod request_hook_tests;
+
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use serde_json::{Map, Value, json};
@@ -182,6 +185,16 @@ impl Session {
 
     pub(crate) fn thread_id(&self) -> &str {
         self.input["threadId"].as_str().unwrap_or_default()
+    }
+
+    /// `clientPolicyContext`'s folder: the running turn's, or the latest policy's.
+    pub(crate) fn policy_cwd(&self) -> Option<String> {
+        let state = self.lock();
+        let policy = state
+            .active_turn
+            .as_ref()
+            .map_or(&state.latest_runtime_policy, |turn| turn.runtime_policy());
+        policy["cwd"].as_str().map(str::to_owned)
     }
 
     pub(crate) fn cwd(&self) -> String {

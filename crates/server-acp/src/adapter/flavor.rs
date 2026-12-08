@@ -7,12 +7,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::capabilities::acp_provider_capabilities;
 use super::host::AttachmentPath;
+use crate::elicitation::{ElicitationQuestionForm, UserInputQuestion};
 use crate::model::AcpToolCallState;
-use crate::runtime::RuntimeEvent;
+use crate::policy::{AcpPermissionDisposition, AcpRuntimePolicy, acp_permission_disposition};
+use crate::rpc::AcpError;
+use crate::runtime::{AcpRuntime, RuntimeEvent, StartResult};
 
 /// A subagent's status (`AcpAdapterV2SubagentUpdate["status"]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -336,7 +339,92 @@ pub(crate) trait Flavor: Send + Sync + 'static {
 
     /// `onSessionEvent`: every runtime event of the current agent, with the session's folder.
     fn on_session_event(&self, _event: &RuntimeEvent, _cwd: &str) {}
+
+    /// Whether the flavor has `applyModelSelection` at all; the session then checks no model
+    /// against what the agent advertises.
+    fn applies_model_selection(&self) -> bool {
+        false
+    }
+
+    /// `applyModelSelection`: the flavor sets the selection's model itself, and answers the
+    /// model it applied.
+    fn apply_model_selection(
+        &self,
+        _runtime: AcpRuntime,
+        _setup: StartResult,
+        _selection: Value,
+    ) -> BoxFuture<'static, Result<Option<String>, AcpError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// `sessionModeForPolicy`: the agent's mode for the thread's runtime policy, set before the
+    /// mode the user picked.
+    fn session_mode_for_policy(&self, _policy: &Value) -> Option<String> {
+        None
+    }
+
+    /// Whether the flavor has `runtimeModeForSessionMode` at all: its modes are permission
+    /// levels.
+    fn maps_session_modes(&self) -> bool {
+        false
+    }
+
+    /// `runtimeModeForSessionMode`: the runtime mode an agent's mode grants. A picked mode it
+    /// does not place within the thread's runtime mode is not applied.
+    fn runtime_mode_for_session_mode(&self, _mode_id: &str) -> Option<&'static str> {
+        None
+    }
+
+    /// Whether the flavor has `clientFileSystem.readTextFile`: the agent may ask tern to read
+    /// a file.
+    fn reads_text_files(&self) -> bool {
+        false
+    }
+
+    /// `clientFileSystem.readTextFile`, with the session's folder.
+    fn read_text_file(
+        &self,
+        _request: Value,
+        _cwd: Option<String>,
+    ) -> BoxFuture<'static, Result<Value, AcpError>> {
+        Box::pin(async { Err(AcpError::method_not_found("fs/read_text_file")) })
+    }
+
+    /// `permissionDisposition`: whether a permission request is allowed, asked or denied.
+    fn permission_disposition(
+        &self,
+        policy: &AcpRuntimePolicy,
+        request: &Value,
+    ) -> AcpPermissionDisposition {
+        acp_permission_disposition(policy, request)
+    }
+
+    /// `approvalOptions`: the choices an approval card offers; `None` for the default ones.
+    fn approval_options(&self, _request: &Value) -> Option<Vec<Value>> {
+        None
+    }
+
+    /// `extractPermissionQuestion`: a permission request that is a question for the user.
+    fn extract_permission_question(&self, _request: &Value) -> Option<PermissionQuestion> {
+        None
+    }
+
+    /// `extractElicitationForm`: the flavor's own form for an elicitation, which the session
+    /// bounds by the schema's `required` list.
+    fn extract_elicitation_form(&self, _request: &Value) -> Option<ElicitationQuestionForm> {
+        None
+    }
 }
+
+/// `extractPermissionQuestion`'s answer: the question, and the permission response the user's
+/// answers make (`None` cancels).
+pub(crate) struct PermissionQuestion {
+    pub question: UserInputQuestion,
+    pub respond: PermissionRespond,
+}
+
+/// What answers a permission question: the permission response for the user's answers.
+pub(crate) type PermissionRespond = Box<dyn Fn(&Map<String, Value>) -> Option<Value> + Send + Sync>;
 
 /// `deferMcpTools`'s modes (`McpToolExposureMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

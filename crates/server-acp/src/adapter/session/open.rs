@@ -128,7 +128,7 @@ impl Session {
             resume_session_id: resume.map(str::to_owned),
             interrupt_prompt_on_cancel: Some(false),
             client_capabilities: json!({
-                "fs": { "readTextFile": false, "writeTextFile": false },
+                "fs": { "readTextFile": self.flavor.reads_text_files(), "writeTextFile": false },
                 "terminal": false,
                 "elicitation": { "form": {} },
             }),

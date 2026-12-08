@@ -11,15 +11,16 @@ use tokio::sync::oneshot;
 
 use super::state::{PendingAnswer, PendingRequest, State};
 use super::{DRIVER, NativeIds, Session, native_ref, now};
+use crate::adapter::flavor::{PermissionQuestion, PermissionRespond};
 use crate::adapter::schema::object;
-use crate::elicitation::{ElicitationForm, parse_elicitation_form};
+use crate::elicitation::{ElicitationQuestionForm, parse_elicitation_form, with_optional_choices};
 use crate::model::{
     parse_permission_request, with_tracked_changed_paths, with_tracked_permission_tool_call,
     with_unknown_changed_paths,
 };
 use crate::policy::{
     AcpApprovalGrantInput, AcpApprovalScope, AcpPermissionDisposition, AcpRuntimePolicy,
-    AcpWorkspace, acp_mcp_tool_approval_elicitation_disposition, acp_permission_disposition,
+    AcpWorkspace, acp_mcp_tool_approval_elicitation_disposition,
 };
 use crate::rpc::AcpError;
 
@@ -84,6 +85,23 @@ enum Admission<T> {
     Wait(T),
 }
 
+/// What a permission request waits on.
+enum PermissionWait {
+    /// An approval card: its decision.
+    Approval {
+        receiver: oneshot::Receiver<String>,
+        request_id: String,
+        turn_key: String,
+        params: Value,
+    },
+    /// A question the flavor found in it: the user's answers, and the response they make.
+    Question {
+        receiver: oneshot::Receiver<Option<Value>>,
+        request_id: String,
+        respond: PermissionRespond,
+    },
+}
+
 fn no_turn() -> AcpError {
     AcpError::transport("ACP agent requested input without an active turn")
 }
@@ -117,12 +135,34 @@ impl Session {
             Some(false) => return cancelled(),
             Some(true) => {}
         }
-        let (receiver, request_id, turn_key, params) =
-            match self.admit_permission(generation, &transport_request_id, &params) {
-                Admission::Stale => return never().await,
-                Admission::Answer(answer) => return answer,
-                Admission::Wait(waiting) => waiting,
-            };
+        let waiting = match self.admit_permission(generation, &transport_request_id, &params) {
+            Admission::Stale => return never().await,
+            Admission::Answer(answer) => return answer,
+            Admission::Wait(waiting) => waiting,
+        };
+        let (receiver, request_id, turn_key, params) = match waiting {
+            PermissionWait::Approval {
+                receiver,
+                request_id,
+                turn_key,
+                params,
+            } => (receiver, request_id, turn_key, params),
+            PermissionWait::Question {
+                receiver,
+                request_id,
+                respond,
+            } => {
+                let answers = receiver.await.unwrap_or(None);
+                if self.take_answered(generation, &request_id) {
+                    return never().await;
+                }
+                let response = answers
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .and_then(&respond);
+                return response.map_or_else(cancelled, Ok);
+            }
+        };
         let decision = receiver.await.unwrap_or_else(|_| "cancel".to_owned());
         match self.settle_permission(generation, &request_id, &turn_key, &params, &decision) {
             Some(answer) => Ok(answer),
@@ -136,7 +176,7 @@ impl Session {
         generation: u64,
         transport_request_id: &str,
         params: &Value,
-    ) -> Admission<(oneshot::Receiver<String>, String, String, Value)> {
+    ) -> Admission<PermissionWait> {
         let mut state = self.lock();
         if state.generation != generation {
             return Admission::Stale;
@@ -147,20 +187,30 @@ impl Session {
             .to_owned();
         let session_id = params["sessionId"].as_str().unwrap_or_default();
         let root = state.active_session_id.as_deref() == Some(session_id);
+        let known = state
+            .active_turn
+            .as_ref()
+            .filter(|_| root)
+            .and_then(|turn| turn.tools.get(&tool_call_id).cloned());
+        let params = with_tracked_permission_tool_call(params, known.as_ref());
+        if let Some(question) = self.flavor.extract_permission_question(&params) {
+            return self.ask_permission_question(
+                &mut state,
+                generation,
+                transport_request_id,
+                &format!("{session_id}:question:{tool_call_id}"),
+                &tool_call_id,
+                question,
+            );
+        }
         let Some(turn) = state.active_turn.as_ref() else {
             return Admission::Answer(Err(AcpError::transport(format!(
                 "Failed to handle an ACP permission request: {}",
                 no_turn()
             ))));
         };
-        let known = if root {
-            turn.tools.get(&tool_call_id).cloned()
-        } else {
-            None
-        };
         let turn_key = turn.provider_turn_id.clone();
         let policy = runtime_policy(turn.runtime_policy());
-        let params = with_tracked_permission_tool_call(params, known.as_ref());
         let mut policy_params = params.clone();
         if params["toolCall"]["kind"].is_null()
             && let Some(kind) = known.as_ref().and_then(|tool| tool.kind.clone())
@@ -173,7 +223,7 @@ impl Session {
             known
         };
         let policy_request = with_tracked_changed_paths(&policy_params, tracked.as_ref());
-        match acp_permission_disposition(&policy, &policy_request) {
+        match self.flavor.permission_disposition(&policy, &policy_request) {
             AcpPermissionDisposition::Allow => {
                 let option = select_permission_option(&params, "accept")
                     .or_else(|| select_permission_option(&params, "acceptForSession"));
@@ -194,9 +244,56 @@ impl Session {
                     transport_request_id,
                     PendingAnswer::Approval(answer),
                 );
-                Admission::Wait((receiver, request_id, turn_key, params))
+                Admission::Wait(PermissionWait::Approval {
+                    receiver,
+                    request_id,
+                    turn_key,
+                    params,
+                })
             }
         }
+    }
+
+    /// A permission request the flavor reads as a question: a question card, whose answers
+    /// make the permission response.
+    fn ask_permission_question(
+        &self,
+        state: &mut State,
+        generation: u64,
+        transport_request_id: &str,
+        native_item_id: &str,
+        native_request_id: &str,
+        question: PermissionQuestion,
+    ) -> Admission<PermissionWait> {
+        if state.active_turn.is_none() {
+            return Admission::Answer(Err(AcpError::transport(format!(
+                "Failed to handle ACP user input request: {}",
+                no_turn()
+            ))));
+        }
+        let questions = serde_json::to_value([&question.question]).unwrap_or_default();
+        let (answer, receiver) = oneshot::channel();
+        let request_id = self.begin_user_input_request(
+            state,
+            native_item_id,
+            native_request_id,
+            questions,
+            generation,
+            transport_request_id,
+            PendingAnswer::UserInput(answer),
+        );
+        Admission::Wait(PermissionWait::Question {
+            receiver,
+            request_id,
+            respond: question.respond,
+        })
+    }
+
+    /// Forgets an answered request; true when its runtime was replaced, which never answers.
+    fn take_answered(&self, generation: u64, request_id: &str) -> bool {
+        let mut state = self.lock();
+        state.pending_requests.remove(request_id);
+        state.generation != generation
     }
 
     /// The answer to a decided approval; `None` for a runtime that was replaced.
@@ -213,6 +310,18 @@ impl Session {
             return None;
         }
         state.pending_requests.remove(request_id);
+        // A card that never offered "this session" cannot be answered with it.
+        let decision = match self.flavor.approval_options(params) {
+            Some(offered)
+                if decision == "acceptForSession"
+                    && !offered
+                        .iter()
+                        .any(|option| option["decision"] == "acceptForSession") =>
+            {
+                "accept"
+            }
+            _ => decision,
+        };
         if decision == "accept" || decision == "acceptForSession" {
             let kind = parse_permission_request(params).kind;
             state.policy_grants.record_approval(AcpApprovalGrantInput {
@@ -303,6 +412,9 @@ impl Session {
         if let Some(detail) = parsed.detail {
             turn_item.insert("prompt".into(), json!(detail));
         }
+        if let Some(options) = self.flavor.approval_options(params) {
+            turn_item.insert("options".into(), json!(options));
+        }
         let thread_id = turn.thread_id().to_owned();
         self.register_acknowledgement(state, generation, transport_request_id);
         self.open_request(
@@ -380,20 +492,12 @@ impl Session {
                 Admission::Wait(waiting) => waiting,
             };
         let answers = receiver.await.unwrap_or(None);
-        let stale = {
-            let mut state = self.lock();
-            state.pending_requests.remove(&request_id);
-            state.generation != generation
-        };
-        if stale {
+        if self.take_answered(generation, &request_id) {
             return never().await;
         }
         Ok(match answers.as_ref().and_then(Value::as_object) {
             None => json!({ "action": "cancel" }),
-            Some(answers) => match form.content(answers) {
-                None => json!({ "action": "cancel" }),
-                Some(content) => json!({ "action": "accept", "content": content }),
-            },
+            Some(answers) => (form.respond)(answers),
         })
     }
 
@@ -403,7 +507,11 @@ impl Session {
         generation: u64,
         transport_request_id: &str,
         params: &Value,
-    ) -> Admission<(oneshot::Receiver<Option<Value>>, String, ElicitationForm)> {
+    ) -> Admission<(
+        oneshot::Receiver<Option<Value>>,
+        String,
+        ElicitationQuestionForm,
+    )> {
         let form_mode = params["mode"] == "form";
         if form_mode
             && (params["_meta"]["codex_approval_kind"] == "mcp_tool_call"
@@ -446,12 +554,24 @@ impl Session {
         if !form_mode || params.get("requestedSchema").is_none() {
             return decline();
         }
-        let allow_other = params["_meta"]["cognition.ai/allowOther"] == true;
-        let message = params["message"].as_str().unwrap_or_default();
-        let Some(form) =
-            parse_elicitation_form(params.get("requestedSchema"), message, allow_other)
-        else {
-            return decline();
+        let form = match self.flavor.extract_elicitation_form(params) {
+            Some(native) => with_optional_choices(native, params.get("requestedSchema")),
+            None => {
+                let allow_other = params["_meta"]["cognition.ai/allowOther"] == true;
+                let message = params["message"].as_str().unwrap_or_default();
+                let Some(parsed) =
+                    parse_elicitation_form(params.get("requestedSchema"), message, allow_other)
+                else {
+                    return decline();
+                };
+                ElicitationQuestionForm {
+                    questions: parsed.questions.clone(),
+                    respond: Box::new(move |answers| match parsed.content(answers) {
+                        None => json!({ "action": "cancel" }),
+                        Some(content) => json!({ "action": "accept", "content": content }),
+                    }),
+                }
+            }
         };
         let scope = match params.get("sessionId").and_then(Value::as_str) {
             Some(session_id) => session_id.to_owned(),
@@ -478,6 +598,7 @@ impl Session {
         let request_id = self.begin_user_input_request(
             &mut state,
             &native_request_id,
+            &native_request_id,
             questions,
             generation,
             transport_request_id,
@@ -486,10 +607,13 @@ impl Session {
         Admission::Wait((receiver, request_id, form))
     }
 
-    /// `beginUserInputRequest`.
+    /// `beginUserInputRequest`: the card is the item `native_item_id`, and the request the
+    /// agent's `native_request_id`.
+    #[allow(clippy::too_many_arguments)]
     fn begin_user_input_request(
         &self,
         state: &mut State,
+        native_item_id: &str,
         native_request_id: &str,
         questions: Value,
         generation: u64,
@@ -507,9 +631,9 @@ impl Session {
             Some(native_request_id),
         );
         let now = now();
-        let node_id = ids.node(native_request_id);
-        let reference = native_ref(native_request_id, "weak");
-        let ordinal = turn.item_ordinal(native_request_id);
+        let node_id = ids.node(native_item_id);
+        let reference = native_ref(native_item_id, "weak");
+        let ordinal = turn.item_ordinal(native_item_id);
         let runtime_request = object(json!({
             "id": request_id,
             "nodeId": node_id,
@@ -530,7 +654,7 @@ impl Session {
             &now,
         );
         let turn_item = object(json!({
-            "id": ids.turn_item(native_request_id),
+            "id": ids.turn_item(native_item_id),
             "threadId": turn.thread_id(),
             "runId": turn.run_id(),
             "nodeId": node_id,
