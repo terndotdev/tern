@@ -9,8 +9,7 @@
 //! The socket belongs to the session that opened it, and closes when that session is revoked
 //! or expires, as upstream's `awaitInvalidation` closes it.
 
-use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,6 +28,8 @@ use crate::auth::Verified;
 use crate::envelope::{self, RequestKey};
 use crate::orchestration::shell::stream;
 use crate::reads::{Outcome as ReadOutcome, Read};
+
+mod terminal;
 
 const QUEUE: usize = 64;
 
@@ -566,82 +567,35 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             })
             .await;
         }
-        "terminal.open" | "terminal.write" | "terminal.resize" | "terminal.clear"
-        | "terminal.close" => {
+        "terminal.open"
+        | "terminal.write"
+        | "terminal.resize"
+        | "terminal.clear"
+        | "terminal.close"
+        | "preview.stopLocalServer" => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
             start(socket, id, None, |socket, id, _| async move {
-                call_terminal(&socket, &id, &method, input).await;
+                terminal::call(&socket, &id, &method, input).await;
             })
             .await;
         }
-        "preview.stopLocalServer" => {
+        "terminal.attach"
+        | "terminal.observe"
+        | "subscribeTerminalMetadata"
+        | "subscribeDiscoveredLocalServers" => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
-            start(socket, id, None, |socket, id, _| async move {
-                call_stop_local_server(&socket, &id, input).await;
-            })
-            .await;
-        }
-        "terminal.attach" => {
-            let input: Option<Value> =
-                payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
+            let method = tag.to_owned();
             let (acks, received) = mpsc::unbounded_channel();
             start(
                 socket,
                 id,
                 Some((acks, received)),
                 |socket, id, acks| async move {
-                    stream_terminal_attach(&socket, &id, input, acks.expect("a stream has acks"))
-                        .await;
-                },
-            )
-            .await;
-        }
-        "terminal.observe" => {
-            let input: Option<Value> =
-                payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
-            let (acks, received) = mpsc::unbounded_channel();
-            start(
-                socket,
-                id,
-                Some((acks, received)),
-                |socket, id, acks| async move {
-                    stream_terminal_observe(&socket, &id, input, acks.expect("a stream has acks"))
-                        .await;
-                },
-            )
-            .await;
-        }
-        "subscribeTerminalMetadata" => {
-            let (acks, received) = mpsc::unbounded_channel();
-            start(
-                socket,
-                id,
-                Some((acks, received)),
-                |socket, id, acks| async move {
-                    stream_terminal_metadata(&socket, &id, acks.expect("a stream has acks")).await;
-                },
-            )
-            .await;
-        }
-        "subscribeDiscoveredLocalServers" => {
-            let input: Option<Value> =
-                payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
-            let (acks, received) = mpsc::unbounded_channel();
-            start(
-                socket,
-                id,
-                Some((acks, received)),
-                |socket, id, acks| async move {
-                    stream_discovered_local_servers(
-                        &socket,
-                        &id,
-                        input,
-                        acks.expect("a stream has acks"),
-                    )
-                    .await;
+                    let acks = acks.expect("a stream has acks");
+                    terminal::stream(&socket, &id, &method, input, acks).await;
                 },
             )
             .await;
@@ -1150,470 +1104,6 @@ fn probe(now: Timestamp) -> Value {
     serde_json::json!({ "serverTime": now.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string() })
 }
 
-fn terminal_viewer_id(socket: &Socket) -> String {
-    format!("own:{}", socket.caller.rpc_client_id)
-}
-
-async fn finish_terminal_error(
-    socket: &Socket,
-    id: &RequestKey,
-    error: terminals::manager::TerminalError,
-) {
-    match error {
-        terminals::manager::TerminalError::Defect(defect) => {
-            socket.finish_defect(id, &defect).await;
-        }
-        other => socket.finish(id, Err(other.to_wire_json())).await,
-    }
-}
-
-async fn prepare_terminal_worktree(
-    own: &Own,
-    thread_id: &str,
-    cwd: Option<&str>,
-    worktree_path: &mut Option<String>,
-) {
-    let db = own.db.clone();
-    let thread = thread_id.to_owned();
-    let Ok(Ok(Some(wt))) =
-        tokio::task::spawn_blocking(move || super::thread_worktree(&db, &thread)).await
-    else {
-        return;
-    };
-    let candidate = cwd.unwrap_or(&wt);
-    let resolved = if Path::new(candidate).is_absolute() {
-        candidate.to_owned()
-    } else {
-        own.cwd.join(candidate).to_string_lossy().into_owned()
-    };
-    if tern_server_files::node::is_within_root(&resolved, &wt) {
-        *worktree_path = Some(wt);
-    }
-}
-
-async fn call_terminal(socket: &Socket, id: &RequestKey, method: &str, input: Option<Value>) {
-    let viewer = terminal_viewer_id(socket);
-    match method {
-        "terminal.open" => match terminals::manager::decode_open_input(input.as_ref()) {
-            Ok(mut open) => {
-                prepare_terminal_worktree(
-                    &socket.own,
-                    &open.thread_id,
-                    Some(&open.cwd),
-                    &mut open.worktree_path,
-                )
-                .await;
-                match socket.own.terminals.open(open).await {
-                    Ok(snapshot) => socket.finish(id, Ok(snapshot)).await,
-                    Err(error) => finish_terminal_error(socket, id, error).await,
-                }
-            }
-            Err(error) => finish_terminal_error(socket, id, error).await,
-        },
-        "terminal.write" => match terminals::manager::decode_write_input(input.as_ref()) {
-            Ok(write) => match socket.own.terminals.write(write, Some(&viewer)).await {
-                Ok(()) => socket.finish(id, Ok(Value::Null)).await,
-                Err(error) => finish_terminal_error(socket, id, error).await,
-            },
-            Err(error) => finish_terminal_error(socket, id, error).await,
-        },
-        "terminal.resize" => match terminals::manager::decode_resize_input(input.as_ref()) {
-            Ok(resize) => match socket.own.terminals.resize(resize, Some(&viewer)).await {
-                Ok(()) => socket.finish(id, Ok(Value::Null)).await,
-                Err(error) => finish_terminal_error(socket, id, error).await,
-            },
-            Err(error) => finish_terminal_error(socket, id, error).await,
-        },
-        "terminal.clear" => match terminals::manager::decode_clear_input(input.as_ref()) {
-            Ok(clear) => match socket.own.terminals.clear(clear).await {
-                Ok(()) => socket.finish(id, Ok(Value::Null)).await,
-                Err(error) => finish_terminal_error(socket, id, error).await,
-            },
-            Err(error) => finish_terminal_error(socket, id, error).await,
-        },
-        "terminal.close" => match terminals::manager::decode_close_input(input.as_ref()) {
-            Ok(close) => match socket.own.terminals.close(close).await {
-                Ok(()) => socket.finish(id, Ok(Value::Null)).await,
-                Err(error) => finish_terminal_error(socket, id, error).await,
-            },
-            Err(error) => finish_terminal_error(socket, id, error).await,
-        },
-        _ => {}
-    }
-}
-
-async fn call_stop_local_server(socket: &Socket, id: &RequestKey, input: Option<Value>) {
-    let parsed = input.as_ref().and_then(|v| {
-        let obj = v.as_object()?;
-        let pid = obj.get("pid")?.as_u64()?;
-        let port = obj.get("port")?.as_u64()?;
-        let pid = u32::try_from(pid).ok().filter(|&p| p > 0)?;
-        let port = u16::try_from(port).ok().filter(|&p| p > 0)?;
-        Some((pid, port))
-    });
-    let Some((pid, port)) = parsed else {
-        socket
-            .finish_defect(
-                id,
-                "preview.stopLocalServer payload does not match its schema",
-            )
-            .await;
-        return;
-    };
-    match socket.own.ports.stop_server(pid, port).await {
-        Ok(()) => socket.finish(id, Ok(Value::Null)).await,
-        Err(error) => socket.finish(id, Err(error.to_wire_json())).await,
-    }
-}
-
-const TERMINAL_MAX_PENDING_CHUNKS: usize = 8;
-const TERMINAL_MAX_PENDING_BYTES: usize = 64 * 1024;
-const TERMINAL_MAX_QUEUED_BYTES: usize = 8 * 1024 * 1024;
-const TERMINAL_EVENT_OVERHEAD: usize = 128;
-const TERMINAL_OUTPUT_COALESCE: Duration = Duration::from_millis(2);
-
-fn terminal_event_size(event: &Value) -> usize {
-    let str_len = |key: &str| event.get(key).and_then(Value::as_str).map_or(0, str::len);
-    let base = TERMINAL_EVENT_OVERHEAD + str_len("threadId") + str_len("terminalId");
-    match event.get("type").and_then(Value::as_str) {
-        Some("output") => base + str_len("data"),
-        Some("error") => base + str_len("message"),
-        Some("activity") => base + str_len("label"),
-        Some("cleared") => base + str_len("pendingControlSequence"),
-        _ => {
-            if let Some(snap) = event.get("snapshot").and_then(Value::as_object) {
-                let s = |key: &str| snap.get(key).and_then(Value::as_str).map_or(0, str::len);
-                base + s("threadId")
-                    + s("terminalId")
-                    + s("history")
-                    + s("cwd")
-                    + s("worktreePath")
-                    + s("label")
-            } else {
-                base
-            }
-        }
-    }
-}
-
-fn terminal_window_full(in_flight: &VecDeque<usize>, in_flight_bytes: usize) -> bool {
-    in_flight.len() >= TERMINAL_MAX_PENDING_CHUNKS || in_flight_bytes >= TERMINAL_MAX_PENDING_BYTES
-}
-
-async fn stream_terminal_attach(
-    socket: &Socket,
-    id: &RequestKey,
-    input: Option<Value>,
-    acks: mpsc::UnboundedReceiver<()>,
-) {
-    let mut attach = match terminals::manager::decode_attach_input(input.as_ref()) {
-        Ok(attach) => attach,
-        Err(error) => return finish_terminal_error(socket, id, error).await,
-    };
-    prepare_terminal_worktree(
-        &socket.own,
-        &attach.thread_id,
-        attach.cwd.as_deref(),
-        &mut attach.worktree_path,
-    )
-    .await;
-    let thread_id = attach.thread_id.clone();
-    let terminal_id = attach.terminal_id.clone();
-    let supports_seq = attach.supports_snapshot_sequence_state;
-    let viewer = terminal_viewer_id(socket);
-    match socket.own.terminals.attach_stream(attach, &viewer).await {
-        Ok(stream) => {
-            pump_terminal_stream(
-                socket,
-                id,
-                stream,
-                acks,
-                &thread_id,
-                &terminal_id,
-                supports_seq,
-            )
-            .await
-        }
-        Err(error) => finish_terminal_error(socket, id, error).await,
-    }
-}
-
-async fn stream_terminal_observe(
-    socket: &Socket,
-    id: &RequestKey,
-    input: Option<Value>,
-    acks: mpsc::UnboundedReceiver<()>,
-) {
-    let observe = match terminals::manager::decode_observe_input(input.as_ref()) {
-        Ok(observe) => observe,
-        Err(error) => return finish_terminal_error(socket, id, error).await,
-    };
-    let thread_id = observe.thread_id.clone();
-    let terminal_id = observe.terminal_id.clone();
-    let supports_seq = observe.supports_snapshot_sequence_state;
-    match socket.own.terminals.observe_stream(observe).await {
-        Ok(stream) => {
-            pump_terminal_stream(
-                socket,
-                id,
-                stream,
-                acks,
-                &thread_id,
-                &terminal_id,
-                supports_seq,
-            )
-            .await
-        }
-        Err(error) => finish_terminal_error(socket, id, error).await,
-    }
-}
-
-async fn pump_terminal_stream(
-    socket: &Socket,
-    id: &RequestKey,
-    mut stream: terminals::manager::AttachStream,
-    mut acks: mpsc::UnboundedReceiver<()>,
-    thread_id: &str,
-    terminal_id: &str,
-    supports_seq: bool,
-) {
-    let mut in_flight: VecDeque<usize> = VecDeque::new();
-    let mut in_flight_bytes: usize = 0;
-
-    let initial = std::mem::replace(&mut stream.initial, Value::Null);
-    let initial_size = TERMINAL_EVENT_OVERHEAD + terminal_event_size(&initial);
-    socket.send(envelope::chunk(id, &[initial])).await;
-    in_flight.push_back(initial_size);
-    in_flight_bytes += initial_size;
-
-    let mut pending: VecDeque<(Value, usize)> = VecDeque::new();
-    let mut queued_bytes: usize = 0;
-    let mut lifecycle_count: usize = 0;
-    let mut stream_ended = false;
-    let mut resync_floor: Option<u64> = None;
-    let mut last_send = tokio::time::Instant::now() - TERMINAL_OUTPUT_COALESCE;
-
-    loop {
-        while let Ok(()) = acks.try_recv() {
-            if let Some(sz) = in_flight.pop_front() {
-                in_flight_bytes = in_flight_bytes.saturating_sub(sz);
-            }
-        }
-
-        if stream_ended && pending.is_empty() {
-            socket.finish(id, Ok(Value::Null)).await;
-            return;
-        }
-
-        let urgent = lifecycle_count > 0 || queued_bytes >= TERMINAL_MAX_PENDING_BYTES;
-        if !pending.is_empty() && !terminal_window_full(&in_flight, in_flight_bytes) {
-            let now = tokio::time::Instant::now();
-            if now.saturating_duration_since(last_send) >= TERMINAL_OUTPUT_COALESCE
-                || urgent
-                || stream_ended
-            {
-                let mut batch = Vec::new();
-                let mut batch_bytes = TERMINAL_EVENT_OVERHEAD;
-                if let Some((ev, sz)) = pending.pop_front() {
-                    queued_bytes = queued_bytes.saturating_sub(sz);
-                    if ev.get("type").and_then(Value::as_str) != Some("output") {
-                        lifecycle_count = lifecycle_count.saturating_sub(1);
-                    }
-                    batch_bytes += sz;
-                    batch.push(ev);
-                }
-                while let Some((_, next_sz)) = pending.front() {
-                    if batch_bytes + *next_sz > TERMINAL_MAX_PENDING_BYTES {
-                        break;
-                    }
-                    let (ev, sz) = pending.pop_front().expect("checked front");
-                    queued_bytes = queued_bytes.saturating_sub(sz);
-                    if ev.get("type").and_then(Value::as_str) != Some("output") {
-                        lifecycle_count = lifecycle_count.saturating_sub(1);
-                    }
-                    batch_bytes += sz;
-                    batch.push(ev);
-                }
-                socket.send(envelope::chunk(id, &batch)).await;
-                in_flight.push_back(batch_bytes);
-                in_flight_bytes += batch_bytes;
-                last_send = tokio::time::Instant::now();
-                continue;
-            }
-        }
-
-        let wait_coalesce = !pending.is_empty()
-            && !terminal_window_full(&in_flight, in_flight_bytes)
-            && !urgent
-            && !stream_ended;
-        let deadline = last_send + TERMINAL_OUTPUT_COALESCE;
-
-        tokio::select! {
-            ack = acks.recv() => {
-                let Some(()) = ack else {
-                    return;
-                };
-                if let Some(sz) = in_flight.pop_front() {
-                    in_flight_bytes = in_flight_bytes.saturating_sub(sz);
-                }
-            }
-            _ = tokio::time::sleep_until(deadline), if wait_coalesce => {}
-            ev = stream.receiver.recv(), if !stream_ended => {
-                match ev {
-                    Some(first) => {
-                        let mut push_event = |event: Value| {
-                            if !should_keep_after_resync(&mut resync_floor, &event) {
-                                return;
-                            }
-                            let sz = terminal_event_size(&event);
-                            if event.get("type").and_then(Value::as_str) != Some("output") {
-                                lifecycle_count += 1;
-                            }
-                            queued_bytes += sz;
-                            pending.push_back((event, sz));
-                            let front_sz = pending.front().map_or(0, |(_, s)| *s);
-                            if queued_bytes.saturating_sub(front_sz) > TERMINAL_MAX_QUEUED_BYTES {
-                                pending.clear();
-                                queued_bytes = 0;
-                                lifecycle_count = 0;
-                                let snap = socket.own.terminals.resync_snapshot(
-                                    thread_id,
-                                    terminal_id,
-                                    supports_seq,
-                                );
-                                resync_floor = snap
-                                    .get("snapshot")
-                                    .and_then(|s| s.get("sequence"))
-                                    .and_then(Value::as_u64);
-                                let snap_sz = terminal_event_size(&snap);
-                                lifecycle_count = 1;
-                                queued_bytes = snap_sz;
-                                pending.push_back((snap, snap_sz));
-                            }
-                        };
-                        push_event(first);
-                        while let Ok(next) = stream.receiver.try_recv() {
-                            push_event(next);
-                        }
-                    }
-                    None => {
-                        stream_ended = true;
-                    }
-                }
-            }
-        }
-    }
-}
-
-async fn stream_terminal_metadata(
-    socket: &Socket,
-    id: &RequestKey,
-    mut acks: mpsc::UnboundedReceiver<()>,
-) {
-    let mut sub = socket.own.terminals.subscribe_metadata();
-    let initial = std::mem::replace(&mut sub.initial, Value::Null);
-    socket.send(envelope::chunk(id, &[initial])).await;
-    if acks.recv().await.is_none() {
-        return;
-    }
-    while let Some(first) = sub.receiver.recv().await {
-        let mut items = vec![first];
-        while let Ok(next) = sub.receiver.try_recv() {
-            items.push(next);
-        }
-        socket.send(envelope::chunk(id, &items)).await;
-        if acks.recv().await.is_none() {
-            return;
-        }
-    }
-    socket.finish(id, Ok(Value::Null)).await;
-}
-
-async fn stream_discovered_local_servers(
-    socket: &Socket,
-    id: &RequestKey,
-    input: Option<Value>,
-    mut acks: mpsc::UnboundedReceiver<()>,
-) {
-    let configured_urls = match input {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Object(map)) => match map.get("configuredUrls") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(arr)) => {
-                let mut urls = Vec::with_capacity(arr.len());
-                for item in arr {
-                    let Some(url) = item.as_str() else {
-                        socket
-                            .finish_defect(
-                                id,
-                                "subscribeDiscoveredLocalServers payload does not match its schema",
-                            )
-                            .await;
-                        return;
-                    };
-                    urls.push(url.to_owned());
-                }
-                terminals::ports::normalize_configured_urls(&urls)
-            }
-            Some(_) => {
-                socket
-                    .finish_defect(
-                        id,
-                        "subscribeDiscoveredLocalServers payload does not match its schema",
-                    )
-                    .await;
-                return;
-            }
-        },
-        Some(_) => {
-            socket
-                .finish_defect(
-                    id,
-                    "subscribeDiscoveredLocalServers payload does not match its schema",
-                )
-                .await;
-            return;
-        }
-    };
-
-    let mut sub = socket.own.ports.subscribe(configured_urls).await;
-    let initial = serde_json::to_value(&sub.initial).unwrap_or(Value::Null);
-    socket.send(envelope::chunk(id, &[initial])).await;
-    if acks.recv().await.is_none() {
-        return;
-    }
-    while let Some(first) = sub.updates.recv().await {
-        let mut latest = first;
-        while let Ok(next) = sub.updates.try_recv() {
-            latest = next;
-        }
-        let val = serde_json::to_value(&latest).unwrap_or(Value::Null);
-        socket.send(envelope::chunk(id, &[val])).await;
-        if acks.recv().await.is_none() {
-            return;
-        }
-    }
-    socket.finish(id, Ok(Value::Null)).await;
-}
-
-fn should_keep_after_resync(resync_floor: &mut Option<u64>, event: &Value) -> bool {
-    let event_type = event.get("type").and_then(Value::as_str);
-    if matches!(
-        event_type,
-        Some("snapshot" | "restarted" | "error" | "closed")
-    ) {
-        *resync_floor = None;
-        return true;
-    }
-    if let Some(floor) = *resync_floor
-        && let Some(seq) = event.get("sequence").and_then(Value::as_u64)
-        && seq <= floor
-    {
-        return false;
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1625,27 +1115,5 @@ mod tests {
         assert_eq!(at("2026-12-01T06:31:58Z"), "2026-12-01T06:31:58.000Z");
         assert_eq!(at("2026-12-01T06:31:58.8669Z"), "2026-12-01T06:31:58.866Z");
         assert_eq!(at("2026-12-01T15:31:58+09:00"), "2026-12-01T06:31:58.000Z");
-    }
-
-    #[test]
-    fn resync_floor_discards_covered_events_until_newer_or_reset() {
-        let mut floor = Some(42);
-        assert!(!should_keep_after_resync(
-            &mut floor,
-            &serde_json::json!({ "type": "output", "sequence": 41, "data": "dup" })
-        ));
-        assert!(!should_keep_after_resync(
-            &mut floor,
-            &serde_json::json!({ "type": "output", "sequence": 42, "data": "dup" })
-        ));
-        assert!(should_keep_after_resync(
-            &mut floor,
-            &serde_json::json!({ "type": "output", "sequence": 43, "data": "fresh" })
-        ));
-        assert!(should_keep_after_resync(
-            &mut floor,
-            &serde_json::json!({ "type": "restarted", "sequence": 1 })
-        ));
-        assert_eq!(floor, None);
     }
 }
