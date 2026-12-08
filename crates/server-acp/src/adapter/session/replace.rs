@@ -128,6 +128,8 @@ impl Session {
         state.snapshot = Snapshot::default();
         // The released commands died with the replaced agent.
         self.fail_released_tools(state);
+        // The replaced agent's wakes and the offer made for them are stale.
+        self.reset_wakes(state);
         // The carried-over subagents belonged to the replaced agent.
         if state.carryover.take().is_some() {
             self.stop_all_transcript_followers(state);

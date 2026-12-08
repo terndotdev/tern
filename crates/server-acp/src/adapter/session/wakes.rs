@@ -379,6 +379,14 @@ impl Session {
         })
     }
 
+    /// A new agent for the session (`commitReplacementSession`): the old one's wakes go, and an
+    /// offer made for them no longer runs.
+    pub(crate) fn reset_wakes(&self, state: &mut State) {
+        state.wakes.generation += 1;
+        state.wakes.buffer.clear();
+        state.wakes.requested = false;
+    }
+
     /// The session closes: no offer runs from now on.
     pub(crate) fn close_wakes(&self, state: &mut State) {
         state.wakes.closed = true;

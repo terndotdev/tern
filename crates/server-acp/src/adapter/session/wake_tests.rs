@@ -11,6 +11,7 @@ use tern_server_provider::event::{OfferGuard, SessionEvent};
 
 use super::tests::{Harness, opened_with, start, turn};
 use crate::adapter::flavor::Flavor;
+use crate::testing::FakeAgent;
 
 /// A flavor that defers finalize and offers continuations, as Antigravity's does.
 struct Waking;
@@ -218,4 +219,34 @@ async fn a_request_of_another_session_is_cancelled() {
     let answer = harness.agent.next().await;
     assert_eq!(answer["id"], 10);
     assert_eq!(answer["result"]["outcome"]["outcome"], "cancelled");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_agent_drops_the_old_ones_wakes_and_offer() {
+    let mut harness = opened().await;
+    completed_turn(&mut harness).await;
+    reply(&mut harness, "The build finished.").await;
+    let (_, guard) = offer(&mut harness).await;
+    let (mut next, reader, writer) = FakeAgent::pipes();
+    harness
+        .runtime
+        .session
+        .lock()
+        .test_pipes
+        .push((reader, writer));
+    let replacing = tokio::spawn({
+        let session = harness.runtime.session.clone();
+        async move { session.replace_native_thread("t1").await }
+    });
+    let request = next.expect("initialize").await;
+    next.answer(
+        &request,
+        json!({ "protocolVersion": 1, "agentCapabilities": {} }),
+    )
+    .await;
+    let request = next.expect("session/new").await;
+    next.answer(&request, json!({ "sessionId": "s2" })).await;
+    replacing.await.unwrap().expect("the new agent starts");
+    assert_eq!(runs(&guard, Ok(())).await, None);
+    assert!(harness.runtime.session.lock().wakes.buffer.is_empty());
 }
