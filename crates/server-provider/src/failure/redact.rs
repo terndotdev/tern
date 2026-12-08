@@ -41,6 +41,12 @@ static ASSIGNED_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?i)([A-Za-z0-9_-]*{CREDENTIAL_WORD}(?-u:\b)[{{s}}]*[:=][{{s}}]*)(?:"(?:[^"\\]|\\.)*\\?(?:"|$)|'(?:[^'\\]|\\.)*\\?(?:'|$)|[^{{s}},;]+)"#
     ))
 });
+/// [`ASSIGNED_CREDENTIAL`] with a quoted value only, for the pass before URLs and schemes.
+static QUOTED_ASSIGNED_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+    regex(&format!(
+        r#"(?i)([A-Za-z0-9_-]*{CREDENTIAL_WORD}(?-u:\b)[{{s}}]*[:=][{{s}}]*)(?:"(?:[^"\\]|\\.)*\\?(?:"|$)|'(?:[^'\\]|\\.)*\\?(?:'|$))"#
+    ))
+});
 static SECRET_KEY: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?-u:\b)sk-[A-Za-z0-9_-]{16,}(?-u:\b)"));
 
@@ -77,12 +83,12 @@ fn replace_unsafe_control_characters(value: &str) -> String {
 }
 
 /// The assignment pattern's replacements, at each match whose start no `[\w-]` precedes.
-fn replace_assignments(text: &str) -> String {
+fn replace_assignments(text: &str, pattern: &Regex) -> String {
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     let mut at = 0;
     while at <= text.len() {
-        let Some(captures) = ASSIGNED_CREDENTIAL.captures_at(text, at) else {
+        let Some(captures) = pattern.captures_at(text, at) else {
             break;
         };
         let whole = captures.get(0).expect("the whole match");
@@ -118,12 +124,14 @@ pub(super) fn redact_provider_failure_text(value: &str) -> String {
     let text = replace_unsafe_control_characters(value);
     // Quoted values go first, unlike upstream: a URL's rewrite can drop the escape before a
     // quote inside the value, and a scheme's token runs to the next comma and would take the
-    // value's closing quote. Either way part of a credential would be left behind.
+    // value's closing quote. Either way part of a credential would be left behind. Unquoted
+    // assignments stay after schemes, so `Authorization: Bearer x` loses its token first.
     let text = QUOTED_CREDENTIAL.replace_all(&text, "${1}[REDACTED]${2}");
     let text = SINGLE_QUOTED_CREDENTIAL.replace_all(&text, "${1}[REDACTED]${2}");
+    let text = replace_assignments(&text, &QUOTED_ASSIGNED_CREDENTIAL);
     let text = URL.replace_all(&text, |captures: &Captures<'_>| redact_url(&captures[0]));
     let text = AUTHORIZATION.replace_all(&text, "${1} [REDACTED]");
-    let text = replace_assignments(&text);
+    let text = replace_assignments(&text, &ASSIGNED_CREDENTIAL);
     let text = SECRET_KEY.replace_all(&text, "[REDACTED]");
     js_trim(&text).to_owned()
 }
@@ -174,6 +182,14 @@ mod tests {
             ),
             (r#"{"api_key":"cut-off-sec"#, r#"{"api_key":"[REDACTED]"#),
             (r#"password="a\"b-secret" ok"#, "password=[REDACTED] ok"),
+            (
+                r#"password="https://example.test/?q=fake\"secret-suffix" ok"#,
+                "password=[REDACTED] ok",
+            ),
+            (
+                r#"token='Bearer fake,secret' Authorization: Bearer fake-token"#,
+                "token=[REDACTED] Authorization: [REDACTED] [REDACTED]",
+            ),
             (
                 r#"{"authorization":"Bearer fake-token","password":"fake-password"}"#,
                 r#"{"authorization":"[REDACTED]","password":"[REDACTED]"}"#,
