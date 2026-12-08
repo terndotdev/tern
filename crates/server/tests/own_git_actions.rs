@@ -23,10 +23,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tern_server::own;
-use tokio_tungstenite::tungstenite::Message;
 
 use harness::*;
 
@@ -37,16 +35,6 @@ const MUTATE: &str = "projects.mutate";
 
 /// When every commit is made, so both workspaces get the same hashes.
 const DATE: &str = "2026-12-01T00:00:00Z";
-
-const PROFILES: &[&str] = &[
-    ".zshenv",
-    ".zprofile",
-    ".zshrc",
-    ".zlogin",
-    ".bash_profile",
-    ".profile",
-    ".bashrc",
-];
 
 fn run_git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -279,51 +267,6 @@ fn steps(root: &Path) -> Vec<(String, &'static str, Value)> {
 
 /// Sends one request and returns the elements of its stream, each chunk acknowledged, and its
 /// exit.
-async fn call_stream(
-    socket: &mut Socket,
-    id: u64,
-    method: &str,
-    payload: &Value,
-) -> (Vec<Value>, Value) {
-    let request = json!({ "_tag": "Request", "id": id.to_string(), "tag": method, "payload": payload, "headers": [] });
-    socket
-        .send(Message::text(request.to_string()))
-        .await
-        .unwrap();
-    let key = id.to_string();
-    let mut items = Vec::new();
-    loop {
-        let message = tokio::time::timeout(Duration::from_secs(120), socket.next())
-            .await
-            .expect("an answer in time")
-            .expect("the socket is open")
-            .unwrap();
-        let Message::Text(text) = message else {
-            continue;
-        };
-        let value: Value = serde_json::from_str(&text).unwrap();
-        for message in value.as_array().cloned().unwrap_or_else(|| vec![value]) {
-            match message["_tag"].as_str() {
-                Some("Ping") => {
-                    socket
-                        .send(Message::text(r#"{"_tag":"Pong"}"#))
-                        .await
-                        .unwrap();
-                }
-                Some("Chunk") if message["requestId"] == key.as_str() => {
-                    items.extend(message["values"].as_array().cloned().unwrap_or_default());
-                    let ack = json!({ "_tag": "Ack", "requestId": key });
-                    socket.send(Message::text(ack.to_string())).await.unwrap();
-                }
-                Some("Exit") if message["requestId"] == key.as_str() => {
-                    return (items, message["exit"].clone());
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
 /// Text with the workspace, the server's folder, times, random ids and the random suffix of a
 /// new worktree's folder taken out.
 fn comparable(value: &Value, root: &Path, base: &Path) -> Value {
@@ -523,13 +466,6 @@ fn settings(node: &Path, checkout: &Path, model_port: u16) -> Value {
         settings[key] = value.clone();
     }
     settings
-}
-
-fn pinned_home(home: &Path, path: &str) {
-    std::fs::create_dir_all(home).unwrap();
-    for profile in PROFILES {
-        std::fs::write(home.join(profile), format!("export PATH='{path}'\n")).unwrap();
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
