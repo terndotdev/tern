@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server_provider::adapter::{Operation, SessionRuntime};
+use tern_server_provider::event::SessionEvent;
 use tokio::time::Instant;
 
 use super::handler::Handler;
@@ -223,7 +224,22 @@ async fn a_tool_the_agent_stops_waiting_for_goes_on_in_the_completed_turn() {
         .await
         .expect("an answer");
     assert_eq!(matched, json!({ "matched": ["task-1"] }));
-    let terminal = harness.next("turn.terminal").await;
+    // The turn completes without completing the tool it let go of.
+    let terminal = loop {
+        let SessionEvent::Event { event, .. } = harness.events.recv().await.expect("an event")
+        else {
+            continue;
+        };
+        if event["type"] == "turn_item.updated" {
+            assert_ne!(
+                event["turnItem"]["status"], "completed",
+                "the released tool completed"
+            );
+        }
+        if event["type"] == "turn.terminal" {
+            break event;
+        }
+    };
     assert_eq!(terminal["status"], "completed");
     let provider_turn_id = terminal["providerTurnId"].clone();
     // Its end still shows, in the turn that started it.

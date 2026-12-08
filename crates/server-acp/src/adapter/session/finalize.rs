@@ -94,11 +94,15 @@ impl Session {
         status: ProjectedToolStatus,
         unstarted_only: bool,
     ) {
-        let tools = match state.active_turn.as_ref() {
-            Some(turn) => turn.tools.values(),
+        let (tools, unawaited) = match state.active_turn.as_ref() {
+            Some(turn) => (turn.tools.values(), turn.unawaited_tool_call_ids.clone()),
             None => return,
         };
         for tool in tools {
+            // A tool the agent let go of runs on after the turn: it is detached, not completed.
+            if status == ProjectedToolStatus::Completed && unawaited.contains(&tool.tool_call_id) {
+                continue;
+            }
             let projected = tool_status(tool.status);
             // `acpCompletedTurnShouldTerminalizeTool`: a subagent's call ends with the subagent.
             if (projected != ProjectedToolStatus::Pending
@@ -211,6 +215,8 @@ impl Session {
         };
         turn.finalized_status = Some(settled.as_str());
         turn.finalized = true;
+        // matches upstream on purpose (`finalizeTurn` settles them before `childTurnsContinue`
+        // is read), revisit after the 18k switch: a failed turn fails its children too.
         if self.flavor.subagents_idle_on_turn_completion() {
             let status = match settled {
                 TurnEnd::Completed => SubagentStatus::Idle,

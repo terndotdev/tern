@@ -138,6 +138,8 @@ impl Session {
             return;
         }
         if state.active_session_id.as_deref() != Some(session_id) {
+            // matches upstream on purpose (`handleSessionUpdate` returns before
+            // `rearmDeferredFinalize` for a child's update), revisit after the 18k switch.
             self.project_child_session_update(state, notification);
             return;
         }
