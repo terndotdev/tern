@@ -218,6 +218,8 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	18k-24 (2026-12-08): what agy keeps on disk, in `antigravity::native` (`AntigravityProfilePaths.ts` and the first half of `AntigravityChildWork.ts`): paths under the profile with every part checked for links, the protobuf fields of its `steps` table, and its subagents' launches and transcripts. Every reader takes the app data folder, `antigravity-acp` for the profile tern manages and `antigravity-cli` for an agy the user signed in to, where the bridge's local mode reads `antigravity-acp` and so finds nothing.
 
 	18k-25 (2026-12-08): the rest of `AntigravityChildWork.ts`: a subagent's transcript as timeline items, the children still working when a prompt ends, a reply the agent has yet to send, and the model it ran.
+
+	18k-26 (2026-12-08): what a prompt really ended as (`AntigravityTurnOutcome.ts`, with what the bridge's local mode adds in `antigravityTurnOutcome.ts`: a check before the conversations folder exists and its quota messages), and the sweep of the runtime temp folders an agy left (`AntigravitySessionFiles.ts`). The flavor wires these readers next.
 12. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the JSON-RPC client on `tern-server-bridge`'s codec, with a fake `codex`;
 	- sessions, threads and turns;

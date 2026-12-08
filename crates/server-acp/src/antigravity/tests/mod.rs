@@ -7,6 +7,7 @@ mod edit_location;
 mod native_kit;
 mod prompt;
 mod requests;
+mod runtime_temp;
 mod served_reads;
 mod session_updates;
 mod subagent_entries;
@@ -14,6 +15,7 @@ mod subagents;
 mod support;
 mod swarm;
 mod tool_results;
+mod turn_outcome;
 
 use serde_json::{Value, json};
 
