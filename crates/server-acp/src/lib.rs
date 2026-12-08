@@ -8,6 +8,7 @@
 //! - [`adapter`]: the generic ACP adapter.
 //! - [`rpc`]: the agent's process and the JSON-RPC connection on its stdio.
 //! - [`handshake`]: `initialize` and authentication.
+//! - [`mcp_bridge`]: how an agent reaches the thread's MCP server, as `tern-server` subcommands.
 //! - [`runtime`]: one agent process and its root session.
 //! - [`model`]: what the agent's notifications and requests mean.
 //! - [`policy`]: what the client lets an agent do on its own.
@@ -18,6 +19,7 @@
 pub mod adapter;
 pub mod elicitation;
 pub mod handshake;
+pub mod mcp_bridge;
 pub mod model;
 pub mod policy;
 pub mod rpc;
