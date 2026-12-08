@@ -42,6 +42,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Map, Value, json};
+use tern_server_text_generation::TextGeneration;
 
 use self::command::Refused;
 pub use self::command::{Command, Kind};
@@ -98,6 +99,8 @@ pub struct Threads {
     turns: Arc<Turns>,
     /// Where a message's uploads are claimed.
     assets: Arc<super::assets::Assets>,
+    /// Titles, branch names, commit messages and pull request text (`tern-server-text-generation`).
+    text_generation: Arc<TextGeneration>,
     /// The launches whose run is being prepared.
     preparations: launch::Preparations,
     /// The settle script slot, one script at a time.
@@ -595,6 +598,7 @@ impl Threads {
             legacy,
             state_dir,
             turns: turns.clone(),
+            text_generation: Arc::new(TextGeneration::new(assets.attachments_dir())),
             assets,
             preparations: launch::Preparations::default(),
             settle_scripts: Default::default(),
@@ -626,6 +630,12 @@ impl Threads {
             })
         }));
         threads
+    }
+
+    /// Text generation, which the bridge's Git actions and branch renames reach too
+    /// (`textGeneration.run`).
+    pub fn text_generation(&self) -> &Arc<TextGeneration> {
+        &self.text_generation
     }
 
     /// `orchestration.dispatchCommand` from a client: the command as the user's

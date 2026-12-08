@@ -52,6 +52,7 @@ pub use tern_server_store::settings;
 pub use tern_server_store::settings_secrets;
 mod socket;
 pub use tern_server_terminals as terminals;
+pub use tern_server_text_generation as text_generation;
 pub use tern_server_threads::threads;
 pub use tern_server_threads::turns;
 pub use tern_server_vcs as vcs;
@@ -641,6 +642,22 @@ impl bridge::Handler for Requests {
                     Ok(Value::Null)
                 }
                 "workspace.runScript" => run_workspace_script(&own, params).await,
+                // A Git action or branch rename the bridge prepared for Claude or Codex.
+                "textGeneration.run" => {
+                    let operation = params["operation"].as_str().unwrap_or_default();
+                    let Some(operation) = text_generation::Operation::from_name(operation) else {
+                        return Err(bridge::RpcError::new(
+                            bridge::RpcError::INVALID_PARAMS,
+                            format!("textGeneration.run: no operation {operation}"),
+                        ));
+                    };
+                    let result = own
+                        .threads
+                        .text_generation()
+                        .run_prepared(operation, &params["input"], &params["prepared"])
+                        .await;
+                    Ok(text_generation::run_answer(result))
+                }
                 _ => turns::Questions.request(method, params).await,
             }
         })
