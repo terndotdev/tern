@@ -20,6 +20,8 @@ A pull request aims at 1,500 to 2,000 changed lines and stays under 3,000. `Carg
 A feature larger than that becomes several pull requests, stacked, each on the last, and each opened without waiting for the one below it to pass CI or review:
 
 - Each one is a slice a reviewer can read on its own, with its own tests, and leaves `main` working when it merges.
+- A stack keeps at most three unmerged pull requests open. The ones above are written against code that review may still change, so a deeper stack costs more rework. Open the next slice when the bottom one merges.
+- When review changes the signature or behavior of anything an upper pull request uses, rebase the upper ones right away. Each one notes in its body what changed under it and how it adapted. A rebase alone catches conflicts and CI catches what no longer builds or passes, but a changed behavior that no test covers only shows up if someone looks.
 - Only the pull request whose base is `main` gets auto-merge or is merged. An upper pull request whose base is still the branch below it must not be merged or have auto-merge on: it would merge into that branch, fold the two into one large pull request, and give it a new head that needs a full `codex-review` again (#338 and #340). When the one below merges, GitHub retargets the next to `main`; then mark it ready and turn on its auto-merge.
 - New code that replaces old code can land dormant, behind an opt-in such as an environment variable the tests and harnesses set, so it is checked as it grows. A last, small pull request makes it the default and removes the old code.
 
