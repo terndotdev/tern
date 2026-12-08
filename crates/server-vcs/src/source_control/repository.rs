@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use url::Url;
 
+use tern_server_files::git::clear_repository_selectors;
 use tern_server_projection::identity::remote::{
     is_ssh_remote_url, parse_git_remote_host, parse_git_remote_repository, recognize_remote,
 };
@@ -124,6 +125,7 @@ impl Reads {
     async fn git(&self, cwd: &str, args: &[&str]) -> Option<String> {
         let mut command = Command::new("git");
         command.arg("-C").arg(cwd).args(args);
+        clear_repository_selectors(command.as_std_mut());
         let output = self
             .git
             .read(command, GIT_TIMEOUT, GIT_OUTPUT_LIMIT)
