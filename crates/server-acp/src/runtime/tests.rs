@@ -1,0 +1,288 @@
+//! The runtime against a scripted agent.
+
+use std::sync::Arc;
+
+use futures_util::future::BoxFuture;
+use serde_json::{Map, Value, json};
+use tokio::sync::mpsc;
+
+use super::config::{ConfigValue, WriteOptions};
+use super::prompt::PromptHooks;
+use super::{AcpRuntime, ClientHandler, Options, RuntimeEvent};
+use crate::model::AcpParsedSessionEvent as Parsed;
+use crate::rpc::AcpError;
+use crate::testing::FakeAgent;
+
+struct Client;
+
+impl ClientHandler for Client {
+    fn request(
+        &self,
+        _request_id: String,
+        method: String,
+        _params: Value,
+    ) -> BoxFuture<'static, Result<Value, AcpError>> {
+        Box::pin(async move { Err(AcpError::method_not_found(&method)) })
+    }
+}
+
+fn options() -> Options {
+    Options {
+        cwd: "/work".into(),
+        client_capabilities: json!({ "fs": { "readTextFile": true } }),
+        client_info: json!({ "name": "tern", "version": "0" }),
+        ..Options::default()
+    }
+}
+
+fn runtime(options: Options) -> (AcpRuntime, mpsc::UnboundedReceiver<RuntimeEvent>, FakeAgent) {
+    let (agent, reader, writer) = FakeAgent::pipes();
+    let (runtime, events) = AcpRuntime::connect(options, Arc::new(Client), None, reader, writer);
+    (runtime, events, agent)
+}
+
+fn model_option(current: &str) -> Value {
+    json!({
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "currentValue": current,
+        "options": [
+            { "value": "a", "name": "A" },
+            { "value": "b", "name": "B" },
+            { "value": "c", "name": "C" },
+        ],
+    })
+}
+
+/// Starts a session `s1` on an agent that loads nothing.
+async fn started() -> (AcpRuntime, mpsc::UnboundedReceiver<RuntimeEvent>, FakeAgent) {
+    let (runtime, events, mut agent) = runtime(options());
+    let start = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.start().await }
+    });
+    let initialize = agent.expect("initialize").await;
+    agent
+        .answer(
+            &initialize,
+            json!({ "protocolVersion": 1, "agentCapabilities": {} }),
+        )
+        .await;
+    let new = agent.expect("session/new").await;
+    agent
+        .answer(
+            &new,
+            json!({ "sessionId": "s1", "configOptions": [model_option("a")] }),
+        )
+        .await;
+    start.await.unwrap().unwrap();
+    (runtime, events, agent)
+}
+
+#[tokio::test]
+async fn what_the_agent_sends_while_the_session_opens_applies_after() {
+    let (runtime, _, mut agent) = runtime(options());
+    let start = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.start().await }
+    });
+    let initialize = agent.expect("initialize").await;
+    assert_eq!(initialize["params"]["protocolVersion"], 2);
+    agent
+        .answer(
+            &initialize,
+            json!({ "protocolVersion": 1, "agentCapabilities": {} }),
+        )
+        .await;
+    let new = agent.expect("session/new").await;
+    assert_eq!(new["params"]["cwd"], "/work");
+    agent
+        .update(
+            "s1",
+            json!({ "sessionUpdate": "config_option_update", "configOptions": [model_option("b")] }),
+        )
+        .await;
+    agent
+        .answer(
+            &new,
+            json!({ "sessionId": "s1", "configOptions": [model_option("a")] }),
+        )
+        .await;
+    let started = start.await.unwrap().unwrap();
+    assert_eq!(started.session_id, "s1");
+    assert_eq!(started.model_config_id.as_deref(), Some("model"));
+    assert_eq!(runtime.config_options()[0]["currentValue"], "b");
+}
+
+#[tokio::test]
+async fn an_auth_required_session_signs_in_with_the_agents_method_and_retries() {
+    let (runtime, _, mut agent) = runtime(options());
+    let start = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.start().await }
+    });
+    let initialize = agent.expect("initialize").await;
+    agent
+        .answer(
+            &initialize,
+            json!({ "protocolVersion": 1, "authMethods": [{ "id": "login", "name": "Login" }] }),
+        )
+        .await;
+    let new = agent.expect("session/new").await;
+    agent.fail(&new, -32000, "Please sign in").await;
+    let authenticate = agent.expect("authenticate").await;
+    assert_eq!(authenticate["params"], json!({ "methodId": "login" }));
+    agent.answer(&authenticate, json!({})).await;
+    let new = agent.expect("session/new").await;
+    agent.answer(&new, json!({ "sessionId": "s1" })).await;
+    assert_eq!(start.await.unwrap().unwrap().session_id, "s1");
+}
+
+#[tokio::test]
+async fn the_assistants_text_is_one_segment_per_run_of_text() {
+    let (runtime, mut events, mut agent) = started().await;
+    let prompt = tokio::spawn({
+        let runtime = runtime.clone();
+        async move {
+            let mut payload = Map::new();
+            payload.insert("prompt".into(), json!([{ "type": "text", "text": "Hi" }]));
+            runtime.prompt(payload, PromptHooks::default()).await
+        }
+    });
+    let request = agent.expect("session/prompt").await;
+    assert_eq!(request["params"]["sessionId"], "s1");
+    agent
+        .update(
+            "s1",
+            json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Hello" } }),
+        )
+        .await;
+    agent
+        .answer(&request, json!({ "stopReason": "end_turn" }))
+        .await;
+    assert_eq!(prompt.await.unwrap().unwrap()["stopReason"], "end_turn");
+
+    let mut seen = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let RuntimeEvent::Parsed(event) = event {
+            seen.push(event);
+        }
+    }
+    let [
+        Parsed::AssistantItemStarted { item_id },
+        Parsed::ContentDelta {
+            item_id: Some(delta_item),
+            text,
+            ..
+        },
+        Parsed::AssistantItemCompleted { item_id: completed },
+    ] = seen.as_slice()
+    else {
+        panic!("unexpected events: {seen:?}");
+    };
+    assert!(item_id.starts_with("assistant:s1:runtime:"));
+    assert!(item_id.ends_with(":segment:0"));
+    assert_eq!((delta_item, completed), (item_id, item_id));
+    assert_eq!(text, "Hello");
+}
+
+#[tokio::test]
+async fn an_update_the_agent_pushes_during_a_write_wins_over_its_answer() {
+    let (runtime, _, mut agent) = started().await;
+    let write = tokio::spawn({
+        let runtime = runtime.clone();
+        async move {
+            runtime
+                .set_config_option(
+                    "model",
+                    ConfigValue::Text("b".into()),
+                    WriteOptions::default(),
+                )
+                .await
+        }
+    });
+    let request = agent.expect("session/set_config_option").await;
+    assert_eq!(request["params"]["value"], "b");
+    agent
+        .update(
+            "s1",
+            json!({ "sessionUpdate": "config_option_update", "configOptions": [model_option("c")] }),
+        )
+        .await;
+    agent
+        .answer(&request, json!({ "configOptions": [model_option("b")] }))
+        .await;
+    write.await.unwrap().unwrap();
+    assert_eq!(runtime.config_options()[0]["currentValue"], "c");
+}
+
+#[tokio::test]
+async fn a_value_the_option_does_not_offer_is_refused_before_it_is_sent() {
+    let (runtime, _, _agent) = started().await;
+    let error = runtime
+        .set_config_option(
+            "model",
+            ConfigValue::Text("z".into()),
+            WriteOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.request_code(), Some(-32602));
+    assert_eq!(
+        error.to_string(),
+        "Invalid value \"z\" for session config option \"model\": expected one of a, b, c"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_ends_the_prompt_as_cancelled_and_tells_the_agent() {
+    let (runtime, _, mut agent) = started().await;
+    let prompt = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.prompt(Map::new(), PromptHooks::default()).await }
+    });
+    agent.expect("session/prompt").await;
+    runtime.cancel().await.unwrap();
+    let cancel = agent.expect("session/cancel").await;
+    assert_eq!(cancel["params"]["sessionId"], "s1");
+    assert_eq!(
+        prompt.await.unwrap().unwrap(),
+        json!({ "stopReason": "cancelled" })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_load_that_never_answers_is_loaded_once_its_replay_goes_quiet() {
+    let (runtime, _, mut agent) = runtime(Options {
+        resume_session_id: Some("old".into()),
+        session_load_replay_idle_readiness: true,
+        ..options()
+    });
+    let start = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.start().await }
+    });
+    let initialize = agent.expect("initialize").await;
+    agent
+        .answer(
+            &initialize,
+            json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } }),
+        )
+        .await;
+    let load = agent.expect("session/load").await;
+    assert_eq!(load["params"]["sessionId"], "old");
+    agent
+        .update(
+            "old",
+            json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "earlier" } }),
+        )
+        .await;
+    let started = start.await.unwrap().unwrap();
+    assert_eq!(started.session_id, "old");
+    assert_eq!(
+        started.session_setup_result["_meta"]["t3SessionLoadReady"],
+        "replay_idle"
+    );
+}

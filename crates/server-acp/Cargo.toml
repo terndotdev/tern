@@ -21,6 +21,7 @@ tern-server-provider.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread"] }
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread", "test-util"] }

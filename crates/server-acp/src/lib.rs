@@ -7,6 +7,7 @@
 //!
 //! - [`rpc`]: the agent's process and the JSON-RPC connection on its stdio.
 //! - [`handshake`]: `initialize` and authentication.
+//! - [`runtime`]: one agent process and its root session.
 //! - [`model`]: what the agent's notifications and requests mean.
 //! - [`policy`]: what the client lets an agent do on its own.
 //! - [`stderr`]: what the agent writes to stderr, as error reports show it.
@@ -15,6 +16,7 @@ pub mod handshake;
 pub mod model;
 pub mod policy;
 pub mod rpc;
+pub mod runtime;
 pub mod stderr;
 
 #[cfg(test)]
