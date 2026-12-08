@@ -8,6 +8,7 @@ mod prompt;
 mod requests;
 mod served_reads;
 mod session_updates;
+mod subagent_entries;
 mod subagents;
 mod support;
 mod swarm;
