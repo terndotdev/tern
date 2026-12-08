@@ -165,7 +165,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-server-scheduled` | `tern-server-store`, `tern-server-threads`, `tern-server-projects` |
 | | `tern-server-projects` | `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-threads` |
 | | `tern-server-threads` | `tern-server-bridge`, `tern-server-provider`, `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-mcp`, `tern-server-vcs`, `tern-server-terminals`, `tern-server-text-generation` |
-| | `tern-server-text-generation` | |
+| | `tern-server-text-generation` | `tern-server-store`, `tern-server-assets` |
 | | `tern-server-vcs` | `tern-server-files`, `tern-server-bridge`, `tern-server-store`, `tern-server-projection`, `tern-server-provider` |
 | | `tern-server-mcp` | `tern-server-bridge`, `tern-server-store`, `tern-server-auth` |
 | | `tern-server-assets` | `tern-server-files`, `tern-server-store` |
@@ -259,7 +259,7 @@ Rules:
 | `tern-server-mcp` | Feature | wire, bridge, store, auth | `own/mcp.rs` but its route: the MCP sessions' credentials and the tools offered, device tools among them. |
 | `tern-server-vcs` | Feature | wire, files, bridge, store, projection, provider | `own/vcs/` and `own/source_control.rs`: Git in own mode, the `git` runner turns use, and the source control providers in the bridge. |
 | `tern-server-terminals` | Feature | wire, store | Terminal viewer ownership, shared grid sizing, `portable-pty` PTY lifecycle, `HistoryStore`, `PortDiscovery`, and project setup/settle scripts (step 18d). |
-| `tern-server-text-generation` | Feature | wire | Thread titles, branch names, commit messages and pull request text (step 18e): upstream's prompts, sanitizing and title context so far; its Claude and Codex runners come next, and the bridge runs every request until then. It holds `foldLatinDiacritics`, which the No project's folders use too. |
+| `tern-server-text-generation` | Feature | wire, store, assets | Thread titles, branch names, commit messages and pull request text (step 18e): upstream's prompts, sanitizing and title context, the title retries, and its Claude (`claude -p`) and Codex (`codex exec`) runners, with the launch the bridge prepares for an instance and other providers answered by the bridge. It holds `foldLatinDiacritics`, which the No project's folders use too. |
 | `tern-server-threads` | Feature | wire, bridge, provider, store, projection, assets, mcp, vcs, terminals, text-generation | `own/threads/` and `own/turns/`: thread commands, effects, launches, settlement, and turns from intake to rollback. They call each other in both directions in nearly every module (about 200 references), so they share a crate, whose root names what they read beside them under `own`. |
 | `tern-server-projects` | Feature | threads, projection, assets, store, wire | `own/projects.rs` (now `lib.rs`) and `own/folders.rs`: `projects.mutate`, which deletes a project's threads. |
 | `tern-server-scheduled` | Feature | threads, projects, store, wire | `own/scheduled_tasks/`: the tasks and their runner. |
