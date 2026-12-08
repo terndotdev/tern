@@ -33,6 +33,10 @@ pub enum Error {
     Decode(&'static str),
     #[error("Codex app-server frame exceeds the size limit")]
     FrameTooLarge,
+    #[error("Codex app-server did not finish closing a thread")]
+    ThreadCloseTimeout,
+    #[error("Codex app-server returned a different native thread")]
+    ThreadMismatch,
     #[error("Codex app-server transport closed: {0}")]
     Transport(#[source] std::io::Error),
 }

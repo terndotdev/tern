@@ -37,6 +37,16 @@ struct Replay {
 
 impl Replay {
     fn setup(scratch: &Path, side: &str, node: &Path, workspace: &Path) -> Self {
+        Self::setup_with(scratch, side, node, workspace, "codex-turn-replay.json")
+    }
+
+    fn setup_with(
+        scratch: &Path,
+        side: &str,
+        node: &Path,
+        workspace: &Path,
+        transcript: &str,
+    ) -> Self {
         let base = scratch.join(side);
         let home = base.join("codex-home");
         let userdata = base.join("userdata");
@@ -48,7 +58,7 @@ impl Replay {
         let args = [
             node,
             &fixtures.join("fake-codex.mjs"),
-            &fixtures.join("codex-turn-replay.json"),
+            &fixtures.join(transcript),
             workspace,
             log.as_path(),
         ]
@@ -269,6 +279,61 @@ async fn rust_client() {
         methods,
         ["turn/started", "item/completed", "turn/completed"]
     );
+    let events = fs::read_to_string(&replay.log).unwrap();
+    assert!(events.contains("replay-complete"), "{events}");
+    assert!(!events.contains("replay-error"), "{events}");
+}
+
+#[tokio::test]
+#[ignore = "needs Node for the fake Codex app-server"]
+async fn rust_sessions() {
+    use tern_server_codex::methods::{Capabilities, ClientInfo, Initialize};
+    use tern_server_codex::{Event, Session};
+
+    let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
+    let scratch = scratch_dir();
+    let workspace = scratch.join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let replay = Replay::setup_with(
+        &scratch,
+        "session",
+        &node,
+        &workspace,
+        "codex-session-replay.json",
+    );
+    let mut command = tokio::process::Command::new(&replay.binary);
+    command
+        .arg("app-server")
+        .env_clear()
+        .env("HOME", &replay.base)
+        .env("CODEX_HOME", replay.base.join("codex-home"));
+    let (session, _, mut events) = Session::open(
+        command,
+        Initialize {
+            client_info: ClientInfo {
+                name: "tern".to_owned(),
+                title: "tern".to_owned(),
+                version: "test".to_owned(),
+            },
+            capabilities: Capabilities {
+                experimental_api: true,
+                opt_out_notification_methods: vec![],
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let cwd = workspace.to_string_lossy().into_owned();
+    let thread = session.start_thread(cwd.clone()).await.unwrap();
+    session.close_thread(&thread.id).await.unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(closed, Event::Notification { method, params }
+        if method == "thread/closed" && params["threadId"] == thread.id));
+    let resumed = session.resume_thread(&thread.id, cwd).await.unwrap();
+    assert_eq!(resumed.id, thread.id);
     let events = fs::read_to_string(&replay.log).unwrap();
     assert!(events.contains("replay-complete"), "{events}");
     assert!(!events.contains("replay-error"), "{events}");

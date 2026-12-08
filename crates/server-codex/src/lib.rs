@@ -3,5 +3,8 @@
 
 mod client;
 pub mod methods;
+mod session;
 
 pub use client::{Client, Error, Event, Incoming};
+
+pub use session::Session;
