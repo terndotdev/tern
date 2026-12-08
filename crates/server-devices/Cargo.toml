@@ -19,20 +19,20 @@ hyper-rustls = { version = "0.27", default-features = false, features = ["http1"
 hyper-util.workspace = true
 percent-encoding = "2"
 regex = "1"
+rustix = { version = "1", features = ["process"] }
 futures-util.workspace = true
 jiff.workspace = true
+nix = { version = "0.32", default-features = false, features = ["signal", "user"] }
 serde.workspace = true
 serde_json.workspace = true
 tern-protocol.workspace = true
 tern-server-store.workspace = true
 tern-server-wire.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["fs", "io-util", "process"] }
 tokio-tungstenite.workspace = true
 tracing.workspace = true
 url.workspace = true
-
-[dev-dependencies]
-tempfile = "3"
 
 [lints]
 workspace = true

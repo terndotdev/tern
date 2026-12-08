@@ -36,6 +36,7 @@ impl DeviceService {
         let mut device = self
             .find_device(host_id, device_id)
             .ok_or_else(|| not_found(host_id, device_id))?;
+        host.prepare_open(&device).await?;
         if device.booted {
             host.attach(&device).await?;
         } else if boot {

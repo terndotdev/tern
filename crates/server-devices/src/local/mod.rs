@@ -1,87 +1,182 @@
-//! The local host's inventory shape before platform support is installed in the service.
+//! The local host owns the packaged tools and loopback hub. Each device platform owns
+//! its discovery and platform commands.
 
+mod android;
+mod hub;
+mod ios;
+mod process;
+mod tools;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use futures_util::future::BoxFuture;
 use serde_json::Value;
-use tern_protocol::device::DevicePlatform;
 
+use self::android::{Android, AndroidSdk};
+use self::hub::Hub;
+use self::ios::Ios;
+use self::process::Processes;
 use crate::host::{
-    Detail, DeviceHost, HostKind, HostSummary, HostTask, Inventory, PlatformAvailability,
-    ToolVersion, ToolVersions, unavailable,
+    Detail, DeviceHost, DeviceTool, HostKind, HostSummary, HostTask, Inventory, unavailable,
 };
-use crate::state::{Device, LOCAL_HOST_ID};
+use crate::hub::HubReady;
+use crate::{Device, DevicePlatform, HostStatus, LOCAL_HOST_ID};
 
-pub(crate) struct LocalHost;
+trait LocalPlatform: Send + Sync {
+    fn detail<'a>(&'a self, commands: &'a Processes, device: &'a Device) -> HostTask<'a, Detail>;
+    fn action<'a>(
+        &'a self,
+        commands: &'a Processes,
+        device: &'a Device,
+        input: &'a Value,
+    ) -> HostTask<'a, ()>;
+    fn prepare_open<'a>(
+        &'a self,
+        _commands: &'a Processes,
+        _device: &'a Device,
+    ) -> HostTask<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
 
-const ANDROID_UNAVAILABLE: &str = "Android SDK was not found. Install it with Android Studio or set ANDROID_HOME to your SDK directory.";
-const IOS_UNAVAILABLE: &str = if cfg!(target_os = "macos") {
-    "Xcode command line tools were not found."
-} else {
-    "iOS Simulators need macOS with Xcode."
-};
+pub(crate) struct LocalHost {
+    hub: Arc<Hub>,
+    android: Android,
+    ios: Ios,
+}
 
 impl LocalHost {
-    fn unavailable<T>(&self) -> HostTask<'_, T> {
-        Box::pin(async {
-            Err(unavailable(
-                &self.summary(),
-                "This host has no device tools.",
-            ))
-        })
+    pub(super) fn new(base: &Path, cwd: &Path) -> Self {
+        Self::with_processes(base, Processes::new(cwd))
     }
+
+    fn with_processes(base: &Path, processes: Processes) -> Self {
+        Self {
+            hub: Hub::new(base, processes),
+            android: Android,
+            ios: Ios,
+        }
+    }
+
+    fn platform(&self, platform: DevicePlatform) -> &dyn LocalPlatform {
+        match platform {
+            DevicePlatform::Android => &self.android,
+            DevicePlatform::Ios => &self.ios,
+        }
+    }
+}
+
+fn hub_error(reason: &str) -> Value {
+    unavailable(
+        &HostSummary {
+            id: LOCAL_HOST_ID.into(),
+            label: "This machine".into(),
+            kind: HostKind::Local,
+            platforms: Vec::new(),
+            hub_installed: false,
+            agent_device_installed: false,
+            tools: None,
+            tool_inspection_error: None,
+        },
+        reason,
+    )
 }
 
 impl DeviceHost for LocalHost {
     fn summary(&self) -> HostSummary {
-        let version = |required: &str| ToolVersion {
-            required_version: required.into(),
-            installed_versions: Vec::new(),
-            running_version: None,
-        };
+        let tools = self.hub.tools.versions(self.hub.is_running()).ok();
         HostSummary {
             id: LOCAL_HOST_ID.into(),
             label: "This machine".into(),
             kind: HostKind::Local,
-            platforms: [
-                (DevicePlatform::Ios, IOS_UNAVAILABLE),
-                (DevicePlatform::Android, ANDROID_UNAVAILABLE),
-            ]
-            .into_iter()
-            .map(|(platform, reason)| PlatformAvailability {
-                platform,
-                available: false,
-                reason: Some(reason.into()),
-            })
-            .collect(),
-            hub_installed: false,
-            agent_device_installed: false,
-            tools: Some(ToolVersions {
-                hub: version("0.26.1"),
-                agent: version("0.21.41"),
-            }),
+            platforms: vec![
+                self.ios.availability(),
+                AndroidSdk::discover(&self.hub.processes).availability(),
+            ],
+            hub_installed: self.hub.tools.installed(DeviceTool::Hub),
+            agent_device_installed: self.hub.tools.installed(DeviceTool::Agent),
+            tools,
             tool_inspection_error: None,
         }
     }
 
+    fn ensure_ready<'a>(
+        &'a self,
+        phase: &'a (dyn Fn(HostStatus, Option<String>) + Send + Sync),
+    ) -> HostTask<'a, ()> {
+        Box::pin(self.hub.ensure(phase))
+    }
+
     fn list(&self) -> HostTask<'_, Inventory> {
-        self.unavailable()
+        Box::pin(async { self.hub.operations().await?.0.list().await })
+    }
+
+    fn prepare_open<'a>(&'a self, device: &'a Device) -> HostTask<'a, ()> {
+        Box::pin(async {
+            let (_, commands) = self.hub.operations().await?;
+            self.platform(device.platform)
+                .prepare_open(&commands, device)
+                .await
+        })
     }
 
     fn boot<'a>(
         &'a self,
-        _device: &'a Device,
+        device: &'a Device,
         _workspace_root: Option<&'a str>,
     ) -> HostTask<'a, String> {
-        self.unavailable()
+        Box::pin(async { self.hub.operations().await?.0.boot(device).await })
     }
 
-    fn shutdown<'a>(&'a self, _device: &'a str, _platform: DevicePlatform) -> HostTask<'a, ()> {
-        self.unavailable()
+    fn attach<'a>(&'a self, device: &'a Device) -> HostTask<'a, ()> {
+        Box::pin(async { self.hub.operations().await?.0.attach(device).await })
     }
 
-    fn detail<'a>(&'a self, _device: &'a Device) -> HostTask<'a, Detail> {
-        self.unavailable()
+    fn shutdown<'a>(&'a self, id: &'a str, platform: DevicePlatform) -> HostTask<'a, ()> {
+        Box::pin(async move { self.hub.operations().await?.0.shutdown(id, platform).await })
     }
 
-    fn action<'a>(&'a self, _device: &'a Device, _action: &'a Value) -> HostTask<'a, ()> {
-        self.unavailable()
+    fn detail<'a>(&'a self, device: &'a Device) -> HostTask<'a, Detail> {
+        Box::pin(async {
+            let (_, commands) = self.hub.operations().await?;
+            self.platform(device.platform)
+                .detail(&commands, device)
+                .await
+        })
+    }
+
+    fn action<'a>(&'a self, device: &'a Device, input: &'a Value) -> HostTask<'a, ()> {
+        Box::pin(async {
+            let (_, commands) = self.hub.operations().await?;
+            self.platform(device.platform)
+                .action(&commands, device, input)
+                .await
+        })
+    }
+
+    fn hub_ready(&self) -> BoxFuture<'_, Option<HubReady>> {
+        Box::pin(async { self.hub.endpoint().await.map(HubReady::Direct) })
+    }
+
+    fn screenshot<'a>(&'a self, device: &'a Device) -> HostTask<'a, Bytes> {
+        Box::pin(async { self.hub.operations().await?.0.screenshot(device).await })
+    }
+
+    fn update_tool(&self, tool: DeviceTool) -> HostTask<'_, ()> {
+        Box::pin(async move {
+            let (_, processes) = self.hub.node_and_tools_path();
+            self.hub.tools.ensure(tool, &processes).await?;
+            self.hub.tools.prune(tool, &processes).await;
+            Ok(())
+        })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.hub.stop())
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
