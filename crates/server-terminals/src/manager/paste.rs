@@ -31,6 +31,11 @@ pub(super) struct ActivePaste {
 }
 
 impl ActivePaste {
+    /// Whether this is the paste that `finished` belongs to, rather than one started after it.
+    fn is(&self, finished: &Arc<Notify>) -> bool {
+        Arc::ptr_eq(&self.finished, finished)
+    }
+
     /// Ends the paste in `slot`, if any, and wakes the writes waiting for it.
     fn finish(slot: &mut Option<Self>) {
         if let Some(paste) = slot.take() {
@@ -211,17 +216,18 @@ impl TerminalManager {
         bracketed: bool,
         data: &str,
     ) -> Result<(), TerminalError> {
+        // Checked under the guard: the process can exit while this waits for the slot.
         let mut guard = loop {
             let guard = slot.clone().lock_owned().await;
+            if !self.is_running_instance(writer.key, instance_id) {
+                return Err(writer.key.not_running());
+            }
             match guard.as_ref() {
                 None => break guard,
                 Some(active) if active.owner == viewer => {
                     return Err(writer.error("Split terminal write already active"));
                 }
                 Some(_) => wait_for_paste(guard).await,
-            }
-            if !self.is_running_instance(writer.key, instance_id) {
-                return Err(writer.key.not_running());
             }
         };
         if bracketed && !data.starts_with(BRACKETED_PASTE_START) {
@@ -280,15 +286,15 @@ impl TerminalManager {
         };
         loop {
             let guard = slot.lock().await;
+            if !self.is_running_instance(key, instance_id) {
+                return Err(key.not_running());
+            }
             if guard.is_none() {
                 let written = write().await;
                 drop(guard);
                 return written;
             }
             wait_for_paste(guard).await;
-            if !self.is_running_instance(key, instance_id) {
-                return Err(key.not_running());
-            }
         }
     }
 }
@@ -302,7 +308,7 @@ async fn continue_paste(
     phase: WritePhase,
     data: &str,
 ) -> Result<(), TerminalError> {
-    let mut guard = slot.lock().await;
+    let mut guard = slot.clone().lock_owned().await;
     let Some(paste) = guard
         .as_mut()
         .filter(|paste| paste.owner == viewer && paste.bracketed == bracketed)
@@ -319,42 +325,56 @@ async fn continue_paste(
         return Err(writer.error("Missing end of bracketed paste"));
     }
     paste.last_write = Instant::now();
-    if phase == WritePhase::Continue {
-        writer.write(data, false).await?;
-        paste.trailing_data =
-            paste_end_overlap(&format!("{}{data}", paste.trailing_data)).to_owned();
-        return Ok(());
-    }
-    if phase != WritePhase::Abort || bracketed {
-        let payload = if phase == WritePhase::Abort {
-            BRACKETED_PASTE_END
+    let trailing_data = paste_end_overlap(&format!("{}{data}", paste.trailing_data)).to_owned();
+    let payload = match phase {
+        WritePhase::Abort if bracketed => Some(BRACKETED_PASTE_END),
+        WritePhase::Abort => None,
+        _ => Some(data),
+    };
+    // A cancelled request must not leave its write queued while the paste stays as it was,
+    // with an End written but the slot still held, so the write and the change run as one task.
+    let write = payload.map(|payload| writer.write(payload, false));
+    let done = tokio::spawn(async move {
+        if let Some(write) = write {
+            write.await?;
+        }
+        if phase == WritePhase::Continue {
+            if let Some(paste) = guard.as_mut() {
+                paste.trailing_data = trailing_data;
+            }
         } else {
-            data
-        };
-        writer.write(payload, false).await?;
-    }
-    ActivePaste::finish(&mut guard);
-    Ok(())
+            ActivePaste::finish(&mut guard);
+        }
+        Ok(())
+    });
+    done.await
+        .unwrap_or_else(|error| Err(writer.error(error.to_string())))
 }
 
 /// What a paste's idle timeout needs to close the paste on its process.
-struct IdlePaste {
-    manager: Weak<TerminalManager>,
-    slot: PasteSlot,
-    key: SessionKey,
-    pty: Arc<PtyHandle>,
-    instance_id: u64,
+pub(super) struct IdlePaste {
+    pub(super) manager: Weak<TerminalManager>,
+    pub(super) slot: PasteSlot,
+    pub(super) key: SessionKey,
+    pub(super) pty: Arc<PtyHandle>,
+    pub(super) instance_id: u64,
 }
 
 impl IdlePaste {
-    /// Closes a paste whose writer stopped: after `PASTE_IDLE_TIMEOUT` without a write, a
-    /// bracketed paste gets its closing marker and the slot is freed. It stops early when the
-    /// paste finishes or the process is replaced.
-    async fn expire(self, finished: Arc<Notify>) {
+    /// Closes the paste `finished` belongs to once its writer stopped: after
+    /// `PASTE_IDLE_TIMEOUT` without a write, a bracketed paste gets its closing marker and the
+    /// slot is freed, under one guard so no End or Start can come between. It stops when the
+    /// paste finishes or another takes the slot, and releases it when the process is replaced,
+    /// as upstream's `activePastes.get(process) === paste` checks.
+    pub(super) async fn expire(self, finished: Arc<Notify>) {
         loop {
+            // Registered before the slot is read, so a finish in between is not missed.
+            let notified = finished.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             let sleep_for = {
-                let guard = self.slot.lock().await;
-                let Some(paste) = guard.as_ref() else {
+                let mut guard = self.slot.lock().await;
+                let Some(paste) = guard.as_ref().filter(|paste| paste.is(&finished)) else {
                     return;
                 };
                 let elapsed = paste.last_write.elapsed();
@@ -365,26 +385,25 @@ impl IdlePaste {
                             .write_bytes(BRACKETED_PASTE_END.as_bytes().to_vec())
                             .await;
                     }
-                    break;
+                    ActivePaste::finish(&mut guard);
+                    return;
                 }
                 PASTE_IDLE_TIMEOUT - elapsed
             };
             tokio::select! {
                 () = tokio::time::sleep(sleep_for) => {}
-                () = finished.notified() => return,
+                () = notified => return,
             }
             let Some(manager) = self.manager.upgrade() else {
                 return;
             };
-            let still_same = manager
-                .sessions
-                .lock_unpoisoned()
-                .get(&self.key)
-                .is_some_and(|s| s.process_instance_id == self.instance_id);
-            if !still_same {
-                return;
+            if !manager.is_running_instance(&self.key, self.instance_id) {
+                break;
             }
         }
-        ActivePaste::finish(&mut *self.slot.lock().await);
+        let mut guard = self.slot.lock().await;
+        if guard.as_ref().is_some_and(|paste| paste.is(&finished)) {
+            ActivePaste::finish(&mut guard);
+        }
     }
 }

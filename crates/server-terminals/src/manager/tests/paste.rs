@@ -1,6 +1,20 @@
 //! Split and bracketed pastes and the writes that wait for them.
 
+use tokio::sync::Notify;
+
 use super::*;
+use crate::manager::paste::{ActivePaste, IdlePaste};
+
+/// The paste slot of the one process `manager` runs.
+fn paste_slot(manager: &TerminalManager) -> (u64, PasteSlot) {
+    manager
+        .active_pastes
+        .lock_unpoisoned()
+        .iter()
+        .map(|(id, slot)| (*id, slot.clone()))
+        .next()
+        .unwrap()
+}
 
 /// Polls `future` once, returning its output if it finished.
 async fn poll_once<F: Future + Unpin>(future: &mut F) -> Option<F::Output> {
@@ -20,13 +34,7 @@ async fn paste_cannot_start_while_a_normal_write_is_being_written() {
         .await
         .unwrap();
     let key = SessionKey::new("t-order", "term-order");
-    let (instance_id, slot) = manager
-        .active_pastes
-        .lock_unpoisoned()
-        .iter()
-        .map(|(id, slot)| (*id, slot.clone()))
-        .next()
-        .unwrap();
+    let (instance_id, slot) = paste_slot(&manager);
 
     // A normal write that found no paste and is still being written.
     let (finish_write, written) = oneshot::channel::<()>();
@@ -218,14 +226,7 @@ async fn cancelled_paste_start_still_owns_and_closes_its_paste() {
 
     let mut owned = false;
     for _ in 0..200 {
-        let lock = manager
-            .active_pastes
-            .lock_unpoisoned()
-            .values()
-            .next()
-            .cloned()
-            .unwrap();
-        if lock.lock().await.is_some() {
+        if paste_slot(&manager).1.lock().await.is_some() {
             owned = true;
             break;
         }
@@ -351,5 +352,139 @@ async fn stop_process_signals_pty_before_awaiting_paste_lock() {
     let _ = tokio::time::timeout(Duration::from_secs(2), blocked_write)
         .await
         .expect("blocked write task should unwind after close cancels writes");
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn expired_paste_is_finished_before_another_viewer_can_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager_in(dir.path());
+    manager
+        .open(open_input("t-expire", "term-expire", dir.path()))
+        .await
+        .unwrap();
+    let key = SessionKey::new("t-expire", "term-expire");
+    let (instance_id, slot) = paste_slot(&manager);
+    let pty = manager.sessions.lock_unpoisoned()[&key]
+        .pty
+        .clone()
+        .unwrap();
+
+    // viewer-a's split write has been idle past the timeout.
+    let finished = Arc::new(Notify::new());
+    *slot.lock().await = Some(ActivePaste {
+        owner: "viewer-a".to_owned(),
+        bracketed: false,
+        last_write: Instant::now().checked_sub(Duration::from_secs(16)).unwrap(),
+        trailing_data: String::new(),
+        finished: finished.clone(),
+    });
+    let idle = IdlePaste {
+        manager: Arc::downgrade(&manager),
+        slot: slot.clone(),
+        key,
+        pty,
+        instance_id,
+    };
+
+    // The timeout, viewer-a's End and viewer-b's Start queue on the slot in that order.
+    let held = slot.lock().await;
+    let mut expire = Box::pin(idle.expire(finished));
+    let mut end = Box::pin(manager.write(
+        split_write("t-expire", "term-expire", "", WritePhase::End),
+        Some("viewer-a"),
+    ));
+    let mut start = Box::pin(manager.write(
+        split_write("t-expire", "term-expire", "next", WritePhase::Start),
+        Some("viewer-b"),
+    ));
+    assert!(poll_once(&mut expire).await.is_none());
+    assert!(poll_once(&mut end).await.is_none());
+    assert!(poll_once(&mut start).await.is_none());
+    drop(held);
+
+    let ((), ended, started) = tokio::join!(expire, end, start);
+    assert!(
+        ended.is_err(),
+        "an End came between the timeout and its finish"
+    );
+    started.unwrap();
+    assert_eq!(
+        slot.lock().await.as_ref().map(|paste| paste.owner.as_str()),
+        Some("viewer-b"),
+        "the timeout finished the next viewer's paste"
+    );
+    manager
+        .write(
+            split_write("t-expire", "term-expire", "", WritePhase::End),
+            Some("viewer-b"),
+        )
+        .await
+        .unwrap();
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelled_paste_end_still_finishes_its_paste() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager_in(dir.path());
+    manager
+        .open(open_input("t-end", "term-end", dir.path()))
+        .await
+        .unwrap();
+    manager
+        .write(
+            split_write("t-end", "term-end", "one ", WritePhase::Start),
+            Some("viewer"),
+        )
+        .await
+        .unwrap();
+    let (_, slot) = paste_slot(&manager);
+
+    // The request is dropped while its last fragment is queued on the PTY writer.
+    let mut end = Box::pin(manager.write(
+        split_write("t-end", "term-end", "two", WritePhase::End),
+        Some("viewer"),
+    ));
+    if let Some(result) = poll_once(&mut end).await {
+        result.unwrap();
+    }
+    drop(end);
+
+    assert!(
+        slot.lock().await.is_none(),
+        "a cancelled End left its paste holding the process"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn paste_start_waiting_on_a_closed_process_does_not_take_its_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager_in(dir.path());
+    manager
+        .open(open_input("t-gone", "term-gone", dir.path()))
+        .await
+        .unwrap();
+    let key = SessionKey::new("t-gone", "term-gone");
+    let (_, slot) = paste_slot(&manager);
+
+    // A Start waits for the slot while the process is stopped.
+    let held = slot.lock().await;
+    let mut start = Box::pin(manager.write(
+        split_write("t-gone", "term-gone", "late", WritePhase::Start),
+        Some("viewer"),
+    ));
+    assert!(poll_once(&mut start).await.is_none());
+    let mut stop = Box::pin(manager.stop_process(&key));
+    assert!(poll_once(&mut stop).await.is_none());
+    drop(held);
+
+    let (started, ()) = tokio::join!(start, stop);
+    assert!(
+        matches!(started, Err(TerminalError::NotRunning { .. })),
+        "a Start for a stopped process went on: {started:?}"
+    );
+    assert!(slot.lock().await.is_none());
     manager.shutdown().await;
 }
