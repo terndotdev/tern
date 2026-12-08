@@ -135,9 +135,18 @@ impl Session {
     }
 
     /// `spawnAcpRuntime`: a new agent process, the old one stopped, with the handlers of the
-    /// current generation.
+    /// current generation. Replacing a runtime advances the generation: upstream closes the old
+    /// runtime's scope, which stops its callbacks, but a closed runtime here may still be
+    /// finishing one, and it must not reach the new runtime's state.
     pub(crate) async fn spawn_runtime(&self, resume: Option<&str>) -> Result<AcpRuntime, Failure> {
-        let previous = self.lock().runtime.take();
+        let previous = {
+            let mut state = self.lock();
+            let previous = state.runtime.take();
+            if previous.is_some() {
+                state.generation += 1;
+            }
+            previous
+        };
         if let Some(previous) = previous {
             previous.close().await;
         }
@@ -165,7 +174,9 @@ impl Session {
     }
 
     /// The runtime's events: barriers are acknowledged, a config change may open the model
-    /// switch, and a late `session/load` answer replaces the provisional setup.
+    /// switch, and a late `session/load` answer replaces the provisional setup. The task ends
+    /// once the runtime closes: it holds the runtime, which holds the events' sender, so the
+    /// channel alone would never end.
     fn follow_runtime_events(
         &self,
         mut events: mpsc::UnboundedReceiver<RuntimeEvent>,
@@ -173,8 +184,15 @@ impl Session {
         runtime: AcpRuntime,
     ) {
         let session = self.me.clone();
+        let mut closed = runtime.closed();
         tokio::spawn(async move {
-            while let Some(event) = events.recv().await {
+            loop {
+                let event = tokio::select! {
+                    biased;
+                    event = events.recv() => event,
+                    _ = closed.wait_for(|closed| *closed) => None,
+                };
+                let Some(event) = event else { break };
                 let session = match &event {
                     RuntimeEvent::Barrier(_) => None,
                     _ => session.upgrade(),

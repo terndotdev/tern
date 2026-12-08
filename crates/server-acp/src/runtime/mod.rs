@@ -291,6 +291,11 @@ impl AcpRuntime {
     }
 
     /// Stops the runtime: no more events are applied, and the process is stopped.
+    /// Turns true once the runtime is closed or its connection ended.
+    pub(crate) fn closed(&self) -> watch::Receiver<bool> {
+        self.inner.closed.subscribe()
+    }
+
     pub async fn close(&self) {
         self.inner.lock().stopping = true;
         self.inner.closed.send_replace(true);

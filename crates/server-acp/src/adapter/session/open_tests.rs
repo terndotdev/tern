@@ -8,9 +8,12 @@ use serde_json::{Value, json};
 use tern_server_provider::mcp_sessions::NoMcpSessions;
 use tokio::sync::mpsc;
 
+use super::handler::Handler;
 use super::{Session, open};
 use crate::adapter::instance::LocalInstance;
 use crate::adapter::{AcpHost, SelfInvocation};
+use crate::rpc::AcpError;
+use crate::runtime::ClientHandler;
 use crate::testing::FakeAgent;
 
 /// A session whose runtimes run on FakeAgents, one per runtime it starts.
@@ -111,13 +114,23 @@ async fn a_session_the_agent_cannot_load_starts_over() {
     let request = agent.expect("session/new").await;
     agent.answer(&request, json!({ "sessionId": "s2" })).await;
     assert!(opening.await.unwrap().is_ok());
-    let state = session.lock();
-    assert_eq!(state.active_session_id.as_deref(), Some("s2"));
-    assert_eq!(
-        state
-            .initial_activation_failure
-            .as_ref()
-            .map(|(id, _)| id.as_str()),
-        Some("gone")
-    );
+    {
+        let state = session.lock();
+        assert_eq!(state.active_session_id.as_deref(), Some("s2"));
+        assert_eq!(
+            state
+                .initial_activation_failure
+                .as_ref()
+                .map(|(id, _)| id.as_str()),
+            Some("gone")
+        );
+    }
+    // The first runtime's callbacks no longer reach the session: its agent ending now does not
+    // mark the new one gone.
+    let first = Handler {
+        session: Arc::downgrade(&session),
+        generation: 0,
+    };
+    first.terminated(AcpError::transport("gone")).await;
+    assert!(!session.lock().runtime_restart_required);
 }
