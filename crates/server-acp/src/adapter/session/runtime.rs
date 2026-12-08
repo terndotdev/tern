@@ -62,7 +62,7 @@ impl SessionRuntime for AcpSessionRuntime {
                     input["message"]["text"] = json!("/compact");
                     session.start_turn(input).await
                 }
-                Operation::SteerTurn => session.steer_turn(&input),
+                Operation::SteerTurn => session.steer_turn(input).await,
                 Operation::InterruptTurn => session.interrupt_turn(input).await,
                 Operation::RespondToRuntimeRequest => session.respond(input).await,
                 Operation::AwaitBackgroundTasks if session.flavor.has_outliving_tools() => {

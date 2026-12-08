@@ -1,6 +1,7 @@
 //! Following a turn's prompt (`followPrompt`): a busy agent gets it again, and the answer
 //! settles the turn.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use crate::adapter::usage::add_acp_usage;
 use crate::rpc::AcpError;
 use crate::runtime::AcpRuntime;
 use crate::runtime::prompt::PromptHooks;
+use tokio::sync::{oneshot, watch};
 
 /// `ACP_BUSY_PROMPT_RETRY_INTERVAL`.
 const BUSY_PROMPT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -96,19 +98,30 @@ impl Session {
         prompt: &[Value],
         provider_turn_id: &str,
         sequence: u64,
+        mut dispatched: Option<oneshot::Sender<()>>,
+        release: &watch::Receiver<bool>,
     ) -> Result<Value, AcpError> {
         loop {
             let mut payload = Map::new();
             payload.insert("prompt".into(), Value::Array(prompt.to_vec()));
             let session = self.me.clone();
             let turn = provider_turn_id.to_owned();
+            // A steer's prompt lets this one's answer go (`foregroundIdle`).
+            let (released, on_release) = oneshot::channel();
+            let mut release = release.clone();
+            tokio::spawn(async move {
+                if release.wait_for(|released| *released).await.is_ok() {
+                    let _ = released.send(());
+                }
+            });
             let hooks = PromptHooks {
+                dispatched: dispatched.take(),
+                released: Some(on_release),
                 stopped: Some(Box::new(move || {
                     session
                         .upgrade()
                         .is_none_or(|session| session.prompt_stopped(&turn, sequence))
                 })),
-                ..PromptHooks::default()
             };
             match runtime.prompt(payload, hooks).await {
                 Err(error)
@@ -125,14 +138,22 @@ impl Session {
         }
     }
 
-    /// `followPrompt`: the prompt's answer settles the turn.
+    /// `followPrompt`: the prompt's answer settles the turn, unless a steer's prompt took its
+    /// place.
     pub(crate) async fn follow_prompt(
         self: Arc<Self>,
         runtime: AcpRuntime,
         sequence: u64,
         generation: u64,
-        parts: PromptParts,
+        run: PromptRun,
     ) {
+        let PromptRun {
+            prompt,
+            parts,
+            app_context,
+            dispatched,
+            release,
+        } = run;
         let (provider_turn_id, session_id) = {
             let state = self.lock();
             let Some(turn) = &state.active_turn else {
@@ -149,7 +170,14 @@ impl Session {
         };
         self.watch_prompt_inactivity(&provider_turn_id, generation, check.clone());
         let outcome = self
-            .send_prompt_when_idle(&runtime, &parts.prompt, &provider_turn_id, sequence)
+            .send_prompt_when_idle(
+                &runtime,
+                &prompt,
+                &provider_turn_id,
+                sequence,
+                dispatched,
+                &release,
+            )
             .await;
         // The wire settled before the answer is taken, so Stop sees the prompt ended.
         let interrupted = {
@@ -199,8 +227,16 @@ impl Session {
             match outcome {
                 Ok(result) => {
                     let stop_reason = result["stopReason"].as_str();
-                    if !matches!(stop_reason, Some("cancelled" | "refusal" | "error")) {
-                        self.record_delivery(&mut state, &session_id, &provider_turn_id, &parts);
+                    if matches!(stop_reason, Some("cancelled" | "refusal" | "error")) {
+                        rollback_offered_app_context(&mut state, app_context.as_ref());
+                    } else {
+                        self.record_delivery(
+                            &mut state,
+                            &session_id,
+                            &provider_turn_id,
+                            parts.as_ref(),
+                            app_context.as_ref(),
+                        );
                     }
                     let Some(turn) = ours(&state, &provider_turn_id) else {
                         return;
@@ -213,9 +249,32 @@ impl Session {
                         Some(PromptOutcome::Failed {
                             failure,
                             thread_disposition,
-                        }) if !interrupted => Some((failure, thread_disposition)),
+                            resume_with,
+                        }) if !interrupted => Some((failure, thread_disposition, resume_with)),
                         _ => None,
                     };
+                    // The session can carry on: the turn sends the flavor's text once, as a
+                    // steer, before it fails.
+                    if let Some((failure, thread_disposition, Some(resume_with))) = &hidden
+                        && self.steers()
+                        && !turn.outcome_resumed
+                    {
+                        if let Some(turn) = state.active_turn.as_mut() {
+                            turn.outcome_resumed = true;
+                        }
+                        self.report_provider_retry(&mut state, &session_id, failure.clone());
+                        drop(state);
+                        self.clone().resume_prompt(
+                            generation,
+                            provider_turn_id.clone(),
+                            resume_with.clone(),
+                            failure.clone(),
+                            thread_disposition.clone(),
+                        );
+                        return;
+                    }
+                    let hidden = hidden
+                        .map(|(failure, thread_disposition, _)| (failure, thread_disposition));
                     if hidden.is_some() {
                         state.runtime_restart_required = true;
                     }
@@ -267,6 +326,7 @@ impl Session {
                     }
                 }
                 Err(error) => {
+                    rollback_offered_app_context(&mut state, app_context.as_ref());
                     let Some(turn) = ours(&state, &provider_turn_id) else {
                         return;
                     };
@@ -274,6 +334,10 @@ impl Session {
                         return;
                     }
                     let interrupted = turn.interrupted;
+                    // A resumed prompt stands in for an outcome failure, which always restarts.
+                    if !interrupted && turn.outcome_resumed {
+                        state.runtime_restart_required = true;
+                    }
                     let answered = matches!(error, AcpError::Request { .. });
                     if !interrupted {
                         self.terminalize_open_foreground_tools(
@@ -395,55 +459,111 @@ impl Session {
         state: &mut State,
         session_id: &str,
         provider_turn_id: &str,
-        parts: &PromptParts,
+        parts: Option<&PromptParts>,
+        app_context: Option<&AppContextOffer>,
     ) {
-        if let Some(instruction_state) = &parts.instruction_state {
+        if let Some(instruction_state) = parts.and_then(|parts| parts.instruction_state.as_ref()) {
             state
                 .prompt_instruction_states
                 .insert(session_id.to_owned(), instruction_state.clone());
         }
-        if let Some(instructions) = &parts.runtime_instructions {
+        if let Some(instructions) = parts.and_then(|parts| parts.runtime_instructions.as_ref()) {
             state
                 .prompt_runtime_instructions
                 .insert(session_id.to_owned(), instructions.clone());
         }
         let marker = state.compaction_markers.get(session_id).copied();
-        let delivered = state.active_turn.as_mut().filter(|turn| {
+        let delivered = state.active_turn.as_ref().is_some_and(|turn| {
             turn.provider_turn_id == provider_turn_id
                 && !turn.interrupted
                 && (!turn.finalized || turn.finalized_status == Some("completed"))
         });
-        if let Some(turn) = delivered
-            && !parts.app_context.is_empty()
-            && marker == parts.compaction_marker
-        {
-            let fresh: Vec<&(String, String)> = parts
-                .app_context
-                .iter()
-                .filter(|(key, _)| {
-                    turn.app_context_committed_sequence
-                        .get(key)
-                        .copied()
-                        .unwrap_or(0)
-                        < 1
-                })
-                .collect();
-            for (key, _) in &fresh {
-                turn.app_context_committed_sequence.insert(key.clone(), 1);
-            }
-            let seen = state
-                .delivered_app_context
-                .entry(session_id.to_owned())
-                .or_default();
-            for (key, text) in fresh {
-                seen.insert(key.clone(), text.clone());
-            }
+        match app_context {
+            Some(offer) if delivered => commit_app_context(state, session_id, marker, offer),
+            Some(_) => rollback_offered_app_context(state, app_context),
+            None => {}
         }
-        if parts.instruction_state.is_some()
+        if let Some(parts) = parts
+            && parts.instruction_state.is_some()
             && let Some(observed) = parts.compaction_marker
             && marker == Some(observed)
         {
             state.compaction_markers.remove(session_id);
         }
+    }
+}
+
+/// What a prompt runs with.
+pub(crate) struct PromptRun {
+    pub prompt: Vec<Value>,
+    /// The parts a turn's own prompt was made of; a steer's prompt has none.
+    pub parts: Option<PromptParts>,
+    /// The app context the prompt offers.
+    pub app_context: Option<AppContextOffer>,
+    /// Hears once a cancel can target the prompt.
+    pub dispatched: Option<oneshot::Sender<()>>,
+    /// Lets the prompt's answer go once a steer's prompt replaces it (`foregroundIdle`).
+    pub release: watch::Receiver<bool>,
+}
+
+/// The app context a prompt offers (`followPrompt`'s `appContext`).
+pub(crate) struct AppContextOffer {
+    pub entries: Vec<(String, String)>,
+    /// What the turn offered with it, and before it.
+    pub offered: Option<HashMap<String, String>>,
+    pub before: Option<HashMap<String, String>>,
+    pub compaction_marker: Option<u64>,
+    pub sequence: u64,
+}
+
+/// `rollbackOfferedAppContext`: a prompt that did not deliver its app context takes back its
+/// offer, unless a later prompt offered since.
+fn rollback_offered_app_context(state: &mut State, offer: Option<&AppContextOffer>) {
+    let Some(offer) = offer else {
+        return;
+    };
+    if let Some(turn) = state.active_turn.as_mut()
+        && offer.offered.is_some()
+        && turn.app_context_offered == offer.offered
+    {
+        turn.app_context_offered = offer.before.clone();
+    }
+}
+
+/// `commitAcpAppContext`: the entries a delivered prompt carried count as delivered, unless a
+/// compaction dropped them or a later prompt committed them.
+fn commit_app_context(
+    state: &mut State,
+    session_id: &str,
+    marker: Option<u64>,
+    offer: &AppContextOffer,
+) {
+    if offer.entries.is_empty() || marker != offer.compaction_marker {
+        return;
+    }
+    let Some(turn) = state.active_turn.as_mut() else {
+        return;
+    };
+    let fresh: Vec<&(String, String)> = offer
+        .entries
+        .iter()
+        .filter(|(key, _)| {
+            turn.app_context_committed_sequence
+                .get(key)
+                .copied()
+                .unwrap_or(0)
+                < offer.sequence
+        })
+        .collect();
+    for (key, _) in &fresh {
+        turn.app_context_committed_sequence
+            .insert(key.clone(), offer.sequence);
+    }
+    let seen = state
+        .delivered_app_context
+        .entry(session_id.to_owned())
+        .or_default();
+    for (key, text) in fresh {
+        seen.insert(key.clone(), text.clone());
     }
 }

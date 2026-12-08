@@ -47,8 +47,38 @@ impl PromptParts {
     }
 }
 
+/// `unsentAcpAppContext`: the entries the agent has not seen as they are now. A native slash
+/// command carries none.
+pub(crate) fn unsent_app_context(
+    app_context: &Value,
+    seen: Option<&HashMap<String, String>>,
+    is_slash_command: bool,
+) -> Vec<Value> {
+    if is_slash_command {
+        return Vec::new();
+    }
+    app_context
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| {
+            let key = entry["key"].as_str().unwrap_or_default();
+            seen.and_then(|seen| seen.get(key)).map(String::as_str) != entry["text"].as_str()
+        })
+        .cloned()
+        .collect()
+}
+
+/// An entry as the prompt keeps it: its key and text.
+pub(crate) fn app_context_pair(entry: &Value) -> (String, String) {
+    (
+        entry["key"].as_str().unwrap_or_default().to_owned(),
+        entry["text"].as_str().unwrap_or_default().to_owned(),
+    )
+}
+
 /// `formatAcpAppContextEntry`.
-fn format_app_context_entry(entry: &Value) -> String {
+pub(crate) fn format_app_context_entry(entry: &Value) -> String {
     let key = entry["key"].as_str().unwrap_or_default();
     let updated_at = entry["updatedAt"]
         .as_str()
@@ -113,21 +143,7 @@ impl Session {
         let previous = state.prompt_instruction_states.get(session_id);
         let compaction_marker = state.compaction_markers.get(session_id).copied();
         let delivered = state.delivered_app_context.get(session_id);
-        let app_context: Vec<Value> = if is_slash_command {
-            Vec::new()
-        } else {
-            input["appContext"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|entry| {
-                    let key = entry["key"].as_str().unwrap_or_default();
-                    delivered.and_then(|seen| seen.get(key)).map(String::as_str)
-                        != entry["text"].as_str()
-                })
-                .cloned()
-                .collect()
-        };
+        let app_context = unsent_app_context(&input["appContext"], delivered, is_slash_command);
         let previous = previous
             .filter(|_| compaction_marker.is_none())
             .map(borrowed);
@@ -184,21 +200,13 @@ impl Session {
             prompt,
             instruction_state: (text != message_text).then_some(instruction_state),
             runtime_instructions: send_runtime_instructions.then_some(runtime_instructions),
-            app_context: app_context
-                .iter()
-                .map(|entry| {
-                    (
-                        entry["key"].as_str().unwrap_or_default().to_owned(),
-                        entry["text"].as_str().unwrap_or_default().to_owned(),
-                    )
-                })
-                .collect(),
+            app_context: app_context.iter().map(app_context_pair).collect(),
             compaction_marker,
         })
     }
 
     /// `providerMessageTextWithAttachmentPaths`, with the extracted text files found first.
-    async fn message_text_with_attachment_paths(
+    pub(crate) async fn message_text_with_attachment_paths(
         &self,
         text: &str,
         attachments: &[Value],
@@ -230,7 +238,7 @@ impl Session {
     /// `promptAttachmentBlocks`: the flavor's own blocks for the attachments, or their images
     /// when the agent takes them. Without images, the saved path in the text is how the agent
     /// reaches one.
-    async fn prompt_attachment_blocks(
+    pub(crate) async fn prompt_attachment_blocks(
         &self,
         message_text: &str,
         attachments: Vec<Value>,

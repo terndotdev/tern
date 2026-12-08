@@ -414,6 +414,12 @@ pub(crate) trait Flavor: Send + Sync + 'static {
     fn extract_elicitation_form(&self, _request: &Value) -> Option<ElicitationQuestionForm> {
         None
     }
+
+    /// `steersWithPrompt`, read from the agent's `initialize` answer: a prompt sent while one is
+    /// open steers the turn instead of starting another.
+    fn steers_with_prompt(&self, _initialize: &Value) -> bool {
+        false
+    }
 }
 
 /// `extractPermissionQuestion`'s answer: the question, and the permission response the user's
@@ -479,6 +485,8 @@ pub(crate) enum PromptOutcome {
     Failed {
         failure: Value,
         thread_disposition: String,
+        /// `resumeWith`: the session can carry on, so the turn sends this once before it fails.
+        resume_with: Option<String>,
     },
 }
 

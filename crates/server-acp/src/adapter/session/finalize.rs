@@ -249,6 +249,9 @@ impl Session {
         }
         // Ingestion may stop at the turn's end, before a delayed flush would run.
         self.flush_turn_subagents(state);
+        if settled != TurnEnd::Failed {
+            self.emit_provider_retry(state, settled.as_str());
+        }
         let Some(turn) = state.active_turn.as_ref() else {
             return;
         };
@@ -366,8 +369,20 @@ impl Session {
             failure,
             failure_item_ordinal: failure_item_ordinal.map(|ordinal| ordinal as u64),
             failure_item_id: None,
-            retry: None,
-            retry_started_at: None,
+            retry: failed
+                .then(|| {
+                    turn.provider_retry
+                        .as_ref()
+                        .and_then(|retry| retry.retry.as_object().cloned())
+                })
+                .flatten(),
+            retry_started_at: failed
+                .then(|| {
+                    turn.provider_retry
+                        .as_ref()
+                        .map(|retry| retry.started_at.clone())
+                })
+                .flatten(),
             reason: None,
             thread_disposition: options
                 .thread_disposition

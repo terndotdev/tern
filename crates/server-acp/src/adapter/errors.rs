@@ -277,6 +277,27 @@ pub(crate) fn steer_unsupported(driver: &str, provider_thread_id: &str) -> Tagge
     )
 }
 
+/// `ProviderAdapterSteerRunError`.
+pub(crate) fn steer_run(
+    driver: &str,
+    provider_thread_id: &str,
+    provider_turn_id: &str,
+    cause: &Failure,
+) -> Tagged {
+    Tagged::new(
+        "ProviderAdapterSteerRunError",
+        format!(
+            "Failed to steer active run {provider_turn_id} on {driver} provider thread {provider_thread_id}."
+        ),
+        json!({
+            "driver": driver,
+            "providerThreadId": provider_thread_id,
+            "providerTurnId": provider_turn_id,
+        }),
+        Some(cause.encode()),
+    )
+}
+
 /// `ProviderAdapterInterruptError`.
 pub(crate) fn interrupt(
     driver: &str,

@@ -10,6 +10,7 @@ use tern_server_provider::event::ProviderEvent;
 use tokio::sync::watch;
 
 use super::finalize::{is_compaction_message, provider_turn_payload};
+use super::follow::{AppContextOffer, PromptRun};
 use super::prompt::PromptParts;
 use super::state::{ActiveTurn, State};
 use super::text::remember_snapshot_message;
@@ -177,9 +178,32 @@ impl Session {
         let Some(session) = self.arc() else {
             return Ok(());
         };
+        let run = {
+            let mut state = self.lock();
+            let Some(turn) = state.active_turn.as_mut() else {
+                return Ok(());
+            };
+            let app_context = (!parts.app_context.is_empty()).then(|| {
+                turn.app_context_sequence += 1;
+                AppContextOffer {
+                    entries: parts.app_context.clone(),
+                    offered: turn.app_context_offered.clone(),
+                    before: None,
+                    compaction_marker: parts.compaction_marker,
+                    sequence: turn.app_context_sequence,
+                }
+            });
+            PromptRun {
+                prompt: parts.prompt.clone(),
+                parts: Some(parts),
+                app_context,
+                dispatched: None,
+                release: turn.release.subscribe(),
+            }
+        };
         tokio::spawn(async move {
             session
-                .follow_prompt(runtime, sequence, generation, parts)
+                .follow_prompt(runtime, sequence, generation, run)
                 .await;
         });
         Ok(())
@@ -246,6 +270,19 @@ impl Session {
             .active_setup
             .as_ref()
             .is_some_and(|setup| setup.initialize_result["protocolVersion"] == 2);
+        // The first prompt offers the app context it carries, once a compaction since did not
+        // drop it.
+        let app_context_offered = (!parts.app_context.is_empty()
+            && state.compaction_markers.get(session_id).copied() == parts.compaction_marker)
+            .then(|| {
+                let mut offered = state
+                    .delivered_app_context
+                    .get(session_id)
+                    .cloned()
+                    .unwrap_or_default();
+                offered.extend(parts.app_context.iter().cloned());
+                offered
+            });
         let turn = ActiveTurn {
             input: input.clone(),
             provider_turn_id,
@@ -281,6 +318,12 @@ impl Session {
             unawaited_tool_call_ids: HashSet::new(),
             prompt_wire_settled: false,
             prompt_usage: None,
+            app_context_offered,
+            app_context_sequence: 0,
+            release: watch::channel(false).0,
+            outcome_resumed: false,
+            watchdog_epoch: 0,
+            provider_retry: None,
         };
         self.emit(ProviderEvent::ProviderTurnUpdated {
             driver: DRIVER.into(),

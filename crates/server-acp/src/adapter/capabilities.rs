@@ -123,12 +123,13 @@ pub(crate) fn can_switch_model_in_session(
         || models.is_some_and(|models| !models.is_null())
 }
 
-/// `negotiatedCapabilities` over the flavor's `base`, with no late model option, no fork from a
-/// turn and no prompt steering.
+/// `negotiatedCapabilities` over the flavor's `base`, with no late model option and no fork
+/// from a turn; an agent that `steers` takes a prompt mid-turn as a steer.
 pub(crate) fn negotiated_capabilities(
     base: Value,
     initialize_result: &Value,
     session_setup_result: &Value,
+    steers: bool,
 ) -> Value {
     let mut capabilities = base;
     let agent = &initialize_result["agentCapabilities"];
@@ -144,6 +145,9 @@ pub(crate) fn negotiated_capabilities(
     capabilities["threads"]["canReadThreadSnapshot"] = json!(can_load);
     capabilities["threads"]["canForkThread"] = json!(can_fork);
     capabilities["threads"]["canForkFromTurn"] = json!(false);
+    if steers {
+        capabilities["turns"]["supportsActiveSteering"] = json!(true);
+    }
     capabilities["tools"]["supportsMcpTools"] = json!(true);
     capabilities["checkpointing"]["providerCanReadConversationSnapshot"] = json!(can_load);
     capabilities
@@ -158,7 +162,7 @@ mod tests {
         let initialize = json!({ "agentCapabilities": { "loadSession": true } });
         let setup = json!({ "models": { "currentModelId": "a", "availableModels": [] } });
         let capabilities =
-            negotiated_capabilities(acp_provider_capabilities(), &initialize, &setup);
+            negotiated_capabilities(acp_provider_capabilities(), &initialize, &setup, false);
         assert_eq!(
             capabilities["sessions"]["supportsModelSwitchInSession"],
             true
@@ -175,7 +179,7 @@ mod tests {
     #[test]
     fn an_agent_without_load_or_models_keeps_the_defaults() {
         let capabilities =
-            negotiated_capabilities(acp_provider_capabilities(), &json!({}), &json!({}));
+            negotiated_capabilities(acp_provider_capabilities(), &json!({}), &json!({}), true);
         assert_eq!(
             capabilities["sessions"]["supportsModelSwitchInSession"],
             false

@@ -321,10 +321,12 @@ impl Session {
         }
         let runtime = self.runtime()?;
         runtime.drain_events().await;
+        let steers = self.flavor.steers_with_prompt(&started.initialize_result);
         let capabilities = negotiated_capabilities(
             self.read_capabilities(),
             &started.initialize_result,
             &started.session_setup_result,
+            steers,
         );
         let agent = &started.initialize_result["agentCapabilities"];
         let negotiated = Negotiated {
@@ -334,6 +336,7 @@ impl Session {
             image_prompts: self.flavor.supports_image_prompts()
                 || agent["promptCapabilities"]["image"] == true,
             can_close: !agent["sessionCapabilities"]["close"].is_null(),
+            steers,
         };
         let _ = self.negotiated.set(negotiated);
         let selection = self.input["modelSelection"].clone();

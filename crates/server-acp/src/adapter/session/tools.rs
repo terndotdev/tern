@@ -295,6 +295,7 @@ impl Session {
             && turn.native_thread_id == session_id
         {
             turn.app_context_committed_sequence.clear();
+            turn.app_context_offered = None;
         }
     }
 
