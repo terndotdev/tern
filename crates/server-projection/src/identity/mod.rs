@@ -430,7 +430,7 @@ fn ported_text(text: &str) -> bool {
 /// Remotes in the order `git remote -v` lists them, as upstream's `Map` keeps them.
 type Remotes = Vec<(String, String)>;
 
-fn get<'a>(remotes: &'a Remotes, name: &str) -> Option<&'a str> {
+fn get<'a>(remotes: &'a [(String, String)], name: &str) -> Option<&'a str> {
     remotes
         .iter()
         .find(|(remote, _)| remote == name)
@@ -480,8 +480,11 @@ fn parse_configured_remote_urls(config: &str) -> Remotes {
     urls
 }
 
-/// `parseRemoteFetchUrls`.
-fn parse_remote_fetch_urls(stdout: &str, configured: &Remotes) -> Remotes {
+/// Parse the fetch remotes from `git remote -v`, without embedded credentials.
+pub fn parse_remote_fetch_urls(
+    stdout: &str,
+    configured: &[(String, String)],
+) -> Vec<(String, String)> {
     let mut remotes = Remotes::new();
     for line in stdout.split('\n') {
         // `split(/\r?\n/)`.
@@ -517,7 +520,10 @@ fn parse_remote_fetch_urls(stdout: &str, configured: &Remotes) -> Remotes {
 
 /// `pickMarkedRemote`: the remote `gh repo set-default` marked, with `base`
 /// or with OWNER/REPO when that names a repository a remote fetches.
-fn pick_marked_remote(remotes: &Remotes, resolved: &str) -> Option<(String, String)> {
+pub fn pick_marked_remote(
+    remotes: &[(String, String)],
+    resolved: &str,
+) -> Option<(String, String)> {
     let marks: Vec<(&str, &str, &str)> = resolved
         .split('\n')
         .filter_map(|line| {

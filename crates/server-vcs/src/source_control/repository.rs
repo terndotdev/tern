@@ -12,6 +12,7 @@ use url::Url;
 use tern_server_projection::identity::remote::{
     is_ssh_remote_url, parse_git_remote_host, parse_git_remote_repository, recognize_remote,
 };
+use tern_server_projection::identity::{parse_remote_fetch_urls, pick_marked_remote};
 
 use super::github::{Client, Error, Host};
 use super::process::Process;
@@ -54,6 +55,31 @@ struct Remote {
     name: String,
     url: String,
     repository: Repository,
+}
+
+impl Remote {
+    fn fetches(output: &str) -> Vec<Self> {
+        parse_remote_fetch_urls(output, &[])
+            .into_iter()
+            .filter_map(|(name, url)| {
+                let repository = Repository::parse(&url)?;
+                Some(Self {
+                    name,
+                    url,
+                    repository,
+                })
+            })
+            .collect()
+    }
+
+    fn marked<'a>(remotes: &'a [Self], marks: &str) -> Option<&'a Self> {
+        let urls = remotes
+            .iter()
+            .map(|remote| (remote.name.clone(), remote.url.clone()))
+            .collect::<Vec<_>>();
+        let (name, _) = pick_marked_remote(&urls, marks)?;
+        remotes.iter().find(|remote| remote.name == name)
+    }
 }
 
 impl Reads {
@@ -110,17 +136,7 @@ impl Reads {
         self.git(cwd, &["remote", "-v"])
             .await
             .as_deref()
-            .into_iter()
-            .flat_map(str::lines)
-            .filter_map(|line| {
-                let (name, remote) = line.strip_suffix(" (fetch)")?.split_once('\t')?;
-                Some(Remote {
-                    name: name.to_owned(),
-                    url: remote.to_owned(),
-                    repository: Repository::parse(remote)?,
-                })
-            })
-            .collect()
+            .map_or_else(Vec::new, Remote::fetches)
     }
 
     async fn target(&self, cwd: &str, remotes: &[Remote]) -> Option<Repository> {
@@ -141,21 +157,10 @@ impl Reads {
                 &["config", "--get-regexp", r"^remote\..*\.gh-resolved$"],
             )
             .await;
-        let marked = marked
-            .as_deref()
-            .into_iter()
-            .flat_map(str::lines)
-            .find_map(|line| {
-                let (key, value) = line.split_once(' ')?;
-                let remote = key.strip_prefix("remote.")?.strip_suffix(".gh-resolved")?;
-                (value == "base").then_some(remote)
-            });
         let remote = marked
-            .and_then(|marked| {
-                remotes
-                    .iter()
-                    .find(|remote| remote.name == marked && remote.repository.host == *host)
-            })
+            .as_deref()
+            .and_then(|marks| Remote::marked(remotes, marks))
+            .filter(|remote| remote.repository.host == *host)
             .or_else(|| {
                 ["upstream", "github", "origin"].iter().find_map(|name| {
                     remotes
@@ -410,4 +415,23 @@ fn status_pr(row: &Value) -> Value {
     }
     pr["updatedAt"] = json!(updated.map(|timestamp| format!("{timestamp:.3}")));
     pr
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Remote;
+
+    #[test]
+    fn partial_clone_fetches_and_repository_markers_route_to_the_parent() {
+        let remotes = Remote::fetches(concat!(
+            "origin\thttps://github.com/alice/demo.git (fetch) [blob:none]\n",
+            "origin\thttps://github.com/alice/demo.git (push)\n",
+            "parent\thttps://github.com/acme/demo.git (fetch)\n",
+        ));
+        assert_eq!(remotes.len(), 2);
+        assert_eq!(remotes[0].repository.owner, "alice");
+        let marked = Remote::marked(&remotes, "remote.origin.gh-resolved Acme/Demo\n").unwrap();
+        assert_eq!(marked.name, "parent");
+        assert_eq!(marked.repository.owner, "acme");
+    }
 }
