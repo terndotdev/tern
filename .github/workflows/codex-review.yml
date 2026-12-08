@@ -83,11 +83,11 @@ jobs:
             }
 
             // A clean review of an earlier commit still holds when the pull request's own
-            // changes are the same, as after a rebase that resolved nothing. The changes are
-            // each commit's diff from where it left `main`, compared file by file (with the
-            // file's mode) and with the hunk line numbers dropped, since lines that `main`
-            // added above shift them.
-            // Anything that cannot be compared exactly needs a new review.
+            // changes are exactly the same, as after a rebase that resolved nothing. Each
+            // commit's changes are its diff from where it left `main`, file by file with the
+            // file's mode and the full patch, hunk positions included. A rebase moves those
+            // positions only in files that `main` changed in between, so a file `main`
+            // touched needs a new review. Anything that cannot be compared exactly does too.
             const ownChanges = async sha => {
               const { data } = await github.rest.repos.compareCommitsWithBasehead({
                 ...repo, basehead: `main...${sha}`, per_page: 1,
@@ -105,15 +105,22 @@ jobs:
                 // GitHub leaves out the patch of a large text file; a binary file has none
                 // and is compared by its content instead.
                 if (file.patch === undefined && file.changes > 0) return null;
-                const patch = file.patch === undefined
-                  ? `binary ${file.sha}`
-                  : file.patch.replace(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/gm, '@@');
+                const patch = file.patch ?? `binary ${file.sha}`;
                 const mode = file.status === 'removed' ? '' : modes.get(file.filename);
                 if (mode === undefined) return null;
                 entries.push([file.filename, file.previous_filename ?? '', file.status, mode, patch]);
               }
               entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-              return JSON.stringify(entries);
+              return { base: data.merge_base_commit.sha, entries };
+            };
+            const touchedByMain = async (from, to) => {
+              if (from === to) return new Set();
+              const { data } = await github.rest.repos.compareCommitsWithBasehead({
+                ...repo, basehead: `${from}...${to}`, per_page: 1,
+              });
+              const files = data.files ?? [];
+              if (data.status !== 'ahead' || files.length >= 300) return null;
+              return new Set(files.flatMap(file => [file.filename, file.previous_filename ?? file.filename]));
             };
             let description = 'Codex found no major issues in this commit';
             if (review.commit_sha !== head) {
@@ -122,7 +129,11 @@ jobs:
                 const [reviewed, current] = await Promise.all([
                   ownChanges(review.commit_sha), ownChanges(head),
                 ]);
-                same = reviewed !== null && reviewed === current;
+                const touched = reviewed && current && await touchedByMain(reviewed.base, current.base);
+                same = Boolean(touched)
+                  && JSON.stringify(reviewed.entries) === JSON.stringify(current.entries)
+                  && current.entries.every(([name, previous]) =>
+                    !touched.has(name) && !(previous && touched.has(previous)));
               } catch (error) {
                 core.info(`Could not compare ${review.commit_sha} with ${head}: ${error.message}`);
               }
