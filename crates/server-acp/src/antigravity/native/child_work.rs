@@ -1,19 +1,22 @@
-//! What a subagent call's children did, for the child work view (`readAntigravityChildWork`),
+//! What a subagent call's children did: the subagent timeline's entries
+//! (`readAntigravitySubagentTranscript`) and the child work view (`readAntigravityChildWork`),
 //! read from each child's own `transcript.jsonl`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use tern_server_provider::failure::date_millis;
 use url::Url;
 
+use super::entries::{EntryOptions, transcript_to_subagent_entries};
 use super::launches::BatchLaunch;
 use super::paths::{EntryKind, managed_path, open_no_follow, profile_root, read_range};
 use super::proto::{InvokeChild, InvokeRecord};
 use super::records::{InvokeQuery, resolve_invoke_record};
 use super::transcript::{NativeChildStep, transcript_steps};
 use super::{AppDataDir, TRANSCRIPT_BYTE_CAP, brain_segments, is_native_id};
-use crate::adapter::flavor::Sibling;
+use crate::adapter::flavor::{Sibling, TranscriptEntry, TranscriptRequest};
 
 /// The transcript budget of a whole batch, so a read stays small however many children ran.
 const BATCH_TRANSCRIPT_BYTES: u64 = 512 * 1024;
@@ -128,6 +131,92 @@ fn read_child_transcript_raw(
 /// Each child's share of the batch's transcript budget.
 fn byte_cap(record: &InvokeRecord) -> u64 {
     TRANSCRIPT_BYTE_CAP.min(BATCH_TRANSCRIPT_BYTES / record.children.len().max(1) as u64)
+}
+
+/// `readAntigravitySubagentTranscript`: the timeline entries (thinking, typed tool calls,
+/// messages, errors) of the children a subagent call launched. Empty when the records prove
+/// nothing or cannot be read.
+#[allow(dead_code, reason = "Antigravity's flavor reads subagent transcripts")]
+pub(crate) fn read_subagent_transcript(
+    profile_directory: &Path,
+    app_data: AppDataDir,
+    request: &TranscriptRequest,
+) -> Vec<TranscriptEntry> {
+    if !is_native_id(&request.session_id) {
+        return Vec::new();
+    }
+    let Some(profile_root) = profile_root(profile_directory) else {
+        return Vec::new();
+    };
+    let launch = BatchLaunch {
+        title: request.launch_title.clone(),
+        prompt: request.launch_prompt.clone(),
+    };
+    let query = InvokeQuery {
+        root_session_id: &request.session_id,
+        native_task_id: &request.native_task_id,
+        child_session_id: request.child_session_id.as_deref(),
+        launch: &launch,
+        siblings: &request.siblings,
+    };
+    let Ok(Some(record)) = resolve_invoke_record(&profile_root, app_data, &query) else {
+        return Vec::new();
+    };
+    let byte_cap = byte_cap(&record);
+    let multi_child = record.children.len() > 1;
+    let per_child: Vec<Vec<TranscriptEntry>> = record
+        .children
+        .iter()
+        .enumerate()
+        .map(|(index, child)| {
+            let Some(raw) = read_child_transcript_raw(&profile_root, app_data, child, byte_cap)
+                .filter(|raw| !raw.contents.is_empty())
+            else {
+                return Vec::new();
+            };
+            let launch = record.launches.get(index);
+            // Prefix even a lone child, so its item ids hold when a sibling appears later.
+            let prefix = format!("{}:", child.conversation_id);
+            let label = launch
+                .map(|launch| launch.role.as_str())
+                .filter(|role| !role.is_empty())
+                .unwrap_or(&child.conversation_id);
+            transcript_to_subagent_entries(
+                &raw.contents,
+                EntryOptions {
+                    prompt: launch.map_or(&request.launch_prompt, |launch| &launch.prompt),
+                    child_prefix: &prefix,
+                    child_label: multi_child.then_some(label),
+                    finalize: request.finalize,
+                },
+            )
+            .into_iter()
+            .map(|entry| TranscriptEntry {
+                child_key: Some(child.conversation_id.clone()),
+                ..entry
+            })
+            .collect()
+        })
+        .collect();
+    if !multi_child {
+        return per_child.into_iter().flatten().collect();
+    }
+    // Undated entries take their child's previous time, so the order stays total.
+    let mut keyed: Vec<(i64, TranscriptEntry)> = per_child
+        .into_iter()
+        .flat_map(|entries| {
+            let mut last_ms = 0;
+            entries.into_iter().map(move |entry| {
+                if let Some(ms) = entry.created_at.as_deref().and_then(date_millis) {
+                    last_ms = ms;
+                }
+                (last_ms, entry)
+            })
+        })
+        .collect();
+    // A stable sort keeps each entry's position among equal times.
+    keyed.sort_by_key(|(ms, _)| *ms);
+    keyed.into_iter().map(|(_, entry)| entry).collect()
 }
 
 /// `readAntigravityChildWork`: the children a subagent call launched, proven by the parent's own

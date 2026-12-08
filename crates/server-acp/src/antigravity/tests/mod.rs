@@ -1,5 +1,6 @@
 //! Ported from upstream's `AntigravityEditLocation.test.ts` and `AntigravityProtocol.test.ts`.
 
+mod activity;
 mod child_work;
 mod client_files;
 mod edit_location;
@@ -8,6 +9,7 @@ mod prompt;
 mod requests;
 mod served_reads;
 mod session_updates;
+mod subagent_entries;
 mod subagents;
 mod support;
 mod swarm;

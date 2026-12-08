@@ -157,8 +157,8 @@ fn epoch_millis(text: &str) -> Option<i64> {
     (millis.abs() <= MAX_EPOCH_MILLIS).then_some(millis)
 }
 
-/// `Date.prototype.toISOString`.
-fn iso_string(millis: i64) -> String {
+/// `Date.prototype.toISOString`, for epoch milliseconds within a JavaScript date's range.
+pub fn iso_string(millis: i64) -> String {
     let days = millis.div_euclid(86_400_000);
     let in_day = millis.rem_euclid(86_400_000);
     let (year, month, day) = civil_from_days(days);
@@ -184,11 +184,14 @@ fn rfc2822_millis(text: &str) -> Option<i64> {
     Some(zoned.timestamp().as_millisecond())
 }
 
+/// The epoch milliseconds `DateTime.make(text)` reads, when `text` reads as a date.
+pub fn date_millis(text: &str) -> Option<i64> {
+    epoch_millis(text).or_else(|| rfc2822_millis(text))
+}
+
 /// The reset time as ISO text, when `text` reads as a date.
 pub(super) fn format_reset_at(text: &str) -> Option<String> {
-    epoch_millis(text)
-        .or_else(|| rfc2822_millis(text))
-        .map(iso_string)
+    date_millis(text).map(iso_string)
 }
 
 #[cfg(test)]

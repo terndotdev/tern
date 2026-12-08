@@ -9,13 +9,17 @@
 //! - [`launches`]: what a subagent call launches, and the batch text T3 stores for it.
 //! - [`records`]: the record that proves which children a subagent call launched.
 //! - [`transcript`]: a child's `transcript.jsonl`, and its steps in the child work view.
-//! - [`child_work`]: the child work read.
+//! - [`entries`]: a transcript as the subagent timeline's entries.
+//! - [`child_work`]: the subagent transcript and child work reads.
+//! - [`activity`]: children still at work, a pending reply and the model a session ran.
 //!
 //! Upstream reads every record under `antigravity-acp`, the app data folder of the agy it starts
 //! itself. tern also runs the user's own agy, which keeps its app data in `antigravity-cli` (its
 //! default without `--app-data-dir`), so every reader here takes the folder as an [`AppDataDir`].
 
+pub mod activity;
 pub mod child_work;
+pub mod entries;
 pub mod launches;
 pub mod paths;
 pub mod proto;
