@@ -101,20 +101,31 @@ impl Replay {
         let settled = async {
             replay::settle(db, THREAD, 1).await;
             replay::effects_done(db, THREAD).await;
+            self.assert_replay_complete().await;
         };
         assert!(
             tokio::time::timeout(Duration::from_secs(25), settled)
                 .await
                 .is_ok(),
-            "Codex did not settle ({})",
+            "Codex did not settle and finish replay ({})",
             self.base.display()
         );
-        let events = fs::read_to_string(&self.log).unwrap_or_default();
-        assert!(
-            events.contains("replay-complete"),
-            "incomplete replay: {events}"
-        );
-        assert!(!events.contains("replay-error"), "{events}");
+    }
+
+    async fn assert_replay_complete(&self) {
+        // The fake app-server writes this marker after sending its final frame.
+        loop {
+            let events = match fs::read_to_string(&self.log) {
+                Ok(events) => events,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => panic!("read {}: {error}", self.log.display()),
+            };
+            assert!(!events.contains("replay-error"), "{events}");
+            if events.contains("replay-complete") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }
 
@@ -270,18 +281,15 @@ async fn rust_client() {
                 break;
             }
         }
-        methods
+        assert_eq!(
+            methods,
+            ["turn/started", "item/completed", "turn/completed"]
+        );
+        replay.assert_replay_complete().await;
     };
-    let methods = tokio::time::timeout(Duration::from_secs(5), collect)
+    tokio::time::timeout(Duration::from_secs(5), collect)
         .await
-        .unwrap();
-    assert_eq!(
-        methods,
-        ["turn/started", "item/completed", "turn/completed"]
-    );
-    let events = fs::read_to_string(&replay.log).unwrap();
-    assert!(events.contains("replay-complete"), "{events}");
-    assert!(!events.contains("replay-error"), "{events}");
+        .expect("Codex did not finish the replay within 5 seconds");
 }
 
 #[tokio::test]

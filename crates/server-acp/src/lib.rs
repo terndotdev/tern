@@ -1,0 +1,14 @@
+//! ACP agents in Rust (`docs/bridge-to-rust.md`, step 18k): the client of the Agent Client
+//! Protocol, the generic ACP adapter (`packages/provider-acp`) and the drivers built on it.
+//!
+//! The client is tern's own rather than the `agent-client-protocol` crate's: upstream's runtime
+//! reads and forwards the raw messages (request ids from 2^30, the agent's updates as it sent
+//! them, whether an answer reached the agent), which a typed client hides.
+//!
+//! - [`rpc`]: the agent's process and the JSON-RPC connection on its stdio.
+//! - [`handshake`]: `initialize` and authentication.
+//! - [`stderr`]: what the agent writes to stderr, as error reports show it.
+
+pub mod handshake;
+pub mod rpc;
+pub mod stderr;

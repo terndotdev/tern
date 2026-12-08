@@ -24,6 +24,13 @@ const REPOSITORY_SELECTORS: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
 
+/// Make Git discover its repository from the command's directory.
+pub fn clear_repository_selectors(command: &mut Command) {
+    for name in REPOSITORY_SELECTORS {
+        command.env_remove(name);
+    }
+}
+
 pub struct Run<'a> {
     pub args: &'a [&'a str],
     pub cwd: &'a str,
@@ -59,9 +66,7 @@ pub fn run(input: Run<'_>) -> Option<Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("LANGUAGE", "C");
-    for name in REPOSITORY_SELECTORS {
-        command.env_remove(name);
-    }
+    clear_repository_selectors(&mut command);
     command.envs(input.env.iter().copied());
     let mut count: usize = std::env::var("GIT_CONFIG_COUNT")
         .ok()
@@ -169,5 +174,44 @@ mod tests {
     fn output_past_the_cap_is_cut_off_and_flagged() {
         assert_eq!(collect(&b"abcdef"[..], 4), ("abcd".to_owned(), true));
         assert_eq!(collect(&b"abcd"[..], 4), ("abcd".to_owned(), false));
+    }
+
+    #[test]
+    fn inherited_git_dir_does_not_override_the_command_directory() {
+        let scratch = tempfile::tempdir().unwrap();
+        let other = scratch.path().join("other");
+        let requested = scratch.path().join("requested");
+        let git = |cwd: &Path| {
+            let mut command = Command::new("git");
+            command
+                .current_dir(cwd)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("HOME", scratch.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1");
+            command
+        };
+        for (repo, name) in [(&other, "other"), (&requested, "requested")] {
+            std::fs::create_dir(repo).unwrap();
+            assert!(git(repo).args(["init", "-q"]).status().unwrap().success());
+            assert!(
+                git(repo)
+                    .args(["remote", "add", name, "https://example.invalid/owner/repo"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        let mut command = git(&requested);
+        command.arg("remote").env("GIT_DIR", other.join(".git"));
+        let read = |command: &mut Command| {
+            let output = command.output().unwrap();
+            assert!(output.status.success(), "{:?}", output.stderr);
+            output.stdout
+        };
+        assert_eq!(read(&mut command), b"other\n");
+        clear_repository_selectors(&mut command);
+        assert_eq!(read(&mut command), b"requested\n");
     }
 }

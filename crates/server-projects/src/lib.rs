@@ -1245,6 +1245,10 @@ mod tests {
             dir.path().join("userdata"),
             turns,
             assets,
+            Arc::new(tern_server_vcs::worktrees::Worktrees::new(
+                dir.path().join("worktrees").display().to_string(),
+                dir.path().display().to_string(),
+            )),
         );
         let enrichment = Enrichment::new(tern_server_projection::enrich::Settled(
             tern_server_projection::identity::Tools::system(),

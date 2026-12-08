@@ -194,6 +194,30 @@ pub fn scratch_tools(home: &Path) -> Tools {
     tools
 }
 
+pub fn rust_source_control() -> bool {
+    std::env::var("TERN_RUST_SOURCE_CONTROL").as_deref() == Ok("1")
+}
+
+pub fn fake_github_client(
+    home: &Path,
+    tls: &Path,
+    path: &str,
+    proxy_port: u16,
+) -> tern_server::own::source_control::github::Client {
+    use hyper_util::client::proxy::matcher::Matcher;
+    use tern_server::own::source_control::github::{Client, Credentials, Http, load_roots};
+
+    let credentials = Credentials::new(
+        [("PATH".into(), path.into()), ("HOME".into(), home.into())],
+        Some(home.to_path_buf()),
+    );
+    let proxy = Matcher::builder()
+        .https(format!("http://127.0.0.1:{proxy_port}"))
+        .build();
+    let roots = load_roots(Some(&tls.join("ca.pem"))).unwrap();
+    Client::new(Http::new(roots, proxy), credentials)
+}
+
 /// Own mode whose repository identities are looked up with `tools`, such as Git with the scratch
 /// upstream's home.
 pub async fn start_own_with(base_dir: &Path, tools: Tools) -> (Arc<Own>, String) {

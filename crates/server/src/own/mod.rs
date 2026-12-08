@@ -170,12 +170,19 @@ impl Own {
         .map_err(|error| OpenError::Terminals(error.to_string()))?;
         turns.attach_terminals(terminals.clone());
         let assets = assets::Assets::new(&base_dir, &state);
+        let worktrees = tern_server_vcs::worktrees::Worktrees::new(
+            crate::reads::ServerPaths::own(&base_dir, &state).worktrees_dir(),
+            std::env::home_dir()
+                .map(|home| home.display().to_string())
+                .unwrap_or_default(),
+        );
         let threads = threads::Threads::new(
             db.clone(),
             legacy.clone(),
             state.clone(),
             turns.clone(),
             assets.clone(),
+            Arc::new(worktrees),
         );
         let source_control = source_control::SourceControl::new();
         let refine: identity::Refine = {

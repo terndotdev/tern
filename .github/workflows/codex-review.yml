@@ -67,13 +67,83 @@ jobs:
             const snapshot = summary?.body.match(/^<!-- codex-review-state:v1 (\{[^\r\n]*\}) -->\r?$/m);
             if (!snapshot) return;
             const review = JSON.parse(snapshot[1]).code_review;
-            if (review?.commit_sha !== head || review.status !== 'completed'
-                || review.has_any_findings !== false || review.has_unresolved_findings !== false) return;
+            if (review?.status !== 'completed' || typeof review.commit_sha !== 'string'
+                || review.has_unresolved_findings !== false) return;
+            // `has_any_findings` can stay true after a clean follow-up review once an earlier
+            // review had findings, even when those were fixed and resolved (#337). The reviewed
+            // commit is clean when Codex left no finding on it and none is unresolved.
+            if (review.has_any_findings !== false) {
+              const findings = await github.paginate(github.rest.pulls.listReviewComments, {
+                ...pullRequest, per_page: 100,
+              });
+              if (findings.some(comment =>
+                comment.user?.login === 'chatgpt-codex-connector[bot]'
+                && !comment.in_reply_to_id
+                && comment.original_commit_id === review.commit_sha)) return;
+            }
+
+            // A clean review of an earlier commit still holds when the pull request's own
+            // changes are exactly the same, as after a rebase that resolved nothing. Each
+            // commit's changes are its diff from where it left `main`, file by file with the
+            // file's mode and the full patch, hunk positions included. A rebase moves those
+            // positions only in files that `main` changed in between, so a file `main`
+            // touched needs a new review. Anything that cannot be compared exactly does too.
+            const ownChanges = async sha => {
+              const { data } = await github.rest.repos.compareCommitsWithBasehead({
+                ...repo, basehead: `main...${sha}`, per_page: 1,
+              });
+              const files = data.files ?? [];
+              if (files.length === 0 || files.length >= 300) return null;
+              // The file entries carry no mode, so an executable bit is read from the tree.
+              const { data: tree } = await github.rest.git.getTree({
+                ...repo, tree_sha: sha, recursive: 'true',
+              });
+              if (tree.truncated) return null;
+              const modes = new Map(tree.tree.map(entry => [entry.path, entry.mode]));
+              const entries = [];
+              for (const file of files) {
+                // GitHub leaves out the patch of a large text file; a binary file has none
+                // and is compared by its content instead.
+                if (file.patch === undefined && file.changes > 0) return null;
+                const patch = file.patch ?? `binary ${file.sha}`;
+                const mode = file.status === 'removed' ? '' : modes.get(file.filename);
+                if (mode === undefined) return null;
+                entries.push([file.filename, file.previous_filename ?? '', file.status, mode, patch]);
+              }
+              entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+              return { base: data.merge_base_commit.sha, entries };
+            };
+            const touchedByMain = async (from, to) => {
+              if (from === to) return new Set();
+              const { data } = await github.rest.repos.compareCommitsWithBasehead({
+                ...repo, basehead: `${from}...${to}`, per_page: 1,
+              });
+              const files = data.files ?? [];
+              if (data.status !== 'ahead' || files.length >= 300) return null;
+              return new Set(files.flatMap(file => [file.filename, file.previous_filename ?? file.filename]));
+            };
+            let description = 'Codex found no major issues in this commit';
+            if (review.commit_sha !== head) {
+              let same = false;
+              try {
+                const [reviewed, current] = await Promise.all([
+                  ownChanges(review.commit_sha), ownChanges(head),
+                ]);
+                const touched = reviewed && current && await touchedByMain(reviewed.base, current.base);
+                same = Boolean(touched)
+                  && JSON.stringify(reviewed.entries) === JSON.stringify(current.entries)
+                  && current.entries.every(([name, previous]) =>
+                    !touched.has(name) && !(previous && touched.has(previous)));
+              } catch (error) {
+                core.info(`Could not compare ${review.commit_sha} with ${head}: ${error.message}`);
+              }
+              if (!same) return;
+              description = `Codex found no major issues in ${review.commit_sha.slice(0, 7)}, which changes the same lines`;
+            }
 
             const { data: current } = await github.rest.pulls.get(pullRequest);
             if (current.state !== 'open' || current.draft || current.base.ref !== 'main'
                 || current.head.sha !== head) return;
             await github.rest.repos.createCommitStatus({
-              ...status, state: 'success', description: 'Codex found no major issues in this commit',
-              target_url: summary.html_url,
+              ...status, state: 'success', description, target_url: summary.html_url,
             });

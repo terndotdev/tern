@@ -8102,6 +8102,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-server-acp"
+version = "0.0.0"
+dependencies = [
+ "futures-util",
+ "nix 0.32.0",
+ "regex",
+ "serde_json",
+ "tern-server-bridge",
+ "tern-server-wire",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "tern-server-assets"
 version = "0.0.0"
 dependencies = [
@@ -8256,6 +8270,7 @@ dependencies = [
  "tern-server-projection",
  "tern-server-store",
  "tern-server-threads",
+ "tern-server-vcs",
  "tern-server-wire",
  "tokio",
  "tracing",
@@ -8267,6 +8282,7 @@ name = "tern-server-provider"
 version = "0.0.0"
 dependencies = [
  "futures-util",
+ "regex",
  "ring",
  "serde",
  "serde_json",
@@ -8399,6 +8415,7 @@ dependencies = [
  "hyper-util",
  "jiff",
  "regex",
+ "ring",
  "rusqlite",
  "rustix",
  "rustls",
@@ -8411,6 +8428,7 @@ dependencies = [
  "tern-server-projection",
  "tern-server-provider",
  "tern-server-store",
+ "tern-server-text-generation",
  "tern-server-wire",
  "thiserror 2.0.21",
  "tokio",

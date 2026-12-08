@@ -64,7 +64,6 @@ import {
 import { textGenerationMethods } from "./textGeneration.ts";
 import * as Providers from "./providers.ts";
 import * as Devices from "./devices.ts";
-import { workspaceMethods } from "./workspace.ts";
 import { makeSourceControlRuntime, sourceControlMethods, sourceControlStreams } from "./sourceControl.ts";
 import * as Mcp from "./mcp.ts";
 import { ErrorCode, Peer, PROTOCOL_VERSION, RpcError } from "./protocol.ts";
@@ -736,9 +735,7 @@ const main = async () => {
         }
         default: {
           const sourceControlMethod =
-            sourceControlMethods[method] ??
-            textGenerationMethods[method] ??
-            workspaceMethods[method];
+            sourceControlMethods[method] ?? textGenerationMethods[method];
           if (sourceControlMethod !== undefined) {
             if (sourceControl === undefined) throw new RpcError(ErrorCode.internal, "initialize first");
             const exit = await sourceControl
