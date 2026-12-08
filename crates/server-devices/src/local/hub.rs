@@ -98,28 +98,6 @@ impl Hub {
         self.running.load(Ordering::Relaxed)
     }
 
-    pub fn node_and_tools_path(&self) -> (Option<PathBuf>, Processes) {
-        let mut processes = self.processes.clone();
-        let node = processes
-            .get("TERN_NODE")
-            .and_then(|path| processes.find(path))
-            .or_else(|| {
-                processes.find(OsStr::new(if cfg!(windows) { "node.exe" } else { "node" }))
-            });
-        if let Some(bin) = node.as_ref().and_then(|node| node.parent()) {
-            let original = self
-                .processes
-                .get("PATH")
-                .into_iter()
-                .flat_map(std::env::split_paths);
-            if let Ok(path) = std::env::join_paths(std::iter::once(bin.to_owned()).chain(original))
-            {
-                processes.env.insert("PATH".into(), path);
-            }
-        }
-        (node, processes)
-    }
-
     pub async fn ensure(
         self: &Arc<Self>,
         phase: &(dyn Fn(HostStatus, Option<String>) + Send + Sync),
@@ -138,7 +116,7 @@ impl Hub {
         {
             return Ok(());
         }
-        let (node, processes) = self.node_and_tools_path();
+        let (node, processes) = self.processes.node_and_tools_path();
         let Some(node) = node else {
             return Err(super::hub_error(
                 "Local device support requires Node.js. Install Node.js and make sure node is on PATH, then retry.",
@@ -388,7 +366,7 @@ impl Hub {
             if !sdk.adb {
                 continue;
             }
-            let (_, base) = hub.node_and_tools_path();
+            let (_, base) = hub.processes.node_and_tools_path();
             let env = sdk.hub_env(&base).await;
             if let Ok(running) = hub.launch(&node, &entry, sdk, env, generation).await {
                 *current = Some(running);

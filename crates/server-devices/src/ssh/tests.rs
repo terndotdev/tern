@@ -8,10 +8,11 @@ use tern_server_store::settings::Settings;
 use tern_server_wire::Answer;
 
 use super::command::{Config, Mode, Ssh, quote};
-use super::{Registry, SshHost, local_target};
+use super::{SshHost, local_target};
 use crate::host::DeviceHost;
 use crate::hub::{HubCommands, ProcessLimits};
 use crate::process::Processes;
+use crate::registry::Registry;
 use crate::{DeviceService, Request};
 
 const SSH: &str = r#"#!/usr/bin/python3
@@ -60,7 +61,6 @@ if '-L' in args:
             elif self.path == '/test/disconnect':
                 self.send_response(200)
                 data = b'closing'
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
             elif self.path == '/api/devices' and self.headers.get('Authorization') == 'Bearer fake-hub-token':
                 self.send_response(200)
                 data = json.dumps(dict(simulators=[], emulators=[dict(
@@ -73,6 +73,8 @@ if '-L' in args:
             self.send_header('Content-Length', str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+            if self.path == '/test/disconnect':
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
 
     server = http.server.ThreadingHTTPServer((listen, int(port)), Hub)
     def watch_stdin():
@@ -359,7 +361,7 @@ async fn saved_ssh_hosts_feed_device_calls_and_survive_unrelated_edits() {
     let path = fixture.base().join("settings.json");
     let settings = Settings::open(&path);
     let mut service = DeviceService::new(settings.clone(), []);
-    service.ssh = Some(
+    service.registry = Some(
         Registry::new(fixture.base(), fixture.base()).fake_processes(fixture.processes.clone()),
     );
     let service = Arc::new(service);

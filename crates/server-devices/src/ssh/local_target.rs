@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::command::Ssh;
 
-pub(super) async fn is_local(ssh: &Ssh) -> bool {
+pub(crate) async fn is_local(ssh: &Ssh) -> bool {
     let Ok(output) = ssh.effective_config().await else {
         return false;
     };

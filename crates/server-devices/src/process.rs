@@ -42,6 +42,24 @@ impl Processes {
             .find(|path| executable(path))
     }
 
+    pub fn node_and_tools_path(&self) -> (Option<PathBuf>, Processes) {
+        let mut processes = self.clone();
+        let node = processes
+            .get("TERN_NODE")
+            .and_then(|path| processes.find(path))
+            .or_else(|| {
+                processes.find(OsStr::new(if cfg!(windows) { "node.exe" } else { "node" }))
+            });
+        if let Some(bin) = node.as_ref().and_then(|node| node.parent()) {
+            let original = self.get("PATH").into_iter().flat_map(std::env::split_paths);
+            if let Ok(path) = std::env::join_paths(std::iter::once(bin.to_owned()).chain(original))
+            {
+                processes.env.insert("PATH".into(), path);
+            }
+        }
+        (node, processes)
+    }
+
     fn command(&self, program: &OsStr, args: &[&OsStr]) -> io::Result<Command> {
         let program = self.find(program).ok_or(io::ErrorKind::NotFound)?;
         let mut command = Command::new(program);

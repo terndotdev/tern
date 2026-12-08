@@ -5,7 +5,7 @@ use tern_protocol::device::DevicePlatform;
 use tern_server_wire::Answer;
 use tern_server_wire::schema::{Field, Kind, Stage, encode_struct, optional, required};
 
-use crate::host::{DeviceTool, HostResult};
+use crate::host::{DeviceTool, HostKind, HostResult};
 use crate::{DeviceService, LOCAL_HOST_ID, enabled};
 
 const HOST_ID: Field = optional("hostId", Kind::Trimmed { max: Some(128) });
@@ -120,17 +120,30 @@ fn invalid(method: &str) -> Answer {
 
 impl DeviceService {
     pub async fn call(self: &Arc<Self>, request: Request, workspace_root: Option<&str>) -> Answer {
-        // These requests persist settings or retire claims before all of their host work is
-        // done. Once they acquire the lifecycle lock, finish even if the client disconnects.
+        let guard = self.lifecycle.clone().lock_owned().await;
+        if !self
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.sync_config().await;
+        }
+        let cloud_open = matches!(request.method, Method::Open)
+            && request.host_id().is_some_and(|id| {
+                self.host(id)
+                    .is_ok_and(|(summary, _)| summary.kind == HostKind::Eas)
+            });
+        // Complete settings writes, claim cleanup and cloud allocations after a client
+        // disconnects so a provider allocation always has a claim or a cleanup record.
         if matches!(
             request.method,
             Method::Configure | Method::Close | Method::Shutdown
-        ) {
-            let guard = self.lifecycle.clone().lock_owned().await;
+        ) || cloud_open
+        {
             let service = self.clone();
+            let workspace_root = workspace_root.map(str::to_owned);
             let result = tokio::spawn(async move {
                 let _guard = guard;
-                service.dispatch(request, None).await
+                service.dispatch(request, workspace_root.as_deref()).await
             })
             .await;
             return match result {
@@ -140,7 +153,7 @@ impl DeviceService {
                 }
             };
         }
-        let _lifecycle = self.lifecycle.lock().await;
+        let _lifecycle = guard;
         Answer::Exit(self.dispatch(request, workspace_root).await)
     }
 
@@ -154,7 +167,6 @@ impl DeviceService {
                 "reason": "The device service is stopping.",
             }));
         }
-        self.sync_config().await;
         let host = request.host_id().unwrap_or(LOCAL_HOST_ID);
         match request.method {
             Method::Configure => self.configure(&request.input).await?,

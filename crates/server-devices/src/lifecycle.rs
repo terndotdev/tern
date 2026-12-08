@@ -96,6 +96,7 @@ impl DeviceService {
         for session in &ending {
             let (_, host) = self.host(&session.host_id)?;
             host.release(session).await?;
+            self.remove_agent_launcher(session);
         }
         if shutdown {
             for session in &closing {
@@ -153,9 +154,13 @@ impl DeviceService {
     ) -> HostResult<()> {
         let (summary, host) = self.host(host_id)?;
         self.state.publish(|state| {
-            state
-                .sessions
-                .retain(|session| session.host_id != host_id || session.device_id != device_id);
+            state.sessions.retain(|session| {
+                let keep = session.host_id != host_id || session.device_id != device_id;
+                if !keep {
+                    self.remove_agent_launcher(session);
+                }
+                keep
+            });
         });
         self.ready(&summary, host.as_ref()).await?;
         self.power_off(host.as_ref(), host_id, device_id, platform)
@@ -237,7 +242,7 @@ fn same_device(left: &Session, right: &Session) -> bool {
     left.host_id == right.host_id && left.device_id == right.device_id
 }
 
-fn same_session(left: &Session, right: &Session) -> bool {
+pub(crate) fn same_session(left: &Session, right: &Session) -> bool {
     left.thread_id == right.thread_id && same_device(left, right)
 }
 

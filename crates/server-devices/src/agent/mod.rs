@@ -1,0 +1,398 @@
+use std::{
+    ffi::OsString,
+    io,
+    path::{Path, PathBuf},
+};
+
+use hyper::{Method, StatusCode};
+use ring::digest::{SHA256, digest};
+use serde_json::{Value, json};
+use url::Url;
+
+use crate::cloud::{Http, bearer, origin, private_write};
+use crate::host::{DeviceTool, HostResult, operation, unavailable};
+use crate::local::tools::Tools;
+use crate::process::Processes;
+use crate::{DeviceService, Session, enabled};
+
+#[derive(Clone)]
+pub(crate) struct Endpoint {
+    pub url: Url,
+    pub token: String,
+}
+
+impl Endpoint {
+    pub fn new(base: &str, token: &str, https: bool) -> Option<Self> {
+        if token.is_empty() {
+            return None;
+        }
+        bearer(token)?;
+        let url = origin(base.trim_end_matches('/'), https)?;
+        Some(Self {
+            url,
+            token: token.into(),
+        })
+    }
+
+    pub fn write(&self, path: &Path, state_dir: Option<&Path>) -> io::Result<()> {
+        let mut record = json!({
+            "daemonBaseUrl": self.url.as_str().trim_end_matches('/'),
+            "daemonAuthToken": self.token,
+        });
+        if let Some(dir) = state_dir {
+            record["stateDir"] = json!(dir);
+        }
+        let bytes = serde_json::to_vec(&record)?;
+        private_write(path, &bytes)
+    }
+
+    fn route(&self, path: &str) -> Result<hyper::Uri, hyper::http::uri::InvalidUri> {
+        format!("{}/{path}", self.url.as_str().trim_end_matches('/')).parse()
+    }
+}
+
+pub struct Binding {
+    endpoint: Endpoint,
+    agent_device_id: Option<String>,
+    per_device: bool,
+}
+
+impl Binding {
+    pub(crate) fn host(endpoint: Endpoint, id: String) -> Self {
+        Self {
+            endpoint,
+            agent_device_id: Some(id),
+            per_device: false,
+        }
+    }
+
+    pub(crate) fn device(endpoint: Endpoint, id: String) -> Self {
+        Self {
+            per_device: true,
+            ..Self::host(endpoint, id)
+        }
+    }
+}
+
+/// The device toolkit uses these paths and arguments in the invoking agent's shell.
+pub struct AgentTarget {
+    pub agent_device_id: Option<String>,
+    pub session: String,
+    pub args: Vec<OsString>,
+    pub launcher: PathBuf,
+    pub shim_dir: PathBuf,
+    pub install_directory: Option<PathBuf>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Cli {
+    tools: Tools,
+    processes: Processes,
+}
+
+impl Cli {
+    pub fn new(base: &Path, processes: Processes) -> Self {
+        Self {
+            tools: Tools::new(base),
+            processes,
+        }
+    }
+
+    pub async fn ensure(&self) -> HostResult<(PathBuf, PathBuf)> {
+        let (node, processes) = self.processes.node_and_tools_path();
+        let node = node.ok_or_else(|| {
+            operation(
+                "install agent-device",
+                "command_failed",
+                json!("Node.js is required."),
+            )
+        })?;
+        let entry = self.tools.ensure(DeviceTool::Agent, &processes).await?;
+        Ok((node, entry))
+    }
+}
+
+pub(crate) async fn release(http: &Http, endpoint: &Endpoint, claim: &Session) -> HostResult<()> {
+    let session = session_key(claim);
+    let error = || {
+        operation(
+            "close",
+            "request_failed",
+            json!("agent-device did not confirm the session release."),
+        )
+    };
+    let uri = endpoint.route("rpc").map_err(|_| error())?;
+    let request = json!({
+        "jsonrpc": "2.0", "id": session, "method": "agent_device.command",
+        "params": { "command": "close", "session": session, "positionals": [], "flags": {} },
+    });
+    let headers = bearer(&endpoint.token).ok_or_else(error)?;
+    let (status, data) = http
+        .request(Method::POST, uri, headers, Some(&request), 1024 * 1024)
+        .await
+        .map_err(|_| error())?;
+    let value: Value = serde_json::from_slice(&data).map_err(|_| error())?;
+    if (status.is_success() && value["result"]["ok"] == true)
+        || ((status.is_success() || status == StatusCode::NOT_FOUND)
+            && value["error"]["data"]["code"] == "SESSION_NOT_FOUND")
+    {
+        Ok(())
+    } else {
+        Err(error())
+    }
+}
+
+pub(crate) fn session_key(claim: &Session) -> String {
+    format!(
+        "t3-{}",
+        stable_key(&json!([claim.thread_id, claim.host_id, claim.device_id]).to_string())
+    )
+}
+
+fn stable_key(value: &str) -> String {
+    use std::fmt::Write;
+    let hash = digest(&SHA256, value.as_bytes());
+    let mut value = String::with_capacity(24);
+    for byte in &hash.as_ref()[..12] {
+        let _ = write!(value, "{byte:02x}");
+    }
+    value
+}
+
+impl DeviceService {
+    /// Resolve credentials and a scoped launcher only for an existing live claim.
+    pub async fn agent_target(
+        &self,
+        thread_id: &str,
+        host_id: &str,
+        device_id: &str,
+    ) -> HostResult<AgentTarget> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.sync_config().await;
+        let (summary, host) = self.host(host_id)?;
+        let settings = self.settings.current();
+        if !enabled(&settings, "enableDeviceSupport")
+            || !enabled(&settings, "enableAgentDeviceAccess")
+        {
+            return Err(unavailable(
+                &summary,
+                "Enable device support and agent device access first.",
+            ));
+        }
+        let claim = self
+            .state
+            .snapshot()
+            .sessions
+            .into_iter()
+            .find(|claim| {
+                claim.thread_id == thread_id
+                    && claim.host_id == host_id
+                    && claim.device_id == device_id
+            })
+            .ok_or_else(|| unavailable(&summary, "Open the device for this thread first."))?;
+        let registry = self
+            .registry
+            .as_ref()
+            .ok_or_else(|| unavailable(&summary, "Agent launchers are unavailable."))?;
+        let binding = host.agent_binding(device_id).await?.ok_or_else(|| {
+            unavailable(&summary, "This device has no running agent-device daemon.")
+        })?;
+        let (node, entry) = registry.cli.ensure().await?;
+        let error = || unavailable(&summary, "Could not write the agent-device launcher.");
+        TargetFiles::new(&registry.state_dir, &claim)
+            .write(&node, &entry, binding)
+            .map_err(|_| error())
+    }
+
+    pub(crate) fn remove_agent_launcher(&self, claim: &Session) {
+        if let Some(registry) = &self.registry {
+            let path = TargetFiles::new(&registry.state_dir, claim).launcher_dir;
+            if let Err(error) = std::fs::remove_dir_all(path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                tracing::warn!("could not remove agent-device launcher");
+            }
+        }
+    }
+}
+
+struct TargetFiles {
+    config_dir: PathBuf,
+    launcher_dir: PathBuf,
+    shim_dir: PathBuf,
+    own_session: String,
+    host_id: String,
+    device_id: String,
+    platform: crate::DevicePlatform,
+}
+
+impl TargetFiles {
+    fn new(state_dir: &Path, claim: &Session) -> Self {
+        let own_session = session_key(claim);
+        Self {
+            config_dir: state_dir.join("device/hosts"),
+            launcher_dir: state_dir.join("device/targets").join(&own_session),
+            shim_dir: state_dir.join("device/bin"),
+            own_session,
+            host_id: claim.host_id.clone(),
+            device_id: claim.device_id.clone(),
+            platform: claim.platform,
+        }
+    }
+
+    fn write(self, node: &Path, entry: &Path, binding: Binding) -> io::Result<AgentTarget> {
+        let key = if binding.per_device {
+            stable_key(&json!([self.host_id, self.device_id]).to_string())
+        } else {
+            stable_key(&self.host_id)
+        };
+        let config = self.config_dir.join(format!("{key}.json"));
+        binding.endpoint.write(&config, None)?;
+        let session = self.own_session;
+        let args = vec![
+            OsString::from("--config"),
+            config.into_os_string(),
+            "--session".into(),
+            session.clone().into(),
+        ];
+        let mut bound = args.clone();
+        if let Some(id) = &binding.agent_device_id {
+            bound.extend([
+                "--platform".into(),
+                super::cloud::platform_name(self.platform).into(),
+                "--udid".into(),
+                id.into(),
+            ]);
+        }
+        write_launcher(&self.shim_dir, node, entry, &[])?;
+        let launcher = write_launcher(&self.launcher_dir, node, entry, &bound)?;
+        Ok(AgentTarget {
+            agent_device_id: binding.agent_device_id,
+            session,
+            args,
+            launcher,
+            shim_dir: self.shim_dir,
+            install_directory: None,
+        })
+    }
+}
+
+fn write_launcher(dir: &Path, node: &Path, entry: &Path, args: &[OsString]) -> io::Result<PathBuf> {
+    let utf8 = |path: &Path| {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or(io::ErrorKind::InvalidData)
+    };
+    let node = utf8(node)?;
+    let entry = utf8(entry)?;
+    let args: Vec<_> = args
+        .iter()
+        .map(|value| utf8(Path::new(value)))
+        .collect::<Result<_, _>>()?;
+    let launcher = dir.join("agent-device-launcher.mjs");
+    let source = format!(
+        "const node = {};\nconst entry = {};\nconst bound = {};\n{}",
+        json!(node),
+        json!(entry),
+        json!(args),
+        include_str!("launcher.mjs")
+    );
+    private_write(&launcher, source.as_bytes())?;
+    let launcher = utf8(&launcher)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("agent-device");
+        let quote = |value: &str| format!("'{}'", value.replace('\'', "'\"'\"'"));
+        let script = format!(
+            "#!/bin/sh\nexport ELECTRON_RUN_AS_NODE=1\nexec {} {} \"$@\"\n",
+            quote(&node),
+            quote(&launcher)
+        );
+        private_write(&path, script.as_bytes())?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+        Ok(path)
+    }
+    #[cfg(windows)]
+    {
+        let path = dir.join("agent-device.cmd");
+        let node = node.replace('%', "%%");
+        let launcher = launcher.replace('%', "%%");
+        let script = format!(
+            "@echo off\r\nsetlocal DisableDelayedExpansion\r\nset \"ELECTRON_RUN_AS_NODE=1\"\r\n\"{node}\" \"{launcher}\" %*\r\n"
+        );
+        private_write(&path, script.as_bytes())?;
+        Ok(path)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn bound_launcher_has_private_credentials_and_a_stable_thread_session() {
+        let temp = tempfile::Builder::new()
+            .prefix("agent's fixture")
+            .tempdir()
+            .unwrap();
+        let claim = Session {
+            thread_id: "thread".into(),
+            host_id: "local".into(),
+            device_id: "emulator-5554".into(),
+            platform: crate::DevicePlatform::Android,
+            opened_at: String::new(),
+        };
+        let endpoint = Endpoint::new("http://127.0.0.1:5000", "fake-private-token", false).unwrap();
+        let target = TargetFiles::new(temp.path(), &claim)
+            .write(
+                Path::new("/bin/sh"),
+                Path::new("/fake/agent-device.mjs"),
+                Binding::host(endpoint, claim.device_id.clone()),
+            )
+            .unwrap();
+        assert_eq!(target.session, session_key(&claim));
+        let config = Path::new(&target.args[1]);
+        let credentials = std::fs::read_to_string(config).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&credentials).unwrap()["daemonAuthToken"],
+            "fake-private-token"
+        );
+        assert_eq!(
+            std::fs::metadata(config).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let script = target.launcher.with_file_name("agent-device-launcher.mjs");
+        let source = std::fs::read_to_string(&script).unwrap();
+        assert!(source.contains("emulator-5554"));
+        assert!(!source.contains("fake-private-token"));
+        assert_eq!(
+            std::fs::metadata(&target.launcher)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        // Exercise the shell wrapper without running a newly written executable fixture.
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+printf '%s\n' "$0" "$@"
+"#,
+        )
+        .unwrap();
+        let result = std::process::Command::new("/bin/sh")
+            .arg(&target.launcher)
+            .arg("argument with spaces")
+            .output()
+            .unwrap();
+        let args = std::str::from_utf8(&result.stdout).unwrap();
+        assert!(result.status.success());
+        assert_eq!(
+            args.lines().collect::<Vec<_>>(),
+            [script.to_str().unwrap(), "argument with spaces"]
+        );
+    }
+}

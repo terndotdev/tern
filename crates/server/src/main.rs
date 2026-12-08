@@ -193,6 +193,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
 const PARENT_CHECK: Duration = Duration::from_millis(500);
 /// How long tasks have to end once the server stops.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+const DEVICE_SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
 
 /// Stops the process once the app that started it goes. The app holds the
 /// other end of standard input, so it closes when the app quits or crashes;
@@ -529,7 +530,7 @@ async fn run_own(
     own.recover(own::turns::recovery::Trigger::Shutdown).await;
     own.terminals.shutdown().await;
     if let Some(devices) = own.turns.device_service() {
-        let _ = tokio::time::timeout(SHUTDOWN_GRACE, devices.shutdown_hosts()).await;
+        let _ = tokio::time::timeout(DEVICE_SHUTDOWN_GRACE, devices.shutdown_hosts()).await;
     }
     clear_runtime_file();
     code

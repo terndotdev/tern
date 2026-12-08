@@ -1,4 +1,4 @@
-//! Reconciles saved SSH hosts and keeps unchanged connections and claims.
+//! Reconciles saved remote hosts and keeps unchanged connections and claims.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -9,15 +9,19 @@ use futures_util::{StreamExt, stream};
 use ring::digest::{SHA256, digest};
 use serde_json::Value;
 
-use super::command::{Config, Ssh};
-use super::{SshHost, local_target};
+use crate::agent::Cli;
+use crate::cloud::eas;
 use crate::host::DeviceHost;
 use crate::process::Processes;
+use crate::ssh::command::{Config as SshConfig, Ssh};
+use crate::ssh::{SshHost, local_target};
 use crate::state::StateFeed;
 use crate::{HostEntry, update_status};
 
 pub(crate) struct Registry {
-    state_dir: PathBuf,
+    pub state_dir: PathBuf,
+    pub cli: Cli,
+    pub shutdown: tokio::sync::watch::Sender<bool>,
     processes: Processes,
     hosts: RwLock<Hosts>,
 }
@@ -31,22 +35,64 @@ struct Hosts {
 #[derive(Clone)]
 struct Registered {
     config: Config,
-    host: Arc<SshHost>,
+    host: Arc<dyn DeviceHost>,
     present: Arc<AtomicBool>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Config {
+    Ssh(SshConfig),
+    Eas(eas::Config),
+}
+
+impl Config {
+    fn id(&self) -> &str {
+        match self {
+            Self::Ssh(config) => &config.id,
+            Self::Eas(config) => &config.id,
+        }
+    }
+
+    fn collect(settings: &Value) -> impl Iterator<Item = Self> {
+        let hosts = |key: &str| settings[key].as_array().into_iter().flatten().cloned();
+        let ssh = hosts("deviceHosts").filter_map(|value| {
+            if value.get("kind").is_some_and(|kind| kind != "ssh") {
+                return None;
+            }
+            serde_json::from_value::<SshConfig>(value)
+                .ok()?
+                .validate()
+                .map(Self::Ssh)
+        });
+        let eas = hosts("easDeviceHosts").filter_map(|value| {
+            if value["kind"] != "eas" {
+                return None;
+            }
+            serde_json::from_value::<eas::Config>(value)
+                .ok()?
+                .with_secret_providers(&settings["secretProviders"])
+                .validate()
+                .map(Self::Eas)
+        });
+        ssh.chain(eas)
+    }
 }
 
 impl Registry {
     pub fn new(base: &Path, cwd: &Path) -> Self {
         let base = std::path::absolute(base).unwrap_or_else(|_| base.to_owned());
+        let processes = Processes::new(cwd);
         Self {
+            cli: Cli::new(&base, processes.clone()),
+            shutdown: tokio::sync::watch::channel(false).0,
             state_dir: base.join("userdata"),
-            processes: Processes::new(cwd),
+            processes,
             hosts: RwLock::default(),
         }
     }
 
     #[cfg(test)]
-    pub(super) fn fake_processes(mut self, processes: Processes) -> Self {
+    pub(crate) fn fake_processes(mut self, processes: Processes) -> Self {
         self.processes = processes;
         self
     }
@@ -54,21 +100,16 @@ impl Registry {
     pub fn entries(&self) -> Vec<HostEntry> {
         self.hosts
             .read()
-            .expect("SSH registry")
+            .expect("remote host registry")
             .live
             .iter()
-            .map(|entry| {
-                (
-                    entry.host.summary(),
-                    entry.host.clone() as Arc<dyn DeviceHost>,
-                )
-            })
+            .map(|entry| (entry.host.summary(), entry.host.clone()))
             .collect()
     }
 
     pub fn get(&self, id: &str) -> Option<HostEntry> {
-        let hosts = self.hosts.read().expect("SSH registry");
-        let entry = hosts.live.iter().find(|entry| entry.config.id == id)?;
+        let hosts = self.hosts.read().expect("remote host registry");
+        let entry = hosts.live.iter().find(|entry| entry.config.id() == id)?;
         Some((entry.host.summary(), entry.host.clone()))
     }
 
@@ -77,21 +118,12 @@ impl Registry {
             .iter()
             .map(|(summary, _)| summary.id.clone())
             .collect();
-        let configured: Vec<_> = settings["deviceHosts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|value| value.get("kind").is_none_or(|kind| kind == "ssh"))
-            .filter_map(|value| {
-                serde_json::from_value::<Config>(value.clone())
-                    .ok()?
-                    .validate()
-            })
-            .filter(|config| used.insert(config.id.clone()))
+        let configured: Vec<_> = Config::collect(settings)
+            .filter(|config| used.insert(config.id().to_owned()))
             .collect();
 
         let existing = {
-            let hosts = self.hosts.read().expect("SSH registry");
+            let hosts = self.hosts.read().expect("remote host registry");
             if hosts.configured == configured {
                 return;
             }
@@ -105,34 +137,45 @@ impl Registry {
                     if let Some(entry) = existing.iter().find(|entry| entry.config == config) {
                         return Some(entry.clone());
                     }
-                    let ssh = Ssh::new(
-                        config.clone(),
-                        self.processes.clone(),
-                        owner(&self.state_dir, &config.id),
-                    );
-                    if local_target::is_local(&ssh).await {
-                        return None;
-                    }
                     let present = Arc::new(AtomicBool::new(true));
-                    let host = SshHost::new(ssh, {
-                        let present = present.clone();
-                        let state = Arc::downgrade(state);
-                        let id = config.id.clone();
-                        Arc::new(move |status, detail| {
-                            if let Some(state) = state.upgrade() {
-                                state.publish_if(|state| {
-                                    if !present.load(Ordering::Acquire) {
-                                        return false;
-                                    }
-                                    update_status(state, &id, status, detail);
-                                    true
-                                });
+                    let host: Arc<dyn DeviceHost> = match &config {
+                        Config::Ssh(config) => {
+                            let ssh = Ssh::new(
+                                config.clone(),
+                                self.processes.clone(),
+                                owner(&self.state_dir, &config.id),
+                            );
+                            if local_target::is_local(&ssh).await {
+                                return None;
                             }
-                        })
-                    });
+                            let present = present.clone();
+                            let state = Arc::downgrade(state);
+                            let id = config.id.clone();
+                            Arc::new(SshHost::new(
+                                ssh,
+                                Arc::new(move |status, detail| {
+                                    if let Some(state) = state.upgrade() {
+                                        state.publish_if(|state| {
+                                            if !present.load(Ordering::Acquire) {
+                                                return false;
+                                            }
+                                            update_status(state, &id, status, detail);
+                                            true
+                                        });
+                                    }
+                                }),
+                            ))
+                        }
+                        Config::Eas(config) => Arc::new(eas::EasHost::new(
+                            config.clone(),
+                            &self.state_dir,
+                            self.processes.clone(),
+                            self.shutdown.subscribe(),
+                        )),
+                    };
                     Some(Registered {
                         config,
-                        host: Arc::new(host),
+                        host,
                         present,
                     })
                 }
@@ -147,7 +190,7 @@ impl Registry {
             .into_iter()
             .filter_map(|old| {
                 if live.iter().any(|entry| Arc::ptr_eq(&entry.host, &old.host)) {
-                    return Some(old.config.id.clone());
+                    return Some(old.config.id().to_owned());
                 }
                 old.present.store(false, Ordering::Release);
                 removed.push(old);
@@ -160,7 +203,7 @@ impl Registry {
             .map(|(summary, _)| summary.clone())
             .chain(live.iter().map(|entry| entry.host.summary()))
             .collect::<Vec<_>>();
-        *self.hosts.write().expect("SSH registry") = Hosts { configured, live };
+        *self.hosts.write().expect("remote host registry") = Hosts { configured, live };
 
         state.publish(|state| {
             let known =

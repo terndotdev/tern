@@ -165,7 +165,7 @@ impl DeviceHost for LocalHost {
 
     fn update_tool(&self, tool: DeviceTool) -> HostTask<'_, ()> {
         Box::pin(async move {
-            let (_, processes) = self.hub.node_and_tools_path();
+            let (_, processes) = self.hub.processes.node_and_tools_path();
             self.hub.tools.ensure(tool, &processes).await?;
             self.hub.tools.prune(tool, &processes).await;
             Ok(())

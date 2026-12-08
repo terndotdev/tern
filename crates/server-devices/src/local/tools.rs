@@ -60,7 +60,7 @@ impl Spec {
 }
 
 #[derive(Clone)]
-pub(super) struct Tools {
+pub(crate) struct Tools {
     root: PathBuf,
 }
 
