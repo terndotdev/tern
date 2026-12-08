@@ -73,3 +73,50 @@ impl Request for ThreadStart {
         self
     }
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadResume {
+    pub thread_id: String,
+    pub cwd: String,
+    pub exclude_turns: bool,
+}
+
+impl Request for ThreadResume {
+    const METHOD: &'static str = "thread/resume";
+    type Params = Self;
+    type Result = ThreadStarted;
+
+    fn params(self) -> Self::Params {
+        self
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Unsubscribe {
+    pub thread_id: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Unsubscribed {
+    pub status: UnsubscribeStatus,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum UnsubscribeStatus {
+    NotLoaded,
+    NotSubscribed,
+    Unsubscribed,
+}
+
+impl Request for Unsubscribe {
+    const METHOD: &'static str = "thread/unsubscribe";
+    type Params = Self;
+    type Result = Unsubscribed;
+
+    fn params(self) -> Self::Params {
+        self
+    }
+}

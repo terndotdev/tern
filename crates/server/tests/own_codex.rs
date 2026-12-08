@@ -37,6 +37,16 @@ struct Replay {
 
 impl Replay {
     fn setup(scratch: &Path, side: &str, node: &Path, workspace: &Path) -> Self {
+        Self::setup_with(scratch, side, node, workspace, "codex-turn-replay.json")
+    }
+
+    fn setup_with(
+        scratch: &Path,
+        side: &str,
+        node: &Path,
+        workspace: &Path,
+        transcript: &str,
+    ) -> Self {
         let base = scratch.join(side);
         let home = base.join("codex-home");
         let userdata = base.join("userdata");
@@ -48,7 +58,7 @@ impl Replay {
         let args = [
             node,
             &fixtures.join("fake-codex.mjs"),
-            &fixtures.join("codex-turn-replay.json"),
+            &fixtures.join(transcript),
             workspace,
             log.as_path(),
         ]
@@ -280,4 +290,164 @@ async fn rust_client() {
     tokio::time::timeout(Duration::from_secs(5), collect)
         .await
         .expect("Codex did not finish the replay within 5 seconds");
+}
+
+#[tokio::test]
+#[ignore = "needs Node for the fake Codex app-server"]
+async fn rust_sessions() {
+    use CloseCase::*;
+
+    let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
+    let scratch = scratch_dir();
+    for (name, case) in [
+        ("normal-close", Normal),
+        ("cancelled-close", Cancelled),
+        ("rejected-close", Rejected),
+        ("late-rejection", LateRejection),
+        ("late-not-loaded", LateNotLoaded),
+    ] {
+        exercise_session(&scratch.join(name), &node, case).await;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CloseCase {
+    Normal,
+    Cancelled,
+    Rejected,
+    LateRejection,
+    LateNotLoaded,
+}
+
+async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
+    use tern_server_codex::methods::{Capabilities, ClientInfo, Initialize};
+    use tern_server_codex::{Error, Event, Session};
+
+    let workspace = scratch.join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let hold_reply = !matches!(case, CloseCase::Normal);
+    let has_close_notification = matches!(case, CloseCase::Normal | CloseCase::Cancelled);
+    let transcript = if hold_reply {
+        let mut replay: Value =
+            serde_json::from_str(include_str!("fixtures/codex-session-replay.json")).unwrap();
+        let entries = replay["entries"].as_array_mut().unwrap();
+        let before_reply = entries
+            .iter()
+            .position(|entry| entry["label"] == "unsubscribe response")
+            .unwrap();
+        let id = entries[before_reply]["frame"]["id"].clone();
+        match case {
+            CloseCase::Rejected | CloseCase::LateRejection => {
+                entries[before_reply]["frame"] = json!({
+                    "id": id, "error": {"code": -32602, "message": "Test unsubscribe rejected"},
+                });
+            }
+            CloseCase::LateNotLoaded => {
+                entries[before_reply]["frame"] = json!({
+                    "id": id, "result": {"status": "notLoaded"},
+                });
+            }
+            CloseCase::Normal | CloseCase::Cancelled => {}
+        }
+        if !has_close_notification {
+            entries.retain(|entry| entry["label"] != "thread/closed");
+        }
+        entries.splice(before_reply..before_reply, [
+            json!({"type": "emit_inbound", "frame": {"method": "test/unsubscribeReceived"}}),
+            json!({"type": "expect_outbound", "label": "release the native close", "frame": {"method": "test/releaseClose"}}),
+        ]);
+        let path = scratch.join("cancelled-close.json");
+        fs::write(&path, replay.to_string()).unwrap();
+        path
+    } else {
+        PathBuf::from("codex-session-replay.json")
+    };
+    let replay = Replay::setup_with(
+        scratch,
+        "session",
+        node,
+        &workspace,
+        transcript.to_str().unwrap(),
+    );
+    let mut command = tokio::process::Command::new(&replay.binary);
+    command
+        .arg("app-server")
+        .env_clear()
+        .env("HOME", &replay.base)
+        .env("CODEX_HOME", replay.base.join("codex-home"));
+    let (session, _, mut events) = Session::open(
+        command,
+        Initialize {
+            client_info: ClientInfo {
+                name: "tern".to_owned(),
+                title: "tern".to_owned(),
+                version: "test".to_owned(),
+            },
+            capabilities: Capabilities {
+                experimental_api: true,
+                opt_out_notification_methods: vec![],
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let cwd = workspace.to_string_lossy().into_owned();
+    let thread = session.start_thread(cwd.clone()).await.unwrap();
+    if hold_reply {
+        let mut close = Box::pin(session.close_thread(&thread.id));
+        let notification = tokio::select! {
+            result = &mut close => panic!("close finished before the fake replied: {result:?}"),
+            event = tokio::time::timeout(Duration::from_secs(5), events.recv()) => event.unwrap().unwrap(),
+        };
+        assert!(
+            matches!(notification, Event::Notification { method, .. } if method == "test/unsubscribeReceived")
+        );
+        if matches!(case, CloseCase::LateRejection | CloseCase::LateNotLoaded) {
+            tokio::time::pause();
+            let error = close.await.unwrap_err();
+            tokio::time::resume();
+            assert!(matches!(error, Error::Timeout(method) if method == "thread/unsubscribe"));
+        } else {
+            drop(close);
+        }
+    } else {
+        session.close_thread(&thread.id).await.unwrap();
+    }
+    let mut resume = Box::pin(session.resume_thread(&thread.id, cwd));
+    if hold_reply {
+        // The fake expects the release before it will accept thread/resume.
+        tokio::select! {
+            biased;
+            result = resume.as_mut() => panic!("resume finished before the native close: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        session
+            .client()
+            .notify("test/releaseClose", Value::Null)
+            .await
+            .unwrap();
+    }
+    let resumed = tokio::time::timeout(Duration::from_secs(5), resume)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resumed.id, thread.id);
+    if has_close_notification {
+        let closed = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(closed, Event::Notification { method, params }
+            if method == "thread/closed" && params["threadId"] == thread.id));
+    }
+    // The fake records replay completion after writing the resume reply. A
+    // subsequent housekeeping reply confirms that it has written the log.
+    session
+        .client()
+        .request("config/read", Value::Null)
+        .await
+        .unwrap();
+    let events = fs::read_to_string(&replay.log).unwrap();
+    assert!(events.contains("replay-complete"), "{events}");
+    assert!(!events.contains("replay-error"), "{events}");
 }
