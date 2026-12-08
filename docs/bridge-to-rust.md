@@ -161,6 +161,8 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	It goes before Codex because the dev Replay agent every turn harness runs is an ACP agent (`apps/server/scripts/dev-replay-agent.ts`, seeded as `devReplay`). Once the opt-in is wired, every existing turn differential compares the Rust adapter with upstream's at no cost.
 
 	18k-1 (2026-12-08): `tern-server-acp` with `rpc` (the process with its stderr tail and SIGTERM-then-SIGKILL stop, the connection with upstream's request ids, ordered notifications and answer acknowledgements, and `AcpError` with upstream's messages), `handshake` (the negotiating `initialize` request, refusing v2 agents for now, and the method that signs in after an auth-required error) and `stderr` (the tail and its redaction). Nothing uses it yet.
+
+	18k-2 (2026-12-08): `tern-server-provider` gained `tool_activity` (`toolActivity.ts`: how an ACP tool call's updates merge, what kind of action a call is, its summary and detail) and `t3_mcp_tools` (which names are the server's own MCP tools and their labels), which the Codex and Claude adapters will share.
 12. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the JSON-RPC client on `tern-server-bridge`'s codec, with a fake `codex`;
 	- sessions, threads and turns;
