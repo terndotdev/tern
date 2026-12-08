@@ -15,6 +15,10 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 - `UPSTREAM_REF`: the `opficdev/t3code` commit SHA that is the porting baseline.
 - `upstream/`: gitignored shallow checkout of that commit. Fetch it with `./scripts/fetch-upstream.sh`. It is not a submodule, because upstream carries gitlinks without `.gitmodules` entries and a recursive submodule clone fails.
 
+## Code
+
+- Write code that is kind to the people who use it and read it, and leaves no gaps: handle every failure and edge case, tell the user plainly what went wrong and what to do next, and keep the code easy to follow. Take the slower path when the faster one would leave a gap.
+
 ## Porting
 
 - Treat `upstream/` as read-only reference. Never edit files in it.
