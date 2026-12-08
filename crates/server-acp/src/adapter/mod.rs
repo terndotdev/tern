@@ -23,7 +23,7 @@ mod instance;
 mod mcp;
 mod schema;
 mod session;
-mod tool_item;
+pub(crate) mod tool_item;
 mod usage;
 
 use std::sync::Arc;
