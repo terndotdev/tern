@@ -180,6 +180,12 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	18k-5 (2026-12-08): the rest of `runtimeModel.ts`: `session_update` (`parseSessionUpdateEvent`: tool calls, plans, messages, usage, notices, modes, configuration and compaction), `config` (configuration option lookups and session modes) and `replay` (what counts as load replay, and the load answer made from the `initialize` answer).
 
 	18k-6 (2026-12-08): `runtime` (`AcpSessionRuntime.ts`): the handshake and the first session (new, load or resume, signing in after an auth-required error), startup metadata applied after setup, `session/load` with replay-idle readiness and late answer adoption, `session/update` as runtime events (assistant segments, tool calls merged and thinned), prompts one at a time, cancels, and configuration writes where an update the agent pushes during a write wins. Its tests and the connection's share a scripted agent on in-memory pipes (`testing`).
+
+	18k-7 (2026-12-08): `tern-server-provider` gained `text_diff` (jsdiff's `structuredPatch` and `formatPatch`, checked byte for byte against jsdiff 8.0.3), `tool_output` (compacting a tool's output, its images, HTML renders, MCP app and sent message references) and `js` (JavaScript's string rules the ports share).
+
+	18k-8 (2026-12-08): `failure` (`makeProviderFailure`, the failure and retry turn items, known failure messages, redaction and reset times), `grep_output`, `media_preview` and `mcp_tool_presentation` in `tern-server-provider`.
+
+	18k-9 (2026-12-08): `instructions`, `selection_transition`, `attachment_prompt` and `mcp_sessions` (what an adapter reads of a thread's prepared MCP session) in `tern-server-provider`, and `session_config` (`sessionConfig.ts`) in `tern-server-acp`.
 12. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the JSON-RPC client on `tern-server-bridge`'s codec, with a fake `codex`;
 	- sessions, threads and turns;
