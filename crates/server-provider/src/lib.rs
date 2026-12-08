@@ -18,6 +18,7 @@ pub mod event;
 pub mod ids;
 pub mod registry;
 pub mod runtime_requests;
+pub mod t3_mcp_tools;
 pub mod tool_activity;
 
 pub use adapter::{Answer, Opened, Operation, ProviderAdapter, SessionRuntime};
