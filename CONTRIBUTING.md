@@ -1,0 +1,91 @@
+# Contributing
+
+tern is an unofficial macOS client derived from T3 Code. Work on it starts from an issue. An issue assigned to you is the brief for that work. If it leaves something out, or something blocks you, ask in a comment instead of guessing.
+
+This page holds the rules every pull request follows, whether a person or an agent writes it. The details live in the docs it links:
+
+- [docs/git.md](docs/git.md): commits, size and stacks.
+- [docs/ci.md](docs/ci.md): what CI checks.
+- [docs/crates.md](docs/crates.md): where code goes.
+- [SECURITY.md](SECURITY.md): credentials and trust boundaries.
+
+## Setup
+
+- **Rust:** rustup picks the version from `rust-toolchain.toml`.
+- **The app:** macOS with Xcode, for the Metal shader compiler. The server crates and the harnesses also build and run on Linux, as CI does.
+- **upstream:** fetch the reference checkout with `./scripts/fetch-upstream.sh`. Treat `upstream/` as read-only.
+- **Harnesses:** the differential harnesses also need, in `upstream/`, Node 26.13.1 and pnpm 12.14.0 (`pnpm install --frozen-lockfile`).
+
+## Pull requests
+
+### Size and stacks
+
+- **Size:** a pull request aims at 1,500 to 2,000 changed lines and stays under 3,000. `Cargo.lock` and recorded fixtures do not count. Every review round reads the whole diff, so size is what a review costs.
+- **Stacking:** a larger change becomes a stack, each pull request based on the one below it.
+  - Keep at most three unmerged pull requests of a stack open.
+  - Open the next one when the bottom one merges.
+- **Merge order:**
+  - Only the pull request whose base is `main` is merged or has auto-merge on. An upper one merged into the branch below folds both into one large pull request.
+  - When the one below merges, GitHub retargets the next to `main`. Rebase it, then mark it ready.
+- **Changes below:** when review changes something an upper pull request uses, rebase the upper ones at once. Add a "Changed below this PR" section to each body, saying what changed and how the pull request adapted.
+- **Replacing code:** new code that replaces old code can land dormant behind an opt-in that the tests set. A last, small pull request makes it the default and removes the old code.
+
+### Commits
+
+Split commits into logical steps, refactors first. Each commit builds and passes `cargo test`. [docs/git.md](docs/git.md) shows the usual steps for a UI feature and for a server change. Fixes from review go in new commits. Commit `Cargo.lock`.
+
+### Names and body
+
+- **Branches:** `feat/...`, `fix/...` or `chore/...`. The repository refuses other prefixes.
+- **Titles:** Conventional Commits with a crate scope, for example `feat(server-vcs): read pull request checks`. A slice of a stack carries its step, for example `(step 18g-3)`.
+- **Body:** fill in the [template](.github/pull_request_template.md).
+  - Every slice of a stack except the last says `Part of #<issue>`; the last says `Closes #<issue>`.
+  - Write pull request text in English.
+- **Assignee:** open the pull request with `--assignee @me`. For an agent's pull request, that is the account it runs as.
+
+### Flow
+
+1. Run the checks below locally.
+2. Open the pull request as a draft: `gh pr create --draft --assignee @me`.
+3. When `check` passes and the base is `main`, run `gh pr ready`. This starts the first Codex review.
+4. Fix every finding together and push once.
+5. On each thread, reply with the fixing commit's link and resolve the thread.
+6. Comment `@codex review` once.
+7. Repeat until the review is clean.
+
+Merging needs `check` and `codex-review`. `main` merges by squash only.
+
+- A finding that matches upstream's behavior may stay while the port must match upstream. Answer it, resolve it, and mark the code `matches upstream on purpose`, saying when to revisit it.
+- Security and data-loss bugs are fixed even when upstream has them.
+
+## Checks
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets --locked -- -D warnings
+HOME=<scratch dir> TERN_KEYCHAIN=off cargo test --workspace --locked
+./scripts/check-layers.py                  # when a crate or dependency changes
+python3 scripts/harness-groups.py --check  # when a harness changes
+```
+
+The `own_*` differential harnesses compare tern's server with a scratch upstream server. Run them with `scripts/run-harnesses.sh <name>`. They are `#[ignore]` tests, so plain `cargo test` skips them.
+
+- **New harnesses:** add each one to a group in `scripts/harness-groups.py`.
+- **Waiting:** wait on conditions, such as a row, a frame or a file, never on fixed sleeps. CI runs the groups in parallel.
+- **macOS code:** CI compiles and tests `cfg(target_os = "macos")` code on macOS. If you work on Linux, check CI's `macos-clippy` and `macos-test` results.
+
+## Code
+
+- **Where code goes:** layers point down only, and behavior lives in the crate that owns it ([docs/crates.md](docs/crates.md)).
+- **Files:** split new code by responsibility as you write it, aiming under about 600 lines a file, tests included. Factor shared logic out once instead of copying it. Do not split cohesive code only to meet a number.
+- **Processes:** spawn external processes through one bounded helper with a timeout, on tokio's process API. Never block the async runtime.
+- **Shared state:** a check-then-act on shared state happens under one lock guard, or it re-checks identity before acting.
+- **Porting:** port only what tern needs. When porting, keep upstream's behavior and its user-visible strings.
+- **Branding:** do not use T3 Code's name, logos or icons in anything tern shows.
+
+## Safety
+
+- **Live data:** never run anything against a live T3 Code database (`~/.t3/userdata`), and never write under `~/.t3`. Give every server its own scratch `--base-dir`, and point `HOME` at a scratch folder.
+- **Credentials:** tests set `TERN_KEYCHAIN=off`. They never read or change real credentials: `gh` auth, `~/.codex`, `~/.claude*`, `~/.ssh` keys and agent, and keychain items. Fakes stand in for them.
+- **Paid services:** automated tests send no paid model messages and start no paid cloud sessions, such as Expo devices. A real run with a real account is manual.
+- **Hooks:** do not add git hooks.
