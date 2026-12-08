@@ -9,7 +9,9 @@
 
 pub mod github;
 mod process;
+mod repository;
 
+use std::future::Future;
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{Value, json};
@@ -20,6 +22,7 @@ use tern_server_bridge::{self as bridge, BridgeError};
 #[derive(Default)]
 pub struct SourceControl {
     bridge: OnceLock<(Arc<bridge::Bridge>, Handle)>,
+    github: OnceLock<(Arc<repository::Reads>, Handle)>,
 }
 
 /// How the bridge answered a request that runs one of upstream's RPC handlers.
@@ -39,6 +42,44 @@ impl SourceControl {
     /// Asks `bridge` from now on. Call it on the runtime the bridge runs on.
     pub fn attach(&self, bridge: Arc<bridge::Bridge>) {
         let _ = self.bridge.set((bridge, Handle::current()));
+    }
+
+    /// Install the opt-in Rust reads using the runtime that owns their connections.
+    pub fn enable_github(&self, client: github::Client) {
+        let _ = self
+            .github
+            .set((Arc::new(repository::Reads::new(client)), Handle::current()));
+    }
+
+    pub fn enable_github_from_environment(&self) -> Result<(), github::Error> {
+        if self.github.get().is_none()
+            && std::env::var("TERN_RUST_SOURCE_CONTROL").as_deref() == Ok("1")
+        {
+            let http = github::Http::new(
+                github::load_roots(None)?,
+                hyper_util::client::proxy::matcher::Matcher::from_env(),
+            );
+            self.enable_github(github::Client::new(
+                http,
+                github::Credentials::from_environment(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// VCS status and identity enrichment already run off the async runtime.
+    /// Submit the GitHub work to the runtime as with the bridge asks below.
+    fn github_blocking<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
+        &self,
+        run: impl FnOnce(Arc<repository::Reads>) -> F,
+    ) -> Option<T> {
+        let (github, handle) = self.github.get()?;
+        let (send, wait) = std::sync::mpsc::sync_channel(1);
+        let task = run(github.clone());
+        handle.spawn(async move {
+            let _ = send.send(task.await);
+        });
+        wait.recv().ok()
     }
 
     pub fn attached(&self) -> bool {
@@ -92,6 +133,12 @@ impl SourceControl {
     /// `sourceControl.remoteStatus`: the remote part of a status from the details Rust read.
     /// `None` without a bridge or when it could not answer, which is logged.
     pub fn remote_status(&self, cwd: &str, details: Value) -> Option<Exit> {
+        if self.github.get().is_some() {
+            let cwd = cwd.to_owned();
+            return self.github_blocking(move |github| async move {
+                Exit::Success(github.remote_status(&cwd, details).await)
+            });
+        }
         let answer = self.request_blocking(
             "sourceControl.remoteStatus",
             json!({ "cwd": cwd, "details": details }),
@@ -115,6 +162,14 @@ impl SourceControl {
         remote_name: &str,
         remote_url: &str,
     ) -> Option<Value> {
+        if self.github.get().is_some() {
+            let (provider, remote_url) = (provider.clone(), remote_url.to_owned());
+            return self
+                .github_blocking(move |github| async move {
+                    github.refine_provider(&provider, &remote_url).await
+                })
+                .flatten();
+        }
         let context =
             json!({ "provider": provider, "remoteName": remote_name, "remoteUrl": remote_url });
         match self.request_blocking(
@@ -136,6 +191,12 @@ impl SourceControl {
     /// `layerRepositoryIdentityResolver` runs it, or `None` when the bridge could not answer,
     /// where upstream keeps the identity as it was.
     pub fn refine_identity(&self, identity: &Value) -> Option<Value> {
+        if self.github.get().is_some() {
+            let identity = identity.clone();
+            return self.github_blocking(move |github| async move {
+                github.refine_identity(identity).await
+            });
+        }
         match self.request_blocking("repositoryIdentity.refine", json!({ "identity": identity }))? {
             Ok(identity) if identity.is_object() => Some(identity),
             Ok(_) => None,
