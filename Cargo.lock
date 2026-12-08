@@ -8115,6 +8115,7 @@ dependencies = [
  "jiff",
  "nix 0.32.0",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

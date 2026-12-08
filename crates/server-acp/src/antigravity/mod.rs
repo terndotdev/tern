@@ -17,9 +17,11 @@
 //!   session runs (`AntigravityAcpSupport.ts`).
 //! - [`prompt`]: a message's prompt blocks with its attachments (`buildAntigravityPrompt`).
 //! - [`client_files`]: the files the agent reads through tern (`AntigravityClientFiles.ts`).
+//! - [`native`]: what agy keeps on disk: session steps, children's transcripts and inboxes.
 
 pub mod client_files;
 pub mod edit_location;
+pub mod native;
 pub mod payload;
 pub mod prompt;
 pub mod requests;
