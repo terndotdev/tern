@@ -729,7 +729,7 @@ fn thread_worktree(db: &db::Database, thread_id: &str) -> rusqlite::Result<Optio
 }
 
 async fn run_workspace_script(own: &Own, params: Value) -> Result<Value, bridge::RpcError> {
-    use rusqlite::OptionalExtension;
+    let failed = |error: String| bridge::RpcError::new(bridge::RpcError::FAILED, error);
     let thread_id = params["threadId"].as_str().unwrap_or_default().to_owned();
     let project_id = params["projectId"].as_str().map(str::to_owned);
     let project_cwd = params["projectCwd"].as_str().map(str::to_owned);
@@ -745,7 +745,7 @@ async fn run_workspace_script(own: &Own, params: Value) -> Result<Value, bridge:
     let observe_completion = params["observeCompletion"].as_bool().unwrap_or(false);
     let db = own.db.clone();
     let thread = thread_id.clone();
-    let resolved = tokio::task::spawn_blocking(move || {
+    let project = tokio::task::spawn_blocking(move || {
         let project_id = match project_id {
             Some(id) => Some(id),
             None => match &project_cwd {
@@ -756,50 +756,22 @@ async fn run_workspace_script(own: &Own, params: Value) -> Result<Value, bridge:
         let Some(id) = project_id else {
             return Ok::<_, rusqlite::Error>(None);
         };
-        db.read(|transaction| {
-            transaction
-                .query_row(
-                    "SELECT workspace_root, scripts_json FROM projection_projects \
-                     WHERE project_id = ?1 AND deleted_at IS NULL",
-                    [&id],
-                    |row| {
-                        Ok((
-                            id.clone(),
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                        ))
-                    },
-                )
-                .optional()
-        })
+        db.read(|transaction| threads::workspace::read_project(transaction, &id))
     })
     .await
-    .map_err(|error| bridge::RpcError::new(bridge::RpcError::FAILED, error.to_string()))?
-    .map_err(|error| bridge::RpcError::new(bridge::RpcError::FAILED, error.to_string()))?;
-
-    let Some((project_id, workspace_root, scripts_json)) = resolved else {
-        return Err(bridge::RpcError::new(
-            bridge::RpcError::FAILED,
-            "Project not found for setup script.",
-        ));
-    };
-    let scripts: Vec<terminals::scripts::ProjectScript> =
-        serde_json::from_str(&scripts_json).unwrap_or_default();
+    .map_err(|error| failed(error.to_string()))?
+    .map_err(|error| failed(error.to_string()))?
+    .ok_or_else(|| failed("Project not found for setup script.".to_owned()))?;
     terminals::scripts::run_script(
         &own.terminals,
         &own.settings,
         terminals::scripts::RunScriptInput {
-            thread_id,
-            project_id,
-            workspace_root,
-            worktree_path,
-            scripts,
-            trigger,
             observe_completion,
+            ..project.script_input(&thread_id, worktree_path, trigger)
         },
     )
     .await
-    .map_err(|error| bridge::RpcError::new(bridge::RpcError::FAILED, error))
+    .map_err(failed)
 }
 
 /// The project folder of a thread that recorded `worktree_path` on a branch, archived threads
