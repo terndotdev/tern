@@ -98,7 +98,17 @@ impl Session {
         loop {
             let mut payload = Map::new();
             payload.insert("prompt".into(), Value::Array(prompt.to_vec()));
-            match runtime.prompt(payload, PromptHooks::default()).await {
+            let session = self.me.clone();
+            let turn = provider_turn_id.to_owned();
+            let hooks = PromptHooks {
+                stopped: Some(Box::new(move || {
+                    session
+                        .upgrade()
+                        .is_none_or(|session| session.prompt_stopped(&turn, sequence))
+                })),
+                ..PromptHooks::default()
+            };
+            match runtime.prompt(payload, hooks).await {
                 Err(error)
                     if is_agent_busy(&error)
                         && !self.prompt_stopped(provider_turn_id, sequence) =>
