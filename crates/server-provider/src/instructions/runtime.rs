@@ -11,7 +11,7 @@ pub fn agent_feedback_instructions(mode: &str) -> &'static str {
     match mode {
         "on-request" => "Use `t3_feedback` only when the user asks you to send T3 feedback.",
         "auto" => {
-            "`t3_feedback` reports are wanted and cheap. Send one, then continue, when a T3 tool or `t3` command fails or gives a wrong result, the user corrects how you use T3 Code, or a T3 capability you looked for is missing. Once per problem; also when the user asks. Only about T3 Code, never the user's code or other tools."
+            "`t3_feedback` reports are wanted and cheap. Send one, then continue, when a T3 tool or `t3` command fails or gives a wrong result, the user corrects how you use tern, or a T3 capability you looked for is missing. Once per problem; also when the user asks. Only about tern, never the user's code or other tools."
         }
         _ => "",
     }
@@ -69,7 +69,7 @@ pub fn build_runtime_instructions(runtime: &RuntimeInstructionsInput<'_>) -> Str
         format!(" with {effort} reasoning effort")
     };
     let runtime_info = format!(
-        "<runtime_info>In case you're asked: you are running in T3 Code through the {harness} harness{model_info}{effort_info}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.</runtime_info>"
+        "<runtime_info>In case you're asked: you are running in tern through the {harness} harness{model_info}{effort_info}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in tern's files viewer.</runtime_info>"
     );
     let feedback_line = agent_feedback_instructions(runtime.agent_feedback.unwrap_or("off"));
     let feedback = if feedback_line.is_empty() {

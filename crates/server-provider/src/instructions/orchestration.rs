@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use crate::js::js_trim_start;
 
-const ORCHESTRATION_HEAD: &str = r##"## T3 Code orchestration
+const ORCHESTRATION_HEAD: &str = r##"## tern orchestration
 
 Ordinary coding tasks need no T3 tools.
 
@@ -27,7 +27,7 @@ const THREADS_SECTION: &str = r##"- `t3_thread_launch` and `create_threads` make
 - Unlinked ("delegate this to my vps"): `t3_environment_link` with a `hint` from the user's words, never a pairing code in chat. No link tools: say to enable Settings → Labs → Linked environments.
 - In your reply, mention a thread by its `link`, verbatim, never a plain title or bare id.
 - A login, token, PIN, pairing code or sudo password only the user can give: call `request_secret`, not a chat ask or a handoff. Not for access you have. Sudo: if `sudo -n <cmd>` needs a password, use `delivery: "file"` and run `sudo -S -p '' <cmd> < "$file"`; the password takes stdin, so give other input as a file argument. Asked only to schedule: `schedule_task` without running its prompt.
-- Adding or changing an MCP server for T3 Code's agents: `t3_mcp_server_update`, never settings.json.
+- Adding or changing an MCP server for tern's agents: `t3_mcp_server_update`, never settings.json.
 - T3 tools may load late. Try the name once before you call it absent."##;
 
 const VISUALS_SECTION: &str = r##"### Visuals and preview
@@ -61,7 +61,7 @@ pub static T3_CODE_ORCHESTRATION_INSTRUCTIONS: LazyLock<String> = LazyLock::new(
 /// `T3_CODE_BROWSER_TOOL_INSTRUCTIONS`.
 pub const T3_CODE_BROWSER_TOOL_INSTRUCTIONS: &str = r##"
 
-## T3 Code browser
+## tern browser
 
 When browser work was asked, `preview_*` is the browser you share with the user: `preview_status` first, then `preview_open` if no tab can be automated. Prefer snapshot locators over coordinates. Switch browsers only if the tools are absent or `preview_open` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
 "##;
@@ -73,7 +73,7 @@ const T3_CODE_DEVICE_TOOLS: [&str; 4] = [
     "device_close",
 ];
 
-const DEVICES_HEAD: &str = r##"## T3 Code devices
+const DEVICES_HEAD: &str = r##"## tern devices
 
 When a task needs an iOS Simulator or Android Emulator, on this machine or on an SSH device host such as a remote Mac, use the device tools so the user can watch it in the Device panel."##;
 
@@ -114,13 +114,13 @@ const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS: &str = r##"Deferred T3 tools: onl
 // need the terminal transport other harnesses never use.
 const T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS: &str = r##"ACP fallback: if the T3 tools are absent and `T3_ACP_MCP_NODE` is present, call them through the terminal: `ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" ${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'` (`T3_ACP_MCP_ENTRYPOINT` is unset for a standalone executable). Delegate with `acp-mcp-call delegate_task '{"task":"...","target":{"providerInstanceId":"...","model":"..."},"mode":"async","clientRequestId":"..."}'`. On Windows, run `T3_ACP_MCP_CALL` instead and pipe the JSON to stdin, as in PowerShell `'{}' | & $env:T3_ACP_MCP_CALL orchestrator_capabilities -`, writing non-ASCII characters as `\uXXXX` escapes."##;
 
-const T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS: &str = r##"## T3 Code interaction mode: Default
+const T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS: &str = r##"## tern interaction mode: Default
 
-Prefer making reasonable assumptions and carrying out the user's request. Ask a concise question only when a missing user decision would materially change the result. Treat this mode as active until T3 Code supplies a different interaction-mode instruction."##;
+Prefer making reasonable assumptions and carrying out the user's request. Ask a concise question only when a missing user decision would materially change the result. Treat this mode as active until tern supplies a different interaction-mode instruction."##;
 
-const T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS: &str = r##"## T3 Code interaction mode: Plan
+const T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS: &str = r##"## tern interaction mode: Plan
 
-Investigate with read-only actions and do not edit files or otherwise execute the implementation. Resolve discoverable facts before asking questions. When the requirements are decision complete, return a concrete implementation plan and do not start implementing it. Treat this mode as active until T3 Code supplies a different interaction-mode instruction."##;
+Investigate with read-only actions and do not edit files or otherwise execute the implementation. Resolve discoverable facts before asking questions. When the requirements are decision complete, return a concrete implementation plan and do not start implementing it. Treat this mode as active until tern supplies a different interaction-mode instruction."##;
 
 /// `T3AcpInstructionState`: what the instructions an ACP prompt carries depend on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,7 +282,7 @@ mod tests {
         assert!(
             !t3_orchestration_system_prompt(true, false)
                 .unwrap()
-                .contains("## T3 Code devices")
+                .contains("## tern devices")
         );
         assert_eq!(t3_orchestration_system_prompt(false, true), None);
 
@@ -295,7 +295,7 @@ mod tests {
             })
         };
         assert!(first_run(true).contains(T3_CODE_DEVICE_TOOL_INSTRUCTIONS.as_str()));
-        assert!(!first_run(false).contains("## T3 Code devices"));
+        assert!(!first_run(false).contains("## tern devices"));
 
         let later_run = |device_instructions_delivered| {
             t3_orchestration_prompt(&T3OrchestrationPromptInput {
@@ -348,9 +348,7 @@ mod tests {
             t3_acp_prompt_with_instructions("Again.", &state, Some(&state)),
             "Again."
         );
-        assert!(
-            !t3_acp_prompt_with_instructions("Hi.", &state, None).contains("## T3 Code devices")
-        );
+        assert!(!t3_acp_prompt_with_instructions("Hi.", &state, None).contains("## tern devices"));
         let with_proxy = t3_acp_prompt_with_instructions(
             "Render a chart.",
             &T3AcpInstructionState {
