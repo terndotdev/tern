@@ -3678,6 +3678,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -8209,8 +8210,16 @@ dependencies = [
 name = "tern-server-devices"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
+ "bytes",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
  "jiff",
+ "percent-encoding",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
@@ -8218,7 +8227,9 @@ dependencies = [
  "tern-server-store",
  "tern-server-wire",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
+ "url",
 ]
 
 [[package]]
