@@ -273,23 +273,9 @@ esac
 exit 1
 "#;
 
-async fn probe_rust_github(scratch: &Path, tls: &Path, path: &str, proxy_port: u16) {
-    use hyper_util::client::proxy::matcher::Matcher;
-    use tern_server::own::vcs::source_control::github::{
-        Client, Credentials, Host, Http, load_roots,
-    };
+async fn probe_rust_github(client: &tern_server::own::source_control::github::Client) {
+    use tern_server::own::source_control::github::Host;
 
-    let home = scratch.join("github-client-home");
-    std::fs::create_dir(&home).unwrap();
-    let credentials = Credentials::new(
-        [("PATH".into(), path.into()), ("HOME".into(), home.into())],
-        Some(scratch.to_path_buf()),
-    );
-    let proxy = Matcher::builder()
-        .https(format!("http://127.0.0.1:{proxy_port}"))
-        .build();
-    let roots = load_roots(Some(&tls.join("ca.pem"))).unwrap();
-    let client = Client::new(Http::new(roots, proxy), credentials);
     let host = Host::parse("127.0.0.1").unwrap();
     let user = client.get(&host, "/user").await.unwrap();
     assert_eq!(user.status, 200);
@@ -369,7 +355,9 @@ async fn differential() {
         ("NO_PROXY", String::new()),
     ];
 
-    probe_rust_github(&scratch, &tls, &path, proxy_port).await;
+    let probe_home = scratch.join("github-client-home");
+    std::fs::create_dir(&probe_home).unwrap();
+    probe_rust_github(&fake_github_client(&probe_home, &tls, &path, proxy_port)).await;
 
     let upstream_root = scratch.join("upstream-workspace/workspace");
     let own_root = scratch.join("own-workspace/workspace");
@@ -408,6 +396,10 @@ async fn differential() {
         command = command.env(name, value);
     }
     command.clear_env = true;
+    if rust_source_control() {
+        own.source_control
+            .enable_github(fake_github_client(&home, &tls, &path, proxy_port));
+    }
     own.attach_bridge(command);
 
     let started = Instant::now();

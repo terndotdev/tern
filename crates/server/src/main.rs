@@ -492,6 +492,10 @@ async fn run_own(
     if let Some(bridge) = bridge {
         own.attach_bridge(bridge);
     }
+    if let Err(error) = own.source_control.enable_github_from_environment() {
+        tracing::error!(%error, "could not start Rust source control reads");
+        return ExitCode::FAILURE;
+    }
     own.recover(own::turns::recovery::Trigger::Startup).await;
     own.import_legacy_transcripts_later();
     own.maintain_database();

@@ -171,6 +171,7 @@ run_one() {
 	if env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=C.UTF-8 TZ=Asia/Seoul \
 		USER="${USER:-runner}" TERN_UPSTREAM_DIR="$upstream" TERN_NODE="$node" \
 		TERN_HARNESS_DIR="$dir/scratch" T3CODE_PROVIDER_COMMIT_BATCHING=false TERN_KEYCHAIN=off \
+		TERN_RUST_SOURCE_CONTROL="${TERN_RUST_SOURCE_CONTROL:-}" \
 		"$executable" --ignored --exact "$test" --nocapture > "$log" 2>&1; then
 		echo "ok    $target::$test ($((SECONDS - started)) s)"
 	else

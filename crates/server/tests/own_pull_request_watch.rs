@@ -333,6 +333,7 @@ async fn own_from(
     upstream_base: &Path,
     base: &Path,
     bridge: bridge::Command,
+    github: Option<own::source_control::github::Client>,
 ) -> (Arc<Own>, u16, String) {
     copy_database(
         &upstream_base.join("userdata/statev2.sqlite"),
@@ -347,6 +348,9 @@ async fn own_from(
         std::fs::write(base.join("userdata/settings.json"), settings).unwrap();
     }
     let (own, address) = start_own(base).await;
+    if let Some(client) = github {
+        own.source_control.enable_github(client);
+    }
     own.attach_bridge(bridge);
     own.recover(own::turns::recovery::Trigger::Startup).await;
     own.settle_threads_automatically();
@@ -504,8 +508,12 @@ async fn differential() {
         .to_owned();
 
     let bridge = || bridge_command(&node, &checkout, &scratch, &env);
+    let github_home = scratch.join("github-client-home");
+    std::fs::create_dir(&github_home).unwrap();
+    let github =
+        || rust_source_control().then(|| fake_github_client(&github_home, &tls, &path, proxy_port));
     let (mut own, own_port, own_address) =
-        own_from(&upstream_base, &scratch.join("own-0"), bridge()).await;
+        own_from(&upstream_base, &scratch.join("own-0"), bridge(), github()).await;
     let mut differences = Vec::new();
 
     // The watch: both link the pull request and read its baseline, with its checks running.
@@ -575,7 +583,7 @@ async fn differential() {
         drop(upstream);
         control(control_port, change);
         let base = scratch.join(format!("own-{}", index + 1));
-        let (next_own, _, _) = own_from(&upstream_base, &base, bridge()).await;
+        let (next_own, _, _) = own_from(&upstream_base, &base, bridge(), github()).await;
         own = next_own;
         upstream = start_upstream_with(&checkout, &node, &scratch, &upstream_env);
         let merge = change["merge"] == true;

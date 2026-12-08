@@ -434,7 +434,26 @@ async fn differential() {
         "ws://127.0.0.1:{}/ws?orchestrationProtocol=2#{}",
         upstream.port, upstream.token
     );
-    let (_own, own_address) = start_own(&scratch.join("own")).await;
+    let (own, own_address) = start_own(&scratch.join("own")).await;
+    if rust_source_control() {
+        use hyper_util::client::proxy::matcher::Matcher;
+        use tern_server::own::source_control::github::{Client, Credentials, Http, load_roots};
+
+        // This harness uses file remotes. Even an unexpected GitHub lookup
+        // cannot see a gh executable or the developer's environment.
+        let empty_bin = scratch.join("no-github");
+        std::fs::create_dir(&empty_bin).unwrap();
+        let credentials = Credentials::new(
+            [
+                ("PATH".into(), empty_bin.as_os_str().into()),
+                ("HOME".into(), scratch.as_os_str().into()),
+            ],
+            Some(scratch.clone()),
+        );
+        let http = Http::new(load_roots(None).unwrap(), Matcher::builder().build());
+        own.source_control
+            .enable_github(Client::new(http, credentials));
+    }
 
     let started = Instant::now();
     let upstream_answers: Vec<Value> = answers(&upstream_address, &upstream_root)

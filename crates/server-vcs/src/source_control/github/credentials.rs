@@ -1,20 +1,24 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::process::Command;
+use tokio::sync::OnceCell;
 
 use super::{Error, Host};
 use crate::source_control::process::{Process, ProcessError};
 
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
+const SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_TOKEN_BYTES: usize = 8192;
+const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
 
 pub struct Credentials {
     environment: HashMap<OsString, OsString>,
     working_directory: Option<PathBuf>,
     process: Process,
+    login_path: Option<OnceCell<Option<OsString>>>,
 }
 
 // The raw credential is neither printable nor serializable.
@@ -28,7 +32,10 @@ impl Token {
 
 impl Credentials {
     pub fn from_environment() -> Self {
-        Self::new(std::env::vars_os(), None)
+        Self {
+            login_path: Some(OnceCell::new()),
+            ..Self::new(std::env::vars_os(), None)
+        }
     }
 
     pub fn new(
@@ -39,6 +46,7 @@ impl Credentials {
             environment: environment.into_iter().collect(),
             working_directory,
             process: Process::default(),
+            login_path: None,
         }
     }
 
@@ -71,6 +79,33 @@ impl Credentials {
     }
 
     async fn read_cli(&self, host: &Host) -> Result<Token, Error> {
+        let cached_path = self.login_path.as_ref().and_then(OnceCell::get);
+        let mut result = self
+            .read_cli_output(host, cached_path.and_then(Option::as_deref))
+            .await;
+        // A GUI launch can omit directories that the user's login shell adds.
+        if matches!(result, Err(ProcessError::Missing))
+            && cached_path.is_none()
+            && let Some(cache) = &self.login_path
+            && let Some(path) = cache.get_or_init(|| self.read_login_path()).await
+        {
+            result = self.read_cli_output(host, Some(path)).await;
+        }
+        let bytes = result.map_err(|error| match error {
+            ProcessError::Missing | ProcessError::Exit => Error::NotSignedIn(host.clone()),
+            ProcessError::Timeout => Error::CredentialTimeout(host.clone()),
+            ProcessError::Io | ProcessError::TooLarge => Error::CredentialLookup(host.clone()),
+        })?;
+        let value =
+            std::str::from_utf8(&bytes).map_err(|_| Error::CredentialLookup(host.clone()))?;
+        token(value).ok_or_else(|| Error::NotSignedIn(host.clone()))
+    }
+
+    async fn read_cli_output(
+        &self,
+        host: &Host,
+        path: Option<&OsStr>,
+    ) -> Result<Vec<u8>, ProcessError> {
         let mut command = Command::new("gh");
         if let Some(dir) = &self.working_directory {
             command.current_dir(dir);
@@ -83,19 +118,75 @@ impl Credentials {
             .env("GH_PROMPT_DISABLED", "1")
             .env_remove("GH_ENTERPRISE_TOKEN")
             .env_remove("GITHUB_ENTERPRISE_TOKEN");
-        let failed = || Error::CredentialLookup(host.clone());
-        let bytes = self
-            .process
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
+        self.process
             .read(command, PROCESS_TIMEOUT, MAX_TOKEN_BYTES)
             .await
-            .map_err(|error| match error {
-                ProcessError::Missing | ProcessError::Exit => Error::NotSignedIn(host.clone()),
-                ProcessError::Timeout => Error::CredentialTimeout(host.clone()),
-                ProcessError::Io | ProcessError::TooLarge => failed(),
-            })?;
-        let value = std::str::from_utf8(&bytes).map_err(|_| failed())?;
-        token(value).ok_or_else(|| Error::NotSignedIn(host.clone()))
     }
+
+    async fn read_login_path(&self) -> Option<OsString> {
+        let fallback = if cfg!(target_os = "macos") {
+            "/bin/zsh"
+        } else {
+            "/bin/bash"
+        };
+        let shell = self
+            .var("SHELL")
+            .filter(|shell| Path::new(shell).is_absolute());
+        for shell in [shell, (shell != Some(fallback)).then_some(fallback)]
+            .into_iter()
+            .flatten()
+        {
+            let mut command = Command::new(shell);
+            command.env_clear().envs(
+                [
+                    "HOME",
+                    "PATH",
+                    "SHELL",
+                    "USER",
+                    "LOGNAME",
+                    "XDG_CONFIG_HOME",
+                    "LANG",
+                    "LC_CTYPE",
+                ]
+                .into_iter()
+                .filter_map(|name| {
+                    self.environment
+                        .get(OsStr::new(name))
+                        .map(|value| (name, value))
+                }),
+            );
+            command.args([
+                "-ilc",
+                "/usr/bin/printf '\\n__TERN_PATH_START__\\n'; /usr/bin/printenv PATH; /usr/bin/printf '__TERN_PATH_END__\\n'",
+            ]);
+            let Ok(output) = self
+                .process
+                .read(command, SHELL_TIMEOUT, MAX_SHELL_OUTPUT_BYTES)
+                .await
+            else {
+                continue;
+            };
+            let Some(path) = login_path_from_output(&output) else {
+                continue;
+            };
+            return Some(path);
+        }
+        None
+    }
+}
+
+fn login_path_from_output(output: &[u8]) -> Option<OsString> {
+    let mut lines = std::str::from_utf8(output).ok()?.lines();
+    lines.find(|line| *line == "__TERN_PATH_START__")?;
+    let path = lines.next()?;
+    (lines.next() == Some("__TERN_PATH_END__")).then_some(())?;
+    let paths = std::env::split_paths(OsStr::new(path)).filter(|path| path.is_absolute());
+    std::env::join_paths(paths)
+        .ok()
+        .filter(|path| !path.is_empty())
 }
 
 fn token(value: &str) -> Option<Token> {
@@ -128,5 +219,52 @@ mod tests {
             "enterprise-token"
         );
         assert!(token_for("other.example").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn finds_gh_through_the_login_shell_when_the_launcher_path_has_none() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let login_bin = scratch.path().join("login bin");
+        fs::create_dir(&login_bin).unwrap();
+        let shell = scratch.path().join("shell");
+        for (path, script) in [
+            (
+                &shell,
+                "#!/bin/sh\n[ \"$1\" = -ilc ] || exit 1\nexport PATH=\"${0%/*}/login bin\"\nprintf 'profile output\\n'\nexec /bin/sh -c \"$2\"\n",
+            ),
+            (
+                &login_bin.join("gh"),
+                "#!/bin/sh\n[ \"$*\" = 'auth token --hostname github.com' ] || exit 1\nprintf 'fake-login-token\\n'\n",
+            ),
+        ] {
+            fs::write(path, script).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let credentials = Credentials {
+            login_path: Some(OnceCell::new()),
+            ..Credentials::new(
+                [
+                    (
+                        "PATH".into(),
+                        scratch.path().join("empty-bin").into_os_string(),
+                    ),
+                    ("SHELL".into(), shell.into_os_string()),
+                    ("HOME".into(), scratch.path().as_os_str().to_owned()),
+                ],
+                None,
+            )
+        };
+        assert_eq!(
+            credentials
+                .token(&Host::parse("github.com").unwrap())
+                .await
+                .unwrap()
+                .as_str(),
+            "fake-login-token",
+        );
     }
 }

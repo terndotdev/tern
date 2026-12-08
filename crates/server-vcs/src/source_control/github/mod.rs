@@ -116,6 +116,10 @@ impl Client {
         Self { http, credentials }
     }
 
+    pub(in crate::source_control) async fn has_cli_credential(&self, host: &Host) -> bool {
+        self.credentials.token(host).await.is_ok()
+    }
+
     pub async fn get(&self, host: &Host, path: &str) -> Result<Response, Error> {
         if !path.starts_with('/') || path.starts_with("//") {
             return Err(Error::InvalidRequest);
