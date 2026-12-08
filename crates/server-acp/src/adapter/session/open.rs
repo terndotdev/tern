@@ -33,6 +33,8 @@ pub(crate) fn initial_state(input: &Value) -> State {
         item_identity_version,
         runtime: None,
         generation: 0,
+        generations: 0,
+        candidate: None,
         runtime_restart_required: false,
         provider_session: Map::new(),
         active_turn: None,
@@ -143,16 +145,28 @@ impl Session {
             let mut state = self.lock();
             let previous = state.runtime.take();
             if previous.is_some() {
-                state.generation += 1;
+                state.generation = state.allocate_generation();
             }
             previous
         };
         if let Some(previous) = previous {
             previous.close().await;
         }
-        let context = self.mcp_context(self.thread_id());
-        let options = self.runtime_options(&context, resume);
         let generation = self.lock().generation;
+        let runtime = self.make_runtime(generation, resume, self.thread_id())?;
+        self.lock().runtime = Some(runtime.clone());
+        Ok(runtime)
+    }
+
+    /// `flavor.makeRuntime` with the handlers of `generation`, its events followed.
+    pub(crate) fn make_runtime(
+        &self,
+        generation: u64,
+        resume: Option<&str>,
+        thread_id: &str,
+    ) -> Result<AcpRuntime, Failure> {
+        let context = self.mcp_context(thread_id);
+        let options = self.runtime_options(&context, resume);
         let handler = Arc::new(Handler {
             session: self.me.clone(),
             generation,
@@ -169,7 +183,6 @@ impl Session {
             None => AcpRuntime::spawn(options, handler)?,
         };
         self.follow_runtime_events(events, generation, runtime.clone());
-        self.lock().runtime = Some(runtime.clone());
         Ok(runtime)
     }
 

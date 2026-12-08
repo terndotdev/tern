@@ -17,7 +17,7 @@ use crate::runtime::ClientHandler;
 use crate::testing::FakeAgent;
 
 /// A session whose runtimes run on FakeAgents, one per runtime it starts.
-fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeAgent>) {
+pub(super) fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeAgent>) {
     let host = Arc::new(AcpHost {
         instance: Arc::new(|_| None),
         environment: HashMap::new(),
@@ -44,7 +44,7 @@ fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeAgent>) {
     (session, agents)
 }
 
-fn input(initial_native_thread_id: Option<&str>) -> Value {
+pub(super) fn input(initial_native_thread_id: Option<&str>) -> Value {
     let mut input = json!({
         "providerSessionId": "ps1",
         "threadId": "t1",

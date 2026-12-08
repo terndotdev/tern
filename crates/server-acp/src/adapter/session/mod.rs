@@ -15,6 +15,7 @@
 //! - [`answers`]: their answers, and the requests a Stop cancels.
 //! - [`handler`]: what the agent's runtime calls back.
 //! - [`threads`]: the thread operations, Stop and close.
+//! - [`replace`]: a new agent for the session, rollback and fork.
 //! - [`runtime`]: the session as the server holds it, each operation run on the [`Session`].
 //!
 //! Events are sent while the lock is held, so they leave in the order the state changed; a task
@@ -29,6 +30,7 @@ mod handler;
 pub(crate) mod open;
 mod plans;
 mod prompt;
+mod replace;
 mod requests;
 mod runtime;
 pub(crate) mod state;
@@ -43,6 +45,9 @@ mod tests;
 
 #[cfg(test)]
 mod open_tests;
+
+#[cfg(test)]
+mod replace_tests;
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
