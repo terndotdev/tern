@@ -194,6 +194,8 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	18k-12 (2026-12-08): the adapter's session in `adapter::session`: its state under one lock, starting the agent (`spawnAcpRuntime`, `startAcpRuntime`, `activateSession`, starting over when a session cannot load), `configureSession`, and the prompt's parts, with what later slices fill in standing in `pending.rs`; and `schema`, `errors` and `host` (what the server lends the adapter).
 
 	18k-13 (2026-12-08): the adapter's turns: `startTurn`, `followPrompt`, `finalizeTurn`, the text streams, the thread operations (`ensureThread`, `resumeThread`, `readThreadSnapshot`, `interruptTurn`, `steerTurn`, close), the session as the server holds it, and `AcpAdapter`, which runs a local `acpRegistry` instance and hands the rest to the bridge.
+
+	18k-14 (2026-12-08): the adapter's runtime requests (permissions, elicitations, agent terminals, answers), tool calls, plans and session updates, and the opt-in: `RustAdapters` in `tern-server-provider` reads `TERN_RUST_ADAPTERS` when `attach_bridge` builds the registry, and `rust_adapters::registry` in `tern-server` routes `acpRegistry` to the Rust adapter when it names `acp`. `scripts/run-harnesses.sh` passes it through; the Replay harnesses pass with and without it (Replay is a local `acpRegistry` instance, so with `acp` its turns run on the Rust adapter). How another driver plugs in is in `docs/server-orchestration.md` ("Adding a driver's Rust adapter").
 12. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the JSON-RPC client on `tern-server-bridge`'s codec, with a fake `codex`;
 	- sessions, threads and turns;

@@ -14,9 +14,6 @@
 //! - `tool_item`: how a tool call reads as a turn item.
 //! - `schema` and `errors`: events and errors as the bridge encodes them.
 
-// What the next slice fills in stands in `session::pending` until then; this goes with it.
-#![allow(dead_code, unused_imports)]
-
 mod capabilities;
 mod errors;
 mod host;
