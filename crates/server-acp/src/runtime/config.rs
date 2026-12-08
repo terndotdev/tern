@@ -168,15 +168,15 @@ impl AcpRuntime {
             .and_then(|option| option["id"].as_str())
             .unwrap_or("mode")
             .to_owned();
-        let response = self
-            .set_config_option(
-                &config_id,
-                ConfigValue::Text(mode_id.to_owned()),
-                WriteOptions::default(),
-            )
-            .await?;
-        let reported =
-            model::parse_session_mode_state(&json!({ "configOptions": response["configOptions"] }));
+        self.set_config_option(
+            &config_id,
+            ConfigValue::Text(mode_id.to_owned()),
+            WriteOptions::default(),
+        )
+        .await?;
+        // The options kept, not the answer: an update the agent pushed meanwhile won over it.
+        let live = inner.config_options.borrow().clone();
+        let reported = model::parse_session_mode_state(&json!({ "configOptions": live }));
         match reported {
             Some(reported) => update_current_mode(self, &reported.current_mode_id),
             None => update_current_mode(self, mode_id),

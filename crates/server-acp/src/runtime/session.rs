@@ -310,10 +310,10 @@ async fn load(runtime: &AcpRuntime, payload: Value) -> Result<Value, AcpError> {
         _ => response,
     };
     if provisional {
-        let generation = state
-            .late_load
-            .as_ref()
-            .map_or(0, |late| late.generation + 1);
+        // Counted apart from the pending entry, which an earlier load's follower may have
+        // taken its answer from: that answer must not pass for this load's.
+        state.late_loads += 1;
+        let generation = state.late_loads;
         state.late_load = Some(LateLoad {
             payload,
             provisional: response.clone(),

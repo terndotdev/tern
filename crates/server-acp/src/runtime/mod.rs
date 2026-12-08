@@ -185,6 +185,8 @@ pub(crate) struct State {
     pub(crate) active_prompt: Option<prompt::ActivePrompt>,
     pub(crate) assistant_updates_open: bool,
     pub(crate) late_load: Option<session::LateLoad>,
+    /// Late loads so far, so each has its own generation.
+    pub(crate) late_loads: u64,
 }
 
 impl AcpRuntime {

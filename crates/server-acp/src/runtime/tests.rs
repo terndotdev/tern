@@ -58,7 +58,15 @@ fn model_option(current: &str) -> Value {
 
 /// Starts a session `s1` on an agent that loads nothing.
 async fn started() -> (AcpRuntime, mpsc::UnboundedReceiver<RuntimeEvent>, FakeAgent) {
-    let (runtime, events, mut agent) = runtime(options());
+    started_with(options(), vec![model_option("a")]).await
+}
+
+/// Starts a session `s1` with these options, on an agent that can load sessions.
+async fn started_with(
+    options: Options,
+    config_options: Vec<Value>,
+) -> (AcpRuntime, mpsc::UnboundedReceiver<RuntimeEvent>, FakeAgent) {
+    let (runtime, events, mut agent) = runtime(options);
     let start = tokio::spawn({
         let runtime = runtime.clone();
         async move { runtime.start().await }
@@ -67,14 +75,14 @@ async fn started() -> (AcpRuntime, mpsc::UnboundedReceiver<RuntimeEvent>, FakeAg
     agent
         .answer(
             &initialize,
-            json!({ "protocolVersion": 1, "agentCapabilities": {} }),
+            json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } }),
         )
         .await;
     let new = agent.expect("session/new").await;
     agent
         .answer(
             &new,
-            json!({ "sessionId": "s1", "configOptions": [model_option("a")] }),
+            json!({ "sessionId": "s1", "configOptions": config_options }),
         )
         .await;
     start.await.unwrap().unwrap();
@@ -285,4 +293,64 @@ async fn a_load_that_never_answers_is_loaded_once_its_replay_goes_quiet() {
         started.session_setup_result["_meta"]["t3SessionLoadReady"],
         "replay_idle"
     );
+}
+
+#[tokio::test]
+async fn a_mode_the_agent_pushes_during_a_mode_write_wins_over_its_answer() {
+    let mode = |current: &str| {
+        json!({
+            "id": "mode",
+            "name": "Mode",
+            "category": "mode",
+            "type": "select",
+            "currentValue": current,
+            "options": [{ "value": "a", "name": "A" }, { "value": "b", "name": "B" }, { "value": "c", "name": "C" }],
+        })
+    };
+    let (runtime, _, mut agent) = started_with(options(), vec![mode("a")]).await;
+    let write = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.set_mode("b").await }
+    });
+    let request = agent.expect("session/set_config_option").await;
+    agent
+        .update(
+            "s1",
+            json!({ "sessionUpdate": "config_option_update", "configOptions": [mode("c")] }),
+        )
+        .await;
+    agent
+        .answer(&request, json!({ "configOptions": [mode("b")] }))
+        .await;
+    write.await.unwrap().unwrap();
+    assert_eq!(runtime.mode_state().unwrap().current_mode_id, "c");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_answer_to_an_earlier_load_is_not_taken_for_a_later_ones() {
+    let readiness = Options {
+        session_load_replay_idle_readiness: true,
+        ..options()
+    };
+    let (runtime, _, mut agent) = started_with(readiness, vec![model_option("a")]).await;
+    let mut loads = Vec::new();
+    for _ in 0..2 {
+        let load = tokio::spawn({
+            let runtime = runtime.clone();
+            async move { runtime.load_session("old", None).await }
+        });
+        loads.push(agent.expect("session/load").await);
+        agent
+            .update(
+                "old",
+                json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "earlier" } }),
+            )
+            .await;
+        load.await.unwrap().unwrap();
+    }
+    agent
+        .answer(&loads[0], json!({ "configOptions": [model_option("c")] }))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    assert_eq!(runtime.config_options()[0]["currentValue"], "a");
 }

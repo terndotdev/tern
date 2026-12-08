@@ -2,7 +2,10 @@
 //!
 //! Prompts go out one at a time. A cancel waits until the prompt it targets was written, since
 //! an agent drops a cancel that reaches it first; how it ends the prompt depends on
-//! [`CancelBehavior`] and `interruptPromptOnCancel`.
+//! [`CancelBehavior`] and `interruptPromptOnCancel`. Every cancel holds the dispatch lock, so a
+//! next prompt cannot reach the agent ahead of it and take the cancel meant for the prompt
+//! before. Upstream holds it only for a cancel that waits, as its interrupt and its cancel run
+//! with no other fiber between them; here the interrupted caller may run on another thread.
 
 use std::sync::Arc;
 
@@ -123,14 +126,7 @@ impl AcpRuntime {
     /// `cancel`: `session/cancel` for the root session's prompt.
     pub async fn cancel(&self) -> Result<(), AcpError> {
         let inner = self.inner().clone();
-        let options = &inner.options;
-        let holds_dispatch = options.cancel_behavior == CancelBehavior::WaitForPrompt
-            || options.interrupt_prompt_on_cancel == Some(false);
-        let _dispatch = if holds_dispatch {
-            Some(inner.prompt_dispatch.clone().lock_owned().await)
-        } else {
-            None
-        };
+        let _dispatch = inner.prompt_dispatch.clone().lock_owned().await;
         cancel(&inner).await
     }
 }
