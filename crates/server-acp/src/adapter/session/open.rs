@@ -3,7 +3,7 @@
 //! provider session reports of the runtime (`reportStartupPhase`, `reportRuntimeGone`,
 //! `refreshModelSwitchCapability`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
@@ -72,6 +72,9 @@ pub(crate) fn initial_state(input: &Value) -> State {
         pending_late_setup: None,
         next_serial: 0,
         closed: false,
+        subagents: Default::default(),
+        carryover: None,
+        trailing_transcript_drains: HashSet::new(),
         #[cfg(test)]
         test_pipes: Vec::new(),
     }

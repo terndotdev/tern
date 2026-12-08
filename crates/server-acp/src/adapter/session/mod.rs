@@ -14,6 +14,7 @@
 //! - [`requests`]: approvals and questions.
 //! - [`answers`]: their answers, and the requests a Stop cancels.
 //! - [`handler`]: what the agent's runtime calls back.
+//! - [`subagents`]: subagents the agent starts, for flavors that report them.
 //! - [`threads`]: the thread operations, Stop and close.
 //! - [`replace`]: a new agent for the session, rollback and fork.
 //! - [`runtime`]: the session as the server holds it, each operation run on the [`Session`].
@@ -34,6 +35,7 @@ mod replace;
 mod requests;
 mod runtime;
 pub(crate) mod state;
+mod subagents;
 mod text;
 mod threads;
 mod tools;
@@ -49,6 +51,9 @@ mod open_tests;
 #[cfg(test)]
 mod replace_tests;
 
+#[cfg(test)]
+mod subagent_tests;
+
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use serde_json::{Map, Value, json};
@@ -58,6 +63,7 @@ use tern_server_wire::uri::encode_uri_component;
 use tokio::sync::mpsc;
 
 use super::AcpHost;
+use super::flavor::Flavor;
 use super::instance::LocalInstance;
 use super::schema;
 pub(crate) use runtime::AcpSessionRuntime;
@@ -85,6 +91,8 @@ pub(crate) struct Session {
     pub input: Value,
     pub instance: LocalInstance,
     pub host: Arc<AcpHost>,
+    /// The driver's hooks (`AcpAdapterV2Flavor`).
+    pub flavor: Arc<dyn Flavor>,
     state: Mutex<State>,
     /// `runtimeTransitionPermit`.
     pub transition: tokio::sync::Mutex<()>,
@@ -101,6 +109,7 @@ impl Session {
         host: Arc<AcpHost>,
         sink: EventSink,
         state: State,
+        flavor: Arc<dyn Flavor>,
     ) -> Arc<Self> {
         let provider_session_id = input["providerSessionId"]
             .as_str()
@@ -125,6 +134,7 @@ impl Session {
             input,
             instance,
             host,
+            flavor,
             state: Mutex::new(state),
             transition: tokio::sync::Mutex::new(()),
             events,

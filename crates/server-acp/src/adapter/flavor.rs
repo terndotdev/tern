@@ -1,0 +1,167 @@
+//! What a driver adds to the generic ACP adapter (`AcpAdapterV2Flavor`). The generic flavor,
+//! which `acpRegistry` instances run, adds nothing; Antigravity's sets the hooks below. Only the
+//! hooks Antigravity or the generic path uses are ported: the ones only the dropped drivers set
+//! (`docs/bridge-to-rust.md`, "Decided") are not.
+
+use crate::model::AcpToolCallState;
+
+/// A subagent's status (`AcpAdapterV2SubagentUpdate["status"]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code, reason = "Antigravity's flavor reports the rest")]
+pub(crate) enum SubagentStatus {
+    Pending,
+    Running,
+    Idle,
+    Completed,
+    Failed,
+    Interrupted,
+    Cancelled,
+}
+
+impl SubagentStatus {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Running => "running",
+            Self::Idle => "idle",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// `acpSubagentStatusIsTerminal`.
+    pub(crate) fn is_terminal(self) -> bool {
+        !self.blocks_settlement()
+    }
+
+    /// `acpSubagentStatusBlocksTurnSettlement`.
+    pub(crate) fn blocks_settlement(self) -> bool {
+        matches!(self, Self::Running | Self::Pending)
+    }
+}
+
+/// `AcpAdapterV2SubagentUpdate`: a subagent as a tool call of the agent's reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SubagentUpdate {
+    pub native_task_id: String,
+    pub prompt: String,
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub status: SubagentStatus,
+    pub child_session_id: Option<String>,
+    pub result: Option<String>,
+    /// `false` shows the tool call as well; `None` and `true` show the subagent alone.
+    pub suppress_normal_tool: Option<bool>,
+}
+
+/// What an entry of a subagent's transcript is (`AcpSubagentTranscriptEntry["kind"]`).
+#[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code, reason = "Antigravity's flavor reads transcripts")]
+pub(crate) enum TranscriptKind {
+    Reasoning {
+        text: String,
+        running: bool,
+        title: Option<String>,
+    },
+    Tool {
+        tool_call: Box<AcpToolCallState>,
+        /// `projectedStatus: "interrupted"`.
+        interrupted: bool,
+    },
+    AssistantMessage {
+        text: String,
+    },
+    UserMessage {
+        text: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+impl TranscriptKind {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Reasoning { .. } => "reasoning",
+            Self::Tool { .. } => "tool",
+            Self::AssistantMessage { .. } => "assistant_message",
+            Self::UserMessage { .. } => "user_message",
+            Self::Error { .. } => "error",
+        }
+    }
+}
+
+/// `AcpSubagentTranscriptEntry`: one entry of what a subagent did, as its transcript records it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TranscriptEntry {
+    pub item_id: String,
+    pub kind: TranscriptKind,
+    pub created_at: Option<String>,
+    /// Names the transcript an entry came from when one subagent call runs several children.
+    pub child_key: Option<String>,
+}
+
+/// A sibling subagent of the same root session (`readSubagentTranscript`'s `siblings`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Sibling {
+    pub native_task_id: String,
+    pub title: Option<String>,
+    pub prompt: String,
+}
+
+/// `readSubagentTranscript`'s input.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TranscriptRequest {
+    pub session_id: String,
+    pub native_task_id: String,
+    pub child_session_id: Option<String>,
+    pub launch_title: Option<String>,
+    pub launch_prompt: String,
+    pub siblings: Vec<Sibling>,
+    pub finalize: bool,
+}
+
+/// The flavor's hooks. Every default is the generic flavor's.
+pub(crate) trait Flavor: Send + Sync + 'static {
+    /// `extractSubagentUpdate`: the subagent a tool call starts or reports, if it is one.
+    fn extract_subagent_update(&self, _tool_call: &AcpToolCallState) -> Option<SubagentUpdate> {
+        None
+    }
+
+    /// Whether the flavor reports subagents at all (`flavor.extractSubagentUpdate !== undefined`).
+    fn reports_subagents(&self) -> bool {
+        false
+    }
+
+    /// `normalizeToolCall`.
+    fn normalize_tool_call(&self, tool_call: AcpToolCallState) -> AcpToolCallState {
+        tool_call
+    }
+
+    /// `subagentsIdleOnTurnCompletion`: subagents still working when the turn completes go idle.
+    fn subagents_idle_on_turn_completion(&self) -> bool {
+        false
+    }
+
+    /// Whether the flavor reads subagent transcripts (`readSubagentTranscript !== undefined`).
+    fn reads_subagent_transcripts(&self) -> bool {
+        false
+    }
+
+    /// `readSubagentTranscript`. It reads local files, so it runs on the caller's thread: the
+    /// final read of a subagent that ended runs before its end is shown, as upstream's does.
+    /// An error reads as no entries.
+    fn read_subagent_transcript(
+        &self,
+        _request: &TranscriptRequest,
+    ) -> Result<Vec<TranscriptEntry>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// The generic flavor (`makeAcpRegistryAdapterV2`'s for a plain agent).
+pub(crate) struct Generic;
+
+impl Flavor for Generic {}

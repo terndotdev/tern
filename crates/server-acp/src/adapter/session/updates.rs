@@ -79,10 +79,19 @@ impl Session {
             return;
         }
         let Some(turn) = state.active_turn.as_mut() else {
+            // An end a carried-over subagent reports between turns; nothing is buffered for a
+            // wake yet, so it is not history either.
+            if self.carryover_subagent_ends(state, notification) {
+                return;
+            }
             self.record_loaded_history(state, notification);
             return;
         };
-        if turn.finalized || state.active_session_id.as_deref() != Some(session_id) {
+        if turn.finalized {
+            return;
+        }
+        if state.active_session_id.as_deref() != Some(session_id) {
+            self.project_child_session_update(state, notification);
             return;
         }
         if turn.outgoing_prompt.is_some()

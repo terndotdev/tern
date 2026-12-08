@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value};
 use tokio::sync::{oneshot, watch};
 
+use super::subagents::{Carryover, SubagentKey, Subagents, TurnSubagents};
 use crate::model::{AcpAgentTerminalState, AcpToolCallState, AcpUnreadToolCalls};
 use crate::policy::AcpClientPolicyGrants;
 use crate::rpc::AcpError;
@@ -135,6 +136,8 @@ pub(crate) struct ActiveTurn {
     pub app_context_committed_sequence: HashMap<String, u64>,
     /// `completed`: set when the turn finalized.
     pub completed: watch::Sender<bool>,
+    /// `subagents`, `subagentsBySessionId` and `pendingSubagentNotifications`.
+    pub subagents: TurnSubagents,
 }
 
 impl ActiveTurn {
@@ -293,6 +296,12 @@ pub(crate) struct State {
     pub pending_late_setup: Option<StartResult>,
     pub next_serial: u64,
     pub closed: bool,
+    /// Every subagent the agent started that a turn or the carryover still names.
+    pub subagents: Subagents,
+    /// `carryoverSubagents`.
+    pub carryover: Option<Carryover>,
+    /// `trailingTranscriptDrains`: subagents whose closing reply is still read.
+    pub trailing_transcript_drains: HashSet<SubagentKey>,
     /// The pipes the next runtimes run on instead of a process, in tests.
     #[cfg(test)]
     pub test_pipes: Vec<(tokio::io::DuplexStream, tokio::io::DuplexStream)>,

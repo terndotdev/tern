@@ -34,7 +34,15 @@ pub(super) fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeA
         auth_method_id: None,
         custom_models: Vec::new(),
     };
-    let session = Session::new("local", input, instance, host, sink, state);
+    let session = Session::new(
+        "local",
+        input,
+        instance,
+        host,
+        sink,
+        state,
+        Arc::new(crate::adapter::flavor::Generic),
+    );
     let mut agents = Vec::new();
     for _ in 0..runtimes {
         let (agent, reader, writer) = FakeAgent::pipes();

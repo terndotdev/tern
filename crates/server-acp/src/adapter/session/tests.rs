@@ -12,6 +12,7 @@ use tern_server_provider::{AdapterError, Opened};
 use tokio::sync::mpsc;
 
 use super::{AcpSessionRuntime, Session, open};
+use crate::adapter::flavor::{Flavor, Generic};
 use crate::adapter::instance::LocalInstance;
 use crate::adapter::{AcpHost, SelfInvocation};
 use crate::testing::FakeAgent;
@@ -34,15 +35,15 @@ fn selection() -> Value {
     json!({ "instanceId": "local", "model": "default" })
 }
 
-struct Harness {
-    runtime: AcpSessionRuntime,
-    agent: FakeAgent,
-    events: mpsc::Receiver<SessionEvent>,
+pub(super) struct Harness {
+    pub runtime: AcpSessionRuntime,
+    pub agent: FakeAgent,
+    pub events: mpsc::Receiver<SessionEvent>,
 }
 
 impl Harness {
     /// The next event of `kind`, skipping the others.
-    async fn next(&mut self, kind: &str) -> Value {
+    pub(super) async fn next(&mut self, kind: &str) -> Value {
         loop {
             match self.events.recv().await.expect("an event") {
                 SessionEvent::Event { event, .. } if event["type"] == kind => return event,
@@ -54,6 +55,15 @@ impl Harness {
 
 /// A session opened on the FakeAgent, whose session is `s1`.
 async fn opened(runtime_mode: &str, initialize: Value) -> Harness {
+    opened_with(runtime_mode, initialize, Arc::new(Generic)).await
+}
+
+/// [`opened`], for a driver of `flavor`.
+pub(super) async fn opened_with(
+    runtime_mode: &str,
+    initialize: Value,
+    flavor: Arc<dyn Flavor>,
+) -> Harness {
     let (sink, events) = mpsc::channel(1024);
     let input = json!({
         "providerSessionId": "ps1",
@@ -69,7 +79,7 @@ async fn opened(runtime_mode: &str, initialize: Value) -> Harness {
         auth_method_id: None,
         custom_models: Vec::new(),
     };
-    let session = Session::new("local", input, instance, host(), sink, state);
+    let session = Session::new("local", input, instance, host(), sink, state, flavor);
     let (mut agent, reader, writer) = FakeAgent::pipes();
     session.lock().test_pipes.push((reader, writer));
     let opening = tokio::spawn({
@@ -123,7 +133,11 @@ fn turn(text: &str, runtime_mode: &str) -> Value {
     })
 }
 
-async fn start(harness: &mut Harness, text: &str, runtime_mode: &str) -> (Value, String) {
+pub(super) async fn start(
+    harness: &mut Harness,
+    text: &str,
+    runtime_mode: &str,
+) -> (Value, String) {
     harness
         .runtime
         .run(Operation::StartTurn, turn(text, runtime_mode))

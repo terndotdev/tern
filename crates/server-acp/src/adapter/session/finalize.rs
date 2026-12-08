@@ -8,6 +8,7 @@ use tern_server_provider::ids;
 
 use super::state::{ActiveTurn, State};
 use super::{DRIVER, Session, native_ref, now};
+use crate::adapter::flavor::SubagentStatus;
 use crate::adapter::schema;
 use crate::adapter::schema::object;
 use crate::adapter::tool_item::{ProjectedToolStatus, tool_status};
@@ -92,8 +93,10 @@ impl Session {
         };
         for tool in tools {
             let projected = tool_status(tool.status);
-            if projected != ProjectedToolStatus::Pending
-                && projected != ProjectedToolStatus::Running
+            // `acpCompletedTurnShouldTerminalizeTool`: a subagent's call ends with the subagent.
+            if (projected != ProjectedToolStatus::Pending
+                && projected != ProjectedToolStatus::Running)
+                || self.subagent_update(&tool).is_some()
             {
                 continue;
             }
@@ -190,6 +193,15 @@ impl Session {
         };
         turn.finalized_status = Some(settled.as_str());
         turn.finalized = true;
+        if self.flavor.subagents_idle_on_turn_completion() {
+            let status = match settled {
+                TurnEnd::Completed => SubagentStatus::Idle,
+                TurnEnd::Interrupted => SubagentStatus::Interrupted,
+                TurnEnd::Failed => SubagentStatus::Failed,
+                TurnEnd::Cancelled => SubagentStatus::Cancelled,
+            };
+            self.settle_turn_subagents(state, status);
+        }
         match settled {
             TurnEnd::Completed => {
                 self.terminalize_open_foreground_tools(state, ProjectedToolStatus::Completed, false)
@@ -201,6 +213,8 @@ impl Session {
         if settled == TurnEnd::Completed {
             self.mark_closing_assistant_segments(state);
         }
+        // Ingestion may stop at the turn's end, before a delayed flush would run.
+        self.flush_turn_subagents(state);
         let Some(turn) = state.active_turn.as_ref() else {
             return;
         };
@@ -246,6 +260,8 @@ impl Session {
         }
         let thread_id = self.active_thread_id(state);
         self.report_agent_mode_changes(state, &thread_id);
+        // Subagents still working go on past the turn (`carryoverSubagents`).
+        self.carry_over_subagents(state, settled == TurnEnd::Completed);
         let Some(mut turn) = state.active_turn.take() else {
             return;
         };
