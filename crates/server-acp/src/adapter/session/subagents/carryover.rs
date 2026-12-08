@@ -184,6 +184,8 @@ impl Session {
                 && carryover.projects_late_terminals
         });
         let mut ended = false;
+        // The update is read alone, not merged with the call it updates: this matches upstream
+        // on purpose (`handleSessionUpdate`'s carryover ends), revisit after the 18k switch.
         for event in parse_session_update_event(notification).events {
             let AcpParsedSessionEvent::ToolCallUpdated { tool_call, .. } = event else {
                 continue;

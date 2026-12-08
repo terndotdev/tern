@@ -123,6 +123,9 @@ impl Session {
                 else {
                     return;
                 };
+                // The chunk extends `content` alone, which a call's `rawOutput` hides: this
+                // matches upstream on purpose (`projectSubagentTool`), revisit after the 18k
+                // switch.
                 let mut data = Map::new();
                 data.insert(
                     "content".into(),

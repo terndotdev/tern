@@ -433,9 +433,12 @@ impl Session {
 
     /// `stopSubagentTranscriptFollower`: stops the follower and the trailing read.
     pub(crate) fn stop_transcript_followers(&self, state: &mut State, key: SubagentKey) {
-        let Some(subagent) = state.subagents.get(key) else {
+        let Some(subagent) = state.subagents.get_mut(key) else {
             return;
         };
+        // A read a follower has under way is dropped too, as upstream's interrupted fiber
+        // drops it.
+        subagent.drain_serial += 1;
         for stop in [&subagent.follower, &subagent.trailing_drain]
             .into_iter()
             .flatten()
