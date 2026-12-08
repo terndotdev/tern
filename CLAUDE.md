@@ -56,6 +56,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 
 - `main` takes changes through PRs only, merged by squash. The PR title becomes the commit title.
 - Split a PR's commits into logical steps. See `docs/git.md`.
+- The rules every PR follows, for people and agents, are in `CONTRIBUTING.md`.
 - Branches: `feat/...`, `fix/...`, `chore/...`.
 - PR titles follow Conventional Commits with a crate scope, like upstream: `feat(app): ...`, `fix(protocol): ...`.
 - Commit `Cargo.lock`. CI builds with `--locked`.

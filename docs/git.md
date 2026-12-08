@@ -11,6 +11,16 @@ A feature usually splits like this:
 3. The UI in `crates/app`.
 4. English and Korean text in the feature's `text.rs`, or in `crates/app/src/l10n.rs` for a view the app draws, when the UI step does not already carry it.
 
+A server change, such as a step that moves a group from the bridge to Rust, usually splits like this:
+
+1. Refactors, renames and moves it needs.
+2. Wire, projection and schema changes (`crates/protocol`, `crates/server-wire`, `crates/server-projection`, `crates/server-store`).
+3. The Rust logic and its unit tests in the crate that owns it (`crates/server-<area>`).
+4. Wiring it into its callers (`crates/server`, `crates/server-threads`) and, in a switch, removing the bridge's side with the `PROTOCOL_VERSION` bump (`bridge/`, `crates/server-bridge`).
+5. Differential harnesses (`crates/server/tests/`, `scripts/harness-groups.py`) and docs (`docs/`).
+
+A single commit of several hundred lines across many crates usually hides more than one of these steps.
+
 Refactors, renames and moves go in their own commits, ahead of the change that needs them, so the behavior change is not buried among them. Fixes from review go in new commits; do not rewrite pushed history unless asked.
 
 ## Size

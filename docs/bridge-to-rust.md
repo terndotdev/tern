@@ -162,7 +162,9 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	- 18k-3: the client policy (`clientPolicy.ts`): which files a tool call changes, and whether a permission request is allowed, asked or denied.
 	- 18k-4 and 18k-5: the session update model (`runtimeModel.ts`): tool calls and their output, then session updates, configuration and load replay.
 	- 18k-6: the runtime (`AcpSessionRuntime.ts`): sessions, prompts, cancels and configuration.
-	- Then the generic driver's turns behind `TERN_RUST_ADAPTERS` (a comma-separated list of driver names, such as `acp` or `acp,codex`), with the Replay harnesses passing under it; runtime requests and elicitations; rollback and fork; the agents' MCP stdio bridge (`mcp/AcpMcpStdioBridge.ts` 456), as a `tern-server` subcommand in place of the bridge's `acp-mcp-bridge` entry; the registry agents (`provider-acp-registry`); Grok; Kiro and Fx; Antigravity's driver, then its installation and usage.
+	- 18k-7 to 18k-9: what the adapter shares with the other Rust adapters, in `tern-server-provider` (patches, tool output, provider failures, instructions, attachments).
+	- 18k-10: permission requests, agent terminals and elicitation forms in the session model.
+	- Then the generic driver's adapter: tool items; the session; turns; tools, plans and runtime requests with the opt-in, `TERN_RUST_ADAPTERS` (a comma-separated list of driver names, such as `acp` or `acp,codex`), and the Replay harnesses passing under it. After it: rollback and fork; the agents' MCP stdio bridge (`mcp/AcpMcpStdioBridge.ts` 456), as a `tern-server` subcommand in place of the bridge's `acp-mcp-bridge` entry; the registry agents (`provider-acp-registry`); Grok; Kiro and Fx; Antigravity's driver, then its installation and usage.
 	- Last, the switch: Rust is the default for ACP, the bridge's ACP path goes, and the protocol moves.
 
 	It goes before Codex because the dev Replay agent every turn harness runs is an ACP agent (`apps/server/scripts/dev-replay-agent.ts`, seeded as `devReplay`). Once the opt-in is wired, every existing turn differential compares the Rust adapter with upstream's at no cost.
