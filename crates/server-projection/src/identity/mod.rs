@@ -463,10 +463,8 @@ fn is_local_remote_url(url: &str) -> bool {
     }
 }
 
-/// `parseConfiguredRemoteUrls`: each remote's first configured URL, which
-/// wins over the one `git remote -v` rewrote through `insteadOf` when it
-/// names a forge.
-fn parse_configured_remote_urls(config: &str) -> Remotes {
+/// Parse each remote's first configured URL from `git config --get-regexp`.
+pub fn parse_configured_remote_urls(config: &str) -> Vec<(String, String)> {
     let mut urls = Remotes::new();
     for line in config.split('\n') {
         let Some(captures) = pattern!(r"^remote\.([^{ws}]+)\.url ({dot}+)$").captures(line) else {

@@ -13,7 +13,9 @@ use tern_server_files::git::clear_repository_selectors;
 use tern_server_projection::identity::remote::{
     is_ssh_remote_url, parse_git_remote_host, parse_git_remote_repository, recognize_remote,
 };
-use tern_server_projection::identity::{parse_remote_fetch_urls, pick_marked_remote};
+use tern_server_projection::identity::{
+    parse_configured_remote_urls, parse_remote_fetch_urls, pick_marked_remote,
+};
 
 use super::github::{Client, Error, Host};
 use super::process::Process;
@@ -59,8 +61,8 @@ struct Remote {
 }
 
 impl Remote {
-    fn fetches(output: &str) -> Vec<Self> {
-        parse_remote_fetch_urls(output, &[])
+    fn fetches(output: &str, config: &str) -> Vec<Self> {
+        parse_remote_fetch_urls(output, &parse_configured_remote_urls(config))
             .into_iter()
             .filter_map(|(name, url)| {
                 let repository = Repository::parse(&url)?;
@@ -135,10 +137,13 @@ impl Reads {
     }
 
     async fn remotes(&self, cwd: &str) -> Vec<Remote> {
-        self.git(cwd, &["remote", "-v"])
-            .await
-            .as_deref()
-            .map_or_else(Vec::new, Remote::fetches)
+        let (remotes, config) = tokio::join!(
+            self.git(cwd, &["remote", "-v"]),
+            self.git(cwd, &["config", "--get-regexp", r"^remote\..*\.url$"]),
+        );
+        remotes.as_deref().map_or_else(Vec::new, |output| {
+            Remote::fetches(output, config.as_deref().unwrap_or_default())
+        })
     }
 
     async fn target(&self, cwd: &str, remotes: &[Remote]) -> Option<Repository> {
@@ -425,15 +430,29 @@ mod tests {
 
     #[test]
     fn partial_clone_fetches_and_repository_markers_route_to_the_parent() {
-        let remotes = Remote::fetches(concat!(
-            "origin\thttps://github.com/alice/demo.git (fetch) [blob:none]\n",
-            "origin\thttps://github.com/alice/demo.git (push)\n",
-            "parent\thttps://github.com/acme/demo.git (fetch)\n",
-        ));
+        let remotes = Remote::fetches(
+            concat!(
+                "origin\thttps://github.com/alice/demo.git (fetch) [blob:none]\n",
+                "origin\thttps://github.com/alice/demo.git (push)\n",
+                "parent\thttps://github.com/acme/demo.git (fetch)\n",
+            ),
+            "",
+        );
         assert_eq!(remotes.len(), 2);
         assert_eq!(remotes[0].repository.owner, "alice");
         let marked = Remote::marked(&remotes, "remote.origin.gh-resolved Acme/Demo\n").unwrap();
         assert_eq!(marked.name, "parent");
         assert_eq!(marked.repository.owner, "acme");
+    }
+
+    #[test]
+    fn an_insteadof_proxy_keeps_the_configured_github_repository() {
+        let remotes = Remote::fetches(
+            "origin\thttps://proxy.example/acme/demo.git (fetch)\n",
+            "remote.origin.url https://github.com/acme/demo.git\n",
+        );
+        assert_eq!(remotes[0].repository.host.as_str(), "github.com");
+        assert_eq!(remotes[0].repository.owner, "acme");
+        assert_eq!(remotes[0].repository.name, "demo");
     }
 }
