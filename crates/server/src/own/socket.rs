@@ -23,11 +23,13 @@ use tokio::task::AbortHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Outcome, Own, config, providers, reads, scopes, shell, threads};
+use super::{Outcome, Own, config, providers, reads, scopes, shell, terminals, threads};
 use crate::auth::Verified;
 use crate::envelope::{self, RequestKey};
 use crate::orchestration::shell::stream;
 use crate::reads::{Outcome as ReadOutcome, Read};
+
+mod terminal;
 
 const QUEUE: usize = 64;
 
@@ -545,10 +547,6 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         | "provider.install.start"
         | "provider.install.cancel"
         | "provider.install.remove"
-        | "terminal.write"
-        | "terminal.resize"
-        | "terminal.clear"
-        | "terminal.close"
         | "device.configure"
         | "device.list"
         | "device.open"
@@ -569,6 +567,39 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             })
             .await;
         }
+        "terminal.open"
+        | "terminal.write"
+        | "terminal.resize"
+        | "terminal.clear"
+        | "terminal.close"
+        | "preview.stopLocalServer" => {
+            let input: Option<Value> =
+                payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
+            let method = tag.to_owned();
+            start(socket, id, None, |socket, id, _| async move {
+                terminal::call(&socket, &id, &method, input).await;
+            })
+            .await;
+        }
+        "terminal.attach"
+        | "terminal.observe"
+        | "subscribeTerminalMetadata"
+        | "subscribeDiscoveredLocalServers" => {
+            let input: Option<Value> =
+                payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
+            let method = tag.to_owned();
+            let (acks, received) = mpsc::unbounded_channel();
+            start(
+                socket,
+                id,
+                Some((acks, received)),
+                |socket, id, acks| async move {
+                    let acks = acks.expect("a stream has acks");
+                    terminal::stream(&socket, &id, &method, input, acks).await;
+                },
+            )
+            .await;
+        }
         "provider.mcpSignIn.start" | "provider.mcpSignIn.complete" => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
@@ -580,11 +611,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             })
             .await;
         }
-        "provider.auth.subscribe"
-        | "provider.install.subscribe"
-        | "terminal.attach"
-        | "subscribeTerminalMetadata"
-        | "subscribeDeviceState" => {
+        "provider.auth.subscribe" | "provider.install.subscribe" | "subscribeDeviceState" => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();

@@ -1,15 +1,13 @@
 // The Git half of a thread launch's workspace preparation, as upstream's
 // `ThreadLaunchService` runs it (`checkWorktreeBase`, `prepareInBackground`,
-// `worktreeFallbackBase`), and the project's setup script
-// (`ProjectSetupScriptRunner`) in a terminal of the main runtime's terminal
-// manager. Rust keeps every write: it asks for each step here and records what
-// comes back (`crates/server-threads/src/threads/workspace.rs`).
+// `worktreeFallbackBase`). Rust keeps every write: it asks for each step here
+// and records what comes back (`crates/server-threads/src/threads/workspace.rs`).
 //
 // What it leaves out: task folders (a worktree for a project that tracks other
 // folders), which Rust refuses before it asks, and the setup tracker that feeds
 // `subscribeWorktreeSetup`, which tern does not call.
 
-import { ModelSelection, ProjectId, ProjectScript } from "@t3tools/contracts";
+import { ModelSelection, ProjectId } from "@t3tools/contracts";
 import {
   buildTemporaryWorktreeBranchName,
   flattenTemporaryWorktreeBranchName,
@@ -20,13 +18,11 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as GitWorkflowService from "#upstream/apps/server/src/git/GitWorkflowService.ts";
 import * as ThreadLaunch from "#upstream/apps/server/src/orchestration-v2/ThreadLaunchService.ts";
-import * as ProjectSetupScriptRunner from "#upstream/apps/server/src/project/ProjectSetupScriptRunner.ts";
 import * as ProviderRegistry from "#upstream/apps/server/src/provider/ProviderRegistry.ts";
 import * as ServerSettings from "#upstream/apps/server/src/serverSettings.ts";
 import * as TextGeneration from "#upstream/apps/server/src/textGeneration/TextGeneration.ts";
@@ -400,50 +396,6 @@ const removeWorktree = (fields: Record<string, unknown>) =>
     }),
   );
 
-const decodeScripts = Schema.decodeUnknownEffect(Schema.toCodecJson(Schema.Array(ProjectScript)));
-
-/**
- * `workspace.runScript`: the project's setup (or settle) script in a terminal of the thread, as
- * `ProjectSetupScriptRunner.runForThread` runs it. A setup script that is not asynchronous is
- * waited for, and a settle script for up to five minutes. Answers
- * `{status, terminalId?, async?, exitCode?}`.
- */
-const runScript = (fields: Record<string, unknown>) =>
-  answer(
-    Effect.gen(function* () {
-      const runner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
-      const project = fields.project as Record<string, unknown>;
-      const scripts = yield* decodeScripts(project.scripts ?? []).pipe(
-        Effect.mapError((error) => new RpcError(ErrorCode.invalidParams, `workspace.runScript: ${String(error)}`)),
-      );
-      const trigger = fields.trigger === "settle" ? "settle" : "setup";
-      const run = yield* runner.runForThread({
-        threadId: text(fields.threadId),
-        projectId: text(project.id),
-        projectCwd: text(project.workspaceRoot),
-        worktreePath: text(fields.worktreePath),
-        trigger,
-        project: { id: ProjectId.make(text(project.id)), workspaceRoot: text(project.workspaceRoot), scripts },
-        observeCompletion: {},
-      });
-      if (run.status !== "started") return { status: run.status };
-      const started = { status: "started", terminalId: run.terminalId, async: run.async };
-      if (run.completion === undefined) return started;
-      if (trigger === "settle") {
-        // `ThreadSettlementService.runSettleScript`: settle scripts run one at a time, so only the
-        // wait is bounded; a script that never finishes keeps running but stops holding the next.
-        const completion = yield* run.completion.pipe(Effect.forkDetach);
-        const finished = yield* Fiber.await(completion).pipe(Effect.timeoutOption("5 minutes"));
-        return Option.isSome(finished) && Exit.isSuccess(finished.value)
-          ? { ...started, exitCode: finished.value.value.exitCode }
-          : started;
-      }
-      if (run.async) return started;
-      const completion = yield* run.completion;
-      return { ...started, exitCode: completion.exitCode };
-    }),
-  );
-
 export const workspaceMethods: Record<
   string,
   (fields: Record<string, unknown>) => Effect.Effect<unknown, unknown, any>
@@ -453,5 +405,4 @@ export const workspaceMethods: Record<
   "workspace.currentBranch": currentBranch,
   "workspace.renameBranch": renameBranch,
   "workspace.removeWorktree": removeWorktree,
-  "workspace.runScript": runScript,
 };

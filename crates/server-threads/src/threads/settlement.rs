@@ -24,7 +24,8 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use rusqlite::Transaction;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
+use tern_server_terminals::scripts::ScriptTrigger;
 
 use super::command::{Command, Kind};
 use super::control::{latest_executed, runs};
@@ -796,14 +797,12 @@ impl Threads {
             );
             return;
         }
-        let params = json!({
-            "threadId": thread_id,
-            "worktreePath": worktree,
-            "project": project.wire(),
-            "trigger": "settle",
-        });
         ran.insert(thread_id.to_owned(), settled_at);
-        if let Err(error) = self.turns.ask_bridge("workspace.runScript", params).await {
+        if let Err(error) = self
+            .turns
+            .run_script(project.script_input(thread_id, worktree, ScriptTrigger::Settle))
+            .await
+        {
             tracing::warn!(thread_id, %error, "running a settle script failed");
         }
     }
@@ -811,6 +810,8 @@ impl Threads {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     const DAY: i64 = 24 * 60 * 60 * 1000;

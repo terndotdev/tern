@@ -1177,6 +1177,7 @@ impl Turns {
             driver: driver.clone(),
             provider_session: std::sync::Mutex::new(provider_session.clone()),
             ends_work_with_process: runtime.opened().background_tasks_end_with_process,
+            _agent_guard: self.track_agent(),
             runtime,
             loaded: Default::default(),
             hub,

@@ -1002,6 +1002,7 @@ mod tests {
             lost: Default::default(),
             mcp_credential: Default::default(),
             ends_work_with_process: false,
+            _agent_guard: None,
         };
         let payload = released(&session, "2026-12-03T00:00:00.000Z");
         assert_eq!(

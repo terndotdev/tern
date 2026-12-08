@@ -24,6 +24,7 @@ use jiff::Timestamp;
 use regex::Regex;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
+use tern_server_terminals::scripts::{RunScriptInput, ScriptTrigger};
 
 use super::decide::{Event, Plan, Refusal};
 use super::launch::{self, Failure, Launch, Strategy, commit_internal, record};
@@ -46,7 +47,7 @@ pub fn is_temporary_branch(name: &str) -> bool {
 
 /// The project a launch prepares in, as the bridge gets it.
 #[derive(Debug, Clone)]
-pub(super) struct Project {
+pub struct Project {
     id: String,
     title: String,
     root: String,
@@ -55,6 +56,24 @@ pub(super) struct Project {
 }
 
 impl Project {
+    /// What runs this project's `trigger` script for `thread_id` in `worktree_path`.
+    pub fn script_input(
+        &self,
+        thread_id: &str,
+        worktree_path: String,
+        trigger: ScriptTrigger,
+    ) -> RunScriptInput {
+        RunScriptInput {
+            thread_id: thread_id.to_owned(),
+            project_id: self.id.clone(),
+            workspace_root: self.root.clone(),
+            worktree_path,
+            scripts: serde_json::from_value(self.scripts.clone()).unwrap_or_default(),
+            trigger,
+            observe_completion: true,
+        }
+    }
+
     pub(super) fn wire(&self) -> Value {
         json!({
             "id": self.id,
@@ -65,10 +84,8 @@ impl Project {
     }
 }
 
-pub(super) fn read_project(
-    transaction: &Transaction<'_>,
-    id: &str,
-) -> rusqlite::Result<Option<Project>> {
+/// The project `id`, unless it is missing or deleted.
+pub fn read_project(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<Project>> {
     transaction
         .prepare_cached(
             "SELECT title, workspace_root, scripts_json, tracked_folders_json != '[]' \
@@ -767,13 +784,10 @@ impl Threads {
                     .unwrap_or(false)
                 }
             };
-            let params = json!({
-                "threadId": thread_id,
-                "worktreePath": path,
-                "project": project.wire(),
-            });
             let ran = if permitted {
-                step(self.turns.ask_bridge("workspace.runScript", params).await)
+                self.turns
+                    .run_script(project.script_input(thread_id, path.clone(), ScriptTrigger::Setup))
+                    .await
                     .map_err(|error| Failure::new("run-setup-script", error))?
             } else {
                 json!({ "status": "no-script" })

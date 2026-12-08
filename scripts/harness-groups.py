@@ -90,6 +90,7 @@ GROUPS = {
         "own_workspace::automatic_settlement",
         "own_workspace::worktree_launches",
         "own_workspace::terminals",
+        "own_terminals::differential",
     ),
 }
 
@@ -139,6 +140,7 @@ TAKES = {
     "own_turns::idle_release": 6,
     "own_workspace::worktree_launches": 6,
     "own_workspace::terminals": 5,
+    "own_terminals::differential": 10,
 }
 
 DEFAULT_TAKES = 30

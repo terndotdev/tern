@@ -1,0 +1,117 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use nix::sys::signal::Signal;
+
+use super::*;
+
+#[test]
+fn inspects_subprocesses_and_ignores_childless_shell_helpers() {
+    let mut table = ProcessTable::default();
+    table.command_by_pid.insert(100, "/bin/zsh".to_owned());
+    table.command_by_pid.insert(101, "zsh".to_owned());
+    table.children_by_parent.insert(100, vec![101]);
+
+    let prompt_helper = derive_subprocess_inspect(&table, 100, Some("/bin/zsh"), None);
+    assert!(!prompt_helper.has_running_subprocess);
+    assert!(prompt_helper.process_ids.is_empty());
+
+    table.command_by_pid.insert(102, "python3".to_owned());
+    table.children_by_parent.get_mut(&100).unwrap().push(102);
+    table.command_by_pid.insert(103, "node".to_owned());
+    table.children_by_parent.insert(102, vec![103]);
+
+    let active = derive_subprocess_inspect(&table, 100, Some("/bin/zsh"), None);
+    assert!(active.has_running_subprocess);
+    assert_eq!(active.child_command.as_deref(), Some("python3"));
+    assert_eq!(active.process_ids, vec![100, 101, 102, 103]);
+}
+
+#[test]
+fn resolves_exec_replaced_root_as_active_command() {
+    let mut table = ProcessTable::default();
+    table.command_by_pid.insert(200, "vim".to_owned());
+    let active = derive_subprocess_inspect(&table, 200, Some("/bin/zsh"), None);
+    assert!(active.has_running_subprocess);
+    assert_eq!(active.child_command.as_deref(), Some("vim"));
+    assert_eq!(active.process_ids, vec![200]);
+}
+
+#[test]
+fn builds_spawn_env_stripping_t3code_and_preserving_explicit_colorterm() {
+    let base = BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        ("T3CODE_SECRET".to_owned(), "hidden".to_owned()),
+        ("TMUX".to_owned(), "/tmp/tmux".to_owned()),
+    ]);
+    let runtime = BTreeMap::from([
+        ("COLORTERM".to_owned(), String::new()),
+        ("CODEX_HOME".to_owned(), "~/my-codex".to_owned()),
+    ]);
+    let env: BTreeMap<String, String> = create_spawn_env(
+        &base,
+        Some(&runtime),
+        Path::new("/Users/alice"),
+        "t-1",
+        "0.1.0",
+    )
+    .into_iter()
+    .map(|(k, v)| {
+        (
+            k.to_string_lossy().into_owned(),
+            v.to_string_lossy().into_owned(),
+        )
+    })
+    .collect();
+    assert!(!env.contains_key("T3CODE_SECRET"));
+    assert!(!env.contains_key("TMUX"));
+    assert_eq!(env.get("T3CODE_THREAD_ID").map(String::as_str), Some("t-1"));
+    assert_eq!(env.get("TERM_PROGRAM").map(String::as_str), Some("t3code"));
+    assert_eq!(env.get("COLORTERM").map(String::as_str), Some(""));
+    assert_eq!(
+        env.get("CODEX_HOME").map(String::as_str),
+        Some("/Users/alice/my-codex")
+    );
+    assert_eq!(
+        env.get("fish_features").map(String::as_str),
+        Some("no-query-term")
+    );
+}
+
+#[test]
+fn resolves_shell_candidates_with_override_and_deduplication() {
+    let base = BTreeMap::from([("SHELL".to_owned(), "/bin/zsh".to_owned())]);
+    let candidates = resolve_shell_candidates(Some("/bin/bash"), &base);
+    assert_eq!(candidates[0].shell, "/bin/bash");
+    assert_eq!(candidates[1].shell, "/bin/zsh");
+    assert_eq!(candidates[1].args, vec!["-o", "nopromptsp"]);
+}
+
+#[test]
+fn parses_ps_tpgid_output_for_foreground_groups() {
+    assert_eq!(parse_ps_tpgid_output("  4321\n"), Some(4321));
+    assert_eq!(parse_ps_tpgid_output("0\n"), None);
+    assert_eq!(parse_ps_tpgid_output("-1\n"), None);
+    assert_eq!(parse_ps_tpgid_output(""), None);
+    assert_eq!(parse_ps_tpgid_output("tpgid"), None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reads_foreground_process_group_for_live_pty_child() {
+    let cwd = std::env::current_dir().unwrap();
+    let (pty, _rx) = crate::pty::PtyHandle::spawn(
+        Path::new("/bin/sh"),
+        &["-c".into(), "sleep 1".into()],
+        &cwd,
+        &[("PATH".into(), "/usr/bin:/bin".into())],
+        crate::viewers::Grid { cols: 80, rows: 24 },
+    )
+    .unwrap();
+    let tpgid = read_foreground_process_group(pty.pid).await;
+    assert!(
+        tpgid.is_some_and(|g| g > 0),
+        "expected valid tpgid, got {tpgid:?}"
+    );
+    let _ = signal_process(pty.pid, Signal::SIGKILL);
+}

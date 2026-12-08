@@ -51,6 +51,7 @@ use tern_server_store::secrets;
 pub use tern_server_store::settings;
 pub use tern_server_store::settings_secrets;
 mod socket;
+pub use tern_server_terminals as terminals;
 pub use tern_server_threads::threads;
 pub use tern_server_threads::turns;
 pub use tern_server_vcs as vcs;
@@ -102,6 +103,8 @@ pub struct Own {
     pub vcs: Arc<vcs::Vcs>,
     pub source_control: Arc<source_control::SourceControl>,
     pub providers: Arc<providers::Providers>,
+    pub terminals: Arc<terminals::manager::TerminalManager>,
+    pub ports: Arc<terminals::ports::PortDiscovery>,
     pub devices: Arc<devices::DeviceHub>,
     pub scheduled_tasks: Arc<scheduled_tasks::ScheduledTasks>,
     /// The stateless reads: host resources, browsing, file reads and search.
@@ -114,6 +117,7 @@ pub struct Own {
 pub enum OpenError {
     Lock(lock::LockError),
     Database(db::OpenError),
+    Terminals(String),
 }
 
 impl std::fmt::Display for OpenError {
@@ -121,6 +125,7 @@ impl std::fmt::Display for OpenError {
         match self {
             Self::Lock(error) => error.fmt(f),
             Self::Database(error) => error.fmt(f),
+            Self::Terminals(error) => f.write_str(error),
         }
     }
 }
@@ -155,6 +160,14 @@ impl Own {
         let legacy = legacy::Legacy::new(db.clone());
         let reads = reads::Reads::new(db.clone(), legacy.clone());
         let turns = turns::Turns::new(db.clone(), settings.clone(), reads.viewers.clone());
+        let ports = terminals::ports::PortDiscovery::new();
+        let terminals = terminals::manager::TerminalManager::new(
+            state.join("logs/terminals"),
+            Some(settings.clone()),
+            ports.clone(),
+        )
+        .map_err(|error| OpenError::Terminals(error.to_string()))?;
+        turns.attach_terminals(terminals.clone());
         let assets = assets::Assets::new(&base_dir, &state);
         let threads = threads::Threads::new(
             db.clone(),
@@ -201,6 +214,8 @@ impl Own {
             vcs,
             source_control,
             providers: providers::Providers::new(),
+            terminals,
+            ports,
             devices: devices::DeviceHub::new(),
             scheduled_tasks,
             file_reads,
@@ -625,6 +640,7 @@ impl bridge::Handler for Requests {
                     }
                     Ok(Value::Null)
                 }
+                "workspace.runScript" => run_workspace_script(&own, params).await,
                 _ => turns::Questions.request(method, params).await,
             }
         })
@@ -710,6 +726,52 @@ fn thread_worktree(db: &db::Database, thread_id: &str) -> rusqlite::Result<Optio
             .optional()
             .map(Option::flatten)
     })
+}
+
+async fn run_workspace_script(own: &Own, params: Value) -> Result<Value, bridge::RpcError> {
+    let failed = |error: String| bridge::RpcError::new(bridge::RpcError::FAILED, error);
+    let thread_id = params["threadId"].as_str().unwrap_or_default().to_owned();
+    let project_id = params["projectId"].as_str().map(str::to_owned);
+    let project_cwd = params["projectCwd"].as_str().map(str::to_owned);
+    let worktree_path = params["worktreePath"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let trigger = if params["trigger"].as_str() == Some("settle") {
+        terminals::scripts::ScriptTrigger::Settle
+    } else {
+        terminals::scripts::ScriptTrigger::Setup
+    };
+    let observe_completion = params["observeCompletion"].as_bool().unwrap_or(false);
+    let db = own.db.clone();
+    let thread = thread_id.clone();
+    let project = tokio::task::spawn_blocking(move || {
+        let project_id = match project_id {
+            Some(id) => Some(id),
+            None => match &project_cwd {
+                Some(cwd) => project_at(&db, cwd)?,
+                None => thread_project(&db, &thread)?,
+            },
+        };
+        let Some(id) = project_id else {
+            return Ok::<_, rusqlite::Error>(None);
+        };
+        db.read(|transaction| threads::workspace::read_project(transaction, &id))
+    })
+    .await
+    .map_err(|error| failed(error.to_string()))?
+    .map_err(|error| failed(error.to_string()))?
+    .ok_or_else(|| failed("Project not found for setup script.".to_owned()))?;
+    terminals::scripts::run_script(
+        &own.terminals,
+        &own.settings,
+        terminals::scripts::RunScriptInput {
+            observe_completion,
+            ..project.script_input(&thread_id, worktree_path, trigger)
+        },
+    )
+    .await
+    .map_err(failed)
 }
 
 /// The project folder of a thread that recorded `worktree_path` on a branch, archived threads

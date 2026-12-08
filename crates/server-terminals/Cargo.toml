@@ -1,0 +1,40 @@
+[package]
+name = "tern-server-terminals"
+description = "tern-server's terminal sessions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.tern]
+layer = "server"
+tier = "feature"
+
+[dependencies]
+anyhow = "1"
+bytes.workspace = true
+encoding_rs.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+jiff.workspace = true
+nix = { version = "0.32", default-features = false, features = ["signal"] }
+portable-pty = "0.9"
+regex = "1"
+rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
+rustls-pki-types = "1"
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+tempfile = "3"
+tern-server-store.workspace = true
+tern-server-wire.workspace = true
+tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "ring", "tls12"] }
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+webpki-roots = "1"
+
+[lints]
+workspace = true

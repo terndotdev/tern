@@ -1,0 +1,202 @@
+//! Choosing and finding the shell a terminal starts.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use regex::Regex;
+
+use crate::util::output_within;
+
+static FLAG_SPLIT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+-").unwrap());
+
+const SHELL_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellCandidate {
+    pub shell: String,
+    pub args: Vec<String>,
+}
+
+pub fn normalize_shell_command(value: Option<&str>) -> Option<String> {
+    let trimmed = value?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(quote) = trimmed.chars().next().filter(|c| *c == '\'' || *c == '"')
+        && let Some(end) = trimmed[1..].find(quote)
+    {
+        let after = &trimmed[1 + end + 1..];
+        if after.is_empty() || after.starts_with(char::is_whitespace) {
+            let inner = &trimmed[1..1 + end];
+            return (!inner.is_empty()).then(|| inner.to_owned());
+        }
+    }
+    if trimmed.starts_with('/') && trimmed.contains(char::is_whitespace) {
+        let mut splits: Vec<usize> = trimmed
+            .match_indices(char::is_whitespace)
+            .map(|(i, _)| i)
+            .collect();
+        splits.push(trimmed.len());
+        splits.reverse();
+        for end in splits {
+            let candidate = &trimmed[..end];
+            if std::fs::metadata(candidate)
+                .map(|m| m.is_file())
+                .unwrap_or(false)
+            {
+                return Some(candidate.to_owned());
+            }
+        }
+    }
+    let head = match FLAG_SPLIT_RE.find(trimmed) {
+        Some(m) => &trimmed[..m.start()],
+        None => trimmed,
+    };
+    let unquoted = head.trim_matches(|c| c == '\'' || c == '"');
+    (!unquoted.is_empty()).then(|| unquoted.to_owned())
+}
+
+fn shell_candidate_from_command(command: Option<String>) -> Option<ShellCandidate> {
+    let command = command?;
+    if command.is_empty() {
+        return None;
+    }
+    let name = command
+        .rsplit('/')
+        .next()
+        .unwrap_or(&command)
+        .to_ascii_lowercase();
+    let args = if name == "zsh" {
+        vec!["-o".to_owned(), "nopromptsp".to_owned()]
+    } else if cfg!(target_os = "macos") && name == "bash" {
+        vec!["-l".to_owned()]
+    } else {
+        Vec::new()
+    };
+    Some(ShellCandidate {
+        shell: command,
+        args,
+    })
+}
+
+pub fn resolve_shell_candidates(
+    terminal_shell: Option<&str>,
+    base_env: &BTreeMap<String, String>,
+) -> Vec<ShellCandidate> {
+    let configured = terminal_shell
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let default_shell = base_env
+        .get("SHELL")
+        .cloned()
+        .unwrap_or_else(|| "bash".to_owned());
+    let raw = [
+        shell_candidate_from_command(configured),
+        shell_candidate_from_command(normalize_shell_command(Some(&default_shell))),
+        shell_candidate_from_command(normalize_shell_command(
+            base_env.get("SHELL").map(String::as_str),
+        )),
+        shell_candidate_from_command(Some("/bin/zsh".to_owned())),
+        shell_candidate_from_command(Some("/bin/bash".to_owned())),
+        shell_candidate_from_command(Some("/bin/sh".to_owned())),
+        shell_candidate_from_command(Some("zsh".to_owned())),
+        shell_candidate_from_command(Some("bash".to_owned())),
+        shell_candidate_from_command(Some("sh".to_owned())),
+    ];
+    let mut seen = HashSet::new();
+    let mut ordered = Vec::new();
+    for candidate in raw.into_iter().flatten() {
+        if seen.insert(candidate.format()) {
+            ordered.push(candidate);
+        }
+    }
+    ordered
+}
+
+/// Probes candidate paths on disk using `/bin/sh` with a short timeout so a stalled mount does
+/// not hang the server's runtime.
+pub async fn probe_shell_executable(
+    candidate: &ShellCandidate,
+    cwd: &Path,
+    path_env: Option<&str>,
+) -> Option<PathBuf> {
+    let shell_command = if candidate.shell.contains('/') {
+        resolve_against(cwd, &candidate.shell)
+    } else {
+        PathBuf::from(&candidate.shell)
+    };
+    let explicit = candidate.shell.contains('/');
+    let paths: Vec<String> = if explicit {
+        vec![shell_command.to_string_lossy().into_owned()]
+    } else {
+        path_env
+            .unwrap_or("")
+            .split(':')
+            .map(|entry| {
+                let unquoted = entry.trim_matches('"');
+                resolve_against(cwd, unquoted)
+                    .join(&candidate.shell)
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    };
+    let valid_paths: Vec<String> = paths.into_iter().filter(|p| !p.contains('\0')).collect();
+    if valid_paths.is_empty() {
+        return None;
+    }
+    let mut cmd = tokio::process::Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg("for file do if [ -f \"$file\" ] && [ -x \"$file\" ]; then printf \"%s\" \"$file\"; exit 0; fi; done; exit 1")
+        .arg("terminal-shell-probe")
+        .args(&valid_paths)
+        .env_clear();
+    let output = output_within(&mut cmd, SHELL_LOOKUP_TIMEOUT).await.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let resolved = String::from_utf8(output.stdout).ok()?;
+    (!resolved.is_empty()).then(|| PathBuf::from(resolved))
+}
+
+fn resolve_against(cwd: &Path, raw: &str) -> PathBuf {
+    if raw.is_empty() {
+        return cwd.to_path_buf();
+    }
+    let path = Path::new(raw);
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    normalize_lexical(&joined)
+}
+
+pub(super) fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(Component::RootDir.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    out
+}
+
+impl ShellCandidate {
+    pub fn format(&self) -> String {
+        if self.args.is_empty() {
+            self.shell.clone()
+        } else {
+            format!("{} {}", self.shell, self.args.join(" "))
+        }
+    }
+}

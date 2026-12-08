@@ -1,5 +1,4 @@
-//! Own mode's workspace: terminals, which upstream's terminal manager runs in the provider
-//! bridge (`bridge/src/terminals.ts`).
+//! Own mode's workspace: terminals, which run in Rust (`tern-server-terminals`).
 //!
 //! The tests need Node and an installed upstream checkout, and start shells, so each runs with a
 //! scratch home whose profiles pin `PATH` to Node and the system's folders, and a scratch `TMPDIR`:
