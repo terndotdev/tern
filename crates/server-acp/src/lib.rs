@@ -10,6 +10,7 @@
 //! - [`runtime`]: one agent process and its root session.
 //! - [`model`]: what the agent's notifications and requests mean.
 //! - [`policy`]: what the client lets an agent do on its own.
+//! - [`session_config`]: the session's options as the composer offers them.
 //! - [`stderr`]: what the agent writes to stderr, as error reports show it.
 
 pub mod handshake;
@@ -17,6 +18,7 @@ pub mod model;
 pub mod policy;
 pub mod rpc;
 pub mod runtime;
+pub mod session_config;
 pub mod stderr;
 
 #[cfg(test)]

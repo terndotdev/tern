@@ -8108,6 +8108,7 @@ dependencies = [
  "futures-util",
  "nix 0.32.0",
  "regex",
+ "serde",
  "serde_json",
  "tern-server-bridge",
  "tern-server-provider",
