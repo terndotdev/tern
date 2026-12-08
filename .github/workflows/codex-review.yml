@@ -72,8 +72,9 @@ jobs:
 
             // A clean review of an earlier commit still holds when the pull request's own
             // changes are the same, as after a rebase that resolved nothing. The changes are
-            // each commit's diff from where it left `main`, compared file by file with the
-            // hunk line numbers dropped, since lines that `main` added above shift them.
+            // each commit's diff from where it left `main`, compared file by file (with the
+            // file's mode) and with the hunk line numbers dropped, since lines that `main`
+            // added above shift them.
             // Anything that cannot be compared exactly needs a new review.
             const ownChanges = async sha => {
               const { data } = await github.rest.repos.compareCommitsWithBasehead({
@@ -81,6 +82,12 @@ jobs:
               });
               const files = data.files ?? [];
               if (files.length === 0 || files.length >= 300) return null;
+              // The file entries carry no mode, so an executable bit is read from the tree.
+              const { data: tree } = await github.rest.git.getTree({
+                ...repo, tree_sha: sha, recursive: 'true',
+              });
+              if (tree.truncated) return null;
+              const modes = new Map(tree.tree.map(entry => [entry.path, entry.mode]));
               const entries = [];
               for (const file of files) {
                 // GitHub leaves out the patch of a large text file; a binary file has none
@@ -89,7 +96,9 @@ jobs:
                 const patch = file.patch === undefined
                   ? `binary ${file.sha}`
                   : file.patch.replace(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/gm, '@@');
-                entries.push([file.filename, file.previous_filename ?? '', file.status, patch]);
+                const mode = file.status === 'removed' ? '' : modes.get(file.filename);
+                if (mode === undefined) return null;
+                entries.push([file.filename, file.previous_filename ?? '', file.status, mode, patch]);
               }
               entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
               return JSON.stringify(entries);
