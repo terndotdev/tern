@@ -117,9 +117,12 @@ fn replace_assignments(text: &str) -> String {
 pub(super) fn redact_provider_failure_text(value: &str) -> String {
     let text = replace_unsafe_control_characters(value);
     let text = URL.replace_all(&text, |captures: &Captures<'_>| redact_url(&captures[0]));
-    let text = AUTHORIZATION.replace_all(&text, "${1} [REDACTED]");
+    // Quoted values go before authorization schemes, unlike upstream: a scheme's token runs to
+    // the next comma and would take a value's closing quote, hiding the next key from both
+    // patterns after it.
     let text = QUOTED_CREDENTIAL.replace_all(&text, "${1}[REDACTED]${2}");
     let text = SINGLE_QUOTED_CREDENTIAL.replace_all(&text, "${1}[REDACTED]${2}");
+    let text = AUTHORIZATION.replace_all(&text, "${1} [REDACTED]");
     let text = replace_assignments(&text);
     let text = SECRET_KEY.replace_all(&text, "[REDACTED]");
     js_trim(&text).to_owned()
@@ -171,6 +174,14 @@ mod tests {
             ),
             (r#"{"api_key":"cut-off-sec"#, r#"{"api_key":"[REDACTED]"#),
             (r#"password="a\"b-secret" ok"#, "password=[REDACTED] ok"),
+            (
+                r#"{"authorization":"Bearer fake-token","password":"fake-password"}"#,
+                r#"{"authorization":"[REDACTED]","password":"[REDACTED]"}"#,
+            ),
+            (
+                r#"{"header":"Bearer fake-token","password":"fake-password"}"#,
+                r#"{"header":"Bearer [REDACTED],"password":"[REDACTED]"}"#,
+            ),
         ] {
             assert_eq!(redact_provider_failure_text(text), redacted, "{text}");
         }
