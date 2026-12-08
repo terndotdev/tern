@@ -159,7 +159,8 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	- 18k-2: how tool calls read (`toolActivity.ts`, the MCP tool names of `t3McpToolPresentation.ts`), shared in `tern-server-provider`.
 	- 18k-3: the client policy (`clientPolicy.ts`): which files a tool call changes, and whether a permission request is allowed, asked or denied.
 	- 18k-4 and 18k-5: the session update model (`runtimeModel.ts`): tool calls and their output, then session updates, configuration and load replay.
-	- Then the runtime (sessions, prompts, cancels, configuration); the generic driver's turns with the opt-in in the registry and the Replay harnesses passing under it; runtime requests and elicitations; rollback and fork; the agents' MCP stdio bridge (`mcp/AcpMcpStdioBridge.ts` 456), as a `tern-server` subcommand in place of the bridge's `acp-mcp-bridge` entry; the registry agents (`provider-acp-registry`); Grok; Kiro and Fx; Antigravity's driver, then its installation and usage.
+	- 18k-6: the runtime (`AcpSessionRuntime.ts`): sessions, prompts, cancels and configuration.
+	- Then the generic driver's turns behind `TERN_RUST_ADAPTERS` (a comma-separated list of driver names, such as `acp` or `acp,codex`), with the Replay harnesses passing under it; runtime requests and elicitations; rollback and fork; the agents' MCP stdio bridge (`mcp/AcpMcpStdioBridge.ts` 456), as a `tern-server` subcommand in place of the bridge's `acp-mcp-bridge` entry; the registry agents (`provider-acp-registry`); Grok; Kiro and Fx; Antigravity's driver, then its installation and usage.
 	- Last, the switch: Rust is the default for ACP, the bridge's ACP path goes, and the protocol moves.
 
 	It goes before Codex because the dev Replay agent every turn harness runs is an ACP agent (`apps/server/scripts/dev-replay-agent.ts`, seeded as `devReplay`). Once the opt-in is wired, every existing turn differential compares the Rust adapter with upstream's at no cost.
@@ -173,6 +174,8 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	18k-4 (2026-12-08): the tool call half of `runtimeModel.ts` in `model`: `tool_call` (a notification's state and how updates merge), `tool_output` (the output tail and card content), `emission` (which updates are sent on and which are coalesced), `mcp_identity` (the MCP server and tool behind a call) and `content`.
 
 	18k-5 (2026-12-08): the rest of `runtimeModel.ts`: `session_update` (`parseSessionUpdateEvent`: tool calls, plans, messages, usage, notices, modes, configuration and compaction), `config` (configuration option lookups and session modes) and `replay` (what counts as load replay, and the load answer made from the `initialize` answer).
+
+	18k-6 (2026-12-08): `runtime` (`AcpSessionRuntime.ts`): the handshake and the first session (new, load or resume, signing in after an auth-required error), startup metadata applied after setup, `session/load` with replay-idle readiness and late answer adoption, `session/update` as runtime events (assistant segments, tool calls merged and thinned), prompts one at a time, cancels, and configuration writes where an update the agent pushes during a write wins. Its tests and the connection's share a scripted agent on in-memory pipes (`testing`).
 12. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the JSON-RPC client on `tern-server-bridge`'s codec, with a fake `codex`;
 	- sessions, threads and turns;
