@@ -4,6 +4,7 @@
 mod client;
 pub mod methods;
 mod session;
+pub mod turns;
 
 pub use client::{Client, Error, Event, Incoming};
 
