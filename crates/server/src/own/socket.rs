@@ -391,10 +391,16 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 id,
                 Some((acks, received)),
                 |socket, id, acks| async move {
+                    let acks = acks.expect("a stream has acks");
+                    if let Some(input) = input
+                        .as_ref()
+                        .filter(|input| socket.own.vcs.runs_git_action(input))
+                    {
+                        return stream_git_action(&socket, &id, input, acks).await;
+                    }
                     if let Some(refused) = socket.own.vcs.git_action_refusal(input.as_ref()) {
                         return socket.finish_answer(&id, refused).await;
                     }
-                    let acks = acks.expect("a stream has acks");
                     stream_provider(&socket, &id, "git.runStackedAction", input, acks).await;
                 },
             )
@@ -735,6 +741,60 @@ where
     );
 }
 
+async fn stream_git_action(
+    socket: &Socket,
+    id: &RequestKey,
+    input: &Value,
+    acks: mpsc::UnboundedReceiver<()>,
+) {
+    let (send, mut events) = mpsc::unbounded_channel();
+    let run = async move {
+        let own = &socket.own;
+        let settings = own.settings.current();
+        let project = if settings["projectSettingsOverrides"]
+            .as_object()
+            .is_some_and(|projects| !projects.is_empty())
+        {
+            let db = own.db.clone();
+            let field = |key: &str| {
+                input[key]
+                    .as_str()
+                    .map(tern_server_files::wire::js_trim)
+                    .map(str::to_owned)
+            };
+            let cwd = field("cwd").unwrap_or_default();
+            let project = field("projectId");
+            let thread = field("threadId");
+            tokio::task::spawn_blocking(move || {
+                thread
+                    .as_deref()
+                    .and_then(|id| super::thread_project(&db, id).ok().flatten())
+                    .or(project)
+                    .or_else(|| super::project_at(&db, &cwd).ok().flatten())
+            })
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        let writer = tern_server_vcs::GitActionWriter {
+            text: own.threads.text_generation(),
+            bridge: own.turns.as_ref(),
+            settings: &settings,
+            project_id: project.as_deref(),
+        };
+        let answer = own
+            .vcs
+            .run_git_action(input, writer, |item| {
+                let _ = send.send(providers::StreamEvent::Item(item));
+            })
+            .await;
+        let _ = send.send(providers::StreamEvent::End(answer));
+    };
+    tokio::join!(run, stream_events(socket, id, &mut events, acks));
+}
+
 /// A provider stream the bridge runs (`provider.auth.subscribe`, `provider.install.subscribe`):
 /// its elements, one chunk per ack with what queued meanwhile, then its end.
 async fn stream_provider(
@@ -742,7 +802,7 @@ async fn stream_provider(
     id: &RequestKey,
     method: &str,
     input: Option<Value>,
-    mut acks: mpsc::UnboundedReceiver<()>,
+    acks: mpsc::UnboundedReceiver<()>,
 ) {
     let mut subscription = match socket
         .own
@@ -753,8 +813,17 @@ async fn stream_provider(
         Ok(subscription) => subscription,
         Err(answer) => return socket.finish_answer(id, answer).await,
     };
+    stream_events(socket, id, &mut subscription.events, acks).await;
+}
+
+async fn stream_events(
+    socket: &Socket,
+    id: &RequestKey,
+    events: &mut mpsc::UnboundedReceiver<providers::StreamEvent>,
+    mut acks: mpsc::UnboundedReceiver<()>,
+) {
     loop {
-        let Some(first) = subscription.events.recv().await else {
+        let Some(first) = events.recv().await else {
             return socket
                 .finish_defect(id, "the provider bridge stopped the stream")
                 .await;
@@ -770,7 +839,7 @@ async fn stream_provider(
                     break;
                 }
             }
-            next = subscription.events.try_recv().ok();
+            next = events.try_recv().ok();
         }
         if !items.is_empty() {
             socket.send(envelope::chunk(id, &items)).await;

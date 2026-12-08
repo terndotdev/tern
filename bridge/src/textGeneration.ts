@@ -65,7 +65,7 @@ const routed = (
   );
 
 /** The source control writer's model for `projectId`, as `generateBranchNameFor` resolves it. */
-const writerModelSelection = (projectId: ProjectId) =>
+const writerModelSelection = (projectId: ProjectId | null) =>
   Effect.gen(function* () {
     const settingsService = yield* ServerSettings.ServerSettingsService;
     const settings = resolveProjectSettings(yield* settingsService.getSettings, projectId).settings;
@@ -93,7 +93,9 @@ const prepare = (fields: Record<string, unknown>) =>
     }
     const modelSelection =
       input.modelSelection === undefined
-        ? yield* writerModelSelection(ProjectId.make(String(input.projectId ?? ""))).pipe(
+        ? yield* writerModelSelection(
+            input.projectId == null ? null : ProjectId.make(String(input.projectId)),
+          ).pipe(
             Effect.mapError(invalid("textGeneration.prepare")),
           )
         : yield* decodeModelSelection(input.modelSelection).pipe(

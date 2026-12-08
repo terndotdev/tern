@@ -15,6 +15,7 @@
 mod checkout;
 pub mod checkpoints;
 pub mod git;
+mod git_actions;
 mod provider;
 pub mod pull_requests;
 pub mod source_control;
@@ -22,11 +23,12 @@ mod status;
 pub mod worktrees;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+pub use crate::git_actions::Writer as GitActionWriter;
 use crate::source_control::{Exit, SourceControl};
 use git::Fail;
 use tern_server_files::{Outcome, node, real_path, refs, wire};
@@ -57,6 +59,7 @@ pub struct Vcs {
     /// The remote part each folder's last full refresh read, with the branch it was read on.
     remotes: Mutex<HashMap<String, (Option<String>, status::Remote)>>,
     source_control: Arc<SourceControl>,
+    git_actions: OnceLock<git_actions::GitActions>,
 }
 
 impl Vcs {
@@ -65,13 +68,18 @@ impl Vcs {
         settings: Arc<Settings>,
         source_control: Arc<SourceControl>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        let vcs = Arc::new(Self {
             db,
             settings,
             fetched: Arc::default(),
             remotes: Mutex::default(),
             source_control,
-        })
+            git_actions: OnceLock::new(),
+        });
+        if std::env::var("TERN_RUST_GIT_ACTIONS").as_deref() == Ok("1") {
+            vcs.enable_rust_git_actions();
+        }
+        vcs
     }
 
     /// `vcs.listRefs` (`reads::refs`).
@@ -213,6 +221,31 @@ impl Vcs {
                     "pull requests without GitHub credentials",
                 )))
             })
+    }
+
+    /// Enables the native actions for this server. Harnesses can opt in per instance.
+    pub fn enable_rust_git_actions(&self) {
+        self.git_actions
+            .get_or_init(git_actions::GitActions::default);
+    }
+
+    /// The native path handles a request only when all its phases have moved.
+    pub fn runs_git_action(&self, payload: &Value) -> bool {
+        self.git_actions.get().is_some() && payload["action"] == "commit"
+    }
+
+    pub async fn run_git_action(
+        &self,
+        payload: &Value,
+        writer: GitActionWriter<'_>,
+        emit: impl FnMut(Value) + Send,
+    ) -> Answer {
+        match self.git_actions.get() {
+            Some(actions) if payload["action"] == "commit" => {
+                actions.commit(payload, writer, emit).await
+            }
+            _ => defect("git.runStackedAction"),
+        }
     }
 
     /// `git.runStackedAction` when no bridge runs it: refused with a `GitCommandError` that says

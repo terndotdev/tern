@@ -18,6 +18,6 @@ mod utf16;
 pub use context::{format_thread_title_context, is_attachment_only_bootstrap_prompt};
 pub use operation::{Operation, TextGenerationError};
 pub use prompts::{Output, Prompt};
-pub use sanitize::{fold_latin_diacritics, generated_branch_name};
+pub use sanitize::{feature_branch_name, fold_latin_diacritics, generated_branch_name};
 pub use service::{Bridge, Error, TextGeneration, run_answer};
 pub use title::TitleOutcome;
