@@ -4,13 +4,16 @@
 // Rust runs (`crates/server-text-generation`) with the launch `textGenerationLaunch.ts`
 // prepares:
 //
-// - `textGeneration.prepare {operation, input}`, for Rust's callers (thread titles): answers
-//   `{exit: "success", value}` or `{exit: "failure", error}` when the request ran here, and
-//   `{exit: "prepared", prepared}` when Rust runs it.
-// - The Git actions and the branch rename, which still run here, get a `TextGeneration` that
-//   prepares the same way and asks Rust `textGeneration.run {operation, input, prepared}`.
+// - `textGeneration.prepare {operation, input}`, for Rust's callers (thread titles and a
+//   launch's branch name): answers `{exit: "success", value}` or `{exit: "failure", error}`
+//   when the request ran here, and `{exit: "prepared", prepared}` when Rust runs it. An input
+//   without `modelSelection` uses the source control writer's, resolved for its `projectId`
+//   as upstream's launch resolves it for a branch name (`generateBranchNameFor`).
+// - The Git actions, which still run here, get a `TextGeneration` that prepares the same way
+//   and asks Rust `textGeneration.run {operation, input, prepared}`.
 
-import { ModelSelection, TextGenerationError } from "@t3tools/contracts";
+import { ModelSelection, ProjectId, TextGenerationError } from "@t3tools/contracts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -19,6 +22,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import * as ProviderRegistry from "#upstream/apps/server/src/provider/ProviderRegistry.ts";
+import * as ServerSettings from "#upstream/apps/server/src/serverSettings.ts";
 import * as TextGeneration from "#upstream/apps/server/src/textGeneration/TextGeneration.ts";
 import * as TextGenerators from "#upstream/apps/server/src/textGeneration/TextGenerators.ts";
 
@@ -59,6 +64,20 @@ const routed = (
     ),
   );
 
+/** The source control writer's model for `projectId`, as `generateBranchNameFor` resolves it. */
+const writerModelSelection = (projectId: ProjectId) =>
+  Effect.gen(function* () {
+    const settingsService = yield* ServerSettings.ServerSettingsService;
+    const settings = resolveProjectSettings(yield* settingsService.getSettings, projectId).settings;
+    return settings.sourceControlWriterModelSelection === null
+      ? settings.textGenerationModelSelection
+      : ServerSettings.resolveSourceControlWriterModelSelection(
+          settings,
+          yield* (yield* ProviderRegistry.ProviderRegistry).getProviders,
+          projectId,
+        );
+  });
+
 const invalid = (method: string) => (error: unknown) =>
   new RpcError(ErrorCode.invalidParams, `${method}: ${String(error)}`);
 
@@ -72,9 +91,14 @@ const prepare = (fields: Record<string, unknown>) =>
         new RpcError(ErrorCode.invalidParams, `textGeneration.prepare: no operation ${String(operation)}`),
       );
     }
-    const modelSelection = yield* decodeModelSelection(input.modelSelection).pipe(
-      Effect.mapError(invalid("textGeneration.prepare")),
-    );
+    const modelSelection =
+      input.modelSelection === undefined
+        ? yield* writerModelSelection(ProjectId.make(String(input.projectId ?? ""))).pipe(
+            Effect.mapError(invalid("textGeneration.prepare")),
+          )
+        : yield* decodeModelSelection(input.modelSelection).pipe(
+            Effect.mapError(invalid("textGeneration.prepare")),
+          );
     const upstream = yield* UpstreamTextGeneration;
     const exit = yield* Effect.exit(routed(upstream, operation, { ...input, modelSelection }));
     if (Exit.isSuccess(exit)) {
@@ -118,7 +142,7 @@ const runInRust = (
   );
 
 /**
- * `TextGeneration` for the Git actions and the branch rename: upstream's, with Claude's and
+ * `TextGeneration` for the Git actions: upstream's, with Claude's and
  * Codex's requests run in Rust. It needs what `TextGeneration.layer` needs.
  */
 export const makeTextGenerationLayer = (ask: AskServer) => {

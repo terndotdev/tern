@@ -196,3 +196,41 @@ async fn a_base_from_origin_is_fetched_and_a_gone_one_falls_back() {
         .unwrap();
     assert_eq!(git(Path::new(&gone.path), &["rev-parse", "HEAD"]), head);
 }
+
+#[tokio::test]
+async fn a_temporary_branch_is_renamed_to_a_free_name() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = repository(scratch.path(), "main");
+    git(Path::new(&root), &["branch", "fix-login"]);
+    let worktrees = worktrees(scratch.path());
+    let created = worktrees
+        .create(&project(&root), &base("main", None, false), &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        worktrees.current_branch(&created.path).await.as_deref(),
+        Some(created.branch.as_str())
+    );
+
+    let renamed = worktrees
+        .rename_branch(&created.path, &created.branch, "fix-login", false)
+        .await
+        .unwrap();
+    assert_eq!(renamed, "fix-login-1");
+    assert_eq!(
+        git(Path::new(&created.path), &["branch", "--show-current"]),
+        renamed
+    );
+    // The custom naming mode takes the name as it is, so a taken one fails.
+    let taken = worktrees
+        .rename_branch(&created.path, &renamed, "fix-login", true)
+        .await
+        .unwrap_err();
+    assert_eq!(taken.reason(), Some("branch_already_exists"));
+    assert_eq!(
+        worktrees
+            .current_branch(scratch.path().to_str().unwrap())
+            .await,
+        None
+    );
+}

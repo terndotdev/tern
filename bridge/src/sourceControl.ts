@@ -15,8 +15,8 @@
 // project shells, the thread and project reads `GitManager` makes and the
 // commands it dispatches are asked of Rust, which keeps every write, text
 // generation runs on the main runtime's provider instances, with Claude and
-// Codex run in Rust (`textGeneration.ts`), and setup scripts run in the main runtime's
-// terminals (`workspace.ts`).
+// Codex run in Rust (`textGeneration.ts`), and setup scripts run in Rust
+// (`workspace.runScript`).
 
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";

@@ -8270,6 +8270,7 @@ dependencies = [
  "tern-server-projection",
  "tern-server-store",
  "tern-server-threads",
+ "tern-server-vcs",
  "tern-server-wire",
  "tokio",
  "tracing",
