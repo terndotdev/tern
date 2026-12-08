@@ -29,6 +29,7 @@ use crate::envelope::{self, RequestKey};
 use crate::orchestration::shell::stream;
 use crate::reads::{Outcome as ReadOutcome, Read};
 
+mod device;
 mod terminal;
 
 const QUEUE: usize = 64;
@@ -546,14 +547,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         | "provider.auth.logout"
         | "provider.install.start"
         | "provider.install.cancel"
-        | "provider.install.remove"
-        | "device.configure"
-        | "device.list"
-        | "device.open"
-        | "device.close"
-        | "device.shutdown"
-        | "device.detail"
-        | "device.action" => {
+        | "provider.install.remove" => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
@@ -564,6 +558,16 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                     .call(&method, input, &socket.caller)
                     .await;
                 socket.finish_answer(&id, answer).await;
+            })
+            .await;
+        }
+        "device.configure" | "device.list" | "device.open" | "device.close" | "device.shutdown"
+        | "device.detail" | "device.action" => {
+            let input: Option<Value> =
+                payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
+            let method = tag.to_owned();
+            start(socket, id, None, |socket, id, _| async move {
+                device::call(&socket, &id, &method, input).await;
             })
             .await;
         }
@@ -622,7 +626,13 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 Some((acks, received)),
                 |socket, id, acks| async move {
                     let acks = acks.expect("a stream has acks");
-                    stream_provider(&socket, &id, &method, input, acks).await;
+                    if method == "subscribeDeviceState"
+                        && socket.own.turns.device_service().is_some()
+                    {
+                        device::stream(&socket, &id, input, acks).await;
+                    } else {
+                        stream_provider(&socket, &id, &method, input, acks).await;
+                    }
                 },
             )
             .await;

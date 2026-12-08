@@ -171,6 +171,7 @@ pub struct Turns {
     checkpoints: Arc<crate::vcs::checkpoints::Checkpoints>,
     /// Terminal sessions (`tern-server-terminals`), run directly in Rust.
     terminals: OnceLock<Arc<TerminalManager>>,
+    device_service: OnceLock<Arc<tern_server_devices::DeviceService>>,
     /// Which adapter runs each provider instance.
     adapters: OnceLock<Arc<Registry>>,
     /// The live sessions, by session id.
@@ -214,6 +215,7 @@ impl Turns {
             bridge: OnceLock::new(),
             checkpoints: crate::vcs::checkpoints::Checkpoints::new(),
             terminals: OnceLock::new(),
+            device_service: OnceLock::new(),
             adapters: OnceLock::new(),
             sessions: tokio::sync::Mutex::default(),
             closing_sessions: Mutex::default(),
@@ -251,6 +253,15 @@ impl Turns {
     /// Hands the terminal manager over, which `Own` constructs.
     pub fn attach_terminals(&self, terminals: Arc<TerminalManager>) {
         let _ = self.terminals.set(terminals);
+    }
+
+    /// Hands over the device service when own mode enables its Rust path.
+    pub fn attach_device_service(&self, devices: Arc<tern_server_devices::DeviceService>) {
+        let _ = self.device_service.set(devices);
+    }
+
+    pub fn device_service(&self) -> Option<&Arc<tern_server_devices::DeviceService>> {
+        self.device_service.get()
     }
 
     pub(crate) fn track_agent(&self) -> Option<AgentGuard> {
@@ -622,6 +633,12 @@ impl Turns {
     /// Closes the thread's device sessions, so other threads can claim the devices
     /// (`ResourceCleanupService.cleanupDevices`).
     pub(crate) async fn close_devices(&self, thread_id: &str) -> Result<(), String> {
+        if let Some(devices) = self.device_service() {
+            return devices
+                .close_thread(thread_id)
+                .await
+                .map_err(|error| error.to_string());
+        }
         self.ask_running_bridge("devices.closeThread", json!({ "threadId": thread_id }))
             .await
             .map(drop)

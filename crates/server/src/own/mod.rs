@@ -161,6 +161,11 @@ impl Own {
         let legacy = legacy::Legacy::new(db.clone());
         let reads = reads::Reads::new(db.clone(), legacy.clone());
         let turns = turns::Turns::new(db.clone(), settings.clone(), reads.viewers.clone());
+        if std::env::var_os("TERN_RUST_DEVICES").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            turns.attach_device_service(Arc::new(tern_server_devices::DeviceService::local(
+                settings.clone(),
+            )));
+        }
         let ports = terminals::ports::PortDiscovery::new();
         let terminals = terminals::manager::TerminalManager::new(
             state.join("logs/terminals"),
