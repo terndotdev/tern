@@ -5,6 +5,7 @@
 //!
 //! - [`Worktrees::check_base`], before a launch writes anything;
 //! - [`Worktrees::create`], the branch, the base and the worktree;
+//! - [`Worktrees::current_branch`] and [`Worktrees::rename_branch`], a worktree's branch;
 //! - [`Worktrees::remove`], an abandoned worktree and its branch.
 //!
 //! Every command runs through the crate's bounded runner. Upstream's fast checkout cache (the
@@ -19,6 +20,7 @@ mod create;
 mod project_file;
 mod remote;
 mod remove;
+mod rename;
 mod run;
 mod submodules;
 
