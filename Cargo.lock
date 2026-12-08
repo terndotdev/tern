@@ -8084,6 +8084,7 @@ dependencies = [
  "tern-server-scheduled",
  "tern-server-store",
  "tern-server-terminals",
+ "tern-server-text-generation",
  "tern-server-threads",
  "tern-server-vcs",
  "tern-server-wire",
@@ -8327,11 +8328,18 @@ dependencies = [
 name = "tern-server-text-generation"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
+ "futures-util",
  "icu_normalizer",
  "percent-encoding",
  "regex",
  "serde_json",
+ "tempfile",
+ "tern-server-assets",
+ "tern-server-store",
  "tern-server-wire",
+ "tokio",
+ "tracing",
  "unicode-segmentation",
  "url",
 ]
