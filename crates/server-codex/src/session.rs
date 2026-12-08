@@ -11,7 +11,8 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 
 use crate::methods::{
-    Initialize, Initialized, Thread, ThreadResume, ThreadStart, Unsubscribe, UnsubscribeStatus,
+    Initialize, Initialized, Request, Thread, ThreadResume, ThreadStart, Unsubscribe,
+    UnsubscribeStatus,
 };
 use crate::{Client, Error, Event, Incoming};
 
@@ -198,7 +199,7 @@ impl Session {
             thread_id,
             signal: Some(signal.clone()),
         };
-        let reply = self
+        let (deadline, reply) = self
             .client
             .begin_call(Unsubscribe {
                 thread_id: thread_id.to_owned(),
@@ -206,13 +207,20 @@ impl Session {
             .await?;
         unqueued.signal = None;
 
-        // The request is now on the wire queue. Process its reply even if
-        // the caller is cancelled while awaiting it.
+        // Process the reply beyond the caller's wait. A native close
+        // notification can also settle the thread and release the handler.
         let pending = signal.subscribe();
+        let mut confirmation = pending.clone();
         let closing = self.closing.clone();
         let thread_id = thread_id.to_owned();
-        tokio::spawn(async move {
-            let result = reply.await;
+        let handler = tokio::spawn(async move {
+            let result = tokio::select! {
+                biased;
+                result = reply => result,
+                outcome = confirmation.wait_for(Option::is_some) => {
+                    return outcome.map(|_| ()).map_err(|_| Error::Closed);
+                }
+            };
             match &result {
                 Ok(reply)
                     if matches!(
@@ -231,10 +239,12 @@ impl Session {
                 }
                 _ => {}
             }
-            result
-        })
-        .await
-        .map_err(|_| Error::Closed)??;
+            result.map(|_| ())
+        });
+        tokio::time::timeout_at(deadline, handler)
+            .await
+            .map_err(|_| Error::Timeout(Unsubscribe::METHOD.to_owned()))?
+            .map_err(|_| Error::Closed)??;
         // A close whose confirmation times out remains pending until the
         // app-server emits thread/closed or the connection ends.
         wait_for_close(pending).await?.map_err(Error::Rpc)

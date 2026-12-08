@@ -97,7 +97,6 @@ struct QueuedRequest {
     remove: RemovePending,
     reply: oneshot::Receiver<Result<Value, RpcError>>,
     deadline: Instant,
-    method: String,
 }
 
 impl QueuedRequest {
@@ -105,14 +104,9 @@ impl QueuedRequest {
         let Self {
             remove: _remove,
             reply,
-            deadline,
-            method,
+            ..
         } = self;
-        tokio::time::timeout_at(deadline, reply)
-            .await
-            .map_err(|_| Error::Timeout(method))?
-            .map_err(|_| Error::Closed)?
-            .map_err(Error::Rpc)
+        reply.await.map_err(|_| Error::Closed)?.map_err(Error::Rpc)
     }
 }
 
@@ -171,25 +165,37 @@ impl Client {
     }
 
     pub async fn call<R: Request>(&self, request: R) -> Result<R::Result, Error> {
-        self.begin_call(request).await?.await
+        let (deadline, reply) = self.begin_call(request).await?;
+        tokio::time::timeout_at(deadline, reply)
+            .await
+            .map_err(|_| Error::Timeout(R::METHOD.to_owned()))?
     }
 
-    /// Enqueue a typed request and hand off its reply without retaining the
-    /// client that owns the connection.
+    /// Enqueue a typed request and return its deadline separately from the
+    /// reply future, which owns the response handler.
     pub(crate) async fn begin_call<R: Request>(
         &self,
         request: R,
-    ) -> Result<impl Future<Output = Result<R::Result, Error>> + use<R>, Error> {
+    ) -> Result<
+        (
+            Instant,
+            impl Future<Output = Result<R::Result, Error>> + use<R>,
+        ),
+        Error,
+    > {
         let params = serde_json::to_value(request.params()).map_err(|_| Error::Encode)?;
         let queued = self.begin_request(R::METHOD, params).await?;
-        Ok(async move {
+        Ok((queued.deadline, async move {
             let result = queued.receive().await?;
             serde_json::from_value(result).map_err(|_| Error::Decode(R::METHOD))
-        })
+        }))
     }
 
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, Error> {
-        self.begin_request(method, params).await?.receive().await
+        let queued = self.begin_request(method, params).await?;
+        tokio::time::timeout_at(queued.deadline, queued.receive())
+            .await
+            .map_err(|_| Error::Timeout(method.to_owned()))?
     }
 
     async fn begin_request(&self, method: &str, params: Value) -> Result<QueuedRequest, Error> {
@@ -224,7 +230,6 @@ impl Client {
             remove,
             reply,
             deadline,
-            method: method.to_owned(),
         })
     }
 

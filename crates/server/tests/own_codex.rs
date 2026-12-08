@@ -295,6 +295,8 @@ async fn rust_sessions() {
         ("normal-close", Normal),
         ("cancelled-close", Cancelled),
         ("rejected-close", Rejected),
+        ("late-rejection", LateRejection),
+        ("late-not-loaded", LateNotLoaded),
     ] {
         exercise_session(&scratch.join(name), &node, case).await;
     }
@@ -305,16 +307,19 @@ enum CloseCase {
     Normal,
     Cancelled,
     Rejected,
+    LateRejection,
+    LateNotLoaded,
 }
 
 async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
     use tern_server_codex::methods::{Capabilities, ClientInfo, Initialize};
-    use tern_server_codex::{Event, Session};
+    use tern_server_codex::{Error, Event, Session};
 
     let workspace = scratch.join("workspace");
     fs::create_dir_all(&workspace).unwrap();
-    let cancel = !matches!(case, CloseCase::Normal);
-    let transcript = if cancel {
+    let hold_reply = !matches!(case, CloseCase::Normal);
+    let has_close_notification = matches!(case, CloseCase::Normal | CloseCase::Cancelled);
+    let transcript = if hold_reply {
         let mut replay: Value =
             serde_json::from_str(include_str!("fixtures/codex-session-replay.json")).unwrap();
         let entries = replay["entries"].as_array_mut().unwrap();
@@ -322,11 +327,21 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
             .iter()
             .position(|entry| entry["label"] == "unsubscribe response")
             .unwrap();
-        if matches!(case, CloseCase::Rejected) {
-            let id = entries[before_reply]["frame"]["id"].clone();
-            entries[before_reply]["frame"] = json!({
-                "id": id, "error": {"code": -32602, "message": "Test unsubscribe rejected"},
-            });
+        let id = entries[before_reply]["frame"]["id"].clone();
+        match case {
+            CloseCase::Rejected | CloseCase::LateRejection => {
+                entries[before_reply]["frame"] = json!({
+                    "id": id, "error": {"code": -32602, "message": "Test unsubscribe rejected"},
+                });
+            }
+            CloseCase::LateNotLoaded => {
+                entries[before_reply]["frame"] = json!({
+                    "id": id, "result": {"status": "notLoaded"},
+                });
+            }
+            CloseCase::Normal | CloseCase::Cancelled => {}
+        }
+        if !has_close_notification {
             entries.retain(|entry| entry["label"] != "thread/closed");
         }
         entries.splice(before_reply..before_reply, [
@@ -370,7 +385,7 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
     .unwrap();
     let cwd = workspace.to_string_lossy().into_owned();
     let thread = session.start_thread(cwd.clone()).await.unwrap();
-    if cancel {
+    if hold_reply {
         let mut close = Box::pin(session.close_thread(&thread.id));
         let notification = tokio::select! {
             result = &mut close => panic!("close finished before the fake replied: {result:?}"),
@@ -379,12 +394,19 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
         assert!(
             matches!(notification, Event::Notification { method, .. } if method == "test/unsubscribeReceived")
         );
-        drop(close);
+        if matches!(case, CloseCase::LateRejection | CloseCase::LateNotLoaded) {
+            tokio::time::pause();
+            let error = close.await.unwrap_err();
+            tokio::time::resume();
+            assert!(matches!(error, Error::Timeout(method) if method == "thread/unsubscribe"));
+        } else {
+            drop(close);
+        }
     } else {
         session.close_thread(&thread.id).await.unwrap();
     }
     let mut resume = Box::pin(session.resume_thread(&thread.id, cwd));
-    if cancel {
+    if hold_reply {
         // The fake expects the release before it will accept thread/resume.
         tokio::select! {
             biased;
@@ -402,7 +424,7 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
         .unwrap()
         .unwrap();
     assert_eq!(resumed.id, thread.id);
-    if !matches!(case, CloseCase::Rejected) {
+    if has_close_notification {
         let closed = tokio::time::timeout(Duration::from_secs(5), events.recv())
             .await
             .unwrap()
