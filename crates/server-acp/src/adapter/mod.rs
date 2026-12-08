@@ -16,6 +16,7 @@
 
 mod capabilities;
 mod errors;
+mod flavor;
 mod host;
 mod instance;
 mod mcp;
@@ -95,6 +96,7 @@ impl ProviderAdapter for AcpAdapter {
             self.host.clone(),
             self.sink.clone(),
             state,
+            Arc::new(flavor::Generic),
         );
         Box::pin(async move {
             if let Err(cause) = session.open().await {

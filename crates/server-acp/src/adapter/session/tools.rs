@@ -11,6 +11,7 @@ use tern_server_provider::mcp_tool_presentation::mcp_tool_presentation;
 
 use super::state::State;
 use super::{DRIVER, NativeIds, Session, native_ref, now};
+use crate::adapter::flavor::SubagentStatus;
 use crate::adapter::schema::object;
 use crate::adapter::tool_item::{
     ProjectedToolStatus, acp_mcp_tool_call_output, is_completed_status, node_status,
@@ -31,6 +32,27 @@ pub(crate) fn session_scoped_id(session_id: &str, native_id: &str) -> String {
     json!([session_id, native_id]).to_string()
 }
 
+/// `shouldPersistToolUpdate`: a tool's update is shown when it ends or changes what is shown,
+/// and otherwise every tenth time.
+pub(crate) fn should_persist_tool_update(
+    skipped: &mut std::collections::HashMap<String, usize>,
+    key: &str,
+    previous: Option<&AcpToolCallState>,
+    next: &AcpToolCallState,
+) -> bool {
+    let count = skipped.get(key).copied().unwrap_or(0);
+    let persist = matches!(
+        next.status,
+        Some(AcpToolCallStatus::Completed | AcpToolCallStatus::Failed)
+    ) || previous.is_none_or(|previous| {
+        previous.status != next.status
+            || previous.title != next.title
+            || tool_call_visible_output_changed(previous, next)
+    }) || count + 1 >= TOOL_UPDATE_PERSIST_EVERY;
+    skipped.insert(key.to_owned(), if persist { 0 } else { count + 1 });
+    persist
+}
+
 impl Session {
     /// `emitTool`.
     pub(crate) fn emit_tool(
@@ -45,35 +67,45 @@ impl Session {
             return;
         };
         let previous = turn.tools.get(&incoming.tool_call_id).cloned();
-        let tool_call = merge_tool_call_state(previous.as_ref(), &incoming);
+        let tool_call = self
+            .flavor
+            .normalize_tool_call(merge_tool_call_state(previous.as_ref(), &incoming));
         turn.tools.set(tool_call.clone());
         let stopped = projected.or_else(|| {
             (tool_call.status == Some(AcpToolCallStatus::Failed)
                 && turn.stopped_tool_call_ids.contains(&tool_call.tool_call_id))
             .then_some(ProjectedToolStatus::Interrupted)
         });
-        if stopped.is_none() {
-            // `shouldPersistToolUpdate`.
-            let skipped = turn
-                .tool_updates_skipped
-                .get(&tool_call.tool_call_id)
-                .copied()
-                .unwrap_or(0);
-            let persist = matches!(
-                tool_call.status,
-                Some(AcpToolCallStatus::Completed | AcpToolCallStatus::Failed)
-            ) || previous.as_ref().is_none_or(|previous| {
-                previous.status != tool_call.status
-                    || previous.title != tool_call.title
-                    || tool_call_visible_output_changed(previous, &tool_call)
-            }) || skipped + 1 >= TOOL_UPDATE_PERSIST_EVERY;
-            turn.tool_updates_skipped.insert(
-                tool_call.tool_call_id.clone(),
-                if persist { 0 } else { skipped + 1 },
-            );
-            if !persist {
+        if let Some(mut update) = self.subagent_update(&tool_call) {
+            let spawns = turn.subagents.find(&update).is_none()
+                && !(update.prompt.is_empty() && update.title.is_none())
+                && update.suppress_normal_tool != Some(false);
+            if spawns {
+                self.close_text_streams_for_new_tool(state);
+            }
+            if stopped == Some(ProjectedToolStatus::Interrupted)
+                && update.status == SubagentStatus::Failed
+            {
+                update.status = SubagentStatus::Interrupted;
+            }
+            let shows_tool = update.suppress_normal_tool == Some(false);
+            self.emit_subagent(state, update);
+            if !shows_tool {
                 return;
             }
+        }
+        let Some(turn) = state.active_turn.as_mut() else {
+            return;
+        };
+        if stopped.is_none()
+            && !should_persist_tool_update(
+                &mut turn.tool_updates_skipped,
+                &tool_call.tool_call_id,
+                previous.as_ref(),
+                &tool_call,
+            )
+        {
+            return;
         }
         let status = stopped.unwrap_or_else(|| {
             if turn.interrupted && tool_call.status == Some(AcpToolCallStatus::Failed) {
@@ -265,15 +297,26 @@ impl Session {
         else {
             return Vec::new();
         };
+        self.session_terminal_commands(state, &session_id, tool_call_id)
+    }
+
+    /// `embeddedTerminalCommands` of `session_id`: the commands of the terminals a tool call
+    /// shows.
+    pub(crate) fn session_terminal_commands(
+        &self,
+        state: &State,
+        session_id: &str,
+        tool_call_id: &str,
+    ) -> Vec<String> {
         state
             .embedded_terminals
-            .get(&session_scoped_id(&session_id, tool_call_id))
+            .get(&session_scoped_id(session_id, tool_call_id))
             .into_iter()
             .flatten()
             .filter_map(|terminal_id| {
                 state
                     .agent_terminals
-                    .get(&session_scoped_id(&session_id, terminal_id))
+                    .get(&session_scoped_id(session_id, terminal_id))
                     .and_then(|terminal| terminal.command.clone())
             })
             .collect()

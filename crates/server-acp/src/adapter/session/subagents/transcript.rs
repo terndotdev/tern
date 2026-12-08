@@ -1,0 +1,558 @@
+//! What the flavor reads of a subagent's transcript (`readSubagentTranscript`), shown in the
+//! child thread: a follower polls it while the child works, a last read settles it when the
+//! child ends, and a trailing read waits for the reply a child that went idle still writes.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tern_server_provider::event::ProviderEvent;
+use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
+use tern_server_provider::mcp_tool_presentation::mcp_tool_presentation;
+use tern_server_provider::subagent_projection::{
+    ConversationArtifacts, subagent_conversation_artifacts,
+};
+use tokio::sync::watch;
+
+use super::super::state::State;
+use super::super::{DRIVER, NativeIds, Session, native_ref, now};
+use super::SubagentKey;
+use crate::adapter::flavor::{
+    Sibling, SubagentStatus, TranscriptEntry, TranscriptKind, TranscriptRequest,
+};
+use crate::adapter::schema;
+use crate::adapter::tool_item::{
+    ProjectedToolStatus, acp_mcp_tool_call_output, is_completed_status, standard_tool_item,
+    tool_status,
+};
+use crate::model::{AcpToolCallStatus, extract_mcp_tool_call_identity};
+use crate::policy::unknown_record;
+
+/// `ACP_SUBAGENT_TRANSCRIPT_POLL_MS`: the follower's wait, longer while nothing changes.
+const POLL_MS: [u64; 3] = [1_000, 2_000, 5_000];
+/// `ACP_SUBAGENT_TRAILING_DRAIN_POLL_MS`: a child can report idle before its transcript records
+/// the closing reply.
+const TRAILING_POLL_MS: [u64; 10] = [
+    500, 1_000, 1_500, 2_000, 2_000, 3_000, 4_000, 5_000, 5_000, 6_000,
+];
+
+/// `acpSubagentTranscriptEntryFingerprint`: what an entry shows, so one shown already is not
+/// shown again.
+fn fingerprint(entry: &TranscriptEntry) -> String {
+    let kind = entry.kind.name();
+    match &entry.kind {
+        TranscriptKind::Reasoning {
+            text,
+            running,
+            title,
+        } => json!([
+            kind,
+            if *running { "running" } else { "completed" },
+            title,
+            text
+        ]),
+        TranscriptKind::AssistantMessage { text } | TranscriptKind::UserMessage { text } => {
+            json!([kind, text])
+        }
+        TranscriptKind::Error { message } => json!([kind, message]),
+        TranscriptKind::Tool {
+            tool_call,
+            interrupted,
+        } => json!([
+            kind,
+            interrupted.then_some("interrupted"),
+            tool_call.status.map(AcpToolCallStatus::as_str),
+            tool_call.kind,
+            tool_call.title,
+            tool_call.command,
+            tool_call.data,
+        ]),
+    }
+    .to_string()
+}
+
+/// Waits `millis`, or until `stop` turns true; true when stopped.
+async fn wait_or_stop(stop: &mut watch::Receiver<bool>, millis: u64) -> bool {
+    tokio::select! {
+        stopped = stop.wait_for(|stopped| *stopped) => stopped.is_ok(),
+        () = tokio::time::sleep(Duration::from_millis(millis)) => false,
+    }
+}
+
+impl Session {
+    /// `projectSubagentTranscriptEntry`: true when the entry showed something new.
+    fn project_transcript_entry(
+        &self,
+        state: &mut State,
+        key: SubagentKey,
+        entry: &TranscriptEntry,
+    ) -> bool {
+        let ids = NativeIds::of(self, state);
+        let Some(subagent) = state.subagents.get_mut(key) else {
+            return false;
+        };
+        let print = fingerprint(entry);
+        if subagent.transcript_fingerprints.get(&entry.item_id) == Some(&print) {
+            return false;
+        }
+        subagent
+            .transcript_fingerprints
+            .insert(entry.item_id.clone(), print);
+        let native_item_id = format!(
+            "{}:{}:transcript:{}",
+            subagent.root_session_id, subagent.task.native_task_id, entry.item_id
+        );
+        let now = now();
+        let started_at = subagent
+            .transcript_started_at
+            .entry(entry.item_id.clone())
+            .or_insert_with(|| entry.created_at.clone().unwrap_or_else(|| now.clone()))
+            .clone();
+        let ordinal = subagent.child_ordinal(&native_item_id);
+        let reference = native_ref(&native_item_id, "strong");
+        let child_thread_id = subagent.child_thread_id.clone();
+        let child_root_node_id = subagent.child_root_node_id.clone();
+        let provider_thread_id = subagent.task.provider_thread_id.clone();
+        let parent_thread_id = subagent.task.thread_id.clone();
+        let base = |status: &str, title: Value, completed_at: Value| {
+            schema::object(json!({
+                "id": ids.turn_item(&native_item_id),
+                "threadId": child_thread_id,
+                "runId": null,
+                "nodeId": child_root_node_id,
+                "providerThreadId": provider_thread_id,
+                "providerTurnId": null,
+                "nativeItemRef": reference,
+                "parentItemId": null,
+                "ordinal": ordinal,
+                "status": status,
+                "title": title,
+                "startedAt": started_at,
+                "completedAt": completed_at,
+                "updatedAt": now,
+            }))
+        };
+        let item = match &entry.kind {
+            TranscriptKind::Reasoning {
+                text,
+                running,
+                title,
+            } => {
+                let mut item = base(
+                    if *running { "running" } else { "completed" },
+                    json!(title.as_deref().unwrap_or("Thinking")),
+                    if *running { Value::Null } else { json!(now) },
+                );
+                item.insert("type".into(), json!("reasoning"));
+                item.insert("text".into(), json!(text));
+                item.insert("streaming".into(), json!(running));
+                if *running {
+                    subagent
+                        .transcript_open_entries
+                        .set(&entry.item_id, entry.clone());
+                } else {
+                    subagent.transcript_open_entries.remove(&entry.item_id);
+                }
+                item
+            }
+            TranscriptKind::AssistantMessage { text } | TranscriptKind::UserMessage { text } => {
+                let user = matches!(entry.kind, TranscriptKind::UserMessage { .. });
+                let at = entry.created_at.clone().unwrap_or_else(|| now.clone());
+                let (message, item) = subagent_conversation_artifacts(ConversationArtifacts {
+                    message_id: &ids.message(&native_item_id),
+                    sender_thread_id: user.then_some(parent_thread_id.as_str()),
+                    turn_item_id: &ids.turn_item(&native_item_id),
+                    thread_id: &child_thread_id,
+                    root_node_id: &child_root_node_id,
+                    provider_thread_id: provider_thread_id.as_deref(),
+                    provider_turn_id: None,
+                    native_item_ref: native_ref(&native_item_id, "weak"),
+                    role: if user { "user" } else { "assistant" },
+                    text,
+                    ordinal,
+                    now: &at,
+                });
+                if !user {
+                    subagent
+                        .assistant_messages
+                        .insert(native_item_id.clone(), text.clone());
+                    subagent.assistant_text = text.clone();
+                }
+                self.emit_message(&message);
+                item
+            }
+            TranscriptKind::Error { message } => {
+                let mut item = base("failed", Value::Null, json!(now));
+                item.insert("type".into(), json!("error"));
+                item.insert(
+                    "failure".into(),
+                    make_provider_failure(&ProviderFailureInput {
+                        class: Some("provider_error"),
+                        message: Some(message),
+                        ..ProviderFailureInput::default()
+                    }),
+                );
+                item
+            }
+            TranscriptKind::Tool {
+                tool_call,
+                interrupted,
+            } => {
+                let status = if *interrupted {
+                    ProjectedToolStatus::Interrupted
+                } else {
+                    tool_status(tool_call.status)
+                };
+                if matches!(
+                    status,
+                    ProjectedToolStatus::Running
+                        | ProjectedToolStatus::Pending
+                        | ProjectedToolStatus::Waiting
+                ) {
+                    subagent
+                        .transcript_open_entries
+                        .set(&entry.item_id, entry.clone());
+                } else {
+                    subagent.transcript_open_entries.remove(&entry.item_id);
+                }
+                let completed_at = if is_completed_status(status) {
+                    json!(now)
+                } else {
+                    Value::Null
+                };
+                let base = base(status.as_str(), json!(tool_call.title), completed_at);
+                match extract_mcp_tool_call_identity(tool_call, &[]) {
+                    Some(identity) => {
+                        let raw_input = unknown_record(tool_call.data.get("rawInput"));
+                        let raw_output = tool_call
+                            .data
+                            .get("rawOutput")
+                            .filter(|output| !output.is_null())
+                            .or_else(|| tool_call.data.get("content"));
+                        let source = unknown_record(raw_output)
+                            .and_then(|record| {
+                                unknown_record(record.get("result")).or(Some(record))
+                            })
+                            .and_then(|record| unknown_record(record.get("_meta")))
+                            .and_then(|meta| meta.get("source"))
+                            .cloned();
+                        let mut presentation = json!({
+                            "serverName": identity.server,
+                            "toolName": identity.tool,
+                        });
+                        if let Some(source) = source {
+                            presentation["source"] = source;
+                        }
+                        let mut item = base;
+                        if let Value::Object(presentation) = mcp_tool_presentation(&presentation) {
+                            item.extend(presentation);
+                        }
+                        item.insert("type".into(), json!("dynamic_tool"));
+                        item.insert(
+                            "toolName".into(),
+                            json!(format!("{}.{}", identity.server, identity.tool)),
+                        );
+                        let input = identity
+                            .input
+                            .clone()
+                            .or_else(|| {
+                                raw_input
+                                    .and_then(|record| unknown_record(record.get("arguments")))
+                                    .cloned()
+                            })
+                            .or_else(|| raw_input.cloned())
+                            .unwrap_or_default();
+                        item.insert("input".into(), Value::Object(input));
+                        if let Some(raw_output) = raw_output {
+                            item.insert("output".into(), acp_mcp_tool_call_output(raw_output));
+                        }
+                        item
+                    }
+                    None => standard_tool_item(base, tool_call, status, tool_call.title.as_deref()),
+                }
+            }
+        };
+        self.emit_turn_item(&item);
+        true
+    }
+
+    /// `subagentSiblings`: the other subagents of the same root session.
+    fn transcript_siblings(&self, state: &State, key: SubagentKey) -> Vec<Sibling> {
+        let Some(subagent) = state.subagents.get(key) else {
+            return Vec::new();
+        };
+        let mut pool = state
+            .active_turn
+            .as_ref()
+            .map(|turn| turn.subagents.keys())
+            .unwrap_or_default();
+        if let Some(carryover) = &state.carryover {
+            pool.extend(carryover.subagents.iter().copied());
+        }
+        let mut seen = HashSet::from([subagent.task.native_task_id.clone()]);
+        pool.into_iter()
+            .filter_map(|candidate| state.subagents.get(candidate))
+            .filter(|candidate| candidate.root_session_id == subagent.root_session_id)
+            .filter(|candidate| seen.insert(candidate.task.native_task_id.clone()))
+            .map(|candidate| Sibling {
+                native_task_id: candidate.task.native_task_id.clone(),
+                title: candidate.task.title.clone(),
+                prompt: candidate.task.prompt.clone(),
+            })
+            .collect()
+    }
+
+    fn transcript_request(
+        &self,
+        state: &State,
+        key: SubagentKey,
+        finalize: bool,
+    ) -> Option<TranscriptRequest> {
+        let subagent = state.subagents.get(key)?;
+        Some(TranscriptRequest {
+            session_id: subagent.root_session_id.clone(),
+            native_task_id: subagent.task.native_task_id.clone(),
+            child_session_id: subagent.child_session_id.clone(),
+            launch_title: subagent.task.title.clone(),
+            launch_prompt: subagent.task.prompt.clone(),
+            siblings: self.transcript_siblings(state, key),
+            finalize,
+        })
+    }
+
+    /// Shows what a read of the transcript returned; true when something changed. A finalizing
+    /// read settles entries still open that scrolled out of the transcript's tail.
+    fn apply_transcript(
+        &self,
+        state: &mut State,
+        key: SubagentKey,
+        entries: &[TranscriptEntry],
+        finalize: bool,
+    ) -> bool {
+        let mut changed = false;
+        let mut seen = HashSet::new();
+        for entry in entries {
+            seen.insert(entry.item_id.clone());
+            changed |= self.project_transcript_entry(state, key, entry);
+        }
+        let Some(subagent) = state.subagents.get_mut(key) else {
+            return changed;
+        };
+        subagent.drain_serial += 1;
+        for entry in entries {
+            subagent.last_transcript_kinds.insert(
+                entry.child_key.clone().unwrap_or_default(),
+                entry.kind.name(),
+            );
+        }
+        if !finalize || subagent.transcript_open_entries.is_empty() {
+            return changed;
+        }
+        let open: Vec<TranscriptEntry> = subagent
+            .transcript_open_entries
+            .iter()
+            .filter(|(item_id, _)| !seen.contains(*item_id))
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        for entry in open {
+            let mut settled = entry.clone();
+            match &mut settled.kind {
+                TranscriptKind::Reasoning { running, .. } => *running = false,
+                TranscriptKind::Tool {
+                    tool_call,
+                    interrupted,
+                } => {
+                    tool_call.status = Some(AcpToolCallStatus::Failed);
+                    *interrupted = true;
+                }
+                _ => {}
+            }
+            changed |= self.project_transcript_entry(state, key, &settled);
+            if let Some(subagent) = state.subagents.get_mut(key) {
+                subagent.transcript_open_entries.remove(&entry.item_id);
+            }
+        }
+        changed
+    }
+
+    /// `drainSubagentTranscript`, read where it is called: the last read of a child that ended,
+    /// before its end shows.
+    pub(crate) fn drain_transcript(
+        &self,
+        state: &mut State,
+        key: SubagentKey,
+        finalize: bool,
+    ) -> bool {
+        if !self.flavor.reads_subagent_transcripts() {
+            return false;
+        }
+        let Some(request) = self.transcript_request(state, key, finalize) else {
+            return false;
+        };
+        let entries = self
+            .flavor
+            .read_subagent_transcript(&request)
+            .unwrap_or_default();
+        self.apply_transcript(state, key, &entries, finalize)
+    }
+
+    /// `drainSubagentTranscript` from a task: the read runs off the lock, and is dropped if
+    /// another read was shown meanwhile.
+    async fn drain_transcript_in_task(
+        session: &Arc<Session>,
+        key: SubagentKey,
+        finalize: bool,
+    ) -> bool {
+        let (request, serial) = {
+            let state = session.lock();
+            let Some(request) = session.transcript_request(&state, key, finalize) else {
+                return false;
+            };
+            let serial = state
+                .subagents
+                .get(key)
+                .map(|subagent| subagent.drain_serial)
+                .unwrap_or_default();
+            (request, serial)
+        };
+        let flavor = session.flavor.clone();
+        let entries =
+            tokio::task::spawn_blocking(move || flavor.read_subagent_transcript(&request))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+        let mut state = session.lock();
+        let current = state
+            .subagents
+            .get(key)
+            .is_some_and(|subagent| subagent.drain_serial == serial);
+        current && session.apply_transcript(&mut state, key, &entries, finalize)
+    }
+
+    /// `stopSubagentTranscriptFollower`: stops the follower and the trailing read.
+    pub(crate) fn stop_transcript_followers(&self, state: &mut State, key: SubagentKey) {
+        let Some(subagent) = state.subagents.get(key) else {
+            return;
+        };
+        for stop in [&subagent.follower, &subagent.trailing_drain]
+            .into_iter()
+            .flatten()
+        {
+            stop.send_replace(true);
+        }
+    }
+
+    /// `startSubagentTrailingTranscriptDrain`: reads on for the reply a child that went idle or
+    /// completed may still write. It starts before the end shows, so the run never sees the end
+    /// without this read pending.
+    pub(crate) fn start_trailing_transcript_drain(
+        &self,
+        state: &mut State,
+        key: SubagentKey,
+        status: SubagentStatus,
+    ) {
+        if !self.flavor.reads_subagent_transcripts()
+            || !matches!(status, SubagentStatus::Idle | SubagentStatus::Completed)
+        {
+            return;
+        }
+        let Some(subagent) = state.subagents.get_mut(key) else {
+            return;
+        };
+        if subagent.trailing_drain.is_some() || subagent.transcript_replies_settled() {
+            return;
+        }
+        let (stop, mut stopped) = watch::channel(false);
+        subagent.trailing_drain = Some(stop);
+        state.trailing_transcript_drains.insert(key);
+        let Some(session) = self.me.upgrade() else {
+            return;
+        };
+        tokio::spawn(async move {
+            for millis in TRAILING_POLL_MS {
+                if wait_or_stop(&mut stopped, millis).await {
+                    break;
+                }
+                let settled = |state: &State| {
+                    state.subagents.get(key).is_none_or(|subagent| {
+                        !matches!(
+                            subagent.task.status,
+                            SubagentStatus::Idle | SubagentStatus::Completed
+                        )
+                    })
+                };
+                if settled(&session.lock()) {
+                    break;
+                }
+                let changed = Session::drain_transcript_in_task(&session, key, true).await;
+                let mut state = session.lock();
+                let Some(subagent) = state.subagents.get_mut(key) else {
+                    break;
+                };
+                if changed && subagent.task.result.is_none() && !subagent.assistant_text.is_empty()
+                {
+                    subagent.task.result = Some(subagent.assistant_text.clone());
+                    subagent.task.updated_at = now();
+                    let record = subagent.task.record();
+                    session.emit(ProviderEvent::SubagentUpdated {
+                        driver: DRIVER.into(),
+                        subagent: record,
+                    });
+                }
+                if subagent.transcript_replies_settled() {
+                    break;
+                }
+            }
+            // Showing the settled subagent again makes the run check its pending work again.
+            let mut state = session.lock();
+            state.trailing_transcript_drains.remove(&key);
+            if let Some(subagent) = state.subagents.get(key) {
+                session.emit(ProviderEvent::SubagentUpdated {
+                    driver: DRIVER.into(),
+                    subagent: subagent.task.record(),
+                });
+            }
+        });
+    }
+
+    /// `startSubagentTranscriptFollower`: polls the transcript while the child works.
+    pub(crate) fn start_transcript_follower(&self, state: &mut State, key: SubagentKey) {
+        if !self.flavor.reads_subagent_transcripts() {
+            return;
+        }
+        let Some(subagent) = state.subagents.get_mut(key) else {
+            return;
+        };
+        if subagent.follower.is_some() {
+            return;
+        }
+        let (stop, mut stopped) = watch::channel(false);
+        subagent.follower = Some(stop);
+        let Some(session) = self.me.upgrade() else {
+            return;
+        };
+        let works = move |session: &Session| {
+            session
+                .lock()
+                .subagents
+                .get(key)
+                .is_some_and(|subagent| subagent.task.status.blocks_settlement())
+        };
+        tokio::spawn(async move {
+            let mut idle_step = 0;
+            while works(&session) {
+                let changed = Session::drain_transcript_in_task(&session, key, false).await;
+                idle_step = if changed {
+                    0
+                } else {
+                    (idle_step + 1).min(POLL_MS.len() - 1)
+                };
+                if !works(&session) || wait_or_stop(&mut stopped, POLL_MS[idle_step]).await {
+                    break;
+                }
+            }
+        });
+    }
+}

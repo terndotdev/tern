@@ -115,6 +115,20 @@ fn turn_item_fields(kind: &str) -> &'static [&'static str] {
             "beforeTokenCount",
             "afterTokenCount",
         ],
+        "subagent" => &[
+            "type",
+            "subagentId",
+            "origin",
+            "driver",
+            "providerInstanceId",
+            "childThreadId",
+            "remoteChild",
+            "prompt",
+            "progress",
+            "result",
+            "promptOmitted",
+            "resultOmitted",
+        ],
         "dynamic_tool" => &[
             "type",
             "toolName",
@@ -345,6 +359,105 @@ pub(crate) fn plan(plan: &Map<String, Value>) -> Map<String, Value> {
 /// A failure as `OrchestrationV2ProviderFailure` encodes it.
 pub(crate) fn failure(failure: &Value) -> Value {
     ordered_value(failure, FAILURE)
+}
+
+/// `OrchestrationV2Subagent`.
+const SUBAGENT: &[&str] = &[
+    "id",
+    "threadId",
+    "runId",
+    "parentNodeId",
+    "origin",
+    "createdBy",
+    "driver",
+    "providerInstanceId",
+    "providerThreadId",
+    "childThreadId",
+    "remoteChild",
+    "nativeTaskRef",
+    "prompt",
+    "title",
+    "model",
+    "modelSelection",
+    "executedModel",
+    "completionWake",
+    "completionDelivery",
+    "cancelledRunId",
+    "status",
+    "progress",
+    "workflow",
+    "result",
+    "startedAt",
+    "completedAt",
+    "updatedAt",
+    "promptOmitted",
+    "resultOmitted",
+];
+
+/// A subagent as `OrchestrationV2Subagent` encodes it.
+pub(crate) fn subagent(subagent: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = ordered(subagent, SUBAGENT);
+    reorder_field(&mut out, "nativeTaskRef", |value| {
+        ordered_value(value, PROVIDER_REF)
+    });
+    out
+}
+
+/// `OrchestrationV2AppThread`.
+const APP_THREAD: &[&str] = &[
+    "createdBy",
+    "creationSource",
+    "id",
+    "projectId",
+    "title",
+    "providerInstanceId",
+    "modelSelection",
+    "runtimeMode",
+    "interactionMode",
+    "branch",
+    "worktreePath",
+    "linkedPullRequest",
+    "pullRequests",
+    "branchPullRequest",
+    "issues",
+    "activeProviderThreadId",
+    "historyOrigin",
+    "linkOrigin",
+    "delegatedFrom",
+    "workflowRun",
+    "lineage",
+    "forkedFrom",
+    "createdAt",
+    "updatedAt",
+    "archivedAt",
+    "settledOverride",
+    "settledAt",
+    "unsettledAt",
+    "snoozedUntil",
+    "snoozedAt",
+    "lastSnoozeWakeAt",
+    "limitRecovery",
+    "guestShare",
+    "pinnedAt",
+    "autoSettleDisabledAt",
+    "pinOrderKey",
+    "activeOrderKey",
+    "tags",
+    "toolOverrides",
+    "lastVisitedAt",
+    "opens",
+    "titleRegeneration",
+    "lastTitleRegeneration",
+    "titleRenamed",
+    "rollbackRequestId",
+    "rollbackFailure",
+    "rollbackUnrestored",
+    "deletedAt",
+];
+
+/// An app thread as `OrchestrationV2AppThread` encodes it, its top-level fields in order.
+pub(crate) fn app_thread(thread: &Map<String, Value>) -> Map<String, Value> {
+    ordered(thread, APP_THREAD)
 }
 
 /// The object a JSON value is, or an empty one.

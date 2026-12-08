@@ -263,6 +263,7 @@ impl Session {
             consumed_prompt_message_id: None,
             app_context_committed_sequence: HashMap::new(),
             completed: watch::channel(false).0,
+            subagents: Default::default(),
         };
         self.emit(ProviderEvent::ProviderTurnUpdated {
             driver: DRIVER.into(),
@@ -306,6 +307,9 @@ impl Session {
         })));
         remember_snapshot_message(&mut state, snapshot);
         state.active_turn = Some(turn);
+        // The carryover's subagents are this turn's again, and ends recorded between turns show.
+        let carried = self.take_carryover(&mut state, session_id);
+        self.project_deferred_carryover_terminals(&mut state, &carried);
         (1, state.generation)
     }
 }
