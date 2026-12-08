@@ -1,6 +1,8 @@
-//! T3's MCP server as the agent gets it (`acpMcpContext`): a stdio entry that runs the bridge's
-//! `acp-mcp-bridge` subcommand against the thread's MCP endpoint, the MCP-over-ACP entry, and
-//! the variables every process the agent starts inherits.
+//! T3's MCP server as the agent gets it (`acpMcpContext`): a stdio entry that runs
+//! `tern-server acp-mcp-bridge` ([`crate::mcp_bridge`]) against the thread's MCP endpoint, the
+//! MCP-over-ACP entry, and the variables every process the agent starts inherits.
+//! `T3_ACP_MCP_NODE` keeps upstream's name, which the agents' instructions use for the
+//! terminal fallback (`acp-mcp-call`), but names `tern-server`.
 //!
 //! The user's own MCP servers (`session.tools.servers`) are resolved in the bridge and do not
 //! reach Rust yet, so the generic adapter offers T3's server only.
@@ -12,8 +14,8 @@ use tern_server_provider::mcp_sessions::McpSessionConfig;
 
 use crate::runtime::Activation;
 
-/// How the bridge runs itself (`SelfInvocation`): the Node executable and, from source, the
-/// script it runs.
+/// The program an agent runs for the MCP subcommands (`SelfInvocation`): `tern-server`, or
+/// upstream's Node executable with the script it runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SelfInvocation {
     pub command: String,
