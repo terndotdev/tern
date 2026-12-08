@@ -57,10 +57,29 @@ async fn checks(
     repo: &Repository,
     number: u64,
 ) -> Result<Value, Error> {
+    Ok(read_core(credential, repo, number).await?.check_reply)
+}
+
+pub(super) struct CoreRead {
+    pub(super) data: Value,
+    pub(super) check_reply: Value,
+}
+
+pub(super) async fn read_core(
+    credential: &Authorized<'_>,
+    repo: &Repository,
+    number: u64,
+) -> Result<CoreRead, Error> {
     let query = format!(
-        "query PullRequestCore($owner:String!,$name:String!,$number:Int!,$required:Boolean!,$after:String){{\
-         repository(owner:$owner name:$name){{pullRequest(number:$number){{\
-         state headRefOid headRefName isCrossRepository headRepositoryOwner{{login}} commits(last:1){{nodes{{commit{{statusCheckRollup{{contexts(first:100 after:$after){{\
+        "query PullRequestCore($owner:String!,$name:String!,$number:Int!,$required:Boolean!,$after:String,$headRef:String!,$mergeQueue:Boolean!){{\
+         repository(owner:$owner name:$name){{ mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerPermission pullRequest(number:$number){{\
+         number title body url state isDraft mergeable mergeStateStatus reviewDecision additions deletions changedFiles createdAt updatedAt mergedAt closedAt \
+         baseRefName headRefOid headRefName isCrossRepository maintainerCanModify viewerCanUpdate viewerDidAuthor viewerCanUpdateBranch \
+         headRepository{{nameWithOwner viewerPermission}} headRef{{id}} autoMergeRequest{{mergeMethod}} headRepositoryOwner{{__typename login}} \
+         mergeQueueRemovals:timelineItems(last:1 itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) @include(if:$mergeQueue){{nodes{{__typename ... on RemovedFromMergeQueueEvent{{id createdAt reason}}}}}} \
+         author{{__typename login avatarUrl ... on User{{name}}}} mergedBy{{__typename login avatarUrl ... on User{{name}}}} mergeCommit{{oid}} \
+         labels(first:100){{nodes{{name color description}}}} baseRef{{compare(headRef:$headRef){{behindBy}}}} \
+         reviewRequests(first:20){{nodes{{requestedReviewer{{__typename ... on User{{login}} ... on Bot{{login}} ... on Team{{combinedSlug teamName:name teamAvatarUrl:avatarUrl}}}}}}}} commits(last:1){{nodes{{commit{{statusCheckRollup{{contexts(first:100 after:$after){{\
          nodes{{{CHECK_FIELDS}}} pageInfo{{hasNextPage endCursor}}\
          }}}}}}}}}}}}}}}}"
     );
@@ -75,11 +94,13 @@ async fn checks(
                 &query,
                 json!({
                     "owner": repo.owner, "name": repo.name, "number": number,
-                    "required": true, "after": after,
+                    "required": true, "after": after, "headRef": format!("refs/pull/{number}/head"),
+                    "mergeQueue": repo.host.as_str() == "github.com",
                 }),
             )
             .await?;
-        let pr = &page.body["data"]["repository"]["pullRequest"];
+        let response_data = &page.body["data"]["repository"];
+        let pr = &response_data["pullRequest"];
         if pr.is_null() {
             return Err(Error::NotFound);
         }
@@ -109,7 +130,10 @@ async fn checks(
             if let Some(approvals) = approvals {
                 reply["workflowApprovalsRequired"] = json!(approvals);
             }
-            return Ok(reply);
+            return Ok(CoreRead {
+                data: response_data.clone(),
+                check_reply: reply,
+            });
         }
         let cursor = page["pageInfo"]["endCursor"]
             .as_str()

@@ -188,7 +188,7 @@ impl PullRequestSync {
     async fn read(&self, method: &str, input: Value, options: Value) -> Result<Value, ReadFailure> {
         match self
             .source_control
-            .read_pull_request(method, input, options)
+            .read_pull_request(self.threads.db(), method, input, options)
             .await
         {
             Some(answer) => answer,

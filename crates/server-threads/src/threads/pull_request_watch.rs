@@ -311,7 +311,7 @@ impl PullRequestWatches {
     async fn read(&self, method: &str, input: Value) -> Result<Value, ReadFailure> {
         match self
             .source_control
-            .read_pull_request(method, input, json!({}))
+            .read_pull_request(self.threads.db(), method, input, json!({}))
             .await
         {
             Some(answer) => answer,
