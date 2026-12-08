@@ -1,0 +1,78 @@
+//! A scripted agent on in-memory pipes, for the client's tests.
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+use tokio::sync::mpsc;
+
+/// The agent's end of the pipes: the lines tern wrote, and a way to write lines back.
+pub(crate) struct FakeAgent {
+    lines: mpsc::UnboundedReceiver<Value>,
+    writer: DuplexStream,
+}
+
+impl FakeAgent {
+    /// The agent, with the end tern reads and the end tern writes.
+    pub(crate) fn pipes() -> (Self, DuplexStream, DuplexStream) {
+        let (tern_out, agent_in) = tokio::io::duplex(1 << 16);
+        let (agent_out, tern_in) = tokio::io::duplex(1 << 16);
+        let (sender, lines) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(agent_in).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let _ = sender.send(serde_json::from_str(&line).expect("a JSON line"));
+            }
+        });
+        (
+            Self {
+                lines,
+                writer: agent_out,
+            },
+            tern_in,
+            tern_out,
+        )
+    }
+
+    /// The next line tern wrote.
+    pub(crate) async fn next(&mut self) -> Value {
+        self.lines.recv().await.expect("a line from tern")
+    }
+
+    /// The next line, which must be a request or notification of `method`.
+    pub(crate) async fn expect(&mut self, method: &str) -> Value {
+        let line = self.next().await;
+        assert_eq!(line["method"], method, "tern wrote {line}");
+        line
+    }
+
+    pub(crate) async fn send(&mut self, message: Value) {
+        let mut line = message.to_string();
+        line.push('\n');
+        self.writer.write_all(line.as_bytes()).await.unwrap();
+    }
+
+    /// Answers `request` with `result`.
+    pub(crate) async fn answer(&mut self, request: &Value, result: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }))
+            .await;
+    }
+
+    /// Fails `request` with a JSON-RPC error.
+    pub(crate) async fn fail(&mut self, request: &Value, code: i64, message: &str) {
+        self.send(json!({
+            "jsonrpc": "2.0",
+            "id": request["id"],
+            "error": { "code": code, "message": message },
+        }))
+        .await;
+    }
+
+    /// A `session/update` of `session_id`.
+    pub(crate) async fn update(&mut self, session_id: &str, update: Value) {
+        self.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": session_id, "update": update },
+        }))
+        .await;
+    }
+}

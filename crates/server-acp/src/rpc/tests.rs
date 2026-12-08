@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_server_bridge::codec::RpcError;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
-use tokio::sync::mpsc;
+use tokio::io::AsyncWriteExt;
 
 use super::{AcpError, Connection, Handler};
+use crate::testing::FakeAgent;
 
 /// Records what the agent sent, in the order the connection handled it.
 #[derive(Default)]
@@ -54,44 +54,11 @@ impl Handler for Recorder {
     }
 }
 
-/// The agent's end: the lines tern writes, and a way to write lines back.
-struct Agent {
-    lines: mpsc::UnboundedReceiver<Value>,
-    writer: DuplexStream,
-}
-
-impl Agent {
-    async fn next(&mut self) -> Value {
-        self.lines.recv().await.expect("a line from tern")
-    }
-
-    async fn send(&mut self, message: Value) {
-        let mut line = message.to_string();
-        line.push('\n');
-        self.writer.write_all(line.as_bytes()).await.unwrap();
-    }
-}
-
-fn connect() -> (Connection, Arc<Recorder>, Agent) {
-    let (tern_out, agent_in) = tokio::io::duplex(1 << 16);
-    let (agent_out, tern_in) = tokio::io::duplex(1 << 16);
+fn connect() -> (Connection, Arc<Recorder>, FakeAgent) {
+    let (agent, reader, writer) = FakeAgent::pipes();
     let recorder = Arc::new(Recorder::default());
-    let connection = Connection::spawn(tern_in, tern_out, recorder.clone());
-    let (sender, lines) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        let mut reader = BufReader::new(agent_in).lines();
-        while let Ok(Some(line)) = reader.next_line().await {
-            let _ = sender.send(serde_json::from_str(&line).unwrap());
-        }
-    });
-    (
-        connection,
-        recorder,
-        Agent {
-            lines,
-            writer: agent_out,
-        },
-    )
+    let connection = Connection::spawn(reader, writer, recorder.clone());
+    (connection, recorder, agent)
 }
 
 #[tokio::test]
