@@ -1,0 +1,320 @@
+//! A turn's end (`finalizeTurn`): the items it leaves open are settled, its text closes, and the
+//! provider turn, the provider thread and the terminal event go out.
+
+use serde_json::{Map, Value, json};
+use tern_server_provider::event::{ProviderEvent, SelectionChange, TurnTerminal};
+use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
+use tern_server_provider::ids;
+
+use super::state::{ActiveTurn, State};
+use super::{DRIVER, Session, native_ref, now};
+use crate::adapter::schema;
+use crate::adapter::schema::object;
+use crate::adapter::tool_item::{ProjectedToolStatus, tool_status};
+
+/// How a turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnEnd {
+    Completed,
+    Interrupted,
+    Failed,
+    Cancelled,
+}
+
+impl TurnEnd {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Interrupted => "interrupted",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// `isCompactionMessage`.
+pub(crate) fn is_compaction_message(message: &Value) -> bool {
+    message["text"].as_str().map(str::trim) == Some("/compact") && no_attachments(message)
+}
+
+/// `isCompactCommand`: `/compact`, maybe followed by instructions.
+fn is_compact_command(message: &Value) -> bool {
+    let text = message["text"].as_str().unwrap_or_default().trim();
+    let rest = text.strip_prefix("/compact");
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        && no_attachments(message)
+}
+
+fn no_attachments(message: &Value) -> bool {
+    message["attachments"]
+        .as_array()
+        .is_none_or(|attachments| attachments.is_empty())
+}
+
+/// `providerTurnPayload`.
+pub(crate) fn provider_turn_payload(
+    turn: &ActiveTurn,
+    status: &str,
+    completed_at: Option<&str>,
+) -> Map<String, Value> {
+    let mut payload = object(json!({
+        "id": turn.provider_turn_id,
+        "providerThreadId": turn.provider_thread_id(),
+        "nodeId": turn.root_node_id(),
+        "runAttemptId": turn.input.get("attemptId").cloned().unwrap_or(Value::Null),
+        "nativeTurnRef": native_ref(&turn.native_turn_id, "weak"),
+        "ordinal": turn.provider_turn_ordinal(),
+        "status": status,
+        "startedAt": turn.started_at,
+        "completedAt": completed_at,
+    }));
+    if status != "running" && status != "pending" {
+        // `acpPerTurnPromptUsage`: the generic flavor declares no per-turn counters.
+        payload.insert(
+            "turnTokenUsage".into(),
+            json!({ "usageScope": "main_agent", "hasSubagents": false, "usageStatus": "unavailable" }),
+        );
+    }
+    payload
+}
+
+impl Session {
+    /// `terminalizeOpenForegroundTools`: tools still pending or running end as `status`.
+    pub(crate) fn terminalize_open_foreground_tools(
+        &self,
+        state: &mut State,
+        status: ProjectedToolStatus,
+        unstarted_only: bool,
+    ) {
+        let tools = match state.active_turn.as_ref() {
+            Some(turn) => turn.tools.values(),
+            None => return,
+        };
+        for tool in tools {
+            let projected = tool_status(tool.status);
+            if projected != ProjectedToolStatus::Pending
+                && projected != ProjectedToolStatus::Running
+            {
+                continue;
+            }
+            if unstarted_only && projected != ProjectedToolStatus::Pending {
+                continue;
+            }
+            self.emit_tool(state, tool, Some(status));
+        }
+    }
+
+    /// `terminalizeOpenRunOwnedItems`: what a Stop leaves open is interrupted.
+    fn terminalize_open_run_owned_items(&self, state: &mut State) {
+        let tools = match state.active_turn.as_ref() {
+            Some(turn) => turn.tools.values(),
+            None => return,
+        };
+        for tool in tools {
+            if matches!(
+                tool_status(tool.status),
+                ProjectedToolStatus::Pending
+                    | ProjectedToolStatus::Running
+                    | ProjectedToolStatus::Waiting
+            ) {
+                self.emit_tool(state, tool, Some(ProjectedToolStatus::Interrupted));
+            }
+        }
+    }
+
+    /// `reportAgentModeChanges`: mode options the agent changed on its own since they were set.
+    fn report_agent_mode_changes(&self, state: &mut State, thread_id: &str) {
+        let Some(selection) = state.active_selection.clone() else {
+            return;
+        };
+        let Some(options) = selection["options"].as_array() else {
+            return;
+        };
+        let live = self.read_modes(state);
+        let configured = state.configured_modes.clone();
+        let mut changes = Vec::new();
+        let options: Vec<Value> = options
+            .iter()
+            .map(|option| {
+                let id = option["id"].as_str().unwrap_or_default();
+                let value = live.iter().find(|(key, _)| key == id).map(|(_, v)| v);
+                let configured = configured.iter().find(|(key, _)| key == id).map(|(_, v)| v);
+                match (value, option["value"].as_str()) {
+                    (Some(value), Some(selected))
+                        if Some(value) != configured && value != selected =>
+                    {
+                        changes.push(SelectionChange {
+                            id: id.to_owned(),
+                            from: selected.to_owned(),
+                            to: value.clone(),
+                        });
+                        let mut option = option.clone();
+                        option["value"] = json!(value);
+                        option
+                    }
+                    _ => option.clone(),
+                }
+            })
+            .collect();
+        if changes.is_empty() {
+            return;
+        }
+        let mut selection = selection;
+        selection["options"] = json!(options);
+        let instance_id = selection["instanceId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        state.active_selection = Some(selection);
+        state.configured_modes = live;
+        self.emit(ProviderEvent::ThreadModelSelectionUpdated {
+            driver: DRIVER.into(),
+            thread_id: thread_id.to_owned(),
+            instance_id,
+            changes,
+        });
+    }
+
+    /// `finalizeTurn` for the active turn.
+    pub(crate) fn finalize_turn(&self, state: &mut State, status: TurnEnd, failure: Option<Value>) {
+        let Some(turn) = state.active_turn.as_mut() else {
+            return;
+        };
+        if turn.finalized {
+            return;
+        }
+        let settled = if turn.interrupted {
+            TurnEnd::Interrupted
+        } else {
+            status
+        };
+        turn.finalized_status = Some(settled.as_str());
+        turn.finalized = true;
+        match settled {
+            TurnEnd::Completed => {
+                self.terminalize_open_foreground_tools(state, ProjectedToolStatus::Completed, false)
+            }
+            TurnEnd::Interrupted => self.terminalize_open_run_owned_items(state),
+            _ => {}
+        }
+        self.close_text_streams(state);
+        if settled == TurnEnd::Completed {
+            self.mark_closing_assistant_segments(state);
+        }
+        let Some(turn) = state.active_turn.as_ref() else {
+            return;
+        };
+        let message = turn.input["message"].clone();
+        let session_id = turn.native_thread_id.clone();
+        if is_compact_command(&message) && settled == TurnEnd::Completed {
+            self.mark_session_compacted(state, &session_id, None);
+        }
+        let now = now();
+        let Some(turn) = state.active_turn.as_mut() else {
+            return;
+        };
+        if is_compaction_message(&message)
+            && settled == TurnEnd::Completed
+            && !turn
+                .tools
+                .keys()
+                .any(|id| id.starts_with("acp-compaction:"))
+        {
+            turn.context_usage = Value::Null;
+            let native_item_id = format!("{}:compaction", turn.native_turn_id);
+            let ordinal = turn.item_ordinal(&native_item_id);
+            let item = object(json!({
+                "id": ids::provider_item(DRIVER, &native_item_id),
+                "threadId": turn.thread_id(),
+                "runId": turn.run_id(),
+                "nodeId": turn.root_node_id(),
+                "providerThreadId": turn.provider_thread_id(),
+                "providerTurnId": turn.provider_turn_id,
+                "nativeItemRef": native_ref(&native_item_id, "weak"),
+                "parentItemId": null,
+                "ordinal": ordinal,
+                "type": "compaction",
+                "driver": DRIVER,
+                "status": "completed",
+                "title": "Context compacted",
+                "startedAt": turn.started_at,
+                "completedAt": now,
+                "updatedAt": now,
+            }));
+            state.context_usage_by_session.remove(&session_id);
+            self.emit_turn_item(&item);
+        }
+        let thread_id = self.active_thread_id(state);
+        self.report_agent_mode_changes(state, &thread_id);
+        let Some(mut turn) = state.active_turn.take() else {
+            return;
+        };
+        self.emit(ProviderEvent::ProviderTurnUpdated {
+            driver: DRIVER.into(),
+            thread_id: Some(turn.thread_id().to_owned()),
+            provider_turn: provider_turn_payload(&turn, settled.as_str(), Some(&now)),
+            retained_runtime_request_ids: None,
+        });
+        let run_ordinal = turn.input["runOrdinal"].clone();
+        let mut thread = turn
+            .provider_thread()
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        thread.insert("providerSessionId".into(), json!(self.provider_session_id));
+        thread.insert("status".into(), json!("active"));
+        thread.insert("lastRunOrdinal".into(), run_ordinal.clone());
+        if thread.get("firstRunOrdinal").is_none_or(Value::is_null) {
+            thread.insert("firstRunOrdinal".into(), run_ordinal.clone());
+        }
+        thread.insert("contextUsage".into(), turn.context_usage.clone());
+        thread.insert("nativeMetadata".into(), turn.native_metadata.clone());
+        thread.insert("updatedAt".into(), json!(now));
+        state
+            .provider_thread_by_session
+            .insert(turn.native_thread_id.clone(), thread.clone());
+        self.emit_provider_thread(&thread, false);
+        let failed = settled == TurnEnd::Failed;
+        let failure_item_ordinal = failed
+            .then(|| turn.item_ordinal(&format!("terminal-failure:{}", turn.provider_turn_id)));
+        let failure = failed.then(|| {
+            let failure = failure.unwrap_or_else(|| {
+                make_provider_failure(&ProviderFailureInput {
+                    class: Some("provider_error"),
+                    ..ProviderFailureInput::default()
+                })
+            });
+            schema::failure(&failure)
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+        });
+        self.emit(ProviderEvent::TurnTerminal(Box::new(TurnTerminal {
+            driver: DRIVER.into(),
+            provider_thread_id: turn.provider_thread_id().to_owned(),
+            provider_turn_id: turn.provider_turn_id.clone(),
+            run_ordinal: run_ordinal.as_u64().unwrap_or(0),
+            status: settled.as_str().to_owned(),
+            failure,
+            failure_item_ordinal: failure_item_ordinal.map(|ordinal| ordinal as u64),
+            failure_item_id: None,
+            retry: None,
+            retry_started_at: None,
+            reason: None,
+            thread_disposition: "reusable".into(),
+            prompt_dropped: None,
+            child_turns_continue: None,
+            retained_runtime_request_ids: None,
+        })));
+        self.report_runtime_gone(state);
+        let _ = turn.completed.send(true);
+    }
+
+    fn active_thread_id(&self, state: &State) -> String {
+        state
+            .active_turn
+            .as_ref()
+            .map(|turn| turn.thread_id().to_owned())
+            .unwrap_or_else(|| self.thread_id().to_owned())
+    }
+}
