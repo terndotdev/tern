@@ -54,7 +54,7 @@ The plan adds one core crate and eight feature crates:
 | `tern-server-terminals` | Feature | wire, store | The terminal manager and its history, the pty (`portable-pty`), port discovery (`sysinfo` and `lsof -F pcn`, as `PortScanner` reads it), setup scripts (`workspace.runScript`). |
 | `tern-server-text-generation` | Feature | wire, store, assets (18e took these; provider joins when other providers' adapters move) | Titles, branch names, commit messages and pull request text, with Claude (`claude -p`) and Codex (its CLI) in Rust and other providers through their adapter. |
 | `tern-server-devices` | Feature | wire, store | `DeviceService` with its hosts and the hub proxy, which `own/devices.rs` now reaches through the bridge. |
-| `tern-server-acp` | Feature | provider, wire | ACP agents on the `agent-client-protocol` crate: the generic driver, the registry agents, Grok, Kiro, Fx and Antigravity, and the agents' MCP stdio bridge. |
+| `tern-server-acp` | Feature | provider, wire | ACP agents on tern's own ACP client (the `agent-client-protocol` crate's typed client hides the raw messages upstream's runtime reads): the generic driver, the registry agents, Grok, Kiro, Fx and Antigravity, and the agents' MCP stdio bridge. |
 | `tern-server-codex` | Feature | provider, bridge (the codec), wire | `codex app-server` over stdio JSON-RPC, the Codex driver, its usage reader, installation and managed token broker. |
 | `tern-server-claude` | Feature | provider, bridge, wire | What Claude needs besides the SDK: the mapping of SDK messages to normalized events (from `ClaudeAdapterV2.ts`), the model catalog, token usage, usage limits, home, executable, skills and maintenance. It drives the Node adapter. |
 | `tern-server-agent-tools` | Feature | threads, projects, vcs, devices, mcp | The agent tools' handlers and their tool list (see the decision below). |
@@ -150,13 +150,17 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	The watches PR (2026-12-06) took the pull request sync and watches ahead of 18g and 18h: their decisions, evaluation, wake text and deciders are Rust's (`tern-server-vcs`'s `pull_requests`, `tern-server-threads`), and only the reads go to the bridge, through one ask (`pullRequests.read`: `summary`, `detail`, `activity`, `threadComments`, `stack`, `watchFingerprint`). 18g replaces that ask with the GitHub reads it ports. `watch_pull_request` and `unwatch_pull_request` stay upstream's handlers in the bridge until 18j, as the link tools do ([server-orchestration.md](server-orchestration.md#pull-request-sync-and-watches-in-own-mode)).
 9. **18i. Devices** go to `tern-server-devices`: `device.*`, `subscribeDeviceState`, the hub proxy in-process, and `devices.closeThread`, with the local (`xcrun simctl`, `adb`, `emulator`, `agent-device`), SSH, Simlock and EAS hosts.
 10. **18j. Agent tools** go to `tern-server-agent-tools` and `tern-server-mcp`: the `/mcp` server, the served toolkits, and `mcpSessions.prepare` and `.clear`. The tool list (names, descriptions, input schemas) is recorded from upstream by `bridge/scripts/record-own-baseline.ts`, as the settings defaults are. The 14 thread tool asks become direct calls. This comes after 18h and 18i, since the pull request and device tools call them. After 18j the bridge hosts only providers.
-11. **18k. ACP agents** go to `tern-server-acp` (17c, folded in), in these parts, each one or more PRs as the table above splits them:
-	- the ACP client and the generic driver's sessions and turns;
-	- runtime requests, rollback and fork, and the agents' MCP stdio bridge (`mcp/AcpMcpStdioBridge.ts` 456), as a `tern-server` subcommand in place of the bridge's `acp-mcp-bridge` entry;
-	- the registry agents (`provider-acp-registry`), Grok, Kiro and Fx;
-	- Antigravity with its installation and usage.
+11. **18k. ACP agents** go to `tern-server-acp` (17c, folded in). The Rust adapter stays dormant behind `TERN_RUST_ADAPTERS=acp` until the switch, and the harnesses run with it set. The slices:
+	- 18k-1: the crate, the agent's process, the JSON-RPC connection on its stdio, and the `initialize` and authentication handshake.
+	- 18k-2: how tool calls read (`toolActivity.ts`, the MCP tool names of `t3McpToolPresentation.ts`), shared in `tern-server-provider`.
+	- 18k-3: the client policy (`clientPolicy.ts`): which files a tool call changes, and whether a permission request is allowed, asked or denied.
+	- 18k-4 and 18k-5: the session update model (`runtimeModel.ts`): tool calls and their output, then session updates, configuration and load replay.
+	- Then the runtime (sessions, prompts, cancels, configuration); the generic driver's turns with the opt-in in the registry and the Replay harnesses passing under it; runtime requests and elicitations; rollback and fork; the agents' MCP stdio bridge (`mcp/AcpMcpStdioBridge.ts` 456), as a `tern-server` subcommand in place of the bridge's `acp-mcp-bridge` entry; the registry agents (`provider-acp-registry`); Grok; Kiro and Fx; Antigravity's driver, then its installation and usage.
+	- Last, the switch: Rust is the default for ACP, the bridge's ACP path goes, and the protocol moves.
 
-	It goes before Codex because the dev Replay agent every turn harness runs is an ACP agent (`apps/server/scripts/dev-replay-agent.ts`, seeded as `devReplay`). From the first PR on, every existing turn differential compares the Rust adapter with upstream's at no cost.
+	It goes before Codex because the dev Replay agent every turn harness runs is an ACP agent (`apps/server/scripts/dev-replay-agent.ts`, seeded as `devReplay`). Once the opt-in is wired, every existing turn differential compares the Rust adapter with upstream's at no cost.
+
+	18k-1 (2026-12-08): `tern-server-acp` with `rpc` (the process with its stderr tail and SIGTERM-then-SIGKILL stop, the connection with upstream's request ids, ordered notifications and answer acknowledgements, and `AcpError` with upstream's messages), `handshake` (the negotiating `initialize` request, refusing v2 agents for now, and the method that signs in after an auth-required error) and `stderr` (the tail and its redaction). Nothing uses it yet.
 12. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the JSON-RPC client on `tern-server-bridge`'s codec, with a fake `codex`;
 	- sessions, threads and turns;

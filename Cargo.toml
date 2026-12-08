@@ -54,6 +54,7 @@ tern-scheduled = { path = "crates/scheduled" }
 tern-scheduled-view = { path = "crates/scheduled-view" }
 tern-search = { path = "crates/search" }
 tern-search-view = { path = "crates/search-view" }
+tern-server-acp = { path = "crates/server-acp" }
 tern-server-assets = { path = "crates/server-assets" }
 tern-server-auth = { path = "crates/server-auth" }
 tern-server-bridge = { path = "crates/server-bridge" }
