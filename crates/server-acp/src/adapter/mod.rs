@@ -17,7 +17,7 @@
 
 mod capabilities;
 mod errors;
-mod flavor;
+pub(crate) mod flavor;
 mod host;
 mod instance;
 mod mcp;
