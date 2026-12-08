@@ -273,6 +273,40 @@ esac
 exit 1
 "#;
 
+async fn probe_rust_github(scratch: &Path, tls: &Path, path: &str, proxy_port: u16) {
+    use hyper_util::client::proxy::matcher::Matcher;
+    use tern_server::own::vcs::source_control::github::{
+        Client, Credentials, Host, Http, load_roots,
+    };
+
+    let home = scratch.join("github-client-home");
+    std::fs::create_dir(&home).unwrap();
+    let credentials = Credentials::new(
+        [("PATH".into(), path.into()), ("HOME".into(), home.into())],
+        Some(scratch.to_path_buf()),
+    );
+    let proxy = Matcher::builder()
+        .https(format!("http://127.0.0.1:{proxy_port}"))
+        .build();
+    let roots = load_roots(Some(&tls.join("ca.pem"))).unwrap();
+    let client = Client::new(Http::new(roots, proxy), credentials);
+    let host = Host::parse("127.0.0.1").unwrap();
+    let user = client.get(&host, "/user").await.unwrap();
+    assert_eq!(user.status, 200);
+    assert_eq!(user.body["login"], "octo");
+    let pr = client
+        .graphql(
+            &host,
+            "query PullRequestByNumber($owner:String! $name:String! $number:Int!){repository(owner:$owner name:$name){pullRequest(number:$number){number}}}",
+            json!({"owner": "acme", "name": "demo", "number": 12}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pr.status, 200);
+    assert_eq!(pr.headers["x-ratelimit-remaining"], "4999");
+    assert_eq!(pr.body["data"]["repository"]["pullRequest"]["number"], 12);
+}
+
 struct Fake(Child);
 
 impl Drop for Fake {
@@ -334,6 +368,8 @@ async fn differential() {
         ("HTTPS_PROXY", format!("http://127.0.0.1:{proxy_port}")),
         ("NO_PROXY", String::new()),
     ];
+
+    probe_rust_github(&scratch, &tls, &path, proxy_port).await;
 
     let upstream_root = scratch.join("upstream-workspace/workspace");
     let own_root = scratch.join("own-workspace/workspace");
