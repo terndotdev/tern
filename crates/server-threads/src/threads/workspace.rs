@@ -745,9 +745,15 @@ impl Threads {
                 let this = self.clone();
                 let preparation = preparation.clone();
                 let path = path.clone();
+                // Upstream names a new worktree's branch while it makes the worktree, so the
+                // name is generated in the project's folder.
+                let generation_cwd = match &created {
+                    Some(_) => project.root.clone(),
+                    None => path.clone(),
+                };
                 let message = message.clone();
                 Some(tokio::spawn(async move {
-                    this.rename_branch(&preparation, &path, &old, &message)
+                    this.rename_branch(&preparation, &path, &generation_cwd, &old, &message)
                         .await;
                 }))
             }
@@ -866,18 +872,20 @@ impl Threads {
             .await;
     }
 
-    /// Renames a worktree's temporary branch to one generated from the first message and
-    /// records it; a failure leaves a notice on the run.
+    /// Renames a worktree's temporary branch to one generated in `generation_cwd` from the
+    /// first message and records it; a failure leaves a notice on the run.
     async fn rename_branch(
         self: &Arc<Self>,
         preparation: &Preparation,
         path: &str,
+        generation_cwd: &str,
         old: &str,
         (text, attachments): &(String, Vec<Value>),
     ) {
         let params = json!({
             "projectId": preparation.project_id,
             "cwd": path,
+            "generationCwd": generation_cwd,
             "oldBranch": old,
             "message": { "text": text, "attachments": attachments },
         });

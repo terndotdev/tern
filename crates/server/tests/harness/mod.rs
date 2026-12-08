@@ -956,3 +956,69 @@ pub fn certificates(dir: &Path) {
         "leaf.ext",
     ]);
 }
+
+/// The shell profiles a login shell reads.
+const PROFILES: &[&str] = &[
+    ".zshenv",
+    ".zprofile",
+    ".zshrc",
+    ".zlogin",
+    ".bash_profile",
+    ".profile",
+    ".bashrc",
+];
+
+/// A scratch home whose shell profiles pin `PATH`, so a server that reads its login shell's
+/// `PATH` gets `path`, not the developer's.
+pub fn pinned_home(home: &Path, path: &str) {
+    std::fs::create_dir_all(home).unwrap();
+    for profile in PROFILES {
+        std::fs::write(home.join(profile), format!("export PATH='{path}'\n")).unwrap();
+    }
+}
+
+/// Sends one streaming request and returns its items and its exit, acknowledging each chunk.
+pub async fn call_stream(
+    socket: &mut Socket,
+    id: u64,
+    method: &str,
+    payload: &Value,
+) -> (Vec<Value>, Value) {
+    let request = json!({ "_tag": "Request", "id": id.to_string(), "tag": method, "payload": payload, "headers": [] });
+    socket
+        .send(Message::text(request.to_string()))
+        .await
+        .unwrap();
+    let key = id.to_string();
+    let mut items = Vec::new();
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(120), socket.next())
+            .await
+            .expect("an answer in time")
+            .expect("the socket is open")
+            .unwrap();
+        let Message::Text(text) = message else {
+            continue;
+        };
+        let value: Value = serde_json::from_str(&text).unwrap();
+        for message in value.as_array().cloned().unwrap_or_else(|| vec![value]) {
+            match message["_tag"].as_str() {
+                Some("Ping") => {
+                    socket
+                        .send(Message::text(r#"{"_tag":"Pong"}"#))
+                        .await
+                        .unwrap();
+                }
+                Some("Chunk") if message["requestId"] == key.as_str() => {
+                    items.extend(message["values"].as_array().cloned().unwrap_or_default());
+                    let ack = json!({ "_tag": "Ack", "requestId": key });
+                    socket.send(Message::text(ack.to_string())).await.unwrap();
+                }
+                Some("Exit") if message["requestId"] == key.as_str() => {
+                    return (items, message["exit"].clone());
+                }
+                _ => {}
+            }
+        }
+    }
+}

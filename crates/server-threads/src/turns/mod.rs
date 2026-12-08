@@ -198,6 +198,13 @@ pub struct Turns {
 /// updated threads keep one.
 const MAX_PROMPT_SUGGESTIONS: usize = 256;
 
+/// Text generation asks the bridge to route each request and prepare Claude's and Codex's.
+impl tern_server_text_generation::Bridge for Turns {
+    fn prepare(&self, params: Value) -> futures_util::future::BoxFuture<'_, Result<Value, String>> {
+        Box::pin(self.ask_bridge("textGeneration.prepare", params))
+    }
+}
+
 impl Turns {
     pub fn new(db: Arc<Database>, settings: Arc<Settings>, viewers: Arc<Viewers>) -> Arc<Self> {
         Arc::new(Self {

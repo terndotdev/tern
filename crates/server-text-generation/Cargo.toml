@@ -12,12 +12,19 @@ layer = "server"
 tier = "feature"
 
 [dependencies]
+base64.workspace = true
+futures-util.workspace = true
 # `foldLatinDiacritics` normalizes to NFKD, as `String.prototype.normalize`.
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 percent-encoding = "2"
 regex = "1"
 serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+tempfile = "3"
+tern-server-assets.workspace = true
+tern-server-store.workspace = true
 tern-server-wire.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "process", "rt-multi-thread"] }
+tracing.workspace = true
 unicode-segmentation = "1"
 url.workspace = true
 

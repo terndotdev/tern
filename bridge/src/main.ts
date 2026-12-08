@@ -486,7 +486,7 @@ const main = async () => {
           sourceControl = makeSourceControlRuntime(
             input,
             settingsFeed,
-            (askMethod, askParams) => peer.request(askMethod, askParams),
+            (askMethod, askParams, askSignal) => peer.request(askMethod, askParams, askSignal),
             (tag) => main.runPromise(Effect.gen(function* () {
               return yield* tag;
             })),
