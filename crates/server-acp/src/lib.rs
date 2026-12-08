@@ -16,3 +16,6 @@ pub mod model;
 pub mod policy;
 pub mod rpc;
 pub mod stderr;
+
+#[cfg(test)]
+mod testing;
