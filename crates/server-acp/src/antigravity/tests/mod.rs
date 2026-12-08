@@ -1,0 +1,126 @@
+//! Ported from upstream's `AntigravityEditLocation.test.ts` and `AntigravityProtocol.test.ts`.
+
+mod edit_location;
+mod session_updates;
+mod swarm;
+mod tool_results;
+
+use serde_json::{Value, json};
+
+use crate::antigravity::normalize_antigravity_session_update;
+use crate::model::{
+    AcpParsedSessionEvent, AcpToolCallState, AcpToolCallStatus, parse_session_update_event,
+};
+
+/// A tool call state written as upstream's tests write one.
+fn state(value: Value) -> AcpToolCallState {
+    let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    AcpToolCallState {
+        tool_call_id: text("toolCallId").unwrap_or_default(),
+        kind: text("kind"),
+        title: text("title"),
+        command: text("command"),
+        detail: text("detail"),
+        status: text("status").map(|status| match status.as_str() {
+            "pending" => AcpToolCallStatus::Pending,
+            "inProgress" => AcpToolCallStatus::InProgress,
+            "completed" => AcpToolCallStatus::Completed,
+            "failed" => AcpToolCallStatus::Failed,
+            other => panic!("unknown status {other}"),
+        }),
+        data: value
+            .get("data")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default(),
+        ..AcpToolCallState::default()
+    }
+}
+
+/// `parseToolUpdate`: the tool call a normalized notification updates, and its raw payload.
+fn parse_tool_update(notification: Value) -> (AcpToolCallState, Value) {
+    let parsed = parse_session_update_event(&normalize_antigravity_session_update(notification));
+    match parsed.events.into_iter().next() {
+        Some(AcpParsedSessionEvent::ToolCallUpdated {
+            tool_call,
+            raw_payload,
+        }) => (tool_call, raw_payload),
+        other => panic!("expected a tool update, got {other:?}"),
+    }
+}
+
+/// `toMatchObject`: every field `expected` names matches; arrays match entry by entry.
+fn matches_object(actual: &Value, expected: &Value) -> bool {
+    match (actual, expected) {
+        (Value::Object(actual), Value::Object(expected)) => expected.iter().all(|(key, value)| {
+            actual
+                .get(key)
+                .is_some_and(|actual| matches_object(actual, value))
+        }),
+        (Value::Array(actual), Value::Array(expected)) => {
+            actual.len() == expected.len()
+                && actual
+                    .iter()
+                    .zip(expected)
+                    .all(|(actual, expected)| matches_object(actual, expected))
+        }
+        _ => actual == expected,
+    }
+}
+
+#[track_caller]
+fn assert_matches(actual: &Value, expected: &Value) {
+    assert!(
+        matches_object(actual, expected),
+        "{actual:#}\ndoes not match\n{expected:#}"
+    );
+}
+
+/// `{ ...base, ...extra }`.
+fn with(base: &Value, extra: Value) -> Value {
+    let mut base = base.clone();
+    for (key, value) in extra.as_object().expect("an object") {
+        base[key] = value.clone();
+    }
+    base
+}
+
+fn command_started() -> Value {
+    json!({
+        "sessionId": "session-1",
+        "update": {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "fc28d0af6ad14be8bbba20f4258d4d3e",
+            "title": "run_command",
+            "kind": "execute",
+            "status": "in_progress",
+            "rawInput": { "CommandLine": "cat probe.txt", "Cwd": "/workspace" },
+        },
+    })
+}
+
+fn command_completed() -> Value {
+    json!({
+        "sessionId": "session-1",
+        "update": {
+            "toolCallId": "fc28d0af6ad14be8bbba20f4258d4d3e",
+            "status": "completed",
+            "rawOutput": {
+                "commandLine": "cat probe.txt",
+                "workingDir": "/workspace",
+                "exitCode": 0,
+                "exit_code": 0,
+                "combinedOutput": "after\n",
+                "formatted_output": "after\n",
+            },
+            "sessionUpdate": "tool_call_update",
+        },
+    })
+}
+
+/// The notification with its update's fields replaced.
+fn with_update(notification: &Value, extra: Value) -> Value {
+    let mut notification = notification.clone();
+    notification["update"] = with(&notification["update"], extra);
+    notification
+}
