@@ -500,6 +500,8 @@ impl Session {
         state: &mut State,
         notification: &Value,
     ) -> bool {
+        // matches upstream on purpose (`projectDetachedUnawaitedTool` takes tool calls and
+        // their updates only, not content chunks), revisit after the 18k switch.
         let kind = notification["update"]["sessionUpdate"].as_str();
         if !matches!(kind, Some("tool_call" | "tool_call_update")) {
             return false;
@@ -548,7 +550,7 @@ impl Session {
     }
 
     /// `failReleasedTools`: tools no turn waits for die with their agent.
-    fn fail_released_tools(&self, state: &mut State) {
+    pub(crate) fn fail_released_tools(&self, state: &mut State) {
         let detached: Vec<(String, String)> = std::mem::take(&mut state.detached_tools.tools);
         for (tool_call_id, owner) in &detached {
             let running = state

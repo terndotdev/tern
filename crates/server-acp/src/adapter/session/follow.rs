@@ -295,7 +295,13 @@ impl Session {
         if !open(&state) {
             return;
         }
-        self.settle_prompt_now(&mut state, status, defers, pending_reply);
+        // The read ran off the lock, so a reply the agent began meanwhile also holds the turn;
+        // upstream reads it inside the callback permit, where no update lands.
+        let reply_open = state
+            .active_turn
+            .as_ref()
+            .is_some_and(|turn| turn.reply_open);
+        self.settle_prompt_now(&mut state, status, defers, pending_reply || reply_open);
     }
 
     /// The end of a prompt that did not fail: the turn completes, or waits for the work the

@@ -16,6 +16,7 @@ use crate::adapter::flavor::{CommandHold, Flavor, SubagentStatus, SubagentUpdate
 use crate::model::AcpToolCallState;
 use crate::rpc::AcpError;
 use crate::runtime::ClientHandler;
+use crate::testing::FakeAgent;
 
 /// A flavor whose `execute` tool calls outlive the prompt and whose `task` calls are
 /// subagents, as Antigravity's are.
@@ -251,6 +252,52 @@ async fn a_tool_the_agent_stops_waiting_for_goes_on_in_the_completed_turn() {
         }
     };
     assert_eq!(item["turnItem"]["providerTurnId"], provider_turn_id);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_agent_fails_the_tools_the_old_one_was_let_go_with() {
+    let mut harness = opened(Deferring::default()).await;
+    held(&mut harness).await;
+    harness
+        .runtime
+        .run(
+            Operation::AwaitBackgroundTasks,
+            json!({
+                "providerThread": { "nativeThreadRef": { "nativeId": "s1" } },
+                "taskIds": ["task-1"],
+                "awaited": false,
+            }),
+        )
+        .await
+        .expect("an answer");
+    assert_eq!(harness.next("turn.terminal").await["status"], "completed");
+    let (mut next, reader, writer) = FakeAgent::pipes();
+    harness
+        .runtime
+        .session
+        .lock()
+        .test_pipes
+        .push((reader, writer));
+    let replacing = tokio::spawn({
+        let session = harness.runtime.session.clone();
+        async move { session.replace_native_thread("t1").await }
+    });
+    let request = next.expect("initialize").await;
+    next.answer(
+        &request,
+        json!({ "protocolVersion": 1, "agentCapabilities": {} }),
+    )
+    .await;
+    let request = next.expect("session/new").await;
+    next.answer(&request, json!({ "sessionId": "s2" })).await;
+    replacing.await.unwrap().expect("the new agent starts");
+    let item = loop {
+        let event = harness.next("turn_item.updated").await;
+        if event["turnItem"]["status"] != "running" {
+            break event;
+        }
+    };
+    assert_eq!(item["turnItem"]["status"], "failed");
 }
 
 #[tokio::test(start_paused = true)]
