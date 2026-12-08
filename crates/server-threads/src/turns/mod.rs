@@ -57,6 +57,9 @@ use crate::reads::Viewers;
 use crate::settings::Settings;
 use tern_server_bridge::{self as bridge, Bridge, RpcError};
 use tern_server_provider::{AdapterError, ProviderAdapter, Registry, SessionEvent, SessionRuntime};
+use tern_server_terminals::manager::{CloseInput, TerminalManager};
+use tern_server_terminals::ports::AgentGuard;
+use tern_server_terminals::scripts::{self, RunScriptInput};
 
 /// A provider session an adapter holds for one thread (`ProviderSessionManager`'s record).
 pub(crate) struct Session {
@@ -95,7 +98,7 @@ pub(crate) struct Session {
     /// (`backgroundTasksEndWithProcess`), so its release ends them.
     pub ends_work_with_process: bool,
     /// Keeps port discovery aware that an agent process may have started a listener.
-    pub _agent_guard: Option<tern_server_terminals::ports::AgentGuard>,
+    pub _agent_guard: Option<AgentGuard>,
 }
 
 /// The runs subscribed to a session's events (`makeEventSubscription`): each gets every event
@@ -167,7 +170,7 @@ pub struct Turns {
     /// Git checkpoints (`tern-server-vcs`), run directly in Rust.
     checkpoints: Arc<crate::vcs::checkpoints::Checkpoints>,
     /// Terminal sessions (`tern-server-terminals`), run directly in Rust.
-    terminals: OnceLock<Arc<tern_server_terminals::manager::TerminalManager>>,
+    terminals: OnceLock<Arc<TerminalManager>>,
     /// Which adapter runs each provider instance.
     adapters: OnceLock<Arc<Registry>>,
     /// The live sessions, by session id.
@@ -239,26 +242,20 @@ impl Turns {
     }
 
     /// Hands the terminal manager over, which `Own` constructs.
-    pub fn attach_terminals(
-        &self,
-        terminals: Arc<tern_server_terminals::manager::TerminalManager>,
-    ) {
+    pub fn attach_terminals(&self, terminals: Arc<TerminalManager>) {
         let _ = self.terminals.set(terminals);
     }
 
-    pub(crate) fn track_agent(&self) -> Option<tern_server_terminals::ports::AgentGuard> {
+    pub(crate) fn track_agent(&self) -> Option<AgentGuard> {
         self.terminals.get().map(|t| t.ports().track_agent())
     }
 
     /// Runs a project's setup or settle script in a thread terminal.
-    pub(crate) async fn run_script(
-        &self,
-        input: tern_server_terminals::scripts::RunScriptInput,
-    ) -> Result<Value, String> {
+    pub(crate) async fn run_script(&self, input: RunScriptInput) -> Result<Value, String> {
         let Some(terminals) = self.terminals.get() else {
             return Ok(json!({ "status": "no-script" }));
         };
-        tern_server_terminals::scripts::run_script(terminals, &self.settings, input).await
+        scripts::run_script(terminals, &self.settings, input).await
     }
 
     /// Runs turns on the adapters `adapters` routes each instance to, and routes what their
@@ -606,18 +603,13 @@ impl Turns {
             return Ok(());
         };
         terminals
-            .close(tern_server_terminals::manager::CloseInput {
+            .close(CloseInput {
                 thread_id: thread_id.to_owned(),
                 terminal_id: None,
                 delete_history: true,
             })
             .await
-            .map_err(|error| {
-                error.to_wire_json()["message"]
-                    .as_str()
-                    .unwrap_or("failed to close terminals")
-                    .to_owned()
-            })
+            .map_err(|error| error.message())
     }
 
     /// Closes the thread's device sessions, so other threads can claim the devices

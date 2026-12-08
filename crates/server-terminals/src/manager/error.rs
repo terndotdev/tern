@@ -54,6 +54,14 @@ pub enum TerminalError {
 }
 
 impl TerminalError {
+    /// The message its wire form carries.
+    pub fn message(&self) -> String {
+        self.to_wire_json()["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
     pub fn to_wire_json(&self) -> Value {
         match self {
             Self::CwdNotFound { cwd } => json!({

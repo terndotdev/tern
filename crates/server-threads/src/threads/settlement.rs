@@ -25,6 +25,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use rusqlite::Transaction;
 use serde_json::{Map, Value};
+use tern_server_terminals::scripts::ScriptTrigger;
 
 use super::command::{Command, Kind};
 use super::control::{latest_executed, runs};
@@ -796,20 +797,10 @@ impl Threads {
             );
             return;
         }
-        let scripts: Vec<tern_server_terminals::scripts::ProjectScript> =
-            serde_json::from_value(project.scripts.clone()).unwrap_or_default();
         ran.insert(thread_id.to_owned(), settled_at);
         if let Err(error) = self
             .turns
-            .run_script(tern_server_terminals::scripts::RunScriptInput {
-                thread_id: thread_id.to_owned(),
-                project_id: project.id.clone(),
-                workspace_root: project.root.clone(),
-                worktree_path: worktree,
-                scripts,
-                trigger: tern_server_terminals::scripts::ScriptTrigger::Settle,
-                observe_completion: true,
-            })
+            .run_script(project.script_input(thread_id, worktree, ScriptTrigger::Settle))
             .await
         {
             tracing::warn!(thread_id, %error, "running a settle script failed");

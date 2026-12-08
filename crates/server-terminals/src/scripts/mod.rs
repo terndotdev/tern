@@ -233,10 +233,7 @@ pub async fn run_script(
         Ok(snap) => snap,
         Err(err) => {
             stop_watching();
-            return Err(format!(
-                "openTerminal: {}",
-                err.to_wire_json()["message"].as_str().unwrap_or("failed")
-            ));
+            return Err(format!("openTerminal: {}", err.message()));
         }
     };
 
