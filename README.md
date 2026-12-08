@@ -63,9 +63,7 @@ submodule을 쓰지 않는 이유는, upstream에 `.gitmodules` 항목이 없는
 
 ## 기여 규칙
 
-- `main`에는 PR로만 반영하고, 스쿼시 머지만 허용해요. PR 제목이 그대로 커밋 제목이 돼요.
-- PR 제목은 upstream처럼 `fix(app): ...`, `feat(protocol): ...` 형식을 따라요.
-- CI는 `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`를 돌려요.
+기여 방법은 [CONTRIBUTING.md](CONTRIBUTING.md)에 있어요. PR 크기, 스택, 커밋 나누기, 리뷰 흐름, 검사, 안전 규칙을 다뤄요. 사람과 에이전트 모두 같은 규칙을 따라요.
 
 ## 라이선스
 
