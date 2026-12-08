@@ -164,8 +164,8 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	- 18k-6: the runtime (`AcpSessionRuntime.ts`): sessions, prompts, cancels and configuration.
 	- 18k-7 to 18k-9: what the adapter shares with the other Rust adapters, in `tern-server-provider` (patches, tool output, provider failures, instructions, attachments).
 	- 18k-10: permission requests, agent terminals and elicitation forms in the session model.
-	- Then the generic driver's adapter: tool items; the session; turns; tools, plans and runtime requests with the opt-in, `TERN_RUST_ADAPTERS` (a comma-separated list of driver names, such as `acp` or `acp,codex`), and the Replay harnesses passing under it. After it: rollback and fork; the agents' MCP stdio bridge (`mcp/AcpMcpStdioBridge.ts` 456), as a `tern-server` subcommand in place of the bridge's `acp-mcp-bridge` entry; the registry agents (`provider-acp-registry`); Grok; Kiro and Fx; Antigravity's driver, then its installation and usage.
-	- Last, the switch: Rust is the default for ACP, the bridge's ACP path goes, and the protocol moves.
+	- Then the generic driver's adapter: tool items; the session; turns; tools, plans and runtime requests with the opt-in, `TERN_RUST_ADAPTERS` (a comma-separated list of driver names, such as `acp` or `acp,codex`), and the Replay harnesses passing under it. After it: rollback and fork; the agents' MCP stdio bridge (`mcp/AcpMcpStdioBridge.ts` 456), as a `tern-server` subcommand in place of the bridge's `acp-mcp-bridge` entry; the flavor hooks Antigravity and Replay use; Antigravity's driver, then its installation and usage.
+	- Last, the switch: Rust is the default for Antigravity and the generic path Replay runs on, the bridge's path for them goes, and the protocol moves. The registry agents, Grok, Kiro and Fx are dropped ("Decided" below) and stay on the bridge until 18p.
 
 	It goes before Codex because the dev Replay agent every turn harness runs is an ACP agent (`apps/server/scripts/dev-replay-agent.ts`, seeded as `devReplay`). Once the opt-in is wired, every existing turn differential compares the Rust adapter with upstream's at no cost.
 
@@ -196,6 +196,8 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	18k-13 (2026-12-08): the adapter's turns: `startTurn`, `followPrompt`, `finalizeTurn`, the text streams, the thread operations (`ensureThread`, `resumeThread`, `readThreadSnapshot`, `interruptTurn`, `steerTurn`, close), the session as the server holds it, and `AcpAdapter`, which runs a local `acpRegistry` instance and hands the rest to the bridge.
 
 	18k-14 (2026-12-08): the adapter's runtime requests (permissions, elicitations, agent terminals, answers), tool calls, plans and session updates, and the opt-in: `RustAdapters` in `tern-server-provider` reads `TERN_RUST_ADAPTERS` when `attach_bridge` builds the registry, and `rust_adapters::registry` in `tern-server` routes `acpRegistry` to the Rust adapter when it names `acp`. `scripts/run-harnesses.sh` passes it through; the Replay harnesses pass with and without it (Replay is a local `acpRegistry` instance, so with `acp` its turns run on the Rust adapter). How another driver plugs in is in `docs/server-orchestration.md` ("Adding a driver's Rust adapter").
+
+	18k-15 (2026-12-08): a new agent for the session (`startReplacementAcpRuntime`: the running agent keeps its callbacks until the new one has started, the new one's session updates wait until it is committed, and a new agent that fails or ends first leaves the running one), and with it `rollbackThread` (a new session, retried once), `ensureThread`'s `forceNewNativeThread` and `forkThread` (`session/fork` from the session head).
 12. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the JSON-RPC client on `tern-server-bridge`'s codec, with a fake `codex`;
 	- sessions, threads and turns;
@@ -267,4 +269,5 @@ Both go to Rust, as `server.md` decided, and this plan replaces 17b and 17c in [
 
 - **Cursor and Muse** are dropped from tern at 18p (2026-12-05). They have only Node SDKs, and keeping them as Node adapters beside Claude would go beyond the "Claude only" target. Until then they keep running on upstream's adapters.
 - **Pi and OpenCode** are dropped too, with no port in 18m (2026-12-05). There is no plan for them now; adding one back later starts from a new plan.
+- **The ACP registry agents, Grok, Kiro and Fx** are dropped from tern at 18p (2026-12-08). Antigravity is the only ACP agent tern keeps, so 18k ports no driver for the others and nothing that serves the registry catalog, probing or installing third-party agents. The generic `acpRegistry` session path stays, because the dev Replay agent the harnesses run is an `acpRegistry` instance. Until 18p the dropped drivers keep running on upstream's adapters.
 - **Only GitHub is ported** in 18g and 18h (2026-12-05), to keep what tern needs to a minimum. GitLab (9,451 lines) and the six other forges (Azure DevOps, Bitbucket, Forgejo, GitCafe, Cursor origin, TanStack source; 23,379 lines) are dropped at 18p with the rest of upstream.
