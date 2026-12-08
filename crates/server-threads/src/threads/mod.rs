@@ -101,6 +101,8 @@ pub struct Threads {
     assets: Arc<super::assets::Assets>,
     /// Titles, branch names, commit messages and pull request text (`tern-server-text-generation`).
     text_generation: Arc<TextGeneration>,
+    /// A launch's worktrees (`tern-server-vcs`).
+    worktrees: Arc<tern_server_vcs::worktrees::Worktrees>,
     /// The launches whose run is being prepared.
     preparations: launch::Preparations,
     /// The settle script slot, one script at a time.
@@ -592,6 +594,7 @@ impl Threads {
         state_dir: PathBuf,
         turns: Arc<Turns>,
         assets: Arc<super::assets::Assets>,
+        worktrees: Arc<tern_server_vcs::worktrees::Worktrees>,
     ) -> Arc<Self> {
         let threads = Arc::new(Self {
             db,
@@ -600,6 +603,7 @@ impl Threads {
             turns: turns.clone(),
             text_generation: Arc::new(TextGeneration::new(assets.attachments_dir())),
             assets,
+            worktrees,
             preparations: launch::Preparations::default(),
             settle_scripts: Default::default(),
             continuations: Default::default(),

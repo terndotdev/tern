@@ -8,6 +8,7 @@ use tern_server_bridge::codec::{Id, Message, RpcError, WireFormat};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 use crate::methods::Request;
 
@@ -33,6 +34,10 @@ pub enum Error {
     Decode(&'static str),
     #[error("Codex app-server frame exceeds the size limit")]
     FrameTooLarge,
+    #[error("Codex app-server did not finish closing a thread")]
+    ThreadCloseTimeout,
+    #[error("Codex app-server returned a different native thread")]
+    ThreadMismatch,
     #[error("Codex app-server transport closed: {0}")]
     Transport(#[source] std::io::Error),
 }
@@ -77,14 +82,31 @@ impl State {
     }
 }
 
-struct RemovePending<'a> {
-    state: &'a State,
+struct RemovePending {
+    state: Arc<State>,
     id: Id,
 }
 
-impl Drop for RemovePending<'_> {
+impl Drop for RemovePending {
     fn drop(&mut self) {
         self.state.lock().replies.remove(&self.id);
+    }
+}
+
+struct QueuedRequest {
+    remove: RemovePending,
+    reply: oneshot::Receiver<Result<Value, RpcError>>,
+    deadline: Instant,
+}
+
+impl QueuedRequest {
+    async fn receive(self) -> Result<Value, Error> {
+        let Self {
+            remove: _remove,
+            reply,
+            ..
+        } = self;
+        reply.await.map_err(|_| Error::Closed)?.map_err(Error::Rpc)
     }
 }
 
@@ -143,12 +165,40 @@ impl Client {
     }
 
     pub async fn call<R: Request>(&self, request: R) -> Result<R::Result, Error> {
+        let (deadline, reply) = self.begin_call(request).await?;
+        tokio::time::timeout_at(deadline, reply)
+            .await
+            .map_err(|_| Error::Timeout(R::METHOD.to_owned()))?
+    }
+
+    /// Enqueue a typed request and return its deadline separately from the
+    /// reply future, which owns the response handler.
+    pub(crate) async fn begin_call<R: Request>(
+        &self,
+        request: R,
+    ) -> Result<
+        (
+            Instant,
+            impl Future<Output = Result<R::Result, Error>> + use<R>,
+        ),
+        Error,
+    > {
         let params = serde_json::to_value(request.params()).map_err(|_| Error::Encode)?;
-        let result = self.request(R::METHOD, params).await?;
-        serde_json::from_value(result).map_err(|_| Error::Decode(R::METHOD))
+        let queued = self.begin_request(R::METHOD, params).await?;
+        Ok((queued.deadline, async move {
+            let result = queued.receive().await?;
+            serde_json::from_value(result).map_err(|_| Error::Decode(R::METHOD))
+        }))
     }
 
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, Error> {
+        let queued = self.begin_request(method, params).await?;
+        tokio::time::timeout_at(queued.deadline, queued.receive())
+            .await
+            .map_err(|_| Error::Timeout(method.to_owned()))?
+    }
+
+    async fn begin_request(&self, method: &str, params: Value) -> Result<QueuedRequest, Error> {
         let (id, reply) = {
             let mut pending = self.state.lock();
             if pending.closed {
@@ -163,8 +213,8 @@ impl Client {
             pending.replies.insert(id.clone(), send);
             (id, receive)
         };
-        let _remove = RemovePending {
-            state: &self.state,
+        let remove = RemovePending {
+            state: self.state.clone(),
             id: id.clone(),
         };
         let message = Message::Request {
@@ -172,12 +222,15 @@ impl Client {
             method: method.to_owned(),
             params,
         };
-        tokio::time::timeout(REQUEST_TIMEOUT, async {
-            self.send(message).await?;
-            reply.await.map_err(|_| Error::Closed)?.map_err(Error::Rpc)
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        tokio::time::timeout_at(deadline, self.send(message))
+            .await
+            .map_err(|_| Error::Timeout(method.to_owned()))??;
+        Ok(QueuedRequest {
+            remove,
+            reply,
+            deadline,
         })
-        .await
-        .map_err(|_| Error::Timeout(method.to_owned()))?
     }
 
     pub async fn notify(&self, method: &str, params: Value) -> Result<(), Error> {
