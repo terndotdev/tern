@@ -8,6 +8,9 @@
 //! - [`ids`]: the id allocator (`IdAllocator.ts`), so every adapter names its rows as upstream's
 //!   does.
 //! - [`runtime_requests`]: the questions and approvals a session waits on.
+//! - What every Rust adapter shares, ported from upstream's `shared` and `provider-core`
+//!   packages: [`tool_activity`], [`t3_mcp_tools`], [`text_diff`] (jsdiff's patches) and
+//!   [`tool_output`]; [`js`] reads strings as JavaScript does.
 //! - [`registry`]: which adapter runs each instance; [`bridge`]: the adapter that reaches
 //!   upstream's adapters in the bridge.
 
@@ -16,10 +19,13 @@ pub mod bridge;
 pub mod error;
 pub mod event;
 pub mod ids;
+pub mod js;
 pub mod registry;
 pub mod runtime_requests;
 pub mod t3_mcp_tools;
+pub mod text_diff;
 pub mod tool_activity;
+pub mod tool_output;
 
 pub use adapter::{Answer, Opened, Operation, ProviderAdapter, SessionRuntime};
 pub use bridge::BridgeAdapter;
