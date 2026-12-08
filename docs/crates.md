@@ -164,7 +164,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-ui` | |
 | Server | `tern-server` | every server crate below |
 | | `tern-server-scheduled` | `tern-server-store`, `tern-server-threads`, `tern-server-projects` |
-| | `tern-server-projects` | `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-threads` |
+| | `tern-server-projects` | `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-threads`, `tern-server-vcs` (dev) |
 | | `tern-server-threads` | `tern-server-bridge`, `tern-server-provider`, `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-mcp`, `tern-server-vcs`, `tern-server-terminals`, `tern-server-text-generation` |
 | | `tern-server-text-generation` | `tern-server-store`, `tern-server-assets` |
 | | `tern-server-vcs` | `tern-server-files`, `tern-server-bridge`, `tern-server-store`, `tern-server-projection`, `tern-server-provider`, `tern-server-text-generation` |
