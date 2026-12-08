@@ -2,6 +2,7 @@
 //! project before attaching its GitHub credential to the request.
 
 mod checks;
+mod detail;
 
 use std::sync::Arc;
 

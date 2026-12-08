@@ -256,10 +256,16 @@ impl SourceControl {
     /// without a bridge.
     pub async fn read_pull_request(
         &self,
+        db: &Arc<tern_server_store::db::Database>,
         method: &str,
         input: Value,
         options: Value,
     ) -> Option<Result<Value, ReadFailure>> {
+        if let Some((github, _)) = self.github.get()
+            && matches!(method, "summary" | "detail")
+        {
+            return Some(github.watch_detail(db, method, input).await);
+        }
         let answer = self
             .request(
                 "pullRequests.read",
