@@ -1,5 +1,5 @@
 //! The curated text a failure's cause chain allows (`curatedCauseMessages`): the message of a
-//! domain error T3 raised itself, and the generic message of the innermost provider wrapper.
+//! domain error the server raised itself, and the generic message of the innermost provider wrapper.
 //! Arbitrary provider or defect text never comes through.
 
 use std::sync::LazyLock;
@@ -219,7 +219,7 @@ pub(super) fn curated_cause_messages(cause: Option<&Value>) -> Curated {
             }
             Some("ContextHandoffDeliveryUncertainError") => {
                 return known(Some(
-                    "T3 could not confirm whether conversation history reached the provider. Retry the turn to recover the session.".to_owned(),
+                    "tern could not confirm whether conversation history reached the provider. Retry the turn to recover the session.".to_owned(),
                 ));
             }
             Some("ProviderAdapterProtocolError") => {

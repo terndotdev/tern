@@ -116,12 +116,12 @@ fn replace_assignments(text: &str) -> String {
 /// `redactProviderFailureText`.
 pub(super) fn redact_provider_failure_text(value: &str) -> String {
     let text = replace_unsafe_control_characters(value);
-    let text = URL.replace_all(&text, |captures: &Captures<'_>| redact_url(&captures[0]));
-    // Quoted values go before authorization schemes, unlike upstream: a scheme's token runs to
-    // the next comma and would take a value's closing quote, hiding the next key from both
-    // patterns after it.
+    // Quoted values go first, unlike upstream: a URL's rewrite can drop the escape before a
+    // quote inside the value, and a scheme's token runs to the next comma and would take the
+    // value's closing quote. Either way part of a credential would be left behind.
     let text = QUOTED_CREDENTIAL.replace_all(&text, "${1}[REDACTED]${2}");
     let text = SINGLE_QUOTED_CREDENTIAL.replace_all(&text, "${1}[REDACTED]${2}");
+    let text = URL.replace_all(&text, |captures: &Captures<'_>| redact_url(&captures[0]));
     let text = AUTHORIZATION.replace_all(&text, "${1} [REDACTED]");
     let text = replace_assignments(&text);
     let text = SECRET_KEY.replace_all(&text, "[REDACTED]");
@@ -177,6 +177,10 @@ mod tests {
             (
                 r#"{"authorization":"Bearer fake-token","password":"fake-password"}"#,
                 r#"{"authorization":"[REDACTED]","password":"[REDACTED]"}"#,
+            ),
+            (
+                r#"{"password":"https://example.test/?q=fake\"secret-suffix"}"#,
+                r#"{"password":"[REDACTED]"}"#,
             ),
             (
                 r#"{"header":"Bearer fake-token","password":"fake-password"}"#,
