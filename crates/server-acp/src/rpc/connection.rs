@@ -8,18 +8,20 @@
 //!   [`Handler::responded`] then hears whether the write reached the agent's input.
 //! - Requests to the agent are numbered from [`REQUEST_ID_START`]; a request whose caller stops
 //!   waiting is forgotten without telling the agent, as upstream drops Effect's interrupts.
-//! - When the agent's output ends, every request waiting for an answer fails with the
-//!   connection's [`AcpError`], and [`Handler::terminated`] hears it once.
+//! - When the agent's output ends, or a write to its input fails, every request waiting for an
+//!   answer fails with the connection's [`AcpError`], the requests the agent asked that are still
+//!   being answered are stopped, and [`Handler::terminated`] hears it once.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tern_server_bridge::codec::{Id, Message, RpcError};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 
 use super::error::AcpError;
 
@@ -68,6 +70,7 @@ struct Line {
 
 struct Shared {
     out: mpsc::UnboundedSender<Line>,
+    handler: Arc<dyn Handler>,
     pending: Mutex<HashMap<i64, (String, Waiter)>>,
     next_id: AtomicI64,
     terminated: Mutex<Option<AcpError>>,
@@ -81,6 +84,31 @@ impl Shared {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Ends the connection with `error`, once: what waits for an answer fails with it, and the
+    /// handler hears it. Whether this call ended it.
+    fn terminate(&self, error: AcpError) -> bool {
+        {
+            let mut terminated = self
+                .terminated
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if terminated.is_some() {
+                return false;
+            }
+            *terminated = Some(error.clone());
+        }
+        let waiting: Vec<_> = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+            .collect();
+        for (_, (_, waiter)) in waiting {
+            let _ = waiter.send(Err(error.clone()));
+        }
+        true
     }
 
     fn send(&self, message: &Message) -> Result<oneshot::Receiver<Result<(), AcpError>>, AcpError> {
@@ -117,14 +145,15 @@ impl Connection {
         let (closed_tx, _) = watch::channel(false);
         let shared = Arc::new(Shared {
             out,
+            handler: handler.clone(),
             pending: Mutex::default(),
             next_id: AtomicI64::new(REQUEST_ID_START),
             terminated: Mutex::default(),
             closed: AtomicBool::new(false),
             closed_tx,
         });
-        tokio::spawn(write(writer, lines));
-        tokio::spawn(read(reader, shared.clone(), handler));
+        tokio::spawn(write(writer, lines, Arc::downgrade(&shared)));
+        tokio::spawn(read(reader, shared.clone()));
         Self { shared }
     }
 
@@ -153,12 +182,14 @@ impl Connection {
                 return Err(error);
             }
         };
-        if let Some(queued) = queued {
-            tokio::spawn(async move {
-                let _ = written.await;
+        tokio::spawn(async move {
+            // A failed write already ended the connection, which fails this request.
+            if let Ok(Ok(())) = written.await
+                && let Some(queued) = queued
+            {
                 let _ = queued.send(());
-            });
-        }
+            }
+        });
         let outcome = answer.await;
         std::mem::forget(forget);
         match outcome {
@@ -185,7 +216,7 @@ impl Connection {
         self.shared.termination()
     }
 
-    /// Resolves once the agent's output ended.
+    /// Resolves once the connection ended: the agent's output ended or its input closed.
     pub async fn closed(&self) {
         let mut closed = self.shared.closed_tx.subscribe();
         let _ = closed.wait_for(|closed| *closed).await;
@@ -215,19 +246,32 @@ impl Drop for Forget<'_> {
     }
 }
 
-async fn write<W: AsyncWrite + Unpin>(mut writer: W, mut lines: mpsc::UnboundedReceiver<Line>) {
+async fn write<W: AsyncWrite + Unpin>(
+    mut writer: W,
+    mut lines: mpsc::UnboundedReceiver<Line>,
+    shared: Weak<Shared>,
+) {
     while let Some(line) = lines.recv().await {
         let outcome = match writer.write_all(line.text.as_bytes()).await {
             Ok(()) => writer.flush().await,
             Err(error) => Err(error),
         };
-        let failed = outcome.is_err();
+        let outcome = outcome.map_err(|error| {
+            AcpError::transport(format!("Failed to write to the ACP agent: {error}"))
+        });
+        let failure = outcome.as_ref().err().cloned();
         if let Some(written) = line.written {
-            let _ = written.send(outcome.map_err(|error| {
-                AcpError::transport(format!("Failed to write to the ACP agent: {error}"))
-            }));
+            let _ = written.send(outcome);
         }
-        if failed {
+        if let Some(error) = failure {
+            // An agent whose input closed cannot hear the requests that wait on it.
+            if let Some(shared) = shared.upgrade()
+                && shared.terminate(error.clone())
+            {
+                shared.closed.store(true, Ordering::Release);
+                shared.closed_tx.send_replace(true);
+                shared.handler.terminated(error).await;
+            }
             // Everything queued after a failed write fails the same way.
             while let Some(line) = lines.recv().await {
                 if let Some(written) = line.written {
@@ -241,10 +285,14 @@ async fn write<W: AsyncWrite + Unpin>(mut writer: W, mut lines: mpsc::UnboundedR
     }
 }
 
-async fn read<R: AsyncRead + Unpin>(reader: R, shared: Arc<Shared>, handler: Arc<dyn Handler>) {
+async fn read<R: AsyncRead + Unpin>(reader: R, shared: Arc<Shared>) {
+    let handler = shared.handler.clone();
     let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
+    // The answers being worked out, stopped when the connection ends.
+    let mut answering = JoinSet::new();
     loop {
+        while answering.try_join_next().is_some() {}
         line.clear();
         match reader.read_until(b'\n', &mut line).await {
             Ok(0) | Err(_) => break,
@@ -278,11 +326,11 @@ async fn read<R: AsyncRead + Unpin>(reader: R, shared: Arc<Shared>, handler: Arc
                 handler.notification(method, params).await;
             }
             Message::Request { id, method, params } => {
-                let answering = handler.request(request_identity(&id), method, params);
+                let answer = handler.request(request_identity(&id), method, params);
                 let shared = shared.clone();
                 let handler = handler.clone();
-                tokio::spawn(async move {
-                    let outcome = answering.await;
+                answering.spawn(async move {
+                    let outcome = answer.await;
                     let identity = request_identity(&id);
                     let written = match shared.send(&Message::Response { id, outcome }) {
                         Ok(written) => written
@@ -295,26 +343,12 @@ async fn read<R: AsyncRead + Unpin>(reader: R, shared: Arc<Shared>, handler: Arc
             }
         }
     }
+    answering.abort_all();
     let error = AcpError::process_exited();
-    {
-        let mut terminated = shared
-            .terminated
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if terminated.is_none() {
-            *terminated = Some(error.clone());
-        }
-    }
-    let waiting: Vec<_> = shared
-        .pending
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .drain()
-        .collect();
-    for (_, (_, waiter)) in waiting {
-        let _ = waiter.send(Err(error.clone()));
-    }
+    let first = shared.terminate(error.clone());
     shared.closed.store(true, Ordering::Release);
     shared.closed_tx.send_replace(true);
-    handler.terminated(error).await;
+    if first {
+        handler.terminated(error).await;
+    }
 }

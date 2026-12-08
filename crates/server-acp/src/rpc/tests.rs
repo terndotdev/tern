@@ -179,3 +179,90 @@ async fn the_agents_exit_fails_what_waits_and_is_told_once() {
     );
     assert!(connection.notify("session/cancel", json!({})).is_err());
 }
+
+#[tokio::test]
+async fn an_agent_whose_input_closed_fails_what_waits_while_its_output_stays_open() {
+    let (tern_out, agent_in) = tokio::io::duplex(1 << 16);
+    let (_agent_out, tern_in) = tokio::io::duplex(1 << 16);
+    drop(agent_in);
+    let recorder = Arc::new(Recorder::default());
+    let connection = Connection::spawn(tern_in, tern_out, recorder.clone());
+    let error = connection
+        .request("session/prompt", json!({}), None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.tag(), "AcpTransportError");
+    connection.closed().await;
+    assert_eq!(recorder.terminated.lock().unwrap().len(), 1);
+    assert!(
+        connection
+            .request("session/new", json!({}), None)
+            .await
+            .is_err()
+    );
+}
+
+/// Answers nothing, and notes when its answer is dropped.
+struct Unanswering {
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+struct NoteDrop(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for NoteDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Handler for Unanswering {
+    fn notification(&self, _: String, _: Value) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    fn request(
+        &self,
+        _: String,
+        _: String,
+        _: Value,
+    ) -> BoxFuture<'static, Result<Value, RpcError>> {
+        let guard = NoteDrop(self.dropped.clone());
+        Box::pin(async move {
+            let _guard = guard;
+            std::future::pending().await
+        })
+    }
+
+    fn terminated(&self, _: AcpError) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn the_agents_exit_stops_the_answers_still_being_worked_out() {
+    let (tern_out, _agent_in) = tokio::io::duplex(1 << 16);
+    let (mut agent_out, tern_in) = tokio::io::duplex(1 << 16);
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let connection = Connection::spawn(
+        tern_in,
+        tern_out,
+        Arc::new(Unanswering {
+            dropped: dropped.clone(),
+        }),
+    );
+    let request =
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "session/request_permission", "params": {} });
+    agent_out
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    drop(agent_out);
+    connection.closed().await;
+    for _ in 0..100 {
+        if dropped.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+}
