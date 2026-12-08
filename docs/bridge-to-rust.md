@@ -190,6 +190,8 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	18k-10 (2026-12-08): `model::permission` and `model::terminal` (the permission and terminal parts of `runtimeModel.ts`) and `elicitation` (`elicitationForm.ts`).
 
 	18k-11 (2026-12-08): the adapter's first modules in `adapter`: `tool_item` (`buildAcpStandardToolTurnItem` with diffs, output and web search), `capabilities` (`AcpProviderCapabilitiesV2`, `negotiatedCapabilities`), `instance` (which `acpRegistry` instances the Rust adapter runs: a local source with a plain command, the rest staying with the bridge) and `mcp` (`acpMcpContext`).
+
+	18k-12 (2026-12-08): the adapter's session in `adapter::session`: its state under one lock, starting the agent (`spawnAcpRuntime`, `startAcpRuntime`, `activateSession`, starting over when a session cannot load), `configureSession`, and the prompt's parts, with what later slices fill in standing in `pending.rs`; and `schema`, `errors` and `host` (what the server lends the adapter).
 12. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the JSON-RPC client on `tern-server-bridge`'s codec, with a fake `codex`;
 	- sessions, threads and turns;
