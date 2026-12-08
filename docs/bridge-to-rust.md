@@ -171,6 +171,8 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	18k-3 (2026-12-08): `policy` (`clientPolicy.ts`, with Node's posix path resolution in `policy/paths.rs`) and `model::js` (strings read as JavaScript reads them, on `tern-server-wire`'s `js_trim`).
 
 	18k-4 (2026-12-08): the tool call half of `runtimeModel.ts` in `model`: `tool_call` (a notification's state and how updates merge), `tool_output` (the output tail and card content), `emission` (which updates are sent on and which are coalesced), `mcp_identity` (the MCP server and tool behind a call) and `content`.
+
+	18k-5 (2026-12-08): the rest of `runtimeModel.ts`: `session_update` (`parseSessionUpdateEvent`: tool calls, plans, messages, usage, notices, modes, configuration and compaction), `config` (configuration option lookups and session modes) and `replay` (what counts as load replay, and the load answer made from the `initialize` answer).
 12. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the JSON-RPC client on `tern-server-bridge`'s codec, with a fake `codex`;
 	- sessions, threads and turns;
