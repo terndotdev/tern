@@ -73,6 +73,11 @@ fn bridge_environment(command: &bridge::Command) -> HashMap<String, String> {
 }
 
 /// How the bridge runs itself: its program and, from source, the script after the flags.
+///
+/// Node's own flags, such as the source bridge's `--import` preload, are left out, which
+/// matches upstream on purpose (`resolveSelfInvocation` takes only `argv[1]`), so the stdio MCP
+/// entry of a source bridge fails as the bridge's own ACP path does. Revisit after the 18k
+/// switch; 18k-16 runs `tern-server acp-mcp-bridge` here instead.
 fn self_invocation(command: &bridge::Command) -> SelfInvocation {
     let mut args = command.args.iter().map(|arg| arg.to_string_lossy());
     let mut entrypoint = None;
