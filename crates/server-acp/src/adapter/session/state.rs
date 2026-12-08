@@ -11,6 +11,7 @@ use super::deferred::DetachedTools;
 use super::finalize::TurnEnd;
 use super::subagents::{Carryover, SubagentKey, Subagents, TurnSubagents};
 use super::wakes::Wakes;
+use crate::adapter::flavor::McpToolExposure;
 use crate::model::{AcpAgentTerminalState, AcpToolCallState, AcpUnreadToolCalls};
 use crate::policy::AcpClientPolicyGrants;
 use crate::rpc::AcpError;
@@ -155,6 +156,8 @@ pub(crate) struct ActiveTurn {
     pub unawaited_tool_call_ids: HashSet<String>,
     /// `promptWireSettled`: the agent answered the prompt.
     pub prompt_wire_settled: bool,
+    /// `promptUsage`: the prompts' `usage`, summed, for a flavor that reports it per turn.
+    pub prompt_usage: Option<Value>,
 }
 
 impl ActiveTurn {
@@ -214,6 +217,7 @@ pub(crate) struct InstructionState {
     pub interaction_mode: String,
     pub has_t3_mcp: bool,
     pub has_device_tools: bool,
+    pub tool_exposure: Option<McpToolExposure>,
 }
 
 /// `SnapshotMessageState`: the transcript `readThreadSnapshot` returns.

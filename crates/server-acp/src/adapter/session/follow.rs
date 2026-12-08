@@ -14,6 +14,7 @@ use super::{DRIVER, Session};
 use crate::adapter::errors::Failure;
 use crate::adapter::flavor::PromptOutcome;
 use crate::adapter::tool_item::{ProjectedToolStatus, acp_unfinished_stop_message};
+use crate::adapter::usage::add_acp_usage;
 use crate::rpc::AcpError;
 use crate::runtime::AcpRuntime;
 use crate::runtime::prompt::PromptHooks;
@@ -153,10 +154,17 @@ impl Session {
         // The wire settled before the answer is taken, so Stop sees the prompt ended.
         let interrupted = {
             let mut state = self.lock();
-            let turn = state
+            let mut turn = state
                 .active_turn
                 .as_mut()
                 .filter(|turn| turn.provider_turn_id == provider_turn_id);
+            // A late answer must not change a turn that already ended.
+            if let (Some(turn), Ok(result)) = (turn.as_deref_mut(), &outcome)
+                && self.flavor.reports_per_turn_prompt_usage()
+                && !turn.finalized
+            {
+                turn.prompt_usage = add_acp_usage(turn.prompt_usage.take(), &result["usage"]);
+            }
             match turn {
                 Some(turn) if outcome.is_ok() && turn.prompt_sequence == sequence => {
                     turn.prompt_wire_settled = true;

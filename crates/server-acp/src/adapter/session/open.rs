@@ -12,7 +12,9 @@ use tokio::sync::{mpsc, watch};
 use super::handler::Handler;
 use super::state::{Snapshot, State};
 use super::{DRIVER, Negotiated, Session, now};
-use crate::adapter::capabilities::{can_switch_model_in_session, negotiated_capabilities};
+use crate::adapter::capabilities::{
+    can_switch_model_in_session, negotiated_capabilities, read_capabilities,
+};
 use crate::adapter::errors::{self, Failure};
 use crate::adapter::mcp::McpContext;
 use crate::adapter::schema;
@@ -97,7 +99,14 @@ impl Session {
         McpContext::of(
             self.host.mcp.read(thread_id).as_ref(),
             &self.host.invocation,
+            self.flavor.mcp_over_http(),
+            self.flavor.defer_mcp_tools(),
         )
+    }
+
+    /// `readCapabilities`: the flavor's, with whether the agent runs `/goal` itself.
+    pub(crate) fn read_capabilities(&self) -> Value {
+        read_capabilities(self.flavor.as_ref())
     }
 
     /// `makeRuntimeInput` for the generic flavor.
@@ -202,7 +211,7 @@ impl Session {
         generation: u64,
         runtime: AcpRuntime,
     ) {
-        let session = self.me.clone();
+        let me = self.me.clone();
         let mut closed = runtime.closed();
         tokio::spawn(async move {
             loop {
@@ -212,25 +221,24 @@ impl Session {
                     _ = closed.wait_for(|closed| *closed) => None,
                 };
                 let Some(event) = event else { break };
-                let session = match &event {
-                    RuntimeEvent::Barrier(_) => None,
-                    _ => session.upgrade(),
-                };
+                if let RuntimeEvent::Barrier(acknowledge) = event {
+                    let _ = acknowledge.send(());
+                    continue;
+                }
+                let Some(session) = me.upgrade() else { return };
+                if session.lock().generation == generation {
+                    session.flavor.on_session_event(&event, &session.cwd());
+                }
                 match event {
-                    RuntimeEvent::Barrier(acknowledge) => {
-                        let _ = acknowledge.send(());
-                    }
                     RuntimeEvent::Parsed(AcpParsedSessionEvent::ConfigOptionsUpdated {
                         ..
                     }) => {
-                        let Some(session) = session else { return };
                         let mut state = session.lock();
                         if state.generation == generation {
                             session.refresh_model_switch_capability(&mut state, &runtime);
                         }
                     }
                     RuntimeEvent::SessionSetupAdopted(result) => {
-                        let Some(session) = session else { return };
                         let mut state = session.lock();
                         if state.generation != generation {
                             continue;
@@ -313,13 +321,18 @@ impl Session {
         }
         let runtime = self.runtime()?;
         runtime.drain_events().await;
-        let capabilities =
-            negotiated_capabilities(&started.initialize_result, &started.session_setup_result);
+        let capabilities = negotiated_capabilities(
+            self.read_capabilities(),
+            &started.initialize_result,
+            &started.session_setup_result,
+        );
         let agent = &started.initialize_result["agentCapabilities"];
         let negotiated = Negotiated {
             can_load: agent["loadSession"] == true,
             can_resume: !agent["sessionCapabilities"]["resume"].is_null(),
-            image_prompts: agent["promptCapabilities"]["image"] == true,
+            // `acpSupportsImagePrompts`.
+            image_prompts: self.flavor.supports_image_prompts()
+                || agent["promptCapabilities"]["image"] == true,
             can_close: !agent["sessionCapabilities"]["close"].is_null(),
         };
         let _ = self.negotiated.set(negotiated);

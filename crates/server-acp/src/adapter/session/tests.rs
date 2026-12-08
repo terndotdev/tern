@@ -17,7 +17,7 @@ use crate::adapter::instance::LocalInstance;
 use crate::adapter::{AcpHost, SelfInvocation};
 use crate::testing::FakeAgent;
 
-fn host() -> Arc<AcpHost> {
+pub(super) fn host() -> Arc<AcpHost> {
     Arc::new(AcpHost {
         instance: Arc::new(|_| None),
         environment: HashMap::new(),
@@ -64,6 +64,16 @@ pub(super) async fn opened_with(
     initialize: Value,
     flavor: Arc<dyn Flavor>,
 ) -> Harness {
+    opened_on(runtime_mode, initialize, flavor, host()).await
+}
+
+/// [`opened_with`], on `host`.
+pub(super) async fn opened_on(
+    runtime_mode: &str,
+    initialize: Value,
+    flavor: Arc<dyn Flavor>,
+    host: Arc<AcpHost>,
+) -> Harness {
     let (sink, events) = mpsc::channel(1024);
     let input = json!({
         "providerSessionId": "ps1",
@@ -79,7 +89,7 @@ pub(super) async fn opened_with(
         auth_method_id: None,
         custom_models: Vec::new(),
     };
-    let session = Session::new("local", input, instance, host(), sink, state, flavor);
+    let session = Session::new("local", input, instance, host, sink, state, flavor);
     let (mut agent, reader, writer) = FakeAgent::pipes();
     session.lock().test_pipes.push((reader, writer));
     let opening = tokio::spawn({

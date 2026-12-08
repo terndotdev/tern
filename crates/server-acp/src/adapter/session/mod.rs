@@ -69,6 +69,9 @@ mod wake_tests;
 #[cfg(test)]
 mod watchdog_tests;
 
+#[cfg(test)]
+mod hook_tests;
+
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use serde_json::{Map, Value, json};

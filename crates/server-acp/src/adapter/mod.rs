@@ -12,6 +12,7 @@
 //! - `mcp`: T3's MCP server as the agent gets it.
 //! - `session`: one session and its operations.
 //! - `tool_item`: how a tool call reads as a turn item.
+//! - `usage`: a turn's token usage from its prompts.
 //! - `schema` and `errors`: events and errors as the bridge encodes them.
 
 mod capabilities;
@@ -23,6 +24,7 @@ mod mcp;
 mod schema;
 mod session;
 mod tool_item;
+mod usage;
 
 use std::sync::Arc;
 
@@ -42,6 +44,7 @@ pub struct AcpAdapter {
     host: Arc<AcpHost>,
     bridge: Arc<dyn ProviderAdapter>,
     sink: EventSink,
+    flavor: Arc<dyn flavor::Flavor>,
 }
 
 impl AcpAdapter {
@@ -52,6 +55,7 @@ impl AcpAdapter {
             host: Arc::new(host),
             bridge,
             sink,
+            flavor: Arc::new(flavor::Generic),
         })
     }
 
@@ -70,7 +74,8 @@ impl ProviderAdapter for AcpAdapter {
         if self.generic(instance_id).is_none() {
             return self.bridge.capabilities(instance_id);
         }
-        Box::pin(async { Ok(capabilities::acp_provider_capabilities()) })
+        let flavor = self.flavor.clone();
+        Box::pin(async move { Ok(capabilities::read_capabilities(flavor.as_ref())) })
     }
 
     fn plan_selection_transition(&self, instance_id: &str, input: Value) -> Answer {
@@ -96,7 +101,7 @@ impl ProviderAdapter for AcpAdapter {
             self.host.clone(),
             self.sink.clone(),
             state,
-            Arc::new(flavor::Generic),
+            self.flavor.clone(),
         );
         Box::pin(async move {
             if let Err(cause) = session.open().await {

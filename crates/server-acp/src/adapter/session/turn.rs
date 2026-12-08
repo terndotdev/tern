@@ -280,11 +280,12 @@ impl Session {
             last_progress_at: tokio::time::Instant::now(),
             unawaited_tool_call_ids: HashSet::new(),
             prompt_wire_settled: false,
+            prompt_usage: None,
         };
         self.emit(ProviderEvent::ProviderTurnUpdated {
             driver: DRIVER.into(),
             thread_id: Some(turn.thread_id().to_owned()),
-            provider_turn: provider_turn_payload(&turn, "running", None),
+            provider_turn: provider_turn_payload(&turn, "running", None, false),
             retained_runtime_request_ids: None,
         });
         let mut thread = provider_thread.as_object().cloned().unwrap_or_default();

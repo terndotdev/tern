@@ -6,9 +6,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 
+use super::capabilities::acp_provider_capabilities;
+use super::host::AttachmentPath;
 use crate::model::AcpToolCallState;
+use crate::runtime::RuntimeEvent;
 
 /// A subagent's status (`AcpAdapterV2SubagentUpdate["status"]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +269,108 @@ pub(crate) trait Flavor: Send + Sync + 'static {
     fn reads_pending_reply(&self) -> bool {
         false
     }
+
+    /// `capabilities`: what the driver's sessions can do before an agent answers.
+    fn capabilities(&self) -> Value {
+        acp_provider_capabilities()
+    }
+
+    /// `supportsNativeGoals`, when the flavor reads it: whether the agent runs `/goal` itself.
+    fn supports_native_goals(&self) -> Option<bool> {
+        None
+    }
+
+    /// `mcpOverHttp`: the agent gets T3's MCP server over HTTP when it advertises HTTP MCP.
+    fn mcp_over_http(&self) -> bool {
+        false
+    }
+
+    /// `deferMcpTools`: the agent has no tool search of its own, so T3 lists optional tools on
+    /// demand.
+    fn defer_mcp_tools(&self) -> Option<McpToolExposure> {
+        None
+    }
+
+    /// `sessionCarriesPullRequestLinking`, read from the agent's `initialize` answer: the
+    /// session's system prompt already carries T3's pull request linking, so turns leave it out.
+    fn session_carries_pull_request_linking(&self, _initialize: &Value) -> bool {
+        false
+    }
+
+    /// `supportsImagePrompts`: the agent takes images in a prompt whatever it advertises.
+    fn supports_image_prompts(&self) -> bool {
+        false
+    }
+
+    /// Whether the flavor has `buildAttachmentPrompt` at all.
+    fn builds_attachment_prompt(&self) -> bool {
+        false
+    }
+
+    /// `buildAttachmentPrompt`: the prompt blocks for the message's attachments, in place of
+    /// the image blocks.
+    fn build_attachment_prompt(
+        &self,
+        _input: AttachmentPromptInput,
+    ) -> BoxFuture<'static, Result<Vec<Value>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// `reportsPerTurnPromptUsage`: the prompt's `usage` counts this prompt alone.
+    fn reports_per_turn_prompt_usage(&self) -> bool {
+        false
+    }
+
+    /// `geminiPromptUsage`: `inputTokens` leaves out `cachedReadTokens`, and `outputTokens`
+    /// already holds `thoughtTokens`.
+    fn gemini_prompt_usage(&self) -> bool {
+        false
+    }
+
+    /// `executedModel`: the model the agent ran the session's latest reply on, when ACP does not
+    /// say. It reads local files and runs as the turn ends, before its end is shown, as
+    /// upstream's does.
+    fn executed_model(&self, _session_id: &str) -> Option<String> {
+        None
+    }
+
+    /// `onSessionEvent`: every runtime event of the current agent, with the session's folder.
+    fn on_session_event(&self, _event: &RuntimeEvent, _cwd: &str) {}
+}
+
+/// `deferMcpTools`'s modes (`McpToolExposureMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code, reason = "Antigravity's flavor proxies its tools")]
+pub(crate) enum McpToolExposure {
+    /// `true`: optional tools are listed on demand.
+    Deferred,
+    /// `"proxy"`: a fixed core set with `tool_search` and `tool_call`, for an agent that freezes
+    /// its tools per turn.
+    DeferredProxy,
+}
+
+impl McpToolExposure {
+    /// The mode's name, as the header and the instructions carry it.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Deferred => "deferred",
+            Self::DeferredProxy => "deferred-proxy",
+        }
+    }
+}
+
+/// What `buildAttachmentPrompt` is handed.
+#[allow(
+    dead_code,
+    reason = "Antigravity's flavor builds its own attachment prompt"
+)]
+pub(crate) struct AttachmentPromptInput {
+    /// The message's text, with the attachments' paths.
+    pub text: String,
+    pub attachments: Vec<Value>,
+    pub resolve_attachment_path: AttachmentPath,
+    /// The agent's `promptCapabilities`, `Null` before it answered.
+    pub prompt_capabilities: Value,
 }
 
 /// `postSettleCommandHold`: how long a settled turn waits on a running command with nothing
