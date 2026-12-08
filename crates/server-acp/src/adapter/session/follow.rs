@@ -27,7 +27,7 @@ const BUSY_PROMPT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 /// `acpRegistryPromptFailure` for the generic flavor: the agent's own message and code when it
 /// answered with an error.
 pub(crate) fn prompt_failure(cause: &Failure) -> Value {
-    let encoded = cause.encode();
+    let encoded = cause.live();
     match cause.acp() {
         Some(AcpError::Request { code, message, .. }) => {
             let code = code.to_string();

@@ -25,6 +25,8 @@ pub(crate) struct Tagged {
     /// The schema's fields but `cause`, in its order.
     pub fields: Map<String, Value>,
     pub cause: Option<Value>,
+    /// The cause as [`Failure::live`] reads it, when it came from a failure of the adapter's.
+    pub live_cause: Option<Value>,
 }
 
 impl From<AcpError> for Failure {
@@ -45,6 +47,20 @@ impl Failure {
         match self {
             Self::Acp(error) => error.encode(),
             Self::Tagged(error) => error.encode(),
+        }
+    }
+
+    /// The error as `makeProviderFailure` reads upstream's live one: its schema's fields with its
+    /// `message`, down its causes. The wire form has no `message`, which the curated failure
+    /// text of an error such as `ProviderCompactionUnsupportedError` comes from.
+    pub(crate) fn live(&self) -> Value {
+        match self {
+            Self::Acp(error) => {
+                let mut live = error.encode();
+                live["message"] = json!(error.to_string());
+                live
+            }
+            Self::Tagged(error) => error.live(),
         }
     }
 
@@ -82,7 +98,25 @@ impl Tagged {
                 _ => Map::new(),
             },
             cause,
+            live_cause: None,
         }
+    }
+
+    /// The error with `cause` as its cause.
+    fn caused_by(mut self, cause: &Failure) -> Self {
+        self.cause = Some(cause.encode());
+        self.live_cause = Some(cause.live());
+        self
+    }
+
+    /// [`Failure::live`] of a tagged error.
+    fn live(&self) -> Value {
+        let mut live = self.encode();
+        live["message"] = json!(self.message);
+        if let Some(cause) = &self.live_cause {
+            live["cause"] = cause.clone();
+        }
+        live
     }
 
     pub(crate) fn encode(&self) -> Value {
@@ -105,8 +139,9 @@ impl Tagged {
     /// The error of an operation that starts a turn, with the `providerFailure` the bridge adds.
     pub(crate) fn into_turn_start_error(self) -> AdapterError {
         let encoded = self.encode();
+        let live = self.live();
         let provider_failure = make_provider_failure(&ProviderFailureInput {
-            cause: Some(&encoded),
+            cause: Some(&live),
             class: Some("provider_error"),
             ..ProviderFailureInput::default()
         });
@@ -182,8 +217,9 @@ pub(crate) fn open_session(
         "ProviderAdapterOpenSessionError",
         format!("Failed to open {driver} provider session {provider_session_id}."),
         fields,
-        Some(cause.encode()),
+        None,
     )
+    .caused_by(cause)
 }
 
 /// `ProviderAdapterEnsureThreadError`.
@@ -192,8 +228,9 @@ pub(crate) fn ensure_thread(driver: &str, thread_id: &str, cause: &Failure) -> T
         "ProviderAdapterEnsureThreadError",
         format!("Failed to ensure {driver} provider thread for app thread {thread_id}."),
         json!({ "driver": driver, "threadId": thread_id }),
-        Some(cause.encode()),
+        None,
     )
+    .caused_by(cause)
 }
 
 /// `ProviderAdapterResumeThreadError`.
@@ -211,8 +248,9 @@ pub(crate) fn resume_thread(
             "providerSessionId": provider_session_id,
             "providerThreadId": provider_thread_id,
         }),
-        Some(cause.encode()),
+        None,
     )
+    .caused_by(cause)
 }
 
 /// `ProviderAdapterReadThreadSnapshotError`.
@@ -221,8 +259,9 @@ pub(crate) fn read_snapshot(driver: &str, provider_thread_id: &str, cause: &Fail
         "ProviderAdapterReadThreadSnapshotError",
         format!("Failed to read {driver} provider thread snapshot {provider_thread_id}."),
         json!({ "driver": driver, "providerThreadId": provider_thread_id }),
-        Some(cause.encode()),
+        None,
     )
+    .caused_by(cause)
 }
 
 /// `ProviderAdapterRollbackThreadError`.
@@ -231,8 +270,9 @@ pub(crate) fn rollback_thread(driver: &str, provider_thread_id: &str, cause: &Fa
         "ProviderAdapterRollbackThreadError",
         format!("Failed to roll back {driver} provider thread {provider_thread_id}."),
         json!({ "driver": driver, "providerThreadId": provider_thread_id }),
-        Some(cause.encode()),
+        None,
     )
+    .caused_by(cause)
 }
 
 /// `ProviderAdapterForkThreadError`.
@@ -241,8 +281,9 @@ pub(crate) fn fork_thread(driver: &str, provider_thread_id: &str, cause: &Failur
         "ProviderAdapterForkThreadError",
         format!("Failed to fork {driver} provider thread {provider_thread_id}."),
         json!({ "driver": driver, "providerThreadId": provider_thread_id }),
-        Some(cause.encode()),
+        None,
     )
+    .caused_by(cause)
 }
 
 /// `ProviderAdapterTurnStartError`.
@@ -262,8 +303,9 @@ pub(crate) fn turn_start(
             "providerThreadId": provider_thread_id,
             "runId": run_id,
         }),
-        Some(cause.encode()),
-    );
+        None,
+    )
+    .caused_by(cause);
     if cause.refused_with_session_intact() {
         // `refusedBeforePrompt` follows `cause` in the schema.
         error.cause = None;
@@ -304,8 +346,9 @@ pub(crate) fn steer_run(
             "providerThreadId": provider_thread_id,
             "providerTurnId": provider_turn_id,
         }),
-        Some(cause.encode()),
+        None,
     )
+    .caused_by(cause)
 }
 
 /// `ProviderAdapterInterruptError`.
@@ -323,8 +366,9 @@ pub(crate) fn interrupt(
             "providerThreadId": provider_thread_id,
             "providerTurnId": provider_turn_id,
         }),
-        Some(cause.encode()),
+        None,
     )
+    .caused_by(cause)
 }
 
 /// `ProviderAdapterInterruptTimeoutError`.
@@ -355,8 +399,9 @@ pub(crate) fn runtime_request_response(driver: &str, request_id: &str, cause: &F
         "ProviderAdapterRuntimeRequestResponseError",
         format!("Failed to respond to {driver} runtime request {request_id}."),
         json!({ "driver": driver, "requestId": request_id }),
-        Some(cause.encode()),
+        None,
     )
+    .caused_by(cause)
 }
 
 #[cfg(test)]
@@ -379,6 +424,23 @@ mod tests {
             failure.message,
             "Failed to start run r on acpRegistry provider thread pt."
         );
+    }
+
+    #[test]
+    fn a_turn_start_failure_shows_the_text_of_the_error_that_refused_it() {
+        let refusal: Failure = compaction_unsupported("acpRegistry", "pt").into();
+        let error = turn_start("acpRegistry", "t", "pt", "r", &refusal).into_turn_start_error();
+        let AdapterError::Failed(failure) = error else {
+            panic!("a failure")
+        };
+        let data = failure.data.unwrap();
+        assert_eq!(
+            data["providerFailure"]["message"],
+            "This provider does not support /compact. Start a new thread to continue with a fresh context."
+        );
+        // The wire form stays the schema's, with no `message`.
+        assert!(data.get("message").is_none());
+        assert!(data["cause"].get("message").is_none());
     }
 
     #[test]
