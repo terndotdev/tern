@@ -8286,6 +8286,7 @@ name = "tern-server-provider"
 version = "0.0.0"
 dependencies = [
  "futures-util",
+ "jiff",
  "regex",
  "ring",
  "serde",
@@ -8294,6 +8295,7 @@ dependencies = [
  "tern-server-wire",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 

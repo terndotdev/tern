@@ -1,0 +1,146 @@
+//! Credentials and URL secrets out of provider failure text (`redactProviderFailureText`), and
+//! the text cut to its bound (`boundedText`).
+
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
+
+use crate::js::{SPACE_CLASS, js_trim, utf16_len, utf16_prefix};
+
+fn regex(pattern: &str) -> Regex {
+    Regex::new(&pattern.replace("{s}", SPACE_CLASS)).expect("the pattern compiles")
+}
+
+// The patterns carry JavaScript's `iu` flags: Unicode simple case folding, as `(?i)` folds, and
+// ASCII `\b`. `\w` is written `[A-Za-z0-9_]`, which `(?i)` widens to U+017F and U+212A, as
+// JavaScript's `\w` is widened under `iu`.
+static URL: LazyLock<Regex> = LazyLock::new(|| regex(r#"(?i)(?-u:\b)https?://[^{s}<>"']+"#));
+static URL_TRAILING: LazyLock<Regex> = LazyLock::new(|| regex(r"[),.;!?]+$"));
+static AUTHORIZATION: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)(?-u:\b)(Bearer|Basic)[{s}]+[^{s},;]+"));
+const CREDENTIAL_WORD: &str =
+    "(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)";
+static QUOTED_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+    regex(&format!(
+        r#"(?i)(["'][A-Za-z0-9_-]*{CREDENTIAL_WORD}["'][{{s}}]*:[{{s}}]*["'])[^"']*(["'])"#
+    ))
+});
+/// `((?<![\w-])[\w-]*<word>\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)` without its lookbehind,
+/// which [`replace_assignments`] checks.
+static ASSIGNED_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+    regex(&format!(
+        r#"(?i)([A-Za-z0-9_-]*{CREDENTIAL_WORD}(?-u:\b)[{{s}}]*[:=][{{s}}]*)(?:"[^"]*"|'[^']*'|[^{{s}},;]+)"#
+    ))
+});
+static SECRET_KEY: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?-u:\b)sk-[A-Za-z0-9_-]{16,}(?-u:\b)"));
+
+/// `[\w-]` under `iu`.
+fn is_word_or_dash(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '\u{017F}' || c == '\u{212A}'
+}
+
+/// `redactUrl`: the URL without its user, password, query and fragment, or a placeholder when
+/// it does not parse.
+fn redact_url(found: &str) -> String {
+    let trailing = URL_TRAILING.find(found).map_or("", |m| m.as_str());
+    let candidate = &found[..found.len() - trailing.len()];
+    let Ok(mut url) = url::Url::parse(candidate) else {
+        return "[REDACTED_URL]".to_owned();
+    };
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    format!("{url}{trailing}")
+}
+
+/// `replaceUnsafeControlCharacters`: control characters other than tab, line feed and carriage
+/// return as spaces.
+fn replace_unsafe_control_characters(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| match c as u32 {
+            0x00..=0x08 | 0x0B..=0x0C | 0x0E..=0x1F | 0x7F => ' ',
+            _ => c,
+        })
+        .collect()
+}
+
+/// The assignment pattern's replacements, at each match whose start no `[\w-]` precedes.
+fn replace_assignments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut at = 0;
+    while at <= text.len() {
+        let Some(captures) = ASSIGNED_CREDENTIAL.captures_at(text, at) else {
+            break;
+        };
+        let whole = captures.get(0).expect("the whole match");
+        let preceded = text[..whole.start()]
+            .chars()
+            .next_back()
+            .is_some_and(is_word_or_dash);
+        if preceded {
+            // The lookbehind fails here; JavaScript tries the next position.
+            at = whole.start()
+                + text[whole.start()..]
+                    .chars()
+                    .next()
+                    .map_or(1, char::len_utf8);
+            continue;
+        }
+        out.push_str(&text[copied..whole.start()]);
+        out.push_str(&captures[1]);
+        out.push_str("[REDACTED]");
+        copied = whole.end();
+        at = if whole.is_empty() {
+            whole.end() + 1
+        } else {
+            whole.end()
+        };
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// `redactProviderFailureText`.
+pub(super) fn redact_provider_failure_text(value: &str) -> String {
+    let text = replace_unsafe_control_characters(value);
+    let text = URL.replace_all(&text, |captures: &Captures<'_>| redact_url(&captures[0]));
+    let text = AUTHORIZATION.replace_all(&text, "${1} [REDACTED]");
+    let text = QUOTED_CREDENTIAL.replace_all(&text, "${1}[REDACTED]${2}");
+    let text = replace_assignments(&text);
+    let text = SECRET_KEY.replace_all(&text, "[REDACTED]");
+    js_trim(&text).to_owned()
+}
+
+/// `boundedText`: the redacted text, cut to `max_length` UTF-16 units with an ellipsis, never
+/// through a surrogate pair.
+pub(super) fn bounded_text(value: &str, max_length: usize) -> String {
+    let redacted = redact_provider_failure_text(value);
+    if utf16_len(&redacted) <= max_length {
+        return redacted;
+    }
+    format!(
+        "{}\u{2026}",
+        utf16_prefix(&redacted, max_length.saturating_sub(1))
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_an_assignment_only_where_its_key_starts() {
+        assert_eq!(
+            redact_provider_failure_text("api_key=a my-token: b xtoken=c"),
+            "api_key=[REDACTED] my-token: [REDACTED] xtoken=[REDACTED]"
+        );
+        assert_eq!(
+            redact_provider_failure_text("see https://a.test/x?q=1), then\u{7}"),
+            "see https://a.test/x), then"
+        );
+    }
+}
