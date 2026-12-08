@@ -23,10 +23,13 @@ pub(crate) enum TurnEnd {
 }
 
 /// What else a turn's end says (`finalizeTurn`'s options).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct FinalizeOptions {
     /// `childTurnsContinue`: the agent survived a failed turn, so its subagents go on.
     pub child_turns_continue: bool,
+    /// `threadDisposition`, when not `reusable`: a `broken` thread's next turn starts a new
+    /// session.
+    pub thread_disposition: Option<String>,
 }
 
 impl TurnEnd {
@@ -344,7 +347,10 @@ impl Session {
             retry: None,
             retry_started_at: None,
             reason: None,
-            thread_disposition: "reusable".into(),
+            thread_disposition: options
+                .thread_disposition
+                .clone()
+                .unwrap_or_else(|| "reusable".into()),
             prompt_dropped: None,
             child_turns_continue: options.child_turns_continue.then_some(true),
             retained_runtime_request_ids: None,

@@ -34,6 +34,15 @@ impl ClientHandler for Handler {
     ) -> BoxFuture<'static, Result<Value, AcpError>> {
         let session = self.session.upgrade();
         let generation = self.generation;
+        // `onIncomingRequest`: an open request pauses the prompt's inactivity watchdog.
+        if let Some(session) = &session
+            && session.flavor.prompt_inactivity_timeout().is_some()
+        {
+            let mut state = session.lock();
+            if state.generation == generation {
+                state.open_agent_requests.insert(request_id.clone());
+            }
+        }
         Box::pin(async move {
             let Some(session) = session else {
                 return std::future::pending().await;
@@ -69,6 +78,13 @@ impl ClientHandler for Handler {
 
     fn responded(&self, request_id: String, written: Result<(), AcpError>) {
         if let Some(session) = self.session.upgrade() {
+            // `closeAgentRequest`: an answered request is progress.
+            let mut state = session.lock();
+            if state.generation == self.generation && state.open_agent_requests.remove(&request_id)
+            {
+                session.note_prompt_progress(&mut state, None);
+            }
+            drop(state);
             session.acknowledge(self.generation, &request_id, written);
         }
     }

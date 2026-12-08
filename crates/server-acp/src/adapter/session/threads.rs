@@ -255,7 +255,7 @@ impl Session {
             .unwrap_or_default()
             .to_owned();
         let _permit = self.transition.lock().await;
-        let mut completed = {
+        let completed = {
             let mut state = self.lock();
             let Some(turn) = state
                 .active_turn
@@ -271,14 +271,21 @@ impl Session {
             };
             turn.interrupted = true;
             let completed = turn.completed.subscribe();
-            let settled = turn.prompt_settled && !turn.finalized;
+            // A settled soft interrupt (`preserveRuntimeOnSettledInterrupt`): the prompt ended,
+            // and a cancel would end the agent's running commands and subagents.
+            let soft = self.flavor.preserves_runtime_on_settled_interrupt()
+                && input["requestRuntimeRestart"] != true
+                && (turn.prompt_settled || turn.prompt_wire_settled);
+            let settled = (turn.prompt_settled || soft) && !turn.finalized;
             self.cancel_pending_runtime_requests(&mut state);
             if settled {
                 self.finalize_turn(&mut state, TurnEnd::Interrupted, None);
             }
-            completed
+            (completed, soft)
         };
+        let (mut completed, soft) = completed;
         let cancelled = match self.runtime() {
+            Ok(_) if soft => Ok(()),
             Ok(runtime) => runtime.cancel().await.map_err(Failure::from),
             Err(error) => Err(error),
         };

@@ -3,6 +3,7 @@
 //! hooks Antigravity or the generic path uses are ported: the ones only the dropped drivers set
 //! (`docs/bridge-to-rust.md`, "Decided") are not.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -233,6 +234,33 @@ pub(crate) trait Flavor: Send + Sync + 'static {
         false
     }
 
+    /// `promptInactivityTimeout`: a prompt the agent shows no progress on for this long is
+    /// stopped and the agent restarted.
+    fn prompt_inactivity_timeout(&self) -> Option<Duration> {
+        None
+    }
+
+    /// `runtimeHarness`: the agent's name in what tern says of it.
+    fn harness_name(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// `watchPromptOutcome`: arms a check of the prompt's real outcome, before it is sent.
+    fn watch_prompt_outcome(&self, _session_id: &str) -> Option<Arc<dyn PromptOutcomeCheck>> {
+        None
+    }
+
+    /// Whether the flavor has `watchPromptOutcome` at all.
+    fn watch_prompt_outcome_armed(&self) -> bool {
+        false
+    }
+
+    /// `preserveRuntimeOnSettledInterrupt`: Stop on a turn whose prompt ended sends no cancel,
+    /// which would end the agent's running commands.
+    fn preserves_runtime_on_settled_interrupt(&self) -> bool {
+        false
+    }
+
     /// Whether the flavor has `hasPendingReply` at all.
     fn reads_pending_reply(&self) -> bool {
         false
@@ -244,6 +272,28 @@ pub(crate) trait Flavor: Send + Sync + 'static {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CommandHold {
     pub timeout: Duration,
+}
+
+/// What a prompt that looked fine really ended as (`AcpPromptOutcomeFailure | "completed"`).
+#[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code, reason = "Antigravity's flavor checks outcomes")]
+pub(crate) enum PromptOutcome {
+    /// The agent had finished the prompt after all.
+    Completed,
+    /// A failure the clean stop or the silence hid: the agent restarts, and a `broken`
+    /// thread's next turn starts a new session.
+    Failed {
+        failure: Value,
+        thread_disposition: String,
+    },
+}
+
+/// `watchPromptOutcome`'s check, armed before the prompt is sent. It reads local files, so it
+/// is called off the session's lock.
+pub(crate) trait PromptOutcomeCheck: Send + Sync {
+    /// The prompt's real outcome, from its answer; `retired` when the watchdog stopped it.
+    /// `None` when nothing was hidden.
+    fn check(&self, result: &Value, retired: bool) -> Option<PromptOutcome>;
 }
 
 /// The generic flavor (`makeAcpRegistryAdapterV2`'s for a plain agent).

@@ -153,6 +153,8 @@ pub(crate) struct ActiveTurn {
     pub last_progress_at: Instant,
     /// `unawaitedToolCallIds`: outliving tools the agent chose not to wait for.
     pub unawaited_tool_call_ids: HashSet<String>,
+    /// `promptWireSettled`: the agent answered the prompt.
+    pub prompt_wire_settled: bool,
 }
 
 impl ActiveTurn {
@@ -323,6 +325,9 @@ pub(crate) struct State {
     /// `wakeBuffer`, `continuationRequested`, `continuationGeneration`, `lastTurnRoute`,
     /// `agentRequests` and `turnAttached`.
     pub wakes: Wakes,
+    /// `openAgentRequests`: the running agent's requests not answered yet, which pause the
+    /// prompt's inactivity watchdog.
+    pub open_agent_requests: HashSet<String>,
     /// The pipes the next runtimes run on instead of a process, in tests.
     #[cfg(test)]
     pub test_pipes: Vec<(tokio::io::DuplexStream, tokio::io::DuplexStream)>,

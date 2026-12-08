@@ -279,6 +279,7 @@ impl Session {
             reply_open: false,
             last_progress_at: tokio::time::Instant::now(),
             unawaited_tool_call_ids: HashSet::new(),
+            prompt_wire_settled: false,
         };
         self.emit(ProviderEvent::ProviderTurnUpdated {
             driver: DRIVER.into(),
