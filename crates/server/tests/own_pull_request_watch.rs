@@ -510,8 +510,7 @@ async fn differential() {
     let bridge = || bridge_command(&node, &checkout, &scratch, &env);
     let github_home = scratch.join("github-client-home");
     std::fs::create_dir(&github_home).unwrap();
-    let github =
-        || rust_source_control().then(|| fake_github_client(&github_home, &tls, &path, proxy_port));
+    let github = || Some(fake_github_client(&github_home, &tls, &path, proxy_port));
     let (mut own, own_port, own_address) =
         own_from(&upstream_base, &scratch.join("own-0"), bridge(), github()).await;
     let mut differences = Vec::new();

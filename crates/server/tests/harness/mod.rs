@@ -194,10 +194,6 @@ pub fn scratch_tools(home: &Path) -> Tools {
     tools
 }
 
-pub fn rust_source_control() -> bool {
-    std::env::var("TERN_RUST_SOURCE_CONTROL").as_deref() == Ok("1")
-}
-
 pub fn fake_github_client(
     home: &Path,
     tls: &Path,

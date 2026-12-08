@@ -4,7 +4,7 @@
 //! (`thread.pull-request-link.sync`). Settlement reads those snapshots, so a thread whose pull
 //! request merged settles (`settlement`), and the watches read them too (`pull_request_watch`).
 //!
-//! The reads run upstream's providers in the bridge (`pullRequests.read`); what to read, when, and
+//! The GitHub reads run in `tern-server-vcs`; what to read, when, and
 //! what to commit is decided here. It also links the other layers of a native stack, links a pull
 //! request an agent opened with `gh pr create`, and makes a push forget whether a watch's checks
 //! were running (`thread.pull-request-watch.checks-reopen`).

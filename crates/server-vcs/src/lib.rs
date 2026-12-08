@@ -9,9 +9,8 @@
 //! later call reads back, the remote part a `localOnly` refresh returns, and reads the rest on
 //! every call. What it leaves out is in `docs/server-orchestration.md` ("Git in own mode").
 //!
-//! The pull request in a status, `pullRequests.checks`, `git.resolvePullRequest` and the refine of
-//! a status provider ask upstream's source control providers in the bridge
-//! ([`SourceControl`]).
+//! [`SourceControl`] reads GitHub for branch status, checks, explicit pull request
+//! references and provider discovery.
 
 mod checkout;
 pub mod checkpoints;
@@ -156,18 +155,12 @@ impl Vcs {
             return Ok(status::merge(&local, None));
         }
         let remote = match self.source_control.remote_status(cwd, remote.details) {
-            Some(Exit::Success(value)) => match status::Remote::from_wire(&value) {
-                Some(found) => found,
-                // `GitWorkflowService.remoteStatus` found no repository since.
-                None if value.is_null() => {
-                    self.forget(cwd);
-                    return Ok(status::merge(&local, None));
-                }
-                None => remote.remote,
-            },
-            Some(Exit::Failure(error)) => return Err(Fail::Git(error)),
-            // No bridge, or one that could not answer: no source control CLI answered.
-            Some(Exit::Invalid) | None => remote.remote,
+            Some(value) if value.is_null() => {
+                self.forget(cwd);
+                return Ok(status::merge(&local, None));
+            }
+            Some(value) => status::Remote::from_wire(&value).unwrap_or(remote.remote),
+            None => remote.remote,
         };
         let value = status::merge(&local, Some(&remote));
         self.remotes
@@ -181,53 +174,45 @@ impl Vcs {
     /// `GitManager.resolveHostingProvider` refines it.
     fn local(&self, cwd: &str) -> git::Result<status::Local> {
         let mut local = status::local(cwd)?;
-        if let (Some(provider), Some((remote_name, remote_url))) =
-            (&local.provider, &local.provider_remote)
+        if let (Some(provider), Some((_, remote_url))) = (&local.provider, &local.provider_remote)
             && provider.get("kind").and_then(Value::as_str) == Some("unknown")
-            && let Some(refined) =
-                self.source_control
-                    .refine_provider(cwd, provider, remote_name, remote_url)
+            && let Some(refined) = self.source_control.refine_provider(provider, remote_url)
         {
             local.provider = Some(refined);
         }
         Ok(local)
     }
 
-    /// `pullRequests.checks`, answered by upstream's `PullRequestService` in the bridge.
+    /// Read the checks on the requested GitHub pull request.
     pub async fn checks(&self, payload: Option<Value>) -> Answer {
-        if let Some(answer) = self
-            .source_control
-            .github_checks(self.db.clone(), payload.clone())
+        self.source_control
+            .github_checks(self.db.clone(), payload)
             .await
-        {
-            return answer;
-        }
-        let detail = "tern-server reads pull request checks through the provider bridge, which is not running.";
-        self.through_bridge("pullRequests.checks", payload, || {
-            json!({ "_tag": "PullRequestOperationError", "operation": "checks", "detail": detail })
-        })
-        .await
+            .unwrap_or_else(|| {
+                Answer::Exit(Err(json!({
+                    "_tag": "PullRequestOperationError", "operation": "checks",
+                    "detail": "GitHub reads are unavailable.",
+                })))
+            })
     }
 
-    /// `git.resolvePullRequest`, answered by upstream's `GitWorkflowService` in the bridge.
+    /// Resolve a pull request number or URL from a local Git repository.
     pub async fn resolve_pull_request(&self, payload: Option<Value>) -> Answer {
-        if let Some(answer) = self.source_control.github_resolve(payload.clone()).await {
-            return answer;
-        }
         let cwd = payload
             .as_ref()
-            .and_then(|payload| payload.get("cwd"))
-            .and_then(Value::as_str)
+            .and_then(|input| input["cwd"].as_str())
             .unwrap_or_default()
             .to_owned();
-        self.through_bridge("git.resolvePullRequest", payload, || {
-            refusal(
-                "GitWorkflowService.resolvePullRequest",
-                &cwd,
-                "pull requests without the provider bridge",
-            )
-        })
-        .await
+        self.source_control
+            .github_resolve(payload)
+            .await
+            .unwrap_or_else(|| {
+                Answer::Exit(Err(refusal(
+                    "GitWorkflowService.resolvePullRequest",
+                    &cwd,
+                    "pull requests without GitHub credentials",
+                )))
+            })
     }
 
     /// `git.runStackedAction` when no bridge runs it: refused with a `GitCommandError` that says

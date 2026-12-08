@@ -5,7 +5,7 @@
 //! `thread.pull-request-watch.sync`, which queues the wake as the agent's message
 //! (`watches`). A pass holds its wakes back and sends each thread one for everything it found.
 //!
-//! The reads run upstream's providers in the bridge (`pullRequests.read`). Left out: the host
+//! The GitHub reads run in `tern-server-vcs`. Left out: the host
 //! change feeds (`pullRequests.changes`, which only a GitHub app sign-in on github.com streams),
 //! so a watch hears of a change at the next sweep, and the read cache's invalidation, which the
 //! bridge keeps off.

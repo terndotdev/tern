@@ -1,14 +1,5 @@
-// Upstream's source control providers (GitHub through `gh`, GitLab through
-// `glab`, Forgejo through its signed-in login, and the rest), with the parts of
-// upstream's server that read pull requests through them: `GitManager`'s
-// status lookup and `resolvePullRequest`, `GitWorkflowService`, and
-// `PullRequestService`'s checks. The layer graph follows `server.ts` in
-// upstream's server. It runs in its own runtime, built on the first request,
-// so a bridge that only runs turns never loads it.
-//
-// It also runs the Git actions (`git.runStackedAction` and
-// `git.preparePullRequestThread`) as `ws.ts` runs them, with the link to the
-// thread and the pull request refresh after a push.
+// Git actions and pull request links, run as upstream's websocket handlers
+// run them. The runtime starts lazily on the first request.
 //
 // What it does not get from upstream's server: settings come from Rust (the
 // feed), with secret references resolved by upstream's secret providers,
@@ -25,20 +16,15 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
+  isSecretReference,
   OrchestrationProjectShell,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
   ProjectId,
-  PullRequestActivity,
-  PullRequestDetail,
-  PullRequestStack,
-  PullRequestSummary,
-  PullRequestThreadCommentsResult,
   RepositoryIdentity,
   ThreadId,
   ThreadLinkedPullRequest,
   ThreadPullRequestLink,
-  VcsStatusRemoteResult,
   WsRpcGroup,
 } from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
@@ -47,7 +33,6 @@ import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
-import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -80,6 +65,7 @@ import * as PullRequestProviderRegistry from "#upstream/apps/server/src/pullRequ
 import * as PullRequestReadCache from "#upstream/apps/server/src/pullRequest/PullRequestReadCache.ts";
 import * as PullRequestService from "#upstream/apps/server/src/pullRequest/PullRequestService.ts";
 import * as SecretResolver from "#upstream/apps/server/src/secrets/SecretResolver.ts";
+import { requireSettingsSecret } from "#upstream/apps/server/src/secrets/settingsSecretValue.ts";
 import * as ServerSettings from "#upstream/apps/server/src/serverSettings.ts";
 import * as BuiltInDrivers from "#upstream/apps/server/src/sourceControl/builtInDrivers.ts";
 import { BUILT_IN_SOURCE_CONTROL_DRIVER_LIST } from "#upstream/apps/server/src/sourceControl/sourceControlDefinitions.ts";
@@ -495,12 +481,6 @@ export const answerRpc = <A, E, R>(
   );
 };
 
-const decodeIdentity = Schema.decodeUnknownEffect(Schema.toCodecJson(RepositoryIdentity));
-const encodeIdentity = Schema.encodeUnknownEffect(Schema.toCodecJson(RepositoryIdentity));
-const encodeRemote = Schema.encodeUnknownEffect(
-  Schema.toCodecJson(Schema.NullOr(VcsStatusRemoteResult)),
-);
-
 const invalid = (method: string) => (error: unknown) =>
   new RpcError(ErrorCode.invalidParams, `${method}: ${String(error)}`);
 
@@ -509,58 +489,20 @@ export const sourceControlMethods: Record<
   string,
   (fields: Record<string, unknown>) => Effect.Effect<unknown, unknown, any>
 > = {
-  // `vcs.refreshStatus`'s remote part, from the details Rust read without fetching again.
-  "sourceControl.remoteStatus": (fields) =>
+  // A saved credential may reference a secret provider the bridge still hosts.
+  // Resolve only the configured reference for the requested host.
+  "settings.resolveGitHubToken": (fields) =>
     Effect.gen(function* () {
-      const workflow = yield* GitWorkflowService.GitWorkflowService;
-      const remote = yield* Effect.exit(
-        workflow.remoteStatus(
-          { cwd: String(fields.cwd) },
-          {
-            refreshUpstream: false,
-            statusDetails: fields.details as GitVcsDriver.GitRemoteStatusDetails,
-          },
-        ),
-      );
-      if (Exit.isSuccess(remote)) return { exit: "success", value: yield* encodeRemote(remote.value) };
-      const error = Exit.findErrorOption(remote);
-      if (Option.isNone(error)) return yield* Effect.failCause(remote.cause);
-      const { errorSchema } = rpc("vcs.refreshStatus");
-      return {
-        exit: "failure",
-        error: yield* Schema.encodeUnknownEffect(Schema.toCodecJson(errorSchema))(error.value),
-      };
-    }),
-  // The provider of a remote no definition claims, as `GitManager.resolveHostingProvider` reads it.
-  "sourceControl.resolveContext": (fields) =>
-    Effect.gen(function* () {
-      const registry = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
-      const handle = yield* registry
-        .resolveHandle({ cwd: String(fields.cwd), context: fields.context as never })
-        .pipe(Effect.orElseSucceed(() => null));
-      return handle?.context ?? null;
-    }),
-  "repositoryIdentity.refine": (fields) =>
-    decodeIdentity(fields.identity).pipe(
-      Effect.mapError(invalid("repositoryIdentity.refine")),
-      Effect.flatMap((identity) =>
-        refineIdentity(identity).pipe(Effect.orElseSucceed(() => identity)),
-      ),
-      Effect.flatMap(encodeIdentity),
-    ),
-  "pullRequests.checks": (fields) =>
-    Effect.gen(function* () {
-      const pullRequests = yield* PullRequestService.PullRequestService;
-      return yield* answerRpc("pullRequests.checks", fields.payload, (input) =>
-        pullRequests.withRoutingCredential(input, pullRequests.checks(input)),
-      );
-    }),
-  "git.resolvePullRequest": (fields) =>
-    Effect.gen(function* () {
-      const workflow = yield* GitWorkflowService.GitWorkflowService;
-      return yield* answerRpc("git.resolvePullRequest", fields.payload, (input) =>
-        workflow.resolvePullRequest(input),
-      );
+      const host = fields.host;
+      if (typeof host !== "string" || !/^[a-z0-9.-]+(?::[0-9]{1,5})?$/.test(host)) return null;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const github = (yield* settings.getSettings).sourceControlHosts["github"];
+      const tokens = github?.tokens;
+      if (tokens === null || typeof tokens !== "object" || !Object.hasOwn(tokens, host)) return null;
+      const reference = (tokens as Record<string, unknown>)[host];
+      if (!isSecretReference(reference)) return null;
+      const resolver = yield* SecretResolverCore.SecretResolver;
+      return yield* requireSettingsSecret(resolver, reference).pipe(Effect.orElseSucceed(() => null));
     }),
   // Rust checks a local checkout is idle first (`assertCheckoutIdle`), and has no status to refresh.
   "git.preparePullRequestThread": (fields) =>
@@ -570,89 +512,11 @@ export const sourceControlMethods: Record<
         workflow.preparePullRequestThread(input),
       );
     }),
-  "pullRequests.read": (fields) => readPullRequest(fields),
   "threadPullRequests.link": (fields) =>
     linkPullRequest(fields).pipe(Effect.mapError(invalid("threadPullRequests.link"))),
   "threadPullRequests.unlink": (fields) =>
     unlinkPullRequest(fields).pipe(Effect.mapError(invalid("threadPullRequests.unlink"))),
 };
-
-const encodeRead = {
-  summary: Schema.encodeUnknownEffect(Schema.toCodecJson(PullRequestSummary)),
-  detail: Schema.encodeUnknownEffect(Schema.toCodecJson(PullRequestDetail)),
-  activity: Schema.encodeUnknownEffect(Schema.toCodecJson(PullRequestActivity)),
-  threadComments: Schema.encodeUnknownEffect(Schema.toCodecJson(PullRequestThreadCommentsResult)),
-  stack: Schema.encodeUnknownEffect(Schema.toCodecJson(Schema.NullOr(PullRequestStack))),
-};
-
-/** The reason and lift time of a rate limit anywhere in `error`'s causes (`rateLimitRetryAt`). */
-const rateLimitRetryAt = (error: unknown): number | undefined => {
-  let current: unknown = error;
-  while (current instanceof Error) {
-    const provider = current as { _tag?: unknown; reason?: unknown; retryAt?: unknown };
-    if (provider._tag === "PullRequestProviderError" && provider.reason === "rate-limited") {
-      return typeof provider.retryAt === "number" ? provider.retryAt : undefined;
-    }
-    current = (current as { cause?: unknown }).cause;
-  }
-  return undefined;
-};
-
-/**
- * One of `PullRequestService`'s reads, which the pull request reactors in Rust make
- * (`threads::pull_request_sync`, `threads::pull_request_watch`): its value encoded with the
- * contract's schema, or the failure's tag, reasons and message, which is all they act on.
- */
-const readPullRequest = Effect.fn("tern.readPullRequest")(function* (fields: Record<string, unknown>) {
-  const pullRequests = yield* PullRequestService.PullRequestService;
-  const input = fields.input as never;
-  const options = (fields.options ?? undefined) as never;
-  const method = String(fields.method);
-  const read: Effect.Effect<unknown, unknown> = (() => {
-    switch (method) {
-      case "summary":
-        return pullRequests.summary(input, options).pipe(Effect.flatMap(encodeRead.summary));
-      case "detail":
-        return pullRequests.detail(input).pipe(Effect.flatMap(encodeRead.detail));
-      case "activity":
-        return pullRequests.activity(input).pipe(Effect.flatMap(encodeRead.activity));
-      case "threadComments":
-        return pullRequests.threadComments(input).pipe(Effect.flatMap(encodeRead.threadComments));
-      case "stack":
-        return pullRequests.stack(input, options).pipe(Effect.flatMap(encodeRead.stack));
-      case "watchFingerprint":
-        return pullRequests.watchFingerprint(input);
-      case "batchesReads":
-        return pullRequests.batchesReads(input);
-      default:
-        return Effect.fail(new RpcError(ErrorCode.invalidParams, `pullRequests.read: no read ${method}`));
-    }
-  })();
-  const exit = yield* Effect.exit(read);
-  if (Exit.isSuccess(exit)) return { exit: "success", value: exit.value ?? null };
-  const error = Exit.findErrorOption(exit);
-  if (Option.isNone(error)) return yield* Effect.failCause(exit.cause as Cause.Cause<never>);
-  const failure = error.value as {
-    _tag?: string;
-    reason?: string;
-    message?: string;
-    cause?: { _tag?: string; reason?: string };
-  };
-  if (failure instanceof RpcError) return yield* Effect.fail(failure);
-  return {
-    exit: "failure",
-    error: {
-      _tag: failure._tag ?? "",
-      ...(failure.reason === undefined ? {} : { reason: failure.reason }),
-      ...(failure._tag === "PullRequestOperationError" &&
-      failure.cause?._tag === "PullRequestProviderError"
-        ? { providerReason: failure.cause.reason }
-        : {}),
-      ...(rateLimitRetryAt(failure) === undefined ? {} : { retryAt: rateLimitRetryAt(failure) }),
-      message: String(failure.message ?? failure),
-    },
-  };
-});
 
 const decodeLinks = Schema.decodeUnknownEffect(Schema.toCodecJson(Schema.Array(ThreadPullRequestLink)));
 const encodeLinks = Schema.encodeUnknownEffect(Schema.toCodecJson(Schema.Array(ThreadPullRequestLink)));

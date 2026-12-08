@@ -435,7 +435,7 @@ async fn differential() {
         upstream.port, upstream.token
     );
     let (own, own_address) = start_own(&scratch.join("own")).await;
-    if rust_source_control() {
+    {
         use hyper_util::client::proxy::matcher::Matcher;
         use tern_server::own::source_control::github::{Client, Credentials, Http, load_roots};
 

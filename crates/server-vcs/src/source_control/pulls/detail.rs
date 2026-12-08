@@ -11,7 +11,8 @@ use super::super::github::Error;
 use super::super::repository::{Reads, Repository};
 use super::{checks::read_core, state};
 
-const SUMMARY: &str = "query PullRequestSummary($owner:String!,$name:String!,$number:Int!){
+const SUMMARY: &str =
+    "query PullRequestSummary($owner:String!,$name:String!,$number:Int!,$stacks:Boolean!){
     repository(owner:$owner name:$name){
         pullRequest(number:$number){
             number title url state isDraft mergeable reviewDecision additions deletions changedFiles
@@ -19,16 +20,19 @@ const SUMMARY: &str = "query PullRequestSummary($owner:String!,$name:String!,$nu
             author { __typename login avatarUrl ... on User { name } }
             latestReviews(first:20){nodes{state isMinimized author{login}}}
             commits(last:1){nodes{commit{statusCheckRollup{state}}}}
+            stack @include(if:$stacks){number size baseRefName}
+            stackEntry @include(if:$stacks){position}
         }
     }
 }";
 
 impl Reads {
-    pub(in crate::source_control) async fn watch_detail(
+    pub(in crate::source_control) async fn read_pull_request(
         &self,
         db: &Arc<Database>,
         method: &str,
         input: Value,
+        options: Value,
     ) -> Result<Value, ReadFailure> {
         let project = input["projectId"].as_str().ok_or_else(invalid_ref)?;
         let repository = input["repository"].as_str().ok_or_else(invalid_ref)?;
@@ -49,10 +53,17 @@ impl Reads {
                     .to_owned(),
                 ..ReadFailure::default()
             })?;
-        let result = if method == "summary" {
-            self.summary(project, &repo, number).await
-        } else {
-            self.detail(db, project, &repo, number).await
+        let result = match method {
+            "summary" => self.summary(project, &repo, number).await,
+            "detail" => self.detail(db, project, &repo, number).await,
+            "watchFingerprint" => self.watch_fingerprint(&repo, number).await,
+            "stack" => {
+                self.stack(&repo, number, options["includeDetails"] != false)
+                    .await
+            }
+            "activity" => self.activity(&repo, number).await,
+            "threadComments" => self.thread_comments(&repo, number, &input).await,
+            _ => Err(Error::InvalidRequest),
         };
         result.map_err(read_failure)
     }
@@ -66,6 +77,7 @@ impl Reads {
                 SUMMARY,
                 json!({
                     "owner": repo.owner, "name": repo.name, "number": number,
+                    "stacks": repo.host.as_str() == "github.com",
                 }),
             )
             .await?;
@@ -84,6 +96,19 @@ impl Reads {
                 _ => None,
             }
         );
+        if let Some(stack) = row.get("stack") {
+            summary["stack"] = match (
+                stack.get("number"),
+                stack.get("size"),
+                stack.get("baseRefName"),
+                row["stackEntry"].get("position"),
+            ) {
+                (Some(number), Some(size), Some(base), Some(position)) => {
+                    json!({"number": number, "size": size, "base": base, "position": position})
+                }
+                _ => Value::Null,
+            };
+        }
         Ok(summary)
     }
 
@@ -221,7 +246,7 @@ fn timestamp(value: &Value) -> Option<String> {
     Some(format!("{time:.3}"))
 }
 
-fn rows(value: &Value) -> impl Iterator<Item = &Value> {
+pub(super) fn rows(value: &Value) -> impl Iterator<Item = &Value> {
     value["nodes"]
         .as_array()
         .into_iter()
@@ -229,14 +254,14 @@ fn rows(value: &Value) -> impl Iterator<Item = &Value> {
         .filter(|item| item.is_object())
 }
 
-fn text<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
+pub(super) fn text<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
     value[name]
         .as_str()
         .map(str::trim)
         .filter(|text| !text.is_empty())
 }
 
-fn actor(value: &Value) -> Value {
+pub(super) fn actor(value: &Value) -> Value {
     text(value, "login").map_or(Value::Null, |login| {
         let mut actor = json!({ "login": login, "name": text(value, "name"), "avatarUrl": text(value, "avatarUrl") });
         if value["__typename"] == "Bot" {

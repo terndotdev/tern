@@ -1,11 +1,4 @@
-//! Upstream's source control providers, which run in the provider bridge
-//! (`bridge/src/sourceControl.ts`): the pull request in a Git status, `pullRequests.checks`,
-//! `git.resolvePullRequest`, and the refine of a repository identity or status provider on a host
-//! no definition claims. Why they run there and not in Rust is in
-//! `docs/server-orchestration.md` ("Source control in own mode").
-//!
-//! Own mode started without a bridge has none to ask, and answers as upstream does when no
-//! source control CLI answers.
+//! Native GitHub reads and the remaining Git actions and PR links in the bridge.
 
 pub mod github;
 mod process;
@@ -45,25 +38,41 @@ impl SourceControl {
         let _ = self.bridge.set((bridge, Handle::current()));
     }
 
-    /// Install the opt-in Rust reads using the runtime that owns their connections.
+    /// Install GitHub reads using the runtime that owns their connections.
     pub fn enable_github(&self, client: github::Client) {
         let _ = self
             .github
             .set((Arc::new(repository::Reads::new(client)), Handle::current()));
     }
 
-    pub fn enable_github_from_environment(&self) -> Result<(), github::Error> {
-        if self.github.get().is_none()
-            && std::env::var("TERN_RUST_SOURCE_CONTROL").as_deref() == Ok("1")
-        {
+    pub fn enable_github_from_environment(
+        self: &Arc<Self>,
+        settings: Arc<tern_server_store::settings::Settings>,
+    ) -> Result<(), github::Error> {
+        if self.github.get().is_none() {
             let http = github::Http::new(
                 github::load_roots(None)?,
                 hyper_util::client::proxy::matcher::Matcher::from_env(),
             );
-            self.enable_github(github::Client::new(
-                http,
-                github::Credentials::from_environment(),
-            ));
+            let source_control = Arc::downgrade(self);
+            let credentials = github::Credentials::from_environment().with_settings(
+                settings,
+                Arc::new(move |host| {
+                    let source_control = source_control.clone();
+                    Box::pin(async move {
+                        let source_control = source_control.upgrade()?;
+                        let reply = source_control
+                            .request(
+                                "settings.resolveGitHubToken",
+                                json!({"host": host.as_str()}),
+                            )
+                            .await?
+                            .ok()?;
+                        reply.as_str().map(str::to_owned)
+                    })
+                }),
+            );
+            self.enable_github(github::Client::new(http, credentials));
         }
         Ok(())
     }
@@ -129,8 +138,7 @@ impl SourceControl {
         Some(github.resolve_pr(input).await)
     }
 
-    /// Runs upstream's handler for `method` on `payload` (`pullRequests.checks`,
-    /// `git.resolvePullRequest`); `None` without a bridge.
+    /// Runs a remaining Git action in the bridge. Returns `None` without a bridge.
     pub async fn rpc(&self, method: &str, payload: Option<Value>) -> Option<Result<Exit, String>> {
         let answer = self
             .request(method, json!({ "payload": payload.unwrap_or(Value::Null) }))
@@ -148,81 +156,25 @@ impl SourceControl {
         })
     }
 
-    /// `sourceControl.remoteStatus`: the remote part of a status from the details Rust read.
-    /// `None` without a bridge or when it could not answer, which is logged.
-    pub fn remote_status(&self, cwd: &str, details: Value) -> Option<Exit> {
-        if self.github.get().is_some() {
-            let cwd = cwd.to_owned();
-            return self.github_blocking(move |github| async move {
-                Exit::Success(github.remote_status(&cwd, details).await)
-            });
-        }
-        let answer = self.request_blocking(
-            "sourceControl.remoteStatus",
-            json!({ "cwd": cwd, "details": details }),
-        )?;
-        match answer.map(exit) {
-            Ok(Some(exit)) => Some(exit),
-            Ok(None) => None,
-            Err(error) => {
-                tracing::warn!(%error, "the bridge did not look the pull request up");
-                None
-            }
-        }
+    /// Enrich the local Git status with the current branch's pull request.
+    pub fn remote_status(&self, cwd: &str, details: Value) -> Option<Value> {
+        let cwd = cwd.to_owned();
+        self.github_blocking(move |github| async move { github.remote_status(&cwd, details).await })
     }
 
-    /// `sourceControl.resolveContext`: the provider the source control registry finds for a
-    /// remote no definition claims, or `None` when none claims it or the bridge is not there.
-    pub fn refine_provider(
-        &self,
-        cwd: &str,
-        provider: &Value,
-        remote_name: &str,
-        remote_url: &str,
-    ) -> Option<Value> {
-        if self.github.get().is_some() {
-            let (provider, remote_url) = (provider.clone(), remote_url.to_owned());
-            return self
-                .github_blocking(move |github| async move {
-                    github.refine_provider(&provider, &remote_url).await
-                })
-                .flatten();
-        }
-        let context =
-            json!({ "provider": provider, "remoteName": remote_name, "remoteUrl": remote_url });
-        match self.request_blocking(
-            "sourceControl.resolveContext",
-            json!({ "cwd": cwd, "context": context }),
-        )? {
-            Ok(context) => context
-                .get("provider")
-                .filter(|provider| provider.is_object())
-                .cloned(),
-            Err(error) => {
-                tracing::warn!(%error, "the bridge did not refine a status provider");
-                None
-            }
-        }
+    /// Check whether the GitHub CLI claims a host that static definitions did not identify.
+    pub fn refine_provider(&self, provider: &Value, remote_url: &str) -> Option<Value> {
+        let (provider, remote_url) = (provider.clone(), remote_url.to_owned());
+        self.github_blocking(move |github| async move {
+            github.refine_provider(&provider, &remote_url).await
+        })
+        .flatten()
     }
 
-    /// `repositoryIdentity.refine`: the identity after the providers' refine, as
-    /// `layerRepositoryIdentityResolver` runs it, or `None` when the bridge could not answer,
-    /// where upstream keeps the identity as it was.
+    /// Refine a repository identity using the GitHub CLI's known hosts.
     pub fn refine_identity(&self, identity: &Value) -> Option<Value> {
-        if self.github.get().is_some() {
-            let identity = identity.clone();
-            return self.github_blocking(move |github| async move {
-                github.refine_identity(identity).await
-            });
-        }
-        match self.request_blocking("repositoryIdentity.refine", json!({ "identity": identity }))? {
-            Ok(identity) if identity.is_object() => Some(identity),
-            Ok(_) => None,
-            Err(error) => {
-                tracing::warn!(%error, "the bridge did not refine a repository identity");
-                None
-            }
-        }
+        let identity = identity.clone();
+        self.github_blocking(move |github| async move { github.refine_identity(identity).await })
     }
 }
 
@@ -241,19 +193,8 @@ pub struct ReadFailure {
     pub message: String,
 }
 
-impl ReadFailure {
-    fn transport(message: String) -> Self {
-        Self {
-            message,
-            ..Self::default()
-        }
-    }
-}
-
 impl SourceControl {
-    /// One of `PullRequestService`'s reads (`summary`, `detail`, `activity`, `threadComments`,
-    /// `stack`, `watchFingerprint`, `batchesReads`) in the bridge (`pullRequests.read`); `None`
-    /// without a bridge.
+    /// Read a GitHub pull request through Rust for the watch and sync reactors.
     pub async fn read_pull_request(
         &self,
         db: &Arc<tern_server_store::db::Database>,
@@ -261,33 +202,8 @@ impl SourceControl {
         input: Value,
         options: Value,
     ) -> Option<Result<Value, ReadFailure>> {
-        if let Some((github, _)) = self.github.get()
-            && matches!(method, "summary" | "detail")
-        {
-            return Some(github.watch_detail(db, method, input).await);
-        }
-        let answer = self
-            .request(
-                "pullRequests.read",
-                json!({ "method": method, "input": input, "options": options }),
-            )
-            .await?;
-        Some(match answer {
-            Ok(answer) => match exit(answer) {
-                Some(Exit::Success(value)) => Ok(value),
-                Some(Exit::Failure(error)) => Err(ReadFailure {
-                    tag: error["_tag"].as_str().unwrap_or_default().to_owned(),
-                    reason: error["reason"].as_str().map(str::to_owned),
-                    provider_reason: error["providerReason"].as_str().map(str::to_owned),
-                    retry_at: error["retryAt"].as_f64(),
-                    message: error["message"].as_str().unwrap_or_default().to_owned(),
-                }),
-                _ => Err(ReadFailure::transport(format!(
-                    "pullRequests.read {method}: the bridge answered oddly"
-                ))),
-            },
-            Err(error) => Err(ReadFailure::transport(error.to_string())),
-        })
+        let (github, _) = self.github.get()?;
+        Some(github.read_pull_request(db, method, input, options).await)
     }
 }
 
