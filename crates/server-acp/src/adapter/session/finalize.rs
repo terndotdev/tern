@@ -353,6 +353,7 @@ impl Session {
         let _ = turn.completed.send(true);
         if settled == TurnEnd::Completed {
             self.detach_unawaited_tools(state, turn);
+            self.offer_after_turn(state);
         }
     }
 

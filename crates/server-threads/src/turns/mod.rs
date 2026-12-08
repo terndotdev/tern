@@ -56,6 +56,7 @@ use crate::db::Database;
 use crate::reads::Viewers;
 use crate::settings::Settings;
 use tern_server_bridge::{self as bridge, Bridge, RpcError};
+use tern_server_provider::event::OfferGuard;
 use tern_server_provider::{AdapterError, ProviderAdapter, Registry, SessionEvent, SessionRuntime};
 use tern_server_terminals::manager::{CloseInput, TerminalManager};
 use tern_server_terminals::ports::AgentGuard;
@@ -157,7 +158,7 @@ pub type EffectsRunner = Box<dyn Fn(&str) + Send + Sync>;
 pub type CommandSender = Box<dyn Fn(Value) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// Takes a continuation a provider offered (`continuation.offer`).
-pub type ContinuationHandler = Box<dyn Fn(&Value) + Send + Sync>;
+pub type ContinuationHandler = Box<dyn Fn(&Value, Option<OfferGuard>) + Send + Sync>;
 
 /// What runs turns: the adapters, the sessions they hold and the commit batcher.
 pub struct Turns {
@@ -329,7 +330,13 @@ impl Turns {
         let (session_id, event) = match event {
             SessionEvent::ContinuationOffer(params) => {
                 if let Some(handle) = self.continuations.get() {
-                    handle(&params);
+                    handle(&params, None);
+                }
+                return;
+            }
+            SessionEvent::GuardedContinuationOffer { request, guard } => {
+                if let Some(handle) = self.continuations.get() {
+                    handle(&json!({ "request": request, "guarded": true }), Some(guard));
                 }
                 return;
             }

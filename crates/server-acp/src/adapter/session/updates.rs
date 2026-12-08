@@ -21,7 +21,7 @@ use crate::model::{
 use crate::policy::{acp_changed_paths_of_tool_call, merge_acp_changed_paths};
 
 /// `acpRootSessionUpdateIngestsOutput`: an update that shows the agent's reply going on.
-fn root_update_ingests_output(notification: &Value) -> bool {
+pub(crate) fn root_update_ingests_output(notification: &Value) -> bool {
     let update = &notification["update"];
     let shows = |content: &Value| {
         acp_content_block_display_text(content).is_some_and(|text| !text.is_empty())
@@ -54,6 +54,10 @@ fn root_update_ingests_output(notification: &Value) -> bool {
 }
 
 /// `acpIsMonitorChatter`.
+pub(crate) fn is_monitor_chatter(text: &str) -> bool {
+    MONITOR_CHATTER.is_match(text)
+}
+
 static MONITOR_CHATTER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)^\s*(?:<monitor-event\s|Monitor\s+["']?[0-9a-f-]{8,}["']?\s+ended)"#)
         .expect("the pattern compiles")
@@ -100,12 +104,13 @@ impl Session {
     }
 
     /// `handleSessionUpdate`.
-    fn handle_session_update(&self, state: &mut State, notification: &Value) {
+    pub(crate) fn handle_session_update(&self, state: &mut State, notification: &Value) {
         self.note_prompt_progress(state, Some(notification));
         if self.project_agent_terminal_update(state, notification) {
             return;
         }
-        if self.project_detached_unawaited_tool(state, notification) {
+        if state.active_turn.is_some() && self.project_detached_unawaited_tool(state, notification)
+        {
             return;
         }
         let session_id = notification["sessionId"].as_str().unwrap_or_default();
@@ -121,17 +126,20 @@ impl Session {
                 turn.reply_open = true;
             }
         }
+        // A reply can end before its continuation run starts; the run replays its end too.
+        if self.flavor.reply_ends_with_usage_update()
+            && kind == "usage_update"
+            && state.active_turn.is_none()
+            && !state.wakes.buffer.is_empty()
+        {
+            state.wakes.buffer.push(notification.clone());
+        }
         if kind == "usage_update" || kind == "session_info_update" {
             self.record_thread_state(state, notification);
             return;
         }
         let Some(turn) = state.active_turn.as_mut() else {
-            // An end a carried-over subagent reports between turns; nothing is buffered for a
-            // wake yet, so it is not history either.
-            if self.carryover_subagent_ends(state, notification) {
-                return;
-            }
-            self.record_loaded_history(state, notification);
+            self.handle_update_between_turns(state, notification);
             return;
         };
         if turn.finalized {

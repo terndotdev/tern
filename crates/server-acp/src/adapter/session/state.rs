@@ -10,6 +10,7 @@ use tokio::time::Instant;
 use super::deferred::DetachedTools;
 use super::finalize::TurnEnd;
 use super::subagents::{Carryover, SubagentKey, Subagents, TurnSubagents};
+use super::wakes::Wakes;
 use crate::model::{AcpAgentTerminalState, AcpToolCallState, AcpUnreadToolCalls};
 use crate::policy::AcpClientPolicyGrants;
 use crate::rpc::AcpError;
@@ -319,6 +320,9 @@ pub(crate) struct State {
     /// `detachedUnawaitedTools`: outliving tools a completed turn did not wait for, with the
     /// turn that shows them.
     pub detached_tools: DetachedTools,
+    /// `wakeBuffer`, `continuationRequested`, `continuationGeneration`, `lastTurnRoute`,
+    /// `agentRequests` and `turnAttached`.
+    pub wakes: Wakes,
     /// The pipes the next runtimes run on instead of a process, in tests.
     #[cfg(test)]
     pub test_pipes: Vec<(tokio::io::DuplexStream, tokio::io::DuplexStream)>,

@@ -314,6 +314,7 @@ impl Session {
                 return;
             }
             state.closed = true;
+            self.close_wakes(&mut state);
             self.stop_all_transcript_followers(&mut state);
             if let Some(turn) = state.active_turn.as_mut()
                 && !turn.finalized

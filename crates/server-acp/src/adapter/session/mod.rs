@@ -7,6 +7,7 @@
 //! - [`prompt`]: the prompt a turn sends (`resolvePromptParts`).
 //! - [`follow`]: the prompt's answer (`followPrompt`).
 //! - [`finalize`]: `finalizeTurn` and the items a turn's end settles.
+//! - [`wakes`]: what the agent says between turns, and the continuation runs it is offered.
 //! - [`deferred`]: a turn its prompt left with work running, completed once things are quiet.
 //! - [`text`]: the turn's text streams.
 //! - [`tools`]: tool calls and notices (`emitTool`, `emitNotice`).
@@ -43,6 +44,7 @@ mod threads;
 mod tools;
 mod turn;
 mod updates;
+mod wakes;
 
 #[cfg(test)]
 mod tests;
@@ -59,10 +61,13 @@ mod subagent_tests;
 #[cfg(test)]
 mod deferred_tests;
 
+#[cfg(test)]
+mod wake_tests;
+
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use serde_json::{Map, Value, json};
-use tern_server_provider::event::{ProviderEvent, SessionEvent};
+use tern_server_provider::event::{OfferGuard, ProviderEvent, SessionEvent};
 use tern_server_provider::{EventSink, ids};
 use tern_server_wire::uri::encode_uri_component;
 use tokio::sync::mpsc;
@@ -101,9 +106,15 @@ pub(crate) struct Session {
     state: Mutex<State>,
     /// `runtimeTransitionPermit`.
     pub transition: tokio::sync::Mutex<()>,
-    events: mpsc::UnboundedSender<Value>,
+    events: mpsc::UnboundedSender<Outgoing>,
     pub negotiated: OnceLock<Negotiated>,
     me: Weak<Session>,
+}
+
+/// What the session sends the server, in order.
+enum Outgoing {
+    Event(Value),
+    Offer(Value, OfferGuard),
 }
 
 impl Session {
@@ -120,13 +131,18 @@ impl Session {
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        let (events, mut pending) = mpsc::unbounded_channel::<Value>();
+        let (events, mut pending) = mpsc::unbounded_channel::<Outgoing>();
         let session_id = provider_session_id.clone();
         tokio::spawn(async move {
-            while let Some(event) = pending.recv().await {
-                let event = SessionEvent::Event {
-                    session_id: session_id.clone(),
-                    event,
+            while let Some(outgoing) = pending.recv().await {
+                let event = match outgoing {
+                    Outgoing::Event(event) => SessionEvent::Event {
+                        session_id: session_id.clone(),
+                        event,
+                    },
+                    Outgoing::Offer(request, guard) => {
+                        SessionEvent::GuardedContinuationOffer { request, guard }
+                    }
                 };
                 if sink.send(event).await.is_err() {
                     return;
@@ -173,7 +189,12 @@ impl Session {
 
     /// Sends `event`. Callers hold the state lock, so events leave in order.
     pub(crate) fn emit(&self, event: ProviderEvent) {
-        let _ = self.events.send(event.encode());
+        let _ = self.events.send(Outgoing::Event(event.encode()));
+    }
+
+    /// Offers the server a continuation run, behind the events sent before it.
+    pub(crate) fn send_offer(&self, request: Value, guard: OfferGuard) {
+        let _ = self.events.send(Outgoing::Offer(request, guard));
     }
 
     pub(crate) fn emit_node(&self, node: &Map<String, Value>) {
