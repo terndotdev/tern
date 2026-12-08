@@ -8324,6 +8324,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-server-text-generation"
+version = "0.0.0"
+dependencies = [
+ "icu_normalizer",
+ "percent-encoding",
+ "regex",
+ "serde_json",
+ "tern-server-wire",
+ "unicode-segmentation",
+ "url",
+]
+
+[[package]]
 name = "tern-server-threads"
 version = "0.0.0"
 dependencies = [
@@ -8341,6 +8354,7 @@ dependencies = [
  "tern-server-provider",
  "tern-server-store",
  "tern-server-terminals",
+ "tern-server-text-generation",
  "tern-server-vcs",
  "tern-server-wire",
  "tokio",
