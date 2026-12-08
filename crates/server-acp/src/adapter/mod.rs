@@ -35,6 +35,7 @@ use tern_server_provider::selection_transition::acp_selection_transition;
 
 pub use host::{AcpHost, AttachmentPath, InstanceSettings};
 pub use mcp::SelfInvocation;
+pub(crate) use session::image_mime_type_from_bytes;
 
 /// What names the adapter in logs.
 pub const NAME: &str = "acp";
