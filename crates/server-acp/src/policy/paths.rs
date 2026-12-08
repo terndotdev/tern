@@ -197,6 +197,10 @@ pub(super) fn acp_path_is_within_root(path: &str, root: &str) -> bool {
 /// The path with its existing ancestors canonicalized, for symlink-aware checks of new paths; `None`
 /// on any error but a missing file. realpath must resolve symlinks before `..`, since lexical
 /// normalization can hide traversal.
+///
+/// Unlike upstream, a missing part that holds `..` is resolved again from the start: once an agent
+/// creates the missing folders, `..` climbs back to a folder that exists, and the links below it
+/// would otherwise go unread. The path resolved lexically holds no `..`, so this happens once.
 pub(super) fn acp_canonical_path_for_containment(path: &str) -> Option<String> {
     let mut candidate = path.to_owned();
     let mut missing_suffix: Vec<String> = Vec::new();
@@ -206,7 +210,11 @@ pub(super) fn acp_canonical_path_for_containment(path: &str) -> Option<String> {
                 let real = real.to_string_lossy().into_owned();
                 let mut segments: Vec<&str> = vec![&real];
                 segments.extend(missing_suffix.iter().map(String::as_str));
-                return Some(node_resolve(&segments));
+                let resolved = node_resolve(&segments);
+                if missing_suffix.iter().any(|segment| segment == "..") {
+                    return acp_canonical_path_for_containment(&resolved);
+                }
+                return Some(resolved);
             }
             Err(error) if error.kind() != ErrorKind::NotFound => return None,
             Err(_) => {}
@@ -222,5 +230,28 @@ pub(super) fn acp_canonical_path_for_containment(path: &str) -> Option<String> {
         }
         missing_suffix.insert(0, node_basename(&candidate).to_owned());
         candidate = parent;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::acp_canonical_path_for_containment;
+
+    #[test]
+    fn follows_links_that_parent_segments_past_a_missing_folder_reach() {
+        let root = std::env::temp_dir().join(format!("tern-acp-paths-{}", std::process::id()));
+        let workspace = root.join("workspace");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside = std::fs::canonicalize(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, workspace.join("link")).unwrap();
+        let path = |rest: &str| format!("{}/{rest}", workspace.display());
+        // `mkdir -p new` and then a write would land in `outside`.
+        let escaped = acp_canonical_path_for_containment(&path("new/../link/file"));
+        let plain = acp_canonical_path_for_containment(&path("new/file"));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(escaped, Some(format!("{}/file", outside.display())));
+        assert!(plain.is_some_and(|plain| plain.ends_with("/workspace/new/file")));
     }
 }
