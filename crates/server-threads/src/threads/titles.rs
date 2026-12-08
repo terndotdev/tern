@@ -2,8 +2,9 @@
 //!
 //! Rust reads what the generation needs (the thread, its project, the messages: the launch's
 //! first message for an initial title, the conversation's user and assistant messages for a
-//! regeneration) and checks that the request is still the thread's. The bridge runs the
-//! generation with upstream's code and retries (`threadTitle.generate`), and Rust commits the
+//! regeneration) and checks that the request is still the thread's. `tern-server-text-generation`
+//! generates the title with upstream's prompts and retries (Claude and Codex in Rust, other
+//! providers through the bridge), and Rust commits the
 //! outcome as `thread.title.regeneration.complete` (`<request id>:title-complete`): the new
 //! title, the outcome of a regeneration, and the end of `titleRegeneration`. A request another
 //! one replaced completes nothing.
@@ -18,6 +19,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Value, json};
+use tern_server_text_generation::TitleOutcome;
 
 use super::Threads;
 use super::decide::{Effect, Event, Plan, Refusal};
@@ -40,28 +42,12 @@ pub(crate) enum Outcome {
     Failed(String),
 }
 
-impl Outcome {
-    /// The bridge's answer, or the failure upstream records for an error it cannot read.
-    fn from_answer(answer: Result<Value, String>) -> Self {
-        let answer = match answer {
-            Ok(answer) => answer,
-            Err(error) => {
-                tracing::warn!(%error, "thread title generation failed");
-                return Self::Failed("Title generation failed.".to_owned());
-            }
-        };
-        match answer["status"].as_str() {
-            Some("renamed") => match answer["title"].as_str() {
-                Some(title) => Self::Renamed(title.to_owned()),
-                None => Self::Failed("Title generation failed.".to_owned()),
-            },
-            Some("unchanged") => Self::Unchanged,
-            _ => Self::Failed(
-                answer["message"]
-                    .as_str()
-                    .unwrap_or("Title generation failed.")
-                    .to_owned(),
-            ),
+impl From<TitleOutcome> for Outcome {
+    fn from(outcome: TitleOutcome) -> Self {
+        match outcome {
+            TitleOutcome::Renamed(title) => Self::Renamed(title),
+            TitleOutcome::Unchanged => Self::Unchanged,
+            TitleOutcome::Failed(message) => Self::Failed(message),
         }
     }
 }
@@ -70,10 +56,10 @@ impl Outcome {
 enum Prepared {
     /// The request is no longer the thread's.
     Stale,
-    /// It ends without asking the bridge.
+    /// It ends without generating anything.
     Done(Outcome),
-    /// The bridge's input.
-    Ask(Value),
+    /// What the title is generated from.
+    Generate(Value),
 }
 
 /// The thread's current title request, if it is `request_id`.
@@ -148,7 +134,7 @@ fn prepare(
     if let Some(source) = fork_source(transaction, &thread)? {
         input["forkSource"] = source;
     }
-    Ok(Prepared::Ask(input))
+    Ok(Prepared::Generate(input))
 }
 
 /// `forkSource`: the messages a fork inherited from its ancestors, oldest first, and the title
@@ -373,9 +359,16 @@ impl Threads {
         let outcome = match prepared {
             Prepared::Stale => None,
             Prepared::Done(outcome) => Some(outcome),
-            Prepared::Ask(input) => Some(Outcome::from_answer(
-                self.turns.ask_bridge("threadTitle.generate", input).await,
-            )),
+            Prepared::Generate(input) => {
+                let settings = self.turns.settings();
+                let generation = self.text_generation.clone();
+                Some(
+                    generation
+                        .thread_title(self.turns.as_ref(), &settings, &input)
+                        .await
+                        .into(),
+                )
+            }
         };
         let db = self.db.clone();
         let regenerate = job.kind["type"] == "regenerate";
@@ -404,26 +397,5 @@ impl Threads {
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_answer_the_bridge_could_not_give_fails_as_upstream_words_it() {
-        assert_eq!(
-            Outcome::from_answer(Err("closed".to_owned())),
-            Outcome::Failed("Title generation failed.".to_owned())
-        );
-        assert_eq!(
-            Outcome::from_answer(Ok(json!({ "status": "renamed", "title": " Fix login " }))),
-            Outcome::Renamed(" Fix login ".to_owned())
-        );
-        assert_eq!(
-            Outcome::from_answer(Ok(json!({ "status": "failed", "message": "quota" }))),
-            Outcome::Failed("quota".to_owned())
-        );
     }
 }
