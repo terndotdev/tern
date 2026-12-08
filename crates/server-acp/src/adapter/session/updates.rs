@@ -151,6 +151,17 @@ impl Session {
             self.project_child_session_update(state, notification);
             return;
         }
+        // Output from the agent means the provider it retried on recovered.
+        if !matches!(
+            kind,
+            "tool_call_update" | "plan" | "plan_update" | "plan_removed"
+        ) && root_update_ingests_output(notification)
+        {
+            self.emit_provider_retry(state, "completed");
+        }
+        let Some(turn) = state.active_turn.as_mut() else {
+            return;
+        };
         if turn.outgoing_prompt.is_some()
             && (kind == "user_message" || kind == "user_message_chunk")
         {

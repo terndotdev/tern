@@ -235,15 +235,6 @@ impl Session {
         }))
     }
 
-    /// `steerTurn`: the generic flavor has no steering.
-    pub(crate) fn steer_turn(&self, input: &Value) -> Result<Value, AdapterError> {
-        Err(errors::steer_unsupported(
-            DRIVER,
-            input["providerThread"]["id"].as_str().unwrap_or_default(),
-        )
-        .into_adapter_error())
-    }
-
     /// `interruptTurn`: Stop cancels the prompt and waits until the turn ends.
     pub(crate) async fn interrupt_turn(&self, input: Value) -> Result<Value, AdapterError> {
         let provider_thread_id = input["providerThread"]["id"]

@@ -13,6 +13,8 @@ mod call;
 mod http;
 mod stdio;
 
+pub(crate) use http::TOOL_EXPOSURE_HEADER;
+
 use std::fmt;
 
 use serde_json::Value;

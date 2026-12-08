@@ -119,9 +119,16 @@ impl Session {
         let Some(session) = self.me.upgrade() else {
             return;
         };
-        if let Some(turn) = session.lock().active_turn.as_mut() {
+        // A steer's prompt brings its own watchdog, which replaces this one.
+        let epoch = {
+            let mut state = session.lock();
+            let Some(turn) = state.active_turn.as_mut() else {
+                return;
+            };
             turn.last_progress_at = Instant::now();
-        }
+            turn.watchdog_epoch += 1;
+            turn.watchdog_epoch
+        };
         let provider_turn_id = provider_turn_id.to_owned();
         tokio::spawn(async move {
             loop {
@@ -134,7 +141,11 @@ impl Session {
                     else {
                         return;
                     };
-                    if turn.finalized || turn.interrupted || turn.prompt_wire_settled {
+                    if turn.finalized
+                        || turn.interrupted
+                        || turn.prompt_wire_settled
+                        || turn.watchdog_epoch != epoch
+                    {
                         return;
                     }
                     (turn.last_progress_at + timeout).saturating_duration_since(Instant::now())
@@ -214,9 +225,11 @@ impl Session {
                     Some(PromptOutcome::Completed) => {
                         self.finalize_turn(&mut state, TurnEnd::Completed, None);
                     }
+                    // A retired prompt's agent is gone, so there is no session to resume.
                     Some(PromptOutcome::Failed {
                         failure,
                         thread_disposition,
+                        ..
                     }) => {
                         let options = FinalizeOptions {
                             thread_disposition: Some(thread_disposition),

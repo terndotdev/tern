@@ -11,6 +11,7 @@ use super::deferred::DetachedTools;
 use super::finalize::TurnEnd;
 use super::subagents::{Carryover, SubagentKey, Subagents, TurnSubagents};
 use super::wakes::Wakes;
+use crate::adapter::flavor::McpToolExposure;
 use crate::model::{AcpAgentTerminalState, AcpToolCallState, AcpUnreadToolCalls};
 use crate::policy::AcpClientPolicyGrants;
 use crate::rpc::AcpError;
@@ -155,6 +156,30 @@ pub(crate) struct ActiveTurn {
     pub unawaited_tool_call_ids: HashSet<String>,
     /// `promptWireSettled`: the agent answered the prompt.
     pub prompt_wire_settled: bool,
+    /// `promptUsage`: the prompts' `usage`, summed, for a flavor that reports it per turn.
+    pub prompt_usage: Option<Value>,
+    /// `appContextOffered`: what the prompts in flight offer of the app context, over what was
+    /// delivered.
+    pub app_context_offered: Option<HashMap<String, String>>,
+    /// `appContextSequence`: counts the prompts that offered app context.
+    pub app_context_sequence: u64,
+    /// `foregroundIdle`: lets the open prompt's answer go, so a steer's prompt goes out.
+    pub release: watch::Sender<bool>,
+    /// `outcomeResumed`: the turn already resent its prompt after a hidden failure.
+    pub outcome_resumed: bool,
+    /// Which watchdog watches the prompt: a steer's replaces the one before.
+    pub watchdog_epoch: u64,
+    /// `providerRetry`: the provider is retrying after a failure.
+    pub provider_retry: Option<ProviderRetry>,
+}
+
+/// `providerRetry`: a failure the turn goes on after, and how often.
+#[derive(Debug, Clone)]
+pub(crate) struct ProviderRetry {
+    pub failure: Value,
+    pub retry: Value,
+    pub started_at: String,
+    pub item_ordinal: i64,
 }
 
 impl ActiveTurn {
@@ -214,6 +239,7 @@ pub(crate) struct InstructionState {
     pub interaction_mode: String,
     pub has_t3_mcp: bool,
     pub has_device_tools: bool,
+    pub tool_exposure: Option<McpToolExposure>,
 }
 
 /// `SnapshotMessageState`: the transcript `readThreadSnapshot` returns.

@@ -140,6 +140,7 @@ async fn a_failure_a_clean_stop_hid_fails_the_turn_and_breaks_the_thread() {
     *flavor.outcome.says.lock().unwrap() = Some(PromptOutcome::Failed {
         failure: json!({ "class": "provider_error", "message": "Quota exhausted" }),
         thread_disposition: "broken".into(),
+        resume_with: None,
     });
     let mut harness = opened(flavor).await;
     let (prompt, _) = start(&mut harness, "hi", "full-access").await;

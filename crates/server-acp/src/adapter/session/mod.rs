@@ -37,8 +37,10 @@ mod plans;
 mod prompt;
 mod replace;
 mod requests;
+mod retry;
 mod runtime;
 pub(crate) mod state;
+mod steer;
 mod subagents;
 mod text;
 mod threads;
@@ -69,6 +71,15 @@ mod wake_tests;
 #[cfg(test)]
 mod watchdog_tests;
 
+#[cfg(test)]
+mod hook_tests;
+
+#[cfg(test)]
+mod request_hook_tests;
+
+#[cfg(test)]
+mod steer_tests;
+
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use serde_json::{Map, Value, json};
@@ -96,6 +107,8 @@ pub(crate) struct Negotiated {
     pub image_prompts: bool,
     /// The agent closes sessions (`sessionCapabilities.close`).
     pub can_close: bool,
+    /// `steersWithPrompt`: a prompt sent mid-turn steers it.
+    pub steers: bool,
 }
 
 /// One session.
@@ -179,6 +192,23 @@ impl Session {
 
     pub(crate) fn thread_id(&self) -> &str {
         self.input["threadId"].as_str().unwrap_or_default()
+    }
+
+    /// Whether the agent takes a prompt mid-turn as a steer (`steersWithPrompt`).
+    pub(crate) fn steers(&self) -> bool {
+        self.negotiated
+            .get()
+            .is_some_and(|negotiated| negotiated.steers)
+    }
+
+    /// `clientPolicyContext`'s folder: the running turn's, or the latest policy's.
+    pub(crate) fn policy_cwd(&self) -> Option<String> {
+        let state = self.lock();
+        let policy = state
+            .active_turn
+            .as_ref()
+            .map_or(&state.latest_runtime_policy, |turn| turn.runtime_policy());
+        policy["cwd"].as_str().map(str::to_owned)
     }
 
     pub(crate) fn cwd(&self) -> String {

@@ -1,6 +1,7 @@
 //! T3's MCP server as the agent gets it (`acpMcpContext`): a stdio entry that runs
 //! `tern-server acp-mcp-bridge` ([`crate::mcp_bridge`]) against the thread's MCP endpoint, the
-//! MCP-over-ACP entry, and the variables every process the agent starts inherits.
+//! MCP-over-ACP entry, an HTTP entry for a flavor that takes it (`mcpOverHttp`), and the
+//! variables every process the agent starts inherits.
 //! `T3_ACP_MCP_NODE` keeps upstream's name, which the agents' instructions use for the
 //! terminal fallback (`acp-mcp-call`), but names `tern-server`.
 //!
@@ -12,6 +13,8 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 use tern_server_provider::mcp_sessions::McpSessionConfig;
 
+use crate::adapter::flavor::McpToolExposure;
+use crate::mcp_bridge::TOOL_EXPOSURE_HEADER;
 use crate::runtime::Activation;
 
 /// The program an agent runs for the MCP subcommands (`SelfInvocation`): `tern-server`, or
@@ -44,12 +47,17 @@ pub(crate) struct McpContext {
 }
 
 impl McpContext {
-    /// `acpMcpContext` for the generic flavor: stdio and MCP-over-ACP, no HTTP entry and no
-    /// deferred tools.
-    pub(crate) fn of(session: Option<&McpSessionConfig>, invocation: &SelfInvocation) -> Self {
+    /// `acpMcpContext`. Only the proxy mode reaches the stdio bridge (`bridgeToolExposure`).
+    pub(crate) fn of(
+        session: Option<&McpSessionConfig>,
+        invocation: &SelfInvocation,
+        over_http: bool,
+        exposure: Option<McpToolExposure>,
+    ) -> Self {
         let Some(session) = session else {
             return Self::default();
         };
+        let bridge_exposure = exposure.filter(|mode| *mode == McpToolExposure::DeferredProxy);
         let mut environment = HashMap::from([
             ("T3CODE_THREAD_ID".to_owned(), session.thread_id.clone()),
             ("T3_ACP_MCP_ENDPOINT".to_owned(), session.endpoint.clone()),
@@ -62,19 +70,38 @@ impl McpContext {
         if let Some(entrypoint) = &invocation.entrypoint {
             environment.insert("T3_ACP_MCP_ENTRYPOINT".to_owned(), entrypoint.clone());
         }
+        let mut bridge_env = vec![
+            json!({ "name": "ELECTRON_RUN_AS_NODE", "value": "1" }),
+            json!({ "name": "T3_ACP_MCP_ENDPOINT", "value": session.endpoint }),
+            json!({ "name": "T3_ACP_MCP_AUTHORIZATION", "value": session.authorization_header }),
+        ];
+        if let Some(mode) = bridge_exposure {
+            bridge_env.push(json!({ "name": "T3_ACP_MCP_TOOL_EXPOSURE", "value": mode.as_str() }));
+        }
+        let http_servers = if over_http {
+            let mut headers =
+                vec![json!({ "name": "Authorization", "value": session.authorization_header })];
+            if let Some(mode) = exposure {
+                headers.push(json!({ "name": TOOL_EXPOSURE_HEADER, "value": mode.as_str() }));
+            }
+            vec![json!({
+                "type": "http",
+                "name": "t3-code",
+                "url": session.endpoint,
+                "headers": headers,
+            })]
+        } else {
+            Vec::new()
+        };
         Self {
             servers: vec![json!({
                 "name": "t3-code",
                 "command": invocation.command,
                 "args": invocation.args(&["acp-mcp-bridge"]),
-                "env": [
-                    { "name": "ELECTRON_RUN_AS_NODE", "value": "1" },
-                    { "name": "T3_ACP_MCP_ENDPOINT", "value": session.endpoint },
-                    { "name": "T3_ACP_MCP_AUTHORIZATION", "value": session.authorization_header },
-                ],
+                "env": bridge_env,
             })],
             acp_servers: vec![json!({ "type": "acp", "name": "t3-code", "serverId": "t3-code" })],
-            http_servers: Vec::new(),
+            http_servers,
             process_environment: Some(environment),
         }
     }
@@ -105,7 +132,7 @@ mod tests {
             command: "/node".into(),
             entrypoint: Some("/bridge/bin.ts".into()),
         };
-        let context = McpContext::of(Some(&session), &invocation);
+        let context = McpContext::of(Some(&session), &invocation, false, None);
         assert_eq!(context.servers[0]["command"], "/node");
         assert_eq!(
             context.servers[0]["args"],
@@ -114,6 +141,52 @@ mod tests {
         let environment = context.process_environment.unwrap();
         assert_eq!(environment["T3CODE_THREAD_ID"], "t");
         assert_eq!(environment["T3_ACP_MCP_ENTRYPOINT"], "/bridge/bin.ts");
-        assert_eq!(McpContext::of(None, &invocation), McpContext::default());
+        assert!(context.http_servers.is_empty());
+        assert_eq!(
+            McpContext::of(None, &invocation, true, None),
+            McpContext::default()
+        );
+    }
+
+    #[test]
+    fn a_proxying_flavor_over_http_gets_the_header_and_the_bridge_variable() {
+        let session = McpSessionConfig {
+            thread_id: "t".into(),
+            endpoint: "http://127.0.0.1:1/mcp".into(),
+            authorization_header: "Bearer x".into(),
+            capabilities: vec![],
+        };
+        let invocation = SelfInvocation::default();
+        let context = McpContext::of(
+            Some(&session),
+            &invocation,
+            true,
+            Some(McpToolExposure::DeferredProxy),
+        );
+        assert_eq!(
+            context.http_servers,
+            vec![json!({
+                "type": "http",
+                "name": "t3-code",
+                "url": "http://127.0.0.1:1/mcp",
+                "headers": [
+                    { "name": "Authorization", "value": "Bearer x" },
+                    { "name": "t3-tool-exposure", "value": "deferred-proxy" },
+                ],
+            })]
+        );
+        let env = context.servers[0]["env"].as_array().unwrap();
+        assert!(
+            env.contains(&json!({ "name": "T3_ACP_MCP_TOOL_EXPOSURE", "value": "deferred-proxy" }))
+        );
+        // Only the proxy reaches the stdio bridge.
+        let deferred = McpContext::of(
+            Some(&session),
+            &invocation,
+            true,
+            Some(McpToolExposure::Deferred),
+        );
+        assert_eq!(deferred.servers[0]["env"].as_array().unwrap().len(), 3);
+        assert_eq!(deferred.http_servers[0]["headers"][1]["value"], "deferred");
     }
 }

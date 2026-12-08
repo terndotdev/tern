@@ -12,6 +12,7 @@ use crate::adapter::flavor::SubagentStatus;
 use crate::adapter::schema;
 use crate::adapter::schema::object;
 use crate::adapter::tool_item::{ProjectedToolStatus, tool_status};
+use crate::adapter::usage::acp_per_turn_prompt_usage;
 
 /// How a turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,11 +63,12 @@ fn no_attachments(message: &Value) -> bool {
         .is_none_or(|attachments| attachments.is_empty())
 }
 
-/// `providerTurnPayload`.
+/// `providerTurnPayload`. `gemini` reads the prompts' usage as `geminiPromptUsage` says.
 pub(crate) fn provider_turn_payload(
     turn: &ActiveTurn,
     status: &str,
     completed_at: Option<&str>,
+    gemini: bool,
 ) -> Map<String, Value> {
     let mut payload = object(json!({
         "id": turn.provider_turn_id,
@@ -80,10 +82,15 @@ pub(crate) fn provider_turn_payload(
         "completedAt": completed_at,
     }));
     if status != "running" && status != "pending" {
-        // `acpPerTurnPromptUsage`: the generic flavor declares no per-turn counters.
+        // Only a flavor that declares per-turn counters summed any.
         payload.insert(
             "turnTokenUsage".into(),
-            json!({ "usageScope": "main_agent", "hasSubagents": false, "usageStatus": "unavailable" }),
+            acp_per_turn_prompt_usage(
+                turn.prompt_usage.as_ref(),
+                !turn.subagents.by_task.is_empty(),
+                status,
+                gemini,
+            ),
         );
     }
     payload
@@ -242,6 +249,9 @@ impl Session {
         }
         // Ingestion may stop at the turn's end, before a delayed flush would run.
         self.flush_turn_subagents(state);
+        if settled != TurnEnd::Failed {
+            self.emit_provider_retry(state, settled.as_str());
+        }
         let Some(turn) = state.active_turn.as_ref() else {
             return;
         };
@@ -295,10 +305,25 @@ impl Session {
         let Some(mut turn) = state.active_turn.take() else {
             return;
         };
+        let mut provider_turn = provider_turn_payload(
+            &turn,
+            settled.as_str(),
+            Some(&now),
+            self.flavor.gemini_prompt_usage(),
+        );
+        if let Some(model) = self.flavor.executed_model(&turn.native_thread_id) {
+            if let Some(usage) = provider_turn
+                .get_mut("turnTokenUsage")
+                .and_then(Value::as_object_mut)
+            {
+                usage.insert("models".into(), json!([model]));
+            }
+            provider_turn.insert("model".into(), json!(model));
+        }
         self.emit(ProviderEvent::ProviderTurnUpdated {
             driver: DRIVER.into(),
             thread_id: Some(turn.thread_id().to_owned()),
-            provider_turn: provider_turn_payload(&turn, settled.as_str(), Some(&now)),
+            provider_turn,
             retained_runtime_request_ids: None,
         });
         let run_ordinal = turn.input["runOrdinal"].clone();
@@ -344,8 +369,20 @@ impl Session {
             failure,
             failure_item_ordinal: failure_item_ordinal.map(|ordinal| ordinal as u64),
             failure_item_id: None,
-            retry: None,
-            retry_started_at: None,
+            retry: failed
+                .then(|| {
+                    turn.provider_retry
+                        .as_ref()
+                        .and_then(|retry| retry.retry.as_object().cloned())
+                })
+                .flatten(),
+            retry_started_at: failed
+                .then(|| {
+                    turn.provider_retry
+                        .as_ref()
+                        .map(|retry| retry.started_at.clone())
+                })
+                .flatten(),
             reason: None,
             thread_disposition: options
                 .thread_disposition

@@ -54,6 +54,10 @@ impl ClientHandler for Handler {
                         .await
                 }
                 "elicitation/create" => session.elicitation(generation, request_id, params).await,
+                "fs/read_text_file" if session.flavor.reads_text_files() => {
+                    let cwd = session.policy_cwd();
+                    session.flavor.read_text_file(params, cwd).await
+                }
                 _ => Err(AcpError::method_not_found(&method)),
             }
         })

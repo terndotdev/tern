@@ -17,7 +17,7 @@ use crate::adapter::instance::LocalInstance;
 use crate::adapter::{AcpHost, SelfInvocation};
 use crate::testing::FakeAgent;
 
-fn host() -> Arc<AcpHost> {
+pub(super) fn host() -> Arc<AcpHost> {
     Arc::new(AcpHost {
         instance: Arc::new(|_| None),
         environment: HashMap::new(),
@@ -27,7 +27,7 @@ fn host() -> Arc<AcpHost> {
     })
 }
 
-fn policy(runtime_mode: &str) -> Value {
+pub(super) fn policy(runtime_mode: &str) -> Value {
     json!({ "cwd": "/work", "runtimeMode": runtime_mode, "interactionMode": "default" })
 }
 
@@ -64,40 +64,79 @@ pub(super) async fn opened_with(
     initialize: Value,
     flavor: Arc<dyn Flavor>,
 ) -> Harness {
-    let (sink, events) = mpsc::channel(1024);
+    opened_on(runtime_mode, initialize, flavor, host()).await
+}
+
+/// [`opened_with`], on `host`.
+pub(super) async fn opened_on(
+    runtime_mode: &str,
+    initialize: Value,
+    flavor: Arc<dyn Flavor>,
+    host: Arc<AcpHost>,
+) -> Harness {
     let input = json!({
         "providerSessionId": "ps1",
         "threadId": "t1",
         "modelSelection": selection(),
         "runtimePolicy": policy(runtime_mode),
     });
-    let state = open::initial_state(&input);
-    let instance = LocalInstance {
-        command: "/agent".into(),
-        args: Vec::new(),
-        env: HashMap::new(),
-        auth_method_id: None,
-        custom_models: Vec::new(),
-    };
-    let session = Session::new("local", input, instance, host(), sink, state, flavor);
-    let (mut agent, reader, writer) = FakeAgent::pipes();
-    session.lock().test_pipes.push((reader, writer));
-    let opening = tokio::spawn({
-        let session = session.clone();
-        async move { session.open().await }
-    });
-    let request = agent.expect("initialize").await;
-    agent.answer(&request, initialize).await;
-    let request = agent.expect("session/new").await;
-    agent.answer(&request, json!({ "sessionId": "s1" })).await;
-    opening.await.unwrap().expect("the session opens");
-    Harness {
-        runtime: AcpSessionRuntime {
+    let mut opening = Opening::start(input, flavor, host);
+    let request = opening.agent.expect("initialize").await;
+    opening.agent.answer(&request, initialize).await;
+    let request = opening.agent.expect("session/new").await;
+    opening
+        .agent
+        .answer(&request, json!({ "sessionId": "s1" }))
+        .await;
+    opening.opened().await
+}
+
+/// A session opening on the FakeAgent, whose handshake the test answers.
+pub(super) struct Opening {
+    pub agent: FakeAgent,
+    session: Arc<Session>,
+    events: mpsc::Receiver<SessionEvent>,
+    task: tokio::task::JoinHandle<Result<(), crate::adapter::errors::Failure>>,
+}
+
+impl Opening {
+    /// Opens a session of `input` (`ProviderAdapterV2OpenSessionInput`).
+    pub(super) fn start(input: Value, flavor: Arc<dyn Flavor>, host: Arc<AcpHost>) -> Self {
+        let (sink, events) = mpsc::channel(1024);
+        let state = open::initial_state(&input);
+        let instance = LocalInstance {
+            command: "/agent".into(),
+            args: Vec::new(),
+            env: HashMap::new(),
+            auth_method_id: None,
+            custom_models: Vec::new(),
+        };
+        let session = Session::new("local", input, instance, host, sink, state, flavor);
+        let (agent, reader, writer) = FakeAgent::pipes();
+        session.lock().test_pipes.push((reader, writer));
+        let task = tokio::spawn({
+            let session = session.clone();
+            async move { session.open().await }
+        });
+        Self {
+            agent,
             session,
-            opened: Opened::default(),
-        },
-        agent,
-        events,
+            events,
+            task,
+        }
+    }
+
+    /// The opened session.
+    pub(super) async fn opened(self) -> Harness {
+        self.task.await.unwrap().expect("the session opens");
+        Harness {
+            runtime: AcpSessionRuntime {
+                session: self.session,
+                opened: Opened::default(),
+            },
+            agent: self.agent,
+            events: self.events,
+        }
     }
 }
 

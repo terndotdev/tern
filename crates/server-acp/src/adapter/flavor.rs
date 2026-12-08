@@ -6,9 +6,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::Value;
+use futures_util::future::BoxFuture;
+use serde_json::{Map, Value};
 
+use super::capabilities::acp_provider_capabilities;
+use super::host::AttachmentPath;
+use crate::elicitation::{ElicitationQuestionForm, UserInputQuestion};
 use crate::model::AcpToolCallState;
+use crate::policy::{AcpPermissionDisposition, AcpRuntimePolicy, acp_permission_disposition};
+use crate::rpc::AcpError;
+use crate::runtime::{AcpRuntime, RuntimeEvent, StartResult};
 
 /// A subagent's status (`AcpAdapterV2SubagentUpdate["status"]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +272,199 @@ pub(crate) trait Flavor: Send + Sync + 'static {
     fn reads_pending_reply(&self) -> bool {
         false
     }
+
+    /// `capabilities`: what the driver's sessions can do before an agent answers.
+    fn capabilities(&self) -> Value {
+        acp_provider_capabilities()
+    }
+
+    /// `supportsNativeGoals`, when the flavor reads it: whether the agent runs `/goal` itself.
+    fn supports_native_goals(&self) -> Option<bool> {
+        None
+    }
+
+    /// `mcpOverHttp`: the agent gets T3's MCP server over HTTP when it advertises HTTP MCP.
+    fn mcp_over_http(&self) -> bool {
+        false
+    }
+
+    /// `deferMcpTools`: the agent has no tool search of its own, so T3 lists optional tools on
+    /// demand.
+    fn defer_mcp_tools(&self) -> Option<McpToolExposure> {
+        None
+    }
+
+    /// `sessionCarriesPullRequestLinking`, read from the agent's `initialize` answer: the
+    /// session's system prompt already carries T3's pull request linking, so turns leave it out.
+    fn session_carries_pull_request_linking(&self, _initialize: &Value) -> bool {
+        false
+    }
+
+    /// `supportsImagePrompts`: the agent takes images in a prompt whatever it advertises.
+    fn supports_image_prompts(&self) -> bool {
+        false
+    }
+
+    /// Whether the flavor has `buildAttachmentPrompt` at all.
+    fn builds_attachment_prompt(&self) -> bool {
+        false
+    }
+
+    /// `buildAttachmentPrompt`: the prompt blocks for the message's attachments, in place of
+    /// the image blocks.
+    fn build_attachment_prompt(
+        &self,
+        _input: AttachmentPromptInput,
+    ) -> BoxFuture<'static, Result<Vec<Value>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// `reportsPerTurnPromptUsage`: the prompt's `usage` counts this prompt alone.
+    fn reports_per_turn_prompt_usage(&self) -> bool {
+        false
+    }
+
+    /// `geminiPromptUsage`: `inputTokens` leaves out `cachedReadTokens`, and `outputTokens`
+    /// already holds `thoughtTokens`.
+    fn gemini_prompt_usage(&self) -> bool {
+        false
+    }
+
+    /// `executedModel`: the model the agent ran the session's latest reply on, when ACP does not
+    /// say. It reads local files and runs as the turn ends, before its end is shown, as
+    /// upstream's does.
+    fn executed_model(&self, _session_id: &str) -> Option<String> {
+        None
+    }
+
+    /// `onSessionEvent`: every runtime event of the current agent, with the session's folder.
+    fn on_session_event(&self, _event: &RuntimeEvent, _cwd: &str) {}
+
+    /// Whether the flavor has `applyModelSelection` at all; the session then checks no model
+    /// against what the agent advertises.
+    fn applies_model_selection(&self) -> bool {
+        false
+    }
+
+    /// `applyModelSelection`: the flavor sets the selection's model itself, and answers the
+    /// model it applied.
+    fn apply_model_selection(
+        &self,
+        _runtime: AcpRuntime,
+        _setup: StartResult,
+        _selection: Value,
+    ) -> BoxFuture<'static, Result<Option<String>, AcpError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// `sessionModeForPolicy`: the agent's mode for the thread's runtime policy, set before the
+    /// mode the user picked.
+    fn session_mode_for_policy(&self, _policy: &Value) -> Option<String> {
+        None
+    }
+
+    /// Whether the flavor has `runtimeModeForSessionMode` at all: its modes are permission
+    /// levels.
+    fn maps_session_modes(&self) -> bool {
+        false
+    }
+
+    /// `runtimeModeForSessionMode`: the runtime mode an agent's mode grants. A picked mode it
+    /// does not place within the thread's runtime mode is not applied.
+    fn runtime_mode_for_session_mode(&self, _mode_id: &str) -> Option<&'static str> {
+        None
+    }
+
+    /// Whether the flavor has `clientFileSystem.readTextFile`: the agent may ask tern to read
+    /// a file.
+    fn reads_text_files(&self) -> bool {
+        false
+    }
+
+    /// `clientFileSystem.readTextFile`, with the session's folder.
+    fn read_text_file(
+        &self,
+        _request: Value,
+        _cwd: Option<String>,
+    ) -> BoxFuture<'static, Result<Value, AcpError>> {
+        Box::pin(async { Err(AcpError::method_not_found("fs/read_text_file")) })
+    }
+
+    /// `permissionDisposition`: whether a permission request is allowed, asked or denied.
+    fn permission_disposition(
+        &self,
+        policy: &AcpRuntimePolicy,
+        request: &Value,
+    ) -> AcpPermissionDisposition {
+        acp_permission_disposition(policy, request)
+    }
+
+    /// `approvalOptions`: the choices an approval card offers; `None` for the default ones.
+    fn approval_options(&self, _request: &Value) -> Option<Vec<Value>> {
+        None
+    }
+
+    /// `extractPermissionQuestion`: a permission request that is a question for the user.
+    fn extract_permission_question(&self, _request: &Value) -> Option<PermissionQuestion> {
+        None
+    }
+
+    /// `extractElicitationForm`: the flavor's own form for an elicitation, which the session
+    /// bounds by the schema's `required` list.
+    fn extract_elicitation_form(&self, _request: &Value) -> Option<ElicitationQuestionForm> {
+        None
+    }
+
+    /// `steersWithPrompt`, read from the agent's `initialize` answer: a prompt sent while one is
+    /// open steers the turn instead of starting another.
+    fn steers_with_prompt(&self, _initialize: &Value) -> bool {
+        false
+    }
+}
+
+/// `extractPermissionQuestion`'s answer: the question, and the permission response the user's
+/// answers make (`None` cancels).
+pub(crate) struct PermissionQuestion {
+    pub question: UserInputQuestion,
+    pub respond: PermissionRespond,
+}
+
+/// What answers a permission question: the permission response for the user's answers.
+pub(crate) type PermissionRespond = Box<dyn Fn(&Map<String, Value>) -> Option<Value> + Send + Sync>;
+
+/// `deferMcpTools`'s modes (`McpToolExposureMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code, reason = "Antigravity's flavor proxies its tools")]
+pub(crate) enum McpToolExposure {
+    /// `true`: optional tools are listed on demand.
+    Deferred,
+    /// `"proxy"`: a fixed core set with `tool_search` and `tool_call`, for an agent that freezes
+    /// its tools per turn.
+    DeferredProxy,
+}
+
+impl McpToolExposure {
+    /// The mode's name, as the header and the instructions carry it.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Deferred => "deferred",
+            Self::DeferredProxy => "deferred-proxy",
+        }
+    }
+}
+
+/// What `buildAttachmentPrompt` is handed.
+#[allow(
+    dead_code,
+    reason = "Antigravity's flavor builds its own attachment prompt"
+)]
+pub(crate) struct AttachmentPromptInput {
+    /// The message's text, with the attachments' paths.
+    pub text: String,
+    pub attachments: Vec<Value>,
+    pub resolve_attachment_path: AttachmentPath,
+    /// The agent's `promptCapabilities`, `Null` before it answered.
+    pub prompt_capabilities: Value,
 }
 
 /// `postSettleCommandHold`: how long a settled turn waits on a running command with nothing
@@ -285,6 +485,8 @@ pub(crate) enum PromptOutcome {
     Failed {
         failure: Value,
         thread_disposition: String,
+        /// `resumeWith`: the session can carry on, so the turn sends this once before it fails.
+        resume_with: Option<String>,
     },
 }
 
