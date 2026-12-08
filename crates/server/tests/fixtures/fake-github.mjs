@@ -33,6 +33,10 @@ const node = (fields) => ({
 
 /** By head branch, newest first. */
 const pullRequests = [
+  node({ number: 16, title: "Fork with a matching closed head", headRefName: "closed-head", state: "OPEN", isCrossRepository: true, headRepository: { name: "demo", nameWithOwner: "someone/demo" }, headRepositoryOwner: { __typename: "User", login: "someone" } }),
+  node({ number: 15, title: "Closed repository head", headRefName: "closed-head", state: "CLOSED", closedAt: "2026-12-02T10:00:00Z" }),
+  node({ number: 14, title: "Fork with a matching open head", headRefName: "shared-head", state: "OPEN", isCrossRepository: true, headRepository: { name: "demo", nameWithOwner: "someone/demo" }, headRepositoryOwner: { __typename: "User", login: "someone" } }),
+  node({ number: 13, title: "Open repository head", headRefName: "shared-head", state: "OPEN" }),
   node({ number: 12, title: "Add the feature", headRefName: "feature", state: "OPEN", updatedAt: "2026-12-02T10:00:00Z" }),
   node({ number: 9, title: "An older try at the feature", headRefName: "feature", state: "CLOSED", closedAt: "2026-11-20T10:00:00Z", updatedAt: "2026-11-20T10:00:00Z" }),
   node({ number: 8, title: "Draft work", headRefName: "drafty", state: "OPEN", isDraft: true, updatedAt: "2026-12-01T09:00:00Z" }),

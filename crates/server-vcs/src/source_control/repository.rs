@@ -23,7 +23,7 @@ use super::process::Process;
 const STATUS_CAPACITY: usize = 128;
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const GIT_OUTPUT_LIMIT: usize = 512 * 1024;
-const PULL_REQUEST_FIELDS: &str = "number title url baseRefName headRefName headRefOid state \
+pub(super) const PULL_REQUEST_FIELDS: &str = "number title url baseRefName headRefName headRefOid state \
     isDraft mergedAt closedAt updatedAt isCrossRepository headRepository { name nameWithOwner } \
     headRepositoryOwner { login }";
 
@@ -124,7 +124,7 @@ impl Reads {
         identity
     }
 
-    async fn git(&self, cwd: &str, args: &[&str]) -> Option<String> {
+    pub(super) async fn git(&self, cwd: &str, args: &[&str]) -> Option<String> {
         let mut command = Command::new("git");
         command.arg("-C").arg(cwd).args(args);
         clear_repository_selectors(command.as_std_mut());
@@ -177,6 +177,10 @@ impl Reads {
             })
             .unwrap_or(preferred);
         Some(remote.repository.clone())
+    }
+
+    pub(super) async fn repository(&self, cwd: &str) -> Option<Repository> {
+        self.target(cwd, &self.remotes(cwd).await).await
     }
 
     async fn head(&self, cwd: &str, details: &Value) -> Option<StatusKey> {
@@ -260,17 +264,10 @@ impl Reads {
                 .unwrap_or_else(|err| err.into_inner());
             pr = match read {
                 Ok(records) => {
-                    let matches_head = |row: &&Value| {
-                        let repo = format!("{}/{}", key.head.owner, key.head.name);
-                        row["headRepository"]["nameWithOwner"]
-                            .as_str()
-                            .is_some_and(|name| name.eq_ignore_ascii_case(&repo))
-                            || (row["headRepository"].is_null()
-                                && row["headRepositoryOwner"]["login"]
-                                    .as_str()
-                                    .is_some_and(|name| name.eq_ignore_ascii_case(&key.head.owner)))
-                    };
-                    let mut matches: Vec<_> = records.iter().filter(matches_head).collect();
+                    let mut matches: Vec<_> = records
+                        .iter()
+                        .filter(|row| key.head.matches_pull_request_head(row))
+                        .collect();
                     matches.sort_by_key(|row| {
                         (
                             row["state"] == "OPEN",
@@ -366,6 +363,17 @@ impl Reads {
 }
 
 impl Repository {
+    pub(super) fn matches_pull_request_head(&self, row: &Value) -> bool {
+        let repo = format!("{}/{}", self.owner, self.name);
+        row["headRepository"]["nameWithOwner"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&repo))
+            || (row["headRepository"].is_null()
+                && row["headRepositoryOwner"]["login"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&self.owner)))
+    }
+
     fn parse(remote: &str) -> Option<Self> {
         if !matches!(recognize_remote(remote), Some("github" | "unknown")) {
             return None;

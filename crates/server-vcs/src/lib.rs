@@ -195,6 +195,13 @@ impl Vcs {
 
     /// `pullRequests.checks`, answered by upstream's `PullRequestService` in the bridge.
     pub async fn checks(&self, payload: Option<Value>) -> Answer {
+        if let Some(answer) = self
+            .source_control
+            .github_checks(self.db.clone(), payload.clone())
+            .await
+        {
+            return answer;
+        }
         let detail = "tern-server reads pull request checks through the provider bridge, which is not running.";
         self.through_bridge("pullRequests.checks", payload, || {
             json!({ "_tag": "PullRequestOperationError", "operation": "checks", "detail": detail })
@@ -204,6 +211,9 @@ impl Vcs {
 
     /// `git.resolvePullRequest`, answered by upstream's `GitWorkflowService` in the bridge.
     pub async fn resolve_pull_request(&self, payload: Option<Value>) -> Answer {
+        if let Some(answer) = self.source_control.github_resolve(payload.clone()).await {
+            return answer;
+        }
         let cwd = payload
             .as_ref()
             .and_then(|payload| payload.get("cwd"))

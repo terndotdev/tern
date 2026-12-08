@@ -408,6 +408,26 @@ async fn differential() {
     let started = Instant::now();
     let own_answers = answers(&own_address, &own_root).await;
     let own_time = started.elapsed();
+    if rust_source_control() {
+        // Both branches have a newer open PR from a fork on the same head name.
+        let mut socket = open(&own_address).await;
+        for (id, (branch, number)) in [("shared-head", 13), ("closed-head", 15)]
+            .into_iter()
+            .enumerate()
+        {
+            let resolved = call(
+                &mut socket,
+                id as u64 + 1,
+                RESOLVE,
+                &json!({ "cwd": own_root.join("github"), "reference": branch }),
+            )
+            .await;
+            assert_eq!(
+                resolved["value"]["pullRequest"]["number"], number,
+                "{resolved}"
+            );
+        }
+    }
     for (name, answers) in [("upstream", &upstream_answers), ("own", &own_answers)] {
         let lines: Vec<String> = answers.iter().map(Value::to_string).collect();
         std::fs::write(scratch.join(format!("{name}.jsonl")), lines.join("\n")).unwrap();
