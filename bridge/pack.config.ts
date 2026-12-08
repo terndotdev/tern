@@ -23,6 +23,14 @@ const { isExternalCliDependency, shouldBundleCliDependency } = await import(
 // Bare imports resolve as they would inside upstream's server package, as
 // `src/dev.mjs` does when the bridge runs from source.
 const anchor = NodePath.join(upstream, "apps/server/src/bin.ts");
+// The drivers get Claude's and Codex's text generation from `textGenerationLaunch.ts`, which
+// alone imports upstream's (`src/dev.mjs` does the same).
+const launch = NodePath.join(source, "textGenerationLaunch.ts");
+const replaced = new Set(
+  ["ClaudeTextGeneration.ts", "CodexTextGeneration.ts"].map((file) =>
+    NodePath.join(upstream, "apps/server/src/textGeneration", file),
+  ),
+);
 const isBare = (id: string) =>
   !id.startsWith(".") && !id.startsWith("/") && !id.startsWith("#") && !/^[a-z]+:/.test(id);
 
@@ -45,7 +53,12 @@ export default defineConfig({
         name: "tern:upstream-resolve",
         async resolveId(id: string, importer: string | undefined, options: object) {
           if (id.startsWith("#upstream/")) {
-            return NodePath.join(upstream, id.slice("#upstream/".length));
+            const path = NodePath.join(upstream, id.slice("#upstream/".length));
+            return replaced.has(path) && importer !== launch ? launch : path;
+          }
+          if (/(?:Claude|Codex)TextGeneration\.ts$/.test(id) && importer !== undefined && importer !== launch) {
+            const path = NodePath.resolve(NodePath.dirname(importer), id);
+            if (replaced.has(path)) return launch;
           }
           if (isBare(id) && importer?.startsWith(source)) {
             return this.resolve(id, anchor, { ...options, skipSelf: true });

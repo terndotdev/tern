@@ -14,8 +14,8 @@
 // feed), with secret references resolved by upstream's secret providers,
 // project shells, the thread and project reads `GitManager` makes and the
 // commands it dispatches are asked of Rust, which keeps every write, text
-// generation runs on the main runtime's provider instances
-// (`textGeneration.ts`), and setup scripts run in the main runtime's
+// generation runs on the main runtime's provider instances, with Claude and
+// Codex run in Rust (`textGeneration.ts`), and setup scripts run in the main runtime's
 // terminals (`workspace.ts`).
 
 import * as NodeOs from "node:os";
@@ -92,13 +92,13 @@ import {
   visibleThreadPullRequests,
 } from "#upstream/apps/server/src/sourceControl/threadPullRequests.ts";
 import * as SourceControlProviderRegistry from "#upstream/apps/server/src/sourceControl/SourceControlProviderRegistry.ts";
-import * as TextGeneration from "#upstream/apps/server/src/textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "#upstream/apps/server/src/vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "#upstream/apps/server/src/vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "#upstream/apps/server/src/vcs/VcsProcess.ts";
 import * as VcsProjectConfig from "#upstream/apps/server/src/vcs/VcsProjectConfig.ts";
 
 import { type AskServer, type HostInput, type SettingsFeed, settingsLayer } from "./host.ts";
+import { makeTextGenerationLayer } from "./textGeneration.ts";
 import { ErrorCode, RpcError } from "./protocol.ts";
 
 /** `ServerSourceControlHost.layer`, with secret references resolved by upstream's secret providers. */
@@ -425,8 +425,9 @@ export const makeSourceControlLayer = (
       ),
     ),
   );
-  // `TextGeneration` runs on the main runtime's provider instances and installation gate.
-  const textGeneration = TextGeneration.layer.pipe(
+  // `TextGeneration` runs on the main runtime's provider instances and installation gate, with
+  // Claude's and Codex's requests run in Rust (`textGeneration.ts`).
+  const textGeneration = makeTextGenerationLayer(ask).pipe(
     Layer.provide(
       Layer.mergeAll(
         fromHost(host, ProviderInstanceRegistry.ProviderInstanceRegistry),

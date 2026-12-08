@@ -330,9 +330,9 @@ const currentBranch = (fields: Record<string, unknown>) =>
   });
 
 /**
- * `workspace.renameBranch`: a branch name generated from the first message
- * (`generateBranchNameFor`, at most 20 seconds), then the worktree's branch renamed to it.
- * Answers `{branch}`, the name it got.
+ * `workspace.renameBranch`: a branch name generated from the first message in `generationCwd`
+ * (`generateBranchNameFor`, at most 20 seconds), then the branch of the worktree at `cwd`
+ * renamed to it. Answers `{branch}`, the name it got.
  */
 const renameBranch = (fields: Record<string, unknown>) =>
   answer(
@@ -359,7 +359,7 @@ const renameBranch = (fields: Record<string, unknown>) =>
             prefix: settings.branchNamePrefix,
             instructions: settings.branchNameInstructions,
           },
-          cwd,
+          cwd: typeof fields.generationCwd === "string" ? fields.generationCwd : cwd,
           message: initial.text,
           attachments: initial.attachments,
           modelSelection: modelSelection as ModelSelection,
