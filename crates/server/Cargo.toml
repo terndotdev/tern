@@ -54,6 +54,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tern-server-codex.workspace = true
 tempfile = "3"
 zip.workspace = true
 

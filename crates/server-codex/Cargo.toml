@@ -1,0 +1,22 @@
+[package]
+name = "tern-server-codex"
+description = "Codex app-server transport and sessions for tern-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.tern]
+layer = "server"
+tier = "feature"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tern-server-bridge.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "process"] }
+tracing.workspace = true
+
+[lints]
+workspace = true

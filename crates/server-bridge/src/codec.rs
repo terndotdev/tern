@@ -89,7 +89,12 @@ pub enum Message {
 
 #[derive(Serialize, Deserialize)]
 struct Wire {
-    jsonrpc: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    jsonrpc: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,12 +126,28 @@ impl std::fmt::Display for DecodeError {
     }
 }
 
+/// Both transports use newline-delimited JSON-RPC. Codex omits the version
+/// and an empty notification payload; the bridge requires a version.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WireFormat {
+    Bridge,
+    Codex,
+}
+
 impl Message {
     /// Reads one line, without its newline.
     pub fn decode(line: &str) -> Result<Self, DecodeError> {
+        Self::decode_as(line, WireFormat::Bridge)
+    }
+
+    pub fn decode_as(line: &str, format: WireFormat) -> Result<Self, DecodeError> {
         let wire: Wire =
             serde_json::from_str(line).map_err(|error| DecodeError(error.to_string()))?;
-        if wire.jsonrpc != "2.0" {
+        let version_ok = match &wire.jsonrpc {
+            Some(version) => version == "2.0",
+            None => format == WireFormat::Codex,
+        };
+        if !version_ok {
             return Err(DecodeError(format!("jsonrpc is {:?}", wire.jsonrpc)));
         }
         let params = wire.params.unwrap_or(Value::Null);
@@ -149,7 +170,11 @@ impl Message {
 
     /// Writes the message as one line, newline included.
     pub fn encode(&self) -> String {
-        let jsonrpc = "2.0".to_owned();
+        self.encode_as(WireFormat::Bridge)
+    }
+
+    pub fn encode_as(&self, format: WireFormat) -> String {
+        let jsonrpc = (format == WireFormat::Bridge).then(|| Value::String("2.0".to_owned()));
         let wire = match self {
             Self::Request { id, method, params } => Wire {
                 jsonrpc,
@@ -163,7 +188,7 @@ impl Message {
                 jsonrpc,
                 id: None,
                 method: Some(method.clone()),
-                params: Some(params.clone()),
+                params: (format == WireFormat::Bridge || !params.is_null()).then(|| params.clone()),
                 result: None,
                 error: None,
             },
@@ -188,6 +213,35 @@ impl Message {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn codex_frames_keep_the_bridge_version_check_strict() {
+        let initialized = Message::Notification {
+            method: "initialized".to_owned(),
+            params: Value::Null,
+        };
+        let frame = initialized.encode_as(WireFormat::Codex);
+        assert_eq!(frame, "{\"method\":\"initialized\"}\n");
+        assert_eq!(
+            Message::decode_as(&frame, WireFormat::Codex).unwrap(),
+            initialized
+        );
+        assert!(Message::decode(&frame).is_err());
+        assert!(
+            Message::decode_as(
+                r#"{"jsonrpc":null,"id":1,"result":null}"#,
+                WireFormat::Codex
+            )
+            .is_err()
+        );
+        assert!(
+            Message::decode_as(
+                r#"{"jsonrpc":"1.0","id":1,"result":null}"#,
+                WireFormat::Codex
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn a_null_result_is_a_result() {

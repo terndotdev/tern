@@ -1,0 +1,7 @@
+//! The Codex app-server client. Its newline framing is shared with the
+//! provider bridge, while its child process and request lifetime are its own.
+
+mod client;
+pub mod methods;
+
+pub use client::{Client, Error, Event, Incoming};

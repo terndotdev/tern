@@ -32,6 +32,7 @@ GROUPS = {
     "turns & sessions": (
         "own_turns::differential",
         "own_codex::differential",
+        "own_codex::rust_client",
         "own_turns::launch_titles",
         "own_turns::idle_release",
         "own_manual_continuation::differential",
@@ -133,6 +134,7 @@ TAKES = {
     "own_titles::differential": 30,
     "own_imports::differential": 22,
     "own_codex::differential": 15,
+    "own_codex::rust_client": 1,
     "own_checkpoints::differential": 21,
     "own_rollback::differential": 21,
     "own_switch::differential": 18,
