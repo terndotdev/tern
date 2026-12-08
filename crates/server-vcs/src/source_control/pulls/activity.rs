@@ -274,7 +274,8 @@ async fn review_threads(
             let comments = rows(page)
                 .filter_map(|comment| thread_comment(comment, viewer))
                 .collect::<Vec<_>>();
-            if comments.is_empty() {
+            let next_comments_cursor = next_cursor(page)?;
+            if comments.is_empty() && next_comments_cursor.is_none() {
                 continue;
             }
             let count = page["totalCount"]
@@ -292,7 +293,7 @@ async fn review_threads(
                 "id": id, "path": path, "line": row["line"].as_u64().filter(|line| *line > 0),
                 "side": if row["diffSide"] == "LEFT" { "left" } else { "right" },
                 "isResolved": row["isResolved"] == true, "isOutdated": row["isOutdated"] == true,
-                "comments": comments, "commentCount": count, "nextCommentsCursor": next_cursor(page)?,
+                "comments": comments, "commentCount": count, "nextCommentsCursor": next_comments_cursor,
             }));
         }
         cursor = page_cursor(connection, cursor)?;

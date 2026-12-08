@@ -609,9 +609,34 @@ async fn differential() {
         }
     }
     drop(upstream);
-    drop(fake);
     for difference in &differences {
         eprintln!("  {difference}");
     }
     assert!(differences.is_empty(), "{} differences", differences.len());
+
+    // The native watch needs the thread and cursor even when its first page is all minimized.
+    control(control_port, &json!({ "hiddenReviewPage": true }));
+    let mut input = json!({ "projectId": "p-main", "repository": "acme/demo", "number": 12 });
+    let activity = own
+        .source_control
+        .read_pull_request(&own.db, "activity", input.clone(), Value::Null)
+        .await
+        .unwrap()
+        .unwrap();
+    let thread = &activity["reviewThreads"][0];
+    assert_eq!(thread["id"], "hidden-first-page", "{activity}");
+    assert_eq!(thread["comments"], json!([]));
+    assert_eq!(thread["commentCount"], 1);
+    assert_eq!(thread["nextCommentsCursor"], "review-tail");
+    input["threadId"] = thread["id"].clone();
+    input["cursor"] = thread["nextCommentsCursor"].clone();
+    let tail = own
+        .source_control
+        .read_pull_request(&own.db, "threadComments", input, Value::Null)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tail["comments"][0]["id"], "visible-reply", "{tail}");
+    assert_eq!(tail["nextCursor"], Value::Null);
+    drop(fake);
 }
