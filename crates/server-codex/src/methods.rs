@@ -120,3 +120,49 @@ impl Request for Unsubscribe {
         self
     }
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnStart {
+    pub thread_id: String,
+    pub input: Vec<UserInput>,
+    pub cwd: String,
+    pub model: String,
+    pub approval_policy: serde_json::Value,
+    pub sandbox_policy: serde_json::Value,
+    pub approvals_reviewer: String,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum UserInput {
+    Text { text: String },
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TurnStarted {
+    pub turn: NativeTurn,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeTurn {
+    pub id: String,
+    pub status: String,
+    pub started_at: Option<i64>,
+    pub completed_at: Option<i64>,
+    pub error: Option<serde_json::Value>,
+}
+
+impl Request for TurnStart {
+    const METHOD: &'static str = "turn/start";
+    type Params = Self;
+    type Result = TurnStarted;
+
+    fn params(self) -> Self::Params {
+        self
+    }
+}

@@ -214,7 +214,10 @@ async fn differential() {
 #[tokio::test]
 #[ignore = "needs Node for the fake Codex app-server"]
 async fn rust_client() {
-    use tern_server_codex::methods::{Capabilities, ClientInfo, Initialize, ThreadStart};
+    use tern_server_codex::methods::{
+        Capabilities, ClientInfo, Initialize, ThreadStart, TurnStart, UserInput,
+    };
+    use tern_server_codex::turns::{Turn, TurnContext};
     use tern_server_codex::{Client, Event};
 
     let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
@@ -256,35 +259,57 @@ async fn rust_client() {
         .unwrap()
         .thread;
 
-    let transcript: Value =
-        serde_json::from_str(include_str!("fixtures/codex-turn-replay.json")).unwrap();
-    let expected = transcript["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["type"] == "expect_outbound" && entry["label"] == "turn/start")
+    let started = client
+        .call(TurnStart {
+            thread_id: thread.id.clone(),
+            input: vec![UserInput::Text {
+                text: PROMPT.to_owned(),
+            }],
+            cwd: workspace.to_string_lossy().into_owned(),
+            model: "gpt-5.4".to_owned(),
+            approval_policy: json!({"granular": {
+                "mcp_elicitations": true, "request_permissions": false,
+                "rules": false, "sandbox_approval": false, "skill_approval": false,
+            }}),
+            sandbox_policy: json!({"type": "dangerFullAccess"}),
+            approvals_reviewer: "user".to_owned(),
+            summary: "auto".to_owned(),
+            effort: None,
+        })
+        .await
         .unwrap();
-    let mut input = expected["frame"]["params"].clone();
-    input["cwd"] = json!(workspace);
-    input["threadId"] = json!(thread.id);
-    let started = client.request("turn/start", input).await.unwrap();
-    assert_eq!(started["turn"]["status"], "inProgress");
+    assert_eq!(started.turn.status, "inProgress");
+    let mut turn = Turn::new(
+        TurnContext {
+            native_thread_id: thread.id,
+            thread_id: THREAD.to_owned(),
+            run_id: "test-run".to_owned(),
+            run_attempt_id: "test-attempt".to_owned(),
+            root_node_id: "test-root".to_owned(),
+            provider_thread_id: "test-thread".to_owned(),
+            run_ordinal: 1,
+            provider_turn_ordinal: 1,
+        },
+        &started.turn,
+    );
     let collect = async {
-        let mut methods = Vec::new();
-        while let Some(Event::Notification { method, params }) = events.recv().await {
-            if method == "item/completed" {
-                assert_eq!(params["item"]["text"], ANSWER);
-            }
-            let completed = method == "turn/completed";
-            methods.push(method);
+        let mut reports = Vec::new();
+        while let Some(event @ Event::Notification { .. }) = events.recv().await {
+            let completed =
+                matches!(&event, Event::Notification { method, .. } if method == "turn/completed");
+            reports.extend(
+                turn.handle(event, jiff::Timestamp::now())
+                    .into_iter()
+                    .map(|event| event.encode()),
+            );
             if completed {
                 break;
             }
         }
-        assert_eq!(
-            methods,
-            ["turn/started", "item/completed", "turn/completed"]
-        );
+        assert!(reports.iter().any(|event| {
+            event["type"] == "message.updated" && event["message"]["text"] == ANSWER
+        }));
+        assert_eq!(reports.last().unwrap()["type"], "turn.terminal");
         replay.assert_replay_complete().await;
     };
     tokio::time::timeout(Duration::from_secs(5), collect)
