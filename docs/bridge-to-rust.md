@@ -216,6 +216,8 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	18k-23 (2026-12-08): the rest of `AntigravityProtocol.ts`, `AntigravityAcpSupport.ts` and `AntigravityClientFiles.ts` in `antigravity`: approval options, questions and their answers, the `ask_question` form, the read repair and the update-steps plans, subagent and swarm calls; then the version gates, `sessionMeta`, the permission and session modes, the model and thinking choice, the prompt with its attachments, and the files the agent reads, kept to the session folder and the attachments folder. The runtime options the driver sets are values for now; the flavor wires them.
 
 	18k-24 (2026-12-08): what agy keeps on disk, in `antigravity::native` (`AntigravityProfilePaths.ts` and the first half of `AntigravityChildWork.ts`): paths under the profile with every part checked for links, the protobuf fields of its `steps` table, and its subagents' launches and transcripts. Every reader takes the app data folder, `antigravity-acp` for the profile tern manages and `antigravity-cli` for an agy the user signed in to, where the bridge's local mode reads `antigravity-acp` and so finds nothing.
+
+	18k-25 (2026-12-08): the rest of `AntigravityChildWork.ts`: a subagent's transcript as timeline items, the children still working when a prompt ends, a reply the agent has yet to send, and the model it ran.
 12. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the JSON-RPC client on `tern-server-bridge`'s codec, with a fake `codex`;
 	- sessions, threads and turns;
