@@ -1,8 +1,13 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::{Value, json};
+use tern_server_store::settings::Settings;
 use tokio::process::Command;
 use tokio::sync::OnceCell;
 
@@ -14,15 +19,25 @@ const SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_TOKEN_BYTES: usize = 8192;
 const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
 
+type ResolveReference =
+    Arc<dyn Fn(Host) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
+
 pub struct Credentials {
     environment: HashMap<OsString, OsString>,
     working_directory: Option<PathBuf>,
     process: Process,
     login_path: Option<OnceCell<Option<OsString>>>,
+    settings: Option<Arc<Settings>>,
+    resolve_reference: Option<ResolveReference>,
 }
 
 // The raw credential is neither printable nor serializable.
 pub(super) struct Token(String);
+
+enum SavedToken {
+    Literal(Token),
+    Reference,
+}
 
 impl Token {
     pub(super) fn as_str(&self) -> &str {
@@ -47,7 +62,19 @@ impl Credentials {
             working_directory,
             process: Process::default(),
             login_path: None,
+            settings: None,
+            resolve_reference: None,
         }
+    }
+
+    pub(in crate::source_control) fn with_settings(
+        mut self,
+        settings: Arc<Settings>,
+        resolve_reference: ResolveReference,
+    ) -> Self {
+        self.settings = Some(settings);
+        self.resolve_reference = Some(resolve_reference);
+        self
     }
 
     fn var(&self, name: &str) -> Option<&str> {
@@ -72,16 +99,47 @@ impl Credentials {
     }
 
     pub(super) async fn token(&self, host: &Host) -> Result<Token, Error> {
+        let mut account = None;
+        if let Some(settings) = &self.settings {
+            let settings = settings.clone();
+            let requested = host.clone();
+            let (saved, choice) =
+                tokio::task::spawn_blocking(move || saved_settings(&settings, &requested))
+                    .await
+                    .map_err(|_| Error::CredentialLookup(host.clone()))??;
+            match saved {
+                Some(SavedToken::Literal(saved)) => return Ok(saved),
+                Some(SavedToken::Reference) => {
+                    let resolve = self
+                        .resolve_reference
+                        .as_ref()
+                        .ok_or_else(|| Error::CredentialLookup(host.clone()))?;
+                    return resolve(host.clone())
+                        .await
+                        .as_deref()
+                        .and_then(token)
+                        .ok_or_else(|| Error::CredentialLookup(host.clone()));
+                }
+                None => {}
+            }
+            account = choice;
+        }
         if let Some(token) = self.environment_token(host) {
             return Ok(token);
         }
-        self.read_cli(host).await
+        if let Some(account) = account {
+            match self.read_cli(host, Some(&account)).await {
+                Err(Error::NotSignedIn(_)) => {}
+                result => return result,
+            }
+        }
+        self.read_cli(host, None).await
     }
 
-    async fn read_cli(&self, host: &Host) -> Result<Token, Error> {
+    async fn read_cli(&self, host: &Host, account: Option<&str>) -> Result<Token, Error> {
         let cached_path = self.login_path.as_ref().and_then(OnceCell::get);
         let mut result = self
-            .read_cli_output(host, cached_path.and_then(Option::as_deref))
+            .read_cli_output(host, account, cached_path.and_then(Option::as_deref))
             .await;
         // A GUI launch can omit directories that the user's login shell adds.
         if matches!(result, Err(ProcessError::Missing))
@@ -89,7 +147,7 @@ impl Credentials {
             && let Some(cache) = &self.login_path
             && let Some(path) = cache.get_or_init(|| self.read_login_path()).await
         {
-            result = self.read_cli_output(host, Some(path)).await;
+            result = self.read_cli_output(host, account, Some(path)).await;
         }
         let bytes = result.map_err(|error| match error {
             ProcessError::Missing | ProcessError::Exit => Error::NotSignedIn(host.clone()),
@@ -104,14 +162,18 @@ impl Credentials {
     async fn read_cli_output(
         &self,
         host: &Host,
+        account: Option<&str>,
         path: Option<&OsStr>,
     ) -> Result<Vec<u8>, ProcessError> {
         let mut command = Command::new("gh");
         if let Some(dir) = &self.working_directory {
             command.current_dir(dir);
         }
+        command.args(["auth", "token", "--hostname", host.as_str()]);
+        if let Some(account) = account {
+            command.args(["--user", account]);
+        }
         command
-            .args(["auth", "token", "--hostname", host.as_str()])
             .env_clear()
             .envs(&self.environment)
             .env("GH_DEBUG", "")
@@ -187,6 +249,39 @@ fn login_path_from_output(output: &[u8]) -> Option<OsString> {
     std::env::join_paths(paths)
         .ok()
         .filter(|path| !path.is_empty())
+}
+
+fn saved_settings(
+    settings: &Settings,
+    host: &Host,
+) -> Result<(Option<SavedToken>, Option<String>), Error> {
+    let current = settings.current();
+    let github = &current["sourceControlHosts"]["github"];
+    let host_choice = &github["hosts"][host.as_str()];
+    if host_choice["enabled"] == false {
+        return Err(Error::NotSignedIn(host.clone()));
+    }
+    let account = host_choice["account"]
+        .as_str()
+        .map(str::trim)
+        .filter(|account| !account.is_empty())
+        .map(str::to_owned);
+    let saved = &github["tokens"][host.as_str()];
+    if saved.is_object() {
+        return Ok((Some(SavedToken::Reference), account));
+    }
+    let saved = if saved.is_null() {
+        Value::Null
+    } else {
+        // Ask the existing settings credential store to materialize just this host.
+        let scoped = json!({"sourceControlHosts":{"github":{"tokens":{(host.as_str()): saved}}}});
+        settings.for_bridge(&scoped)["sourceControlHosts"]["github"]["tokens"][host.as_str()]
+            .clone()
+    };
+    Ok((
+        saved.as_str().and_then(token).map(SavedToken::Literal),
+        account,
+    ))
 }
 
 fn token(value: &str) -> Option<Token> {
@@ -266,5 +361,39 @@ mod tests {
                 .as_str(),
             "fake-login-token",
         );
+    }
+
+    #[tokio::test]
+    async fn a_saved_reference_uses_only_its_host_and_cannot_fall_back() {
+        let scratch = tempfile::tempdir().unwrap();
+        let config = scratch.path().join("settings.json");
+        std::fs::write(&config, json!({
+            "sourceControlHosts": {"github": {
+                "hosts": {"disabled.example": {"enabled": false}},
+                "tokens": {"github.com": {"provider": "op", "reference": "op://test/example/token"}},
+            }}
+        }).to_string()).unwrap();
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = calls.clone();
+        let credentials = Credentials::new([("GH_TOKEN".into(), "environment-token".into())], None)
+            .with_settings(
+                Settings::open(config),
+                Arc::new(move |host| {
+                    observed.lock().unwrap().push(host);
+                    Box::pin(async { None })
+                }),
+            );
+        let github = Host::parse("github.com").unwrap();
+        assert!(matches!(
+            credentials.token(&github).await,
+            Err(Error::CredentialLookup(_))
+        ));
+        assert!(matches!(
+            credentials
+                .token(&Host::parse("disabled.example").unwrap())
+                .await,
+            Err(Error::NotSignedIn(_))
+        ));
+        assert_eq!(*calls.lock().unwrap(), [github]);
     }
 }

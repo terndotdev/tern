@@ -28,6 +28,7 @@ const pr = {
   state: "OPEN",
   checks: "pending",
   comments: [],
+  hiddenReviewPage: false,
   updatedAt: "2026-12-02T10:00:00Z",
   mergedAt: null,
   closedAt: null,
@@ -171,12 +172,30 @@ const activity = (variables) => ({
   },
 });
 
-/** The review threads, which this pull request has none of. */
+const hiddenFirstPage = {
+  id: "hidden-first-page",
+  path: "src/lib.rs",
+  line: 7,
+  diffSide: "RIGHT",
+  comments: {
+    totalCount: 11,
+    pageInfo: { hasNextPage: true, endCursor: "review-tail" },
+    nodes: Array.from({ length: 10 }, (_, index) => ({
+      ...comment({ id: `hidden-${index}`, body: "Minimized", createdAt: pr.updatedAt }),
+      isMinimized: true,
+    })),
+  },
+};
+
 const reviewThreads = () => ({
   viewer: { login: "octo" },
   repository: {
     pullRequest: {
-      reviewThreads: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+      reviewThreads: {
+        totalCount: pr.hiddenReviewPage ? 1 : 0,
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: pr.hiddenReviewPage ? [hiddenFirstPage] : [],
+      },
       viewerCanUpdate: true,
       viewerDidAuthor: true,
       author,
@@ -187,6 +206,17 @@ const reviewThreads = () => ({
       latestReviews: { nodes: [] },
       reviewDismissals: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
       commits: { nodes: [] },
+    },
+  },
+});
+
+const reviewTail = () => ({
+  repository: { pullRequest: { id: "PR12" } },
+  node: {
+    pullRequest: { id: "PR12" },
+    comments: {
+      pageInfo: { hasNextPage: false, endCursor: null },
+      nodes: [comment({ id: "visible-reply", body: "A visible reply.", createdAt: pr.updatedAt })],
     },
   },
 });
@@ -212,6 +242,9 @@ const graphql = (body) => {
   if (operation === "PullRequestCore") return { data: detail() };
   if (operation === "PullRequestActivity") return { data: activity(variables) };
   if (operation === "ReviewThreads") return { data: reviewThreads() };
+  if (operation === "ReviewThreadComments" && variables.threadId === hiddenFirstPage.id && variables.after === "review-tail") {
+    return { data: reviewTail() };
+  }
   if (operation === "RoutingIdentityViewer") return { data: { viewer: { login: "octo" } } };
   // `GraphQLResolver.aliased` repeats a query under one alias per lookup, its variables
   // prefixed the same way (`_0_repository: repository(owner: $_0_owner ...)`).
@@ -267,6 +300,7 @@ createHttpServer((request, response) => {
     const change = JSON.parse(text);
     const now = new Date().toISOString();
     if (change.checks !== undefined) pr.checks = change.checks;
+    if (change.hiddenReviewPage) pr.hiddenReviewPage = true;
     if (change.comment !== undefined) {
       pr.comments.push({ id: `C${pr.comments.length + 1}`, body: change.comment, createdAt: now });
     }

@@ -1,8 +1,10 @@
 //! Explicit pull request references and checks. Route checks through a
 //! project before attaching its GitHub credential to the request.
 
+mod activity;
 mod checks;
 mod detail;
+mod watch;
 
 use std::sync::Arc;
 
