@@ -39,7 +39,9 @@ pub(crate) struct TrackedToolCall {
     skipped_since_emit: usize,
 }
 
-/// The open tool calls, and the ones already shown.
+/// The open tool calls, and the ones already shown. `shown` is runtime-wide and outlives an
+/// adopted session, as upstream's `shownToolCallIds` in `AcpSessionRuntime.ts` does, on purpose:
+/// the runtime matches the bridge until the 18k switch. Revisit after it.
 #[derive(Debug, Default)]
 pub(crate) struct ToolCalls {
     open: HashMap<String, TrackedToolCall>,

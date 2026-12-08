@@ -422,6 +422,9 @@ pub fn parse_session_update_event(params: &Value) -> ParsedSessionUpdate {
                 });
             }
         }
+        // Complete `agent_message` and `agent_thought` updates give no events, as in upstream's
+        // `parseSessionUpdateEvent`, on purpose: the Rust adapter matches the bridge until the
+        // 18k switch. Revisit after it.
         "agent_message_chunk" => {
             let text = update
                 .get("content")

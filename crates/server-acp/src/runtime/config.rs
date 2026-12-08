@@ -209,6 +209,9 @@ impl AcpRuntime {
     /// `setModel`: the model option, `model` when the session names none.
     pub async fn set_model(&self, model: &str) -> Result<(), AcpError> {
         let started = self.started()?;
+        // The id comes from the session's setup, not the live options, as in upstream's
+        // `setModel`, on purpose: the runtime matches the bridge until the 18k switch. Revisit
+        // after it.
         let config_id = started.model_config_id.as_deref().unwrap_or("model");
         self.set_config_option(
             config_id,

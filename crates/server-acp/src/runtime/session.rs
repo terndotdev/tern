@@ -56,6 +56,9 @@ impl AcpRuntime {
             &started.initialize_result,
             activation,
         );
+        // Metadata the agent sends for the new root before this answer is dropped, as in
+        // upstream's `resumeSession` and `forkSession`, on purpose: the runtime matches the bridge
+        // until the 18k switch. Revisit after it.
         let response = self.inner().call("session/resume", payload, None).await?;
         self.adopt_session(session_id, response)
     }
@@ -78,6 +81,7 @@ impl AcpRuntime {
         if let Some(meta) = meta {
             payload["_meta"] = meta;
         }
+        // Unbuffered as in `resume_session`, on purpose until the 18k switch.
         let response = self.inner().call("session/fork", payload, None).await?;
         let fork_id = response["sessionId"]
             .as_str()
@@ -124,6 +128,8 @@ impl AcpRuntime {
             model_config_id,
         };
         state.tool_calls.clear();
+        // Segment indices start over, as in upstream's `adoptSession`, on purpose: the runtime
+        // matches the bridge until the 18k switch. Revisit after it.
         state.assistant_segment.reset();
         state.started = Some(next.clone());
         Ok(next)
