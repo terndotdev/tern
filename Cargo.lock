@@ -8281,6 +8281,7 @@ name = "tern-server-provider"
 version = "0.0.0"
 dependencies = [
  "futures-util",
+ "regex",
  "ring",
  "serde",
  "serde_json",
