@@ -401,3 +401,27 @@ async fn a_prompt_whose_caller_stops_waiting_is_let_go() {
         assert_eq!(stopped, behavior == CancelBehavior::WaitForPrompt);
     }
 }
+
+#[tokio::test]
+async fn a_load_its_caller_gives_up_on_does_not_hold_back_the_sessions_updates() {
+    let readiness = Options {
+        session_load_replay_idle_readiness: true,
+        ..options()
+    };
+    let (runtime, _, mut agent) = started_with(readiness, vec![model_option("a")]).await;
+    let load = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.load_session("s1", None).await }
+    });
+    agent.expect("session/load").await;
+    load.abort();
+    let _ = load.await;
+    agent
+        .update(
+            "s1",
+            json!({ "sessionUpdate": "config_option_update", "configOptions": [model_option("c")] }),
+        )
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    assert_eq!(runtime.config_options()[0]["currentValue"], "c");
+}

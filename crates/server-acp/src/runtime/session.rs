@@ -244,10 +244,19 @@ pub(crate) async fn run_load_with_replay_idle(
         initialize_result: initialize_result.clone(),
         candidate_config_options: None,
     });
+    // Cleared however the load ends, a dropped caller too, as upstream's `Effect.ensuring` does:
+    // a gate left active would hold back the session's updates as replay for good.
+    let _gate = ClearGate(&inner);
     runtime.cancel_late_load();
-    let outcome = load(runtime, payload).await;
-    *inner.load_gate() = None;
-    outcome
+    load(runtime, payload).await
+}
+
+struct ClearGate<'a>(&'a super::Inner);
+
+impl Drop for ClearGate<'_> {
+    fn drop(&mut self) {
+        *self.0.load_gate() = None;
+    }
 }
 
 async fn load(runtime: &AcpRuntime, payload: Value) -> Result<Value, AcpError> {
