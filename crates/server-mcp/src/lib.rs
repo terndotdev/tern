@@ -85,8 +85,21 @@ pub struct Prepare<'a> {
     pub device: bool,
 }
 
+/// A thread's MCP session as the bridge's `mcpSessions.prepare` got it, which an adapter in Rust
+/// reads (`McpProviderSessions.read`) to hand its agent T3's MCP server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedSession {
+    pub thread_id: String,
+    pub credential_id: String,
+    pub endpoint: String,
+    pub authorization_header: String,
+    pub capabilities: Vec<String>,
+}
+
 pub struct Mcp {
     records: Mutex<HashMap<String, Record>>,
+    /// Each thread's prepared session, by thread id.
+    prepared: Mutex<HashMap<String, PreparedSession>>,
     /// Proves to the bridge's MCP server that a request came through Rust.
     secret: String,
     bridge: OnceLock<Arc<Bridge>>,
@@ -122,6 +135,7 @@ impl Mcp {
             .unwrap_or_else(|_| uuid::Uuid::new_v4().simple().to_string().repeat(2));
         Arc::new(Self {
             records: Mutex::default(),
+            prepared: Mutex::default(),
             secret,
             bridge: OnceLock::new(),
             listening: OnceLock::new(),
@@ -155,6 +169,15 @@ impl Mcp {
 
     fn records(&self) -> std::sync::MutexGuard<'_, HashMap<String, Record>> {
         self.records.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn prepared(&self) -> std::sync::MutexGuard<'_, HashMap<String, PreparedSession>> {
+        self.prepared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The thread's prepared session (`McpProviderSessions.read`), `None` when it has none.
+    pub fn session(&self, thread_id: &str) -> Option<PreparedSession> {
+        self.prepared().get(thread_id).cloned()
     }
 
     /// `McpSessionRegistry.issue`: a new token for the thread; the raw token and its record.
@@ -245,12 +268,23 @@ impl Mcp {
         let endpoint = self.endpoint()?;
         let bridge = self.bridge.get()?.clone();
         self.revoke_where(|caller| caller.thread_id == prepare.thread_id);
+        self.prepared().remove(prepare.thread_id);
         let (raw, caller) = self.issue(
             prepare.thread_id,
             prepare.provider_instance_id,
             prepare.subagent,
             prepare.device,
         );
+        let session = PreparedSession {
+            thread_id: prepare.thread_id.to_owned(),
+            credential_id: caller.credential_id.clone(),
+            endpoint: endpoint.clone(),
+            authorization_header: format!("Bearer {raw}"),
+            capabilities: thread_capabilities(&caller)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        };
         let mut input = json!({
             "environmentId": self.environment_id.get().cloned().unwrap_or_default(),
             "threadId": prepare.thread_id,
@@ -258,14 +292,16 @@ impl Mcp {
             "providerSessionId": caller.credential_id,
             "providerInstanceId": prepare.provider_instance_id,
             "endpoint": endpoint,
-            "authorizationHeader": format!("Bearer {raw}"),
-            "capabilities": thread_capabilities(&caller),
+            "authorizationHeader": session.authorization_header,
+            "capabilities": session.capabilities,
         });
         if let Some(overrides) = prepare.tool_overrides {
             input["toolOverrides"] = overrides.clone();
         }
         match bridge.request("mcpSessions.prepare", input).await {
             Ok(_) => {
+                self.prepared()
+                    .insert(prepare.thread_id.to_owned(), session);
                 self.warm(&bridge, &raw).await;
                 Some(caller.credential_id)
             }
@@ -389,6 +425,15 @@ impl Mcp {
     /// still that credential's.
     pub async fn release(&self, thread_id: &str, credential_id: &str) {
         self.revoke_where(|caller| caller.credential_id == credential_id);
+        {
+            let mut prepared = self.prepared();
+            if prepared
+                .get(thread_id)
+                .is_some_and(|session| session.credential_id == credential_id)
+            {
+                prepared.remove(thread_id);
+            }
+        }
         if let Some(bridge) = self.bridge.get()
             && let Some(client) = bridge.running().await
         {
@@ -404,6 +449,7 @@ impl Mcp {
     /// `revokeThread`, for an archive or a delete: every credential of the thread.
     pub async fn revoke_thread(&self, thread_id: &str) {
         self.revoke_where(|caller| caller.thread_id == thread_id);
+        self.prepared().remove(thread_id);
         if let Some(bridge) = self.bridge.get()
             && let Some(client) = bridge.running().await
         {
