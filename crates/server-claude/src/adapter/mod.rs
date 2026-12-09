@@ -8,12 +8,14 @@
 //! - `host`: what the server lends the adapter.
 //! - `instance`: an instance's settings and the environment Claude Code runs with.
 //! - `capabilities`: what a session can do.
+//! - `result`: how a turn's `result` ends it, and the failure it reports.
 //! - `shared`: what the adapter keeps for an instance across its sessions.
 //! - `session`: one session and its operations.
 
 mod capabilities;
 mod host;
 pub mod instance;
+pub mod result;
 mod session;
 mod shared;
 

@@ -35,7 +35,7 @@ fn text<'a>(policy: &'a Value, name: &str) -> Option<&'a str> {
 }
 
 /// The sandbox kind, when it is one Claude knows.
-fn sandbox_kind(policy: &Value) -> Option<&str> {
+pub fn sandbox_kind(policy: &Value) -> Option<&str> {
     text(&policy["sandboxPolicy"], "type").filter(|kind| {
         matches!(
             *kind,
