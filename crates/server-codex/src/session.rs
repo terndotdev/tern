@@ -101,7 +101,15 @@ impl Session {
         command: Command,
         initialize: Initialize,
     ) -> Result<(Self, Initialized, Incoming), Error> {
-        let (client, mut native_events) = Client::spawn(command)?;
+        Self::open_with_guard(command, None, initialize).await
+    }
+
+    pub(crate) async fn open_with_guard(
+        command: Command,
+        guard: Option<Box<dyn Send>>,
+        initialize: Initialize,
+    ) -> Result<(Self, Initialized, Incoming), Error> {
+        let (client, mut native_events) = Client::spawn_with_guard(command, guard)?;
         let closing = Arc::<ClosingThreads>::default();
         let closed = closing.clone();
         let (forward, events) = mpsc::channel(EVENT_BUFFER);
@@ -262,7 +270,7 @@ async fn wait_for_close(mut closing: CloseWaiter) -> Result<CloseOutcome, Error>
         .clone())
 }
 
-fn archived(message: &str) -> bool {
+pub(crate) fn archived(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
     message.contains("codex unarchive")
         || (message.contains("session ") && message.contains(" is archived"))

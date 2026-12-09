@@ -137,6 +137,28 @@ pub struct TurnStart {
     pub summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collaboration_mode: Option<CollaborationMode>,
+}
+
+#[derive(Serialize)]
+pub struct CollaborationMode {
+    pub mode: InteractionMode,
+    pub settings: CollaborationSettings,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InteractionMode {
+    Default,
+    Plan,
+}
+
+#[derive(Serialize)]
+pub struct CollaborationSettings {
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -164,6 +186,57 @@ impl Request for TurnStart {
     const METHOD: &'static str = "turn/start";
     type Params = Self;
     type Result = TurnStarted;
+
+    fn params(self) -> Self::Params {
+        self
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TurnSteer {
+    pub thread_id: String,
+    pub expected_turn_id: String,
+    pub input: Vec<UserInput>,
+}
+
+impl Request for TurnSteer {
+    const METHOD: &'static str = "turn/steer";
+    type Params = Self;
+    type Result = serde_json::Value;
+
+    fn params(self) -> Self::Params {
+        self
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TurnInterrupt {
+    pub thread_id: String,
+    pub turn_id: String,
+}
+
+impl Request for TurnInterrupt {
+    const METHOD: &'static str = "turn/interrupt";
+    type Params = Self;
+    type Result = serde_json::Value;
+
+    fn params(self) -> Self::Params {
+        self
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CompactStart {
+    pub thread_id: String,
+}
+
+impl Request for CompactStart {
+    const METHOD: &'static str = "thread/compact/start";
+    type Params = Self;
+    type Result = serde_json::Value;
 
     fn params(self) -> Self::Params {
         self

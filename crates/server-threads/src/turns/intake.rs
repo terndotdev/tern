@@ -1705,7 +1705,7 @@ pub fn message(
             };
             let transfer_id = transfer["id"].as_str().unwrap_or_default();
             match &message.fork {
-                Some(prepared) if prepared.native => {
+                Some(prepared) if prepared.native && !prepared.native_available => {
                     return Ok(Err(not_applied("a native fork")));
                 }
                 Some(prepared)
@@ -1818,6 +1818,7 @@ pub fn message(
         .map(|prepared| prepared.handoff.clone())
         .or_else(|| {
             fork.as_ref()
+                .filter(|(_, _, prepared)| !prepared.native)
                 .map(|(_, _, prepared)| prepared.handoff.clone())
         });
     if handing_over {
@@ -1866,7 +1867,7 @@ pub fn message(
     };
     // The fork transfer resolves to the handoff before the provider thread takes it.
     let fork_transfer = |status: &str| {
-        fork.as_ref().map(|(transfer, _, prepared)| {
+        fork.as_ref().and_then(|(transfer, _, prepared)| {
             let mut changes = vec![
                 ("targetProviderInstanceId", json!(instance)),
                 ("targetRunId", json!(run_id)),
@@ -1884,11 +1885,20 @@ pub fn message(
             if status == "consumed" {
                 changes.push(("consumedAt", json!(now)));
             }
+            if prepared.native {
+                return (status == "resolved_portable").then(|| {
+                    let mut payload = (*transfer).clone();
+                    payload.insert("targetProviderInstanceId".into(), json!(instance));
+                    payload.insert("targetRunId".into(), json!(run_id));
+                    payload.insert("updatedAt".into(), json!(now));
+                    run_event("context-transfer.updated", payload)
+                });
+            }
             let mut payload = (*transfer).clone();
             for (key, value) in changes {
                 payload.insert(key.to_owned(), value);
             }
-            run_event("context-transfer.updated", payload)
+            Some(run_event("context-transfer.updated", payload))
         })
     };
     events.extend(fork_transfer("resolved_portable"));
@@ -1908,7 +1918,9 @@ pub fn message(
             legacy.as_object().cloned().unwrap_or_default(),
         ));
     }
-    if let Some((_, _, prepared)) = &fork {
+    if let Some((_, _, prepared)) = &fork
+        && !prepared.native
+    {
         events.push(run_event(
             "context-handoff.updated",
             prepared.handoff.as_object().cloned().unwrap_or_default(),

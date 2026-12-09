@@ -67,6 +67,7 @@ import * as Devices from "./devices.ts";
 import { makeSourceControlRuntime, sourceControlMethods } from "./sourceControl.ts";
 import * as Mcp from "./mcp.ts";
 import * as Antigravity from "./antigravitySessions.ts";
+import { prepareManagedRuntime, releaseManagedRuntime } from "./codexRuntime.ts";
 import { ErrorCode, Peer, PROTOCOL_VERSION, RpcError } from "./protocol.ts";
 
 const log = (message: string) => process.stderr.write(`${message}\n`);
@@ -468,6 +469,9 @@ const main = async () => {
           if (callback !== undefined) void run(callback()).catch(() => undefined);
           return;
         }
+        case "codex.releaseManagedRuntime":
+          void run(releaseManagedRuntime(fields.leaseId)).catch(() => undefined);
+          return;
         case "antigravity.release":
         case "antigravity.sessionStarted":
         case "antigravity.sessionEvent":
@@ -661,6 +665,8 @@ const main = async () => {
             }),
             signal,
           );
+        case "codex.prepareManagedRuntime":
+          return run(prepareManagedRuntime(fields), signal);
         case "antigravity.prepareSpawn":
           return run(
             Antigravity.prepareSpawn(fields, (leaseId) =>

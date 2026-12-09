@@ -113,12 +113,20 @@ impl QueuedRequest {
 pub struct Client {
     state: Arc<State>,
     outgoing: mpsc::Sender<String>,
-    shutdown: Option<oneshot::Sender<()>>,
+    shutdown: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 impl Client {
     /// The caller provides the executable and its instance-specific environment.
-    pub fn spawn(mut command: Command) -> Result<(Self, Incoming), Error> {
+    pub fn spawn(command: Command) -> Result<(Self, Incoming), Error> {
+        Self::spawn_with_guard(command, None)
+    }
+
+    /// Keep the installation leased until the subprocess has stopped.
+    pub(crate) fn spawn_with_guard(
+        mut command: Command,
+        guard: Option<Box<dyn Send>>,
+    ) -> Result<(Self, Incoming), Error> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -152,13 +160,14 @@ impl Client {
                 tracing::debug!(%error, "Codex app-server stopped");
             }
             let _ = child.kill().await;
+            drop(guard);
             stderr.abort();
         });
         Ok((
             Self {
                 state,
                 outgoing,
-                shutdown: Some(shutdown),
+                shutdown: Mutex::new(Some(shutdown)),
             },
             incoming,
         ))
@@ -255,14 +264,23 @@ impl Client {
             .map_err(|_| Error::Timeout("write".to_owned()))?
             .map_err(|_| Error::Closed)
     }
+
+    pub(crate) fn stop(&self) {
+        self.state.close();
+        let shutdown = self
+            .shutdown
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(shutdown) = shutdown {
+            let _ = shutdown.send(());
+        }
+    }
 }
 
 impl Drop for Client {
     fn drop(&mut self) {
-        self.state.close();
-        if let Some(shutdown) = self.shutdown.take() {
-            let _ = shutdown.send(());
-        }
+        self.stop();
     }
 }
 

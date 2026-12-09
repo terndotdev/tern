@@ -106,7 +106,13 @@ for await (const line of input) {
     if (field !== null || (id === undefined) !== (actual.id === undefined)) {
       throw new Error("outbound frame does not match " + entry.label + " at " + (field ?? "frame.id"));
     }
-    if (id !== undefined) requestIds.set(id, actual.id);
+    if (id !== undefined) {
+      if (entry.frame.method !== undefined) {
+        requestIds.set(id, actual.id);
+      } else if (id !== actual.id) {
+        throw new Error("outbound response changed the server's request ID");
+      }
+    }
     cursor++;
     emitPending();
   } catch (error) {

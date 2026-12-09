@@ -253,7 +253,15 @@ fn running_provider_thread(
         ("firstRunOrdinal", first),
         ("lastRunOrdinal", run["ordinal"].clone()),
         ("handoffIds", stored["handoffIds"].clone()),
-        ("forkedFrom", stored["forkedFrom"].clone()),
+        (
+            "forkedFrom",
+            loaded
+                .get("forkedFrom")
+                .filter(|from| !from.is_null())
+                .or_else(|| stored.get("forkedFrom"))
+                .cloned()
+                .unwrap_or_default(),
+        ),
         ("status", json!("active")),
         ("createdAt", stored["createdAt"].clone()),
         ("updatedAt", json!(now)),
@@ -548,6 +556,14 @@ impl Turns {
             None
         };
 
+        let native_fork = self
+            .db
+            .read(|transaction| {
+                super::fork::native_fork(transaction, &thread_id, text(&context.run, "id"))
+            })
+            .map_err(|error| Failure::BeforeRunning(error.to_string()))?
+            .map_err(Failure::BeforeRunning)?;
+
         // Load the provider thread into the session.
         let provider_thread_id = text(&context.provider_thread, "id").to_owned();
         let wanted = load_key(&context.provider_thread, &model_selection, &runtime_policy);
@@ -562,6 +578,24 @@ impl Turns {
             replacement.clone()
         } else if already_loaded {
             context.provider_thread.clone()
+        } else if let Some(fork) = &native_fork {
+            let forked = session
+                .runtime
+                .run(
+                    Operation::ForkThread,
+                    fork.input(&thread_id, &model_selection, &runtime_policy),
+                )
+                .await
+                .map_err(|error| {
+                    Failure::BeforeRunning(explain_failure("fork the provider thread", &error))
+                })?;
+            forked
+                .as_object()
+                .cloned()
+                .filter(|thread| thread["nativeThreadRef"]["nativeId"].is_string())
+                .ok_or_else(|| {
+                    Failure::BeforeRunning("Codex returned an invalid forked thread.".into())
+                })?
         } else if context.provider_thread["nativeThreadRef"].is_null() {
             let mut input = json!({
                 "threadId": thread_id,
@@ -775,6 +809,15 @@ impl Turns {
             run_scoped("run-attempt.updated", &running_attempt),
             run_scoped("node.updated", &running_root),
         ];
+        if let Some(fork) = &native_fork {
+            events.insert(
+                2,
+                run_scoped(
+                    "context-transfer.updated",
+                    &fork.consumed(&running_thread, &now),
+                ),
+            );
+        }
         // Shown only once the replacement session commits with the running transition.
         if let Some((_, recovered)) = &recovery {
             events.insert(
@@ -813,11 +856,12 @@ impl Turns {
                 )? {
                     return Ok::<_, rusqlite::Error>(None);
                 }
-                let has_turns = native_thread_has_turns(
-                    transaction,
-                    &provider_thread_for_turns,
-                    native_for_turns.as_deref(),
-                )?;
+                let has_turns = native_fork.is_some()
+                    || native_thread_has_turns(
+                        transaction,
+                        &provider_thread_for_turns,
+                        native_for_turns.as_deref(),
+                    )?;
                 let mut batch = Batch::default();
                 write_events(transaction, &mut batch, &mut events, &writers)?;
                 batch.finish(transaction)?;

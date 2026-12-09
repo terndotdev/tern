@@ -582,8 +582,9 @@ pub struct Prepared {
     /// The provider thread it hands the conversation to.
     pub target: String,
     pub handoff: Value,
-    /// The provider forks its own thread instead, which own mode leaves to the cutover.
+    /// The provider forks its own thread when the destination run starts.
     pub native: bool,
+    pub native_available: bool,
 }
 
 /// What preparing reads.
@@ -668,7 +669,7 @@ fn covered_ordinals(runs: &[Record], items: &[Record]) -> (i64, i64) {
 
 impl super::Turns {
     /// Prepares the handoff a fork's first message carries; `None` when the message resolves no
-    /// fork. A native fork, which only Claude and Codex make, is not ported.
+    /// fork. The opt-in Rust Codex adapter can also make a native fork.
     pub async fn prepare_fork(
         &self,
         thread_id: &str,
@@ -714,6 +715,9 @@ impl super::Turns {
                 target: String::new(),
                 handoff: Value::Null,
                 native: true,
+                native_available: self
+                    .adapter(instance)
+                    .is_some_and(|adapter| adapter.name() == "codex"),
             }));
         }
         // `ensureContextHandoff` for a full thread summary.
@@ -776,6 +780,118 @@ impl super::Turns {
             target,
             handoff: prepared.handoff,
             native: false,
+            native_available: false,
         }))
+    }
+}
+
+pub(super) struct NativeFork {
+    pub transfer: Record,
+    source: Source,
+    turns: Vec<Record>,
+    boundary: Option<Record>,
+}
+
+pub(super) fn native_fork(
+    tx: &Transaction<'_>,
+    thread_id: &str,
+    run_id: &str,
+) -> rusqlite::Result<Result<Option<NativeFork>, String>> {
+    let Some(transfer) = pending_transfer(tx, thread_id)?
+        .filter(|transfer| transfer["targetRunId"] == run_id && transfer["resolution"].is_null())
+    else {
+        return Ok(Ok(None));
+    };
+    let source = match source(tx, &transfer)? {
+        Ok(source) => source,
+        Err(error) => return Ok(Err(error)),
+    };
+    let source_id = text(&transfer, "sourceThreadId").unwrap_or_default();
+    let boundary = provider_turn_for_run(tx, source_id, &source.run)?;
+    let busy = source.runs.iter().any(|run| {
+        ordinal_of(run) > ordinal_of(&source.run)
+            && matches!(
+                text(run, "status"),
+                Some("queued" | "preparing" | "starting" | "running" | "waiting")
+            )
+    });
+    if boundary.is_none()
+        && source.runs.iter().any(|run| {
+            ordinal_of(run) > ordinal_of(&source.run)
+                && matches!(
+                    text(run, "status"),
+                    Some("completed" | "waiting" | "failed" | "interrupted")
+                )
+        })
+    {
+        return Ok(Err(
+            "The requested fork point has no recorded Codex turn.".to_owned()
+        ));
+    }
+    if !matches!(text(&source.run, "status"), Some("completed" | "waiting"))
+        || (busy
+            && boundary
+                .as_ref()
+                .is_none_or(|turn| turn["nativeTurnRef"].is_null()))
+    {
+        return Ok(Err(
+            "The fork source changed before Codex could fork it.".to_owned()
+        ));
+    }
+    let removed: std::collections::HashSet<&str> = source
+        .runs
+        .iter()
+        .filter(|run| run["status"] == "rolled_back")
+        .filter_map(|run| text(run, "activeAttemptId"))
+        .collect();
+    let turns = records(
+        tx,
+        "SELECT payload_json FROM orchestration_v2_projection_provider_turns WHERE thread_id = ?1",
+        [source_id],
+    )?
+    .into_iter()
+    .filter(|turn| {
+        turn["providerThreadId"] == source.provider_thread["id"]
+            && !text(turn, "runAttemptId").is_some_and(|id| removed.contains(id))
+    })
+    .collect();
+    Ok(Ok(Some(NativeFork {
+        transfer,
+        source,
+        turns,
+        boundary,
+    })))
+}
+
+impl NativeFork {
+    pub(super) fn input(&self, thread_id: &str, selection: &Value, policy: &Value) -> Value {
+        let mut input = json!({
+            "sourceProviderThread": self.source.provider_thread,
+            "sourceProviderTurns": self.turns,
+            "targetThreadId": thread_id,
+            "modelSelection": selection,
+            "runtimePolicy": policy,
+        });
+        if let Some(boundary) = &self.boundary {
+            input["providerTurnId"] = boundary["id"].clone();
+        }
+        input
+    }
+
+    pub(super) fn consumed(&self, provider: &Record, now: &str) -> Record {
+        let mut transfer = self.transfer.clone();
+        for (key, value) in [
+            ("status", json!("consumed")),
+            (
+                "resolution",
+                json!({"strategy": "native_fork", "providerThreadRef": provider["nativeThreadRef"]}),
+            ),
+            ("error", Value::Null),
+            ("updatedAt", json!(now)),
+            ("consumedAt", json!(now)),
+        ] {
+            transfer.insert(key.to_owned(), value);
+        }
+        transfer
     }
 }

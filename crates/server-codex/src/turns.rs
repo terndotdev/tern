@@ -13,6 +13,7 @@ use crate::Event;
 use crate::methods::{NativeTurn, TurnStart, TurnStarted};
 use crate::{Error, Session};
 
+mod requests;
 mod tools;
 
 const DRIVER: &str = "codex";
@@ -109,6 +110,9 @@ impl Turn {
             | "item/reasoning/summaryTextDelta"
             | "item/reasoning/textDelta"
             | "item/plan/delta" => self.delta(&method, params, &now),
+            "item/started" | "item/completed" if params["item"]["type"] == "contextCompaction" => {
+                self.compaction_item(&params["item"], method == "item/completed", &now)
+            }
             "item/started" => {
                 if let Some(id) = params["item"]["id"].as_str() {
                     let item = self.item(id, &now);
@@ -120,6 +124,31 @@ impl Turn {
             "turn/plan/updated" => self.plan(&params, &now),
             _ => Vec::new(),
         }
+    }
+
+    fn compaction_item(&mut self, row: &Value, done: bool, now: &str) -> Vec<ProviderEvent> {
+        let Some(id) = row["id"].as_str() else {
+            return Vec::new();
+        };
+        let item = self.item(id, now);
+        if item.complete {
+            return Vec::new();
+        }
+        item.complete = done;
+        let item = item.clone();
+        let mut projected = self.turn_item(id, id, "compaction", &item, now);
+        projected["nodeId"] = json!(self.context.root_node_id);
+        projected["driver"] = json!(DRIVER);
+        projected["title"] = json!(if done {
+            "Context compacted"
+        } else {
+            "Compacting context"
+        });
+        vec![ProviderEvent::TurnItemUpdated {
+            driver: DRIVER.into(),
+            turn_item: map(projected),
+            session_scoped: None,
+        }]
     }
 
     fn update_turn(
