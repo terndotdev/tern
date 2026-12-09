@@ -16,6 +16,7 @@ use tern_server_provider::model_options::ModelSelection;
 use super::prompt;
 use super::state::{ActiveTurn, Assistant, LiveQuery};
 use super::{Session, now};
+use crate::adapter::attachments::{self, Budget, Used};
 use crate::adapter::instance::DRIVER;
 use crate::model;
 use crate::pipe::{Callbacks, Control};
@@ -116,6 +117,7 @@ impl Session {
         // recorded before.
         let prompt_uuid = (!continuation).then(|| uuid::Uuid::new_v4().to_string());
         let provider_turn_id = ids::provider_turn(DRIVER, &native_turn_id);
+        let provider_turn_id_for_offer = provider_turn_id.clone();
         {
             let mut state = self.lock();
             if let Some(active) = &state.active_turn {
@@ -142,14 +144,19 @@ impl Session {
                     .applied_session_titles
                     .insert(native_thread_id.clone(), title.to_owned());
             }
-        }
-        if !input["message"]["attachments"]
-            .as_array()
-            .is_none_or(Vec::is_empty)
-        {
-            return Err(protocol(
-                "Claude's Rust adapter does not send attachments yet. Unset TERN_RUST_ADAPTERS to run Claude on the bridge.",
-            ));
+            // Older sessions recorded no budget; they start from what they kept.
+            state
+                .attachment_budgets
+                .entry(native_thread_id.clone())
+                .or_insert_with(|| Budget::recorded(provider_thread));
+            if !state.delivered_app_context.contains_key(&native_thread_id)
+                && let Some(recorded) =
+                    provider_thread["nativeMetadata"]["claudeDeliveredAppContext"].as_object()
+            {
+                state
+                    .delivered_app_context
+                    .insert(native_thread_id.clone(), recorded.clone());
+            }
         }
         let selection: Option<ModelSelection> =
             serde_json::from_value(input["modelSelection"].clone()).ok();
@@ -157,19 +164,53 @@ impl Session {
         let prompt_effort = selection
             .as_ref()
             .and_then(|selection| model::compile(selection, &catalog).prompt_effort);
-        let user_message = prompt_uuid.as_deref().map(|uuid| {
-            if resume {
-                prompt::resume_message(uuid)
-            } else {
-                prompt::user_message(
-                    &prompt::with_effort_prefix(
-                        input["message"]["text"].as_str().unwrap_or_default(),
-                        prompt_effort.as_deref(),
+        let app_context: Vec<Value> = input["appContext"].as_array().cloned().unwrap_or_default();
+        let built = match prompt_uuid.as_deref() {
+            None => None,
+            Some(uuid) if resume => Some(prompt::Built {
+                message: prompt::resume_message(uuid),
+                reserved: Used::default(),
+                app_context_sent: false,
+            }),
+            Some(uuid) => {
+                let text = input["message"]["text"].as_str().unwrap_or_default();
+                let prompt_text = prompt::with_effort_prefix(text, prompt_effort.as_deref());
+                let unseen = attachments::unseen_app_context(
+                    &app_context,
+                    self.lock().delivered_app_context.get(&native_thread_id),
+                );
+                let request = prompt::Request {
+                    native_thread_id: &native_thread_id,
+                    text: &prompt_text,
+                    attachments: input["message"]["attachments"]
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                    cwd: input["runtimePolicy"]["cwd"].as_str(),
+                    mentions_from: prompt::mentions_from(
+                        &prompt_text,
+                        text,
+                        input["inlineContextLength"].as_u64(),
                     ),
+                    priority: None,
                     uuid,
+                    app_context: unseen,
+                };
+                Some(
+                    self.build_prompt(request)
+                        .await
+                        .map_err(StartFailure::Tagged)?,
                 )
             }
-        });
+        };
+        // Released when the prompt never reaches Claude, and recorded on the thread either way.
+        let mut hold = prompt::Hold::new(
+            self,
+            &native_thread_id,
+            built
+                .as_ref()
+                .map_or(Used::default(), |built| built.reserved),
+        );
         let query_policy = self.query_policy_for_turn(input).await;
         let query = self
             .open_query(input, &native_thread_id, &query_policy, selection.as_ref())
@@ -264,6 +305,7 @@ impl Session {
                 subagent_count: 0,
                 ignored_task_ids: Default::default(),
                 wake_started: false,
+                app_context_offered: None,
             };
             self.announce_bypass_downgrade(&mut turn, &query_policy, continuation);
             self.emit(ProviderEvent::ProviderTurnUpdated {
@@ -285,13 +327,24 @@ impl Session {
             control
         };
 
-        let Some(message) = user_message else {
+        let Some(built) = built else {
             return Ok(());
         };
-        if let Err(error) = control.input(message).await {
+        if let Err(error) = control.input(built.message).await {
             // The query ended under the prompt; its end settles the turn.
             let error = tern_server_provider::failure::redact_text(&error.to_string());
             tracing::warn!(error, "Claude did not take the prompt");
+            return Ok(());
+        }
+        let mut state = self.lock();
+        hold.delivered(&mut state);
+        if built.app_context_sent
+            && let Some(turn) = state
+                .active_turn
+                .as_mut()
+                .filter(|turn| turn.provider_turn_id == provider_turn_id_for_offer)
+        {
+            turn.app_context_offered = Some(attachments::app_context_digests(&app_context));
         }
         Ok(())
     }

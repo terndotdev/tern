@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tern_server_provider::event::{ContinuationGuard, Dispatch, OfferGuard, ProviderEvent};
+use tern_server_provider::event::{ContinuationGuard, Dispatch, OfferGuard};
+use tern_server_provider::ids;
 use tern_server_provider::notification::{Report, WorkKind, background_work_notification};
-use tern_server_provider::{ids, schema};
 
 use super::finalize::TurnEnd;
 use super::state::State;
@@ -261,13 +261,8 @@ impl Session {
         thread.insert("pendingBackgroundTasks".into(), json!(state.wakes.roster));
         thread.insert("updatedAt".into(), json!(now()));
         state.last_provider_thread.insert(native, thread.clone());
-        self.emit(ProviderEvent::ProviderThreadUpdated {
-            driver: DRIVER.into(),
-            provider_thread: schema::ordered(&thread, schema::PROVIDER_THREAD),
-            pending_background_work: Some(!state.wakes.reports.is_empty()),
-            session_scoped: None,
-            retained_native_turn_ids: None,
-        });
+        let pending = Some(!state.wakes.reports.is_empty());
+        self.emit_provider_thread(state, thread, pending);
     }
 
     /// A frame of the live query while no turn runs: a subagent's goes to its child thread, and

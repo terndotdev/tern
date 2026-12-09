@@ -1,12 +1,24 @@
 // A stand-in for Claude Code that speaks the stream-json control protocol the Claude agent SDK
 // drives, enough for the Claude adapter's pipe tests. It never reaches a model.
 //
+// - `--version` prints a version, as the provider's probe asks.
+// - `--session-id <id>` or `--resume <id>` names the session it reports, as Claude Code does.
 // - FAKE_CLAUDE_EXIT=<code>: writes to stderr and exits with that code before any output.
 // - A prompt whose text contains "ask" asks the host's canUseTool about a Bash call first, and
 //   the reply says what the host decided.
 import * as Readline from "node:readline";
 
-const sessionId = "00000000-0000-4000-8000-000000000001";
+if (process.argv.includes("--version")) {
+  process.stdout.write("2.1.999 (Claude Code)\n");
+  process.exit(0);
+}
+
+const argument = (name) => {
+  const index = process.argv.indexOf(name);
+  return index < 0 ? undefined : process.argv[index + 1];
+};
+const sessionId =
+  argument("--session-id") ?? argument("--resume") ?? "00000000-0000-4000-8000-000000000001";
 const write = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
 if (process.env.FAKE_CLAUDE_EXIT !== undefined) {
@@ -26,12 +38,16 @@ const ask = (request) =>
 const answer = (requestId, response) =>
   write({ type: "control_response", response: { subtype: "success", request_id: requestId, response } });
 
+let turn = 0;
+const uuid = (suffix) => `00000000-0000-4000-8000-${String(turn).padStart(4, "0")}${suffix}`;
+
 async function run(text) {
+  turn += 1;
   write({
     type: "system",
     subtype: "init",
     session_id: sessionId,
-    uuid: "00000000-0000-4000-8000-0000000000a1",
+    uuid: uuid("000000a1"),
     model: "fake-model",
     tools: ["Bash"],
     cwd: process.cwd(),
@@ -49,7 +65,7 @@ async function run(text) {
   write({
     type: "assistant",
     session_id: sessionId,
-    uuid: "00000000-0000-4000-8000-0000000000a2",
+    uuid: uuid("000000a2"),
     parent_tool_use_id: null,
     message: { role: "assistant", model: "fake-model", content: [{ type: "text", text: reply }] },
   });
@@ -57,7 +73,7 @@ async function run(text) {
     type: "result",
     subtype: "success",
     session_id: sessionId,
-    uuid: "00000000-0000-4000-8000-0000000000a3",
+    uuid: uuid("000000a3"),
     is_error: false,
     result: reply,
     num_turns: 1,
@@ -91,6 +107,10 @@ lines.on("line", (line) => {
       });
     } else if (subtype === "set_model") {
       answer(message.request_id, {});
+    } else if (subtype === "mcp_set_servers") {
+      answer(message.request_id, { added: [], removed: [], errors: {} });
+    } else if (subtype === "mcp_status") {
+      answer(message.request_id, { mcpServers: [] });
     } else if (subtype === "rename_session") {
       answer(message.request_id, { renamed: message.request.title });
     } else {

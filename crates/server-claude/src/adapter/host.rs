@@ -33,6 +33,15 @@ pub trait ClaudeHost: Send + Sync {
     /// `serverConfig.attachmentsDir`.
     fn attachments_dir(&self) -> PathBuf;
 
+    /// `resolveAttachmentPath`: a saved attachment's file, or `None` when its id does not
+    /// resolve inside the attachments folder.
+    fn resolve_attachment_path(&self, attachment: &Value) -> Option<String>;
+
+    /// The skills Claude has for `cwd` (`ServerProviderSkill`s): the instance's snapshot for that
+    /// folder when the provider registry keeps one, else the machine's. The registry discovers
+    /// them until step 18o.
+    fn skills(&self, instance_id: &str, cwd: Option<&str>) -> Vec<Value>;
+
     /// `resolveIdleCompaction`: the instance's idle compaction mode (`off`, `onReturn` or
     /// `beforeCacheExpires`), its own or the server's.
     fn idle_compaction(&self, instance_id: &str) -> String;

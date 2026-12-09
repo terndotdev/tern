@@ -183,6 +183,54 @@ pub const PROVIDER_THREAD: &[&str] = &[
     "updatedAt",
 ];
 
+/// `OrchestrationV2ProviderTurn`.
+const PROVIDER_TURN: &[&str] = &[
+    "id",
+    "providerThreadId",
+    "nodeId",
+    "runAttemptId",
+    "nativeTurnRef",
+    "nativeThreadRef",
+    "ordinal",
+    "status",
+    "startedAt",
+    "completedAt",
+    "tokenUsage",
+    "turnTokenUsage",
+    "model",
+    "promptDropped",
+];
+
+/// `OrchestrationV2ProviderTurnTokenUsage`.
+const PROVIDER_TURN_TOKEN_USAGE: &[&str] = &[
+    "usedTokens",
+    "maxTokens",
+    "inputTokens",
+    "cachedInputTokens",
+    "outputTokens",
+    "reasoningOutputTokens",
+    "promptCacheTtlMs",
+    "autoCompactThreshold",
+    "promptCacheExpiresAt",
+    "updatedAt",
+];
+
+/// `TurnTokenUsage`: its common fields, then the status and the counts.
+const TURN_TOKEN_USAGE: &[&str] = &[
+    "usageScope",
+    "cachedInputTokens",
+    "cacheCreationTokens",
+    "reasoningTokens",
+    "hasSubagents",
+    "models",
+    "localCommand",
+    "otherUsage",
+    "usageStatus",
+    "inputTokens",
+    "outputTokens",
+];
+const OTHER_USAGE: &[&str] = &["inputTokens", "outputTokens"];
+
 /// `OrchestrationV2PlanStep`.
 const PLAN_STEP: &[&str] = &["id", "text", "status", "durationAnchorAt", "durationMs"];
 
@@ -301,6 +349,27 @@ pub fn turn_item(item: &Map<String, Value>) -> Map<String, Value> {
         }),
         _ => {}
     }
+    out
+}
+
+/// A provider turn as `OrchestrationV2ProviderTurn` encodes it.
+pub fn provider_turn(turn: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = ordered(turn, PROVIDER_TURN);
+    for reference in ["nativeTurnRef", "nativeThreadRef"] {
+        reorder_field(&mut out, reference, |value| {
+            ordered_value(value, PROVIDER_REF)
+        });
+    }
+    reorder_field(&mut out, "tokenUsage", |value| {
+        ordered_value(value, PROVIDER_TURN_TOKEN_USAGE)
+    });
+    reorder_field(&mut out, "turnTokenUsage", |value| {
+        let mut usage = ordered_value(value, TURN_TOKEN_USAGE);
+        if let Some(other) = usage.get_mut("otherUsage") {
+            *other = ordered_value(other, OTHER_USAGE);
+        }
+        usage
+    });
     out
 }
 

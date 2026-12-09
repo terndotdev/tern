@@ -6,9 +6,10 @@ use std::io::{BufRead, BufReader};
 use serde_json::{Map, Value, json};
 use tern_server_files::node;
 use tern_server_provider::adapter_error::{self, Cause};
+use tern_server_provider::event::ProviderEvent;
 use tern_server_provider::{AdapterError, ids, schema};
 
-use super::{Session, now};
+use super::{Session, State, now};
 use crate::adapter::instance::DRIVER;
 
 /// A cause upstream gives as plain text.
@@ -95,6 +96,50 @@ fn first_conversation_line(file: std::fs::File) -> std::io::Result<bool> {
     Ok(false)
 }
 
+/// `withAdapterNativeMetadata`: what the session keeps of a native session on its provider
+/// thread: the app notes Claude holds, the attachment budget, and the title tern applied, or a
+/// cleared one when a recorded title was not applied, so the next turn after a restart retries a
+/// rename that failed.
+pub(crate) fn with_native_metadata(
+    state: &State,
+    thread: &Map<String, Value>,
+    native_thread_id: &str,
+) -> Map<String, Value> {
+    let budget = state.attachment_budgets.get(native_thread_id);
+    let applied = state.applied_session_titles.get(native_thread_id);
+    let delivered = state.delivered_app_context.get(native_thread_id);
+    let recorded_metadata = thread.get("nativeMetadata").and_then(Value::as_object);
+    let recorded_title = recorded_metadata.and_then(|metadata| metadata.get("title"));
+    if budget.is_none() && applied.is_none() && recorded_title.is_none() && delivered.is_none() {
+        return thread.clone();
+    }
+    let mut metadata = recorded_metadata.cloned().unwrap_or_default();
+    if let Some(delivered) = delivered {
+        metadata.remove("claudeDeliveredAppContext");
+        if !delivered.is_empty() {
+            metadata.insert(
+                "claudeDeliveredAppContext".into(),
+                Value::Object(delivered.clone()),
+            );
+        }
+    }
+    if let Some(budget) = budget {
+        metadata.insert("claudeAttachmentBudget".into(), budget.recorded_value());
+    }
+    match applied {
+        Some(title) => {
+            metadata.insert("title".into(), normalize_title(Some(title)));
+        }
+        None if recorded_title.is_some() => {
+            metadata.insert("title".into(), Value::Null);
+        }
+        None => {}
+    }
+    let mut thread = thread.clone();
+    thread.insert("nativeMetadata".into(), Value::Object(metadata));
+    thread
+}
+
 impl Session {
     /// Where Claude Code keeps its transcripts (`claudeProjectsDir`): `CLAUDE_CONFIG_DIR`, relative
     /// to the session's folder, or `~/.claude`.
@@ -148,37 +193,64 @@ impl Session {
         thread
     }
 
-    /// `withAdapterNativeMetadata`, as far as the session keeps native metadata yet: the title
-    /// tern applied, or a cleared one when a recorded title was not applied, so the next turn
-    /// after a restart retries a rename that failed.
+    /// `withAdapterNativeMetadata`.
     pub(crate) fn with_native_metadata(
         &self,
         thread: &Map<String, Value>,
         native_thread_id: &str,
     ) -> Map<String, Value> {
-        let state = self.lock();
-        let applied = state.applied_session_titles.get(native_thread_id);
-        let recorded = thread
-            .get("nativeMetadata")
-            .and_then(|metadata| metadata.get("title"));
-        if applied.is_none() && recorded.is_none() {
-            return thread.clone();
+        with_native_metadata(&self.lock(), thread, native_thread_id)
+    }
+
+    /// `provider_thread.updated` as `emitProviderEvent` sends it: with what the session keeps of
+    /// the native session, and on the session a start-up retry opened in its place.
+    pub(crate) fn emit_provider_thread(
+        &self,
+        state: &State,
+        thread: Map<String, Value>,
+        pending_background_work: Option<bool>,
+    ) {
+        let native = thread
+            .get("nativeThreadRef")
+            .and_then(|reference| reference["nativeId"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let mut thread = with_native_metadata(state, &thread, &native);
+        if let Some(cleared) = state.cleared_native_sessions.get(&native) {
+            thread.insert(
+                "nativeThreadRef".into(),
+                json!({ "driver": DRIVER, "nativeId": cleared, "strength": "strong" }),
+            );
+            thread.insert("nativeConversationHeadRef".into(), Value::Null);
         }
-        let mut thread = thread.clone();
-        let mut metadata = thread
-            .get("nativeMetadata")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        metadata.insert(
-            "title".into(),
-            match applied {
-                Some(title) => normalize_title(Some(title)),
-                None => Value::Null,
-            },
-        );
-        thread.insert("nativeMetadata".into(), Value::Object(metadata));
-        thread
+        self.emit(ProviderEvent::ProviderThreadUpdated {
+            driver: DRIVER.into(),
+            provider_thread: schema::ordered(&thread, schema::PROVIDER_THREAD),
+            pending_background_work,
+            session_scoped: None,
+            retained_native_turn_ids: None,
+        });
+    }
+
+    /// `persistAttachmentBudget`: the provider thread again, with the budget as it stands.
+    pub(crate) fn persist_attachment_budget(&self, native_thread_id: &str) {
+        self.persist_budget(&self.lock(), native_thread_id);
+    }
+
+    /// [`Self::persist_attachment_budget`] under the lock.
+    pub(crate) fn persist_budget(&self, state: &State, native_thread_id: &str) {
+        let Some(mut thread) = state.last_provider_thread.get(native_thread_id).cloned() else {
+            return;
+        };
+        if state
+            .active_turn
+            .as_ref()
+            .is_some_and(|turn| turn.native_thread_id == native_thread_id)
+        {
+            thread.insert("status".into(), json!("active"));
+        }
+        thread.insert("updatedAt".into(), json!(now()));
+        self.emit_provider_thread(state, thread, None);
     }
 
     /// `rememberProviderThread`.

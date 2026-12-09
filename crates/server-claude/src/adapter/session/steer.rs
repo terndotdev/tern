@@ -17,6 +17,7 @@ use super::echo::prompt_lifecycle;
 use super::finalize::TurnEnd;
 use super::prompt;
 use super::state::{ActiveTurn, LiveQuery, PendingSteer, State};
+use crate::adapter::attachments;
 use crate::adapter::instance::DRIVER;
 use crate::adapter::result::{self, join_fallback_text};
 use crate::model;
@@ -80,7 +81,21 @@ impl Session {
         let Some(index) = turn.pending_steers.iter().position(|(id, _)| id == uuid) else {
             return;
         };
-        turn.pending_steers.remove(index);
+        let (_, dropped) = turn.pending_steers.remove(index);
+        // The follow-up turn sends the same files and notes again.
+        if dropped.app_context_offered.is_some()
+            && turn.app_context_offered == dropped.app_context_offered
+        {
+            turn.app_context_offered = dropped.app_context_before;
+        }
+        let native_thread_id = turn.native_thread_id.clone();
+        if let Some(budget) = state.attachment_budgets.get_mut(&native_thread_id) {
+            budget.refund(dropped.reserved);
+        }
+        self.persist_budget(state, &native_thread_id);
+        let Some(turn) = state.active_turn.as_mut() else {
+            return;
+        };
         if turn.pending_steers.is_empty()
             && let Some((held, growth)) = turn.held_result.take()
         {
@@ -88,7 +103,8 @@ impl Session {
         }
     }
 
-    /// `steerTurn`.
+    /// `steerTurn`: the message joins the running turn as Claude's next prompt, with its files
+    /// and the app notes Claude has not seen.
     pub(crate) async fn steer_turn(&self, input: Value) -> Result<Value, AdapterError> {
         let provider_thread_id = input["providerThread"]["id"].as_str().unwrap_or_default();
         let provider_turn_id = input["providerTurnId"].as_str().unwrap_or_default();
@@ -97,22 +113,15 @@ impl Session {
                 .into_adapter_error()
         };
         let protocol = |detail: String| fail(adapter_error::protocol(DRIVER, detail));
-        if !input["message"]["attachments"]
-            .as_array()
-            .is_none_or(Vec::is_empty)
-        {
-            return Err(protocol(
-                "Claude's Rust adapter does not send attachments yet. Unset TERN_RUST_ADAPTERS to run Claude on the bridge.".into(),
-            ));
-        }
         let catalog = self.host.model_catalog(&self.instance.instance_id);
         let steer_selection =
             serde_json::from_value::<ModelSelection>(input["modelSelection"].clone())
                 .ok()
                 .map(|selection| model::compile(&selection, &catalog));
+        let app_context: Vec<Value> = input["appContext"].as_array().cloned().unwrap_or_default();
         // A selection sent with the steer applies to the running turn when the live query can
         // switch to it, unless a model change would carry it into another permission mode.
-        let live_change = {
+        let (live_change, native_thread_id, cwd, effort, unseen) = {
             let mut state = self.lock();
             let (live, turn) =
                 steer_target(&mut state, provider_thread_id, provider_turn_id).map_err(protocol)?;
@@ -124,9 +133,49 @@ impl Session {
                             || live.opened_permission_mode == turn.permission_mode)
                 })
             });
-            live_selection.map(|next| (live.number, live.control.clone(), next.clone()))
+            let effort = match live_selection {
+                Some(selection) => selection.prompt_effort.clone(),
+                None => serde_json::from_value(turn.input["modelSelection"].clone())
+                    .ok()
+                    .and_then(|selection| model::compile(&selection, &catalog).prompt_effort),
+            };
+            let live_change =
+                live_selection.map(|next| (live.number, live.control.clone(), next.clone()));
+            let native_thread_id = turn.native_thread_id.clone();
+            let cwd = turn.input["runtimePolicy"]["cwd"]
+                .as_str()
+                .map(str::to_owned);
+            // Notes this turn's prompt or an earlier steer carried are not sent again.
+            let seen = turn
+                .app_context_offered
+                .clone()
+                .or_else(|| state.delivered_app_context.get(&native_thread_id).cloned());
+            let unseen = attachments::unseen_app_context(&app_context, seen.as_ref());
+            (live_change, native_thread_id, cwd, effort, unseen)
         };
-        let live_selection = live_change.as_ref().map(|(_, _, next)| next.clone());
+        let text = input["message"]["text"].as_str().unwrap_or_default();
+        // Claude echoes this uuid once it takes the steer.
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let prompt_text = prompt::with_effort_prefix(text, effort.as_deref());
+        let built = self
+            .build_prompt(prompt::Request {
+                native_thread_id: &native_thread_id,
+                text: &prompt_text,
+                attachments: input["message"]["attachments"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+                cwd: cwd.as_deref(),
+                mentions_from: 0,
+                // "now" would cancel the calls in flight and report them as a user refusal.
+                priority: Some("next"),
+                uuid: &uuid,
+                app_context: unseen,
+            })
+            .await
+            .map_err(|error| fail(*error))?;
+        // Released when the steer never reaches Claude, and recorded on the thread either way.
+        let mut hold = prompt::Hold::new(self, &native_thread_id, built.reserved);
         if let Some((number, control, next)) = live_change {
             self.apply_selection_live(number, &control, next)
                 .await
@@ -134,7 +183,10 @@ impl Session {
                     protocol(format!("Claude did not take the model change: {error}"))
                 })?;
         }
-        let (control, message, uuid) = {
+        let offered = built
+            .app_context_sent
+            .then(|| attachments::app_context_digests(&app_context));
+        let control = {
             let mut state = self.lock();
             // The turn can end while the change is answered; a steer sent then would start a
             // turn the orchestrator never asked for, so it fails and the orchestrator sends it as
@@ -142,19 +194,6 @@ impl Session {
             let (live, turn) =
                 steer_target(&mut state, provider_thread_id, provider_turn_id).map_err(protocol)?;
             let (control, number) = (live.control.clone(), live.number);
-            let effort = match &live_selection {
-                Some(selection) => selection.prompt_effort.clone(),
-                None => serde_json::from_value(turn.input["modelSelection"].clone())
-                    .ok()
-                    .and_then(|selection| model::compile(&selection, &catalog).prompt_effort),
-            };
-            let text = input["message"]["text"].as_str().unwrap_or_default();
-            // Claude echoes this uuid once it takes the steer.
-            let uuid = uuid::Uuid::new_v4().to_string();
-            let mut message =
-                prompt::user_message(&prompt::with_effort_prefix(text, effort.as_deref()), &uuid);
-            // "now" would cancel the calls in flight and report them as a user refusal.
-            message["priority"] = json!("next");
             let message_id = input["message"]["messageId"]
                 .as_str()
                 .unwrap_or_default()
@@ -167,13 +206,16 @@ impl Session {
                     message_id: message_id.clone(),
                     text: text.to_owned(),
                     query: number,
+                    reserved: hold.reserved(),
+                    app_context_offered: offered.clone(),
+                    app_context_before: turn.app_context_offered.clone(),
                 },
             ));
             turn.steered = true;
             self.emit_steer_status(turn, &message_id, "pending");
-            (control, message, uuid)
+            control
         };
-        if let Err(error) = control.input(message).await {
+        if let Err(error) = control.input(built.message).await {
             let mut state = self.lock();
             if let Some(turn) = state.active_turn.as_mut()
                 && let Some(index) = turn.pending_steers.iter().position(|(id, _)| *id == uuid)
@@ -182,6 +224,16 @@ impl Session {
                 self.emit_steer_status(turn, &steer.message_id, "completed");
             }
             return Err(protocol(format!("Claude did not take the steer: {error}")));
+        }
+        let mut state = self.lock();
+        hold.delivered(&mut state);
+        if let Some(offered) = offered
+            && let Some(turn) = state
+                .active_turn
+                .as_mut()
+                .filter(|turn| turn.provider_turn_id == provider_turn_id)
+        {
+            turn.app_context_offered = Some(offered);
         }
         Ok(Value::Null)
     }

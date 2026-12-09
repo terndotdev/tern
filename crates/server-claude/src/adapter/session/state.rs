@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use super::text::TextBuffers;
+use crate::adapter::attachments::{Budget, Digests, Used};
 use crate::model::CompiledSelection;
 use crate::pipe::QueryControl;
 use crate::query::runner::EndClassifier;
@@ -26,6 +27,10 @@ pub(crate) struct State {
     /// The title tern last applied to each native session, so a turn renames it only when the
     /// thread's title changed (`appliedSessionTitles`).
     pub applied_session_titles: HashMap<String, String>,
+    /// Each native session's attachment budget (`pdfBudgets`).
+    pub attachment_budgets: HashMap<String, Budget>,
+    /// The app notes each native session holds, as digests (`deliveredAppContext`).
+    pub delivered_app_context: HashMap<String, Digests>,
     /// The provider thread last seen for each native session (`lastProviderThreadByNativeThread`).
     pub last_provider_thread: HashMap<String, Map<String, Value>>,
     /// The query Claude runs (`queryContext`).
@@ -179,6 +184,11 @@ pub(crate) struct PendingSteer {
     pub text: String,
     /// The query it was sent to ([`LiveQuery::number`]).
     pub query: u64,
+    /// What its files took of the attachment budget, refunded when Claude drops it unread.
+    pub reserved: Used,
+    /// The notes the turn counted as sent once this steer carried them, and before it.
+    pub app_context_offered: Option<Digests>,
+    pub app_context_before: Option<Digests>,
 }
 
 /// The reply the turn last sent (`lastReply`), which a steer or a held result completes.
@@ -336,6 +346,9 @@ pub(crate) struct ActiveTurn {
     pub ignored_task_ids: HashSet<String>,
     /// A continuation saw Claude open its turn (`nativeWakeStarted`).
     pub wake_started: bool,
+    /// The app notes the turn's prompt or a steer carried, which Claude holds once the turn
+    /// completes (`appContextOffered`).
+    pub app_context_offered: Option<Digests>,
 }
 
 impl ActiveTurn {

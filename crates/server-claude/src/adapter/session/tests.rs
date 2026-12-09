@@ -44,6 +44,15 @@ impl ClaudeHost for Host {
         self.home.join("attachments")
     }
 
+    fn resolve_attachment_path(&self, attachment: &Value) -> Option<String> {
+        let id = attachment["id"].as_str()?;
+        Some(self.home.join("attachments").join(id).display().to_string())
+    }
+
+    fn skills(&self, _instance_id: &str, _cwd: Option<&str>) -> Vec<Value> {
+        vec![json!({ "name": "review", "path": "/skills/review/SKILL.md", "enabled": true })]
+    }
+
     fn idle_compaction(&self, _instance_id: &str) -> String {
         "onReturn".into()
     }
@@ -54,7 +63,7 @@ pub(super) struct Harness {
     pub session: Arc<Session>,
     pub sdk: FakeSdk,
     pub events: tokio::sync::mpsc::Receiver<tern_server_provider::event::SessionEvent>,
-    _home: tempfile::TempDir,
+    pub home: tempfile::TempDir,
 }
 
 pub(super) fn harness() -> Harness {
@@ -65,7 +74,7 @@ pub(super) fn harness() -> Harness {
         session,
         sdk,
         events,
-        _home: home,
+        home,
     }
 }
 
