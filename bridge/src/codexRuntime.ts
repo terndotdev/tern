@@ -6,6 +6,9 @@ import * as Schema from "effect/Schema";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 
+import { makeCodexChatGptAuth } from "#upstream/apps/server/src/provider/CodexChatGptAuth.ts";
+import * as CodexInstallation from "#upstream/apps/server/src/provider/CodexInstallation.ts";
+import * as CodexManagedTokenBroker from "#upstream/apps/server/src/provider/CodexManagedTokenBroker.ts";
 import { makeCodexManagedRuntime } from "#upstream/apps/server/src/provider/CodexManagedRuntime.ts";
 import { codexAppServerArgs } from "#upstream/apps/server/src/provider/codexLaunchArgs.ts";
 import { deriveProviderInstanceConfigMap } from "#upstream/apps/server/src/provider/ProviderInstanceRegistryHydration.ts";
@@ -22,7 +25,7 @@ export const releaseManagedRuntime = (leaseId: unknown) =>
     return scope === undefined ? Effect.void : Scope.close(scope, Exit.void);
   });
 
-const prepare = (input: unknown) =>
+const prepare = (input: unknown, native: boolean) =>
   Effect.gen(function* () {
     const instanceId = yield* Schema.decodeUnknownEffect(ProviderInstanceId)(input);
     const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -35,6 +38,26 @@ const prepare = (input: unknown) =>
     const decoded = yield* Schema.decodeUnknownEffect(CodexSettings)(config.config ?? {});
     if (decoded.setupMode !== "managed") {
       return yield* Effect.fail(new RpcError(ErrorCode.invalidParams, "This Codex instance is not managed."));
+    }
+
+    if (native) {
+      const broker = yield* CodexManagedTokenBroker.CodexManagedTokenBroker;
+      const installation = yield* CodexInstallation.CodexInstallation;
+      const auth = yield* makeCodexChatGptAuth({ instanceId });
+      return yield* instance.auth.withAccess(
+        Effect.gen(function* () {
+          const endpoint = yield* broker.endpoint;
+          const executable = yield* installation.acquire();
+          const profileKey = yield* auth.profileKey(yield* auth.access);
+          return {
+            command: executable.executablePath,
+            endpoint,
+            profileKey,
+            homePath: decoded.homePath,
+            shadowHomePath: decoded.shadowHomePath,
+          };
+        }),
+      );
     }
 
     const runtime = yield* makeCodexManagedRuntime({
@@ -51,7 +74,7 @@ const prepare = (input: unknown) =>
     };
   });
 
-export const prepareManagedRuntime = (fields: Record<string, unknown>) =>
+export const prepareManagedRuntime = (fields: Record<string, unknown>, native = false) =>
   Effect.gen(function* () {
     const leaseId = fields.leaseId;
     if (typeof leaseId !== "string" || !/^codex-[1-9][0-9]*$/u.test(leaseId) || leases.has(leaseId)) {
@@ -63,7 +86,7 @@ export const prepareManagedRuntime = (fields: Record<string, unknown>) =>
       Scope.addFinalizer(scope, Effect.sync(() => {
         if (leases.get(leaseId) === scope) leases.delete(leaseId);
       })),
-      () => prepare(fields.instanceId).pipe(
+      () => prepare(fields.instanceId, native).pipe(
         Effect.provideService(Scope.Scope, scope),
         Effect.flatMap((result) =>
           leases.get(leaseId) === scope

@@ -24,8 +24,8 @@ const NAME: &str = "codex";
 
 type Instance = Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;
 type Environment = HashMap<String, String>;
-type PrepareManaged = Arc<dyn Fn(&str, &str) -> Answer<ManagedSpawn> + Send + Sync>;
-type ReleaseManaged = Arc<dyn Fn(String) + Send + Sync>;
+pub type PrepareManaged = Arc<dyn Fn(&str, &str) -> Answer<ManagedSpawn> + Send + Sync>;
+pub type ReleaseManaged = Arc<dyn Fn(String) + Send + Sync>;
 type PublishAccount = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 pub struct CodexHost {
