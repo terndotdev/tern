@@ -5,14 +5,14 @@
 //! iOS simulators, whose hub (serve-sim) serves H.264 in AVCC frames beside a
 //! helper socket for screen changes and input.
 //!
-//! Upstream turns the picture by `orientation`, which is only the way the hub
-//! itself last asked the device to face. When anything else turns the device,
-//! such as the agent's `agent-device orientation`, `orientation` stays put and
-//! upstream's picture does not follow. And an app that does not rotate, such
-//! as the home screen, keeps drawing upright, so turning by `orientation`
-//! turns it the wrong way. The hub also reports `screenOrientation`, the way
-//! the screen is drawn whoever turned the device, and tern turns the picture
-//! and maps touches by that.
+//! The picture turns the way the device faces, as Simulator and upstream
+//! show it: a turned iPhone lies on its side even on the home screen, which
+//! keeps drawing upright inside it. Upstream reads that from `orientation`,
+//! which is only the way the hub itself last asked the device to face, so
+//! its picture stays put when anything else turns the device, such as the
+//! agent's `agent-device orientation`. The hub also reports
+//! `deviceOrientation`, the way the device faces whoever turned it, and tern
+//! turns the picture, maps touches and turns on from that.
 //!
 //! A device that folds, such as the iPhone Duo simulator, has a screen on each
 //! side of the fold. The hub's main stream follows the screen it last saw
@@ -201,6 +201,10 @@ pub struct ScreenConfig {
     /// The way the screen is drawn. Older hubs leave it out.
     #[serde(default)]
     pub screen_orientation: Option<Orientation>,
+    /// The way the device faces, whoever turned it. Older hubs leave it out,
+    /// and it is unknown until the device has turned once.
+    #[serde(default, deserialize_with = "device_facing")]
+    pub device_orientation: Option<Orientation>,
     #[serde(default)]
     pub input_unavailable: bool,
     /// The screen the hub captures and sends input to, by the simulator's
@@ -261,9 +265,18 @@ impl Fold {
 }
 
 impl ScreenConfig {
-    /// The way the picture is drawn: the screen's own way, else the device's.
+    /// The way the device faces, which turns the picture: the device's own
+    /// report, else the way the hub asked it to face. When the hub asked for
+    /// upright but the screen draws sideways, something else turned the
+    /// device, so the screen's way says where it faces.
     pub fn shown(&self) -> Orientation {
-        self.screen_orientation.unwrap_or(self.orientation)
+        if let Some(facing) = self.device_orientation {
+            return facing;
+        }
+        match (self.orientation, self.screen_orientation) {
+            (Orientation::Portrait, Some(screen)) => screen,
+            (asked, _) => asked,
+        }
     }
 
     /// How far to turn the frames, in degrees clockwise, so the picture reads
@@ -336,8 +349,25 @@ impl ScreenConfig {
     }
 }
 
+/// The hub's `deviceOrientation`, the way the device itself faces. A device
+/// turned to its left shows its interface turned to the right, so the two
+/// sides swap. A device lying flat, or a value tern does not know, says
+/// nothing about where the picture faces.
+fn device_facing<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Orientation>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value.as_ref().and_then(serde_json::Value::as_str) {
+        Some("portrait") => Some(Orientation::Portrait),
+        Some("pud" | "portrait-upside-down") => Some(Orientation::PortraitUpsideDown),
+        Some("landscape-right") => Some(Orientation::LandscapeLeft),
+        Some("landscape-left") => Some(Orientation::LandscapeRight),
+        _ => None,
+    })
+}
+
 /// How far to turn a `width` by `height` frame, in degrees clockwise, for a
-/// screen drawn `shown`. The hub sends frames the way the screen is built
+/// device facing `shown`. The hub sends frames the way the screen is built
 /// whatever it draws; a frame wider than tall is already upright.
 pub fn rotation(shown: Orientation, width: f32, height: f32) -> i32 {
     if width > height {
@@ -565,15 +595,15 @@ pub fn orientation_message(orientation: Orientation) -> Vec<u8> {
 }
 
 /// The helper message for the rail's Rotate: the device turned a quarter
-/// from the way it was last asked to face, as upstream turns it.
+/// from the way it faces.
 ///
-/// It turns from `orientation`, not from the way the screen is drawn. A
-/// screen that does not take the new way, such as the iPhone home screen or
-/// an app that never turns upside down, stays as it was, so turning from it
-/// would ask for the same way again and Rotate would stop turning the device.
+/// It turns from the device, not from the way the screen is drawn. A screen
+/// that does not take the new way, such as the iPhone home screen or an app
+/// that never turns upside down, stays as it was, so turning from it would
+/// ask for the same way again and Rotate would stop turning the device.
 /// Before the hub reports the screen, the device is taken to face upright.
 pub fn turn_message(screen: Option<&ScreenConfig>) -> Vec<u8> {
-    let current = screen.map_or(Orientation::Portrait, |screen| screen.orientation);
+    let current = screen.map_or(Orientation::Portrait, ScreenConfig::shown);
     orientation_message(current.turned())
 }
 
@@ -918,18 +948,42 @@ mod tests {
         }
     }
 
+    fn facing(orientation: Orientation, shown: Orientation, device: Orientation) -> ScreenConfig {
+        ScreenConfig {
+            device_orientation: Some(device),
+            ..screen(orientation, Some(shown))
+        }
+    }
+
     #[test]
-    fn the_picture_turns_the_way_the_screen_is_drawn() {
+    fn the_picture_turns_the_way_the_device_faces() {
         use Orientation::*;
-        // The home screen stays upright when the device turns.
-        assert_eq!(screen(LandscapeLeft, Some(Portrait)).rotation(), 0);
-        // An app that turns with the device draws sideways.
-        assert_eq!(screen(LandscapeLeft, Some(LandscapeLeft)).rotation(), 90);
-        assert_eq!(screen(LandscapeRight, Some(LandscapeRight)).rotation(), -90);
+        // The home screen draws upright, and lies on its side with the device.
+        assert_eq!(
+            facing(LandscapeLeft, Portrait, LandscapeLeft).rotation(),
+            90
+        );
+        assert_eq!(
+            facing(LandscapeRight, Portrait, LandscapeRight).rotation(),
+            -90
+        );
+        // An app that does not turn upside down: the device does.
+        assert_eq!(
+            facing(PortraitUpsideDown, LandscapeLeft, PortraitUpsideDown).rotation(),
+            180
+        );
         // Turned by the agent's CLI: the hub's own request stays portrait.
-        assert_eq!(screen(Portrait, Some(LandscapeRight)).rotation(), -90);
-        // An older hub only says where the device faces.
+        assert_eq!(
+            facing(Portrait, LandscapeRight, LandscapeRight).rotation(),
+            -90
+        );
+        // Hubs that do not report the device: the way it was asked to face,
+        assert_eq!(screen(LandscapeLeft, Some(Portrait)).rotation(), 90);
         assert_eq!(screen(PortraitUpsideDown, None).rotation(), 180);
+        // or the screen's way when only something else turned it,
+        assert_eq!(screen(Portrait, Some(LandscapeRight)).rotation(), -90);
+        // and upright once it was asked back.
+        assert_eq!(screen(Portrait, Some(Portrait)).rotation(), 0);
         // A landscape frame is upright as it is.
         let mut wide = screen(LandscapeLeft, Some(LandscapeLeft));
         (wide.width, wide.height) = (2622., 1206.);
@@ -963,10 +1017,11 @@ mod tests {
             point(screen(PortraitUpsideDown, None), 0.25, 0.75),
             (0.75, 0.25)
         );
-        // A screen drawn upright takes touches as they are, wherever the device faces.
+        // The home screen on a turned device: the picture turns, so a touch
+        // at its top left lands at the frame's bottom left.
         assert_eq!(
-            point(screen(LandscapeLeft, Some(Portrait)), 0.25, 0.75),
-            (0.25, 0.75)
+            point(facing(LandscapeLeft, Portrait, LandscapeLeft), 0., 0.),
+            (0., 1.)
         );
     }
 
@@ -975,15 +1030,37 @@ mod tests {
         assert_eq!(read_helper_message(&[0x83]), HelperMessage::InputAdmitted);
         let mut config = vec![0x82];
         config.extend_from_slice(
-            br#"{"width":1206,"height":2622,"orientation":"landscape_left","screenOrientation":"portrait","inputUnavailable":false,"screenId":1}"#,
+            br#"{"width":1206,"height":2622,"orientation":"landscape_left","screenOrientation":"portrait","deviceOrientation":"landscape-right","inputUnavailable":false,"screenId":1}"#,
         );
         assert_eq!(
             read_helper_message(&config),
             HelperMessage::Screen(ScreenConfig {
                 screen_id: Some(1),
-                ..screen(Orientation::LandscapeLeft, Some(Orientation::Portrait))
+                ..facing(
+                    Orientation::LandscapeLeft,
+                    Orientation::Portrait,
+                    Orientation::LandscapeLeft
+                )
             })
         );
+        // The device's other sides, and ways that say nothing of the picture.
+        let device = |value: &str| {
+            let json = format!(
+                r#"{{"width":1,"height":2,"orientation":"portrait","deviceOrientation":{value}}}"#
+            );
+            serde_json::from_str::<ScreenConfig>(&json)
+                .unwrap()
+                .device_orientation
+        };
+        assert_eq!(
+            device(r#""landscape-left""#),
+            Some(Orientation::LandscapeRight)
+        );
+        assert_eq!(device(r#""pud""#), Some(Orientation::PortraitUpsideDown));
+        assert_eq!(device(r#""portrait""#), Some(Orientation::Portrait));
+        assert_eq!(device(r#""face-up""#), None);
+        assert_eq!(device("null"), None);
+        assert_eq!(device("3"), None);
         assert_eq!(
             read_helper_message(&[0x90, b'{', b'}']),
             HelperMessage::Other
@@ -1053,7 +1130,7 @@ mod tests {
     }
 
     #[test]
-    fn rotate_turns_on_when_the_screen_stays_put() {
+    fn rotate_turns_on_from_the_way_the_device_faces() {
         let request = |message: Vec<u8>| -> serde_json::Value {
             assert_eq!(message[0], 0x07);
             serde_json::from_slice(&message[1..]).unwrap()
@@ -1063,19 +1140,40 @@ mod tests {
             json!({ "orientation": "landscape_left" })
         );
         // The home screen stays upright after the device was turned.
-        let home = screen(Orientation::LandscapeLeft, Some(Orientation::Portrait));
+        let home = facing(
+            Orientation::LandscapeLeft,
+            Orientation::Portrait,
+            Orientation::LandscapeLeft,
+        );
         assert_eq!(
             request(turn_message(Some(&home))),
             json!({ "orientation": "portrait_upside_down" })
         );
         // An app that does not turn upside down stays on its side.
-        let app = screen(
+        let app = facing(
             Orientation::PortraitUpsideDown,
-            Some(Orientation::LandscapeLeft),
+            Orientation::LandscapeLeft,
+            Orientation::PortraitUpsideDown,
         );
         assert_eq!(
             request(turn_message(Some(&app))),
             json!({ "orientation": "landscape_right" })
+        );
+        // Turned by the agent's CLI: on from where it faces, not from portrait.
+        let agent = facing(
+            Orientation::Portrait,
+            Orientation::LandscapeLeft,
+            Orientation::LandscapeLeft,
+        );
+        assert_eq!(
+            request(turn_message(Some(&agent))),
+            json!({ "orientation": "portrait_upside_down" })
+        );
+        // A hub that does not report the device: the way it was asked to face.
+        let older = screen(Orientation::LandscapeLeft, Some(Orientation::Portrait));
+        assert_eq!(
+            request(turn_message(Some(&older))),
+            json!({ "orientation": "portrait_upside_down" })
         );
     }
 

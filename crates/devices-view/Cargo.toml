@@ -27,6 +27,8 @@ tokio.workspace = true
 [dev-dependencies]
 # The example shows the device list on a fake server's devices.
 tern-devices = { workspace = true, features = ["testing"] }
+# The tests drive a picture with the window's own mouse events.
+gpui-kit = { workspace = true, features = ["test-support"] }
 
 # The device panel draws the device's frame with CoreGraphics. The Mac app
 # tab captures another app's window with ScreenCaptureKit, posts input to
