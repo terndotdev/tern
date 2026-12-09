@@ -1104,11 +1104,10 @@ fn run_at(ordinal: u64, status: RunStatus, started: bool) -> Run {
     run
 }
 
-/// A row of the run `r<ordinal>`: its prompt, a steer, or the work after it.
+/// A row of the run `r<ordinal>`: its prompt or the work after it.
 #[derive(Clone, Copy)]
 enum Part {
     Prompt,
-    Steer,
     Work,
 }
 
@@ -1129,96 +1128,14 @@ fn run_row(ordinal: u64, part: Part) -> ProjectedTurnItem {
                 input_intent,
                 ..
             },
-            part,
+            Part::Prompt,
         ) => {
-            let steer = matches!(part, Part::Steer);
-            *message_id = tern_protocol::ids::MessageId(if steer {
-                format!("s-r{ordinal}")
-            } else {
-                format!("m-r{ordinal}")
-            });
-            *input_intent = if steer {
-                UserMessageInputIntent::Steer
-            } else {
-                UserMessageInputIntent::TurnStart
-            };
+            *message_id = tern_protocol::ids::MessageId(format!("m-r{ordinal}"));
+            *input_intent = UserMessageInputIntent::TurnStart;
         }
         (other, _) => panic!("expected the recorded prompt, got {other:?}"),
     }
     row
-}
-
-#[test]
-fn prompts_in_pages_not_loaded_count_by_run_ordinals() {
-    // The snapshot holds the runs from the third on; the first two are older.
-    let runs = [
-        run_at(3, RunStatus::Completed, true),
-        run_at(4, RunStatus::RolledBack, true),
-        run_at(5, RunStatus::Completed, true),
-        run_at(6, RunStatus::Completed, true),
-        run_at(7, RunStatus::Running, true),
-        run_at(8, RunStatus::Queued, false),
-    ];
-    // The rows start inside the fifth run, after its prompt.
-    let rows = [
-        run_row(5, Part::Work),
-        run_row(6, Part::Prompt),
-        run_row(6, Part::Work),
-        run_row(7, Part::Prompt),
-    ];
-    // The first two, then the third and fifth; the fourth was rolled back.
-    assert_eq!(history::older_turns(&runs, &rows), 4);
-    // Rows that start on a prompt leave it out.
-    assert_eq!(history::older_turns(&runs, &rows[1..]), 4);
-    // Without rows, every run that started counts, but the queued one.
-    assert_eq!(history::older_turns(&runs, &[]), 6);
-}
-
-#[test]
-fn loading_an_older_page_keeps_the_count_of_prompts() {
-    let runs: Vec<Run> = (3..=5)
-        .map(|ordinal| run_at(ordinal, RunStatus::Completed, true))
-        .collect();
-    let prompts = |rows: &[ProjectedTurnItem]| {
-        rows.iter()
-            .filter(|row| matches!(row.item.content, TurnItemContent::UserMessage { .. }))
-            .count()
-    };
-    let total = |rows: &[ProjectedTurnItem]| history::older_turns(&runs, rows) + prompts(rows);
-    let loaded = vec![
-        run_row(3, Part::Work),
-        run_row(4, Part::Prompt),
-        run_row(5, Part::Prompt),
-    ];
-    assert_eq!(total(&loaded), 5);
-    // A page with the second run's prompt and the third's, which the
-    // snapshot holds no run of and does, in turn.
-    let mut more = vec![
-        run_row(2, Part::Prompt),
-        run_row(2, Part::Work),
-        run_row(3, Part::Prompt),
-    ];
-    more.extend(loaded.clone());
-    assert_eq!(total(&more), 5);
-    // The page before it reaches the first prompt.
-    let mut all = vec![run_row(1, Part::Prompt), run_row(1, Part::Work)];
-    all.extend(more.clone());
-    assert_eq!(history::older_turns(&runs, &all), 0);
-    assert_eq!(total(&all), 5);
-    // A steer of an older run is no run of its own, so it adds one once loaded.
-    let mut steered = more.clone();
-    steered.insert(2, run_row(2, Part::Steer));
-    assert_eq!(total(&steered), 6);
-}
-
-#[test]
-fn a_thread_counts_older_prompts_only_while_it_has_older_rows() {
-    let (mut thread, older) = bounded(2, "c1");
-    assert_eq!(thread.older_turns(), 1);
-    let cursor = thread.request_older().unwrap();
-    thread.apply_older(&cursor, page(older, None));
-    assert_eq!(thread.older_turns(), 0);
-    assert_eq!(recorded_thread().older_turns(), 0);
 }
 
 const RESTARTED: &str =

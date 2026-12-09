@@ -7,10 +7,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tern_protocol::ids::{MessageId, RunId, ThreadId, TurnItemId};
+use tern_protocol::ids::{ThreadId, TurnItemId};
 use tern_protocol::thread::{
-    ProjectedTurnItem, Run, RunStatus, ThreadHistoryPage, ThreadProjection, TurnItemContent,
-    TurnItemVisibility, UserMessageInputIntent,
+    ProjectedTurnItem, RunStatus, ThreadHistoryPage, ThreadProjection, TurnItemContent,
+    TurnItemVisibility,
 };
 
 use super::{Thread, is_shown, renumber};
@@ -43,20 +43,6 @@ impl Thread {
     /// Whether the server holds rows older than those loaded.
     pub fn has_older(&self) -> bool {
         self.history.has_more
-    }
-
-    /// How many of the user's prompts are in pages not loaded yet, counted
-    /// by run ordinals, as each run starts with a prompt. A steer inside an
-    /// older run is not a run of its own and counts once its page loads; an
-    /// older run without a prompt of its own, such as one rolled back, counts
-    /// until the last page loads.
-    pub fn older_turns(&self) -> usize {
-        match &self.projection {
-            Some(projection) if self.has_older() => {
-                older_turns(&projection.runs, &projection.visible_turn_items)
-            }
-            _ => 0,
-        }
     }
 
     /// Whether the page before the loaded rows is on its way.
@@ -104,62 +90,6 @@ impl Thread {
             self.history.error = Some(error);
         }
     }
-}
-
-/// The prompts in pages before the loaded `rows`, counted by the runs they
-/// started. A bounded snapshot holds only the runs of its own rows, but run
-/// ordinals count every run of the thread, so the runs before the first one
-/// it holds are the older ones, less those whose prompt a page has loaded
-/// since. Of the runs it holds, those that started, were not rolled back and
-/// come no later than the run of the first row loaded count, less those whose
-/// prompt is loaded, as the first one's may be when the rows start inside it.
-pub(super) fn older_turns(runs: &[Run], rows: &[ProjectedTurnItem]) -> usize {
-    let ordinals: HashMap<&RunId, u64> = runs.iter().map(|run| (&run.id, run.ordinal)).collect();
-    let before = runs
-        .iter()
-        .map(|run| run.ordinal.saturating_sub(1))
-        .min()
-        .unwrap_or_default() as usize;
-    let first = rows
-        .iter()
-        .find_map(|row| ordinals.get(row.item.run_id.as_ref()?))
-        .copied()
-        .unwrap_or(u64::MAX);
-    let mut loaded: HashSet<&MessageId> = HashSet::new();
-    let mut loaded_before: HashSet<&RunId> = HashSet::new();
-    for row in rows {
-        let TurnItemContent::UserMessage {
-            message_id,
-            input_intent,
-            ..
-        } = &row.item.content
-        else {
-            continue;
-        };
-        loaded.insert(message_id);
-        // A steer joins a run another prompt started.
-        let steer = matches!(
-            input_intent,
-            UserMessageInputIntent::Steer | UserMessageInputIntent::PromotedQueuedToSteer
-        );
-        if let Some(run) = &row.item.run_id
-            && row.visibility == TurnItemVisibility::Local
-            && !steer
-            && !ordinals.contains_key(run)
-        {
-            loaded_before.insert(run);
-        }
-    }
-    let held = runs
-        .iter()
-        .filter(|run| {
-            run.ordinal <= first
-                && run.started_at.is_some()
-                && run.status != RunStatus::RolledBack
-                && !loaded.contains(&run.user_message_id)
-        })
-        .count();
-    before.saturating_sub(loaded_before.len()) + held
 }
 
 type Key = (ThreadId, TurnItemId);

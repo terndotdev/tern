@@ -343,8 +343,9 @@ pub struct ThreadView {
     message_heights: Rc<RefCell<HashMap<SharedString, f32>>>,
     /// The rail's tick under the pointer, whose prompt shows beside it.
     rail_hover: Option<usize>,
-    /// The user's prompts in the whole thread, loaded or not, which the
-    /// rail has a tick for each of.
+    /// The user's prompts in the rows loaded, which the rail has a tick for
+    /// each of. Those in pages not loaded yet have none, so the rail spans
+    /// what the list can scroll through and grows as older pages load.
     turns: usize,
     /// Turn items fetched whole, and those asked for.
     fetched: HashMap<TurnItemId, TurnItem>,

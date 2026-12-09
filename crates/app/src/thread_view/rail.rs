@@ -1,9 +1,8 @@
 //! The message rail beside the conversation, in place of its scrollbar: a
-//! tick per prompt, lit while its turn is on screen, that takes the reader
-//! to it. Ported from upstream's timeline minimap.
+//! tick per prompt, with the one of the turn being read lit, that takes the
+//! reader to it. Ported from upstream's timeline minimap.
 
 use std::cell::RefCell;
-use std::ops::Range;
 
 use tern_conversation::message_rail;
 use tern_ui::scroller::ScrollerState;
@@ -11,24 +10,24 @@ use tern_ui::scroller::ScrollerState;
 use super::*;
 
 /// What the rail was drawn with and what the view measured once it was laid
-/// out, so a rail drawn with an old height or old rows on screen draws again
-/// in the next frame rather than at the next event.
+/// out, so a rail drawn with an old height or an old row read draws again in
+/// the next frame rather than at the next event.
 #[derive(Default)]
 pub(super) struct Measured {
     /// The height of the whole view, the conversation and the composer
     /// together, which the rail is centered in and sized for.
     frame_height: Pixels,
-    /// The rows on screen when the list last laid them out.
-    on_screen: Option<Range<usize>>,
-    /// The height and the rows on screen the rail was last drawn with, while
-    /// there is a rail.
-    drawn: Option<(Pixels, Option<Range<usize>>)>,
+    /// The row the reader was at when the list last laid the rows out.
+    reading: Option<usize>,
+    /// The height and the row read the rail was last drawn with, while there
+    /// is a rail.
+    drawn: Option<(Pixels, Option<usize>)>,
 }
 
 impl Measured {
-    /// Forgets the rows on screen of the thread before.
+    /// Forgets the row read in the thread before.
     pub(super) fn forget_rows(&mut self) {
-        self.on_screen = None;
+        self.reading = None;
     }
 
     /// Notes that no rail is drawn, so there is nothing to draw again for.
@@ -40,8 +39,8 @@ impl Measured {
 pub(super) type Measures = Rc<RefCell<Measured>>;
 
 /// Over the whole view, after the conversation: measures the view and reads
-/// the rows on screen once the list has laid them out, and draws the view
-/// again when the rail was drawn with anything else.
+/// the row the reader is at once the list has laid the rows out, and draws
+/// the view again when the rail was drawn with anything else.
 pub(super) fn probe(
     measures: &Measures,
     scroller: &Entity<ScrollerState>,
@@ -50,13 +49,13 @@ pub(super) fn probe(
     let (measures, scroller) = (measures.clone(), scroller.clone());
     canvas(
         move |bounds, _, cx| {
-            let on_screen = scroller.read(cx).rows_on_screen();
+            let reading = scroller.read(cx).reading_row();
             let mut measured = measures.borrow_mut();
             measured.frame_height = bounds.size.height;
-            if on_screen.is_some() {
-                measured.on_screen = on_screen;
+            if reading.is_some() {
+                measured.reading = reading;
             }
-            let now = (measured.frame_height, measured.on_screen.clone());
+            let now = (measured.frame_height, measured.reading);
             if measured.drawn.as_ref().is_some_and(|drawn| *drawn != now) {
                 tern_ui::redraw::after_frame(view, cx);
             }
@@ -81,14 +80,14 @@ impl ThreadView {
         px(message_rail::side_room(self.has_rail()) - message_rail::GUTTER)
     }
 
-    /// The rows on screen: where the list laid them out, read now so a
-    /// scroll lights its turns in the same frame, or what it last laid out
-    /// while it has not laid out the rows that changed.
-    fn visible_rows(&self, cx: &App) -> Option<Range<usize>> {
+    /// The row the reader is at: where the list laid the rows out, read now
+    /// so a scroll moves the lit tick in the same frame, or the row read when
+    /// it last laid them out while it has not laid out the rows that changed.
+    fn reading_row(&self, cx: &App) -> Option<usize> {
         self.scroller
             .read(cx)
-            .rows_on_screen()
-            .or_else(|| self.measures.borrow().on_screen.clone())
+            .reading_row()
+            .or(self.measures.borrow().reading)
     }
 
     /// The rail, or `None` when the thread has fewer than two prompts.
@@ -106,21 +105,14 @@ impl ThreadView {
                 _ => None,
             })
             .collect();
-        // Prompts in pages not loaded yet come first.
-        let older = self.turns.saturating_sub(prompts.len());
         let frame_height = self.measures.borrow().frame_height;
-        let visible = self.visible_rows(cx);
+        let reading = self.reading_row(cx);
         let turn_rows: Vec<usize> = prompts.iter().map(|(index, _)| *index).collect();
-        let rail = message_rail::rail(
-            self.turns,
-            &turn_rows,
-            visible.clone(),
-            f32::from(frame_height),
-        )?;
-        self.measures.borrow_mut().drawn = Some((frame_height, visible));
+        let rail = message_rail::rail(&turn_rows, reading, f32::from(frame_height))?;
+        self.measures.borrow_mut().drawn = Some((frame_height, reading));
         let theme = cx.theme();
         // Upstream's strips: muted at a quarter, the pointed one stronger,
-        // and those of the turns on screen in the text color over them.
+        // and the one of the turn being read in the text color over them.
         let (unlit, pointed, lit) = (
             theme.muted_foreground.opacity(0.25),
             theme.muted_foreground.opacity(0.6),
@@ -129,40 +121,36 @@ impl ThreadView {
         let reach = (rail.height / rail.ticks.len().max(2) as f32).clamp(4., 8.);
         let view = cx.weak_entity();
         let hovered = self.rail_hover.or_else(debug_hover);
-        // A prompt not loaded has nothing to preview.
-        let popover = hovered
-            .and_then(|index| rail.ticks.get(index))
-            .filter(|tick| tick.loaded)
-            .map(|tick| {
-                let (row, text) = &prompts[tick.turn - older];
-                let title = message_rail::preview(text).to_owned();
-                let answer = self.answer_after(*row);
-                // Upstream's preview card: the prompt's first line, then the
-                // start of the answer, beside the rail toward the column.
-                v_flex()
-                    .absolute()
-                    .top(px(tick.top - 22.))
-                    .right(px(4.))
-                    .w(px(320.))
-                    .p_3()
-                    .rounded(px(look::RADIUS_XL))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-                    .shadow_xl()
-                    .text_sm()
-                    .line_height(px(20.))
-                    .text_color(theme.popover_foreground)
-                    .child(div().min_w_0().truncate().font_medium().child(title))
-                    .children(answer.map(|answer| {
-                        div()
-                            .mt_1()
-                            .max_h(px(60.))
-                            .overflow_hidden()
-                            .text_color(theme.muted_foreground)
-                            .child(answer)
-                    }))
-            });
+        let popover = hovered.and_then(|index| rail.ticks.get(index)).map(|tick| {
+            let (row, text) = &prompts[tick.turn];
+            let title = message_rail::preview(text).to_owned();
+            let answer = self.answer_after(*row);
+            // Upstream's preview card: the prompt's first line, then the
+            // start of the answer, beside the rail toward the column.
+            v_flex()
+                .absolute()
+                .top(px(tick.top - 22.))
+                .right(px(4.))
+                .w(px(320.))
+                .p_3()
+                .rounded(px(look::RADIUS_XL))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .shadow_xl()
+                .text_sm()
+                .line_height(px(20.))
+                .text_color(theme.popover_foreground)
+                .child(div().min_w_0().truncate().font_medium().child(title))
+                .children(answer.map(|answer| {
+                    div()
+                        .mt_1()
+                        .max_h(px(60.))
+                        .overflow_hidden()
+                        .text_color(theme.muted_foreground)
+                        .child(answer)
+                }))
+        });
         // The rail is laid out with the column, as the rows and the composer
         // are: centered in the list's gutter and the rail's room on each side,
         // and centered on the whole view top to bottom. It follows the column
@@ -178,7 +166,7 @@ impl ThreadView {
                     .w(px(message_rail::WIDTH))
                     .h(px(rail.height))
                     .children(rail.ticks.into_iter().enumerate().map(|(index, tick)| {
-                        let row = tick.loaded.then(|| prompts[tick.turn - older].0);
+                        let row = prompts[tick.turn].0;
                         let view = view.clone();
                         let hover_view = view.clone();
                         // The fisheye: the pointed strip at full width,
@@ -228,15 +216,9 @@ impl ThreadView {
                             .on_click(move |_, _, cx| {
                                 // The view outlives its rail, so the update only fails while it closes.
                                 let _ = view.update(cx, |view, cx| {
-                                    // A prompt not loaded is above the
-                                    // top, so the top goes up and the
-                                    // page before it loads.
                                     view.scroller.update(cx, |scroller, cx| {
-                                        scroller.scroll_to_item(row.unwrap_or(0), cx)
+                                        scroller.scroll_to_item(row, cx)
                                     });
-                                    if row.is_none() {
-                                        view.load_older(cx);
-                                    }
                                     cx.notify();
                                 });
                             })

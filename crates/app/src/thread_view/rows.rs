@@ -192,7 +192,7 @@ impl ThreadView {
                 )
             })
             .count();
-        self.turns = self.thread.older_turns() + prompts;
+        self.turns = prompts;
         self.rows = rows;
         let rewrap = had_rail != self.has_rail();
         self.scroller.update(cx, |scroller, cx| {
