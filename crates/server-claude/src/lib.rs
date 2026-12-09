@@ -1,0 +1,10 @@
+//! The Claude adapter in Rust (`docs/bridge-to-rust.md`, step 18n): what upstream's
+//! `ClaudeAdapterV2.ts` makes of the Claude agent SDK, with the SDK itself in a small Node
+//! program (`bridge/src/claude`) that only runs it.
+//!
+//! - [`pipe`]: the SDK as the adapter reaches it, and the Node program behind it.
+//!
+//! It lands dormant: once the adapter is in, `tern-server` routes Claude's instances to it only
+//! when `TERN_RUST_ADAPTERS` names `claude`, until the step's switch.
+
+pub mod pipe;

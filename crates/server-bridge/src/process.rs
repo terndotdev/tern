@@ -62,8 +62,13 @@ pub struct Options {
     pub initialize: Box<dyn Fn() -> Value + Send + Sync>,
     /// Answers the bridge's own requests.
     pub handler: Arc<dyn Handler>,
-    /// The upstream commit the bridge must be built from.
-    pub baseline: String,
+    /// The protocol version `initialize` sends and the process must answer with:
+    /// [`PROTOCOL_VERSION`] for the bridge, its own for another program on the same framing
+    /// (the Claude adapter's pipe, `tern-server-claude`).
+    pub protocol_version: u64,
+    /// The upstream commit the process must be built from, sent in `initialize` and checked in
+    /// its answer; `None` for a program that runs no upstream code.
+    pub baseline: Option<String>,
     /// How long the bridge gets to answer `initialize`. Run from source it
     /// loads upstream's TypeScript, which takes seconds.
     pub startup_timeout: Duration,
@@ -80,7 +85,8 @@ impl Options {
             command,
             initialize: Box::new(|| json!({})),
             handler,
-            baseline: BASELINE.to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            baseline: Some(BASELINE.to_owned()),
             startup_timeout: Duration::from_secs(60),
             shutdown_timeout: Duration::from_secs(5),
             restart_delay: Duration::from_secs(1),
@@ -116,6 +122,8 @@ pub enum StartError {
     Incompatible {
         protocol_version: Option<u64>,
         baseline: Option<String>,
+        /// What tern-server needs: the protocol version and the baseline, if any.
+        expected: (u64, Option<String>),
     },
     /// [`Bridge::shutdown`] was called.
     ShutDown,
@@ -129,11 +137,19 @@ impl std::fmt::Display for StartError {
             Self::Incompatible {
                 protocol_version,
                 baseline,
-            } => write!(
-                f,
-                "the bridge speaks protocol {protocol_version:?} from upstream {baseline:?}; \
-                 tern-server needs protocol {PROTOCOL_VERSION} from {BASELINE}"
-            ),
+                expected: (expected_version, expected_baseline),
+            } => match expected_baseline {
+                Some(expected_baseline) => write!(
+                    f,
+                    "the bridge speaks protocol {protocol_version:?} from upstream {baseline:?}; \
+                     tern-server needs protocol {expected_version} from {expected_baseline}"
+                ),
+                None => write!(
+                    f,
+                    "the process speaks protocol {protocol_version:?}; tern-server needs \
+                     protocol {expected_version}"
+                ),
+            },
             Self::ShutDown => f.write_str("the bridge was shut down"),
         }
     }
@@ -381,8 +397,13 @@ impl Bridge {
         };
         let mut params = (self.options.initialize)();
         if let Value::Object(fields) = &mut params {
-            fields.insert("protocolVersion".into(), json!(PROTOCOL_VERSION));
-            fields.insert("baseline".into(), json!(self.options.baseline));
+            fields.insert(
+                "protocolVersion".into(),
+                json!(self.options.protocol_version),
+            );
+            if let Some(baseline) = &self.options.baseline {
+                fields.insert("baseline".into(), json!(baseline));
+            }
         }
         let answer = tokio::time::timeout(
             self.options.startup_timeout,
@@ -405,10 +426,14 @@ impl Bridge {
         };
         let protocol_version = info.get("protocolVersion").and_then(Value::as_u64);
         let baseline = info.get("baseline").and_then(Value::as_str);
-        if protocol_version != Some(PROTOCOL_VERSION) || baseline != Some(&self.options.baseline) {
+        let expected_baseline = self.options.baseline.as_deref();
+        if protocol_version != Some(self.options.protocol_version)
+            || (expected_baseline.is_some() && baseline != expected_baseline)
+        {
             let error = StartError::Incompatible {
                 protocol_version,
                 baseline: baseline.map(ToOwned::to_owned),
+                expected: (self.options.protocol_version, self.options.baseline.clone()),
             };
             stop(&mut running).await;
             return Err(error);

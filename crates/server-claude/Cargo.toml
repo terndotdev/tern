@@ -1,0 +1,29 @@
+[package]
+name = "tern-server-claude"
+description = "tern-server's Claude adapter: the pipe to the Claude agent SDK's Node program and what Claude's sessions report, mapped as upstream's adapter maps it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer and tier; see docs/crates.md.
+[package.metadata.tern]
+layer = "server"
+tier = "feature"
+
+[features]
+# `pipe::fake`, a scripted SDK other crates' tests drive.
+testing = []
+
+[dependencies]
+futures-util.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+tern-server-bridge.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util"] }
+
+[lints]
+workspace = true

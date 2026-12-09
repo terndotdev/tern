@@ -100,6 +100,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-server-scheduled` | Server, feature | Scheduled tasks in own mode: subscribe, upsert, setEnabled, delete and runNow, and the runner that starts due tasks. |
 | `tern-server-projects` | Server, feature | `projects.mutate`, which deletes a project's threads, and the folders a project works in (`folders`). |
 | `tern-server-acp` | Server, feature | ACP agents (step 18k): the agent's process, the JSON-RPC connection on its stdio, the handshake, the client policy, the session model, the session runtime, and the adapter that runs Antigravity and the generic `acpRegistry` path. |
+| `tern-server-claude` | Server, feature | Claude's adapter (step 18n): the pipe to the Claude agent SDK's Node program (`bridge/src/claude`) and, as the step goes on, what upstream's `ClaudeAdapterV2.ts` makes of the SDK's messages. |
 | `tern-server-terminals` | Server, feature | Terminal sessions, PTY manager, history store, port discovery (`subscribeDiscoveredLocalServers`, `preview.stopLocalServer`), and project setup/settle scripts (`run_script`). |
 | `tern-server-threads` | Server, feature | Threads and turns in own mode: thread commands, their effects, launches and settlement (`threads`), and turns from a user's message to the settled run, with steering, forks, rollback and recovery (`turns`). |
 | `tern-server-vcs` | Server, feature | Git in own mode (refs, status, checkout and the `git` runner), a launch's worktrees (`worktrees`), GitHub source control reads (`source_control`), and pull request sync and watch decisions (`pull_requests`). |
@@ -174,6 +175,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-server-command-output` | `tern-server-store` |
 | | `tern-server-projection` | `tern-server-files`, `tern-server-store` |
 | | `tern-server-acp` | `tern-server-bridge`, `tern-server-provider` |
+| | `tern-server-claude` | `tern-server-bridge` |
 | | `tern-server-store` | |
 | | `tern-server-wire` | |
 | | `tern-server-files` | |
@@ -261,6 +263,7 @@ Rules:
 | `tern-server-mcp` | Feature | wire, bridge, store, auth | `own/mcp.rs` but its route: the MCP sessions' credentials and the tools offered, device tools among them. |
 | `tern-server-vcs` | Feature | wire, files, bridge, store, projection, provider, text-generation | `own/vcs/` and `own/source_control.rs`: Git in own mode, the `git` runner turns use, a launch's worktrees, and the GitHub source control client. |
 | `tern-server-acp` | Feature | wire, bridge, provider | Added by step 18k, not split off: the ACP client (`rpc`, `handshake`, `stderr`), on `tern-server-bridge`'s codec, the client policy (`policy`), the session model (`model`), the session runtime (`runtime`), the adapter (`adapter`) and the MCP subcommands agents run (`mcp_bridge`, `tern-server acp-mcp-bridge` and `acp-mcp-call`), which `tern-server`'s `rust_adapters` routes `acpRegistry` and `antigravity` to. |
+| `tern-server-claude` | Feature | bridge | Added by step 18n: the pipe to the Node program that runs the Claude agent SDK (`pipe`), on `tern-server-bridge`'s process handling. It gains `provider` when the adapter lands. |
 | `tern-server-terminals` | Feature | wire, store | Terminal viewer ownership, shared grid sizing, `portable-pty` PTY lifecycle, `HistoryStore`, `PortDiscovery`, and project setup/settle scripts (step 18d). |
 | `tern-server-text-generation` | Feature | wire, store, assets | Thread titles, branch names, commit messages and pull request text (step 18e): upstream's prompts, sanitizing and title context, the title retries, and its Claude (`claude -p`) and Codex (`codex exec`) runners, with the launch the bridge prepares for an instance and other providers answered by the bridge. It holds `foldLatinDiacritics`, which the No project's folders use too. |
 | `tern-server-threads` | Feature | wire, bridge, provider, store, projection, assets, mcp, vcs, terminals, text-generation | `own/threads/` and `own/turns/`: thread commands, effects, launches, settlement, and turns from intake to rollback. They call each other in both directions in nearly every module (about 200 references), so they share a crate, whose root names what they read beside them under `own`. |

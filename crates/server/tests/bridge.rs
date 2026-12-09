@@ -263,6 +263,7 @@ async fn a_bridge_from_another_baseline_or_protocol_is_refused_and_stopped() {
             StartError::Incompatible {
                 protocol_version: Some(PROTOCOL_VERSION),
                 baseline: Some("0000000".into()),
+                expected: (PROTOCOL_VERSION, Some(BASELINE.into())),
             },
         ),
         (
@@ -270,6 +271,7 @@ async fn a_bridge_from_another_baseline_or_protocol_is_refused_and_stopped() {
             StartError::Incompatible {
                 protocol_version: Some(99),
                 baseline: Some(BASELINE.into()),
+                expected: (PROTOCOL_VERSION, Some(BASELINE.into())),
             },
         ),
     ] {

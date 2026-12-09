@@ -56,6 +56,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tern-server-claude.workspace = true
 tern-server-codex.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }

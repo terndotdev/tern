@@ -1,0 +1,107 @@
+// A stand-in for Claude Code that speaks the stream-json control protocol the Claude agent SDK
+// drives, enough for the Claude adapter's pipe tests. It never reaches a model.
+//
+// - FAKE_CLAUDE_EXIT=<code>: writes to stderr and exits with that code before any output.
+// - A prompt whose text contains "ask" asks the host's canUseTool about a Bash call first, and
+//   the reply says what the host decided.
+import * as Readline from "node:readline";
+
+const sessionId = "00000000-0000-4000-8000-000000000001";
+const write = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+
+if (process.env.FAKE_CLAUDE_EXIT !== undefined) {
+  process.stderr.write("fake claude: refusing to start\n");
+  process.exit(Number(process.env.FAKE_CLAUDE_EXIT));
+}
+
+let nextRequest = 0;
+const waiting = new Map();
+const ask = (request) =>
+  new Promise((resolve) => {
+    const requestId = `fake-${++nextRequest}`;
+    waiting.set(requestId, resolve);
+    write({ type: "control_request", request_id: requestId, request });
+  });
+
+const answer = (requestId, response) =>
+  write({ type: "control_response", response: { subtype: "success", request_id: requestId, response } });
+
+async function run(text) {
+  write({
+    type: "system",
+    subtype: "init",
+    session_id: sessionId,
+    uuid: "00000000-0000-4000-8000-0000000000a1",
+    model: "fake-model",
+    tools: ["Bash"],
+    cwd: process.cwd(),
+  });
+  let reply = `echo: ${text}`;
+  if (text.includes("ask")) {
+    const decision = await ask({
+      subtype: "can_use_tool",
+      tool_name: "Bash",
+      input: { command: "ls" },
+      tool_use_id: "toolu_fake",
+    });
+    reply = `decision: ${decision.behavior}`;
+  }
+  write({
+    type: "assistant",
+    session_id: sessionId,
+    uuid: "00000000-0000-4000-8000-0000000000a2",
+    parent_tool_use_id: null,
+    message: { role: "assistant", model: "fake-model", content: [{ type: "text", text: reply }] },
+  });
+  write({
+    type: "result",
+    subtype: "success",
+    session_id: sessionId,
+    uuid: "00000000-0000-4000-8000-0000000000a3",
+    is_error: false,
+    result: reply,
+    num_turns: 1,
+    duration_ms: 1,
+    duration_api_ms: 0,
+    total_cost_usd: 0,
+    usage: { input_tokens: 0, output_tokens: 0 },
+    permission_denials: [],
+  });
+}
+
+const lines = Readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+lines.on("line", (line) => {
+  if (line.trim() === "") return;
+  const message = JSON.parse(line);
+  if (message.type === "control_response") {
+    const resolve = waiting.get(message.response.request_id);
+    waiting.delete(message.response.request_id);
+    resolve?.(message.response.response ?? {});
+    return;
+  }
+  if (message.type === "control_request") {
+    const { subtype } = message.request;
+    if (subtype === "initialize") {
+      answer(message.request_id, {
+        commands: [{ name: "fake", description: "A fake command", argumentHint: "" }],
+        models: [{ value: "fake-model", displayName: "Fake", description: "A fake model" }],
+        account: { email: "fake@example.invalid", subscriptionType: "fake" },
+        output_style: "default",
+        available_output_styles: ["default"],
+      });
+    } else if (subtype === "set_model") {
+      answer(message.request_id, {});
+    } else if (subtype === "rename_session") {
+      answer(message.request_id, { renamed: message.request.title });
+    } else {
+      answer(message.request_id, {});
+    }
+    return;
+  }
+  if (message.type === "user") {
+    const content = message.message.content;
+    const text = typeof content === "string" ? content : content.map((block) => block.text ?? "").join("");
+    void run(text);
+  }
+});
+lines.on("close", () => process.exit(0));

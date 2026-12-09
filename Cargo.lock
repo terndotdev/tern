@@ -8081,6 +8081,7 @@ dependencies = [
  "tern-server-assets",
  "tern-server-auth",
  "tern-server-bridge",
+ "tern-server-claude",
  "tern-server-codex",
  "tern-server-command-output",
  "tern-server-devices",
@@ -8186,6 +8187,17 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "tern-server-claude"
+version = "0.0.0"
+dependencies = [
+ "futures-util",
+ "serde_json",
+ "tern-server-bridge",
  "tokio",
  "tracing",
 ]

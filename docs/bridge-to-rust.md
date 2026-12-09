@@ -71,19 +71,21 @@ Existing crates take the rest:
 
 **Decision: the Claude adapter's mapping goes to Rust, and Node only pipes the SDK.** The Node program owns `query()`, the streaming input queue, the query's controls, the SDK's session file functions and `resolveSettings`. It forwards each `SDKMessage` as it arrives and turns each callback into a request to Rust. Rust does what `ClaudeAdapterV2.ts` does with them. The SDK's message types are its public, typed API (`agentSdkTypes.d.ts`), unlike the CLI's internal stream format. A tern-written TypeScript copy of the 16,349-line mapping would leave most of the port in Node.
 
-**Where the Node adapter's protocol ends.** It keeps this framing (newline-delimited JSON-RPC 2.0 with `$/cancelRequest`) and has these methods only:
+**Where the Node adapter's protocol ends.** It keeps this framing (newline-delimited JSON-RPC 2.0 with `$/cancelRequest`), with a protocol version of its own (`CLAUDE_PROTOCOL_VERSION` in `bridge/src/claude/protocol.ts`, `PROTOCOL_VERSION` in `tern-server-claude::pipe`), and has these methods only:
 
 - **Rust to Node requests:**
-	- `initialize {protocolVersion, sdkVersion}`, `shutdown`
-	- `claude.probe {executable, env, cwd}`, answered with the account, models and commands the SDK reports
+	- `initialize {protocolVersion}`, answered with `{protocolVersion, sdkVersion}`; `shutdown`
+	- `claude.probe {options, usage?, settings?}`, a query whose prompt never comes, answered with what the CLI reports at start (the account, models and commands) and, when asked, its usage limits and settings
 	- `claude.settings {cwd, settingSources}`, the `resolveSettings` result
-	- `query.start {queryId, options}`, with every option built in Rust: cwd, model, permission mode, MCP servers, resume or fork, setting sources, environment, executable path, and which callbacks and hooks to install
+	- `query.start {queryId, options, callbacks, hooks}`, with every option built in Rust: cwd, model, permission mode, resume or fork, setting sources, environment, executable path, which callbacks to install (`canUseTool`, `onElicitation`, `onUserDialog`) and the hooks' matchers by event
 	- `query.input {queryId, message}`, one `SDKUserMessage`
-	- `query.control {queryId, operation, input}`, for `interrupt`, `setModel`, `setPermissionMode`, `applyFlagSettings`, `stopTask`, `backgroundTasks`, `mcpAuthenticate` and `readMcpResource`
-	- `query.close {queryId}`
-	- `sessions.messages {sessionId, dir}` and `sessions.fork {sessionId, dir, upToMessageId?}`
-- **Node to Rust notifications:** `query.message {queryId, message}` (an `SDKMessage` as the SDK gives it), `query.ended {queryId, error?}`
-- **Node to Rust requests:** `query.canUseTool {queryId, toolName, input, options}`, `query.elicitation {queryId, request}`, `query.hook {queryId, event, input}`, each answered with what the SDK callback returns
+	- `query.control {queryId, operation, input}`, for the query's methods (`initializationResult`, `interrupt`, `setModel`, `setPermissionMode`, `applyFlagSettings`, `stopTask`, `backgroundTasks`, `mcpServerStatus`, `readMcpResource`, `reconnectMcpServer`, `setMcpServers`, `usage`, `getSettings`) and `request`, a control request the SDK has no method for (`mcp_call`, `list_permission_rules`, `rename_session`, `mcp_authenticate`, `mcp_oauth_callback_url`). MCP servers are registered with `setMcpServers` after the CLI started, as upstream does, so their credentials reach it on stdin.
+	- `query.close {queryId, kill?}`; `kill` stops the CLI's process group first and waits for it to exit, for a query that failed to start
+	- `sessions.messages {sessionId, dir?, configDir?}`, `sessions.fork {sessionId, dir?, upToMessageId?, configDir?}` (answered with the fork's head) and `sessions.subagentMessages {sessionId, agentId, dir?, limit?, configDir?}`. A session in another Claude home is read in a child process with that `CLAUDE_CONFIG_DIR` (`bin.ts claude-history`), as upstream's history worker does.
+- **Node to Rust notifications:** `query.message {queryId, message}` (an `SDKMessage` as the SDK gives it), `query.ended {queryId, error?, stderr?}` (the error's message, `errorClass` and `telemetryMessage`, and the end of the CLI's stderr when it ended before its first message)
+- **Node to Rust requests:** `query.spawned {queryId, pid}`, which the CLI waits on before it runs (upstream's launch gate, so the process is recorded first); `query.canUseTool {queryId, toolName, input, options}`, `query.elicitation {queryId, request, requestId}`, `query.userDialog {queryId, request, requestId}`, `query.hook {queryId, event, matcher, input, toolUseId}`, each answered with what the SDK callback returns
+
+The CLI runs in a process group of its own behind upstream's watch script, so closing the query or the Node program ending stops its MCP servers and jobs too.
 
 Nothing else stays in Node. No settings feed, secrets, registry, or upstream code.
 
@@ -238,6 +240,7 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	- tools, runtime requests (`canUseTool`, elicitations), the hooks, subagents, background tasks and plans;
 	- resume, fork and rollback through the session files, compaction, MCP sign-in and model changes;
 	- the registry row switches Claude, with upstream's adapter kept behind a setting until a real run holds.
+	18n-1 (2026-12-09): the Node pipe. `bridge/src/claude` runs the SDK with the protocol above (`bin.ts claude-adapter`), and `tern-server-claude::pipe` drives it on `tern-server-bridge`'s process handling (`Options` gained the protocol version and an optional baseline): `NodePipe` routes each query's messages, end and callbacks by id and ends the queries of a program that exited. `pipe::fake` is the scripted SDK the adapter's tests run on. `bridge/test/claudeAdapter.test.ts` and `own_claude::node_pipe` run it against a fake Claude Code (`bridge/test/fixtures/fake-claude.mjs`).
 15. **18o. The provider registry and its services** go to `tern-server-providers`: status, models, usage limits with the refresh on a window's reset and on a sign-in change that `server.md` step 7 asks for, sign-in, installation, the background policy and the model manifest. Claude's status comes from `claude.probe`. This goes after every adapter, because upstream's registry builds the drivers and cannot leave the bridge while any driver runs there.
 16. **18p. Upstream leaves the bridge.**
 	- `bridge/` becomes the Claude adapter alone, with its own `package.json` pinning the SDK and its peers (`@anthropic-ai/sdk`, `@modelcontextprotocol/sdk`, `zod`), and is packed without upstream.
