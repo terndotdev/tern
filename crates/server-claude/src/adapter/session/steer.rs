@@ -213,27 +213,30 @@ impl Session {
             ));
             turn.steered = true;
             self.emit_steer_status(turn, &message_id, "pending");
+            // Counted as the steer is handed over (`commitOffer`): Claude can read it and end
+            // the turn before the send returns.
+            if let Some(offered) = offered {
+                turn.app_context_offered = Some(offered);
+            }
+            hold.delivered(&mut state);
             control
         };
         if let Err(error) = control.input(built.message).await {
             let mut state = self.lock();
+            // Claude never saw it, so nothing refunded it yet.
+            hold.taken_back(&mut state);
             if let Some(turn) = state.active_turn.as_mut()
                 && let Some(index) = turn.pending_steers.iter().position(|(id, _)| *id == uuid)
             {
                 let (_, steer) = turn.pending_steers.remove(index);
+                if steer.app_context_offered.is_some()
+                    && turn.app_context_offered == steer.app_context_offered
+                {
+                    turn.app_context_offered = steer.app_context_before;
+                }
                 self.emit_steer_status(turn, &steer.message_id, "completed");
             }
             return Err(protocol(format!("Claude did not take the steer: {error}")));
-        }
-        let mut state = self.lock();
-        hold.delivered(&mut state);
-        if let Some(offered) = offered
-            && let Some(turn) = state
-                .active_turn
-                .as_mut()
-                .filter(|turn| turn.provider_turn_id == provider_turn_id)
-        {
-            turn.app_context_offered = Some(offered);
         }
         Ok(Value::Null)
     }

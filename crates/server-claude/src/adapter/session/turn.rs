@@ -337,6 +337,16 @@ impl Session {
             if continuation {
                 self.drain_wake(&mut state, query);
             }
+            // Counted as the prompt is handed over (`commitOffer`): a quick reply can end the
+            // turn before the send returns.
+            if let Some(built) = built.as_ref() {
+                hold.delivered(&mut state);
+                if built.app_context_sent
+                    && let Some(turn) = state.active_turn.as_mut()
+                {
+                    turn.app_context_offered = Some(attachments::app_context_digests(&app_context));
+                }
+            }
             control
         };
 
@@ -347,17 +357,16 @@ impl Session {
             // The query ended under the prompt; its end settles the turn.
             let error = tern_server_provider::failure::redact_text(&error.to_string());
             tracing::warn!(error, "Claude did not take the prompt");
-            return Ok(());
-        }
-        let mut state = self.lock();
-        hold.delivered(&mut state);
-        if built.app_context_sent
-            && let Some(turn) = state
+            let mut state = self.lock();
+            hold.taken_back(&mut state);
+            if let Some(turn) = state
                 .active_turn
                 .as_mut()
                 .filter(|turn| turn.provider_turn_id == provider_turn_id_for_offer)
-        {
-            turn.app_context_offered = Some(attachments::app_context_digests(&app_context));
+            {
+                turn.app_context_offered = None;
+            }
+            return Ok(());
         }
         Ok(())
     }
