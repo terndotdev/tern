@@ -2,12 +2,14 @@
 //! attachment paths.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
 use tern_server_provider::mcp_sessions::McpSessions;
 
 use super::mcp::SelfInvocation;
+use crate::antigravity::host::AntigravityHost;
 
 /// A provider instance's settings entry by its id.
 pub type InstanceSettings = Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;
@@ -28,4 +30,10 @@ pub struct AcpHost {
     pub mcp: Arc<dyn McpSessions>,
     /// `resolveAttachmentPath`: an attachment's saved path.
     pub resolve_attachment_path: AttachmentPath,
+    /// `host.paths.attachmentsDir`, which Antigravity's agent may read through tern.
+    pub attachments_dir: PathBuf,
+    /// The server's version, which Antigravity's `clientInfo` carries.
+    pub server_version: String,
+    /// The provider registry's side of Antigravity instances.
+    pub antigravity: Arc<dyn AntigravityHost>,
 }

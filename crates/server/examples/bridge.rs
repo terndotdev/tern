@@ -233,7 +233,9 @@ async fn main() {
             SessionEvent::Exited { .. } | SessionEvent::Ended { .. } => {
                 panic!("the session ended: {event:?}")
             }
-            SessionEvent::ContinuationOffer(_) => continue,
+            SessionEvent::ContinuationOffer(_) | SessionEvent::GuardedContinuationOffer { .. } => {
+                continue;
+            }
         };
         let kind = event["type"].as_str().unwrap_or("?").to_owned();
         *kinds.entry(kind.clone()).or_default() += 1;

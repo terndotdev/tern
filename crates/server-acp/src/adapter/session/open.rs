@@ -3,7 +3,7 @@
 //! provider session reports of the runtime (`reportStartupPhase`, `reportRuntimeGone`,
 //! `refreshModelSwitchCapability`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
@@ -11,8 +11,10 @@ use tokio::sync::{mpsc, watch};
 
 use super::handler::Handler;
 use super::state::{Snapshot, State};
-use super::{DRIVER, Negotiated, Session, now};
-use crate::adapter::capabilities::{can_switch_model_in_session, negotiated_capabilities};
+use super::{Negotiated, Session, now};
+use crate::adapter::capabilities::{
+    can_switch_model_in_session, negotiated_capabilities, read_capabilities,
+};
 use crate::adapter::errors::{self, Failure};
 use crate::adapter::mcp::McpContext;
 use crate::adapter::schema;
@@ -33,6 +35,8 @@ pub(crate) fn initial_state(input: &Value) -> State {
         item_identity_version,
         runtime: None,
         generation: 0,
+        generations: 0,
+        candidate: None,
         runtime_restart_required: false,
         provider_session: Map::new(),
         active_turn: None,
@@ -70,6 +74,15 @@ pub(crate) fn initial_state(input: &Value) -> State {
         pending_late_setup: None,
         next_serial: 0,
         closed: false,
+        subagents: Default::default(),
+        carryover: None,
+        trailing_transcript_drains: HashSet::new(),
+        final_transcripts: HashMap::new(),
+        tool_call_files: HashMap::new(),
+        executed_model: None,
+        detached_tools: Default::default(),
+        wakes: Default::default(),
+        open_agent_requests: HashSet::new(),
         #[cfg(test)]
         test_pipes: Vec::new(),
     }
@@ -89,7 +102,14 @@ impl Session {
         McpContext::of(
             self.host.mcp.read(thread_id).as_ref(),
             &self.host.invocation,
+            self.flavor.mcp_over_http(),
+            self.flavor.defer_mcp_tools(),
         )
+    }
+
+    /// `readCapabilities`: the flavor's, with whether the agent runs `/goal` itself.
+    pub(crate) fn read_capabilities(&self) -> Value {
+        read_capabilities(self.flavor.as_ref())
     }
 
     /// `makeRuntimeInput` for the generic flavor.
@@ -111,7 +131,7 @@ impl Session {
             resume_session_id: resume.map(str::to_owned),
             interrupt_prompt_on_cancel: Some(false),
             client_capabilities: json!({
-                "fs": { "readTextFile": false, "writeTextFile": false },
+                "fs": { "readTextFile": self.flavor.reads_text_files(), "writeTextFile": false },
                 "terminal": false,
                 "elicitation": { "form": {} },
             }),
@@ -143,19 +163,37 @@ impl Session {
             let mut state = self.lock();
             let previous = state.runtime.take();
             if previous.is_some() {
-                state.generation += 1;
+                state.generation = state.allocate_generation();
             }
             previous
         };
         if let Some(previous) = previous {
             previous.close().await;
         }
-        let context = self.mcp_context(self.thread_id());
-        let options = self.runtime_options(&context, resume);
         let generation = self.lock().generation;
+        let runtime = self
+            .make_runtime(generation, resume, self.thread_id())
+            .await?;
+        self.lock().runtime = Some(runtime.clone());
+        Ok(runtime)
+    }
+
+    /// `flavor.makeRuntime` with the handlers of `generation`, its events followed.
+    pub(crate) async fn make_runtime(
+        &self,
+        generation: u64,
+        resume: Option<&str>,
+        thread_id: &str,
+    ) -> Result<AcpRuntime, Failure> {
+        let context = self.mcp_context(thread_id);
+        let options = self.runtime_options(&context, resume);
+        let made = self.flavor.make_runtime(options).await?;
+        let options = made.options;
         let handler = Arc::new(Handler {
             session: self.me.clone(),
             generation,
+            updates: made.updates,
+            update_permit: Arc::default(),
         });
         #[cfg(test)]
         let pipes = {
@@ -169,7 +207,6 @@ impl Session {
             None => AcpRuntime::spawn(options, handler)?,
         };
         self.follow_runtime_events(events, generation, runtime.clone());
-        self.lock().runtime = Some(runtime.clone());
         Ok(runtime)
     }
 
@@ -183,7 +220,7 @@ impl Session {
         generation: u64,
         runtime: AcpRuntime,
     ) {
-        let session = self.me.clone();
+        let me = self.me.clone();
         let mut closed = runtime.closed();
         tokio::spawn(async move {
             loop {
@@ -193,25 +230,24 @@ impl Session {
                     _ = closed.wait_for(|closed| *closed) => None,
                 };
                 let Some(event) = event else { break };
-                let session = match &event {
-                    RuntimeEvent::Barrier(_) => None,
-                    _ => session.upgrade(),
-                };
+                if let RuntimeEvent::Barrier(acknowledge) = event {
+                    let _ = acknowledge.send(());
+                    continue;
+                }
+                let Some(session) = me.upgrade() else { return };
+                if session.lock().generation == generation {
+                    session.flavor.on_session_event(&event, &session.cwd());
+                }
                 match event {
-                    RuntimeEvent::Barrier(acknowledge) => {
-                        let _ = acknowledge.send(());
-                    }
                     RuntimeEvent::Parsed(AcpParsedSessionEvent::ConfigOptionsUpdated {
                         ..
                     }) => {
-                        let Some(session) = session else { return };
                         let mut state = session.lock();
                         if state.generation == generation {
                             session.refresh_model_switch_capability(&mut state, &runtime);
                         }
                     }
                     RuntimeEvent::SessionSetupAdopted(result) => {
-                        let Some(session) = session else { return };
                         let mut state = session.lock();
                         if state.generation != generation {
                             continue;
@@ -248,6 +284,27 @@ impl Session {
         self.refresh_model_switch_capability(state, runtime);
     }
 
+    /// `runtime.start()` through the flavor's `start` wrapper: it hears the start, and a start
+    /// that failed.
+    pub(crate) async fn start_tapped(
+        &self,
+        runtime: &AcpRuntime,
+        resume: Option<&str>,
+    ) -> Result<StartResult, AcpError> {
+        match runtime.start().await {
+            Ok(started) => {
+                let resumed = resume == Some(started.session_id.as_str());
+                self.flavor
+                    .on_session_started(&started, &self.cwd(), resumed);
+                Ok(started)
+            }
+            Err(error) => {
+                self.flavor.on_start_failed(&error);
+                Err(error)
+            }
+        }
+    }
+
     /// `startAcpRuntime`.
     pub(crate) async fn start_runtime(&self, resume: Option<&str>) -> Result<StartResult, Failure> {
         if let Some(resume) = resume {
@@ -255,7 +312,7 @@ impl Session {
         }
         let started = async {
             let runtime = self.spawn_runtime(resume).await?;
-            Ok::<_, Failure>(runtime.start().await?)
+            Ok::<_, Failure>(self.start_tapped(&runtime, resume).await?)
         }
         .await;
         if started.is_err() {
@@ -294,14 +351,22 @@ impl Session {
         }
         let runtime = self.runtime()?;
         runtime.drain_events().await;
-        let capabilities =
-            negotiated_capabilities(&started.initialize_result, &started.session_setup_result);
+        let steers = self.flavor.steers_with_prompt(&started.initialize_result);
+        let capabilities = negotiated_capabilities(
+            self.read_capabilities(),
+            &started.initialize_result,
+            &started.session_setup_result,
+            steers,
+        );
         let agent = &started.initialize_result["agentCapabilities"];
         let negotiated = Negotiated {
             can_load: agent["loadSession"] == true,
             can_resume: !agent["sessionCapabilities"]["resume"].is_null(),
-            image_prompts: agent["promptCapabilities"]["image"] == true,
+            // `acpSupportsImagePrompts`.
+            image_prompts: self.flavor.supports_image_prompts()
+                || agent["promptCapabilities"]["image"] == true,
             can_close: !agent["sessionCapabilities"]["close"].is_null(),
+            steers,
         };
         let _ = self.negotiated.set(negotiated);
         let selection = self.input["modelSelection"].clone();
@@ -324,7 +389,7 @@ impl Session {
         capabilities["sessions"]["supportsModelSwitchInSession"] = json!(can_switch);
         state.provider_session = crate::adapter::schema::object(json!({
             "id": self.provider_session_id,
-            "driver": DRIVER,
+            "driver": self.driver,
             "providerInstanceId": self.instance_id,
             "status": "ready",
             "cwd": self.cwd(),
@@ -364,7 +429,7 @@ impl Session {
         let activated = async {
             if !can_load && !can_resume {
                 return Err(errors::protocol(
-                    DRIVER,
+                    self.driver,
                     format!("ACP driver cannot load or resume session {session_id}"),
                 )
                 .into());

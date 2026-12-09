@@ -21,6 +21,10 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Map, Value};
 
+/// `DateTime.make(text)` and `DateTime.formatIso`, for other dates upstream reads as it reads a
+/// reset time.
+pub use iso_date::{date_millis, iso_string};
+
 pub use cause::{
     CONTEXT_HANDOFF_BACKGROUND_WORK_MESSAGE, CONTEXT_HANDOFF_BUDGET_MESSAGE,
     provider_process_exit_guidance,
