@@ -2,7 +2,7 @@
 
 CI is tern's last line of defense. Whatever can break what a user installs is caught by CI, not by the person who installs a build, and not by a thread remembering to run something locally. A kind of break CI cannot catch is written down below, with who checks it instead.
 
-`.github/workflows/ci.yml` runs on every pull request and on every push to `main`. `.github/workflows/release-bundle.yml` runs on `v*` release tags.
+`.github/workflows/ci.yml` runs on pull requests targeting `main` and on every push to `main`. Upper pull requests in a stack whose base is still a lower branch skip CI until they target `main`. `.github/workflows/release-bundle.yml` runs on `v*` release tags.
 
 ## The required check
 
