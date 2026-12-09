@@ -163,6 +163,14 @@ impl Session {
                     lifecycle == "started" && turn.prompt_uuid.as_deref() == Some(uuid)
                 });
         if requesting {
+            // Only a query's first API request is start-up; a reused one is already connected.
+            if kind == "system"
+                && let Some(live) = state.live.as_mut().filter(|live| live.number == number)
+                && !live.requested
+            {
+                live.requested = true;
+                self.report_startup_phase(state, Some("connecting"));
+            }
             state.next_watch += 1;
             let watch = state.next_watch;
             if let Some(turn) = state.active_turn.as_mut() {
@@ -182,6 +190,9 @@ impl Session {
                 && message["spawn_depth"].as_f64().unwrap_or(1.0) <= 1.0);
         if message["parent_tool_use_id"].is_null() && !earlier_work {
             turn.clear_unanswered_watch();
+            if state.startup_phase.as_deref() == Some("connecting") {
+                self.report_startup_phase(state, None);
+            }
         }
     }
 

@@ -27,6 +27,7 @@ mod rewind;
 mod session;
 mod shared;
 mod skills;
+mod timer;
 pub mod tool;
 
 use std::collections::HashMap;
@@ -124,8 +125,12 @@ impl ProviderAdapter for ClaudeAdapter {
             self.sink.clone(),
         );
         Box::pin(async move {
+            // A new session has no turn and no query, so its next turn launches Claude Code
+            // (`providerSession`'s getter).
+            let mut provider_session = session.provider_session.clone();
+            provider_session.insert("startupPhase".into(), serde_json::json!("launch"));
             let opened = Opened {
-                provider_session: session.provider_session.clone(),
+                provider_session: tern_server_provider::schema::provider_session(&provider_session),
                 can_resume_after_restart: true,
                 background_tasks_end_with_process: true,
             };

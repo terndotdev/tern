@@ -38,6 +38,8 @@ impl Session {
             _ => (status, failure),
         };
         let turn_id = turn.native_turn_id.clone();
+        // The turn is still open here, so no `launch` shows for it.
+        self.report_startup_phase(state, None);
         self.flush_turn_text(state, TextKind::Reasoning, &turn_id);
         if status == TurnEnd::Completed {
             self.flush_turn_text(state, TextKind::Assistant, &turn_id);
@@ -130,6 +132,14 @@ impl Session {
             retained_runtime_request_ids: None,
         });
 
+        // Background work outlives a failed turn while the process that ran it stays open.
+        let process_keeps_tasks = status == TurnEnd::Failed
+            && state.live.as_ref().is_some_and(|live| {
+                !live.stopping && live.last_turn.as_deref() == Some(turn.provider_turn_id.as_str())
+            });
+        if status != TurnEnd::Completed && !process_keeps_tasks {
+            state.wakes.forget_background_work();
+        }
         let run_ordinal = turn.input["runOrdinal"].clone();
         let mut thread = turn.input["providerThread"]
             .as_object()
@@ -153,7 +163,8 @@ impl Session {
             thread.insert("firstRunOrdinal".into(), run_ordinal.clone());
         }
         thread.insert("lastRunOrdinal".into(), run_ordinal.clone());
-        thread.insert("pendingBackgroundTasks".into(), json!(state.wakes.roster));
+        let (tasks, pending) = Self::pending_background_tasks(state, &turn.native_thread_id);
+        thread.insert("pendingBackgroundTasks".into(), json!(tasks));
         thread.insert(
             "status".into(),
             json!(if status == TurnEnd::Completed {
@@ -166,8 +177,7 @@ impl Session {
         state
             .last_provider_thread
             .insert(turn.native_thread_id.clone(), thread.clone());
-        let pending = Some(!state.wakes.reports.is_empty());
-        self.emit_provider_thread(state, thread, pending);
+        self.emit_provider_thread(state, thread, Some(pending));
 
         self.emit(ProviderEvent::TurnTerminal(Box::new(TurnTerminal {
             driver: DRIVER.into(),
@@ -188,5 +198,6 @@ impl Session {
             child_turns_continue: None,
             retained_runtime_request_ids: None,
         })));
+        self.report_cli_gone(state);
     }
 }

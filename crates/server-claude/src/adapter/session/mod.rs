@@ -178,6 +178,38 @@ impl Session {
         let _ = self.events.send(Outgoing::Event(event.encode()));
     }
 
+    /// `reportStartupPhase`: the start-up step the person waits on, `None` for the default. With
+    /// none asked, a session whose next turn opens a CLI shows `launch`.
+    pub(crate) fn report_startup_phase(&self, state: &mut State, requested: Option<&str>) {
+        // An open turn, one being stopped too, never shows `launch`.
+        let next_turn_launches =
+            state.active_turn.is_none() && state.live.as_ref().is_none_or(|live| live.stopping);
+        let phase = requested
+            .or(next_turn_launches.then_some("launch"))
+            .map(str::to_owned);
+        if phase == state.startup_phase {
+            return;
+        }
+        state.startup_phase = phase.clone();
+        let mut session = self.provider_session.clone();
+        if let Some(phase) = phase {
+            session.insert("startupPhase".into(), json!(phase));
+        }
+        session.insert("updatedAt".into(), json!(now()));
+        self.emit(ProviderEvent::ProviderSessionUpdated {
+            driver: DRIVER.into(),
+            provider_session: schema::provider_session(&session),
+        });
+    }
+
+    /// `reportCliGone`: once a turn or its query ended, a session showing no step shows
+    /// `launch` if its next turn opens a CLI. A step a replacement CLI's open reports stays.
+    pub(crate) fn report_cli_gone(&self, state: &mut State) {
+        if state.startup_phase.is_none() {
+            self.report_startup_phase(state, None);
+        }
+    }
+
     /// Offers the server a continuation run, in order with the events.
     pub(crate) fn offer(&self, request: Value, guard: OfferGuard) {
         let _ = self.events.send(Outgoing::Offer(request, guard));

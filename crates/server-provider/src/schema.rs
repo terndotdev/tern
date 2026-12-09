@@ -400,6 +400,27 @@ const PROVIDER_SESSION: &[&str] = &[
     "lastError",
 ];
 
+/// `OrchestrationV2PendingBackgroundTask`; a subagent's adds its instance and child thread.
+const PENDING_BACKGROUND_TASK: &[&str] = &[
+    "command",
+    "itemId",
+    "sourceThreadId",
+    "taskId",
+    "description",
+    "parentTaskId",
+    "nativeItemId",
+    "runId",
+    "awaited",
+    "kind",
+    "providerInstanceId",
+    "childThreadId",
+];
+
+/// A provider thread's background task as `OrchestrationV2PendingBackgroundTask` encodes it.
+pub fn pending_background_task(task: &Value) -> Value {
+    ordered_value(task, PENDING_BACKGROUND_TASK)
+}
+
 /// A provider session as `OrchestrationV2ProviderSession` encodes it.
 pub fn provider_session(session: &Map<String, Value>) -> Map<String, Value> {
     ordered(session, PROVIDER_SESSION)

@@ -7,6 +7,9 @@
 //! offers the server a continuation run. That run sends no prompt; it replays the buffer and
 //! settles with the result Claude gave, carrying a notice of the work that finished.
 //!
+//! A command that only sleeps is waited on (`awaited`), as a subagent is, and a command whose end
+//! wakes Claude stays listed until the wake carries it.
+//!
 //! Monitors, scheduled wakeups, workflows and wakes absorbed into a user's turn come with later
 //! steps.
 
@@ -17,13 +20,14 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_server_provider::event::{ContinuationGuard, Dispatch, OfferGuard};
-use tern_server_provider::ids;
 use tern_server_provider::notification::{Report, WorkKind, background_work_notification};
+use tern_server_provider::{ids, schema};
 
 use super::finalize::TurnEnd;
 use super::state::State;
 use super::{Session, now};
 use crate::adapter::instance::DRIVER;
+use crate::adapter::timer::is_sleep_timer;
 use crate::adapter::tool::{self, first_string_field};
 
 /// `CLAUDE_WAKE_TURN_START_DEADLINE`: a continuation whose wake never opened a turn completes
@@ -48,6 +52,98 @@ pub(crate) struct Wakes {
     pub roster: Vec<Value>,
     /// Subagents Claude runs in the background (`backgroundedSubagentTaskIds`).
     pub backgrounded: HashSet<String>,
+    /// The call each command started from, oldest first, so one Claude moves to the background
+    /// later still names it (`toolUseIdsByTaskId`).
+    pub tool_use_ids: Vec<(String, String)>,
+    /// Commands as last listed, oldest first, so a wake names one the roster dropped
+    /// (`lastKnownOpaqueTasks`).
+    pub known: Vec<Value>,
+    /// Commands the agent waits on, such as a timer (`awaitedBackgroundTasksByNativeThread`).
+    pub awaited: HashSet<String>,
+    /// Commands whose end wakes Claude (`wakeEligibleBackgroundTasksByNativeThread`). It
+    /// outlives a roster that empties before the command's notification comes.
+    pub eligible: HashSet<String>,
+    /// Commands whose end a buffered wake carries
+    /// (`opaqueBackgroundTaskReplayTombstonesByNativeThread`).
+    pub tombstones: HashSet<String>,
+}
+
+/// How many commands the session remembers past the roster.
+const REMEMBERED_TASKS: usize = 64;
+
+/// Sets `key` in a list kept in insertion order, dropping the oldest past
+/// [`REMEMBERED_TASKS`], as a bounded `Map` does.
+fn remember<T>(list: &mut Vec<(String, T)>, key: &str, value: T) {
+    match list.iter_mut().find(|(id, _)| id == key) {
+        Some(entry) => entry.1 = value,
+        None => list.push((key.to_owned(), value)),
+    }
+    if list.len() > REMEMBERED_TASKS {
+        list.drain(..list.len() - REMEMBERED_TASKS);
+    }
+}
+
+impl Wakes {
+    fn tool_use_id(&self, task_id: &str) -> Option<&str> {
+        self.tool_use_ids
+            .iter()
+            .find(|(id, _)| id == task_id)
+            .map(|(_, tool_use_id)| tool_use_id.as_str())
+    }
+
+    /// `rememberOpaqueTasks`.
+    fn remember_tasks(&mut self, tasks: &[Value]) {
+        for task in tasks {
+            let Some(task_id) = task["taskId"].as_str() else {
+                continue;
+            };
+            match self
+                .known
+                .iter_mut()
+                .find(|known| known["taskId"] == task_id)
+            {
+                Some(known) => *known = task.clone(),
+                None => self.known.push(task.clone()),
+            }
+        }
+        if self.known.len() > REMEMBERED_TASKS {
+            self.known.drain(..self.known.len() - REMEMBERED_TASKS);
+        }
+    }
+
+    /// `isKnownOpaqueBackgroundTaskOnNativeThread`.
+    pub(crate) fn is_known(&self, task_id: &str) -> bool {
+        self.roster.iter().any(|task| task["taskId"] == task_id)
+            || self.eligible.contains(task_id)
+            || self.tombstones.contains(task_id)
+    }
+
+    /// `claudePendingBackgroundTasksFromRoster`: the roster, with the work the agent waits on
+    /// marked.
+    fn published(&self) -> Vec<Value> {
+        self.roster
+            .iter()
+            .map(|task| {
+                let mut task = task.clone();
+                if task["taskId"]
+                    .as_str()
+                    .is_some_and(|id| self.awaited.contains(id))
+                {
+                    task["awaited"] = json!(true);
+                }
+                task
+            })
+            .collect()
+    }
+
+    /// `clearPendingBackgroundTasksForNativeThread` with the wake marks: a turn that ends
+    /// without completing takes its background work with it.
+    pub(crate) fn forget_background_work(&mut self) {
+        self.roster.clear();
+        self.awaited.clear();
+        self.eligible.clear();
+        self.tombstones.clear();
+    }
 }
 
 /// `claudeTaskOutcome`, as a report reads it.
@@ -85,26 +181,43 @@ pub(crate) fn is_root_turn_frame(message: &Value) -> bool {
 }
 
 impl Session {
-    /// Background work a frame starts or ends, on the roster and in the reports. Returns
-    /// whether the roster changed.
+    /// `applyBackgroundTaskRosterMessage`: background work a frame starts or ends, on the
+    /// roster and in the reports. Returns whether the roster is to be published again.
     pub(crate) fn read_background_work(&self, state: &mut State, message: &Value) -> bool {
         if message["type"] != "system" {
             return false;
         }
         let task_id = message["task_id"].as_str().unwrap_or_default();
         match message["subtype"].as_str() {
+            Some("background_tasks_changed") => {
+                let Some(listed) = message["tasks"].as_array() else {
+                    return false;
+                };
+                let tasks: Vec<Value> = listed
+                    .iter()
+                    .filter_map(|entry| self.listed_task(state, entry))
+                    .collect();
+                Self::replace_roster(state, tasks);
+                true
+            }
             Some("task_started") if message["task_type"] == "local_bash" => {
-                if message["is_backgrounded"] != true
-                    || state
-                        .wakes
-                        .roster
-                        .iter()
-                        .any(|task| task["taskId"] == task_id)
-                {
+                let tool_use_id = message["tool_use_id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty());
+                // A foreground command can move to the background later, so every call counts.
+                if let Some(tool_use_id) = tool_use_id {
+                    remember(
+                        &mut state.wakes.tool_use_ids,
+                        task_id,
+                        tool_use_id.to_owned(),
+                    );
+                }
+                if message["is_backgrounded"] == false {
                     return false;
                 }
-                let task = self.background_task(state, message);
-                state.wakes.roster.push(task);
+                let task = self.background_task(state, task_id, message, tool_use_id);
+                Self::upsert_roster(state, task);
                 true
             }
             Some("task_started") => {
@@ -115,34 +228,18 @@ impl Session {
                 }
                 false
             }
-            Some("background_tasks_changed") => {
-                let Some(listed) = message["tasks"].as_array() else {
-                    return false;
-                };
-                let listed: HashSet<&str> = listed
-                    .iter()
-                    .filter_map(|entry| entry["task_id"].as_str())
-                    .collect();
-                let before = state.wakes.roster.len();
-                state.wakes.roster.retain(|task| {
-                    task["taskId"]
-                        .as_str()
-                        .is_some_and(|id| listed.contains(id))
-                });
-                before != state.wakes.roster.len()
-            }
             Some("task_notification") => {
+                state.wakes.tool_use_ids.retain(|(id, _)| id != task_id);
                 let outcome = report_outcome(message["status"].as_str());
-                if let Some(index) = state
-                    .wakes
-                    .roster
-                    .iter()
-                    .position(|task| task["taskId"] == task_id)
-                {
-                    let task = state.wakes.roster.remove(index);
-                    let label = task["command"]
-                        .as_str()
-                        .or_else(|| task["description"].as_str())
+                if state.wakes.eligible.contains(task_id) {
+                    // Read before the notification clears the task (`opaqueTaskWakeReport`).
+                    let label = state
+                        .wakes
+                        .roster
+                        .iter()
+                        .chain(&state.wakes.known)
+                        .find(|task| task["taskId"] == task_id)
+                        .and_then(|task| task["description"].as_str())
                         .map(str::to_owned);
                     self.record_report(
                         state,
@@ -155,9 +252,7 @@ impl Session {
                             exit_code: None,
                         },
                     );
-                    return true;
-                }
-                if state.wakes.backgrounded.remove(task_id) {
+                } else if state.wakes.backgrounded.remove(task_id) {
                     let subagent = state.subagents.get(task_id);
                     let report = Report {
                         kind: WorkKind::Subagent,
@@ -170,10 +265,96 @@ impl Session {
                     };
                     self.record_report(state, task_id, report);
                 }
-                false
+                state.wakes.known.retain(|task| task["taskId"] != task_id);
+                // A turn that runs carries the command's end itself.
+                if state.active_turn.is_some() {
+                    state.wakes.tombstones.remove(task_id);
+                }
+                state.wakes.eligible.remove(task_id);
+                state.wakes.awaited.remove(task_id);
+                let before = state.wakes.roster.len();
+                state.wakes.roster.retain(|task| task["taskId"] != task_id);
+                before != state.wakes.roster.len()
             }
             _ => false,
         }
+    }
+
+    /// `parseClaudeBackgroundTaskEntry` with its launch: an entry of `background_tasks_changed`.
+    /// A command Claude moved to the background first shows here.
+    fn listed_task(&self, state: &State, entry: &Value) -> Option<Value> {
+        let task_id = entry["task_id"].as_str().filter(|id| !id.is_empty())?;
+        if entry["task_type"] != "local_bash" {
+            return None;
+        }
+        // A live task keeps its call after the bounded list forgets it.
+        let tool_use_id = state.wakes.tool_use_id(task_id).or_else(|| {
+            state
+                .wakes
+                .roster
+                .iter()
+                .find(|task| task["taskId"] == task_id)
+                .and_then(|task| task["nativeItemId"].as_str())
+        });
+        Some(self.background_task(state, task_id, entry, tool_use_id))
+    }
+
+    /// `replacePendingBackgroundTasks`: the roster becomes the listed commands, each over what
+    /// the session knew of it.
+    fn replace_roster(state: &mut State, tasks: Vec<Value>) {
+        let roster: Vec<Value> = tasks
+            .into_iter()
+            .map(|task| {
+                let previous = state
+                    .wakes
+                    .roster
+                    .iter()
+                    .find(|previous| previous["taskId"] == task["taskId"]);
+                match (previous.cloned(), task) {
+                    (Some(Value::Object(mut merged)), Value::Object(task)) => {
+                        merged.extend(task);
+                        Value::Object(merged)
+                    }
+                    (_, task) => task,
+                }
+            })
+            .collect();
+        state.wakes.remember_tasks(&roster);
+        let listed: HashSet<String> = roster
+            .iter()
+            .filter_map(|task| task["taskId"].as_str().map(str::to_owned))
+            .collect();
+        state.wakes.eligible.extend(listed.iter().cloned());
+        state
+            .wakes
+            .awaited
+            .retain(|task_id| listed.contains(task_id));
+        state.wakes.roster = roster;
+    }
+
+    /// `upsertPendingBackgroundTask`: a command that started in the background. A timer the
+    /// agent sleeps on is waited on, as a subagent is.
+    fn upsert_roster(state: &mut State, task: Value) {
+        let task_id = task["taskId"].as_str().unwrap_or_default().to_owned();
+        let previous = state
+            .wakes
+            .roster
+            .iter()
+            .position(|previous| previous["taskId"] == task_id.as_str());
+        let had_command = previous.is_some_and(|index| {
+            state.wakes.roster[index]
+                .get("command")
+                .is_some_and(|command| !command.is_null())
+        });
+        if !had_command && task["command"].as_str().is_some_and(is_sleep_timer) {
+            state.wakes.awaited.insert(task_id.clone());
+        }
+        state.wakes.remember_tasks(std::slice::from_ref(&task));
+        match previous {
+            Some(index) => state.wakes.roster[index] = task,
+            None => state.wakes.roster.push(task),
+        }
+        state.wakes.eligible.insert(task_id);
     }
 
     /// `recordWakeReport`: work that finished while no turn ran is named by the wake it brings.
@@ -187,49 +368,105 @@ impl Session {
     }
 
     /// `claudePendingBackgroundTask` with `backgroundTaskLaunch`: a background command as the
-    /// provider thread lists it, with the call that launched it.
-    fn background_task(&self, state: &State, message: &Value) -> Value {
-        let mut task = json!({
-            "taskId": message["task_id"],
-            "kind": "command",
-        });
-        if let Some(description) = message["description"]
+    /// provider thread lists it, with the call that launched it. `frame` is the `task_started`
+    /// frame or the roster's entry.
+    fn background_task(
+        &self,
+        state: &State,
+        task_id: &str,
+        frame: &Value,
+        tool_use_id: Option<&str>,
+    ) -> Value {
+        let mut task = serde_json::Map::new();
+        if let Some(tool_use_id) = tool_use_id {
+            let launch = state
+                .active_turn
+                .as_ref()
+                .and_then(|turn| turn.tool_calls.get(tool_use_id))
+                .or_else(|| state.subagent_tool_calls.get(tool_use_id));
+            if let Some(launch) = launch
+                && launch.classification.item_type == tool::ItemType::CommandExecution
+                && let Some(command) = first_string_field(&launch.input, &["command"])
+            {
+                let source = match &launch.place {
+                    super::state::Place::Turn => state
+                        .active_turn
+                        .as_ref()
+                        .map(|turn| turn.thread_id().to_owned()),
+                    super::state::Place::Child { thread_id, .. } => Some(thread_id.clone()),
+                };
+                task.insert("command".into(), json!(command));
+                task.insert(
+                    "itemId".into(),
+                    json!(ids::provider_item(DRIVER, &launch.native_item_id)),
+                );
+                if let Some(source) = source {
+                    task.insert("sourceThreadId".into(), json!(source));
+                }
+            }
+        }
+        task.insert("taskId".into(), json!(task_id));
+        task.insert("kind".into(), json!("command"));
+        if let Some(description) = frame["description"]
             .as_str()
             .filter(|text| !text.trim().is_empty())
         {
-            task["description"] = json!(description);
+            task.insert("description".into(), json!(description));
         }
-        let Some(tool_use_id) = message["tool_use_id"]
+        if let Some(parent) = frame["parent_task_id"]
             .as_str()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        else {
-            return task;
-        };
-        task["nativeItemId"] = json!(tool_use_id);
-        let launch = state
-            .active_turn
-            .as_ref()
-            .and_then(|turn| turn.tool_calls.get(tool_use_id))
-            .or_else(|| state.subagent_tool_calls.get(tool_use_id));
-        if let Some(launch) = launch
-            && launch.classification.item_type == tool::ItemType::CommandExecution
-            && let Some(command) = first_string_field(&launch.input, &["command"])
+            .filter(|id| !id.trim().is_empty())
         {
-            let source = match &launch.place {
-                super::state::Place::Turn => state
-                    .active_turn
-                    .as_ref()
-                    .map(|turn| turn.thread_id().to_owned()),
-                super::state::Place::Child { thread_id, .. } => Some(thread_id.clone()),
+            task.insert("parentTaskId".into(), json!(parent));
+        }
+        if let Some(tool_use_id) = tool_use_id {
+            task.insert("nativeItemId".into(), json!(tool_use_id));
+        }
+        Value::Object(task)
+    }
+
+    /// `owedWakeTasksForNativeThread`: work the provider thread listed that ended into a wake
+    /// not run yet. The thread keeps listing it until the wake carries it.
+    fn owed_wake_tasks(state: &State, native_thread_id: &str) -> Vec<Value> {
+        let mut owed: Vec<Value> = Vec::new();
+        let previous = state
+            .last_provider_thread
+            .get(native_thread_id)
+            .and_then(|thread| thread.get("pendingBackgroundTasks"))
+            .and_then(Value::as_array);
+        for task in previous.into_iter().flatten() {
+            let Some(task_id) = task["taskId"].as_str() else {
+                continue;
             };
-            task["command"] = json!(command);
-            task["itemId"] = json!(ids::provider_item(DRIVER, &launch.native_item_id));
-            if let Some(source) = source {
-                task["sourceThreadId"] = json!(source);
+            let listed = owed.iter().any(|owed| owed["taskId"] == task_id)
+                || state
+                    .wakes
+                    .roster
+                    .iter()
+                    .any(|task| task["taskId"] == task_id);
+            if !listed && state.wakes.is_known(task_id) {
+                owed.push(task.clone());
             }
         }
-        task
+        owed
+    }
+
+    /// The provider thread's `pendingBackgroundTasks`: the roster, then the work owed a wake.
+    /// The flag says whether any is owed (`pendingBackgroundWork`).
+    pub(crate) fn pending_background_tasks(
+        state: &State,
+        native_thread_id: &str,
+    ) -> (Vec<Value>, bool) {
+        let owed = Self::owed_wake_tasks(state, native_thread_id);
+        let pending = !owed.is_empty();
+        let tasks = state
+            .wakes
+            .published()
+            .into_iter()
+            .chain(owed)
+            .map(|task| schema::pending_background_task(&task))
+            .collect();
+        (tasks, pending)
     }
 
     /// `emitRosterUpdate`: the provider thread with the work still running.
@@ -258,12 +495,12 @@ impl Session {
         };
         thread.insert("providerSessionId".into(), json!(self.provider_session_id));
         thread.insert("status".into(), json!(status));
-        thread.insert("pendingBackgroundTasks".into(), json!(state.wakes.roster));
+        let (tasks, pending) = Self::pending_background_tasks(state, &native);
+        thread.insert("pendingBackgroundTasks".into(), json!(tasks));
         Self::insert_goal(state, &mut thread, &native);
         thread.insert("updatedAt".into(), json!(now()));
         state.last_provider_thread.insert(native, thread.clone());
-        let pending = Some(!state.wakes.reports.is_empty());
-        self.emit_provider_thread(state, thread, pending);
+        self.emit_provider_thread(state, thread, Some(pending));
     }
 
     /// A frame of the live query while no turn runs: a subagent's goes to its child thread, and
@@ -280,12 +517,7 @@ impl Session {
         let subtype = message["subtype"].as_str().unwrap_or_default();
         let task_id = message["task_id"].as_str().unwrap_or_default();
         let notification = kind == "system" && subtype == "task_notification";
-        let background_command = notification
-            && state
-                .wakes
-                .roster
-                .iter()
-                .any(|task| task["taskId"] == task_id);
+        let background_command = notification && state.wakes.eligible.contains(task_id);
         let background_subagent = notification
             && !background_command
             && (state.wakes.backgrounded.contains(task_id)
@@ -293,6 +525,13 @@ impl Session {
                     .subagents
                     .get(task_id)
                     .is_some_and(|subagent| subagent.status() == "running"));
+        // The wake carries the command's end from here, so the thread lists the command until
+        // the wake runs, and a repeated notification buffers nothing
+        // (`consumeWakeEligibilityForBufferedNotification`). Reading the frame drops its
+        // eligibility.
+        if background_command {
+            state.wakes.tombstones.insert(task_id.to_owned());
+        }
         if self.read_background_work(state, message) {
             self.emit_roster(state);
         }
