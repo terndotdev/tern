@@ -13,8 +13,9 @@
 //!   packages: [`tool_activity`], [`t3_mcp_tools`], [`text_diff`] (jsdiff's patches),
 //!   [`tool_output`], [`grep_output`], [`media_preview`], [`mcp_tool_presentation`],
 //!   [`failure`] (a provider failure and its turn items), [`instructions`],
-//!   [`selection_transition`], [`attachment_prompt`] and [`subagent_projection`]; [`js`] reads
-//!   strings as JavaScript does.
+//!   [`selection_transition`], [`attachment_prompt`], [`subagent_projection`] and
+//!   [`model_options`] (a model selection against its options); [`js`] reads strings as
+//!   JavaScript does.
 //! - [`registry`]: which adapter runs each instance; [`bridge`]: the adapter that reaches
 //!   upstream's adapters in the bridge.
 
@@ -31,6 +32,7 @@ pub mod js;
 pub mod mcp_sessions;
 pub mod mcp_tool_presentation;
 pub mod media_preview;
+pub mod model_options;
 pub mod registry;
 pub mod runtime_requests;
 pub mod selection_transition;
