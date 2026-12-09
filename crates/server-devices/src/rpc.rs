@@ -120,12 +120,35 @@ fn invalid(method: &str) -> Answer {
 
 impl DeviceService {
     pub async fn call(self: &Arc<Self>, request: Request, workspace_root: Option<&str>) -> Answer {
+        self.call_with_access(request, workspace_root, false).await
+    }
+
+    pub async fn call_agent(
+        self: &Arc<Self>,
+        request: Request,
+        workspace_root: Option<&str>,
+    ) -> Answer {
+        self.call_with_access(request, workspace_root, true).await
+    }
+
+    async fn call_with_access(
+        self: &Arc<Self>,
+        request: Request,
+        workspace_root: Option<&str>,
+        agent: bool,
+    ) -> Answer {
         let guard = self.lifecycle.clone().lock_owned().await;
         if !self
             .shutting_down
             .load(std::sync::atomic::Ordering::Acquire)
         {
             self.sync_config().await;
+        }
+        if agent
+            && matches!(request.method, Method::Open)
+            && let Err(error) = self.check_agent_access()
+        {
+            return Answer::Exit(Err(error));
         }
         let cloud_open = matches!(request.method, Method::Open)
             && request.host_id().is_some_and(|id| {

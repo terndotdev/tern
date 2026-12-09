@@ -563,9 +563,7 @@ async fn run_own(
     };
     own.recover(own::turns::recovery::Trigger::Shutdown).await;
     own.terminals.shutdown().await;
-    if let Some(devices) = own.turns.device_service() {
-        let _ = tokio::time::timeout(DEVICE_SHUTDOWN_GRACE, devices.shutdown_hosts()).await;
-    }
+    let _ = tokio::time::timeout(DEVICE_SHUTDOWN_GRACE, own.devices.shutdown_hosts()).await;
     clear_runtime_file();
     code
 }

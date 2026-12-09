@@ -160,19 +160,61 @@ impl DeviceService {
     async fn screenshot(&self, host_id: &str, device_id: &str) -> HostResult<Bytes> {
         let _lifecycle = self.lifecycle.lock().await;
         let (host, device) = self.resolve_device(host_id, device_id).await?;
-        let captured = host.screenshot(&device).await?;
-        let Some(png) = extract_png(&captured) else {
+        capture(host.as_ref(), &device).await
+    }
+
+    /// Screenshots requested by an agent are limited to the thread's live claims.
+    pub async fn agent_screenshot(
+        &self,
+        thread_id: &str,
+        host_id: &str,
+        device_id: &str,
+    ) -> HostResult<serde_json::Value> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.sync_config().await;
+        self.check_agent_access()?;
+        let state = self.state.snapshot();
+        if !state.sessions.iter().any(|claim| {
+            claim.thread_id == thread_id && claim.host_id == host_id && claim.device_id == device_id
+        }) {
             return Err(operation(
                 "screenshot",
-                "hub_rejected",
-                serde_json::json!(format!(
-                    "The hub returned {} bytes without a complete PNG.",
-                    captured.len()
-                )),
+                "request_failed",
+                serde_json::json!("This thread has no open claim on the device."),
             ));
-        };
-        Ok(captured.slice_ref(png))
+        }
+        let listed = state
+            .devices
+            .into_iter()
+            .find(|device| device.host_id == host_id && device.device.id == device_id)
+            .ok_or_else(|| {
+                operation(
+                    "screenshot",
+                    "request_failed",
+                    serde_json::json!("The claimed device is no longer listed."),
+                )
+            })?;
+        let (_, host) = self.host(host_id)?;
+        let png = capture(host.as_ref(), &listed.device).await?;
+        Ok(serde_json::json!({
+            "device": listed, "png": tern_server_wire::encoding::base64url_encode(&png),
+        }))
     }
+}
+
+async fn capture(host: &dyn crate::DeviceHost, device: &crate::Device) -> HostResult<Bytes> {
+    let captured = host.screenshot(device).await?;
+    let Some(png) = extract_png(&captured) else {
+        return Err(operation(
+            "screenshot",
+            "hub_rejected",
+            serde_json::json!(format!(
+                "The hub returned {} bytes without a complete PNG.",
+                captured.len()
+            )),
+        ));
+    };
+    Ok(captured.slice_ref(png))
 }
 
 pub(crate) fn empty() -> Body {

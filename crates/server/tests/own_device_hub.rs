@@ -311,11 +311,6 @@ impl Harness {
     async fn start() -> Self {
         let (origin, seen) = fake_hub().await;
         let scratch = tempfile::tempdir().unwrap();
-        let own = Own::open(scratch.path(), scratch.path()).unwrap();
-        own.settings
-            .update(&json!({ "patch": { "enableDeviceSupport": true } }))
-            .await
-            .unwrap();
         let hosts = [
             Arc::new(Host {
                 id: "local",
@@ -328,8 +323,17 @@ impl Harness {
                 routed: true,
             }),
         ];
-        let devices = Arc::new(DeviceService::new(own.settings.clone(), hosts));
-        own.turns.attach_device_service(devices);
+        let own = Own::open_with_device_service(
+            scratch.path(),
+            scratch.path(),
+            tern_server::orchestration::identity::Tools::system(),
+            |settings, _, _| DeviceService::new(settings, hosts),
+        )
+        .unwrap();
+        own.settings
+            .update(&json!({ "patch": { "enableDeviceSupport": true } }))
+            .await
+            .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         tokio::spawn(own::serve(listener, own.clone()));
@@ -733,4 +737,49 @@ async fn ios_attach_and_boot_report_a_rejected_stream() {
             "The streaming helper could not attach."
         );
     }
+}
+
+#[tokio::test]
+async fn native_agent_screenshots_require_the_threads_live_device_claim() {
+    use tern_server_devices::Request;
+    use tern_server_wire::{Answer, encoding::base64url};
+
+    let test = Harness::start().await;
+    test.own
+        .settings
+        .update(&json!({ "patch": { "enableAgentDeviceAccess": true } }))
+        .await
+        .unwrap();
+    let devices = &test.own.devices;
+    let open = Request::decode(
+        "device.open",
+        Some(json!({
+            "threadId": "owner", "hostId": "local", "deviceId": "emulator-5554",
+            "platform": "android", "boot": false,
+        })),
+    )
+    .unwrap();
+    assert!(matches!(
+        devices.call_agent(open, None).await,
+        Answer::Exit(Ok(_))
+    ));
+    assert!(
+        devices
+            .agent_screenshot("another-thread", "local", "emulator-5554")
+            .await
+            .is_err()
+    );
+    let captured = devices
+        .agent_screenshot("owner", "local", "emulator-5554")
+        .await
+        .unwrap();
+    assert_eq!(captured["device"]["id"], "emulator-5554");
+    assert_eq!(base64url(captured["png"].as_str().unwrap()).unwrap(), PNG);
+    devices.close_thread("owner").await.unwrap();
+    assert!(
+        devices
+            .agent_screenshot("owner", "local", "emulator-5554")
+            .await
+            .is_err()
+    );
 }
