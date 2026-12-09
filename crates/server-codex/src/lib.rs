@@ -6,6 +6,8 @@ mod adapter;
 pub use adapter::{CodexAdapter, CodexHost, ManagedSpawn};
 mod client;
 pub mod installation;
+#[cfg(unix)]
+pub mod managed_home;
 pub mod managed_token;
 pub mod methods;
 mod session;
