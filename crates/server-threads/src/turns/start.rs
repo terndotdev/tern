@@ -581,7 +581,9 @@ impl Turns {
                 .runtime
                 .run(Operation::EnsureThread, input)
                 .await
-                .map_err(|error| Failure::BeforeRunning(error.to_string()))?
+                .map_err(|error| {
+                    Failure::BeforeRunning(explain_failure("ensure a provider thread", &error))
+                })?
                 .as_object()
                 .cloned()
                 .unwrap_or_default()
@@ -621,7 +623,12 @@ impl Turns {
                         None => return Ok(false),
                     }
                 }
-                Err(error) => return Err(Failure::BeforeRunning(error.to_string())),
+                Err(error) => {
+                    return Err(Failure::BeforeRunning(explain_failure(
+                        "resume a provider thread",
+                        &error,
+                    )));
+                }
             }
         };
         session
@@ -1161,7 +1168,7 @@ impl Turns {
                 if let Some(credential) = &credential {
                     self.mcp.release(&thread_id, credential).await;
                 }
-                return Err(error.to_string());
+                return Err(explain_failure("open a provider session", &error));
             }
         };
         let provider_session = runtime.opened().provider_session.clone();
@@ -1379,6 +1386,14 @@ impl Turns {
 /// describe.
 fn failure(message: &str) -> Value {
     json!({ "class": "provider_error", "message": message, "code": null, "retryable": null })
+}
+
+/// An adapter's failure as the turn reports it: upstream's message first, then the causes and
+/// what to do. The whole encoded error goes to the log, which keeps what the text leaves out.
+fn explain_failure(operation: &str, error: &AdapterError) -> String {
+    let data = error.data().map(Value::to_string).unwrap_or_default();
+    tracing::warn!(%error, %data, "failed to {operation}");
+    error.explained()
 }
 
 /// The failure the adapter described for a turn that did not start.
