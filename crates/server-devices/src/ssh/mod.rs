@@ -1,9 +1,8 @@
 //! Device hosts reached through non-interactive OpenSSH.
 
-mod command;
+pub(crate) mod command;
 mod forward;
-mod local_target;
-mod registry;
+pub(crate) mod local_target;
 
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -24,8 +23,6 @@ use crate::hub::{Discovery, HubCommands, HubReady, ProcessLimits};
 use crate::local::android;
 use crate::local::tools::{AGENT_VERSION, HUB_VERSION};
 use crate::{Device, DevicePlatform, HostStatus, Inventory, Session};
-
-pub(crate) use registry::Registry;
 
 type Phase<'a> = dyn Fn(HostStatus, Option<String>) + Send + Sync + 'a;
 type Report = Arc<Phase<'static>>;
@@ -69,7 +66,7 @@ impl Probe {
     }
 }
 
-struct SshHost {
+pub(crate) struct SshHost {
     inner: Arc<Inner>,
 }
 
@@ -88,7 +85,7 @@ struct Connection {
 }
 
 impl SshHost {
-    fn new(ssh: Ssh, report: Report) -> Self {
+    pub(crate) fn new(ssh: Ssh, report: Report) -> Self {
         let summary = HostSummary {
             id: ssh.config.id.clone(),
             label: ssh.config.label.clone(),

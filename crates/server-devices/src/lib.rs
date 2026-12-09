@@ -1,10 +1,13 @@
 //! The provider-independent device service in own mode.
 
+mod agent;
+mod cloud;
 mod host;
 pub mod hub;
 mod lifecycle;
 mod local;
 mod process;
+mod registry;
 mod rpc;
 mod ssh;
 mod state;
@@ -18,6 +21,7 @@ pub use tern_protocol::device::DevicePlatform;
 use tern_server_store::settings::Settings;
 use tokio::sync::Mutex;
 
+pub use agent::{AgentTarget, Binding as AgentBinding};
 pub use host::{
     Detail, DeviceHost, DeviceTool, HostKind, HostResult, HostSummary, HostTask, Inventory,
     PlatformAvailability, ToolVersion, ToolVersions,
@@ -33,7 +37,7 @@ type HostEntry = (HostSummary, Arc<dyn DeviceHost>);
 pub struct DeviceService {
     settings: Arc<Settings>,
     hosts: Vec<HostEntry>,
-    ssh: Option<ssh::Registry>,
+    registry: Option<registry::Registry>,
     shutting_down: AtomicBool,
     state: Arc<StateFeed>,
     /// Readiness, discovery and session changes share a lock, so cleanup never releases a
@@ -47,7 +51,7 @@ impl DeviceService {
             settings,
             [Arc::new(local::LocalHost::new(base, cwd)) as Arc<dyn DeviceHost>],
         );
-        devices.ssh = Some(ssh::Registry::new(base, cwd));
+        devices.registry = Some(registry::Registry::new(base, cwd));
         devices
     }
 
@@ -70,7 +74,7 @@ impl DeviceService {
         Self {
             settings,
             hosts,
-            ssh: None,
+            registry: None,
             shutting_down: AtomicBool::new(false),
             state: Arc::new(StateFeed::new(state)),
             lifecycle: Arc::default(),
@@ -88,22 +92,38 @@ impl DeviceService {
             );
         }
         self.hosts.iter().find(|(summary, _)| summary.id == id).cloned()
-            .or_else(|| self.ssh.as_ref().and_then(|ssh| ssh.get(id)))
+            .or_else(|| self.registry.as_ref().and_then(|ssh| ssh.get(id)))
             .ok_or_else(|| json!({ "_tag": "DeviceHostUnavailableError", "hostId": id, "reason": "Unknown host." }))
     }
 
     fn all_hosts(&self) -> Vec<HostEntry> {
         let mut hosts = self.hosts.clone();
-        if let Some(ssh) = &self.ssh {
-            hosts.extend(ssh.entries());
+        if let Some(registry) = &self.registry {
+            hosts.extend(registry.entries());
         }
         hosts
     }
 
     async fn sync_config(&self) {
-        if let Some(ssh) = &self.ssh {
-            ssh.reconcile(&self.state, &self.settings.current(), &self.hosts)
-                .await;
+        if let Some(registry) = &self.registry {
+            let current = self.settings.current();
+            let configs = json!({
+                "deviceHosts": current["deviceHosts"],
+                "easDeviceHosts": current["easDeviceHosts"],
+                "secretProviders": current["secretProviders"],
+            });
+            let configs = self.settings.for_bridge(&configs);
+            let previous = self.state.snapshot().sessions;
+            registry.reconcile(&self.state, &configs, &self.hosts).await;
+            let remaining = self.state.snapshot().sessions;
+            for claim in previous {
+                if !remaining
+                    .iter()
+                    .any(|entry| lifecycle::same_session(entry, &claim))
+                {
+                    self.remove_agent_launcher(&claim);
+                }
+            }
         }
     }
 
@@ -112,18 +132,48 @@ impl DeviceService {
     pub async fn watch_device_settings(self: Arc<Self>) {
         let mut changes = self.settings.subscribe();
         // Subscribe first so changes during initial discovery are applied too.
-        loop {
-            {
-                let _lifecycle = self.lifecycle.lock().await;
-                if self.shutting_down.load(Ordering::Acquire) {
-                    return;
-                }
-                self.sync_config().await;
-                self.apply_device_settings(false).await;
+        {
+            let _lifecycle = self.lifecycle.lock().await;
+            if self.shutting_down.load(Ordering::Acquire) {
+                return;
             }
-            match changes.recv().await {
-                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            self.sync_config().await;
+            self.apply_device_settings(false).await;
+        }
+        let mut maintenance = tokio::time::interval(std::time::Duration::from_secs(20));
+        maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                change = changes.recv() => {
+                    if matches!(change, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                        return;
+                    }
+                    let _lifecycle = self.lifecycle.lock().await;
+                    if self.shutting_down.load(Ordering::Acquire) { return; }
+                    self.sync_config().await;
+                    self.apply_device_settings(false).await;
+                }
+                _ = maintenance.tick() => {
+                    if let Ok(_lifecycle) = self.lifecycle.try_lock() {
+                        self.maintain_cloud().await;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn maintain_cloud(&self) {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+        let enabled = enabled(&self.settings.current(), "enableDeviceSupport");
+        for (summary, host) in self.all_hosts() {
+            if host.has_cloud_cleanup() {
+                if enabled {
+                    let _ = self.refresh(&summary, host.as_ref()).await;
+                } else {
+                    host.stop().await;
+                }
             }
         }
     }
@@ -131,6 +181,9 @@ impl DeviceService {
     /// Stop local tools and remote hubs while the server can still close their transports.
     pub async fn shutdown_hosts(&self) {
         self.shutting_down.store(true, Ordering::Release);
+        if let Some(registry) = &self.registry {
+            registry.shutdown.send_replace(true);
+        }
         let _lifecycle = self.lifecycle.lock().await;
         stream::iter(self.all_hosts())
             .for_each_concurrent(4, |(_, host)| async move { host.stop().await })
@@ -188,12 +241,16 @@ impl DeviceService {
             });
             if inventory.ends_devices {
                 state.sessions.retain(|session| {
-                    session.host_id != summary.id
+                    let keep = session.host_id != summary.id
                         || inventory.incomplete_platforms.contains(&session.platform)
                         || inventory
                             .devices
                             .iter()
-                            .any(|device| device.id == session.device_id)
+                            .any(|device| device.id == session.device_id);
+                    if !keep {
+                        self.remove_agent_launcher(session);
+                    }
+                    keep
                 });
             }
             state.devices.extend(
@@ -295,6 +352,11 @@ impl DeviceService {
             && previous.onboarding_completed == onboarding
         {
             return;
+        }
+        if (!is_enabled && (configure || support_changed)) || (agent_changed && !agent_enabled) {
+            for claim in &previous.sessions {
+                self.remove_agent_launcher(claim);
+            }
         }
         for (_, host) in self.all_hosts() {
             if !is_enabled && (configure || support_changed) {

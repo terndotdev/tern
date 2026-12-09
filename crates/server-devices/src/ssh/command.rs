@@ -15,7 +15,7 @@ use crate::process::Processes;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Config {
+pub(crate) struct Config {
     pub id: String,
     pub label: String,
     pub target: String,
@@ -65,7 +65,7 @@ impl Config {
 }
 
 #[derive(Clone)]
-pub(super) struct Ssh {
+pub(crate) struct Ssh {
     pub config: Config,
     pub processes: Processes,
     owner: String,
@@ -142,7 +142,7 @@ impl Ssh {
         self.execute(&["-G"], &[], limit(5), None).await
     }
 
-    pub async fn bootstrap(&self, mode: Mode) -> Result<ProcessOutput, String> {
+    pub(super) async fn bootstrap(&self, mode: Mode) -> Result<ProcessOutput, String> {
         let args = shell(
             "command -v node >/dev/null 2>&1 || { echo 'Node is missing from the non-interactive SSH PATH' >&2; exit 1; }; exec node",
         );

@@ -28,9 +28,9 @@ pub use proxy::{HubProxy, safe_path, until_invalidated};
 
 pub type Invalidation = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-type ClientTransport = Client<HttpsConnector<HttpConnector>, Body>;
+pub(crate) type ClientTransport = Client<HttpsConnector<HttpConnector>, Body>;
 
-fn client() -> ClientTransport {
+pub(crate) fn client() -> ClientTransport {
     let mut tcp = HttpConnector::new();
     tcp.enforce_http(false);
     tcp.set_connect_timeout(Some(Duration::from_secs(10)));
@@ -142,7 +142,7 @@ impl HubQuery {
             .map(|(key, value)| (key.as_str(), value.as_str()))
     }
 
-    fn for_device(device: &str) -> Self {
+    pub(crate) fn for_device(device: &str) -> Self {
         Self(vec![("device".into(), device.into())])
     }
 
@@ -175,15 +175,15 @@ impl DeviceService {
     }
 }
 
-fn empty() -> Body {
+pub(crate) fn empty() -> Body {
     Empty::new().map_err(|never| match never {}).boxed()
 }
 
-fn full(bytes: Bytes) -> Body {
+pub(crate) fn full(bytes: Bytes) -> Body {
     Full::new(bytes).map_err(|never| match never {}).boxed()
 }
 
-async fn body_bytes(body: Incoming, limit: usize) -> Result<Bytes, ()> {
+pub(crate) async fn body_bytes(body: Incoming, limit: usize) -> Result<Bytes, ()> {
     http_body_util::Limited::new(body, limit)
         .collect()
         .await

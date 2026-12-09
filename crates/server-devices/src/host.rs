@@ -106,6 +106,17 @@ pub trait DeviceHost: Send + Sync {
         })
     }
 
+    fn agent_binding<'a>(
+        &'a self,
+        _device_id: &'a str,
+    ) -> HostTask<'a, Option<crate::AgentBinding>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn has_cloud_cleanup(&self) -> bool {
+        false
+    }
+
     fn stop_agent(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
