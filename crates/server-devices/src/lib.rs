@@ -1,6 +1,7 @@
 //! The provider-independent device service in own mode.
 
 mod host;
+pub mod hub;
 mod lifecycle;
 mod local;
 mod rpc;
@@ -9,6 +10,7 @@ mod state;
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
+pub use tern_protocol::device::DevicePlatform;
 use tern_server_store::settings::Settings;
 use tokio::sync::Mutex;
 

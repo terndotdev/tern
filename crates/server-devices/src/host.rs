@@ -3,6 +3,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tern_protocol::device::DevicePlatform;
 
+use crate::hub::{HubQuery, HubReady, HubRoute};
 use crate::state::{Device, HostStatus, Session};
 
 pub type HostResult<T> = Result<T, Value>;
@@ -46,6 +47,30 @@ pub trait DeviceHost: Send + Sync {
     fn detail<'a>(&'a self, device: &'a Device) -> HostTask<'a, Detail>;
 
     fn action<'a>(&'a self, device: &'a Device, action: &'a Value) -> HostTask<'a, ()>;
+
+    /// The running hub, without starting tools for an incoming proxy request.
+    fn hub_ready(&self) -> BoxFuture<'_, Option<HubReady>> {
+        Box::pin(async { None })
+    }
+
+    /// A cloud host selects its upstream and credentials from its own session table.
+    fn route_hub<'a>(
+        &'a self,
+        _path: &'a str,
+        _query: &'a HubQuery,
+    ) -> HostTask<'a, Option<HubRoute>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn screenshot<'a>(&'a self, _device: &'a Device) -> HostTask<'a, bytes::Bytes> {
+        Box::pin(async {
+            Err(operation(
+                "screenshot",
+                "request_failed",
+                json!("Screenshots are unavailable on this host."),
+            ))
+        })
+    }
 
     fn stop_agent(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})

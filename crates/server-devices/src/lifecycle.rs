@@ -206,6 +206,22 @@ impl DeviceService {
         device_id: &str,
         action: Option<&Value>,
     ) -> HostResult<Value> {
+        let (host, device) = self.resolve_device(host_id, device_id).await?;
+        if let Some(action) = action {
+            host.action(&device, action).await?;
+        }
+        let detail = host.detail(&device).await?;
+        Ok(json!({
+            "hostId": host_id, "deviceId": device.id, "settings": detail.settings,
+            "foregroundApp": detail.foreground_app, "readAt": format_iso(jiff::Timestamp::now()),
+        }))
+    }
+
+    pub(crate) async fn resolve_device(
+        &self,
+        host_id: &str,
+        device_id: &str,
+    ) -> HostResult<(&dyn DeviceHost, Device)> {
         let (summary, host) = self.host(host_id)?;
         self.ready(summary, host.as_ref()).await?;
         let device = match self.find_device(host_id, device_id) {
@@ -216,14 +232,7 @@ impl DeviceService {
                     .ok_or_else(|| not_found(host_id, device_id))?
             }
         };
-        if let Some(action) = action {
-            host.action(&device, action).await?;
-        }
-        let detail = host.detail(&device).await?;
-        Ok(json!({
-            "hostId": host_id, "deviceId": device.id, "settings": detail.settings,
-            "foregroundApp": detail.foreground_app, "readAt": format_iso(jiff::Timestamp::now()),
-        }))
+        Ok((host.as_ref(), device))
     }
 }
 

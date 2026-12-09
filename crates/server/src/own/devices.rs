@@ -10,16 +10,13 @@
 //! (`bridge/src/devices.ts`), with a secret and the session in headers. That handler finds the
 //! hub (`503` while none runs), answers screenshots itself and proxies the rest, sockets
 //! included. A response or socket ends when its session is revoked or expires, as upstream's
-//! does.
+//! does. The opt-in Rust device service forwards directly from this same authenticated route.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, LazyLock, OnceLock};
-use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, Full};
-use hyper::body::{Frame, Incoming};
+use hyper::body::Incoming;
 use hyper::header::{self, HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::client::legacy::Client;
@@ -27,6 +24,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use regex::Regex;
 use serde_json::json;
+use tern_server_devices::hub::{HubProxy, Invalidation, safe_path, until_invalidated};
 
 use super::{Own, access, http, now_ms};
 use crate::auth::Upgrade;
@@ -34,7 +32,7 @@ use crate::bridge::Bridge;
 use crate::own::Body;
 
 /// `DEVICE_HUB_ROUTE_PREFIX`.
-const PREFIX: &str = "/api/device-hub";
+const PREFIX: &str = tern_server_devices::HUB_BASE_PATH;
 /// What the bridge's hub proxy reads Rust's secret and the session from (`bridge/src/devices.ts`).
 const SECRET_HEADER: &str = "x-tern-device-hub-secret";
 const SESSION_HEADER: &str = "x-tern-device-hub-session";
@@ -107,6 +105,9 @@ enum Admission {
 /// The handler's checks before authentication, in its order.
 fn admit(hub_path: &str, method: &Method, upgrade: bool) -> Admission {
     let matches = |paths: &[Regex]| paths.iter().any(|pattern| pattern.is_match(hub_path));
+    if !safe_path(hub_path) {
+        return Admission::NotFound;
+    }
     let allowed = if upgrade {
         matches(&SOCKETS)
     } else {
@@ -130,6 +131,7 @@ pub struct DeviceHub {
     secret: String,
     bridge: OnceLock<Arc<Bridge>>,
     client: Client<HttpConnector, Body>,
+    rust: OnceLock<HubProxy>,
 }
 
 impl DeviceHub {
@@ -141,6 +143,7 @@ impl DeviceHub {
             secret,
             bridge: OnceLock::new(),
             client: Client::builder(TokioExecutor::new()).build_http(),
+            rust: OnceLock::new(),
         })
     }
 
@@ -207,6 +210,20 @@ pub async fn route(request: Request<Incoming>, own: Arc<Own>) -> Response<Body> 
     };
     if !session.scopes.iter().any(|held| held == scope) {
         return http::scope_required(scope);
+    }
+    if let Some(devices) = own.turns.device_service() {
+        return own
+            .devices
+            .rust
+            .get_or_init(HubProxy::default)
+            .forward(
+                devices,
+                request,
+                &hub_path,
+                upgrade,
+                ended(own.access.clone(), session.session_id),
+            )
+            .await;
     }
     forward(request, own, session, &path_and_query, upgrade).await
 }
@@ -283,60 +300,12 @@ async fn forward(
         return Response::from_parts(parts, Empty::new().map_err(|never| match never {}).boxed());
     }
     let (parts, body) = response.into_parts();
-    Response::from_parts(parts, Until::new(body, ended).boxed())
+    Response::from_parts(parts, until_invalidated(body.boxed(), ended))
 }
 
 /// Resolves when the session can no longer reach a hub (`awaitInvalidation`).
-fn ended(
-    access: Arc<access::Access>,
-    session_id: String,
-) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+fn ended(access: Arc<access::Access>, session_id: String) -> Invalidation {
     Box::pin(access.invalidated(session_id))
-}
-
-/// A response body that ends when its session does.
-struct Until {
-    inner: Incoming,
-    ended: tokio::sync::oneshot::Receiver<()>,
-}
-
-impl Until {
-    fn new(inner: Incoming, ended: Pin<Box<dyn Future<Output = ()> + Send>>) -> Self {
-        let (tell, told) = tokio::sync::oneshot::channel();
-        // Stops when the body goes first, so no watch outlives its response.
-        tokio::spawn(async move {
-            let mut tell = tell;
-            tokio::select! {
-                () = ended => { let _ = tell.send(()); }
-                () = tell.closed() => {}
-            }
-        });
-        Self { inner, ended: told }
-    }
-}
-
-impl hyper::body::Body for Until {
-    type Data = Bytes;
-    type Error = hyper::Error;
-
-    fn poll_frame(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-        let this = self.get_mut();
-        if Pin::new(&mut this.ended).poll(cx).is_ready() {
-            return Poll::Ready(None);
-        }
-        Pin::new(&mut this.inner).poll_frame(cx)
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
-    }
-
-    fn size_hint(&self) -> hyper::body::SizeHint {
-        self.inner.size_hint()
-    }
 }
 
 #[cfg(test)]
