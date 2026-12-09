@@ -60,7 +60,6 @@ if '-L' in args:
             elif self.path == '/test/disconnect':
                 self.send_response(200)
                 data = b'closing'
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
             elif self.path == '/api/devices' and self.headers.get('Authorization') == 'Bearer fake-hub-token':
                 self.send_response(200)
                 data = json.dumps(dict(simulators=[], emulators=[dict(
@@ -73,6 +72,8 @@ if '-L' in args:
             self.send_header('Content-Length', str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+            if self.path == '/test/disconnect':
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
 
     server = http.server.ThreadingHTTPServer((listen, int(port)), Hub)
     def watch_stdin():
