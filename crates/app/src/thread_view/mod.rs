@@ -72,6 +72,10 @@ mod rewind;
 mod rows;
 mod sending;
 
+/// The parsed text of each answer and plan, by row, with the text it was
+/// given.
+type Texts = Rc<RefCell<HashMap<SharedString, (SharedString, Entity<base::text::TextViewState>)>>>;
+
 /// One entry of the conversation as the list draws it. Texts are shared
 /// strings, so drawing a frame copies none, and a row that did not change is
 /// reused as it was.
@@ -341,6 +345,14 @@ pub struct ThreadView {
     /// How tall each user message's text is, unfolded, by row: a long one
     /// folds.
     message_heights: Rc<RefCell<HashMap<SharedString, f32>>>,
+    /// The parsed text of each answer and plan in the rows, by row, with the
+    /// text it was given. A text view parses a long text off the main thread
+    /// and draws nothing until it is done, and one made as its row is drawn
+    /// is dropped once the row leaves the list. A long answer that came back
+    /// into view measured a few pixels tall and grew a frame later, so the
+    /// rows below it jumped. Kept here, each is parsed once, as its row
+    /// arrives.
+    texts: Texts,
     /// The rail's tick under the pointer, whose prompt shows beside it.
     rail_hover: Option<usize>,
     /// The user's prompts in the rows loaded, which the rail has a tick for
@@ -635,6 +647,7 @@ impl ThreadView {
             clock: None,
             measures: Rc::default(),
             message_heights: Rc::default(),
+            texts: Rc::default(),
             rail_hover: None,
             turns: 0,
             fetched: HashMap::new(),
