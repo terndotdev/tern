@@ -3,8 +3,13 @@
 //! program (`bridge/src/claude`) that only runs it.
 //!
 //! - [`pipe`]: the SDK as the adapter reaches it, and the Node program behind it.
+//! - [`model`]: the model catalog the adapter reads and a selection compiled into what Claude
+//!   Code runs.
+//! - [`usage`]: token usage and the usage limits sessions stream.
 //!
 //! It lands dormant: once the adapter is in, `tern-server` routes Claude's instances to it only
 //! when `TERN_RUST_ADAPTERS` names `claude`, until the step's switch.
 
+pub mod model;
 pub mod pipe;
+pub mod usage;
