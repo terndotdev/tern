@@ -30,6 +30,10 @@ const USAGE: &str = "usage: tern-server [--listen <address:port>] --own <dir> [-
 create` does, whether or not the server runs. The code is valid for 5 minutes unless --ttl
 says otherwise (such as 2m, 1h or 30d).
 
+`tern-server acp-mcp-bridge` and `tern-server acp-mcp-call <tool> <arguments-json | ->` are what
+an ACP agent runs to reach its thread's MCP server, with T3_ACP_MCP_ENDPOINT and
+T3_ACP_MCP_AUTHORIZATION set.
+
 Once it listens, it prints `tern-server listening on http://<address:port>` to standard output.
 
 TERN_NODE names the Node that runs the provider bridge. The bridge is the packed one in
@@ -242,7 +246,14 @@ fn main() -> ExitCode {
     // thread has them, and every thread inherits the mask. SIGTERM would then
     // wait forever, and Ctrl-C and child exits would never arrive.
     let _ = SigSet::empty().thread_set_mask();
-    let args = match parse(std::env::args().skip(1)) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(command) = args
+        .first()
+        .filter(|command| matches!(command.as_str(), "acp-mcp-bridge" | "acp-mcp-call"))
+    {
+        return acp_mcp(command, &args[1..]);
+    }
+    let args = match parse(args.into_iter()) {
         Ok(args) => args,
         Err(error) => {
             if !error.is_empty() {
@@ -285,6 +296,25 @@ fn main() -> ExitCode {
     };
     runtime.shutdown_timeout(SHUTDOWN_GRACE);
     code
+}
+
+/// `acp-mcp-bridge` and `acp-mcp-call`, which an ACP agent runs to reach the thread's MCP
+/// server (`tern_server_acp::mcp_bridge`). Nothing is logged: standard output is the agent's.
+fn acp_mcp(command: &str, args: &[String]) -> ExitCode {
+    use tern_server_acp::mcp_bridge;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the Tokio runtime starts");
+    ExitCode::from(runtime.block_on(mcp_bridge::run(
+        command,
+        args,
+        mcp_bridge::Environment::from_env(),
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        tokio::io::stderr(),
+    )))
 }
 
 /// Binds `listen`, then prints where it listens for the app that started it, once `ready`

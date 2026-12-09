@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use super::error::AcpError;
 use crate::stderr::append_acp_stderr_tail;
@@ -28,12 +28,17 @@ pub struct Spawn {
     pub env: Option<HashMap<String, String>>,
 }
 
+/// `onStderr`: sees each piece of the agent's stderr after the tail keeps it. An error stops
+/// the agent (see [`AgentProcess::stderr_failures`]); later pieces are still read.
+pub type StderrHandler = Box<dyn FnMut(&str) -> Result<(), AcpError> + Send>;
+
 /// A running agent.
 pub struct AgentProcess {
     pid: Option<u32>,
     stderr_tail: Arc<Mutex<String>>,
     stderr_drained: watch::Receiver<bool>,
     exit: watch::Receiver<Option<ExitStatus>>,
+    stderr_failures: Mutex<Option<mpsc::UnboundedReceiver<AcpError>>>,
 }
 
 /// How the process ended.
@@ -46,6 +51,14 @@ pub struct ExitStatus {
 impl AgentProcess {
     /// Starts the agent; the stdio the connection runs on comes back with it.
     pub fn spawn(spawn: &Spawn) -> Result<(Self, ChildStdin, ChildStdout), AcpError> {
+        Self::spawn_with(spawn, None)
+    }
+
+    /// [`AgentProcess::spawn`], with `on_stderr` on what the agent writes to stderr.
+    pub fn spawn_with(
+        spawn: &Spawn,
+        mut on_stderr: Option<StderrHandler>,
+    ) -> Result<(Self, ChildStdin, ChildStdout), AcpError> {
         let mut command = Command::new(&spawn.command);
         command
             .args(&spawn.args)
@@ -70,6 +83,7 @@ impl AgentProcess {
         let stderr_tail = Arc::new(Mutex::new(String::new()));
         let (drained_tx, stderr_drained) = watch::channel(false);
         let tail = stderr_tail.clone();
+        let (failures, stderr_failures) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 8192];
             loop {
@@ -77,10 +91,19 @@ impl AgentProcess {
                     Ok(0) | Err(_) => break,
                     Ok(read) => {
                         let chunk = String::from_utf8_lossy(&buffer[..read]).into_owned();
-                        let mut tail = tail
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        *tail = append_acp_stderr_tail(&tail, &chunk);
+                        {
+                            let mut tail = tail
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            *tail = append_acp_stderr_tail(&tail, &chunk);
+                        }
+                        // Reads of 8 KiB keep each piece under upstream's 32,768-character cut
+                        // (`maxStderrChunkLength`), so the handler sees it whole.
+                        if let Some(handler) = on_stderr.as_mut()
+                            && let Err(error) = handler(&chunk)
+                        {
+                            let _ = failures.send(error);
+                        }
                     }
                 }
             }
@@ -94,6 +117,7 @@ impl AgentProcess {
                 stderr_tail,
                 stderr_drained,
                 exit,
+                stderr_failures: Mutex::new(Some(stderr_failures)),
             },
             stdin,
             stdout,
@@ -110,6 +134,14 @@ impl AgentProcess {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// The errors the stderr handler raised, once.
+    pub fn stderr_failures(&self) -> Option<mpsc::UnboundedReceiver<AcpError>> {
+        self.stderr_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// Waits a little for stderr to drain, as `enrichProcessExitWithStderr` does.

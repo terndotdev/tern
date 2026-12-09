@@ -5,7 +5,7 @@ pub mod connection;
 pub mod error;
 pub mod process;
 
-pub use connection::{Connection, Handler, request_identity};
+pub use connection::{Connection, Handler, LineFilter, request_identity};
 pub use error::AcpError;
 pub use process::{AgentProcess, Spawn};
 

@@ -8077,6 +8077,7 @@ dependencies = [
  "serde_json",
  "sysinfo 0.40.5",
  "tempfile",
+ "tern-server-acp",
  "tern-server-assets",
  "tern-server-auth",
  "tern-server-bridge",
@@ -8109,17 +8110,24 @@ name = "tern-server-acp"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "bytes",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jiff",
  "nix 0.32.0",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
  "tern-server-bridge",
  "tern-server-provider",
  "tern-server-wire",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 

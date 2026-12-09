@@ -146,6 +146,13 @@ impl AcpRuntime {
     pub async fn set_mode(&self, mode_id: &str) -> Result<Value, AcpError> {
         let inner = self.inner();
         let mode_state = inner.lock().mode_state.clone();
+        let mapped = inner
+            .options
+            .hooks
+            .session_mode
+            .as_ref()
+            .map(|map| map(mode_id, mode_state.as_ref()));
+        let mode_id = mapped.as_deref().unwrap_or(mode_id);
         if mode_state
             .as_ref()
             .is_some_and(|modes| modes.current_mode_id == mode_id)

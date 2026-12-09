@@ -124,10 +124,17 @@ fn seed(root: &Path) -> Vec<Step> {
 
 /// Completed runs, written straight into upstream's projection as its
 /// recorders do: what `mark-unread`, `settle` and an `onlyIfUnused` delete
-/// read.
+/// read. They end minutes ago, not on a fixed day: a run a week old lets
+/// upstream's auto-settle sweep settle its thread mid-script.
 fn seed_runs(db: &Path) {
     let connection = Connection::open(db).unwrap();
     connection.busy_timeout(Duration::from_secs(5)).unwrap();
+    let minutes_ago = |minutes: i64| {
+        (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(minutes))
+            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string()
+    };
+    let requested_at = minutes_ago(10);
     for (ordinal, thread) in ["t-unread", "t-settle", "t-used"].iter().enumerate() {
         let run = format!("run-{thread}");
         let payload = json!({
@@ -141,9 +148,9 @@ fn seed_runs(db: &Path) {
             "rootNodeId": format!("node-{run}"),
             "activeAttemptId": null,
             "status": "completed",
-            "requestedAt": "2026-12-01T09:00:00.123Z",
-            "startedAt": "2026-12-01T09:00:00.123Z",
-            "completedAt": format!("2026-12-01T09:0{}:00.123Z", ordinal + 1),
+            "requestedAt": requested_at,
+            "startedAt": requested_at,
+            "completedAt": minutes_ago(5 - ordinal as i64),
             "checkpointId": null,
             "contextHandoffId": null,
         });

@@ -6,8 +6,10 @@
 //! them, whether an answer reached the agent), which a typed client hides.
 //!
 //! - [`adapter`]: the generic ACP adapter.
+//! - [`antigravity`]: what Antigravity's flavor of the adapter makes of agy's messages.
 //! - [`rpc`]: the agent's process and the JSON-RPC connection on its stdio.
 //! - [`handshake`]: `initialize` and authentication.
+//! - [`mcp_bridge`]: how an agent reaches the thread's MCP server, as `tern-server` subcommands.
 //! - [`runtime`]: one agent process and its root session.
 //! - [`model`]: what the agent's notifications and requests mean.
 //! - [`policy`]: what the client lets an agent do on its own.
@@ -16,8 +18,10 @@
 //! - [`stderr`]: what the agent writes to stderr, as error reports show it.
 
 pub mod adapter;
+pub mod antigravity;
 pub mod elicitation;
 pub mod handshake;
+pub mod mcp_bridge;
 pub mod model;
 pub mod policy;
 pub mod rpc;
