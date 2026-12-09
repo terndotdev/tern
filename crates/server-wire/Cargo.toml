@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-wire"
-description = "tern-server's wire: the Effect RPC envelope, Effect Schema, Base64Url, an RPC's answer and JavaScript's time and URI rules, as upstream writes them"
+description = "tern-server's wire: the Effect RPC envelope, Effect Schema, Base64Url, an RPC's answer and JavaScript's time, URI and terminal-text rules, as upstream writes them"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,7 @@ bytes.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 jiff.workspace = true
+regex = "1"
 ring = "0.17"
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
