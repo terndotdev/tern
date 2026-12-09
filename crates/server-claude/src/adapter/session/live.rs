@@ -224,6 +224,7 @@ impl Session {
         self.cancel_requests_of(&mut state, number);
         state.live = None;
         state.live_native_thread = None;
+        self.report_cli_gone(&mut state);
         // Frames held for an echo that will not come are the turn's after all.
         if state
             .active_turn

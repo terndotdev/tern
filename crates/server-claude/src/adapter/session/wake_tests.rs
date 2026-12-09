@@ -78,12 +78,14 @@ async fn background_work_finishing_after_the_turn_wakes_the_thread() {
         ] },
     }));
     let (seen, request, guard) = until_offer(&mut harness.events).await;
-    // The roster no longer lists the finished command.
+    // The finished command stays listed, owed a wake, until the wake runs.
     let idle = of_type(&seen, "provider_thread.updated");
+    let idle = idle.last().unwrap();
     assert_eq!(
-        idle.last().unwrap()["providerThread"]["pendingBackgroundTasks"],
-        json!([])
+        idle["providerThread"]["pendingBackgroundTasks"][0]["taskId"],
+        "task-1"
     );
+    assert_eq!(idle["pendingBackgroundWork"], true);
     assert_eq!(request["threadId"], "thread-1");
     assert_eq!(request["providerThreadId"], "provider-thread-1");
     assert_eq!(request["detail"], "npm test passed");
@@ -184,5 +186,67 @@ async fn a_background_subagent_that_finishes_while_idle_ends_and_wakes_the_threa
     assert_eq!(
         request["notification"]["source"]["childThreadId"],
         ended.last().unwrap()["subagent"]["childThreadId"]
+    );
+}
+
+#[tokio::test]
+async fn a_background_timer_is_awaited_and_an_interrupted_turn_drops_the_roster() {
+    let mut harness = harness();
+    harness
+        .session
+        .start_turn(turn_input("a1", "wait a minute"))
+        .await
+        .unwrap();
+    prompt(&harness, 0).await;
+    let query = harness.sdk.query(0);
+    query.emit(json!({
+        "type": "assistant", "uuid": "a-1", "parent_tool_use_id": null,
+        "message": { "id": "m-1", "model": "claude-opus-5-5", "content": [
+            { "type": "tool_use", "id": "bash-1", "name": "Bash",
+              "input": { "command": "sleep 60 && echo done", "run_in_background": true } },
+            { "type": "tool_use", "id": "bash-2", "name": "Bash",
+              "input": { "command": "npm run dev" } },
+        ] },
+    }));
+    query.emit(json!({
+        "type": "system", "subtype": "task_started", "task_id": "timer", "tool_use_id": "bash-1",
+        "task_type": "local_bash", "is_backgrounded": true, "description": "Wait a minute",
+    }));
+    // A foreground command Claude later moves to the background first shows in the roster.
+    query.emit(json!({
+        "type": "system", "subtype": "task_started", "task_id": "server", "tool_use_id": "bash-2",
+        "task_type": "local_bash", "is_backgrounded": false, "description": "Dev server",
+    }));
+    query.emit(json!({
+        "type": "system", "subtype": "background_tasks_changed", "tasks": [
+            { "task_id": "timer", "task_type": "local_bash", "description": "Wait a minute" },
+            { "task_id": "server", "task_type": "local_bash", "description": "Dev server" },
+        ],
+    }));
+    let provider_turn_id = tern_server_provider::ids::provider_turn("claudeAgent", "turn:a1");
+    harness
+        .session
+        .interrupt_turn(json!({
+            "providerThread": { "id": "provider-thread-1" },
+            "providerTurnId": provider_turn_id,
+        }))
+        .await
+        .unwrap();
+    let events = until_terminal(&mut harness.events).await;
+    let threads = of_type(&events, "provider_thread.updated");
+    let listed = threads
+        .iter()
+        .map(|event| &event["providerThread"]["pendingBackgroundTasks"])
+        .find(|tasks| tasks.as_array().is_some_and(|tasks| tasks.len() == 2))
+        .expect("the roster lists both commands");
+    assert_eq!(listed[0]["taskId"], "timer");
+    assert_eq!(listed[0]["awaited"], true, "the agent waits on its timer");
+    assert_eq!(listed[1]["taskId"], "server");
+    assert_eq!(listed[1]["command"], "npm run dev");
+    assert!(listed[1].get("awaited").is_none());
+    assert_eq!(
+        threads.last().unwrap()["providerThread"]["pendingBackgroundTasks"],
+        json!([]),
+        "a stopped turn takes its background work with it"
     );
 }

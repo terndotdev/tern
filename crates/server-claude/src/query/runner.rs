@@ -232,6 +232,10 @@ pub fn resume_session_at(messages: &[Value]) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Told each step of a query's start the person waits on: `Some("mcp")` while the CLI registers
+/// its MCP servers, `None` once that step is over (`onStartupPhase`).
+pub type StartupPhase = Arc<dyn Fn(Option<&'static str>) + Send + Sync>;
+
 /// What a query is opened with.
 #[derive(Clone)]
 pub struct OpenRequest {
@@ -240,6 +244,7 @@ pub struct OpenRequest {
     pub start: QueryStart,
     /// The turn resumes an interrupted turn of the session.
     pub resume: bool,
+    pub on_startup_phase: Option<StartupPhase>,
 }
 
 /// The environment the CLI runs with (`queryOptions.env` in upstream's runner).
@@ -346,7 +351,7 @@ async fn open_once(
     let Some(servers) = mcp_servers else {
         return Ok(query);
     };
-    match register_mcp_servers(&query, servers).await {
+    match register_mcp_servers(&query, servers, request.on_startup_phase.as_ref()).await {
         Ok(()) => Ok(query),
         Err(error) => {
             // The SDK's disposal can return before the CLI exits; wait for it, so the old CLI
@@ -357,7 +362,11 @@ async fn open_once(
     }
 }
 
-async fn register_mcp_servers(query: &Query, servers: Value) -> Result<(), RunnerError> {
+async fn register_mcp_servers(
+    query: &Query,
+    servers: Value,
+    on_startup_phase: Option<&StartupPhase>,
+) -> Result<(), RunnerError> {
     let timed_out = |phase: &'static str| RunnerError {
         method: phase,
         failure: RunnerFailure::McpRegistrationTimeout { phase },
@@ -373,14 +382,21 @@ async fn register_mcp_servers(query: &Query, servers: Value) -> Result<(), Runne
         tracing::warn!("Claude did not finish starting up in time");
         return Err(timed_out("initialize"));
     }
-    match tokio::time::timeout(
+    if let Some(report) = on_startup_phase {
+        report(Some("mcp"));
+    }
+    let registered = tokio::time::timeout(
         MCP_REGISTRATION_TIMEOUT,
         query
             .control
             .control(Control::SetMcpServers(servers.clone())),
     )
-    .await
-    {
+    .await;
+    // A timed-out registration reopens the CLI, which boots before it registers again.
+    if let Some(report) = on_startup_phase {
+        report(None);
+    }
+    match registered {
         Err(_) => {
             tracing::warn!("Claude did not register its MCP servers in time");
             Err(timed_out("setMcpServers"))

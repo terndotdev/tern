@@ -73,6 +73,8 @@ pub(crate) struct State {
     pub announced_mcp_sign_ins: HashSet<String>,
     /// Numbers the stall watches, so a stale one finds it was replaced.
     pub next_watch: u64,
+    /// The start-up step the session last showed (`reportedStartupPhase`).
+    pub startup_phase: Option<String>,
 }
 
 /// What an `Agent` call asked for (`PendingClaudeSubagentLaunch`).
@@ -177,6 +179,8 @@ pub(crate) struct LiveQuery {
     /// The result being read reported a context window not seen before
     /// (`resultsReportingNewContextWindow`).
     pub result_new_window: bool,
+    /// The query sent its first API request; only that one is start-up (`requestedQueries`).
+    pub requested: bool,
 }
 
 /// How a CLI echoes the prompts it takes (`promptEchoMode`).

@@ -96,14 +96,22 @@ impl Session {
         let _permit = self.transition.lock().await;
         match self.start_turn_unlocked(&input).await {
             Ok(()) => Ok(Value::Null),
-            Err(failure) => Err(adapter_error::turn_start(
-                DRIVER,
-                input["threadId"].as_str().unwrap_or_default(),
-                input["providerThread"]["id"].as_str().unwrap_or_default(),
-                input["runId"].as_str().unwrap_or_default(),
-                failure.cause(),
-            )
-            .into_turn_start_error()),
+            Err(failure) => {
+                // A start that failed before its turn opened leaves no step to show.
+                let mut state = self.lock();
+                if state.active_turn.is_none() {
+                    self.report_startup_phase(&mut state, None);
+                }
+                drop(state);
+                Err(adapter_error::turn_start(
+                    DRIVER,
+                    input["threadId"].as_str().unwrap_or_default(),
+                    input["providerThread"]["id"].as_str().unwrap_or_default(),
+                    input["runId"].as_str().unwrap_or_default(),
+                    failure.cause(),
+                )
+                .into_turn_start_error())
+            }
         }
     }
 
@@ -648,17 +656,26 @@ impl Session {
         let callbacks = Arc::new(super::live::Callbacks {
             session: self.this.clone(),
         });
-        let query = runner::open(
+        self.report_startup_phase(&mut self.lock(), Some("launch"));
+        let session = self.this.clone();
+        let on_startup_phase: runner::StartupPhase = Arc::new(move |phase| {
+            if let Some(session) = session.upgrade() {
+                session.report_startup_phase(&mut session.lock(), phase);
+            }
+        });
+        let opened = runner::open(
             &self.host.sdk(),
             callbacks,
             OpenRequest {
                 thread_id: thread_id.to_owned(),
                 start,
                 resume,
+                on_startup_phase: Some(on_startup_phase),
             },
         )
-        .await
-        .map_err(StartFailure::Runner)?;
+        .await;
+        self.report_startup_phase(&mut self.lock(), None);
+        let query = opened.map_err(StartFailure::Runner)?;
 
         let (closed_sender, closed) = tokio::sync::watch::channel(false);
         let number = {
@@ -709,6 +726,7 @@ impl Session {
                 check_mcp_sign_ins: false,
                 result_mcp_statuses: None,
                 result_new_window: false,
+                requested: false,
             });
             number
         };
