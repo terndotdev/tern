@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Read [CLAUDE.md](CLAUDE.md) for repository conventions, [CONTRIBUTING.md](CONTRIBUTING.md) for how pull requests are made and [SECURITY.md](SECURITY.md) when handling credentials or changing a trust boundary.
+Read [CLAUDE.md](CLAUDE.md) for repository conventions, [CONTRIBUTING.md](CONTRIBUTING.md) for how pull requests and pushes are made and [SECURITY.md](SECURITY.md) when handling credentials or changing a trust boundary.
 
 ## Review guidelines
 
