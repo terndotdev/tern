@@ -8260,6 +8260,7 @@ dependencies = [
  "flate2",
  "jiff",
  "ring",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

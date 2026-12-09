@@ -1,6 +1,11 @@
 //! Bounded, versioned framing for the local Codex authentication helper.
 //! The listener supplies peer protection and authorizes the request's selector.
 
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub use unix::{Broker, exchange};
+
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};

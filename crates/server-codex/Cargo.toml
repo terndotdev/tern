@@ -26,5 +26,8 @@ tokio = { workspace = true, features = ["io-util", "process"] }
 tracing.workspace = true
 ureq.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [lints]
 workspace = true
