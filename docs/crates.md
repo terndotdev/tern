@@ -105,7 +105,8 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-server-terminals` | Server, feature | Terminal sessions, PTY manager, history store, port discovery (`subscribeDiscoveredLocalServers`, `preview.stopLocalServer`), and project setup/settle scripts (`run_script`). |
 | `tern-server-threads` | Server, feature | Threads and turns in own mode: thread commands, their effects, launches and settlement (`threads`), and turns from a user's message to the settled run, with steering, forks, rollback and recovery (`turns`). |
 | `tern-server-vcs` | Server, feature | Git in own mode (refs, status, checkout and the `git` runner), a launch's worktrees (`worktrees`), GitHub source control reads (`source_control`), and pull request sync and watch decisions (`pull_requests`). |
-| `tern-server-mcp` | Server, feature | The MCP sessions' credentials and the tools each thread is offered; the `/mcp` route, which reads `Own`, stays in `tern-server`. |
+| `tern-server-mcp` | Server, feature | Streamable HTTP, MCP session credentials and provider MCP configuration. |
+| `tern-server-agent-tools` | Server, feature | MCP tool catalog and native handlers for threads, projects, pull requests and devices. |
 | `tern-server-assets` | Server, feature | Uploads and their route, asset URLs and the asset route, claiming a message's uploads for its thread, and office/RTF/EPUB/notebook document text extraction (`document`). |
 | `tern-server-auth` | Server, feature | The credential a socket or request carries and DPoP, own mode's sessions, pairing links and tickets with the auth routes' answers (`access`), and the scope each RPC needs (`scopes`). |
 | `tern-server-command-output` | Server, feature | `subscribeCommandOutput` and the terminal emulation it renders a command's output with. |
@@ -170,7 +171,8 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-server-threads` | `tern-server-bridge`, `tern-server-provider`, `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-mcp`, `tern-server-vcs`, `tern-server-terminals`, `tern-server-text-generation` |
 | | `tern-server-text-generation` | `tern-server-store`, `tern-server-assets` |
 | | `tern-server-vcs` | `tern-server-files`, `tern-server-bridge`, `tern-server-store`, `tern-server-projection`, `tern-server-provider`, `tern-server-text-generation` |
-| | `tern-server-mcp` | `tern-server-bridge`, `tern-server-store`, `tern-server-auth` |
+| | `tern-server-mcp` | `tern-server-store` |
+| | `tern-server-agent-tools` | `tern-server-mcp`, `tern-server-threads`, `tern-server-projection`, `tern-server-vcs`, `tern-server-devices` |
 | | `tern-server-assets` | `tern-server-files`, `tern-server-store` |
 | | `tern-server-auth` | `tern-server-files`, `tern-server-store` |
 | | `tern-server-command-output` | `tern-server-store` |
@@ -261,7 +263,8 @@ Rules:
 | `tern-server-command-output` | Feature | wire, store | `own/command_output/`: `subscribeCommandOutput` and its terminal emulation. |
 | `tern-server-auth` | Feature | wire, files, store | `auth/` (credentials, DPoP), `own/access/` (sessions, pairing, tickets, the auth routes' answers) and `own/scopes.rs` with `rpc-scopes.json`; `tests/auth.rs` and `tests/issuance.rs` with their fixtures and recorders. |
 | `tern-server-assets` | Feature | wire, files, store | `own/assets/`: uploads, asset URLs and their routes, claims, with `image-extensions.json`, plus document text extraction (`document`, moved from the bridge in step 18b). |
-| `tern-server-mcp` | Feature | wire, bridge, store, auth | `own/mcp.rs` but its route: the MCP sessions' credentials and the tools offered, device tools among them. |
+| `tern-server-mcp` | Feature | wire, store | MCP Streamable HTTP, provider credentials and tool configuration. |
+| `tern-server-agent-tools` | Feature | wire, mcp, threads, projection, vcs, devices | The recorded MCP catalog and its handlers. |
 | `tern-server-vcs` | Feature | wire, files, bridge, store, projection, provider, text-generation | `own/vcs/` and `own/source_control.rs`: Git in own mode, the `git` runner turns use, a launch's worktrees, and the GitHub source control client. |
 | `tern-server-acp` | Feature | wire, bridge, provider | Added by step 18k, not split off: the ACP client (`rpc`, `handshake`, `stderr`), on `tern-server-bridge`'s codec, the client policy (`policy`), the session model (`model`), the session runtime (`runtime`), the adapter (`adapter`) and the MCP subcommands agents run (`mcp_bridge`, `tern-server acp-mcp-bridge` and `acp-mcp-call`), which `tern-server`'s `rust_adapters` routes `acpRegistry` and `antigravity` to. |
 | `tern-server-claude` | Feature | bridge, files, provider, wire | Added by step 18n: the pipe to the Node program that runs the Claude agent SDK (`pipe`), on `tern-server-bridge`'s process handling, the model catalog and usage (`model`, `usage`), a query's options (`query`) and the adapter (`adapter`), which `tern-server` routes the `claudeAgent` row to when `TERN_RUST_ADAPTERS` names `claude`. |
