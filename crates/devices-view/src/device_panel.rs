@@ -738,11 +738,7 @@ impl DevicePanel {
                     .object_fit(ObjectFit::Fill),
             )
         });
-        let (down, moved, up) = (
-            place.bounds.clone(),
-            place.bounds.clone(),
-            place.bounds.clone(),
-        );
+        let down = place.bounds.clone();
         frame
             .on_mouse_down(
                 MouseButton::Left,
@@ -750,17 +746,9 @@ impl DevicePanel {
                     this.touch(TouchPhase::Begin, event.position, down.get(), cx)
                 }),
             )
-            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                this.touch(TouchPhase::Move, event.position, moved.get(), cx)
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseUpEvent, _, cx| {
-                    this.touch(TouchPhase::End, event.position, up.get(), cx)
-                }),
-            )
             .children(ax_frames)
             .child(place.track())
+            .child(place.capture_drag(cx.entity().downgrade(), Self::touch))
             .into_any_element()
     }
 }
