@@ -633,15 +633,21 @@ impl Turns {
     /// Closes the thread's device sessions, so other threads can claim the devices
     /// (`ResourceCleanupService.cleanupDevices`).
     pub(crate) async fn close_devices(&self, thread_id: &str) -> Result<(), String> {
-        if let Some(devices) = self.device_service() {
-            return devices
-                .close_thread(thread_id)
-                .await
-                .map_err(|error| error.to_string());
-        }
-        self.ask_running_bridge("devices.closeThread", json!({ "threadId": thread_id }))
-            .await
-            .map(drop)
+        let native = async {
+            if let Some(devices) = self.device_service() {
+                devices
+                    .close_thread(thread_id)
+                    .await
+                    .map_err(|error| error.to_string())
+            } else {
+                Ok(())
+            }
+        };
+        // The provider bridge still owns claims opened by the agent's MCP tools.
+        let bridge =
+            self.ask_running_bridge("devices.closeThread", json!({ "threadId": thread_id }));
+        let (native, bridge) = tokio::join!(native, bridge);
+        native.and(bridge.map(drop))
     }
 
     /// Whether a terminal of the thread still runs a program (`hasActiveSubprocess`).

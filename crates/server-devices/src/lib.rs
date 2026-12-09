@@ -109,16 +109,17 @@ impl DeviceService {
 
     /// Apply edits to saved hosts even when clients are only watching the state stream.
     /// The watcher is owned by own mode's server task.
-    pub async fn watch_host_settings(self: Arc<Self>) {
-        if self.ssh.is_none() {
-            return;
-        }
+    pub async fn watch_device_settings(self: Arc<Self>) {
         let mut changes = self.settings.subscribe();
         // Subscribe first so changes during initial discovery are applied too.
         loop {
             {
                 let _lifecycle = self.lifecycle.lock().await;
+                if self.shutting_down.load(Ordering::Acquire) {
+                    return;
+                }
                 self.sync_config().await;
+                self.apply_device_settings(false).await;
             }
             match changes.recv().await {
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
@@ -271,33 +272,54 @@ impl DeviceService {
                 .map(|value| (setting.to_owned(), value.clone()))
         })
         .collect();
-        let settings = self
-            .settings
+        self.settings
             .update(&json!({ "patch": patch }))
             .await
             .map_err(|cause| operation("configure", "settings_failed", cause))?;
+        self.apply_device_settings(true).await;
+        Ok(())
+    }
+
+    /// Call under the lifecycle lock so persisted flags and claims change together.
+    async fn apply_device_settings(&self, configure: bool) {
+        let settings = self.settings.current();
+        let previous = self.state.snapshot();
         let is_enabled = enabled(&settings, "enableDeviceSupport");
+        let agent_enabled = enabled(&settings, "enableAgentDeviceAccess");
+        let onboarding = enabled(&settings, "deviceOnboardingCompleted");
+        let support_changed = (previous.host_status != HostStatus::Disabled) != is_enabled;
+        let agent_changed = previous.agent_access_enabled != agent_enabled;
+        if !configure
+            && !support_changed
+            && !agent_changed
+            && previous.onboarding_completed == onboarding
+        {
+            return;
+        }
         for (_, host) in self.all_hosts() {
-            if !is_enabled {
+            if !is_enabled && (configure || support_changed) {
                 host.stop().await;
-            } else if input["agentAccessEnabled"] == false {
+            } else if is_enabled && agent_changed && !agent_enabled {
                 host.stop_agent().await;
             }
         }
         self.state.publish(|state| {
-            state.host_status = initial_status(&settings);
-            state.host_status_detail = Some(None);
-            state.host_statuses.clear();
-            state.agent_access_enabled = enabled(&settings, "enableAgentDeviceAccess");
-            state.onboarding_completed = enabled(&settings, "deviceOnboardingCompleted");
+            if configure || support_changed {
+                state.host_status = initial_status(&settings);
+                state.host_status_detail = Some(None);
+                state.host_statuses.clear();
+            }
+            state.agent_access_enabled = agent_enabled;
+            state.onboarding_completed = onboarding;
             if !is_enabled {
                 state.devices.clear();
                 state.sessions.clear();
                 state.booting_devices = Some(Vec::new());
             }
         });
-        self.list().await;
-        Ok(())
+        if configure || support_changed {
+            self.list().await;
+        }
     }
 }
 

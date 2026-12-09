@@ -954,7 +954,7 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
     }
     let mut device_tasks = tokio::task::JoinSet::new();
     if let Some(devices) = own.turns.device_service() {
-        device_tasks.spawn(devices.clone().watch_host_settings());
+        device_tasks.spawn(devices.clone().watch_device_settings());
     }
     own.turns.mcp.listening(
         listener.local_addr()?,
