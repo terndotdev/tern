@@ -232,7 +232,7 @@ async fn compare(rust_devices: bool) {
     let (own, own_address) = start_own(&own_base).await;
     if rust_devices {
         own.turns.attach_device_service(std::sync::Arc::new(
-            tern_server_devices::DeviceService::local(own.settings.clone()),
+            tern_server_devices::DeviceService::local(own.settings.clone(), &own_base, &own_base),
         ));
     }
     own.attach_bridge(bridge_command(&node, &checkout, &scratch));

@@ -158,6 +158,7 @@ impl Own {
         tools: identity::Tools,
     ) -> Result<Arc<Self>, OpenError> {
         let base_dir = base_dir.into();
+        let cwd = cwd.into();
         let state = state_dir(&base_dir);
         let lock = lock::acquire(&state).map_err(OpenError::Lock)?;
         let db = Arc::new(db::Database::open(&state).map_err(OpenError::Database)?);
@@ -170,6 +171,8 @@ impl Own {
         if std::env::var_os("TERN_RUST_DEVICES").as_deref() == Some(std::ffi::OsStr::new("1")) {
             turns.attach_device_service(Arc::new(tern_server_devices::DeviceService::local(
                 settings.clone(),
+                &base_dir,
+                &cwd,
             )));
         }
         let ports = terminals::ports::PortDiscovery::new();
@@ -218,7 +221,7 @@ impl Own {
             crate::reads::Reads::new(crate::reads::ServerPaths::own(&base_dir, &state));
         Ok(Arc::new(Self {
             base_dir,
-            cwd: cwd.into(),
+            cwd,
             access,
             environment: OnceLock::new(),
             settings,

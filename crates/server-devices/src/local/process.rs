@@ -1,0 +1,155 @@
+//! Bounded subprocesses shared by device commands, installation, and local hub startup.
+
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use futures_util::future::BoxFuture;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::process::{Child, Command};
+
+use crate::hub::{HubCommands, ProcessLimits, ProcessOutput};
+
+#[derive(Clone)]
+pub(super) struct Processes {
+    pub cwd: PathBuf,
+    pub env: BTreeMap<OsString, OsString>,
+}
+
+impl Processes {
+    pub fn new(cwd: &Path) -> Self {
+        Self {
+            cwd: std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_owned()),
+            env: std::env::vars_os().collect(),
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&OsStr> {
+        self.env.get(OsStr::new(name)).map(OsString::as_os_str)
+    }
+
+    pub fn find(&self, program: &OsStr) -> Option<PathBuf> {
+        let path = Path::new(program);
+        if path.components().count() > 1 || path.is_absolute() {
+            let path = self.cwd.join(path);
+            return executable(&path).then_some(path);
+        }
+        std::env::split_paths(self.get("PATH")?)
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(|dir| self.cwd.join(dir).join(program))
+            .find(|path| executable(path))
+    }
+
+    fn command(&self, program: &OsStr, args: &[&OsStr]) -> io::Result<Command> {
+        let program = self.find(program).ok_or(io::ErrorKind::NotFound)?;
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(&self.cwd)
+            .env_clear()
+            .envs(&self.env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        Ok(command)
+    }
+
+    /// A hub keeps its own monitors alive. Its owner explicitly stops the child.
+    pub fn start(&self, program: &OsStr, args: &[&OsStr]) -> io::Result<Child> {
+        self.command(program, args)?.spawn()
+    }
+
+    pub async fn capture(
+        &self,
+        program: &OsStr,
+        args: &[&OsStr],
+        limits: ProcessLimits,
+    ) -> io::Result<ProcessOutput> {
+        let mut command = self.command(program, args)?;
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command.spawn()?;
+        #[cfg(unix)]
+        let mut group = ProcessGroup(child.id());
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = child.stderr.take().expect("stderr is piped");
+        let (status, stdout, stderr) = tokio::time::timeout(limits.timeout, async {
+            let (stdout, stderr) = tokio::try_join!(
+                read(stdout, limits.max_output_bytes),
+                read(stderr, limits.max_output_bytes),
+            )?;
+            // Retain the child PID until the capture is finished. Cancellation may still
+            // need to stop descendants that inherited the output pipes.
+            let status = child.wait().await?;
+            Ok::<_, io::Error>((status, stdout, stderr))
+        })
+        .await
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        #[cfg(unix)]
+        {
+            group.0 = None;
+        }
+        Ok(ProcessOutput {
+            stdout,
+            stderr,
+            code: status.code().unwrap_or(127),
+        })
+    }
+}
+
+impl HubCommands for Processes {
+    fn run<'a>(
+        &'a self,
+        program: &'a str,
+        args: &'a [&'a str],
+        limits: ProcessLimits,
+    ) -> BoxFuture<'a, io::Result<ProcessOutput>> {
+        Box::pin(async move {
+            let args: Vec<_> = args.iter().map(OsStr::new).collect();
+            self.capture(OsStr::new(program), &args, limits).await
+        })
+    }
+}
+
+pub(super) fn executable(path: &Path) -> bool {
+    path.metadata().is_ok_and(|entry| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            entry.is_file() && entry.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        entry.is_file()
+    })
+}
+
+async fn read(source: impl AsyncRead + Unpin, limit: usize) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    source
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() > limit {
+        return Err(io::Error::other("device command output exceeded its limit"));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(unix)]
+struct ProcessGroup(Option<u32>);
+
+#[cfg(unix)]
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        use nix::{
+            sys::signal::{Signal, killpg},
+            unistd::Pid,
+        };
+        if let Some(pid) = self.0.and_then(|pid| i32::try_from(pid).ok()) {
+            let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+        }
+    }
+}

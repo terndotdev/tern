@@ -7,7 +7,7 @@ mod local;
 mod rpc;
 mod state;
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use serde_json::{Map, Value, json};
 pub use tern_protocol::device::DevicePlatform;
@@ -15,7 +15,7 @@ use tern_server_store::settings::Settings;
 use tokio::sync::Mutex;
 
 pub use host::{
-    Detail, DeviceHost, HostKind, HostResult, HostSummary, HostTask, Inventory,
+    Detail, DeviceHost, DeviceTool, HostKind, HostResult, HostSummary, HostTask, Inventory,
     PlatformAvailability, ToolVersion, ToolVersions,
 };
 pub use rpc::Request;
@@ -34,10 +34,10 @@ pub struct DeviceService {
 }
 
 impl DeviceService {
-    pub fn local(settings: Arc<Settings>) -> Self {
+    pub fn local(settings: Arc<Settings>, base: &Path, cwd: &Path) -> Self {
         Self::new(
             settings,
-            [Arc::new(local::LocalHost) as Arc<dyn DeviceHost>],
+            [Arc::new(local::LocalHost::new(base, cwd)) as Arc<dyn DeviceHost>],
         )
     }
 

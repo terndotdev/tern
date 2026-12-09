@@ -9,6 +9,12 @@ use crate::state::{Device, HostStatus, Session};
 pub type HostResult<T> = Result<T, Value>;
 pub type HostTask<'a, T> = BoxFuture<'a, HostResult<T>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DeviceTool {
+    Hub,
+    Agent,
+}
+
 /// A host owns its tools and device transport. The service owns the device inventory and
 /// thread claims. A host's operations are serialized with changes to those claims.
 pub trait DeviceHost: Send + Sync {
@@ -47,6 +53,21 @@ pub trait DeviceHost: Send + Sync {
     fn detail<'a>(&'a self, device: &'a Device) -> HostTask<'a, Detail>;
 
     fn action<'a>(&'a self, device: &'a Device, action: &'a Value) -> HostTask<'a, ()>;
+
+    fn update_tool(&self, _tool: DeviceTool) -> HostTask<'_, ()> {
+        Box::pin(async {
+            Err(operation(
+                "update device tool",
+                "request_failed",
+                json!({ "name": "Error", "message": "Tool installation is unavailable in this device service." }),
+            ))
+        })
+    }
+
+    /// Performs host-side checks before a device is opened, including encoder availability.
+    fn prepare_open<'a>(&'a self, _device: &'a Device) -> HostTask<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
 
     /// The running hub, without starting tools for an incoming proxy request.
     fn hub_ready(&self) -> BoxFuture<'_, Option<HubReady>> {

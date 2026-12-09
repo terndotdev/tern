@@ -1,0 +1,543 @@
+//! A loopback-only hub process, including token acquisition, shutdown, and restart.
+
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Weak};
+use std::time::{Duration, SystemTime};
+
+use http_body_util::Empty;
+use hyper::{Request, Uri};
+use hyper_util::client::legacy::Client;
+use hyper_util::rt::TokioExecutor;
+use regex::bytes::Regex;
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::net::TcpListener;
+use tokio::process::Child;
+use tokio::sync::{Mutex, watch};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use url::Url;
+
+use super::{android::AndroidSdk, process::Processes, tools::Tools};
+use crate::HostStatus;
+use crate::host::{DeviceTool, HostResult};
+use crate::hub::{Discovery, HubEndpoint, HubOperations};
+
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_millis(100);
+const HEALTH_POLL: Duration = Duration::from_millis(500);
+const MAX_LINE: usize = 16 * 1024;
+
+pub(super) struct Hub {
+    pub tools: Tools,
+    pub processes: Processes,
+    state: PathBuf,
+    current: Mutex<Option<Running>>,
+    running: AtomicBool,
+}
+
+struct Running {
+    process: Child,
+    _readers: OutputReaders,
+    endpoint: HubEndpoint,
+    operations: Arc<HubOperations>,
+    commands: Arc<Processes>,
+    sdk: AndroidSdk,
+    stamp: Option<SystemTime>,
+    extra_args: Option<OsString>,
+    started: Instant,
+    generation: u64,
+}
+
+struct OutputReaders([JoinHandle<()>; 2]);
+
+impl Drop for OutputReaders {
+    fn drop(&mut self) {
+        for reader in &self.0 {
+            reader.abort();
+        }
+    }
+}
+
+impl Running {
+    fn alive(&mut self) -> bool {
+        self.process.try_wait().is_ok_and(|status| status.is_none())
+    }
+
+    async fn stop(mut self) {
+        let _ = self.process.kill().await;
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    pid: u32,
+    port: u16,
+    entry_path: PathBuf,
+}
+
+impl Hub {
+    pub fn new(base: &Path, processes: Processes) -> Arc<Self> {
+        let base = std::path::absolute(base).unwrap_or_else(|_| base.to_owned());
+        Arc::new(Self {
+            tools: Tools::new(&base),
+            processes,
+            state: base.join("userdata/device"),
+            current: Mutex::new(None),
+            running: AtomicBool::new(false),
+        })
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
+    }
+
+    pub fn node_and_tools_path(&self) -> (Option<PathBuf>, Processes) {
+        let mut processes = self.processes.clone();
+        let node = processes
+            .get("TERN_NODE")
+            .and_then(|path| processes.find(path))
+            .or_else(|| {
+                processes.find(OsStr::new(if cfg!(windows) { "node.exe" } else { "node" }))
+            });
+        if let Some(bin) = node.as_ref().and_then(|node| node.parent()) {
+            let original = self
+                .processes
+                .get("PATH")
+                .into_iter()
+                .flat_map(std::env::split_paths);
+            if let Ok(path) = std::env::join_paths(std::iter::once(bin.to_owned()).chain(original))
+            {
+                processes.env.insert("PATH".into(), path);
+            }
+        }
+        (node, processes)
+    }
+
+    pub async fn ensure(
+        self: &Arc<Self>,
+        phase: &(dyn Fn(HostStatus, Option<String>) + Send + Sync),
+    ) -> HostResult<()> {
+        let mut current = self.current.lock().await;
+        let sdk = AndroidSdk::discover(&self.processes);
+        let stamp = emulator_stamp(&sdk);
+        if !sdk.adb {
+            let reason = sdk.availability().reason.unwrap_or_default();
+            return Err(super::hub_error(&reason));
+        }
+        if let Some(active) = current.as_mut()
+            && active.alive()
+            && active.sdk == sdk
+            && active.stamp == stamp
+        {
+            return Ok(());
+        }
+        let (node, processes) = self.node_and_tools_path();
+        let Some(node) = node else {
+            return Err(super::hub_error(
+                "Local device support requires Node.js. Install Node.js and make sure node is on PATH, then retry.",
+            ));
+        };
+        let env = sdk.hub_env(&processes).await;
+        let args = env
+            .get("EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS")
+            .map(OsStr::to_os_string);
+        if let Some(active) = current.as_mut()
+            && active.alive()
+            && active.sdk == sdk
+            && active.extra_args == args
+        {
+            active.stamp = stamp;
+            return Ok(());
+        }
+        if !self.tools.installed(DeviceTool::Hub) {
+            phase(
+                HostStatus::Installing,
+                self.tools.versions(false).ok().map(|versions| {
+                    let hub = versions.hub;
+                    match hub.installed_versions.last() {
+                        Some(previous) => format!(
+                            "Updating device hub from {previous} to {}…",
+                            hub.required_version
+                        ),
+                        None => format!("Installing device hub {}…", hub.required_version),
+                    }
+                }),
+            );
+        }
+        let entry = self
+            .tools
+            .ensure(DeviceTool::Hub, &processes)
+            .await
+            .map_err(|failure| {
+                super::hub_error(if failure["reason"] == "package_manager_missing" {
+                    "Device support needs npm, which is not on the server's PATH."
+                } else {
+                    "Device support failed during installing device support."
+                })
+            })?;
+        if let Some(old) = current.take() {
+            self.running.store(false, Ordering::Relaxed);
+            old.stop().await;
+        }
+        phase(HostStatus::Starting, None);
+        // Unique across explicit replacements, including a stop followed by a new enable.
+        let generation = next_generation();
+        let running = self
+            .launch(&node, &entry, sdk, env, generation)
+            .await
+            .map_err(|_| {
+                super::hub_error("Device support failed during starting the device hub.")
+            })?;
+        *current = Some(running);
+        self.running.store(true, Ordering::Relaxed);
+        tokio::spawn(Self::supervise(
+            Arc::downgrade(self),
+            node,
+            entry,
+            generation,
+        ));
+        drop(current);
+        self.tools.prune(DeviceTool::Hub, &processes).await;
+        Ok(())
+    }
+
+    pub async fn stop(&self) {
+        let mut current = self.current.lock().await;
+        self.running.store(false, Ordering::Relaxed);
+        if let Some(running) = current.take() {
+            running.stop().await;
+        }
+        let _ = fs::remove_file(self.record_path());
+    }
+
+    pub async fn endpoint(&self) -> Option<HubEndpoint> {
+        let mut current = self.current.try_lock().ok()?;
+        let active = current.as_mut()?;
+        active.alive().then(|| active.endpoint.clone())
+    }
+
+    pub async fn operations(&self) -> HostResult<(Arc<HubOperations>, Arc<Processes>)> {
+        let mut current = self.current.lock().await;
+        if let Some(active) = current.as_mut()
+            && active.alive()
+        {
+            return Ok((active.operations.clone(), active.commands.clone()));
+        }
+        Err(super::hub_error(
+            "Device hub is not running. Refresh devices and try again.",
+        ))
+    }
+
+    async fn launch(
+        &self,
+        node: &Path,
+        entry: &Path,
+        sdk: AndroidSdk,
+        mut processes: Processes,
+        generation: u64,
+    ) -> io::Result<Running> {
+        self.reap_stale();
+        let hub_state = self.state.join("hub");
+        private_dir(&hub_state)?;
+        processes.env.insert(
+            "EXPO_DEVICE_HUB_STATE_DIR".into(),
+            hub_state.into_os_string(),
+        );
+        let reserve = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        let port = reserve.local_addr()?.port();
+        drop(reserve);
+        let port_arg = port.to_string();
+        let args = [
+            entry.as_os_str(),
+            OsStr::new("--port"),
+            OsStr::new(&port_arg),
+            OsStr::new("--host"),
+            OsStr::new("127.0.0.1"),
+            OsStr::new("--require-token"),
+            OsStr::new("--hide-sidebar"),
+            OsStr::new("--hide-boot-device"),
+            OsStr::new("--platform"),
+            OsStr::new("android"),
+        ];
+        let mut process = processes.start(node.as_os_str(), &args)?;
+        self.record_process(&process, port, entry);
+        let (tell, mut token) = watch::channel(None);
+        let readers = OutputReaders([
+            tokio::spawn(read_output(
+                process.stdout.take().expect("hub stdout is piped"),
+                tell.clone(),
+            )),
+            tokio::spawn(read_output(
+                process.stderr.take().expect("hub stderr is piped"),
+                tell,
+            )),
+        ]);
+        let base = format!("http://127.0.0.1:{port}");
+        let ready = format!("{base}/readyz")
+            .parse::<Uri>()
+            .expect("the loopback URI is valid");
+        let client = Client::builder(TokioExecutor::new()).build_http::<Empty<bytes::Bytes>>();
+        let first = tokio::time::timeout(READY_TIMEOUT, async {
+            loop {
+                if process.try_wait()?.is_some() {
+                    return Err(io::Error::other("device hub exited"));
+                }
+                let announced = token.borrow_and_update().clone();
+                if let Some(announced) = announced
+                    && tokio::time::timeout(
+                        Duration::from_secs(1),
+                        client.request(
+                            Request::builder()
+                                .uri(ready.clone())
+                                .body(Empty::new())
+                                .expect("a readiness request builds"),
+                        ),
+                    )
+                    .await
+                    .is_ok_and(|result| result.is_ok_and(|response| response.status().is_success()))
+                {
+                    return Ok(announced);
+                }
+                tokio::time::sleep(POLL).await;
+            }
+        })
+        .await;
+        let result = match first {
+            Ok(Ok(token)) => HubEndpoint::new(
+                Url::parse(&base).expect("the loopback URL is valid"),
+                Some(&token),
+            ),
+            _ => None,
+        };
+        let Some(endpoint) = result else {
+            // Dropping the child kills it. The stdout/stderr readers are drained to EOF.
+            return Err(io::Error::other("device hub did not start"));
+        };
+        let stamp = emulator_stamp(&sdk);
+        let extra_args = processes
+            .get("EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS")
+            .map(OsStr::to_os_string);
+        let commands = Arc::new(processes);
+        let operations = Arc::new(HubOperations::new(
+            "local".into(),
+            endpoint.clone(),
+            commands.clone(),
+            Discovery {
+                ios: false,
+                android: sdk.adb,
+                avds: sdk.emulator,
+            },
+        ));
+        Ok(Running {
+            process,
+            _readers: readers,
+            endpoint,
+            operations,
+            commands,
+            sdk,
+            stamp,
+            extra_args,
+            started: Instant::now(),
+            generation,
+        })
+    }
+
+    async fn supervise(owner: Weak<Self>, node: PathBuf, entry: PathBuf, generation: u64) {
+        let mut delay = Duration::ZERO;
+        loop {
+            tokio::time::sleep(HEALTH_POLL).await;
+            let Some(hub) = owner.upgrade() else { return };
+            let mut current = hub.current.lock().await;
+            let Some(active) = current
+                .as_mut()
+                .filter(|active| active.generation == generation)
+            else {
+                return;
+            };
+            if active.alive() {
+                if active.started.elapsed() >= Duration::from_secs(60) {
+                    delay = Duration::ZERO;
+                }
+                continue;
+            }
+            hub.running.store(false, Ordering::Relaxed);
+            delay = if delay.is_zero() {
+                Duration::from_secs(1)
+            } else {
+                (delay * 2).min(Duration::from_secs(30))
+            };
+            drop(current);
+            drop(hub);
+            tokio::time::sleep(delay).await;
+            let Some(hub) = owner.upgrade() else { return };
+            let mut current = hub.current.lock().await;
+            if current
+                .as_ref()
+                .is_none_or(|active| active.generation != generation)
+            {
+                return;
+            }
+            let sdk = AndroidSdk::discover(&hub.processes);
+            if !sdk.adb {
+                continue;
+            }
+            let (_, base) = hub.node_and_tools_path();
+            let env = sdk.hub_env(&base).await;
+            if let Ok(running) = hub.launch(&node, &entry, sdk, env, generation).await {
+                *current = Some(running);
+                hub.running.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn record_path(&self) -> PathBuf {
+        self.state.join("agent-device/hub.json")
+    }
+
+    fn record_process(&self, child: &Child, port: u16, entry: &Path) {
+        let Some(pid) = child.id().filter(|pid| *pid > 0) else {
+            return;
+        };
+        let path = self.record_path();
+        let parent = path.parent().expect("the hub record has a parent");
+        let _ = (|| -> io::Result<()> {
+            private_dir(parent)?;
+            let temp = tempfile::NamedTempFile::new_in(parent)?;
+            serde_json::to_writer(
+                temp.as_file(),
+                &Record {
+                    pid,
+                    port,
+                    entry_path: entry.to_owned(),
+                },
+            )?;
+            temp.persist(&path)?;
+            Ok(())
+        })();
+    }
+
+    fn reap_stale(&self) {
+        let file = self.record_path();
+        let record = fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok());
+        if let Some(record) = record
+            && let Some(base) = self.state.parent().and_then(Path::parent)
+            && record
+                .entry_path
+                .strip_prefix(base.join("tools/expo-device-hub"))
+                .is_ok_and(|entry| {
+                    entry
+                        .components()
+                        .all(|component| matches!(component, std::path::Component::Normal(_)))
+                })
+        {
+            reap(&record);
+        }
+        let _ = fs::remove_file(file);
+    }
+}
+
+fn next_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn private_dir(directory: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(directory)
+}
+
+fn emulator_stamp(sdk: &AndroidSdk) -> Option<SystemTime> {
+    sdk.root
+        .as_ref()?
+        .join("emulator")
+        .join(if cfg!(windows) {
+            "emulator.exe"
+        } else {
+            "emulator"
+        })
+        .metadata()
+        .ok()?
+        .modified()
+        .ok()
+}
+
+async fn read_output(mut input: impl AsyncRead + Unpin, token: watch::Sender<Option<String>>) {
+    static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\btoken=([\w.~-]+)").unwrap());
+    let mut line = Vec::new();
+    let mut chunk = [0; 4096];
+    while let Ok(read) = input.read(&mut chunk).await {
+        if read == 0 {
+            break;
+        }
+        for piece in chunk[..read].split_inclusive(|byte| *byte == b'\n') {
+            if line.len() + piece.len() <= MAX_LINE && !token.is_closed() {
+                line.extend_from_slice(piece);
+            }
+            if piece.ends_with(b"\n") {
+                if let Some(found) = TOKEN
+                    .captures(&line)
+                    .and_then(|found| std::str::from_utf8(found.get(1)?.as_bytes()).ok())
+                {
+                    token.send_if_modified(|value| {
+                        if value.is_some() {
+                            return false;
+                        }
+                        *value = Some(found.to_owned());
+                        true
+                    });
+                }
+                line.clear();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn reap(record: &Record) {
+    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+    use std::os::unix::ffi::OsStrExt;
+    let Some(pid) = i32::try_from(record.pid).ok().and_then(Pid::from_raw) else {
+        return;
+    };
+    if record.pid == std::process::id() || record.port == 0 {
+        return;
+    }
+    let Ok(handle) = pidfd_open(pid, PidfdFlags::empty()) else {
+        return;
+    };
+    let Ok(command) = fs::read(format!("/proc/{}/cmdline", record.pid)) else {
+        return;
+    };
+    let args: Vec<_> = command.split(|byte| *byte == 0).collect();
+    let port = record.port.to_string();
+    if args
+        .get(1)
+        .is_some_and(|entry| *entry == record.entry_path.as_os_str().as_bytes())
+        && args
+            .windows(2)
+            .any(|pair| pair == [b"--port".as_slice(), port.as_bytes()])
+        && args
+            .windows(2)
+            .any(|pair| pair == [b"--host".as_slice(), b"127.0.0.1".as_slice()])
+        && args.contains(&b"--require-token".as_slice())
+    {
+        let _ = pidfd_send_signal(handle, Signal::TERM);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn reap(_: &Record) {}

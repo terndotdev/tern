@@ -45,6 +45,7 @@ fn client() -> ClientTransport {
         .build(transport)
 }
 
+#[derive(Clone)]
 pub struct HubEndpoint {
     origin: Url,
     authorization: Option<HeaderValue>,

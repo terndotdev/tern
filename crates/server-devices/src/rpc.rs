@@ -5,7 +5,7 @@ use tern_protocol::device::DevicePlatform;
 use tern_server_wire::Answer;
 use tern_server_wire::schema::{Field, Kind, Stage, encode_struct, optional, required};
 
-use crate::host::{HostResult, operation};
+use crate::host::{DeviceTool, HostResult};
 use crate::{DeviceService, LOCAL_HOST_ID, enabled};
 
 const HOST_ID: Field = optional("hostId", Kind::Trimmed { max: Some(128) });
@@ -186,12 +186,16 @@ impl DeviceService {
     }
 
     async fn device_list(&self, input: &Value) -> HostResult<()> {
-        if input["updateTool"].is_string() {
-            return Err(operation(
-                "update device tool",
-                "request_failed",
-                json!({ "name": "Error", "message": "Tool installation is unavailable in this device service." }),
-            ));
+        if let Some(tool) = input["updateTool"].as_str() {
+            let (_, host) = self.host(LOCAL_HOST_ID)?;
+            let tool = if tool == "hub" {
+                DeviceTool::Hub
+            } else {
+                DeviceTool::Agent
+            };
+            host.update_tool(tool).await?;
+            self.inspect().await;
+            return Ok(());
         }
         if input["inspectOnly"] == true {
             self.inspect().await;
