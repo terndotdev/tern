@@ -168,7 +168,7 @@ impl Session {
             if self.steer_with_prompt(&input).await.is_ok() {
                 return;
             }
-            let _reads = self.read_turn_end_transcripts().await;
+            let _reads = self.read_turn_end().await;
             let mut state = self.lock();
             let open = state.generation == generation
                 && state.active_turn.as_ref().is_some_and(|turn| {

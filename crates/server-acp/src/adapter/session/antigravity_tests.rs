@@ -1,6 +1,6 @@
 //! Antigravity's flavor on the adapter: which instances it runs, the agy it starts, what its
-//! sessions send, a sign-in link failing the start as "sign in first", and a read tern served
-//! completing its tool call.
+//! sessions send, a sign-in link failing the start as "sign in first", a read tern served
+//! completing its tool call, and a pending edit placed in the file it changes.
 
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
@@ -383,4 +383,68 @@ async fn a_read_tern_served_completes_its_tool_call() {
     .await
     .expect("the read completes");
     assert_eq!(completed["driver"], "antigravity");
+}
+
+#[tokio::test]
+async fn a_pending_edit_is_placed_at_its_line_in_the_file_it_changes() {
+    let dir = agy_folder();
+    let file = dir.path().join("app.ts");
+    let lines: Vec<String> = (1..=12)
+        .map(|line| {
+            if line == 10 {
+                "const target = 10;".to_owned()
+            } else {
+                format!("line {line}")
+            }
+        })
+        .collect();
+    std::fs::write(&file, lines.join("\n")).unwrap();
+    let mut harness = opened(dir.path()).await;
+    let mut input = turn("raise the target", "full-access");
+    input["modelSelection"] = open_input(dir.path())["modelSelection"].clone();
+    input["runtimePolicy"] = policy(dir.path());
+    harness
+        .runtime
+        .run(Operation::StartTurn, input)
+        .await
+        .expect("the turn starts");
+    harness.agent.expect("session/prompt").await;
+    let path = file.display().to_string();
+    harness
+        .agent
+        .update(
+            "s1",
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "edit-1",
+                "title": "Run edit_file?",
+                "kind": "edit",
+                "status": "pending",
+                "content": [{
+                    "type": "diff",
+                    "path": path,
+                    "oldText": "const target = 10;",
+                    "newText": "const target = 100;",
+                }],
+                "locations": [{ "path": path }],
+                "rawInput": {
+                    "TargetContent": "const target = 10;",
+                    "ReplacementContent": "const target = 100;",
+                    "TargetFile": path,
+                },
+            }),
+        )
+        .await;
+    let edit = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let item = harness.next("turn_item.updated").await;
+            if item["turnItem"]["nativeItemRef"]["nativeId"] == "edit-1" {
+                return item;
+            }
+        }
+    })
+    .await
+    .expect("the edit shows");
+    // The file still holds the old text, so the hunk sits at its line, not at line 1.
+    assert!(edit.to_string().contains("@@ -10,1 +10,1 @@"), "{edit}");
 }

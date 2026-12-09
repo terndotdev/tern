@@ -248,7 +248,7 @@ impl Session {
         let _permit = self.transition.lock().await;
         // A Stop on a settled turn ends its subagents, whose last transcripts are read off
         // the lock first.
-        let reads = self.read_turn_end_transcripts().await;
+        let reads = self.read_turn_end().await;
         let completed = {
             let mut state = self.lock();
             let Some(turn) = state
@@ -314,7 +314,7 @@ impl Session {
     /// session closes where the agent can, and the agent stops.
     pub(crate) async fn close(&self) {
         // The interrupted turn's subagents read their last transcripts off the lock first.
-        let reads = self.read_turn_end_transcripts().await;
+        let reads = self.read_turn_end().await;
         let had_outstanding = {
             let mut state = self.lock();
             if state.closed {

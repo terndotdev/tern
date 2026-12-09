@@ -35,6 +35,7 @@ mod handler;
 pub(crate) mod open;
 mod plans;
 mod prompt;
+mod reads;
 mod replace;
 mod requests;
 mod retry;
@@ -51,6 +52,7 @@ mod wakes;
 mod watchdog;
 
 pub(crate) use prompt::image_mime_type_from_bytes;
+pub(crate) use reads::blocking_in_place;
 
 #[cfg(test)]
 mod tests;

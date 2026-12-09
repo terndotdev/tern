@@ -36,15 +36,15 @@ use super::{
     antigravity_swarm_add_model, antigravity_tool_outlives_prompt, build_antigravity_prompt,
     classify_antigravity_subagent_tool_call, extract_antigravity_elicitation_form,
     extract_antigravity_user_input_question, make_antigravity_user_input_response,
-    normalize_antigravity_session_update, normalize_antigravity_tool_call,
-    read_antigravity_client_text_file,
+    normalize_antigravity_session_update, normalize_antigravity_tool_call_with,
+    read_antigravity_client_text_file, read_antigravity_pre_edit_file,
 };
 use crate::adapter::capabilities::acp_provider_capabilities;
 use crate::adapter::errors::Failure;
 use crate::adapter::flavor::{
     AttachmentPromptInput, CommandHold, Flavor, FlavorRuntime, McpToolExposure, PermissionQuestion,
-    PromptOutcomeCheck, RuntimeUpdates, SubagentStatus, SubagentUpdate, TranscriptEntry,
-    TranscriptRequest,
+    PromptOutcomeCheck, RuntimeUpdates, SubagentStatus, SubagentUpdate, ToolCallFiles,
+    TranscriptEntry, TranscriptRequest,
 };
 use crate::elicitation::ElicitationQuestionForm;
 use crate::model::{AcpToolCallState, AcpToolCallStatus};
@@ -194,6 +194,27 @@ impl RuntimeUpdates for AntigravityUpdates {
     }
 }
 
+/// The files an update's edits name that `normalizeAntigravityToolCall` reads to place the edit:
+/// a diff with no patch yet, on a call that is pending or may still be, as an update naming no
+/// status keeps the call's own.
+fn pending_edit_files(notification: &Value) -> Vec<String> {
+    let update = &notification["update"];
+    if !matches!(
+        update["sessionUpdate"].as_str(),
+        Some("tool_call" | "tool_call_update")
+    ) || !matches!(update["status"].as_str(), None | Some("pending"))
+    {
+        return Vec::new();
+    }
+    update["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["type"] == "diff" && entry.get("patch").is_none())
+        .filter_map(|entry| entry["path"].as_str().map(str::to_owned))
+        .collect()
+}
+
 /// `extractAntigravitySubagentUpdate`: native subagent tools report no child session ids, so
 /// children stay read-only; only permission prompts carry the launch.
 fn extract_subagent_update(tool_call: &AcpToolCallState) -> Option<SubagentUpdate> {
@@ -279,8 +300,23 @@ impl Flavor for Antigravity {
         true
     }
 
-    fn normalize_tool_call(&self, tool_call: AcpToolCallState) -> AcpToolCallState {
-        normalize_antigravity_tool_call(tool_call)
+    /// `normalizeAntigravityToolCall`, its pending edit's file read off the lock beforehand.
+    fn normalize_tool_call(
+        &self,
+        tool_call: AcpToolCallState,
+        files: ToolCallFiles<'_>,
+    ) -> AcpToolCallState {
+        normalize_antigravity_tool_call_with(tool_call, &|path| {
+            files.read(path, read_antigravity_pre_edit_file)
+        })
+    }
+
+    fn tool_call_files(&self, notification: &Value) -> Vec<String> {
+        pending_edit_files(notification)
+    }
+
+    fn read_tool_call_file(&self, path: &str) -> Option<String> {
+        read_antigravity_pre_edit_file(path)
     }
 
     fn subagents_idle_on_turn_completion(&self) -> bool {
@@ -465,6 +501,10 @@ impl Flavor for Antigravity {
 
     fn executed_model(&self, session_id: &str) -> Option<String> {
         activity::read_executed_model(self.profile(), self.app_data(), session_id)
+    }
+
+    fn reads_executed_model(&self) -> bool {
+        true
     }
 
     fn applies_model_selection(&self) -> bool {

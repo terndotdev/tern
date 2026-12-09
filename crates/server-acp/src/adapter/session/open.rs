@@ -78,6 +78,8 @@ pub(crate) fn initial_state(input: &Value) -> State {
         carryover: None,
         trailing_transcript_drains: HashSet::new(),
         final_transcripts: HashMap::new(),
+        tool_call_files: HashMap::new(),
+        executed_model: None,
         detached_tools: Default::default(),
         wakes: Default::default(),
         open_agent_requests: HashSet::new(),

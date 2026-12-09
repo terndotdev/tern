@@ -113,9 +113,9 @@ impl ClientHandler for Handler {
                 None => Some(notification),
             };
             if let Some(update) = update {
-                // The last transcript of a subagent the update ends is read before the lock is
-                // taken: the read is blocking disk work.
-                let _reads = session.read_update_transcripts(&update).await;
+                // What the update reads, a subagent's last transcript or the file an edit
+                // changes, is read before the lock is taken: it is blocking disk work.
+                let _reads = session.read_update(&update).await;
                 Self::project(&session, generation, update);
             }
         })
@@ -142,8 +142,9 @@ impl ClientHandler for Handler {
         };
         let generation = self.generation;
         Box::pin(async move {
-            // The ends the failed turn shows read their subagents' transcripts off the lock.
-            let _reads = session.read_turn_end_transcripts().await;
+            // What the failed turn's end reads, its subagents' transcripts and the model it
+            // ran, is read off the lock.
+            let _reads = session.read_turn_end().await;
             let mut state = session.lock();
             if state.generation == generation {
                 state.runtime_restart_required = true;

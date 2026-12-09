@@ -11,7 +11,7 @@ use tern_server_provider::mcp_tool_presentation::mcp_tool_presentation;
 
 use super::state::State;
 use super::{NativeIds, Session, now};
-use crate::adapter::flavor::SubagentStatus;
+use crate::adapter::flavor::{SubagentStatus, ToolCallFiles};
 use crate::adapter::schema::object;
 use crate::adapter::tool_item::{
     ProjectedToolStatus, acp_mcp_tool_call_output, is_completed_status, node_status,
@@ -77,9 +77,10 @@ impl Session {
             return;
         };
         let previous = turn.tools.get(&incoming.tool_call_id).cloned();
-        let tool_call = self
-            .flavor
-            .normalize_tool_call(merge_tool_call_state(previous.as_ref(), &incoming));
+        let tool_call = self.flavor.normalize_tool_call(
+            merge_tool_call_state(previous.as_ref(), &incoming),
+            ToolCallFiles::Read(&state.tool_call_files),
+        );
         turn.tools.set(tool_call.clone());
         let stopped = projected.or_else(|| {
             (tool_call.status == Some(AcpToolCallStatus::Failed)

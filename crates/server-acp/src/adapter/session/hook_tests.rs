@@ -3,6 +3,7 @@
 //! agent ran, and the runtime events it watches.
 
 use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -18,6 +19,10 @@ struct Hooked {
     images: bool,
     own_attachments: bool,
     events: Mutex<Vec<String>>,
+    /// The test's runtime runs on one thread, which holds the session's lock while it ends a
+    /// turn; whether each model read ran there.
+    model_reads_on_worker: Mutex<Vec<bool>>,
+    worker: Option<ThreadId>,
 }
 
 impl Flavor for Hooked {
@@ -63,7 +68,13 @@ impl Flavor for Hooked {
     }
 
     fn executed_model(&self, session_id: &str) -> Option<String> {
+        let on_worker = self.worker == Some(std::thread::current().id());
+        self.model_reads_on_worker.lock().unwrap().push(on_worker);
         (session_id == "s1").then(|| "gemini-3-pro".to_owned())
+    }
+
+    fn reads_executed_model(&self) -> bool {
+        true
     }
 
     fn on_session_event(&self, event: &RuntimeEvent, cwd: &str) {
@@ -190,7 +201,11 @@ async fn a_flavors_own_attachment_blocks_replace_the_images() {
 
 #[tokio::test]
 async fn the_turn_reports_its_prompts_usage_and_the_model_that_ran() {
-    let mut harness = opened_with("full-access", INITIALIZE(), Arc::new(Hooked::default())).await;
+    let flavor = Arc::new(Hooked {
+        worker: Some(std::thread::current().id()),
+        ..Hooked::default()
+    });
+    let mut harness = opened_with("full-access", INITIALIZE(), flavor.clone()).await;
     let (prompt, _) = start(&mut harness, "hi", "full-access").await;
     harness
         .agent
@@ -216,6 +231,8 @@ async fn the_turn_reports_its_prompts_usage_and_the_model_that_ran() {
     assert_eq!(usage["inputTokens"], 15);
     assert_eq!(usage["cachedInputTokens"], 5);
     assert_eq!(usage["models"], json!(["gemini-3-pro"]));
+    // The read is disk work, so it ran off the async worker before the turn's end took the lock.
+    assert_eq!(*flavor.model_reads_on_worker.lock().unwrap(), [false]);
 }
 
 #[tokio::test]

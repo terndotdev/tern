@@ -8,6 +8,7 @@ use super::super::state::State;
 use super::super::tools::should_persist_tool_update;
 use super::super::{NativeIds, Session, now};
 use super::SubagentKey;
+use crate::adapter::flavor::ToolCallFiles;
 use crate::adapter::schema;
 use crate::adapter::tool_item::{
     ProjectedToolStatus, append_tool_content_text, is_completed_status, tool_status,
@@ -262,7 +263,10 @@ impl Session {
                     let AcpParsedSessionEvent::ToolCallUpdated { tool_call, .. } = event else {
                         continue;
                     };
-                    let tool_call = self.flavor.normalize_tool_call(tool_call);
+                    let tool_call = self.flavor.normalize_tool_call(
+                        tool_call,
+                        ToolCallFiles::Read(&state.tool_call_files),
+                    );
                     if let Some(report) = self.subagent_update(&tool_call) {
                         let names_child = state.subagents.get(key).is_some_and(|subagent| {
                             report.native_task_id == subagent.task.native_task_id

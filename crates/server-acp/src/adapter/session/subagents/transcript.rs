@@ -15,11 +15,12 @@ use tern_server_provider::subagent_projection::{
 };
 use tokio::sync::watch;
 
+use super::super::reads::blocking_in_place;
 use super::super::state::State;
 use super::super::{NativeIds, Session, now};
 use super::SubagentKey;
 use crate::adapter::flavor::{
-    Sibling, SubagentStatus, TranscriptEntry, TranscriptKind, TranscriptRequest,
+    Sibling, SubagentStatus, ToolCallFiles, TranscriptEntry, TranscriptKind, TranscriptRequest,
 };
 use crate::adapter::schema;
 use crate::adapter::tool_item::{
@@ -31,25 +32,6 @@ use crate::model::{
     parse_session_update_event,
 };
 use crate::policy::unknown_record;
-
-/// The reads [`Session::read_final_transcripts`] made; those no end used are dropped with it.
-/// It takes the session's lock to drop them, so it must outlive any guard of the lock.
-pub(crate) struct FinalReads<'a> {
-    session: &'a Session,
-    keys: Vec<SubagentKey>,
-}
-
-impl Drop for FinalReads<'_> {
-    fn drop(&mut self) {
-        if self.keys.is_empty() {
-            return;
-        }
-        let mut state = self.session.lock();
-        for key in &self.keys {
-            state.final_transcripts.remove(key);
-        }
-    }
-}
 
 /// A last read of a subagent's transcript made off the lock: what it asked, how many reads were
 /// shown when it was made, and what it found.
@@ -413,8 +395,8 @@ impl Session {
 
     /// `drainSubagentTranscript` where it is called: the last read of a child that ended,
     /// before its end shows. The read was made off the lock beforehand
-    /// ([`Session::read_final_transcripts`]) unless something changed since; a change no caller
-    /// read ahead for reads here, off the async worker but under the lock.
+    /// ([`Session::read_final_transcript_keys`]) unless something changed since; a change no
+    /// caller read ahead for reads here, off the async worker but under the lock.
     pub(crate) fn drain_transcript(
         &self,
         state: &mut State,
@@ -435,50 +417,22 @@ impl Session {
             Some(read) if read.request == request && Some(read.shown_reads) == shown_reads => {
                 read.entries
             }
-            _ => {
-                let read = || {
-                    self.flavor
-                        .read_subagent_transcript(&request)
-                        .unwrap_or_default()
-                };
-                match tokio::runtime::Handle::try_current() {
-                    Ok(runtime)
-                        if runtime.runtime_flavor()
-                            == tokio::runtime::RuntimeFlavor::MultiThread =>
-                    {
-                        tokio::task::block_in_place(read)
-                    }
-                    _ => read(),
-                }
-            }
+            _ => blocking_in_place(|| {
+                self.flavor
+                    .read_subagent_transcript(&request)
+                    .unwrap_or_default()
+            }),
         };
         self.apply_transcript(state, key, &entries, finalize)
     }
 
-    /// Reads the last transcript of each subagent `pick` names off the lock and the async
-    /// worker, for a change that may end them to show (`drain_transcript`); upstream reads it
-    /// where the end is projected, in the same fiber. What no end used is dropped with the
-    /// guard, so hold it until the change is done.
-    pub(crate) async fn read_final_transcripts(
-        &self,
-        pick: impl FnOnce(&State) -> Vec<SubagentKey>,
-    ) -> FinalReads<'_> {
-        FinalReads {
-            keys: self.read_final_transcript_keys(pick).await,
-            session: self,
-        }
-    }
-
-    /// [`Session::read_final_transcripts`] for a turn's end, which ends the turn's subagents
-    /// still working when the flavor says so (`settle_turn_subagents`).
-    pub(crate) async fn read_turn_end_transcripts(&self) -> FinalReads<'_> {
+    /// [`Session::read_final_transcript_keys`] for a turn's end, which ends the turn's
+    /// subagents still working when the flavor says so (`settle_turn_subagents`).
+    pub(crate) async fn read_turn_end_transcripts(&self) -> Vec<SubagentKey> {
         if !self.flavor.subagents_idle_on_turn_completion() {
-            return FinalReads {
-                keys: Vec::new(),
-                session: self,
-            };
+            return Vec::new();
         }
-        self.read_final_transcripts(|state| {
+        self.read_final_transcript_keys(|state| {
             let Some(turn) = state.active_turn.as_ref() else {
                 return Vec::new();
             };
@@ -496,20 +450,17 @@ impl Session {
         .await
     }
 
-    /// [`Session::read_final_transcripts`] for an update, which ends the subagent a finished
-    /// tool call names as its task, or the one whose own session reports itself in a subagent
-    /// tool call (`emitSubagent`, and `carryover_subagent_ends` between turns).
-    pub(crate) async fn read_update_transcripts(&self, notification: &Value) -> FinalReads<'_> {
+    /// [`Session::read_final_transcript_keys`] for an update, which ends the subagent a
+    /// finished tool call names as its task, or the one whose own session reports itself in a
+    /// subagent tool call (`emitSubagent`, and `carryover_subagent_ends` between turns).
+    pub(crate) async fn read_update_transcripts(&self, notification: &Value) -> Vec<SubagentKey> {
         let update = &notification["update"];
         let ends = matches!(
             update["sessionUpdate"].as_str(),
             Some("tool_call" | "tool_call_update")
         ) && matches!(update["status"].as_str(), Some("completed" | "failed"));
         if !ends {
-            return FinalReads {
-                keys: Vec::new(),
-                session: self,
-            };
+            return Vec::new();
         }
         let task = update["toolCallId"].as_str();
         let session_id = notification["sessionId"].as_str();
@@ -518,11 +469,15 @@ impl Session {
             .into_iter()
             .any(|event| match event {
                 AcpParsedSessionEvent::ToolCallUpdated { tool_call, .. } => self
-                    .subagent_update(&self.flavor.normalize_tool_call(tool_call))
+                    .subagent_update(
+                        &self
+                            .flavor
+                            .normalize_tool_call(tool_call, ToolCallFiles::Unread),
+                    )
                     .is_some(),
                 _ => false,
             });
-        self.read_final_transcripts(|state| {
+        self.read_final_transcript_keys(|state| {
             Session::subagents_to_end(state)
                 .into_iter()
                 .filter(|key| {
@@ -538,11 +493,11 @@ impl Session {
         .await
     }
 
-    /// [`Session::read_final_transcripts`] for a turn starting on `session_id`, which shows the
-    /// ends its carried-over subagents recorded between turns
+    /// [`Session::read_final_transcript_keys`] for a turn starting on `session_id`, which shows
+    /// the ends its carried-over subagents recorded between turns
     /// (`project_deferred_carryover_terminals`).
-    pub(crate) async fn read_carried_transcripts(&self, session_id: &str) -> FinalReads<'_> {
-        self.read_final_transcripts(|state| {
+    pub(crate) async fn read_carried_transcripts(&self, session_id: &str) -> Vec<SubagentKey> {
+        self.read_final_transcript_keys(|state| {
             let Some(carryover) = state
                 .carryover
                 .as_ref()
@@ -565,7 +520,11 @@ impl Session {
         .await
     }
 
-    async fn read_final_transcript_keys(
+    /// Reads the last transcript of each subagent `pick` names off the lock and the async
+    /// worker, for a change that may end them to show (`drain_transcript`); upstream reads it
+    /// where the end is projected, in the same fiber. Returns those read, for the change's
+    /// [`super::super::reads::Reads`] to drop once it is done.
+    pub(crate) async fn read_final_transcript_keys(
         &self,
         pick: impl FnOnce(&State) -> Vec<SubagentKey>,
     ) -> Vec<SubagentKey> {

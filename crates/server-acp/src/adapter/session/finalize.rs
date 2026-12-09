@@ -313,7 +313,7 @@ impl Session {
             Some(&now),
             self.flavor.gemini_prompt_usage(),
         );
-        if let Some(model) = self.flavor.executed_model(&turn.native_thread_id) {
+        if let Some(model) = self.executed_model(state, &turn.native_thread_id) {
             if let Some(usage) = provider_turn
                 .get_mut("turnTokenUsage")
                 .and_then(Value::as_object_mut)

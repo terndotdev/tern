@@ -4,6 +4,7 @@
 //! generic path uses are ported: the ones only the dropped drivers set
 //! (`docs/bridge-to-rust.md`, "Decided") are not.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -193,9 +194,25 @@ pub(crate) trait Flavor: Send + Sync + 'static {
         false
     }
 
-    /// `normalizeToolCall`.
-    fn normalize_tool_call(&self, tool_call: AcpToolCallState) -> AcpToolCallState {
+    /// `normalizeToolCall`, with what it may read of the files the call names.
+    fn normalize_tool_call(
+        &self,
+        tool_call: AcpToolCallState,
+        _files: ToolCallFiles<'_>,
+    ) -> AcpToolCallState {
         tool_call
+    }
+
+    /// The files [`Flavor::normalize_tool_call`] may read for an update's tool calls, read
+    /// off the session's lock before the update is projected.
+    fn tool_call_files(&self, _notification: &Value) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Reads a file [`Flavor::tool_call_files`] names; `None` when it cannot be read. It
+    /// reads local files, so it is called off the session's lock.
+    fn read_tool_call_file(&self, _path: &str) -> Option<String> {
+        None
     }
 
     /// `subagentsIdleOnTurnCompletion`: subagents still working when the turn completes go idle.
@@ -383,6 +400,12 @@ pub(crate) trait Flavor: Send + Sync + 'static {
         None
     }
 
+    /// Whether the flavor has `executedModel` at all; it is then read off the lock before a
+    /// turn may end.
+    fn reads_executed_model(&self) -> bool {
+        false
+    }
+
     /// `onSessionEvent`: every runtime event of the current agent, with the session's folder.
     fn on_session_event(&self, _event: &RuntimeEvent, _cwd: &str) {}
 
@@ -540,6 +563,33 @@ pub(crate) trait PromptOutcomeCheck: Send + Sync {
     /// The prompt's real outcome, from its answer; `retired` when the watchdog stopped it.
     /// `None` when nothing was hidden.
     fn check(&self, result: &Value, retired: bool) -> Option<PromptOutcome>;
+}
+
+/// What [`Flavor::normalize_tool_call`] may read of the files a tool call names.
+#[derive(Clone, Copy)]
+pub(crate) enum ToolCallFiles<'a> {
+    /// Only the call's status and subagent are used, which no file changes: nothing is read.
+    Unread,
+    /// The files read off the lock before the update ([`Flavor::tool_call_files`]); one not
+    /// read then is read in place.
+    Read(&'a HashMap<String, Option<String>>),
+}
+
+impl ToolCallFiles<'_> {
+    /// The file at `path`, as `read` reads it.
+    pub(crate) fn read(
+        &self,
+        path: &str,
+        read: impl FnOnce(&str) -> Option<String>,
+    ) -> Option<String> {
+        match self {
+            Self::Unread => None,
+            Self::Read(files) => match files.get(path) {
+                Some(file) => file.clone(),
+                None => crate::adapter::session::blocking_in_place(|| read(path)),
+            },
+        }
+    }
 }
 
 /// The generic flavor (`makeAcpRegistryAdapterV2`'s for a plain agent).

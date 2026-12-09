@@ -171,13 +171,9 @@ impl Session {
         };
         let runtime = self.runtime()?;
         // The ends its carried-over subagents recorded show as the turn opens, and a
-        // continuation run replays what may end any of them: their last transcripts are read
-        // off the lock first.
-        let reads = if wakes.continuation {
-            self.read_final_transcripts(Session::subagents_to_end).await
-        } else {
-            self.read_carried_transcripts(&session_id).await
-        };
+        // continuation run replays what may end any of them: what they read is read off the
+        // lock first.
+        let reads = self.read_turn_start(&session_id, wakes.continuation).await;
         let (sequence, generation) = self.open_turn(input, &session_id, &parts);
         if wakes.continuation {
             self.drain_wakes(&mut self.lock(), wakes);

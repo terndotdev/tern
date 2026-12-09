@@ -21,6 +21,7 @@ use super::Session;
 use super::finalize::TurnEnd;
 use super::state::State;
 use super::updates::{is_monitor_chatter, root_update_ingests_output};
+use crate::adapter::flavor::ToolCallFiles;
 use crate::model::{
     AcpParsedSessionEvent, AcpToolCallStatus, acp_content_block_display_text,
     parse_session_update_event,
@@ -126,7 +127,9 @@ impl Session {
                 .into_iter()
                 .any(|event| match event {
                     AcpParsedSessionEvent::ToolCallUpdated { tool_call, .. } => matches!(
-                        self.flavor.normalize_tool_call(tool_call).status,
+                        self.flavor
+                            .normalize_tool_call(tool_call, ToolCallFiles::Unread)
+                            .status,
                         Some(AcpToolCallStatus::Completed | AcpToolCallStatus::Failed)
                     ),
                     _ => false,
@@ -316,7 +319,7 @@ impl Session {
         };
         tokio::spawn(async move {
             session.idle_reported_subagents(&provider_turn_id).await;
-            let _reads = session.read_turn_end_transcripts().await;
+            let _reads = session.read_turn_end().await;
             let mut state = session.lock();
             if state
                 .active_turn
