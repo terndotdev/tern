@@ -18,7 +18,7 @@
 //!   [`selection_transition`], [`attachment_prompt`], [`instance_environment`],
 //!   [`subagent_projection`] and
 //!   [`model_options`] (a model selection against its options); [`js`] reads strings as
-//!   JavaScript does.
+//!   JavaScript does, and [`semver`] compares versions as upstream does.
 //! - [`registry`]: which adapter runs each instance; [`bridge`]: the adapter that reaches
 //!   upstream's adapters in the bridge.
 
@@ -42,6 +42,7 @@ pub mod registry;
 pub mod runtime_requests;
 pub mod schema;
 pub mod selection_transition;
+pub mod semver;
 pub mod subagent_projection;
 pub mod t3_mcp_tools;
 pub mod text_diff;
