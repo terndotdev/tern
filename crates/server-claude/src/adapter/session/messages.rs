@@ -52,12 +52,23 @@ impl Session {
         message: &Value,
         growth: Option<LedgerUsage>,
     ) {
-        if state
-            .active_turn
-            .as_ref()
-            .is_none_or(|turn| turn.query != number)
-        {
-            return;
+        match state.active_turn.as_mut() {
+            Some(turn) if turn.query == number => {
+                if super::wakes::is_root_turn_frame(message) {
+                    turn.wake_started = true;
+                }
+            }
+            Some(_) => return,
+            None => {
+                if state
+                    .live
+                    .as_ref()
+                    .is_some_and(|live| live.number == number)
+                {
+                    self.read_idle_frame(state, message);
+                }
+                return;
+            }
         }
         match message["type"].as_str().unwrap_or_default() {
             "rate_limit_event" => self.read_rate_limit(state, message),
@@ -68,6 +79,9 @@ impl Session {
                 self.read_subagent_frame(state, message);
             }
             "system" => {
+                if self.read_background_work(state, message) {
+                    self.emit_roster(state);
+                }
                 self.read_task_frame(state, message);
             }
             "result" => self.read_result(state, message, growth),

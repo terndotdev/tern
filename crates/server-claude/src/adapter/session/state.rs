@@ -58,6 +58,8 @@ pub(crate) struct State {
     pub pending_frames: Vec<(String, Vec<Value>)>,
     /// The calls subagents run, in their child threads (`subagentToolCalls`).
     pub subagent_tool_calls: HashMap<String, ToolCall>,
+    /// Background work and the wakes it brings.
+    pub wakes: super::wakes::Wakes,
 }
 
 /// What an `Agent` call asked for (`PendingClaudeSubagentLaunch`).
@@ -329,6 +331,8 @@ pub(crate) struct ActiveTurn {
     pub subagent_count: usize,
     /// Background work that is not a subagent (`ignoredTaskIds`).
     pub ignored_task_ids: HashSet<String>,
+    /// A continuation saw Claude open its turn (`nativeWakeStarted`).
+    pub wake_started: bool,
 }
 
 impl ActiveTurn {

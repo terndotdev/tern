@@ -14,6 +14,7 @@
 //!   resume dialog) and the hooks it runs, and the answers.
 //! - [`plans`]: the plans a turn shows.
 //! - [`subagents`]: the subagents Claude starts, each with its child thread.
+//! - [`wakes`]: background work, and what Claude does on its own once it finishes.
 //! - [`finalize`]: a turn's end.
 //! - [`runtime`]: the session as the server holds it, each operation run on the [`Session`].
 //!
@@ -36,6 +37,7 @@ mod text;
 mod threads;
 mod tools;
 mod turn;
+mod wakes;
 
 #[cfg(test)]
 mod request_tests;
@@ -49,12 +51,14 @@ mod tests;
 mod tool_tests;
 #[cfg(test)]
 mod turn_tests;
+#[cfg(test)]
+mod wake_tests;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use serde_json::{Map, Value, json};
-use tern_server_provider::event::{ProviderEvent, SessionEvent};
+use tern_server_provider::event::{OfferGuard, ProviderEvent, SessionEvent};
 use tern_server_provider::runtime_requests::RuntimeRequests;
 use tern_server_provider::{EventSink, schema};
 use tokio::sync::mpsc;
@@ -66,6 +70,12 @@ use super::capabilities::claude_provider_capabilities;
 use super::host::ClaudeHost;
 use super::instance::{DRIVER, Instance};
 use super::shared::Shared;
+
+/// What the session sends the server, in order.
+enum Outgoing {
+    Event(Value),
+    Offer(Value, OfferGuard),
+}
 
 /// One session.
 pub(crate) struct Session {
@@ -81,7 +91,7 @@ pub(crate) struct Session {
     state: Mutex<State>,
     /// `runtimeTransitionPermit`.
     pub transition: tokio::sync::Mutex<()>,
-    events: mpsc::UnboundedSender<Value>,
+    events: mpsc::UnboundedSender<Outgoing>,
     /// The requests Claude waits on, until the person answers.
     pub requests: RuntimeRequests,
     /// The plan last shown of each kind, by thread (`latestPlanByKind`).
@@ -102,13 +112,18 @@ impl Session {
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        let (events, mut pending) = mpsc::unbounded_channel::<Value>();
+        let (events, mut pending) = mpsc::unbounded_channel::<Outgoing>();
         let session_id = provider_session_id.clone();
         tokio::spawn(async move {
-            while let Some(event) = pending.recv().await {
-                let event = SessionEvent::Event {
-                    session_id: session_id.clone(),
-                    event,
+            while let Some(outgoing) = pending.recv().await {
+                let event = match outgoing {
+                    Outgoing::Event(event) => SessionEvent::Event {
+                        session_id: session_id.clone(),
+                        event,
+                    },
+                    Outgoing::Offer(request, guard) => {
+                        SessionEvent::GuardedContinuationOffer { request, guard }
+                    }
                 };
                 if sink.send(event).await.is_err() {
                     return;
@@ -143,7 +158,12 @@ impl Session {
 
     /// Sends `event`. Callers hold the state lock, so events leave in order.
     pub(crate) fn emit(&self, event: ProviderEvent) {
-        let _ = self.events.send(event.encode());
+        let _ = self.events.send(Outgoing::Event(event.encode()));
+    }
+
+    /// Offers the server a continuation run, in order with the events.
+    pub(crate) fn offer(&self, request: Value, guard: OfferGuard) {
+        let _ = self.events.send(Outgoing::Offer(request, guard));
     }
 
     /// Closes the session: its query closes and its events end.
