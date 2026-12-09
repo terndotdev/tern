@@ -365,7 +365,7 @@ async fn saved_ssh_hosts_feed_device_calls_and_survive_unrelated_edits() {
         Registry::new(fixture.base(), fixture.base()).fake_processes(fixture.processes.clone()),
     );
     let service = Arc::new(service);
-    let watcher = tokio::spawn(service.clone().watch_host_settings());
+    let watcher = tokio::spawn(service.clone().watch_device_settings());
     let (_, mut stream) = service.subscribe();
     fs::write(
         &path,
