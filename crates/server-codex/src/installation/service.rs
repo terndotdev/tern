@@ -1,7 +1,7 @@
 //! A managed download runs independently of the RPC stream that started it.
 //! Cancellation and committing contend for the same operation state.
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -44,6 +44,8 @@ pub struct InstallState {
 struct Control {
     next_operation: u64,
     running: bool,
+    removing: bool,
+    leases: usize,
     last_lookup: Option<Instant>,
     latest: Option<Release>,
 }
@@ -53,6 +55,18 @@ pub struct Installer {
     state: watch::Sender<InstallState>,
     control: Mutex<Control>,
     download: Download,
+}
+
+/// Keep the managed release available for the lifetime of a child process.
+pub struct Lease {
+    pub executable: Executable,
+    installer: Arc<Installer>,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.installer.control().leases -= 1;
+    }
 }
 
 type Download = fn(&Release, &dyn Fn(u64) -> Result<(), Error>) -> Result<NamedTempFile, Error>;
@@ -97,6 +111,8 @@ impl Installer {
             control: Mutex::new(Control {
                 next_operation: 1,
                 running: false,
+                removing: false,
+                leases: 0,
                 last_lookup: None,
                 latest: None,
             }),
@@ -122,10 +138,13 @@ impl Installer {
 
     /// A start while the shared installation operation is running observes
     /// that operation. It does not replace it or start a second download.
-    pub fn start(self: &Arc<Self>) -> InstallState {
+    pub fn start(self: &Arc<Self>) -> Result<InstallState, Error> {
         let mut control = self.control();
+        if control.removing {
+            return Err(Error::Removing);
+        }
         if control.running {
-            return self.state.borrow().clone();
+            return Ok(self.state.borrow().clone());
         }
         let release = self.offer(&control);
         let previous = self.active();
@@ -165,7 +184,7 @@ impl Installer {
             };
             installer.finish(completed);
         });
-        started
+        Ok(started)
     }
 
     /// Once activation begins it publishes either a complete install or an
@@ -186,6 +205,60 @@ impl Installer {
             });
         }
         self.state.borrow().clone()
+    }
+
+    pub async fn acquire(self: &Arc<Self>) -> Result<Lease, Error> {
+        let _gate = self.layout.gate.lock().await;
+        let executable = self.layout.active().await?.ok_or(Error::NotInstalled)?;
+        let mut control = self.control();
+        if control.removing {
+            return Err(Error::Removing);
+        }
+        control.leases += 1;
+        Ok(Lease {
+            executable,
+            installer: self.clone(),
+        })
+    }
+
+    pub async fn remove(self: &Arc<Self>, protected: Vec<PathBuf>) -> Result<InstallState, Error> {
+        {
+            let mut control = self.control();
+            if control.removing {
+                return Err(Error::Removing);
+            }
+            if control.running || control.leases != 0 {
+                return Err(Error::InUse);
+            }
+            control.removing = true;
+        }
+
+        // Once started, finish removal and publish its result even if the RPC
+        // client that requested it disconnects.
+        let installer = self.clone();
+        tokio::spawn(async move {
+            let directory = installer.layout.directory.clone();
+            let _gate = installer.layout.gate.lock().await;
+            let result = blocking(move || remove_directory(&directory, &protected)).await;
+            let mut control = installer.control();
+            control.removing = false;
+            result?;
+            let offer = installer.offer(&control);
+            installer.state.send_modify(|state| {
+                state.operation_id = None;
+                state.phase = Phase::Idle;
+                state.downloaded_bytes = 0;
+                state.installed_version = None;
+                state.executable_path = None;
+                state.source = None;
+                state.can_remove = false;
+                state.message = None;
+                set_offer(state, &offer);
+            });
+            Ok(installer.state.borrow().clone())
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
     /// The registry supplies the versions it can run. A failed lookup leaves the
@@ -300,6 +373,33 @@ impl Installer {
         });
         control.running = false;
     }
+}
+
+fn remove_directory(directory: &Path, protected: &[PathBuf]) -> Result<(), Error> {
+    use std::fs;
+    use std::io;
+
+    match directory.symlink_metadata() {
+        Ok(metadata) if !metadata.is_dir() => return Err(Error::Record),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
+    let managed = fs::canonicalize(directory)?;
+    for path in protected {
+        let absolute = std::path::absolute(path)?;
+        let candidate = fs::canonicalize(&absolute).unwrap_or(absolute);
+        if candidate.starts_with(&managed) || candidate.starts_with(directory) {
+            return Err(Error::ProtectedPath);
+        }
+    }
+
+    // Move the directory aside atomically before deleting it. A failure to
+    // rename leaves the installed release available.
+    let outside = directory.parent().ok_or(Error::Record)?;
+    let removed = tempfile::tempdir_in(outside)?;
+    fs::rename(directory, removed.path().join("codex"))?;
+    Ok(())
 }
 
 fn remember_install(state: &mut InstallState, executable: Executable) {
@@ -426,84 +526,4 @@ fn checksum(checksums: &str, filename: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn bad_download(
-        _: &Release,
-        progress: &dyn Fn(u64) -> Result<(), Error>,
-    ) -> Result<NamedTempFile, Error> {
-        progress(3)?;
-        let mut file = NamedTempFile::new()?;
-        file.write_all(b"bad")?;
-        Ok(file)
-    }
-
-    #[tokio::test]
-    async fn a_failed_download_leaves_no_active_record_and_can_retry() {
-        let dir = tempfile::tempdir().unwrap();
-        let installer = Installer::load_with(dir.path(), Target::LinuxX64, bad_download).await;
-        let mut updates = installer.subscribe();
-        for expected in ["codex-install-1", "codex-install-2"] {
-            let started = installer.start();
-            assert_eq!(started.phase, Phase::Downloading);
-            assert_eq!(started.operation_id.as_deref(), Some(expected));
-            let ended = tokio::time::timeout(
-                Duration::from_secs(5),
-                updates.wait_for(|state| {
-                    state.operation_id.as_deref() == Some(expected) && state.phase == Phase::Failed
-                }),
-            )
-            .await
-            .unwrap()
-            .unwrap()
-            .clone();
-            assert_eq!(ended.downloaded_bytes, 3);
-            assert!(installer.active().is_none());
-            assert!(installer.layout.active().await.unwrap().is_none());
-        }
-    }
-
-    #[tokio::test]
-    async fn cancellation_only_applies_to_the_current_operation_before_activation() {
-        let dir = tempfile::tempdir().unwrap();
-        let installer = Installer::load_with(dir.path(), Target::LinuxX64, bad_download).await;
-        {
-            installer.control().running = true;
-            installer.state.send_modify(|state| {
-                state.operation_id = Some("current".to_owned());
-                state.phase = Phase::Verifying;
-            });
-        }
-        assert_eq!(installer.cancel("old").phase, Phase::Verifying);
-        assert_eq!(installer.cancel("current").phase, Phase::Cancelled);
-        assert!(matches!(
-            installer.phase(Phase::Activating),
-            Err(Error::Cancelled)
-        ));
-
-        installer
-            .state
-            .send_modify(|state| state.phase = Phase::Verifying);
-        installer.phase(Phase::Activating).unwrap();
-        assert_eq!(installer.cancel("current").phase, Phase::Activating);
-    }
-
-    #[test]
-    fn checksums_name_one_asset_and_reject_disagreement() {
-        let sha = "A".repeat(64);
-        let checksum_file = format!(
-            "{sha} *codex-package-test.tar.gz\n{} codex-package-other.tar.gz",
-            "0".repeat(64)
-        );
-        assert_eq!(
-            checksum(&checksum_file, "codex-package-test.tar.gz"),
-            Some(sha.to_lowercase())
-        );
-        let disagreement = format!(
-            "{checksum_file}\n{} codex-package-test.tar.gz",
-            "0".repeat(64)
-        );
-        assert_eq!(checksum(&disagreement, "codex-package-test.tar.gz"), None);
-    }
-}
+mod tests;

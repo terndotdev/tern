@@ -137,3 +137,34 @@ async fn archive_with_a_link_is_refused_even_after_verification() {
     ));
     assert_eq!(install.active().await.unwrap(), None);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn active_lease_and_custom_executable_prevent_removal() {
+    let temp = tempfile::tempdir().unwrap();
+    let layout = Installation::new(temp.path(), target());
+    let (release, archive) = package(temp.path(), "1.2.3", "1.2.3");
+    let executable = layout.install_archive(&release, archive).await.unwrap();
+    let installer = Installer::load(temp.path(), target()).await;
+    let lease = installer.acquire().await.unwrap();
+    assert_eq!(lease.executable, executable);
+    assert!(matches!(installer.remove(vec![]).await, Err(Error::InUse)));
+    drop(lease);
+
+    let custom_link = temp.path().join("custom");
+    std::os::unix::fs::symlink(&executable.path, &custom_link).unwrap();
+    assert!(matches!(
+        installer.remove(vec![custom_link]).await,
+        Err(Error::ProtectedPath)
+    ));
+    assert_eq!(installer.active(), Some(executable));
+
+    let removed = installer.remove(vec![]).await.unwrap();
+    assert_eq!(removed.phase, Phase::Idle);
+    assert!(installer.active().is_none());
+    assert!(matches!(
+        installer.acquire().await,
+        Err(Error::NotInstalled)
+    ));
+    assert!(!layout.directory.exists());
+}

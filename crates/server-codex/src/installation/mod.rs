@@ -5,7 +5,7 @@ mod archive;
 mod release;
 mod service;
 
-pub use service::{InstallState, Installer, Phase};
+pub use service::{InstallState, Installer, Lease, Phase};
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -45,6 +45,16 @@ pub enum Error {
     Download,
     #[error("Codex installation was cancelled.")]
     Cancelled,
+    #[error("Codex is not installed in tern. Install it to continue.")]
+    NotInstalled,
+    #[error("Stop Codex sessions and sign-in flows before removing its managed runtime.")]
+    InUse,
+    #[error("Codex removal is already running.")]
+    Removing,
+    #[error(
+        "A provider instance uses a custom path inside managed Codex. Clear that path before removing it."
+    )]
+    ProtectedPath,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
