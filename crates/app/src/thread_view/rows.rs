@@ -179,7 +179,6 @@ impl ThreadView {
             .collect();
         let kept_tail = kept.len();
         let same_tail = kept.iter().take_while(|same| **same).count();
-        self.measures.borrow_mut().keep_rows(&rows);
         let had_rail = self.has_rail();
         let prompts = rows
             .iter()
@@ -395,7 +394,6 @@ impl ThreadView {
         let images = self.sent_images.clone();
         let width = column_width(cx);
         let inset = self.lane_inset();
-        let measures = self.measures.clone();
         let heights = self.message_heights.clone();
         let paint = self.find_paint(cx);
         let scroller_state = self.scroller.clone();
@@ -419,20 +417,19 @@ impl ThreadView {
                     view: &view,
                     images: &images,
                 };
-                let row = in_lane(
+                in_lane(
                     render_row(index, &rows[index], &draw, marks.as_ref(), cx),
                     width,
                     inset,
                 )
-                .pb(row_gap(&rows[index], rows.get(index + 1)));
-                rail::measured(row, rows[index].id().clone(), &measures).into_any_element()
+                .pb(row_gap(&rows[index], rows.get(index + 1)))
+                .into_any_element()
             },
         )
         .size_full();
         div()
             .relative()
             .size_full()
-            .child(rail::measure_area(&self.measures))
             .child(scroller)
             .children(self.render_older_status(cx))
             .into_any_element()

@@ -797,6 +797,11 @@ impl ThreadView {
         self.reset_menu();
         self.move_draft(cx);
         self.reset(cx);
+        // Another thread opens at its newest row, wherever the reader was in
+        // the one before.
+        self.measures.borrow_mut().forget_rows();
+        self.scroller
+            .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
     }
 
     /// Forgets what the thread held. After a reconnect the server sends a new
@@ -919,6 +924,8 @@ impl Render for ThreadView {
             self.render_placeholder(Lucide::MessagesSquare, t.no_messages_yet, cx)
         };
 
+        // The rail notes what it was drawn with, if it is drawn.
+        self.measures.borrow_mut().no_rail();
         let rail = conversation.then(|| self.render_rail(cx)).flatten();
         self.tick_while_working(cx);
         let width = column_width(cx);
@@ -938,10 +945,6 @@ impl Render for ThreadView {
                     }
                 }),
             )
-            // The rail is centered on the conversation and the composer
-            // together, as upstream's minimap is on the timeline the composer
-            // floats over, so a taller composer does not move it.
-            .child(rail::measure_frame(&self.measures))
             // Files dropped anywhere on the conversation are attached, as
             // upstream takes them.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -976,7 +979,12 @@ impl Render for ThreadView {
                 width,
                 inset,
             )))
+            // The rail is centered on the conversation and the composer
+            // together, as upstream's minimap is on the timeline the composer
+            // floats over, so a taller composer does not move it.
             .children(rail)
+            // After the conversation, so the list has laid out its rows.
+            .child(rail::probe(&self.measures, &self.scroller, cx.entity_id()))
             .children(
                 self.viewer
                     .as_ref()
