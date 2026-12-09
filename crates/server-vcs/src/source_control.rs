@@ -1,8 +1,10 @@
-//! Native GitHub reads and the remaining Git actions and PR links in the bridge.
+//! Native GitHub reads and writes. The bridge resolves hosted secret references.
 
 pub mod github;
+mod materialize;
 mod process;
 pub(crate) mod pull_write;
+pub(crate) use materialize::PullHead;
 mod pulls;
 mod repository;
 
@@ -16,17 +18,8 @@ use tern_server_bridge::{self as bridge, BridgeError};
 
 #[derive(Default)]
 pub struct SourceControl {
-    bridge: OnceLock<(Arc<bridge::Bridge>, Handle)>,
+    bridge: OnceLock<Arc<bridge::Bridge>>,
     github: OnceLock<(Arc<repository::Reads>, Handle)>,
-}
-
-/// How the bridge answered a request that runs one of upstream's RPC handlers.
-pub enum Exit {
-    Success(Value),
-    /// The failure, encoded with the RPC's error schema.
-    Failure(Value),
-    /// The payload does not match the RPC's schema.
-    Invalid,
 }
 
 impl SourceControl {
@@ -36,7 +29,7 @@ impl SourceControl {
 
     /// Asks `bridge` from now on. Call it on the runtime the bridge runs on.
     pub fn attach(&self, bridge: Arc<bridge::Bridge>) {
-        let _ = self.bridge.set((bridge, Handle::current()));
+        let _ = self.bridge.set(bridge);
     }
 
     /// Install GitHub reads using the runtime that owns their connections.
@@ -103,33 +96,8 @@ impl SourceControl {
         wait.recv().ok()
     }
 
-    pub fn attached(&self) -> bool {
-        self.bridge.get().is_some()
-    }
-
-    /// Sends a request, starting the bridge when needed; `None` without a bridge.
-    pub async fn request(&self, method: &str, params: Value) -> Option<Result<Value, BridgeError>> {
-        let (bridge, _) = self.bridge.get()?;
-        Some(bridge.request(method, params).await)
-    }
-
-    /// [`request`](Self::request) from a thread outside the runtime, which it blocks.
-    pub fn request_blocking(
-        &self,
-        method: &str,
-        params: Value,
-    ) -> Option<Result<Value, BridgeError>> {
-        let (bridge, handle) = self.bridge.get()?;
-        let bridge = bridge.clone();
-        let method = method.to_owned();
-        let (done, wait) = std::sync::mpsc::channel();
-        handle.spawn(async move {
-            let _ = done.send(bridge.request(&method, params).await);
-        });
-        Some(
-            wait.recv()
-                .unwrap_or(Err(BridgeError::Call(bridge::CallError::Closed))),
-        )
+    async fn request(&self, method: &str, params: Value) -> Option<Result<Value, BridgeError>> {
+        Some(self.bridge.get()?.request(method, params).await)
     }
 
     pub(crate) async fn github_checks(
@@ -147,24 +115,6 @@ impl SourceControl {
     ) -> Option<tern_server_wire::Answer> {
         let (github, _) = self.github.get()?;
         Some(github.resolve_pr(input).await)
-    }
-
-    /// Runs a remaining Git action in the bridge. Returns `None` without a bridge.
-    pub async fn rpc(&self, method: &str, payload: Option<Value>) -> Option<Result<Exit, String>> {
-        let answer = self
-            .request(method, json!({ "payload": payload.unwrap_or(Value::Null) }))
-            .await?;
-        Some(match answer {
-            Ok(answer) => {
-                exit(answer).ok_or_else(|| format!("{method}: the bridge answered oddly"))
-            }
-            Err(BridgeError::Call(bridge::CallError::Failed(error)))
-                if error.code == bridge::RpcError::INVALID_PARAMS =>
-            {
-                Ok(Exit::Invalid)
-            }
-            Err(error) => Err(error.to_string()),
-        })
     }
 
     /// Enrich the local Git status with the current branch's pull request.
@@ -215,13 +165,5 @@ impl SourceControl {
     ) -> Option<Result<Value, ReadFailure>> {
         let (github, _) = self.github.get()?;
         Some(github.read_pull_request(db, method, input, options).await)
-    }
-}
-
-fn exit(answer: Value) -> Option<Exit> {
-    match answer.get("exit")?.as_str()? {
-        "success" => Some(Exit::Success(answer.get("value")?.clone())),
-        "failure" => Some(Exit::Failure(answer.get("error")?.clone())),
-        _ => None,
     }
 }

@@ -59,7 +59,7 @@ impl Reads {
         }
     }
 
-    async fn read_number(&self, repo: &Repository, number: u64) -> Result<Value, Error> {
+    pub(super) async fn read_number(&self, repo: &Repository, number: u64) -> Result<Value, Error> {
         let query = format!(
             "query PullRequestByNumber($owner:String!,$name:String!,$number:Int!){{\
              repository(owner:$owner name:$name){{pullRequest(number:$number){{{PULL_REQUEST_FIELDS}}}}}}}"
@@ -78,7 +78,11 @@ impl Reads {
         row.is_object().then(|| row.clone()).ok_or(Error::NotFound)
     }
 
-    async fn read_branch_reference(&self, repo: &Repository, head: &str) -> Result<Value, Error> {
+    pub(super) async fn read_branch_reference(
+        &self,
+        repo: &Repository,
+        head: &str,
+    ) -> Result<Value, Error> {
         for open in [true, false] {
             if let Some(row) = self
                 .read_head(repo, head, open)
@@ -196,7 +200,7 @@ impl Reads {
 }
 
 impl Repository {
-    fn named(host: Host, full: &str) -> Option<Self> {
+    pub(super) fn named(host: Host, full: &str) -> Option<Self> {
         let (owner, name) = full.split_once('/')?;
         let component = |value: &str| {
             !value.is_empty()
@@ -213,13 +217,13 @@ impl Repository {
     }
 }
 
-enum Reference<'a> {
+pub(super) enum Reference<'a> {
     Number(u64),
     Url { repository: Repository, number: u64 },
     Branch(&'a str),
 }
 
-fn reference_of(reference: &str) -> Reference<'_> {
+pub(super) fn reference_of(reference: &str) -> Reference<'_> {
     if let Some(number) = reference
         .strip_prefix('#')
         .unwrap_or(reference)
@@ -251,7 +255,7 @@ fn reference_of(reference: &str) -> Reference<'_> {
     }
 }
 
-fn state(row: &Value) -> &'static str {
+pub(super) fn state(row: &Value) -> &'static str {
     match row["state"].as_str() {
         Some("MERGED") => "merged",
         Some("CLOSED") => "closed",
@@ -278,7 +282,7 @@ fn routing_error() -> Value {
     )
 }
 
-fn resolve_error(cwd: &str, reference: &str, error: &Error) -> Value {
+pub(super) fn resolve_error(cwd: &str, reference: &str, error: &Error) -> Value {
     let detail = match error {
         Error::NotFound => {
             "Pull request not found. Check the PR number or URL and try again.".to_owned()

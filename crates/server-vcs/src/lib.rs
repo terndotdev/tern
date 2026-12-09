@@ -23,13 +23,13 @@ mod status;
 pub mod worktrees;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 pub use crate::git_actions::Writer as GitActionWriter;
-use crate::source_control::{Exit, SourceControl};
+use crate::source_control::SourceControl;
 use git::Fail;
 use tern_server_files::{Outcome, node, real_path, refs, wire};
 use tern_server_store::db::Database;
@@ -59,7 +59,7 @@ pub struct Vcs {
     /// The remote part each folder's last full refresh read, with the branch it was read on.
     remotes: Mutex<HashMap<String, (Option<String>, status::Remote)>>,
     source_control: Arc<SourceControl>,
-    git_actions: OnceLock<git_actions::GitActions>,
+    git_actions: git_actions::GitActions,
 }
 
 impl Vcs {
@@ -68,18 +68,14 @@ impl Vcs {
         settings: Arc<Settings>,
         source_control: Arc<SourceControl>,
     ) -> Arc<Self> {
-        let vcs = Arc::new(Self {
+        Arc::new(Self {
             db,
             settings,
             fetched: Arc::default(),
             remotes: Mutex::default(),
             source_control,
-            git_actions: OnceLock::new(),
-        });
-        if std::env::var("TERN_RUST_GIT_ACTIONS").as_deref() == Ok("1") {
-            vcs.enable_rust_git_actions();
-        }
-        vcs
+            git_actions: git_actions::GitActions::default(),
+        })
     }
 
     /// `vcs.listRefs` (`reads::refs`).
@@ -223,74 +219,44 @@ impl Vcs {
             })
     }
 
-    /// Enables the native actions for this server. Harnesses can opt in per instance.
-    pub fn enable_rust_git_actions(&self) {
-        self.git_actions
-            .get_or_init(git_actions::GitActions::default);
-    }
-
-    /// The native path handles a request only when all its phases have moved.
-    pub fn runs_git_action(&self, payload: &Value) -> bool {
-        self.git_actions.get().is_some()
-            && matches!(
-                payload["action"].as_str(),
-                Some("commit" | "push" | "commit_push" | "create_pr" | "commit_push_pr")
-            )
-    }
-
     pub async fn run_git_action(
         &self,
         payload: &Value,
         writer: GitActionWriter<'_>,
         emit: impl FnMut(Value) + Send,
     ) -> Answer {
-        match self.git_actions.get() {
-            Some(actions) if self.runs_git_action(payload) => {
-                let answer = actions
-                    .run(payload, writer, &self.source_control, emit)
-                    .await;
-                if let Some(cwd) = payload["cwd"]
-                    .as_str()
-                    .filter(|_| !matches!(answer, Answer::Defect(_)))
-                {
-                    self.after_checkout(wire::js_trim(cwd));
-                }
-                answer
-            }
-            _ => defect("git.runStackedAction"),
+        let answer = self
+            .git_actions
+            .run(payload, writer, &self.source_control, emit)
+            .await;
+        if let Some(cwd) = payload["cwd"]
+            .as_str()
+            .filter(|_| !matches!(answer, Answer::Defect(_)))
+        {
+            self.after_checkout(wire::js_trim(cwd));
         }
+        answer
     }
 
-    /// `git.runStackedAction` when no bridge runs it: refused with a `GitCommandError` that says
-    /// so. `None` when the bridge runs it, as upstream's `ws.ts` handler with its stores.
-    pub fn git_action_refusal(&self, payload: Option<&Value>) -> Option<Answer> {
-        if self.source_control.attached() {
-            return None;
-        }
-        let cwd = payload
-            .and_then(|payload| payload.get("cwd"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        Some(Answer::Exit(Err(without_bridge(
-            "GitWorkflowService.runStackedAction",
-            cwd,
-        ))))
-    }
-
-    /// `git.preparePullRequestThread`: a checkout a running thread works in is not moved
-    /// (`assertCheckoutIdle`, local mode only), then upstream's `GitWorkflowService` in the bridge
-    /// checks the pull request out, in the checkout or a worktree, and runs the project's setup
-    /// script there for the thread.
-    pub async fn prepare_pull_request_thread(&self, payload: Option<Value>) -> Answer {
+    /// Prepare the local checkout or the pull request's worktree. A running thread's local
+    /// checkout stays in place. The caller starts setup after a worktree is created or moved.
+    pub async fn prepare_pull_request_thread(
+        &self,
+        payload: Option<Value>,
+        worktrees: &worktrees::Worktrees,
+        project: Option<&str>,
+    ) -> (Answer, bool) {
         let method = "git.preparePullRequestThread";
         let operation = "GitWorkflowService.preparePullRequestThread";
-        let Some((cwd, local)) = payload.as_ref().and_then(|payload| {
-            let fields = wire::Fields::of(payload)?;
+        let Some(payload) = payload else {
+            return (defect(method), false);
+        };
+        let Some((cwd, local)) = wire::Fields::of(&payload).and_then(|fields| {
             let mode = fields.string("mode")?;
             let cwd = fields.trimmed_non_empty("cwd")?.to_owned();
             matches!(mode, "local" | "worktree").then(|| (cwd, mode == "local"))
         }) else {
-            return defect(method);
+            return (defect(method), false);
         };
         if local {
             let (db, at) = (self.db.clone(), cwd.clone());
@@ -299,28 +265,24 @@ impl Vcs {
                     .await;
             match idle {
                 Ok(Ok(())) => {}
-                Ok(Err(fail)) => return answer(Err(fail), operation, &cwd),
-                Err(error) => return Answer::Defect(error.to_string()),
+                Ok(Err(fail)) => return (answer(Err(fail), operation, &cwd), false),
+                Err(error) => return (Answer::Defect(error.to_string()), false),
             }
         }
-        self.through_bridge(method, payload, || without_bridge(operation, &cwd))
-            .await
-    }
-
-    async fn through_bridge(
-        &self,
-        method: &str,
-        payload: Option<Value>,
-        without: impl FnOnce() -> Value,
-    ) -> Answer {
-        match self.source_control.rpc(method, payload).await {
-            Some(Ok(Exit::Success(value))) => Answer::Exit(Ok(value)),
-            Some(Ok(Exit::Failure(error))) => Answer::Exit(Err(error)),
-            Some(Ok(Exit::Invalid)) => defect(method),
-            Some(Err(why)) => {
-                Answer::Defect(format!("{method} failed in the provider bridge: {why}"))
-            }
-            None => Answer::Exit(Err(without())),
+        let prepared = self
+            .git_actions
+            .prepare_pull(
+                &payload,
+                &self.source_control,
+                worktrees,
+                &self.settings.current(),
+                project.unwrap_or_default(),
+            )
+            .await;
+        self.after_checkout(&cwd);
+        match prepared {
+            Ok(item) => (Answer::Exit(Ok(item.answer)), item.run_setup),
+            Err(answer) => (answer, false),
         }
     }
 
@@ -443,19 +405,6 @@ fn refusal(operation: &str, cwd: &str, what: &str) -> Value {
         &[(
             "detail",
             format!("tern-server does not read {what} yet.").into(),
-        )],
-    )
-}
-
-/// A Git action without the bridge, which runs it.
-fn without_bridge(operation: &str, cwd: &str) -> Value {
-    git::error(
-        operation,
-        "git",
-        cwd,
-        &[(
-            "detail",
-            "tern-server runs Git actions in the provider bridge, which is not running.".into(),
         )],
     )
 }

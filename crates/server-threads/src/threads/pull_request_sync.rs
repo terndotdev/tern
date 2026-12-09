@@ -550,9 +550,7 @@ impl PullRequestSync {
                     "url": url,
                     "source": "stack",
                 });
-                self.threads
-                    .link_pull_request(&self.source_control, &command)
-                    .await?;
+                self.threads.link_pull_request(&command).await?;
                 linked_this_sweep.insert(dedupe);
             }
         }
@@ -745,11 +743,7 @@ impl PullRequestSync {
                 "url": url,
                 "source": "created",
             });
-            if let Err(error) = self
-                .threads
-                .link_pull_request(&self.source_control, &command)
-                .await
-            {
+            if let Err(error) = self.threads.link_pull_request(&command).await {
                 tracing::warn!(thread_id, %error, "linking a pull request a command created failed");
             }
         }
@@ -813,34 +807,6 @@ impl Threads {
             Answer::Exit(Err(error)) => Err(error.to_string()),
             Answer::Defect(defect) => Err(defect),
         }
-    }
-
-    /// `thread.pull-request.link`, decided with the bridge's source control definitions as the
-    /// agents' link is (`pull_requests`).
-    pub async fn link_pull_request(
-        self: &Arc<Self>,
-        source_control: &Arc<SourceControl>,
-        command: &Value,
-    ) -> Result<(), String> {
-        let Some(link) = super::pull_requests::Link::read(command) else {
-            return Err("a link command that does not decode".to_owned());
-        };
-        let (db, source_control) = (self.db().clone(), source_control.clone());
-        let committed = tokio::task::spawn_blocking(move || {
-            let ask = |request: Value| match source_control
-                .request_blocking("threadPullRequests.link", request)
-            {
-                Some(Ok(answer)) => Ok(answer),
-                Some(Err(error)) => Err(error.to_string()),
-                None => Err("the provider bridge is not running".to_owned()),
-            };
-            db.write(|transaction| super::pull_requests::commit(transaction, &link, &ask))
-        })
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
-        committed?;
-        Ok(())
     }
 }
 

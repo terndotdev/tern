@@ -467,24 +467,6 @@ impl bridge::Handler for Requests {
                         .map_err(joined)?
                         .map_err(failed)
                 }
-                "threads.projection" => {
-                    let thread_id = params["threadId"].as_str().unwrap_or_default().to_owned();
-                    let db = own.db.clone();
-                    tokio::task::spawn_blocking(move || reads::full_projection(&db, &thread_id))
-                        .await
-                        .map_err(joined)?
-                        .map_err(failed)
-                }
-                // A fork ancestor's runs, which the Git actions credit models from
-                // (`getThreadRecords(thread, ["runs"])`); missing for a thread that is not there.
-                "threads.runs" => {
-                    let thread_id = params["threadId"].as_str().unwrap_or_default().to_owned();
-                    let db = own.db.clone();
-                    tokio::task::spawn_blocking(move || reads::thread_runs(&db, &thread_id))
-                        .await
-                        .map_err(joined)?
-                        .map_err(failed)
-                }
                 // What the thread tools read (`bridge/src/mcp.ts`): records with upstream's
                 // filters, run counts, timeline pages, and the active listings. A failed read
                 // carries upstream's tagged store error as the RPC error's data.
@@ -593,28 +575,11 @@ impl bridge::Handler for Requests {
                                 .await,
                         );
                     };
-                    let (db, source_control) = (own.db.clone(), own.source_control.clone());
-                    let method = if link.kind == "thread.pull-request.link" {
-                        "threadPullRequests.link"
-                    } else {
-                        "threadPullRequests.unlink"
-                    };
-                    let committed = tokio::task::spawn_blocking(move || {
-                        let ask = |request: Value| match source_control
-                            .request_blocking(method, request)
-                        {
-                            Some(Ok(answer)) => Ok(answer),
-                            Some(Err(error)) => Err(error.to_string()),
-                            None => Err("the provider bridge is not running".to_owned()),
-                        };
-                        db.write(|transaction| {
-                            threads::pull_requests::commit(transaction, &link, &ask)
-                        })
-                    })
-                    .await
-                    .map_err(joined)?
-                    .map_err(|error| failed(error.to_string()))?
-                    .map_err(failed)?;
+                    let committed = own
+                        .threads
+                        .apply_pull_request_link(link)
+                        .await
+                        .map_err(failed)?;
                     Ok(json!({ "sequence": committed }))
                 }
                 "threads.worktree" => {
@@ -682,7 +647,6 @@ impl bridge::Handler for Requests {
                     }
                     Ok(Value::Null)
                 }
-                "workspace.runScript" => run_workspace_script(&own, params).await,
                 // A Git action or branch rename the bridge prepared for Claude or Codex.
                 "textGeneration.run" => {
                     let operation = params["operation"].as_str().unwrap_or_default();

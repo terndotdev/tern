@@ -67,6 +67,45 @@ impl Worktrees {
         base_ref_name: &str,
         settings: &Value,
     ) -> Result<String> {
+        self.add_branch(
+            project_id,
+            cwd,
+            start_ref,
+            (new_branch, false),
+            base_ref_name,
+            settings,
+        )
+        .await
+    }
+
+    /// Check out an already materialized PR branch, preserving it on a failed worktree add.
+    pub(crate) async fn add_pull_request(
+        &self,
+        project_id: &str,
+        cwd: &str,
+        branch: &str,
+        settings: &Value,
+    ) -> Result<String> {
+        self.add_branch(
+            project_id,
+            cwd,
+            &format!("refs/heads/{branch}"),
+            (branch, true),
+            "",
+            settings,
+        )
+        .await
+    }
+
+    async fn add_branch(
+        &self,
+        project_id: &str,
+        cwd: &str,
+        start_ref: &str,
+        (new_branch, exists): (&str, bool),
+        base_ref_name: &str,
+        settings: &Value,
+    ) -> Result<String> {
         const OPERATION: &str = "GitVcsDriver.createWorktree";
         for name in [start_ref, new_branch] {
             if name != "-" && name.starts_with('-') {
@@ -86,7 +125,9 @@ impl Worktrees {
         // Read before the branch exists, so a missing pattern file leaves nothing behind.
         let sparse = self.sparse_patterns(cwd, start_ref).await?;
 
-        self.create_branch_at(cwd, new_branch, start_ref).await?;
+        if !exists {
+            self.create_branch_at(cwd, new_branch, start_ref).await?;
+        }
         let (workers, base) = tokio::join!(self.config_value(cwd, "checkout.workers"), async {
             match base_ref_name.is_empty() {
                 true => Ok(None),
@@ -101,7 +142,7 @@ impl Worktrees {
         {
             // Its branch goes too. A failed hook keeps its worktree, as Git does and upstream keeps
             // it, and Git then refuses to delete the branch checked out there.
-            if let Err(cleanup) = self.delete_branch(cwd, new_branch, true).await {
+            if !exists && let Err(cleanup) = self.delete_branch(cwd, new_branch, true).await {
                 tracing::warn!(error = %cleanup.message, "could not clean up a failed worktree or its branch");
             }
             return Err(error);

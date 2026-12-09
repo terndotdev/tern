@@ -167,6 +167,11 @@ fn workspace(root: &Path) {
 
 fn repository_with_commit(repository: &Path) {
     harness::repository(repository);
+    git(repository, &["config", "--local", "user.name", "tern"]);
+    git(
+        repository,
+        &["config", "--local", "user.email", "tern@example.invalid"],
+    );
     std::fs::write(repository.join("README.md"), "tern\n").unwrap();
     git(repository, &["add", "."]);
     git(repository, &["commit", "-qm", "first"]);

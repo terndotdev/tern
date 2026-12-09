@@ -64,7 +64,7 @@ import {
 import { textGenerationMethods } from "./textGeneration.ts";
 import * as Providers from "./providers.ts";
 import * as Devices from "./devices.ts";
-import { makeSourceControlRuntime, sourceControlMethods, sourceControlStreams } from "./sourceControl.ts";
+import { makeSourceControlRuntime, sourceControlMethods } from "./sourceControl.ts";
 import * as Mcp from "./mcp.ts";
 import * as Antigravity from "./antigravitySessions.ts";
 import { ErrorCode, Peer, PROTOCOL_VERSION, RpcError } from "./protocol.ts";
@@ -556,23 +556,8 @@ const main = async () => {
         case "rpc.subscribe": {
           const streamId = String(fields.streamId);
           const controller = new AbortController();
-          // A Git action runs in the source control runtime, the rest in the main one.
-          const inSourceControl = sourceControlStreams[String(fields.method)] !== undefined;
-          if (inSourceControl && sourceControl === undefined) {
-            throw new RpcError(ErrorCode.internal, "initialize first");
-          }
-          const runIn = <A>(effect: Effect.Effect<A, unknown, any>, abort?: AbortSignal) =>
-            inSourceControl
-              ? sourceControl!
-                  .get()
-                  .runPromiseExit(effect, { signal: abort })
-                  .then((exit) => {
-                    if (Exit.isSuccess(exit)) return exit.value;
-                    throw toRpcError(exit.cause);
-                  })
-              : run(effect, abort);
           // The payload is checked before the answer; the stream then runs on its own.
-          const stream = await runIn(
+          const stream = await run(
             Providers.subscribe(
               fields,
               (item) => peer.notify("rpc.item", { streamId, item }),
@@ -580,12 +565,11 @@ const main = async () => {
                 subscriptions.delete(streamId);
                 peer.notify("rpc.end", { streamId, ...(exit as object) });
               },
-              ...(inSourceControl ? [sourceControlStreams] : []),
             ),
             signal,
           );
           subscriptions.set(streamId, controller);
-          void runIn(stream, controller.signal).catch(() => undefined);
+          void run(stream, controller.signal).catch(() => undefined);
           return null;
         }
         case "provider.list":

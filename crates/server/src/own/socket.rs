@@ -392,16 +392,17 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 Some((acks, received)),
                 |socket, id, acks| async move {
                     let acks = acks.expect("a stream has acks");
-                    if let Some(input) = input
-                        .as_ref()
-                        .filter(|input| socket.own.vcs.runs_git_action(input))
-                    {
-                        return stream_git_action(&socket, &id, input, acks).await;
+                    match input {
+                        Some(input) => stream_git_action(&socket, &id, &input, acks).await,
+                        None => {
+                            socket
+                                .finish_defect(
+                                    &id,
+                                    "git.runStackedAction payload does not match its schema",
+                                )
+                                .await
+                        }
                     }
-                    if let Some(refused) = socket.own.vcs.git_action_refusal(input.as_ref()) {
-                        return socket.finish_answer(&id, refused).await;
-                    }
-                    stream_provider(&socket, &id, "git.runStackedAction", input, acks).await;
                 },
             )
             .await;
@@ -410,7 +411,33 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             start(socket, id, None, |socket, id, _| async move {
-                let answer = socket.own.vcs.prepare_pull_request_thread(input).await;
+                let project = match input.as_ref() {
+                    Some(input) => git_action_project(&socket.own, input).await,
+                    None => None,
+                };
+                let (answer, setup) = socket
+                    .own
+                    .vcs
+                    .prepare_pull_request_thread(
+                        input.clone(),
+                        socket.own.threads.worktrees(),
+                        project.as_deref(),
+                    )
+                    .await;
+                if setup
+                    && let (Some(input), threads::Answer::Exit(Ok(prepared))) = (input, &answer)
+                    && let Err(error) = super::run_workspace_script(
+                        &socket.own,
+                        json!({
+                            "threadId": input["threadId"],
+                            "projectCwd": input["cwd"],
+                            "worktreePath": prepared["worktreePath"],
+                        }),
+                    )
+                    .await
+                {
+                    tracing::warn!(code = error.code, "pull request worktree setup failed");
+                }
                 socket.finish_answer(&id, answer).await;
             })
             .await;
@@ -741,6 +768,35 @@ where
     );
 }
 
+async fn git_action_project(own: &Own, input: &Value) -> Option<String> {
+    if own.settings.current()["projectSettingsOverrides"]
+        .as_object()
+        .is_none_or(|projects| projects.is_empty())
+    {
+        return None;
+    }
+    let db = own.db.clone();
+    let field = |key: &str| {
+        input[key]
+            .as_str()
+            .map(tern_server_files::wire::js_trim)
+            .map(str::to_owned)
+    };
+    let cwd = field("cwd").unwrap_or_default();
+    let project = field("projectId");
+    let thread = field("threadId");
+    tokio::task::spawn_blocking(move || {
+        thread
+            .as_deref()
+            .and_then(|id| super::thread_project(&db, id).ok().flatten())
+            .or(project)
+            .or_else(|| super::project_at(&db, &cwd).ok().flatten())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 async fn stream_git_action(
     socket: &Socket,
     id: &RequestKey,
@@ -761,33 +817,7 @@ async fn stream_git_action(
                 .map(tern_server_files::wire::js_trim)
         })
         .flatten();
-        let project = if settings["projectSettingsOverrides"]
-            .as_object()
-            .is_some_and(|projects| !projects.is_empty())
-        {
-            let db = own.db.clone();
-            let field = |key: &str| {
-                input[key]
-                    .as_str()
-                    .map(tern_server_files::wire::js_trim)
-                    .map(str::to_owned)
-            };
-            let cwd = field("cwd").unwrap_or_default();
-            let project = field("projectId");
-            let thread = field("threadId");
-            tokio::task::spawn_blocking(move || {
-                thread
-                    .as_deref()
-                    .and_then(|id| super::thread_project(&db, id).ok().flatten())
-                    .or(project)
-                    .or_else(|| super::project_at(&db, &cwd).ok().flatten())
-            })
-            .await
-            .ok()
-            .flatten()
-        } else {
-            None
-        };
+        let project = git_action_project(own, input).await;
         let pull_context = if let Some(thread) = pr_thread {
             let (db, thread, settings) = (own.db.clone(), thread.to_owned(), settings.clone());
             tokio::task::spawn_blocking(move || turns::pull_context(&db, &thread, &settings))
@@ -827,11 +857,7 @@ async fn stream_git_action(
                 "url": url,
                 "source": "created",
             });
-            if let Err(error) = own
-                .threads
-                .link_pull_request(&own.source_control, &command)
-                .await
-            {
+            if let Err(error) = own.threads.link_pull_request(&command).await {
                 tracing::warn!(thread, %error, "linking the pull request from a Git action failed");
             }
         }

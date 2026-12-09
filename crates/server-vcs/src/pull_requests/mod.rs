@@ -52,6 +52,23 @@ impl Key {
     }
 }
 
+/// The repository a thread recorded before storing a list of pull requests.
+pub fn legacy_key(link: &Value) -> Option<Key> {
+    let number = link["number"].as_u64()?;
+    let url = link["url"].as_str()?;
+    if let Some((key, _)) = shell::parse_pull_request_url(url)
+        && key.number == number
+    {
+        return Some(key);
+    }
+    let url = url::Url::parse(url).ok();
+    let host = url
+        .as_ref()
+        .and_then(url::Url::host_str)
+        .unwrap_or("unknown");
+    Some(normalize_key(host, link["repository"].as_str()?, number))
+}
+
 /// `visibleThreadPullRequests`: a dismissed stack layer is a tombstone, not a link.
 pub fn visible(link: &Value) -> bool {
     link.get("source").and_then(Value::as_str) != Some("stack-dismissed")

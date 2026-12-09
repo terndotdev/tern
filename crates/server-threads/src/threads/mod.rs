@@ -1275,6 +1275,10 @@ impl Threads {
         )
     }
 
+    pub fn worktrees(&self) -> &tern_server_vcs::worktrees::Worktrees {
+        &self.worktrees
+    }
+
     pub fn db(&self) -> &Arc<Database> {
         &self.db
     }
