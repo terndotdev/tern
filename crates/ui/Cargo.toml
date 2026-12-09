@@ -18,5 +18,9 @@ tern-l10n.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = "0.3"
 
+[dev-dependencies]
+# The tests draw views in a test window.
+gpui-kit = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

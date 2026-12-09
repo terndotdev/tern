@@ -1264,7 +1264,7 @@ impl Render for Workspace {
                     canvas(
                         move |bounds, _, cx| {
                             if area.replace(bounds).size != bounds.size {
-                                cx.notify(workspace);
+                                tern_ui::redraw::after_frame(workspace, cx);
                             }
                         },
                         |_, _, _, _| {},
