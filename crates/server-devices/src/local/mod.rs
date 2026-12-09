@@ -4,7 +4,7 @@
 mod agent;
 pub(crate) mod android;
 mod hub;
-mod ios;
+pub(crate) mod ios;
 pub(crate) mod tools;
 
 use std::path::Path;
@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use self::android::{Android, AndroidSdk};
 use self::hub::Hub;
-use self::ios::Ios;
+use self::ios::{Helpers, Ios};
 use crate::host::{
     Detail, DeviceHost, DeviceTool, HostKind, HostSummary, HostTask, Inventory, unavailable,
 };
@@ -24,17 +24,25 @@ use crate::hub::HubReady;
 use crate::process::Processes;
 use crate::{AgentBinding, Device, DevicePlatform, HostStatus, LOCAL_HOST_ID, Session};
 
+/// What a running hub's platforms run their commands with.
+pub(super) struct Commands {
+    pub processes: Arc<Processes>,
+    /// The Node that runs the hub, for serve-sim's own CLI.
+    pub node: String,
+    pub helpers: Helpers,
+}
+
 trait LocalPlatform: Send + Sync {
-    fn detail<'a>(&'a self, commands: &'a Processes, device: &'a Device) -> HostTask<'a, Detail>;
+    fn detail<'a>(&'a self, commands: &'a Commands, device: &'a Device) -> HostTask<'a, Detail>;
     fn action<'a>(
         &'a self,
-        commands: &'a Processes,
+        commands: &'a Commands,
         device: &'a Device,
         input: &'a Value,
     ) -> HostTask<'a, ()>;
     fn prepare_open<'a>(
         &'a self,
-        _commands: &'a Processes,
+        _commands: &'a Commands,
         _device: &'a Device,
     ) -> HostTask<'a, ()> {
         Box::pin(async { Ok(()) })
@@ -94,7 +102,7 @@ impl DeviceHost for LocalHost {
             label: "This machine".into(),
             kind: HostKind::Local,
             platforms: vec![
-                self.ios.availability(),
+                self.ios.availability(&self.hub.processes),
                 AndroidSdk::discover(&self.hub.processes).availability(),
             ],
             hub_installed: self.hub.tools.installed(DeviceTool::Hub),

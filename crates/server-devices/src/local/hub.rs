@@ -22,6 +22,8 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use url::Url;
 
+use super::Commands;
+use super::ios::{Helpers, Ios};
 use super::{android::AndroidSdk, tools::Tools};
 use crate::HostStatus;
 use crate::host::{DeviceTool, HostResult};
@@ -46,8 +48,10 @@ struct Running {
     _readers: OutputReaders,
     endpoint: HubEndpoint,
     operations: Arc<HubOperations>,
-    commands: Arc<Processes>,
+    commands: Arc<Commands>,
     sdk: AndroidSdk,
+    /// Whether this Mac could run iOS Simulators when the hub started.
+    ios: bool,
     stamp: Option<SystemTime>,
     extra_args: Option<OsString>,
     started: Instant,
@@ -104,14 +108,15 @@ impl Hub {
     ) -> HostResult<()> {
         let mut current = self.current.lock().await;
         let sdk = AndroidSdk::discover(&self.processes);
+        let ios = Ios.available(&self.processes);
         let stamp = emulator_stamp(&sdk);
-        if !sdk.adb {
-            let reason = sdk.availability().reason.unwrap_or_default();
-            return Err(super::hub_error(&reason));
+        if !sdk.adb && !ios {
+            return Err(super::hub_error(&unavailable_reason(&self.processes, &sdk)));
         }
         if let Some(active) = current.as_mut()
             && active.alive()
             && active.sdk == sdk
+            && active.ios == ios
             && active.stamp == stamp
         {
             return Ok(());
@@ -129,6 +134,7 @@ impl Hub {
         if let Some(active) = current.as_mut()
             && active.alive()
             && active.sdk == sdk
+            && active.ios == ios
             && active.extra_args == args
         {
             active.stamp = stamp;
@@ -168,7 +174,7 @@ impl Hub {
         // Unique across explicit replacements, including a stop followed by a new enable.
         let generation = next_generation();
         let running = self
-            .launch(&node, &entry, sdk, env, generation)
+            .launch(&node, &entry, sdk, ios, env, generation)
             .await
             .map_err(|_| {
                 super::hub_error("Device support failed during starting the device hub.")
@@ -201,7 +207,7 @@ impl Hub {
         active.alive().then(|| active.endpoint.clone())
     }
 
-    pub async fn operations(&self) -> HostResult<(Arc<HubOperations>, Arc<Processes>)> {
+    pub async fn operations(&self) -> HostResult<(Arc<HubOperations>, Arc<Commands>)> {
         let mut current = self.current.lock().await;
         if let Some(active) = current.as_mut()
             && active.alive()
@@ -218,10 +224,11 @@ impl Hub {
         node: &Path,
         entry: &Path,
         sdk: AndroidSdk,
+        ios: bool,
         mut processes: Processes,
         generation: u64,
     ) -> io::Result<Running> {
-        self.reap_stale();
+        self.reap_stale().await;
         let hub_state = self.state.join("hub");
         private_dir(&hub_state)?;
         processes.env.insert(
@@ -232,7 +239,7 @@ impl Hub {
         let port = reserve.local_addr()?.port();
         drop(reserve);
         let port_arg = port.to_string();
-        let args = [
+        let mut args = vec![
             entry.as_os_str(),
             OsStr::new("--port"),
             OsStr::new(&port_arg),
@@ -241,9 +248,11 @@ impl Hub {
             OsStr::new("--require-token"),
             OsStr::new("--hide-sidebar"),
             OsStr::new("--hide-boot-device"),
-            OsStr::new("--platform"),
-            OsStr::new("android"),
         ];
+        // Only a Mac can list Apple simulators; elsewhere the hub's attempt surfaces as an error.
+        if !cfg!(target_os = "macos") {
+            args.extend([OsStr::new("--platform"), OsStr::new("android")]);
+        }
         let mut process = processes.start(node.as_os_str(), &args)?;
         self.record_process(&process, port, entry);
         let (tell, mut token) = watch::channel(None);
@@ -302,17 +311,22 @@ impl Hub {
         let extra_args = processes
             .get("EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS")
             .map(OsStr::to_os_string);
-        let commands = Arc::new(processes);
+        let processes = Arc::new(processes);
         let operations = Arc::new(HubOperations::new(
             "local".into(),
             endpoint.clone(),
-            commands.clone(),
+            processes.clone(),
             Discovery {
-                ios: false,
+                ios,
                 android: sdk.adb,
                 avds: sdk.emulator,
             },
         ));
+        let commands = Arc::new(Commands {
+            processes,
+            node: node.to_string_lossy().into_owned(),
+            helpers: Helpers::beside(entry),
+        });
         Ok(Running {
             process,
             _readers: readers,
@@ -320,6 +334,7 @@ impl Hub {
             operations,
             commands,
             sdk,
+            ios,
             stamp,
             extra_args,
             started: Instant::now(),
@@ -363,12 +378,13 @@ impl Hub {
                 return;
             }
             let sdk = AndroidSdk::discover(&hub.processes);
-            if !sdk.adb {
+            let ios = Ios.available(&hub.processes);
+            if !sdk.adb && !ios {
                 continue;
             }
             let (_, base) = hub.processes.node_and_tools_path();
             let env = sdk.hub_env(&base).await;
-            if let Ok(running) = hub.launch(&node, &entry, sdk, env, generation).await {
+            if let Ok(running) = hub.launch(&node, &entry, sdk, ios, env, generation).await {
                 *current = Some(running);
                 hub.running.store(true, Ordering::Relaxed);
             }
@@ -401,7 +417,7 @@ impl Hub {
         })();
     }
 
-    fn reap_stale(&self) {
+    async fn reap_stale(&self) {
         let file = self.record_path();
         let record = fs::read(&file)
             .ok()
@@ -417,10 +433,24 @@ impl Hub {
                         .all(|component| matches!(component, std::path::Component::Normal(_)))
                 })
         {
-            reap(&record);
+            reap(&record).await;
         }
         let _ = fs::remove_file(file);
     }
+}
+
+/// Why neither platform can run here: both reasons on a Mac, Android's elsewhere.
+fn unavailable_reason(processes: &Processes, sdk: &AndroidSdk) -> String {
+    let android = sdk.availability().reason.unwrap_or_default();
+    if !cfg!(target_os = "macos") {
+        return android;
+    }
+    let ios = Ios.availability(processes).reason.unwrap_or_default();
+    [ios, android]
+        .into_iter()
+        .filter(|reason| !reason.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn next_generation() -> u64 {
@@ -486,7 +516,7 @@ async fn read_output(mut input: impl AsyncRead + Unpin, token: watch::Sender<Opt
 }
 
 #[cfg(target_os = "linux")]
-fn reap(record: &Record) {
+async fn reap(record: &Record) {
     use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
     use std::os::unix::ffi::OsStrExt;
     let Some(pid) = i32::try_from(record.pid).ok().and_then(Pid::from_raw) else {
@@ -518,5 +548,43 @@ fn reap(record: &Record) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn reap(_: &Record) {}
+/// macOS has no /proc; `ps` shows the command line, as upstream reads it.
+#[cfg(target_os = "macos")]
+async fn reap(record: &Record) {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    let Ok(pid) = i32::try_from(record.pid) else {
+        return;
+    };
+    if pid <= 0 || record.pid == std::process::id() || record.port == 0 {
+        return;
+    }
+    let Some(entry) = record.entry_path.to_str() else {
+        return;
+    };
+    let mut ps = tokio::process::Command::new("/bin/ps");
+    ps.args(["-o", "command=", "-p", &record.pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), ps.output()).await else {
+        return;
+    };
+    let command = String::from_utf8_lossy(&output.stdout);
+    if output.status.success() && hub_command(&command, entry, record.port) {
+        let _ = kill(Pid::from_raw(pid), Signal::SIGTERM);
+    }
+}
+
+/// Whether `command`, as `ps` prints it, is the hub this server recorded.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) fn hub_command(command: &str, entry: &str, port: u16) -> bool {
+    let command = command.trim();
+    command.contains(&format!(" {entry} "))
+        && command.contains(&format!(" --port {port} "))
+        && command.contains(" --host 127.0.0.1 ")
+        && command.contains(" --require-token")
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+async fn reap(_: &Record) {}

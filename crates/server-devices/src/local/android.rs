@@ -8,7 +8,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use super::LocalPlatform;
+use super::{Commands, LocalPlatform};
 use crate::host::{Detail, HostResult, HostTask, PlatformAvailability, operation};
 use crate::hub::{HubCommands, ProcessLimits};
 use crate::process::{Processes, executable};
@@ -187,21 +187,22 @@ fn emulator_name() -> &'static str {
 pub(super) struct Android;
 
 impl LocalPlatform for Android {
-    fn detail<'a>(&'a self, commands: &'a Processes, device: &'a Device) -> HostTask<'a, Detail> {
-        Box::pin(async move { Ok(read_detail(commands, &device.id).await) })
+    fn detail<'a>(&'a self, commands: &'a Commands, device: &'a Device) -> HostTask<'a, Detail> {
+        Box::pin(async move { Ok(read_detail(&*commands.processes, &device.id).await) })
     }
 
     fn action<'a>(
         &'a self,
-        commands: &'a Processes,
+        commands: &'a Commands,
         device: &'a Device,
         input: &'a Value,
     ) -> HostTask<'a, ()> {
-        Box::pin(action(commands, &device.id, input))
+        Box::pin(action(&*commands.processes, &device.id, input))
     }
 
-    fn prepare_open<'a>(&'a self, commands: &'a Processes, device: &'a Device) -> HostTask<'a, ()> {
+    fn prepare_open<'a>(&'a self, commands: &'a Commands, device: &'a Device) -> HostTask<'a, ()> {
         Box::pin(async move {
+            let commands = &commands.processes;
             if device.physical {
                 return Ok(());
             }

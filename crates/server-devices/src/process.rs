@@ -162,6 +162,20 @@ impl HubCommands for Processes {
             self.capture(OsStr::new(program), &args, limits).await
         })
     }
+
+    fn run_with_input<'a>(
+        &'a self,
+        program: &'a str,
+        args: &'a [&'a str],
+        input: &'a [u8],
+        limits: ProcessLimits,
+    ) -> BoxFuture<'a, io::Result<ProcessOutput>> {
+        Box::pin(async move {
+            let args: Vec<_> = args.iter().map(OsStr::new).collect();
+            self.capture_with_input(OsStr::new(program), &args, limits, Some(input))
+                .await
+        })
+    }
 }
 
 pub(super) fn executable(path: &Path) -> bool {
