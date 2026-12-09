@@ -616,9 +616,9 @@ impl Threads {
             }
         }));
         let weak = Arc::downgrade(&threads);
-        turns.set_continuation_handler(Box::new(move |params| {
+        turns.set_continuation_handler(Box::new(move |params, guard| {
             if let Some(threads) = weak.upgrade() {
-                threads.offer_continuation(params);
+                threads.offer_continuation(params, guard);
             }
         }));
         let weak = Arc::downgrade(&threads);

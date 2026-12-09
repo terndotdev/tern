@@ -13,10 +13,15 @@ tier = "feature"
 
 [dependencies]
 base64.workspace = true
+bytes.workspace = true
 futures-util.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 jiff.workspace = true
-nix = { version = "0.32", default-features = false, features = ["signal"] }
+nix = { version = "0.32", default-features = false, features = ["fs", "signal"] }
 regex = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
 tern-server-bridge.workspace = true
@@ -24,9 +29,11 @@ tern-server-provider.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "process", "rt-multi-thread"] }
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread", "test-util"] }
 
 [lints]

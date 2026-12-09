@@ -5,7 +5,13 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 
+use super::deferred::DetachedTools;
+use super::finalize::TurnEnd;
+use super::subagents::{Carryover, FinalTranscript, SubagentKey, Subagents, TurnSubagents};
+use super::wakes::Wakes;
+use crate::adapter::flavor::McpToolExposure;
 use crate::model::{AcpAgentTerminalState, AcpToolCallState, AcpUnreadToolCalls};
 use crate::policy::AcpClientPolicyGrants;
 use crate::rpc::AcpError;
@@ -135,6 +141,45 @@ pub(crate) struct ActiveTurn {
     pub app_context_committed_sequence: HashMap<String, u64>,
     /// `completed`: set when the turn finalized.
     pub completed: watch::Sender<bool>,
+    /// `subagents`, `subagentsBySessionId` and `pendingSubagentNotifications`.
+    pub subagents: TurnSubagents,
+    /// How the prompt ended, for a turn its background work holds open.
+    pub prompt_settled_status: Option<TurnEnd>,
+    /// `backgroundFinalizeGeneration`: a deferred finalize armed before the last change is
+    /// stale.
+    pub background_finalize_generation: u64,
+    /// `replyOpen`: the agent is still writing a reply after the prompt ended.
+    pub reply_open: bool,
+    /// `lastProgressAt`: when the agent last showed it was working.
+    pub last_progress_at: Instant,
+    /// `unawaitedToolCallIds`: outliving tools the agent chose not to wait for.
+    pub unawaited_tool_call_ids: HashSet<String>,
+    /// `promptWireSettled`: the agent answered the prompt.
+    pub prompt_wire_settled: bool,
+    /// `promptUsage`: the prompts' `usage`, summed, for a flavor that reports it per turn.
+    pub prompt_usage: Option<Value>,
+    /// `appContextOffered`: what the prompts in flight offer of the app context, over what was
+    /// delivered.
+    pub app_context_offered: Option<HashMap<String, String>>,
+    /// `appContextSequence`: counts the prompts that offered app context.
+    pub app_context_sequence: u64,
+    /// `foregroundIdle`: lets the open prompt's answer go, so a steer's prompt goes out.
+    pub release: watch::Sender<bool>,
+    /// `outcomeResumed`: the turn already resent its prompt after a hidden failure.
+    pub outcome_resumed: bool,
+    /// Which watchdog watches the prompt: a steer's replaces the one before.
+    pub watchdog_epoch: u64,
+    /// `providerRetry`: the provider is retrying after a failure.
+    pub provider_retry: Option<ProviderRetry>,
+}
+
+/// `providerRetry`: a failure the turn goes on after, and how often.
+#[derive(Debug, Clone)]
+pub(crate) struct ProviderRetry {
+    pub failure: Value,
+    pub retry: Value,
+    pub started_at: String,
+    pub item_ordinal: i64,
 }
 
 impl ActiveTurn {
@@ -194,6 +239,7 @@ pub(crate) struct InstructionState {
     pub interaction_mode: String,
     pub has_t3_mcp: bool,
     pub has_device_tools: bool,
+    pub tool_exposure: Option<McpToolExposure>,
 }
 
 /// `SnapshotMessageState`: the transcript `readThreadSnapshot` returns.
@@ -235,12 +281,23 @@ pub(crate) struct NativeBuild {
     pub options: Vec<(String, String)>,
 }
 
+/// A replacement runtime that is starting (`startReplacementAcpRuntime`'s candidate): its
+/// session updates wait until it is committed, and its end before then fails the replacement.
+pub(crate) struct Candidate {
+    pub generation: u64,
+    pub staged: Vec<Value>,
+    pub terminated: Option<AcpError>,
+}
+
 /// Everything a session keeps.
 pub(crate) struct State {
     pub item_identity_version: Option<u8>,
     pub runtime: Option<AcpRuntime>,
     /// `runtimeCallbackGeneration`: callbacks of an older runtime are ignored.
     pub generation: u64,
+    /// `runtimeCallbackGenerationCounter`: the last generation handed out.
+    pub generations: u64,
+    pub candidate: Option<Candidate>,
     pub runtime_restart_required: bool,
     pub provider_session: Map<String, Value>,
     pub active_turn: Option<ActiveTurn>,
@@ -282,12 +339,41 @@ pub(crate) struct State {
     pub pending_late_setup: Option<StartResult>,
     pub next_serial: u64,
     pub closed: bool,
+    /// Every subagent the agent started that a turn or the carryover still names.
+    pub subagents: Subagents,
+    /// `carryoverSubagents`.
+    pub carryover: Option<Carryover>,
+    /// `trailingTranscriptDrains`: subagents whose closing reply is still read.
+    pub trailing_transcript_drains: HashSet<SubagentKey>,
+    /// Last reads of subagents' transcripts, made off the lock before a change that may end
+    /// them (`Session::read_final_transcript_keys`).
+    pub final_transcripts: HashMap<SubagentKey, FinalTranscript>,
+    /// Files tool calls name, read off the lock before an update (`Session::read_update`).
+    pub tool_call_files: HashMap<String, Option<String>>,
+    /// `executedModel` of a session, read off the lock before its turn may end
+    /// (`Session::read_turn_end`).
+    pub executed_model: Option<(String, Option<String>)>,
+    /// `detachedUnawaitedTools`: outliving tools a completed turn did not wait for, with the
+    /// turn that shows them.
+    pub detached_tools: DetachedTools,
+    /// `wakeBuffer`, `continuationRequested`, `continuationGeneration`, `lastTurnRoute`,
+    /// `agentRequests` and `turnAttached`.
+    pub wakes: Wakes,
+    /// `openAgentRequests`: the running agent's requests not answered yet, which pause the
+    /// prompt's inactivity watchdog.
+    pub open_agent_requests: HashSet<String>,
     /// The pipes the next runtimes run on instead of a process, in tests.
     #[cfg(test)]
     pub test_pipes: Vec<(tokio::io::DuplexStream, tokio::io::DuplexStream)>,
 }
 
 impl State {
+    /// `allocateRuntimeCallbackGeneration`.
+    pub(crate) fn allocate_generation(&mut self) -> u64 {
+        self.generations += 1;
+        self.generations
+    }
+
     pub(crate) fn serial(&mut self) -> u64 {
         self.next_serial += 1;
         self.next_serial

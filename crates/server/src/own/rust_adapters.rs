@@ -1,0 +1,166 @@
+//! The provider registry the turns run on: the bridge's adapter for every driver, the Rust ACP
+//! adapter for `acpRegistry` and `antigravity` (step 18k), and the Rust adapters
+//! `TERN_RUST_ADAPTERS` names in place of the bridge's for their driver's row (none yet).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+
+use serde_json::Value;
+use tern_server_acp::adapter::{AcpAdapter, AcpHost, Drivers, SelfInvocation};
+use tern_server_provider::mcp_sessions::{McpSessionConfig, McpSessions};
+use tern_server_provider::registry::BUILT_IN_DRIVERS;
+use tern_server_provider::{EventSink, ProviderAdapter, Registry};
+
+use super::antigravity::{BridgeRegistry, RegistryAntigravity};
+use super::{Own, bridge};
+
+/// The registry for `bridge`, started with `command`, whose adapter is `bridge_adapter`.
+pub(super) fn registry(
+    own: &Arc<Own>,
+    command: &bridge::Command,
+    bridge: &Arc<bridge::Bridge>,
+    bridge_adapter: Arc<dyn ProviderAdapter>,
+    sink: EventSink,
+) -> Registry {
+    // The ACP adapter hands the `acpRegistry` instances it does not run (registry agents and the
+    // agents upstream gives a flavor) to the bridge's until step 18p.
+    let acp: Arc<dyn ProviderAdapter> = AcpAdapter::new(
+        acp_host(own, command, bridge),
+        bridge_adapter.clone(),
+        sink,
+        ACP_DRIVERS,
+    );
+    routes(bridge_adapter, acp)
+}
+
+/// The bridge's adapter for every built-in driver, but the rows the ACP adapter takes.
+fn routes(bridge_adapter: Arc<dyn ProviderAdapter>, acp: Arc<dyn ProviderAdapter>) -> Registry {
+    let registry = BUILT_IN_DRIVERS
+        .into_iter()
+        .fold(Registry::new(bridge_adapter.clone()), |registry, driver| {
+            registry.route(driver, bridge_adapter.clone())
+        });
+    ACP_ROWS
+        .into_iter()
+        .fold(registry, |registry, row| registry.route(row, acp.clone()))
+}
+
+/// What the Rust ACP adapter runs: the generic path of `acpRegistry` and Antigravity.
+const ACP_DRIVERS: Drivers = Drivers {
+    acp_registry: true,
+    antigravity: true,
+};
+
+/// The registry rows the ACP adapter takes.
+const ACP_ROWS: [&str; 2] = ["acpRegistry", "antigravity"];
+
+fn acp_host(own: &Arc<Own>, command: &bridge::Command, bridge: &Arc<bridge::Bridge>) -> AcpHost {
+    let settings = Arc::downgrade(&own.settings);
+    let attachments_dir = own.assets.attachments_dir().to_owned();
+    AcpHost {
+        instance: Arc::new(move |instance_id| {
+            let settings = settings.upgrade()?;
+            let current = settings.for_bridge(&settings.current());
+            current["providerInstances"]
+                .get(instance_id)
+                .filter(|entry| !entry.is_null())
+                .cloned()
+        }),
+        environment: bridge_environment(command),
+        // Agents reach the thread's MCP server through `tern-server acp-mcp-bridge`.
+        invocation: SelfInvocation {
+            command: own.server_program().display().to_string(),
+            entrypoint: None,
+        },
+        mcp: Arc::new(ThreadMcp {
+            mcp: Arc::downgrade(&own.turns.mcp),
+        }),
+        resolve_attachment_path: Arc::new(move |attachment: &Value| {
+            super::assets::names::resolve(&attachments_dir, attachment)
+        }),
+        attachments_dir: own.assets.attachments_dir().into(),
+        server_version: crate::store::baseline::SERVER_VERSION.to_owned(),
+        antigravity: Arc::new(RegistryAntigravity::new(
+            Arc::new(BridgeRegistry(bridge.clone())),
+            own.antigravity_leases.clone(),
+            {
+                let providers = Arc::downgrade(&own.providers);
+                Arc::new(move || {
+                    providers
+                        .upgrade()
+                        .map_or(Value::Null, |providers| providers.current())
+                })
+            },
+        )),
+    }
+}
+
+/// The environment the bridge runs with, which the agents it starts inherit.
+fn bridge_environment(command: &bridge::Command) -> HashMap<String, String> {
+    let mut environment: HashMap<String, String> = if command.clear_env {
+        HashMap::new()
+    } else {
+        std::env::vars().collect()
+    };
+    for (key, value) in &command.env {
+        environment.insert(
+            key.to_string_lossy().into_owned(),
+            value.to_string_lossy().into_owned(),
+        );
+    }
+    environment
+}
+
+/// The threads' MCP sessions, as `Mcp::prepare` left them.
+struct ThreadMcp {
+    mcp: Weak<super::mcp::Mcp>,
+}
+
+impl McpSessions for ThreadMcp {
+    fn read(&self, thread_id: &str) -> Option<McpSessionConfig> {
+        let session = self.mcp.upgrade()?.session(thread_id)?;
+        Some(McpSessionConfig {
+            thread_id: session.thread_id,
+            endpoint: session.endpoint,
+            authorization_header: session.authorization_header,
+            capabilities: session.capabilities,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tern_server_provider::adapter::{Answer, SessionRuntime};
+
+    use super::*;
+
+    struct Named(&'static str);
+
+    impl ProviderAdapter for Named {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+        fn capabilities(&self, _: &str) -> Answer {
+            Box::pin(async { Ok(Value::Null) })
+        }
+        fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
+            Box::pin(async { Ok(Value::Null) })
+        }
+        fn try_handle_prompt_command(&self, _: Value) -> Answer {
+            Box::pin(async { Ok(Value::Null) })
+        }
+        fn open_session(&self, _: &str, _: Value) -> Answer<Arc<dyn SessionRuntime>> {
+            Box::pin(async { Err(tern_server_provider::AdapterError::Closed) })
+        }
+    }
+
+    #[test]
+    fn acp_registry_and_antigravity_run_on_the_acp_adapter_and_the_rest_on_the_bridge() {
+        let registry = routes(Arc::new(Named("bridge")), Arc::new(Named("acp")));
+        let row = |driver| registry.adapter(Some(driver)).name();
+        assert_eq!(row("acpRegistry"), "acp");
+        assert_eq!(row("antigravity"), "acp");
+        assert_eq!(row("claudeAgent"), "bridge");
+        assert_eq!(row("codex"), "bridge");
+    }
+}

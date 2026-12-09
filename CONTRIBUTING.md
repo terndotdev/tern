@@ -80,7 +80,7 @@ The `own_*` differential harnesses compare tern's server with a scratch upstream
 - **Files:** split new code by responsibility as you write it, aiming under about 600 lines a file, tests included. Factor shared logic out once instead of copying it. Do not split cohesive code only to meet a number.
 - **Processes:** spawn external processes through one bounded helper with a timeout, on tokio's process API. Never block the async runtime.
 - **Shared state:** a check-then-act on shared state happens under one lock guard, or it re-checks identity before acting.
-- **Porting:** port only what tern needs. When porting, keep upstream's behavior and its user-visible strings.
+- **Porting:** port only what tern needs. When porting, keep upstream's behavior and its user-visible strings, with tern in place of T3 Code's name.
 - **Branding:** do not use T3 Code's name, logos or icons in anything tern shows.
 
 ## Safety

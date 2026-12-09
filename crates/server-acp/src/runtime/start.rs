@@ -114,6 +114,9 @@ impl AcpRuntime {
 async fn start_once(runtime: &AcpRuntime) -> Result<StartResult, AcpError> {
     let initialize_result = runtime.initialize().await?;
     let inner = runtime.inner();
+    if let Some(check) = &inner.options.hooks.after_initialize {
+        check(&initialize_result).await?;
+    }
     if inner.options.authenticate_eagerly {
         // The configured method decides: Antigravity takes methods it does not list.
         let method_id = inner.options.auth_method_id.clone().unwrap_or_default();
@@ -242,7 +245,8 @@ pub(crate) fn session_mcp_servers(
     }
 }
 
-/// `sessionSetupFields`: the extra folders, and the agent's own roots when it takes them.
+/// `sessionSetupFields`: the extra folders, the agent's own roots when it takes them, and the
+/// driver's `_meta`.
 fn session_setup_fields(inner: &Inner, initialize_result: &Value) -> Map<String, Value> {
     let options = &inner.options;
     let mut directories = options.additional_directories.clone();
@@ -254,6 +258,15 @@ fn session_setup_fields(inner: &Inner, initialize_result: &Value) -> Map<String,
     let mut fields = Map::new();
     if !directories.is_empty() {
         fields.insert("additionalDirectories".into(), json!(directories));
+    }
+    if let Some(meta) = options
+        .hooks
+        .session_meta
+        .as_ref()
+        .and_then(|meta| meta(initialize_result))
+        .filter(|meta| !meta.is_null())
+    {
+        fields.insert("_meta".into(), meta);
     }
     fields
 }
