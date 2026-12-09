@@ -135,6 +135,11 @@ async fn answer_hub(
             Response::new(body(json!({ "ok": true, "id": payload["id"] }).to_string()))
         }
         "/api/devices/boot" => Response::new(body(r#"{"ok":true,"serial":"emulator-5554"}"#)),
+        "/vendor/serve-sim/grid/api/start" if payload["udid"] == "unavailable-stream" => {
+            Response::new(body(
+                r#"{"ok":false,"error":"The streaming helper could not attach."}"#,
+            ))
+        }
         "/vendor/serve-sim/grid/api/start" | "/vendor/serve-sim/grid/api/shutdown" => {
             Response::new(body(r#"{"ok":true}"#))
         }
@@ -696,4 +701,36 @@ async fn hub_operations_use_the_authoritative_boot_id_and_recover_missing_androi
             "/vendor/serve-sim/grid/api/shutdown",
         ]
     );
+}
+
+#[tokio::test]
+async fn ios_attach_and_boot_report_a_rejected_stream() {
+    let (origin, _seen) = fake_hub().await;
+    let operations = HubOperations::new(
+        "local".into(),
+        HubEndpoint::new(origin, Some(HUB_TOKEN)).unwrap(),
+        Arc::new(FakeCommands),
+        Discovery {
+            ios: true,
+            android: false,
+            avds: false,
+        },
+    );
+    let device = Device {
+        platform: DevicePlatform::Ios,
+        ..android("unavailable-stream")
+    };
+
+    for error in [
+        operations.attach(&device).await.unwrap_err(),
+        operations.boot(&device).await.unwrap_err(),
+    ] {
+        assert_eq!(error["_tag"], "DeviceOperationError");
+        assert_eq!(error["operation"], "attach stream");
+        assert_eq!(error["reason"], "hub_rejected");
+        assert_eq!(
+            error["cause"]["error"],
+            "The streaming helper could not attach."
+        );
+    }
 }

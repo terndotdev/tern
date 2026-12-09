@@ -270,13 +270,17 @@ impl HubOperations {
 
     async fn attach_ios(&self, id: &str) -> HostResult<()> {
         // The grid start attaches the helper even for an already booted simulator.
-        self.post(
-            "/vendor/serve-sim/grid/api/start",
-            json!({ "udid": id }),
-            "attach stream",
-            BOOT_TIMEOUT,
-        )
-        .await?;
+        let (result, cause) = self
+            .post(
+                "/vendor/serve-sim/grid/api/start",
+                json!({ "udid": id }),
+                "attach stream",
+                BOOT_TIMEOUT,
+            )
+            .await?;
+        if !result.ok {
+            return Err(operation("attach stream", "hub_rejected", cause));
+        }
         Ok(())
     }
 
