@@ -12,6 +12,9 @@ use tern_server::own;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
+#[cfg(unix)]
+mod managed_codex_token;
+
 const USAGE: &str = "usage: tern-server [--listen <address:port>] --own <dir> [--exit-with-stdin]
                    [--no-dev-session] [--app-session]
        tern-server auth pairing create --base-dir <dir> [--json] [--label <label>] [--ttl <ttl>]
@@ -247,6 +250,16 @@ fn main() -> ExitCode {
     // thread has them, and every thread inherits the mask. SIGTERM would then
     // wait forever, and Ctrl-C and child exits would never arrive.
     let _ = SigSet::empty().thread_set_mask();
+    #[cfg(unix)]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args
+            .next()
+            .is_some_and(|name| name == tern_server_codex::managed_token::AUTH_COMMAND)
+        {
+            return managed_codex_token::run(args);
+        }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(command) = args
         .first()

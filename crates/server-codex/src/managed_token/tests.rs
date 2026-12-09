@@ -64,3 +64,27 @@ async fn rejects_trailing_data_and_errors_without_disclosing_tokens() {
         assert!(!error.to_string().contains("fixture-token"));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn launch_arguments_keep_the_helper_paths_inside_toml_strings() {
+    use std::path::Path;
+
+    let request = Request::new("codex".into(), "local".into(), "1".repeat(64)).unwrap();
+    let argv = app_server_args(
+        Path::new("/some folder/tern\"server"),
+        Path::new("/another folder/s"),
+        &request,
+    )
+    .unwrap();
+    assert_eq!(argv[0], "app-server");
+    assert_eq!(argv[4], r#"model_provider="openai_token_sharing""#);
+    let settings = &argv[6];
+    assert!(settings.contains(r#"command="/some folder/tern\"server""#));
+    assert!(
+        settings
+            .contains(r#"args=["__managed-chatgpt-token","/another folder/s","codex","local","#)
+    );
+    assert!(settings.contains("timeout_ms=80000"));
+    assert!(app_server_args(Path::new("relative"), Path::new("/socket/s"), &request).is_err());
+}
