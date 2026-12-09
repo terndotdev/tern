@@ -290,6 +290,21 @@ pub fn subagent_result_text(output: &Output) -> String {
     }
 }
 
+/// `isClaudeSubagentAsyncLaunchAck`: a background `Agent` launch answers at once; its
+/// `task_notification` reports how it ended.
+pub fn is_async_launch_ack(output: &Output) -> bool {
+    if let Some(Value::Object(value)) = output.value()
+        && (value.get("isAsync") == Some(&Value::Bool(true))
+            || value.get("status").and_then(Value::as_str) == Some("async_launched"))
+    {
+        return true;
+    }
+    // A framed foreground report may itself start with this text; only the bare ACK counts.
+    TOOLS_USED_NOTE
+        .replace(&subagent_raw_result_text(output), "")
+        .starts_with("Async agent launched successfully.")
+}
+
 /// `WEB_FETCH_SNIPPET_MAX_CHARS`, in UTF-16 units.
 const WEB_FETCH_SNIPPET_MAX_CHARS: usize = 8_000;
 
@@ -528,13 +543,14 @@ pub struct Artifacts<'a> {
     pub non_execution_kind: Option<&'a str>,
 }
 
-/// The turn a call belongs to.
+/// Where a call shows: the turn's thread, or a subagent's child thread, which has no run and no
+/// provider thread of its own.
 pub struct TurnRefs<'a> {
     pub thread_id: &'a str,
     pub run_id: &'a Value,
     pub root_node_id: &'a Value,
-    pub provider_thread_id: &'a str,
-    pub provider_turn_id: &'a str,
+    pub provider_thread_id: Option<&'a str>,
+    pub provider_turn_id: Option<&'a str>,
 }
 
 /// `buildToolCallArtifacts`: the call's node and turn item.

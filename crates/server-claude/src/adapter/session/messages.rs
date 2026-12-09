@@ -1,6 +1,6 @@
 //! A frame of the live query on its turn (`handleSdkMessageFrame` for the root agent's text,
-//! thinking, tool calls, usage and result). Subagents, background work and wakes come with later
-//! steps; their frames pass by untouched until then.
+//! thinking, tool calls, usage and result, and the subagents' frames and tasks). Background work
+//! and wakes come with later steps; their frames pass by untouched until then.
 
 use serde_json::{Value, json};
 use tern_server_provider::event::ProviderEvent;
@@ -63,10 +63,12 @@ impl Session {
             "rate_limit_event" => self.read_rate_limit(state, message),
             "stream_event" if is_root(message) => self.read_stream_event(state, message),
             "assistant" if is_root(message) => self.read_assistant(state, message),
+            "user" if is_root(message) => self.read_tool_frames(state, message),
             "assistant" | "user" => {
-                if let Some(turn) = state.active_turn.as_mut() {
-                    self.read_tool_frames(turn, message);
-                }
+                self.read_subagent_frame(state, message);
+            }
+            "system" => {
+                self.read_task_frame(state, message);
             }
             "result" => self.read_result(state, message, growth),
             _ => {}
@@ -418,7 +420,10 @@ impl Session {
         }
 
         turn.assistant.last_reply = streamed_reply.clone();
-        self.read_tool_frames(turn, message);
+        self.read_tool_frames(state, message);
+        let Some(turn) = state.active_turn.as_mut() else {
+            return;
+        };
 
         let text = result::text_from_content(&message["message"]["content"]);
         if text.is_empty() {

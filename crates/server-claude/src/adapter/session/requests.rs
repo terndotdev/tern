@@ -370,29 +370,39 @@ impl Session {
         start_tool_call: bool,
     ) -> Result<Next<Value, (Waiting, bool)>, CallbackError> {
         let tool_use_id = &options["toolUseID"];
-        let Some(turn) = state.active_turn.as_mut() else {
+        let Some(turn) = state.active_turn.as_ref() else {
             return Ok(Next::Answer(no_turn(tool_use_id)));
         };
         let held = !turn.held_root_frames.is_empty();
-        // A subagent's launch shows with its subagent, in a later step.
-        let start = tool_name != "Agent" && start_tool_call;
-        if start && !held {
-            self.ensure_tool_started(turn, native_request_id, tool_name, tool_input.clone(), None);
-        }
         let asks = tool_name == "AskUserQuestion" || turn.requires_approval;
+        // An `Agent` call shows as the subagent it starts.
+        let start = tool_name != "Agent" && start_tool_call;
+        if tool_name == "Agent" {
+            self.remember_launch(state, native_request_id, tool_input, None);
+        } else if start && !held {
+            self.ensure_tool_started(
+                state,
+                native_request_id,
+                tool_name,
+                tool_input.clone(),
+                None,
+                None,
+            );
+        }
         // The SDK holds the prompt's echo back while a permission answer is due, so the held
         // frames show now; a proposed plan waits for its call's frame.
         if held && tool_name != "ExitPlanMode" && asks {
             self.release_for_request(state);
-            let Some(turn) = state.active_turn.as_mut() else {
+            if state.active_turn.is_none() {
                 return Ok(Next::Answer(no_turn(tool_use_id)));
-            };
+            }
             if start {
                 self.ensure_tool_started(
-                    turn,
+                    state,
                     native_request_id,
                     tool_name,
                     tool_input.clone(),
+                    None,
                     None,
                 );
             }

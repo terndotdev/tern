@@ -249,6 +249,8 @@ impl Session {
                 permission_mode: query_policy.permission_mode.clone(),
                 plan_ids: Default::default(),
                 held_plans: Default::default(),
+                subagent_count: 0,
+                ignored_task_ids: Default::default(),
             };
             self.announce_bypass_downgrade(&mut turn, &query_policy, continuation);
             self.emit(ProviderEvent::ProviderTurnUpdated {

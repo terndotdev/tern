@@ -13,6 +13,7 @@
 //! - [`requests`]: what Claude asks of the person (approvals, questions, MCP forms and the
 //!   resume dialog) and the hooks it runs, and the answers.
 //! - [`plans`]: the plans a turn shows.
+//! - [`subagents`]: the subagents Claude starts, each with its child thread.
 //! - [`finalize`]: a turn's end.
 //! - [`runtime`]: the session as the server holds it, each operation run on the [`Session`].
 //!
@@ -30,6 +31,7 @@ mod requests;
 mod runtime;
 pub(crate) mod state;
 mod steer;
+mod subagents;
 mod text;
 mod threads;
 mod tools;
@@ -39,6 +41,8 @@ mod turn;
 mod request_tests;
 #[cfg(test)]
 mod steer_tests;
+#[cfg(test)]
+mod subagent_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

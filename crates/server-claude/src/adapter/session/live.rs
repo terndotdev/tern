@@ -201,6 +201,13 @@ impl Session {
         {
             self.release_held_frames(&mut state, number);
         }
+        // The subagents it ran end with it, stopped when tern stopped it.
+        let interrupted = stopping
+            || state
+                .active_turn
+                .as_ref()
+                .is_some_and(|turn| turn.query == number && turn.interrupted);
+        self.end_subagents_of_query(&mut state, number, interrupted);
         let Some(turn) = state
             .active_turn
             .as_ref()
