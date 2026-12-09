@@ -144,6 +144,10 @@ impl Session {
                     .applied_session_titles
                     .insert(native_thread_id.clone(), title.to_owned());
             }
+            state
+                .goals
+                .entry(native_thread_id.clone())
+                .or_insert_with(|| provider_thread["goal"].clone());
             // Older sessions recorded no budget; they start from what they kept.
             state
                 .attachment_budgets
@@ -273,6 +277,7 @@ impl Session {
                 tool_calls: Default::default(),
                 stream_usage: None,
                 stream_requested_at_ms: None,
+                stream_message_id: None,
                 auto_compact_window,
                 max_tokens,
                 root_models: Vec::new(),
@@ -306,6 +311,14 @@ impl Session {
                 ignored_task_ids: Default::default(),
                 wake_started: false,
                 app_context_offered: None,
+                compaction: None,
+                compaction_failure: None,
+                compaction_tokens: None,
+                provider_retry: None,
+                retry_budget_failure: None,
+                unanswered_request: None,
+                unanswered_watch: None,
+                goal_checked: false,
             };
             self.announce_bypass_downgrade(&mut turn, &query_policy, continuation);
             self.emit(ProviderEvent::ProviderTurnUpdated {
@@ -324,6 +337,16 @@ impl Session {
             if continuation {
                 self.drain_wake(&mut state, query);
             }
+            // Counted as the prompt is handed over (`commitOffer`): a quick reply can end the
+            // turn before the send returns.
+            if let Some(built) = built.as_ref() {
+                hold.delivered(&mut state);
+                if built.app_context_sent
+                    && let Some(turn) = state.active_turn.as_mut()
+                {
+                    turn.app_context_offered = Some(attachments::app_context_digests(&app_context));
+                }
+            }
             control
         };
 
@@ -334,17 +357,16 @@ impl Session {
             // The query ended under the prompt; its end settles the turn.
             let error = tern_server_provider::failure::redact_text(&error.to_string());
             tracing::warn!(error, "Claude did not take the prompt");
-            return Ok(());
-        }
-        let mut state = self.lock();
-        hold.delivered(&mut state);
-        if built.app_context_sent
-            && let Some(turn) = state
+            let mut state = self.lock();
+            hold.taken_back(&mut state);
+            if let Some(turn) = state
                 .active_turn
                 .as_mut()
                 .filter(|turn| turn.provider_turn_id == provider_turn_id_for_offer)
-        {
-            turn.app_context_offered = Some(attachments::app_context_digests(&app_context));
+            {
+                turn.app_context_offered = None;
+            }
+            return Ok(());
         }
         Ok(())
     }
@@ -684,6 +706,9 @@ impl Session {
                 end: EndClassifier::new(),
                 closed,
                 echo_mode: super::state::EchoMode::Unknown,
+                check_mcp_sign_ins: false,
+                result_mcp_statuses: None,
+                result_new_window: false,
             });
             number
         };

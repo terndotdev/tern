@@ -32,10 +32,14 @@ fn is_terminal(turn: &Value) -> bool {
 
 /// `isCompactionCommandMessage`: a prompt that only asks Claude to compact.
 fn is_compaction_command(message: &Value) -> bool {
-    message["role"] == "user"
-        && message["text"]
-            .as_str()
-            .is_some_and(|text| text.trim().to_lowercase() == "/compact")
+    message["role"] == "user" && is_compaction_prompt(message)
+}
+
+/// A turn's message that only asks Claude to compact.
+pub(crate) fn is_compaction_prompt(message: &Value) -> bool {
+    message["text"]
+        .as_str()
+        .is_some_and(|text| text.trim().to_lowercase() == "/compact")
         && message["attachments"].as_array().is_none_or(Vec::is_empty)
 }
 

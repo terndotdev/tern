@@ -311,7 +311,7 @@ fn prompt_cache_ttl_ms(cache_creation: &Value) -> Option<i64> {
 }
 
 /// `claudeMessageInputTokens`.
-fn message_input_tokens(usage: &Value) -> u64 {
+pub fn message_input_tokens(usage: &Value) -> u64 {
     [
         "input_tokens",
         "cache_creation_input_tokens",
@@ -358,6 +358,23 @@ pub fn provider_turn_token_usage(
     if let Some(ttl) = ttl {
         out.insert("promptCacheTtlMs".into(), json!(ttl));
     }
+    insert_auto_compact_threshold(&mut out, auto_compact_window, max_tokens);
+    if let (Some(ttl), Some(requested_at)) = (ttl, requested_at_ms) {
+        out.insert(
+            "promptCacheExpiresAt".into(),
+            json!(tern_server_wire::time::iso(requested_at + ttl)),
+        );
+    }
+    out.insert("updatedAt".into(), json!(updated_at));
+    Value::Object(out)
+}
+
+/// `claudeAutoCompactThreshold`: where Claude compacts, when its window is set below the model's.
+fn insert_auto_compact_threshold(
+    out: &mut Map<String, Value>,
+    auto_compact_window: &str,
+    max_tokens: Option<u64>,
+) {
     let window = tern_server_provider::js::number(auto_compact_window);
     if window > 0.0 && max_tokens.is_none_or(|max| window < max as f64) {
         out.insert(
@@ -365,12 +382,20 @@ pub fn provider_turn_token_usage(
             json!(js_number_value(window - AUTO_COMPACT_RESERVE_TOKENS)),
         );
     }
-    if let (Some(ttl), Some(requested_at)) = (ttl, requested_at_ms) {
-        out.insert(
-            "promptCacheExpiresAt".into(),
-            json!(tern_server_wire::time::iso(requested_at + ttl)),
-        );
-    }
+}
+
+/// The context a compaction left, before a request measures it (`emitContextUsage` with a
+/// count).
+pub fn compacted_token_usage(
+    used_tokens: u64,
+    max_tokens: Option<u64>,
+    updated_at: &str,
+    auto_compact_window: &str,
+) -> Value {
+    let mut out = Map::new();
+    out.insert("usedTokens".into(), json!(used_tokens));
+    out.insert("maxTokens".into(), json!(max_tokens));
+    insert_auto_compact_threshold(&mut out, auto_compact_window, max_tokens);
     out.insert("updatedAt".into(), json!(updated_at));
     Value::Object(out)
 }

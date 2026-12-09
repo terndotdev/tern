@@ -404,7 +404,9 @@ impl<'a> Hold<'a> {
         self.reserved
     }
 
-    /// Claude has the prompt: what it reserved is in the session's history now.
+    /// The prompt is handed to Claude: what it reserved is in the session's history now. It is
+    /// counted before the send returns, as `commitOffer` does, since Claude can answer and end
+    /// the turn first.
     pub(crate) fn delivered(&mut self, state: &mut super::State) {
         if self.delivered {
             return;
@@ -412,6 +414,17 @@ impl<'a> Hold<'a> {
         self.delivered = true;
         if let Some(budget) = state.attachment_budgets.get_mut(&self.native_thread_id) {
             budget.commit(self.reserved);
+        }
+    }
+}
+
+impl Hold<'_> {
+    /// Claude did not take the prompt after all: what it counted leaves the history again.
+    pub(crate) fn taken_back(&mut self, state: &mut super::State) {
+        if self.delivered
+            && let Some(budget) = state.attachment_budgets.get_mut(&self.native_thread_id)
+        {
+            budget.refund(self.reserved);
         }
     }
 }

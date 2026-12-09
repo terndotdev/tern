@@ -30,6 +30,13 @@ impl Session {
         let Some(turn) = state.active_turn.as_ref() else {
             return;
         };
+        // A turn tern stopped for outlasting the retry budget fails with what it waited on.
+        let (status, failure) = match &turn.retry_budget_failure {
+            Some(budget) if status == TurnEnd::Interrupted => {
+                (TurnEnd::Failed, Some(budget.clone()))
+            }
+            _ => (status, failure),
+        };
         let turn_id = turn.native_turn_id.clone();
         self.flush_turn_text(state, TextKind::Reasoning, &turn_id);
         if status == TurnEnd::Completed {
@@ -56,9 +63,12 @@ impl Session {
         let Some(mut turn) = state.active_turn.take() else {
             return;
         };
+        turn.clear_unanswered_watch();
         let completed_at = now();
         self.settle_steers(&mut turn, status, live_query, echoes_prompts, &completed_at);
+        self.close_compaction(&mut turn, status.as_str(), result, &completed_at);
         self.end_turn_tool_calls(&mut turn, status.as_str(), &completed_at);
+        let failed_retry = self.settle_provider_retry(&mut turn, status.as_str(), &completed_at);
 
         let fallback = join_fallback_text(
             &turn.assistant.earlier_fallback_text,
@@ -134,6 +144,11 @@ impl Session {
         {
             thread.insert("nativeConversationHeadRef".into(), Value::Null);
         }
+        if status == TurnEnd::Completed && self.goal_met(state, &turn, result) {
+            let goal = crate::adapter::goals::completed(&state.goals[&turn.native_thread_id]);
+            state.goals.insert(turn.native_thread_id.clone(), goal);
+        }
+        Self::insert_goal(state, &mut thread, &turn.native_thread_id);
         if thread.get("firstRunOrdinal").is_none_or(Value::is_null) {
             thread.insert("firstRunOrdinal".into(), run_ordinal.clone());
         }
@@ -163,8 +178,10 @@ impl Session {
             failure,
             failure_item_ordinal,
             failure_item_id: None,
-            retry: None,
-            retry_started_at: None,
+            retry: failed_retry
+                .as_ref()
+                .and_then(|retry| retry.retry.as_object().cloned()),
+            retry_started_at: failed_retry.map(|retry| retry.started_at),
             reason: None,
             thread_disposition: "reusable".into(),
             prompt_dropped: None,

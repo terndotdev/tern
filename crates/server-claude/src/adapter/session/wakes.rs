@@ -259,6 +259,7 @@ impl Session {
         thread.insert("providerSessionId".into(), json!(self.provider_session_id));
         thread.insert("status".into(), json!(status));
         thread.insert("pendingBackgroundTasks".into(), json!(state.wakes.roster));
+        Self::insert_goal(state, &mut thread, &native);
         thread.insert("updatedAt".into(), json!(now()));
         state.last_provider_thread.insert(native, thread.clone());
         let pending = Some(!state.wakes.reports.is_empty());
