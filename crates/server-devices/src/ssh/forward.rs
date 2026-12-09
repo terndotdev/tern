@@ -16,6 +16,8 @@ use super::{
     Started,
     command::{Ssh, connect_error},
 };
+use crate::agent::Endpoint;
+use crate::cloud::Http;
 use crate::hub::{Discovery, HubEndpoint, HubOperations};
 
 pub(super) struct Forward {
@@ -46,14 +48,9 @@ pub(super) struct Error {
 
 impl Forward {
     pub async fn start(ssh: &Arc<Ssh>, started: &Started) -> Result<Self, Error> {
-        let reserved = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        let port = loopback_port()
             .await
             .map_err(|_| retry("Could not reserve a loopback port for SSH."))?;
-        let port = reserved
-            .local_addr()
-            .map_err(|_| retry("Could not read the loopback port for SSH."))?
-            .port();
-        drop(reserved);
         let mut child = ssh
             .forward(port, started.hub_port)
             .map_err(|_| retry("Could not start the SSH device port forward."))?;
@@ -162,5 +159,54 @@ impl Reader {
             }
         });
         Self { task, text }
+    }
+}
+
+async fn loopback_port() -> std::io::Result<u16> {
+    Ok(TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await?
+        .local_addr()?
+        .port())
+}
+
+pub(super) struct AgentForward {
+    child: Child,
+    _stderr: Reader,
+    pub endpoint: Endpoint,
+}
+
+impl AgentForward {
+    pub async fn start(ssh: &Ssh, http: &Http, remote: u16, token: &str) -> Result<Self, ()> {
+        let local = loopback_port().await.map_err(|_| ())?;
+        let endpoint =
+            Endpoint::new(&format!("http://127.0.0.1:{local}"), token, false).ok_or(())?;
+        let mut child = ssh.forward(local, remote).map_err(|_| ())?;
+        let stderr = Reader::start(child.stderr.take().ok_or(())?);
+        let mut forward = Self {
+            child,
+            _stderr: stderr,
+            endpoint,
+        };
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while forward.alive() {
+                if forward.endpoint.healthy(http).await && forward.alive() {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(())
+        })
+        .await
+        .map_err(|_| ())??;
+        Ok(forward)
+    }
+
+    pub fn alive(&mut self) -> bool {
+        self.child.try_wait().is_ok_and(|status| status.is_none())
+    }
+
+    pub async fn stop(mut self) {
+        drop(self.child.stdin.take());
+        let _ = self.child.kill().await;
     }
 }

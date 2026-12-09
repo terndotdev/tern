@@ -148,8 +148,8 @@ impl Ssh {
         );
         let script = super::script(&self.owner, mode);
         let seconds = match mode {
-            Mode::Start => 1_300,
-            Mode::Probe | Mode::Stop => 45,
+            Mode::Start | Mode::AgentStart => 1_300,
+            Mode::Probe | Mode::Stop | Mode::StopAgent => 45,
         };
         let result = self
             .execute(&[], &args, limit(seconds), Some(script.as_bytes()))
@@ -258,7 +258,9 @@ impl HubCommands for Ssh {
 pub(super) enum Mode {
     Probe,
     Start,
+    AgentStart,
     Stop,
+    StopAgent,
 }
 
 impl Mode {
@@ -266,7 +268,9 @@ impl Mode {
         match self {
             Self::Probe => "probe",
             Self::Start => "start",
+            Self::AgentStart => "agent-start",
             Self::Stop => "stop",
+            Self::StopAgent => "stop-agent",
         }
     }
 
@@ -274,7 +278,9 @@ impl Mode {
         match self {
             Self::Probe => "probing tools",
             Self::Start => "starting the hub",
+            Self::AgentStart => "starting the agent-device daemon",
             Self::Stop => "stopping the hub",
+            Self::StopAgent => "stopping the agent-device daemon",
         }
     }
 }

@@ -1,16 +1,18 @@
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use hyper::{Method, StatusCode};
+use hyper::{HeaderMap, Method, StatusCode};
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 use url::Url;
 
 use crate::cloud::{Http, bearer, origin, private_write};
 use crate::host::{DeviceTool, HostResult, operation, unavailable};
+use crate::hub::ProcessLimits;
 use crate::local::tools::Tools;
 use crate::process::Processes;
 use crate::{DeviceService, Session, enabled};
@@ -46,6 +48,18 @@ impl Endpoint {
         private_write(path, &bytes)
     }
 
+    pub async fn healthy(&self, http: &Http) -> bool {
+        let Ok(uri) = self.route("health") else {
+            return false;
+        };
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            http.request(Method::GET, uri, HeaderMap::new(), None, 64 * 1024),
+        )
+        .await
+        .is_ok_and(|response| response.is_ok_and(|(status, _)| status == StatusCode::OK))
+    }
+
     fn route(&self, path: &str) -> Result<hyper::Uri, hyper::http::uri::InvalidUri> {
         format!("{}/{path}", self.url.as_str().trim_end_matches('/')).parse()
     }
@@ -54,7 +68,14 @@ impl Endpoint {
 pub struct Binding {
     endpoint: Endpoint,
     agent_device_id: Option<String>,
+    shared: Option<Shared>,
     per_device: bool,
+}
+
+struct Shared {
+    session: String,
+    state_dir: PathBuf,
+    install_directory: PathBuf,
 }
 
 impl Binding {
@@ -62,6 +83,7 @@ impl Binding {
         Self {
             endpoint,
             agent_device_id: Some(id),
+            shared: None,
             per_device: false,
         }
     }
@@ -70,6 +92,24 @@ impl Binding {
         Self {
             per_device: true,
             ..Self::host(endpoint, id)
+        }
+    }
+
+    pub(crate) fn shared(
+        endpoint: Endpoint,
+        session: String,
+        state_dir: PathBuf,
+        install_directory: PathBuf,
+    ) -> Self {
+        Self {
+            endpoint,
+            agent_device_id: None,
+            shared: Some(Shared {
+                session,
+                state_dir,
+                install_directory,
+            }),
+            per_device: true,
         }
     }
 }
@@ -98,6 +138,10 @@ impl Cli {
         }
     }
 
+    pub fn installed(&self) -> bool {
+        self.tools.installed(DeviceTool::Agent)
+    }
+
     pub async fn ensure(&self) -> HostResult<(PathBuf, PathBuf)> {
         let (node, processes) = self.processes.node_and_tools_path();
         let node = node.ok_or_else(|| {
@@ -110,6 +154,49 @@ impl Cli {
         let entry = self.tools.ensure(DeviceTool::Agent, &processes).await?;
         Ok((node, entry))
     }
+
+    pub fn environment(&self, cwd: &Path) -> Processes {
+        let mut processes = self.processes.node_and_tools_path().1;
+        processes.cwd = cwd.to_owned();
+        processes
+            .env
+            .retain(|name, _| !name.to_string_lossy().starts_with("AGENT_DEVICE_"));
+        processes.env.extend([
+            ("ELECTRON_RUN_AS_NODE".into(), "1".into()),
+            ("AGENT_DEVICE_NO_UPDATE_NOTIFIER".into(), "1".into()),
+            ("NO_COLOR".into(), "1".into()),
+        ]);
+        processes
+    }
+
+    pub async fn run(&self, cwd: &Path, args: &[&OsStr], timeout: Duration) -> Result<(), ()> {
+        let (node, entry) = self.ensure().await.map_err(|_| ())?;
+        let mut command = vec![entry.as_os_str()];
+        command.extend_from_slice(args);
+        run_cli(&self.environment(cwd), &node, &command, timeout).await
+    }
+}
+
+pub(crate) async fn run_cli(
+    processes: &Processes,
+    node: &Path,
+    command: &[&OsStr],
+    timeout: Duration,
+) -> Result<(), ()> {
+    processes
+        .capture(
+            node.as_os_str(),
+            command,
+            ProcessLimits {
+                timeout,
+                max_output_bytes: 1024 * 1024,
+            },
+        )
+        .await
+        .ok()
+        .filter(|result| result.code == 0)
+        .map(|_| ())
+        .ok_or(())
 }
 
 pub(crate) async fn release(http: &Http, endpoint: &Endpoint, claim: &Session) -> HostResult<()> {
@@ -247,8 +334,14 @@ impl TargetFiles {
             stable_key(&self.host_id)
         };
         let config = self.config_dir.join(format!("{key}.json"));
-        binding.endpoint.write(&config, None)?;
-        let session = self.own_session;
+        let shared = binding.shared;
+        binding.endpoint.write(
+            &config,
+            shared.as_ref().map(|shared| shared.state_dir.as_path()),
+        )?;
+        let session = shared
+            .as_ref()
+            .map_or(self.own_session, |shared| shared.session.clone());
         let args = vec![
             OsString::from("--config"),
             config.into_os_string(),
@@ -272,7 +365,7 @@ impl TargetFiles {
             args,
             launcher,
             shim_dir: self.shim_dir,
-            install_directory: None,
+            install_directory: shared.map(|shared| shared.install_directory),
         })
     }
 }

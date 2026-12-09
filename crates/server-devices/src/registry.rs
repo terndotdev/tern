@@ -10,7 +10,7 @@ use ring::digest::{SHA256, digest};
 use serde_json::Value;
 
 use crate::agent::Cli;
-use crate::cloud::eas;
+use crate::cloud::{eas, simlock};
 use crate::host::DeviceHost;
 use crate::process::Processes;
 use crate::ssh::command::{Config as SshConfig, Ssh};
@@ -43,6 +43,7 @@ struct Registered {
 enum Config {
     Ssh(SshConfig),
     Eas(eas::Config),
+    Simlock(simlock::Config),
 }
 
 impl Config {
@@ -50,6 +51,7 @@ impl Config {
         match self {
             Self::Ssh(config) => &config.id,
             Self::Eas(config) => &config.id,
+            Self::Simlock(config) => &config.id,
         }
     }
 
@@ -74,7 +76,17 @@ impl Config {
                 .validate()
                 .map(Self::Eas)
         });
-        ssh.chain(eas)
+        let simlock = hosts("simlockDeviceHosts").filter_map(|value| {
+            if settings["simlockDeviceHostsEnabled"] != true || value["kind"] != "simlock" {
+                return None;
+            }
+            serde_json::from_value::<simlock::Config>(value)
+                .ok()?
+                .with_secret_providers(&settings["secretProviders"])
+                .validate()
+                .map(Self::Simlock)
+        });
+        ssh.chain(eas).chain(simlock)
     }
 }
 
@@ -170,6 +182,13 @@ impl Registry {
                             config.clone(),
                             &self.state_dir,
                             self.processes.clone(),
+                            self.shutdown.subscribe(),
+                        )),
+                        Config::Simlock(config) => Arc::new(simlock::SimlockHost::new(
+                            config.clone(),
+                            &self.state_dir,
+                            self.processes.clone(),
+                            self.cli.clone(),
                             self.shutdown.subscribe(),
                         )),
                     };

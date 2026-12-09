@@ -129,8 +129,9 @@ impl DeviceService {
         }
         let cloud_open = matches!(request.method, Method::Open)
             && request.host_id().is_some_and(|id| {
-                self.host(id)
-                    .is_ok_and(|(summary, _)| summary.kind == HostKind::Eas)
+                self.host(id).is_ok_and(|(summary, _)| {
+                    matches!(summary.kind, HostKind::Eas | HostKind::Simlock)
+                })
             });
         // Complete settings writes, claim cleanup and cloud allocations after a client
         // disconnects so a provider allocation always has a claim or a cleanup record.

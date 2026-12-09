@@ -1,6 +1,7 @@
 //! The local host owns the packaged tools and loopback hub. Each device platform owns
 //! its discovery and platform commands.
 
+mod agent;
 pub(crate) mod android;
 mod hub;
 mod ios;
@@ -21,7 +22,7 @@ use crate::host::{
 };
 use crate::hub::HubReady;
 use crate::process::Processes;
-use crate::{Device, DevicePlatform, HostStatus, LOCAL_HOST_ID};
+use crate::{AgentBinding, Device, DevicePlatform, HostStatus, LOCAL_HOST_ID, Session};
 
 trait LocalPlatform: Send + Sync {
     fn detail<'a>(&'a self, commands: &'a Processes, device: &'a Device) -> HostTask<'a, Detail>;
@@ -42,6 +43,7 @@ trait LocalPlatform: Send + Sync {
 
 pub(crate) struct LocalHost {
     hub: Arc<Hub>,
+    agent: agent::Agent,
     android: Android,
     ios: Ios,
 }
@@ -53,6 +55,7 @@ impl LocalHost {
 
     fn with_processes(base: &Path, processes: Processes) -> Self {
         Self {
+            agent: agent::Agent::new(base, processes.clone()),
             hub: Hub::new(base, processes),
             android: Android,
             ios: Ios,
@@ -172,8 +175,22 @@ impl DeviceHost for LocalHost {
         })
     }
 
+    fn agent_binding<'a>(&'a self, device_id: &'a str) -> HostTask<'a, Option<AgentBinding>> {
+        Box::pin(self.agent.bind(device_id))
+    }
+
+    fn release<'a>(&'a self, claim: &'a Session) -> HostTask<'a, ()> {
+        Box::pin(self.agent.release(claim))
+    }
+
+    fn stop_agent(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.agent.stop())
+    }
+
     fn stop(&self) -> BoxFuture<'_, ()> {
-        Box::pin(self.hub.stop())
+        Box::pin(async {
+            tokio::join!(self.agent.stop(), self.hub.stop());
+        })
     }
 }
 
