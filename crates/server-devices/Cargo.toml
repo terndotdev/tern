@@ -1,0 +1,28 @@
+[package]
+name = "tern-server-devices"
+description = "Device hosts, sessions and state in tern's server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.tern]
+layer = "server"
+tier = "feature"
+
+[dependencies]
+futures-util.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tern-protocol.workspace = true
+tern-server-store.workspace = true
+tern-server-wire.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

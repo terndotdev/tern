@@ -1,0 +1,130 @@
+use futures_util::future::BoxFuture;
+use serde::Serialize;
+use serde_json::{Value, json};
+use tern_protocol::device::DevicePlatform;
+
+use crate::state::{Device, HostStatus, Session};
+
+pub type HostResult<T> = Result<T, Value>;
+pub type HostTask<'a, T> = BoxFuture<'a, HostResult<T>>;
+
+/// A host owns its tools and device transport. The service owns the device inventory and
+/// thread claims. A host's operations are serialized with changes to those claims.
+pub trait DeviceHost: Send + Sync {
+    fn summary(&self) -> HostSummary;
+
+    fn inspect(&self) -> HostTask<'_, HostSummary> {
+        Box::pin(async { Ok(self.summary()) })
+    }
+
+    fn ensure_ready<'a>(
+        &'a self,
+        _phase: &'a (dyn Fn(HostStatus, Option<String>) + Send + Sync),
+    ) -> HostTask<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn list(&self) -> HostTask<'_, Inventory>;
+
+    /// Android can replace an AVD name with its emulator serial as it boots.
+    fn boot<'a>(
+        &'a self,
+        device: &'a Device,
+        workspace_root: Option<&'a str>,
+    ) -> HostTask<'a, String>;
+
+    fn attach<'a>(&'a self, _device: &'a Device) -> HostTask<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn release<'a>(&'a self, _session: &'a Session) -> HostTask<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn shutdown<'a>(&'a self, device_id: &'a str, platform: DevicePlatform) -> HostTask<'a, ()>;
+
+    fn detail<'a>(&'a self, device: &'a Device) -> HostTask<'a, Detail>;
+
+    fn action<'a>(&'a self, device: &'a Device, action: &'a Value) -> HostTask<'a, ()>;
+
+    fn stop_agent(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    /// Stop helpers. The user owns the simulators and phones.
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostKind {
+    Local,
+    Ssh,
+    Eas,
+    Simlock,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostSummary {
+    pub id: String,
+    pub kind: HostKind,
+    pub label: String,
+    pub platforms: Vec<PlatformAvailability>,
+    pub hub_installed: bool,
+    pub agent_device_installed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<ToolVersions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_inspection_error: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct PlatformAvailability {
+    pub platform: DevicePlatform,
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct ToolVersions {
+    pub hub: ToolVersion,
+    pub agent: ToolVersion,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolVersion {
+    pub required_version: String,
+    pub installed_versions: Vec<String>,
+    pub running_version: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Inventory {
+    pub devices: Vec<Device>,
+    pub detail: Option<String>,
+    pub android_discovery_incomplete: bool,
+    pub incomplete_platforms: Vec<DevicePlatform>,
+    /// Some cloud hosts end devices at their limits. Missing devices lose their claims.
+    pub ends_devices: bool,
+}
+
+pub struct Detail {
+    pub settings: Value,
+    pub foreground_app: Value,
+}
+
+pub(crate) fn unavailable(host: &HostSummary, reason: &str) -> Value {
+    json!({
+        "_tag": "DeviceHostUnavailableError",
+        "hostId": host.id, "hostLabel": host.label, "reason": reason,
+    })
+}
+
+pub(crate) fn operation(operation: &str, reason: &str, cause: Value) -> Value {
+    json!({ "_tag": "DeviceOperationError", "operation": operation, "reason": reason, "cause": cause })
+}

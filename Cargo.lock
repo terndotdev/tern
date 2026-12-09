@@ -8081,6 +8081,7 @@ dependencies = [
  "tern-server-bridge",
  "tern-server-codex",
  "tern-server-command-output",
+ "tern-server-devices",
  "tern-server-files",
  "tern-server-mcp",
  "tern-server-projection",
@@ -8210,6 +8211,22 @@ dependencies = [
  "serde_json",
  "tern-server-store",
  "tern-server-wire",
+]
+
+[[package]]
+name = "tern-server-devices"
+version = "0.0.0"
+dependencies = [
+ "futures-util",
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tern-protocol",
+ "tern-server-store",
+ "tern-server-wire",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -8406,6 +8423,7 @@ dependencies = [
  "tempfile",
  "tern-server-assets",
  "tern-server-bridge",
+ "tern-server-devices",
  "tern-server-mcp",
  "tern-server-projection",
  "tern-server-provider",

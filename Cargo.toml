@@ -60,6 +60,7 @@ tern-server-auth = { path = "crates/server-auth" }
 tern-server-bridge = { path = "crates/server-bridge" }
 tern-server-codex = { path = "crates/server-codex" }
 tern-server-command-output = { path = "crates/server-command-output" }
+tern-server-devices = { path = "crates/server-devices" }
 tern-server-files = { path = "crates/server-files" }
 tern-server-mcp = { path = "crates/server-mcp" }
 tern-server-projection = { path = "crates/server-projection" }
