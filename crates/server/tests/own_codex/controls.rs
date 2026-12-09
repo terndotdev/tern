@@ -35,8 +35,18 @@ pub(super) async fn run() {
         json!({"type": "emit_inbound", "frame": {"id": "approval-rpc", "method": "item/commandExecution/requestApproval",
             "params": {"threadId": "codex-replay-thread", "turnId": "codex-replay-turn", "itemId": "approval-item",
                 "approvalId": "approval-native", "command": "pwd"}}}),
+        json!({"type": "expect_outbound", "label": "refresh usage from the active process", "frame": {
+            "id": 12, "method": "account/rateLimits/read",
+        }}),
+        json!({"type": "emit_inbound", "frame": {"id": 12, "result": {"rateLimits": {
+            "limitId": "codex", "primary": {"usedPercent": 37, "windowDurationMins": 300},
+            "secondary": {"usedPercent": 51, "windowDurationMins": 10080},
+        }}}}),
         json!({"type": "expect_outbound", "label": "answer the Codex approval", "frame": {"id": "approval-rpc",
             "result": {"decision": "decline"}}}),
+        json!({"type": "emit_inbound", "frame": {"method": "account/rateLimits/updated", "params": {
+            "rateLimits": {"limitId": "codex", "primary": {"usedPercent": 38}},
+        }}}),
     ]);
     let thread = "codex-replay-thread";
     let turn = "compact-turn";
@@ -130,6 +140,16 @@ pub(super) async fn run() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }).await.expect("Codex's approval never reached the projection");
+    let refresh = call(
+        &mut socket,
+        12,
+        "server.refreshProviders",
+        &json!({
+            "instanceId": INSTANCE, "limitsOnly": true,
+        }),
+    )
+    .await;
+    assert_eq!(refresh["_tag"], "Success", "{refresh}");
     let reply = call(
         &mut socket,
         4,
@@ -141,6 +161,28 @@ pub(super) async fn run() {
     )
     .await;
     assert_eq!(reply["_tag"], "Success", "{reply}");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let list = own.providers.current();
+            let provider = list
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|entry| entry["instanceId"] == INSTANCE);
+            if let Some(provider) = provider
+                && provider["usageLimits"]["windows"][0]["usedPercent"].as_f64() == Some(38.0)
+            {
+                assert_eq!(
+                    provider["usageLimits"]["windows"][1]["usedPercent"].as_f64(),
+                    Some(51.0)
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Codex's updated quota did not reach the provider snapshot");
     replay::settle(own.db.path(), THREAD, 1).await;
     replay::effects_done(own.db.path(), THREAD).await;
     let mut compact = replay::message(THREAD, 1);

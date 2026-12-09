@@ -20,7 +20,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
@@ -51,6 +51,7 @@ pub enum StreamEvent {
 #[derive(Default)]
 pub struct Providers {
     bridge: OnceLock<Arc<bridge::Bridge>>,
+    codex: OnceLock<Weak<tern_server_codex::CodexAdapter>>,
     /// The providers the registry reported last, encoded as the wire carries them.
     list: watch::Sender<Option<Value>>,
     streams: Mutex<HashMap<String, mpsc::UnboundedSender<StreamEvent>>>,
@@ -128,6 +129,71 @@ impl Providers {
         Arc::default()
     }
 
+    pub fn attach_codex(&self, adapter: &Arc<tern_server_codex::CodexAdapter>) {
+        let _ = self.codex.set(Arc::downgrade(adapter));
+    }
+
+    pub fn update_codex_account(&self, instance: &str, patch: Value) {
+        self.list.send_if_modified(|list| {
+            let provider = list
+                .as_mut()
+                .and_then(Value::as_array_mut)
+                .and_then(|providers| {
+                    providers.iter_mut().find(|provider| {
+                        provider["instanceId"] == instance && provider["driver"] == "codex"
+                    })
+                });
+            let Some(provider) = provider else {
+                return false;
+            };
+            if provider["auth"]["subscriptionSharing"] == true {
+                return false;
+            }
+            let mut changed = false;
+            if let Some(limits) = patch
+                .get("usageLimits")
+                .filter(|limits| *limits != &provider["usageLimits"])
+            {
+                // A direct refresh supplies reset credits; a notification does not.
+                let mut next = limits.clone();
+                if next.get("resetCredits").is_none()
+                    && let Some(credits) = provider["usageLimits"].get("resetCredits")
+                {
+                    next["resetCredits"] = credits.clone();
+                }
+                provider["usageLimits"] = next;
+                changed = true;
+            }
+            if let Some(auth) = patch.get("auth") {
+                let mut next = auth.clone();
+                if provider["auth"]["status"] == next["status"]
+                    && provider["auth"]["type"] == next["type"]
+                    && provider["auth"]["email"] == next["email"]
+                {
+                    if let Some(label) = provider["auth"].get("label") {
+                        next["label"] = label.clone();
+                    }
+                    for key in [
+                        "canLogout",
+                        "action",
+                        "profileId",
+                        "workspaceId",
+                        "endpoint",
+                    ] {
+                        if let Some(value) = provider["auth"].get(key) {
+                            next[key] = value.clone();
+                        }
+                    }
+                }
+                if provider["auth"] != next {
+                    provider["auth"] = next;
+                    changed = true;
+                }
+            }
+            changed
+        });
+    }
+
     /// Asks `bridge` from now on, and reads its providers once it runs.
     pub fn attach(self: &Arc<Self>, bridge: Arc<bridge::Bridge>) {
         if self.bridge.set(bridge.clone()).is_err() {
@@ -202,6 +268,9 @@ impl Providers {
     /// The bridge exited: its streams end, and the providers are read again from the next one,
     /// which starts after the bridge's restart delay, as upstream's registry is always there.
     pub fn exited(self: &Arc<Self>) {
+        if let Some(codex) = self.codex.get().and_then(Weak::upgrade) {
+            tokio::spawn(async move { codex.stop_managed().await });
+        }
         let providers = Arc::downgrade(self);
         let again = self.reported.swap(false, Ordering::SeqCst);
         tokio::spawn(async move {
@@ -245,10 +314,32 @@ impl Providers {
                 _ => Answer::Exit(Err(without_bridge(method, payload.as_ref()))),
             };
         };
+        if method == "server.refreshProviders"
+            && let Some(input) = payload.as_ref()
+            && let Some(instance) = input["instanceId"].as_str()
+            && let Some(codex) = self.codex.get().and_then(Weak::upgrade)
+            && input["limitsOnly"] == true
+            && codex.refresh_active(instance, true).await
+        {
+            return Answer::Exit(Ok(json!({"providers": []})));
+        }
+        let refresh_status = (method == "server.refreshProviders")
+            .then_some(payload.as_ref())
+            .flatten()
+            .filter(|input| input["modelCatalogOnly"] != true && input["limitsOnly"] != true)
+            .and_then(|input| input["instanceId"].as_str())
+            .map(str::to_owned);
         let mut params = caller.fields();
         params["method"] = json!(method);
         params["payload"] = payload.unwrap_or(Value::Null);
-        exit(method, bridge.request("rpc.call", params).await)
+        let answer = exit(method, bridge.request("rpc.call", params).await);
+        if matches!(answer, Answer::Exit(Ok(_)))
+            && let Some(instance) = refresh_status
+            && let Some(codex) = self.codex.get().and_then(Weak::upgrade)
+        {
+            codex.refresh_active(&instance, false).await;
+        }
+        answer
     }
 
     /// Starts upstream's stream for a provider method.

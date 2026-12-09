@@ -238,7 +238,9 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	Only the app-server methods the adapter calls are typed, by hand with `serde`, not the 56,590-line generated schema. The driver's status, usage reader, installation (1,062), managed token broker and Codex text generation come with it.
 	18l-5 adds command output, file changes and tool items to the Codex turn projection. `TERN_RUST_ADAPTERS=codex` selects the Rust session path, with one app-server per active instance. The differential harness exercises the bridge and Rust paths against the same fake app-server.
 
-	18l-6 and 18l-7 route command and file approvals, questions and supported MCP approval forms through the shared runtime request table. They add active steering, interrupts, thread snapshots, native forks, rollback at durable turn boundaries and compaction. The fake Codex controls replay exercises these through own mode. Managed setup stays with 18l-8.
+	18l-6 and 18l-7 route command and file approvals, questions and supported MCP approval forms through the shared runtime request table. They add active steering, interrupts, thread snapshots, native forks, rollback at durable turn boundaries and compaction. The fake Codex controls replay exercises these through own mode.
+
+	18l-8 connects account and rate limit reads on the active Rust app-server and merges its usage notifications into the provider snapshot. Rust also starts managed Codex sessions with a leased executable and the profile-bound renewal command. The provider bridge still owns the verified installer, sign-in, and private token broker. Their replacement and the Rust-only default remain open.
 
 13. **18m. The other providers: none.** The user dropped Cursor, Muse, Pi and OpenCode. They keep running on upstream's adapters until 18p removes them with the rest of upstream, and nothing is ported for them.
 14. **18n. The Claude adapter.** A new `bridge/` program that tern writes on the SDK, with the protocol above, and `tern-server-claude` for the mapping, in these parts, each one or more PRs as the table above splits them:

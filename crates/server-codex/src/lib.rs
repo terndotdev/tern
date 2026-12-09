@@ -1,8 +1,9 @@
 //! The Codex app-server client. Its newline framing is shared with the
 //! provider bridge, while its child process and request lifetime are its own.
 
+mod account;
 mod adapter;
-pub use adapter::CodexAdapter;
+pub use adapter::{CodexAdapter, CodexHost, ManagedSpawn};
 mod client;
 pub mod methods;
 mod session;

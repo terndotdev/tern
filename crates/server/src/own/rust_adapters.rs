@@ -7,9 +7,10 @@ use std::sync::{Arc, Weak};
 
 use serde_json::Value;
 use tern_server_acp::adapter::{AcpAdapter, AcpHost, Drivers, SelfInvocation};
+use tern_server_codex::{CodexAdapter, CodexHost};
 use tern_server_provider::mcp_sessions::{McpSessionConfig, McpSessions};
 use tern_server_provider::registry::{BUILT_IN_DRIVERS, RustAdapters};
-use tern_server_provider::{EventSink, ProviderAdapter, Registry};
+use tern_server_provider::{AdapterError, EventSink, ProviderAdapter, Registry};
 
 use super::antigravity::{BridgeRegistry, RegistryAntigravity};
 use super::{Own, bridge};
@@ -36,21 +37,55 @@ pub(super) fn registry(
         return registry;
     }
     let settings = Arc::downgrade(&own.settings);
-    registry.route(
-        "codex",
-        tern_server_codex::CodexAdapter::new(
-            Arc::new(move |instance| {
+    let prepare = bridge.clone();
+    let release = bridge.clone();
+    let providers = Arc::downgrade(&own.providers);
+    let adapter = CodexAdapter::new(
+        CodexHost {
+            instance: Arc::new(move |instance| {
                 let settings = settings.upgrade()?;
                 settings.for_bridge(&settings.current())["providerInstances"]
                     .get(instance)
                     .cloned()
             }),
-            bridge_environment(command),
-            crate::store::baseline::SERVER_VERSION.to_owned(),
-            sink,
-            bridge_adapter,
-        ),
-    )
+            environment: bridge_environment(command),
+            version: crate::store::baseline::SERVER_VERSION.to_owned(),
+            prepare_managed: Arc::new(move |instance, lease| {
+                let bridge = prepare.clone();
+                let input = serde_json::json!({"instanceId": instance, "leaseId": lease});
+                Box::pin(async move {
+                    let configuration =
+                        bridge.request("codex.prepareManagedRuntime", input).await?;
+                    serde_json::from_value(configuration).map_err(|_| {
+                        AdapterError::Failed(super::bridge::RpcError::new(
+                            super::bridge::RpcError::FAILED,
+                            "Managed Codex returned an invalid launch configuration.",
+                        ))
+                    })
+                })
+            }),
+            release_managed: Arc::new(move |lease| {
+                let bridge = release.clone();
+                tokio::spawn(async move {
+                    if let Some(client) = bridge.running().await {
+                        let _ = client.notify(
+                            "codex.releaseManagedRuntime",
+                            serde_json::json!({"leaseId": lease}),
+                        );
+                    }
+                });
+            }),
+            publish_account: Arc::new(move |instance, patch| {
+                if let Some(providers) = providers.upgrade() {
+                    providers.update_codex_account(instance, patch);
+                }
+            }),
+        },
+        sink,
+        bridge_adapter,
+    );
+    own.providers.attach_codex(&adapter);
+    registry.route("codex", adapter)
 }
 
 /// The bridge's adapter for every built-in driver, but the rows the ACP adapter takes.
