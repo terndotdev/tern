@@ -58,6 +58,7 @@ tern-server-acp = { path = "crates/server-acp" }
 tern-server-assets = { path = "crates/server-assets" }
 tern-server-auth = { path = "crates/server-auth" }
 tern-server-bridge = { path = "crates/server-bridge" }
+tern-server-claude = { path = "crates/server-claude" }
 tern-server-codex = { path = "crates/server-codex" }
 tern-server-command-output = { path = "crates/server-command-output" }
 tern-server-devices = { path = "crates/server-devices" }
