@@ -4746,6 +4746,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases 0.2.2",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -8229,6 +8230,7 @@ dependencies = [
  "nix 0.32.0",
  "percent-encoding",
  "regex",
+ "ring",
  "rustix",
  "serde",
  "serde_json",

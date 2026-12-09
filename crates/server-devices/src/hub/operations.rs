@@ -52,7 +52,7 @@ pub trait HubCommands: Send + Sync {
     ) -> BoxFuture<'a, std::io::Result<ProcessOutput>>;
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Discovery {
     pub ios: bool,
     pub android: bool,

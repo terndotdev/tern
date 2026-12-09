@@ -145,6 +145,16 @@ impl DeviceService {
     }
 
     async fn dispatch(&self, request: Request, workspace_root: Option<&str>) -> HostResult<Value> {
+        if self
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(serde_json::json!({
+                "_tag": "DeviceHostUnavailableError", "hostId": LOCAL_HOST_ID,
+                "reason": "The device service is stopping.",
+            }));
+        }
+        self.sync_config().await;
         let host = request.host_id().unwrap_or(LOCAL_HOST_ID);
         match request.method {
             Method::Configure => self.configure(&request.input).await?,
@@ -202,7 +212,7 @@ impl DeviceService {
         } else if let Some(id) = input["retryHostId"].as_str() {
             let (summary, host) = self.host(id)?;
             if enabled(&self.settings.current(), "enableDeviceSupport") {
-                self.list_host(summary, host.as_ref()).await;
+                self.list_host(&summary, host.as_ref()).await;
             }
         } else {
             self.list().await;

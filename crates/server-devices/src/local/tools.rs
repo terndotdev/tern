@@ -11,12 +11,12 @@ use std::time::{Duration, SystemTime};
 use regex::Regex;
 use serde_json::{Value, json};
 
-use super::process::Processes;
 use crate::host::{DeviceTool, HostResult, ToolVersion, ToolVersions, operation};
 use crate::hub::{HubCommands, ProcessLimits};
+use crate::process::Processes;
 
-const HUB_VERSION: &str = "0.26.1";
-const AGENT_VERSION: &str = "0.21.41";
+pub(crate) const HUB_VERSION: &str = "0.26.1";
+pub(crate) const AGENT_VERSION: &str = "0.21.41";
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Copy)]

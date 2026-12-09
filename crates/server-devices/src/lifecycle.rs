@@ -17,11 +17,7 @@ impl DeviceService {
         workspace_root: Option<&str>,
     ) -> HostResult<Session> {
         let (summary, host) = self.host(host_id)?;
-        let availability = host
-            .summary()
-            .platforms
-            .into_iter()
-            .find(|entry| entry.platform == platform);
+        let availability = host.platform_availability(platform).await?;
         if !availability.as_ref().is_some_and(|entry| entry.available) {
             let reason = availability
                 .and_then(|entry| entry.reason)
@@ -31,8 +27,8 @@ impl DeviceService {
                 "platform": platform, "reason": reason,
             }));
         }
-        self.ready(summary, host.as_ref()).await?;
-        self.refresh(summary, host.as_ref()).await?;
+        self.ready(&summary, host.as_ref()).await?;
+        self.refresh(&summary, host.as_ref()).await?;
         let mut device = self
             .find_device(host_id, device_id)
             .ok_or_else(|| not_found(host_id, device_id))?;
@@ -43,7 +39,7 @@ impl DeviceService {
             let opening = Booting::new(&self.state, host_id, &device, thread_id);
             let id = host.boot(&device, workspace_root).await?;
             drop(opening);
-            self.refresh(summary, host.as_ref()).await?;
+            self.refresh(&summary, host.as_ref()).await?;
             let state = self.state.snapshot();
             if state
                 .host_statuses
@@ -121,7 +117,7 @@ impl DeviceService {
         if shutdown {
             for session in closing {
                 let (summary, host) = self.host(&session.host_id)?;
-                self.refresh_after_shutdown(summary, host.as_ref()).await;
+                self.refresh_after_shutdown(&summary, host.as_ref()).await;
             }
         }
         Ok(())
@@ -161,10 +157,10 @@ impl DeviceService {
                 .sessions
                 .retain(|session| session.host_id != host_id || session.device_id != device_id);
         });
-        self.ready(summary, host.as_ref()).await?;
+        self.ready(&summary, host.as_ref()).await?;
         self.power_off(host.as_ref(), host_id, device_id, platform)
             .await?;
-        self.refresh_after_shutdown(summary, host.as_ref()).await;
+        self.refresh_after_shutdown(&summary, host.as_ref()).await;
         Ok(())
     }
 
@@ -222,18 +218,18 @@ impl DeviceService {
         &self,
         host_id: &str,
         device_id: &str,
-    ) -> HostResult<(&dyn DeviceHost, Device)> {
+    ) -> HostResult<(std::sync::Arc<dyn DeviceHost>, Device)> {
         let (summary, host) = self.host(host_id)?;
-        self.ready(summary, host.as_ref()).await?;
+        self.ready(&summary, host.as_ref()).await?;
         let device = match self.find_device(host_id, device_id) {
             Some(device) => device,
             None => {
-                self.refresh(summary, host.as_ref()).await?;
+                self.refresh(&summary, host.as_ref()).await?;
                 self.find_device(host_id, device_id)
                     .ok_or_else(|| not_found(host_id, device_id))?
             }
         };
-        Ok((host.as_ref(), device))
+        Ok((host, device))
     }
 }
 

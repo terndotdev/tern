@@ -2,8 +2,9 @@
 
 use serde_json::Value;
 
-use super::{LocalPlatform, hub_error, process::Processes};
+use super::{LocalPlatform, hub_error};
 use crate::host::{Detail, HostTask, PlatformAvailability};
+use crate::process::Processes;
 use crate::{Device, DevicePlatform};
 
 pub(super) struct Ios;

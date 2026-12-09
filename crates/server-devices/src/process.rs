@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use futures_util::future::BoxFuture;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
 use crate::hub::{HubCommands, ProcessLimits, ProcessOutput};
@@ -62,13 +62,34 @@ impl Processes {
         self.command(program, args)?.spawn()
     }
 
+    /// An SSH forward keeps stdin open for the remote command's lifetime.
+    pub fn start_with_stdin(&self, program: &OsStr, args: &[&OsStr]) -> io::Result<Child> {
+        self.command(program, args)?
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+    }
+
     pub async fn capture(
         &self,
         program: &OsStr,
         args: &[&OsStr],
         limits: ProcessLimits,
     ) -> io::Result<ProcessOutput> {
+        self.capture_with_input(program, args, limits, None).await
+    }
+
+    pub async fn capture_with_input(
+        &self,
+        program: &OsStr,
+        args: &[&OsStr],
+        limits: ProcessLimits,
+        input: Option<&[u8]>,
+    ) -> io::Result<ProcessOutput> {
         let mut command = self.command(program, args)?;
+        if input.is_some() {
+            command.stdin(Stdio::piped());
+        }
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command.spawn()?;
@@ -77,9 +98,20 @@ impl Processes {
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
         let (status, stdout, stderr) = tokio::time::timeout(limits.timeout, async {
-            let (stdout, stderr) = tokio::try_join!(
+            let stdin = child.stdin.take();
+            let send = async move {
+                if let (Some(mut stdin), Some(input)) = (stdin, input)
+                    && let Err(error) = stdin.write_all(input).await
+                    && error.kind() != io::ErrorKind::BrokenPipe
+                {
+                    return Err(error);
+                }
+                Ok(())
+            };
+            let (stdout, stderr, ()) = tokio::try_join!(
                 read(stdout, limits.max_output_bytes),
                 read(stderr, limits.max_output_bytes),
+                send,
             )?;
             // Retain the child PID until the capture is finished. Cancellation may still
             // need to stop descendants that inherited the output pipes.
