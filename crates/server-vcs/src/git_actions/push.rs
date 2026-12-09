@@ -109,7 +109,16 @@ impl GitActions {
     }
 
     async fn network_git(&self, cwd: &str, args: &[&str]) -> Result<String> {
-        let mut input = command(PUSH, cwd, args);
+        self.remote_git(PUSH, cwd, args).await
+    }
+
+    pub(super) async fn remote_git(
+        &self,
+        operation: &'static str,
+        cwd: &str,
+        args: &[&str],
+    ) -> Result<String> {
+        let mut input = command(operation, cwd, args);
         input
             .env
             .push(("GIT_TERMINAL_PROMPT".to_owned(), Some("0".to_owned())));
@@ -139,7 +148,7 @@ impl GitActions {
                 "Git could not complete the remote operation. Check the remote and repository permissions.",
             )
         };
-        let mut failure = Failure::git(PUSH, cwd, detail);
+        let mut failure = Failure::git(operation, cwd, detail);
         failure.message.push_str(&format!(" ({reason})"));
         failure.data["reason"] = json!(reason);
         failure.data["exitCode"] = json!(out.exit_code);

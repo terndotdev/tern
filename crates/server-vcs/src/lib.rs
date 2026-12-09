@@ -281,7 +281,11 @@ impl Vcs {
     /// (`assertCheckoutIdle`, local mode only), then upstream's `GitWorkflowService` in the bridge
     /// checks the pull request out, in the checkout or a worktree, and runs the project's setup
     /// script there for the thread.
-    pub async fn prepare_pull_request_thread(&self, payload: Option<Value>) -> Answer {
+    pub async fn prepare_pull_request_thread(
+        &self,
+        payload: Option<Value>,
+        worktrees: &worktrees::Worktrees,
+    ) -> (Answer, bool) {
         let method = "git.preparePullRequestThread";
         let operation = "GitWorkflowService.preparePullRequestThread";
         let Some((cwd, local)) = payload.as_ref().and_then(|payload| {
@@ -290,7 +294,7 @@ impl Vcs {
             let cwd = fields.trimmed_non_empty("cwd")?.to_owned();
             matches!(mode, "local" | "worktree").then(|| (cwd, mode == "local"))
         }) else {
-            return defect(method);
+            return (defect(method), false);
         };
         if local {
             let (db, at) = (self.db.clone(), cwd.clone());
@@ -299,12 +303,30 @@ impl Vcs {
                     .await;
             match idle {
                 Ok(Ok(())) => {}
-                Ok(Err(fail)) => return answer(Err(fail), operation, &cwd),
-                Err(error) => return Answer::Defect(error.to_string()),
+                Ok(Err(fail)) => return (answer(Err(fail), operation, &cwd), false),
+                Err(error) => return (Answer::Defect(error.to_string()), false),
             }
         }
-        self.through_bridge(method, payload, || without_bridge(operation, &cwd))
-            .await
+        if let (Some(actions), Some(input)) = (self.git_actions.get(), payload.as_ref()) {
+            let prepared = actions
+                .prepare_pull(
+                    input,
+                    &self.source_control,
+                    worktrees,
+                    &self.settings.current(),
+                )
+                .await;
+            self.after_checkout(&cwd);
+            return match prepared {
+                Ok(item) => (Answer::Exit(Ok(item.answer)), item.run_setup),
+                Err(answer) => (answer, false),
+            };
+        }
+        (
+            self.through_bridge(method, payload, || without_bridge(operation, &cwd))
+                .await,
+            false,
+        )
     }
 
     async fn through_bridge(

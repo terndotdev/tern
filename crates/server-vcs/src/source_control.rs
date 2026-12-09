@@ -1,8 +1,10 @@
 //! Native GitHub reads and the remaining Git actions and PR links in the bridge.
 
 pub mod github;
+mod materialize;
 mod process;
 pub(crate) mod pull_write;
+pub(crate) use materialize::PullHead;
 mod pulls;
 mod repository;
 

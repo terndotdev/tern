@@ -2,6 +2,7 @@
 
 mod commit;
 mod policy;
+mod prepare;
 mod pull;
 mod push;
 mod staging;
@@ -192,16 +193,10 @@ impl GitActions {
         };
         let cwd = request.cwd;
         let Some(top) = self.read(cwd, &["rev-parse", "--show-toplevel"]).await else {
-            return Answer::Exit(Err(json!({
-                "_tag": "GitManagerError",
-                "operation": "GitWorkflowService.runStackedAction",
-                "cwd": cwd,
-                "detail": "Failed to resolve the VCS driver for this Git workflow.",
-                "cause": {
-                    "name": "VcsUnsupportedOperationError",
-                    "message": format!("VCS operation is unsupported for unknown in VcsDriverRegistry.resolve: No supported VCS repository was detected at {cwd}."),
-                },
-            })));
+            return Answer::Exit(Err(workflow_not_repository(
+                "GitWorkflowService.runStackedAction",
+                cwd,
+            )));
         };
         let _checkout = self.checkout(&top).await;
         match self
@@ -429,6 +424,19 @@ impl GitActions {
     async fn git(&self, operation: &'static str, cwd: &str, args: &[&str]) -> Result<VcsOutput> {
         self.run_git(command(operation, cwd, args)).await
     }
+}
+
+fn workflow_not_repository(operation: &str, cwd: &str) -> Value {
+    json!({
+        "_tag": "GitManagerError",
+        "operation": operation,
+        "cwd": cwd,
+        "detail": "Failed to resolve the VCS driver for this Git workflow.",
+        "cause": {
+            "name": "VcsUnsupportedOperationError",
+            "message": format!("VCS operation is unsupported for unknown in VcsDriverRegistry.resolve: No supported VCS repository was detected at {cwd}."),
+        },
+    })
 }
 
 fn command<'a>(operation: &'a str, cwd: &'a str, args: &[&str]) -> GitInput<'a> {

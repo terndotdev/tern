@@ -410,7 +410,25 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             start(socket, id, None, |socket, id, _| async move {
-                let answer = socket.own.vcs.prepare_pull_request_thread(input).await;
+                let (answer, setup) = socket
+                    .own
+                    .vcs
+                    .prepare_pull_request_thread(input.clone(), socket.own.threads.worktrees())
+                    .await;
+                if setup
+                    && let (Some(input), threads::Answer::Exit(Ok(prepared))) = (input, &answer)
+                    && let Err(error) = super::run_workspace_script(
+                        &socket.own,
+                        json!({
+                            "threadId": input["threadId"],
+                            "projectCwd": input["cwd"],
+                            "worktreePath": prepared["worktreePath"],
+                        }),
+                    )
+                    .await
+                {
+                    tracing::warn!(code = error.code, "pull request worktree setup failed");
+                }
                 socket.finish_answer(&id, answer).await;
             })
             .await;
