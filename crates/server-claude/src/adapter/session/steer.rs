@@ -2,19 +2,21 @@
 //! of its native turn, and the run's `steer.updated` follows it from pending to read, or to
 //! cancelled when Claude never reads it.
 //!
-//! A selection sent with a steer, and moving foreground subagents to the background so a steer
-//! does not wait for them, come with later steps.
+//! A selection sent with a steer applies to the running turn when the live query can switch to
+//! it. Moving foreground subagents to the background, so a steer does not wait for them, comes
+//! with a later step.
 
 use serde_json::{Value, json};
 use tern_server_provider::AdapterError;
 use tern_server_provider::adapter_error::{self, Tagged};
 use tern_server_provider::event::ProviderEvent;
+use tern_server_provider::model_options::ModelSelection;
 
 use super::Session;
 use super::echo::prompt_lifecycle;
 use super::finalize::TurnEnd;
 use super::prompt;
-use super::state::{ActiveTurn, PendingSteer, State};
+use super::state::{ActiveTurn, LiveQuery, PendingSteer, State};
 use crate::adapter::instance::DRIVER;
 use crate::adapter::result::{self, join_fallback_text};
 use crate::model;
@@ -104,33 +106,48 @@ impl Session {
             ));
         }
         let catalog = self.host.model_catalog(&self.instance.instance_id);
+        let steer_selection =
+            serde_json::from_value::<ModelSelection>(input["modelSelection"].clone())
+                .ok()
+                .map(|selection| model::compile(&selection, &catalog));
+        // A selection sent with the steer applies to the running turn when the live query can
+        // switch to it, unless a model change would carry it into another permission mode.
+        let live_change = {
+            let mut state = self.lock();
+            let (live, turn) =
+                steer_target(&mut state, provider_thread_id, provider_turn_id).map_err(protocol)?;
+            let live_selection = steer_selection.as_ref().filter(|next| {
+                live.selection.as_ref().is_some_and(|current| {
+                    live.query_identity != next.query_identity
+                        && current.can_apply_live(next)
+                        && (current.api_model_id == next.api_model_id
+                            || live.opened_permission_mode == turn.permission_mode)
+                })
+            });
+            live_selection.map(|next| (live.number, live.control.clone(), next.clone()))
+        };
+        let live_selection = live_change.as_ref().map(|(_, _, next)| next.clone());
+        if let Some((number, control, next)) = live_change {
+            self.apply_selection_live(number, &control, next)
+                .await
+                .map_err(|error| {
+                    protocol(format!("Claude did not take the model change: {error}"))
+                })?;
+        }
         let (control, message, uuid) = {
             let mut state = self.lock();
-            let Some(live) = state.live.as_ref() else {
-                return Err(protocol(format!(
-                    "Claude provider thread {provider_thread_id} has no live query."
-                )));
-            };
+            // The turn can end while the change is answered; a steer sent then would start a
+            // turn the orchestrator never asked for, so it fails and the orchestrator sends it as
+            // the next turn.
+            let (live, turn) =
+                steer_target(&mut state, provider_thread_id, provider_turn_id).map_err(protocol)?;
             let (control, number) = (live.control.clone(), live.number);
-            let Some(turn) = state
-                .active_turn
-                .as_mut()
-                .filter(|turn| turn.provider_turn_id == provider_turn_id)
-            else {
-                return Err(protocol(format!(
-                    "Claude provider turn {provider_turn_id} is not the active turn."
-                )));
+            let effort = match &live_selection {
+                Some(selection) => selection.prompt_effort.clone(),
+                None => serde_json::from_value(turn.input["modelSelection"].clone())
+                    .ok()
+                    .and_then(|selection| model::compile(&selection, &catalog).prompt_effort),
             };
-            // The turn can be ending; a steer sent then would start a turn the orchestrator
-            // never asked for, so it fails and the orchestrator sends it as the next turn.
-            if turn.steers_closed || turn.query != number {
-                return Err(protocol(format!(
-                    "Claude provider turn {provider_turn_id} ended before the steer was sent."
-                )));
-            }
-            let effort = serde_json::from_value(turn.input["modelSelection"].clone())
-                .ok()
-                .and_then(|selection| model::compile(&selection, &catalog).prompt_effort);
             let text = input["message"]["text"].as_str().unwrap_or_default();
             // Claude echoes this uuid once it takes the steer.
             let uuid = uuid::Uuid::new_v4().to_string();
@@ -246,4 +263,35 @@ impl Session {
             final_answer,
         );
     }
+}
+
+/// The live query and the turn a steer joins, or why it cannot: the turn may be another, or
+/// ending.
+fn steer_target<'a>(
+    state: &'a mut State,
+    provider_thread_id: &str,
+    provider_turn_id: &str,
+) -> Result<(&'a LiveQuery, &'a mut ActiveTurn), String> {
+    let State {
+        live, active_turn, ..
+    } = state;
+    let Some(live) = live.as_ref() else {
+        return Err(format!(
+            "Claude provider thread {provider_thread_id} has no live query."
+        ));
+    };
+    let Some(turn) = active_turn
+        .as_mut()
+        .filter(|turn| turn.provider_turn_id == provider_turn_id)
+    else {
+        return Err(format!(
+            "Claude provider turn {provider_turn_id} is not the active turn."
+        ));
+    };
+    if turn.steers_closed || turn.query != live.number {
+        return Err(format!(
+            "Claude provider turn {provider_turn_id} ended before the steer was sent."
+        ));
+    }
+    Ok((live, turn))
 }

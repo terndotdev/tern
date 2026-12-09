@@ -150,7 +150,7 @@ async fn a_result_stands_in_for_a_reply_no_message_carried() {
 }
 
 #[tokio::test]
-async fn the_next_turn_reuses_the_query_unless_the_selection_changed() {
+async fn the_next_turn_reuses_the_query_and_switches_its_model_live() {
     let mut harness = harness();
     harness
         .session
@@ -170,10 +170,31 @@ async fn the_next_turn_reuses_the_query_unless_the_selection_changed() {
     harness.sdk.query(0).emit(success("2"));
     until_terminal(&mut harness.events).await;
 
+    // A model the running query can switch to applies to it.
     let mut third = turn_input("a3", "three");
     third["providerTurnOrdinal"] = json!(3);
     third["modelSelection"]["model"] = json!("claude-sonnet-5-5");
     harness.session.start_turn(third).await.unwrap();
+    assert_eq!(harness.sdk.started(), 1);
+    let sent = harness.sdk.query(0).wait_sent(5).await;
+    assert_eq!(
+        sent[2],
+        Sent::Control(Control::SetModel("claude-sonnet-5-5".into()))
+    );
+    assert!(matches!(
+        &sent[3],
+        Sent::Control(Control::ApplyFlagSettings(_))
+    ));
+    assert!(matches!(&sent[4], Sent::Input(message) if message["message"]["content"] == "three"));
+    harness.sdk.query(0).emit(success("3"));
+    until_terminal(&mut harness.events).await;
+
+    // Thinking needs a new process.
+    let mut fourth = turn_input("a4", "four");
+    fourth["providerTurnOrdinal"] = json!(4);
+    fourth["modelSelection"]["model"] = json!("claude-sonnet-5-5");
+    fourth["modelSelection"]["options"] = json!([{ "id": "thinking", "value": true }]);
+    harness.session.start_turn(fourth).await.unwrap();
     assert_eq!(harness.sdk.started(), 2);
     // The old query was closed, and the new one resumes the session.
     assert!(

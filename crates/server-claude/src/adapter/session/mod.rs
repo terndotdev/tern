@@ -16,6 +16,8 @@
 //! - [`subagents`]: the subagents Claude starts, each with its child thread.
 //! - [`wakes`]: background work, and what Claude does on its own once it finishes.
 //! - [`finalize`]: a turn's end.
+//! - [`operations`]: a model or title change on the running query, compaction, an MCP
+//!   server's sign-in, rollback and fork.
 //! - [`runtime`]: the session as the server holds it, each operation run on the [`Session`].
 //!
 //! Events are sent while the lock is held, so they leave in the order the state changed; a task
@@ -26,6 +28,7 @@ mod echo;
 mod finalize;
 mod live;
 mod messages;
+mod operations;
 mod plans;
 mod prompt;
 mod requests;
@@ -39,6 +42,8 @@ mod tools;
 mod turn;
 mod wakes;
 
+#[cfg(test)]
+mod operation_tests;
 #[cfg(test)]
 mod request_tests;
 #[cfg(test)]

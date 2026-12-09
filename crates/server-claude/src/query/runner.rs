@@ -63,7 +63,7 @@ pub struct RunnerError {
 }
 
 impl RunnerError {
-    fn sdk(method: &'static str, error: &SdkError) -> Self {
+    pub(crate) fn sdk(method: &'static str, error: &SdkError) -> Self {
         Self {
             method,
             failure: RunnerFailure::Sdk(error.to_string()),

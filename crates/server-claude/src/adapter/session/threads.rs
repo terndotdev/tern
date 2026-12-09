@@ -12,7 +12,7 @@ use super::{Session, now};
 use crate::adapter::instance::DRIVER;
 
 /// A cause upstream gives as plain text.
-struct Text(&'static str);
+pub(super) struct Text(pub String);
 
 impl Cause for Text {
     fn encode(&self) -> Value {
@@ -115,7 +115,7 @@ impl Session {
     }
 
     /// `makeProviderThread`.
-    fn new_provider_thread(
+    pub(super) fn new_provider_thread(
         &self,
         app_thread_id: &str,
         native_thread_id: &str,
@@ -182,7 +182,7 @@ impl Session {
     }
 
     /// `rememberProviderThread`.
-    fn remember_provider_thread(&self, thread: &Map<String, Value>) {
+    pub(super) fn remember_provider_thread(&self, thread: &Map<String, Value>) {
         let Some(native_thread_id) = thread
             .get("nativeThreadRef")
             .and_then(|reference| reference["nativeId"].as_str())
@@ -311,7 +311,7 @@ impl Session {
         adapter_error::read_snapshot(
             DRIVER,
             input["providerThread"]["id"].as_str().unwrap_or_default(),
-            &Text("Claude V2 adapter does not implement snapshots."),
+            &Text("Claude V2 adapter does not implement snapshots.".into()),
         )
         .into_adapter_error()
     }

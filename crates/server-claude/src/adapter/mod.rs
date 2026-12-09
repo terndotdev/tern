@@ -10,6 +10,7 @@
 //! - `capabilities`: what a session can do.
 //! - `result`: how a turn's `result` ends it, and the failure it reports.
 //! - `shared`: what the adapter keeps for an instance across its sessions.
+//! - `rewind`: where a rollback resumes Claude's session and where a fork copies it up to.
 //! - `session`: one session and its operations.
 
 pub mod approval;
@@ -17,6 +18,7 @@ mod capabilities;
 mod host;
 pub mod instance;
 pub mod result;
+mod rewind;
 mod session;
 mod shared;
 pub mod tool;

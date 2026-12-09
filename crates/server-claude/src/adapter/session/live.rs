@@ -174,7 +174,7 @@ impl Session {
     }
 
     /// The query's frames ended: a query tern was not closing failed, and its turn with it.
-    fn query_ended(&self, number: u64, end: &crate::pipe::QueryEnd) {
+    pub(super) fn query_ended(&self, number: u64, end: &crate::pipe::QueryEnd) {
         let mut state = self.lock();
         let Some(live) = state.live.as_ref().filter(|live| live.number == number) else {
             return;
