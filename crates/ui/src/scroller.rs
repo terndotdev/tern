@@ -182,6 +182,25 @@ impl ScrollerState {
         self.list_state.viewport_bounds()
     }
 
+    /// The rows on screen, where the list last laid them out: from the row
+    /// at the top of the viewport down to the last one that reaches into it.
+    /// `None` while the list cannot tell, before it lays out the rows it was
+    /// told changed, or while it waits to lay out its newest row.
+    pub fn rows_on_screen(&self) -> Option<Range<usize>> {
+        let viewport = self.list_state.viewport_bounds();
+        rows_reaching(
+            self.list_state.logical_scroll_top().item_ix,
+            self.list_state.item_count(),
+            viewport.bottom(),
+            |row| {
+                self.list_state
+                    .bounds_for_item(row)
+                    .map(|bounds| bounds.bottom())
+            },
+        )
+        .filter(|_| viewport.size.height > px(0.))
+    }
+
     /// Finishes a scroll [`Self::scroll_to_item_below`] started, once the row
     /// before its row is measured. Returns whether it waits for another frame.
     fn settle(&mut self) -> bool {
@@ -228,6 +247,31 @@ impl ScrollerState {
     fn valid_range(&self, range: &Range<usize>) -> bool {
         range.start <= range.end && range.end <= self.list_state.item_count()
     }
+}
+
+/// The rows from `top` down to the last one that reaches `bottom`, with
+/// `row_bottom` where each row ends, or `None` for a row the list has not
+/// measured since it last changed, in which case the rows on screen are not
+/// known. A row is on screen when the one before it ends above `bottom`, and
+/// the top row always is.
+fn rows_reaching(
+    top: usize,
+    rows: usize,
+    bottom: Pixels,
+    row_bottom: impl Fn(usize) -> Option<Pixels>,
+) -> Option<Range<usize>> {
+    if top >= rows {
+        return None;
+    }
+    let mut end = top;
+    while end < rows {
+        let ends = row_bottom(end)?;
+        end += 1;
+        if ends >= bottom {
+            break;
+        }
+    }
+    Some(top..end)
 }
 
 /// Draws the row at an index.
@@ -360,5 +404,114 @@ impl RenderOnce for Scroller {
                 )
             })
             .refine_style(&self.style)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Range;
+
+    // Named, not globbed: a glob brings in the kit's `test` macro in place
+    // of the built-in one its expansion uses.
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
+        Styled as _, TestAppContext, VisualTestContext, Window, div, px, size,
+    };
+
+    use super::{Scroller, ScrollerState, rows_reaching};
+
+    #[test]
+    fn the_rows_on_screen_are_those_that_reach_into_the_viewport() {
+        // Rows 100 high from y 0; a viewport down to 250 shows rows 0 to 2.
+        let bottom = |row: usize| Some(px(row as f32 * 100. + 100.));
+        assert_eq!(rows_reaching(0, 10, px(250.), bottom), Some(0..3));
+        // A row that starts exactly at the bottom is not on screen.
+        assert_eq!(rows_reaching(0, 10, px(300.), bottom), Some(0..3));
+        // The last rows stop at the end of the list.
+        assert_eq!(rows_reaching(8, 10, px(5000.), bottom), Some(8..10));
+    }
+
+    #[test]
+    fn rows_not_measured_leave_the_rows_on_screen_unknown() {
+        let bottom = |row: usize| (row != 2).then(|| px(row as f32 * 100. + 100.));
+        assert_eq!(rows_reaching(0, 10, px(250.), bottom), None);
+        // Past the bottom, a row not measured does not matter.
+        assert_eq!(rows_reaching(0, 10, px(150.), bottom), Some(0..2));
+        // Scrolled to the end before laying out, the top is past the rows.
+        assert_eq!(rows_reaching(10, 10, px(250.), bottom), None);
+        assert_eq!(rows_reaching(0, 0, px(250.), bottom), None);
+    }
+
+    /// A list of rows `height` high each in a window 400 high.
+    struct Rows {
+        state: Entity<ScrollerState>,
+        height: Pixels,
+    }
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let height = self.height;
+            div().size_full().child(
+                Scroller::new("rows", self.state.clone(), move |_, _, _| {
+                    div().h(height).w_full()
+                })
+                .size_full(),
+            )
+        }
+    }
+
+    fn list(count: usize, cx: &mut TestAppContext) -> (Entity<Rows>, &mut VisualTestContext) {
+        cx.update(gpui_kit::component::init);
+        let (rows, cx) = cx.add_window_view(|_, cx| Rows {
+            state: cx.new(|cx| ScrollerState::new(count, cx)),
+            height: px(100.),
+        });
+        cx.simulate_resize(size(px(600.), px(400.)));
+        cx.run_until_parked();
+        (rows, cx)
+    }
+
+    fn on_screen(rows: &Entity<Rows>, cx: &mut VisualTestContext) -> Option<Range<usize>> {
+        rows.read_with(cx, |rows, cx| rows.state.read(cx).rows_on_screen())
+    }
+
+    fn state(rows: &Entity<Rows>, cx: &mut VisualTestContext) -> Entity<ScrollerState> {
+        rows.read_with(cx, |rows, _| rows.state.clone())
+    }
+
+    #[gpui_kit::test]
+    fn a_list_shows_its_newest_rows(cx: &mut TestAppContext) {
+        let (rows, cx) = list(50, cx);
+        let on = on_screen(&rows, cx).expect("the rows were laid out");
+        assert_eq!(on.end, 50);
+        assert!(on.len() >= 4, "{on:?}");
+    }
+
+    #[gpui_kit::test]
+    fn another_threads_rows_open_at_their_newest_row(cx: &mut TestAppContext) {
+        let (rows, cx) = list(50, cx);
+        let scroller = state(&rows, cx);
+        // The reader goes back to the first rows of a long thread.
+        scroller.update(cx, |state, cx| state.scroll_to_item(0, cx));
+        cx.run_until_parked();
+        assert_eq!(on_screen(&rows, cx).map(|on| on.start), Some(0));
+        // Another thread opens as a thread view opens one: its rows go, the
+        // list goes back to following its newest row, and the new rows come.
+        let open = |count: usize, cx: &mut VisualTestContext| {
+            scroller.update(cx, |state, cx| {
+                let old = state.item_count();
+                state.splice(0..old, 0, cx);
+                state.scroll_to_end(cx);
+                state.splice(0..0, count, cx);
+            });
+            cx.run_until_parked();
+        };
+        // One longer than the screen opens at its newest row.
+        open(8, cx);
+        assert_eq!(on_screen(&rows, cx).map(|on| on.end), Some(8));
+        assert!(scroller.read_with(cx, |state, _| state.is_following_tail()));
+        // A short one shows whole, from its first row.
+        open(2, cx);
+        assert_eq!(on_screen(&rows, cx), Some(0..2));
     }
 }
