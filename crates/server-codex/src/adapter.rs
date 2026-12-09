@@ -14,6 +14,8 @@ use tokio::sync::{Mutex, broadcast};
 use crate::methods::{Capabilities, ClientInfo, Initialize};
 use crate::{Error, Event, Session};
 
+mod history;
+mod requests;
 mod runtime;
 
 const NAME: &str = "codex";
@@ -40,6 +42,7 @@ struct Process {
     // the channel also closes every session that reads it.
     events: broadcast::Receiver<Arc<Event>>,
     live: Arc<std::sync::atomic::AtomicBool>,
+    owners: std::sync::Mutex<HashMap<String, String>>,
 }
 
 impl CodexAdapter {
@@ -115,6 +118,7 @@ impl Adapter {
         Ok(runtime::Runtime::new(
             id,
             instance,
+            cwd.to_owned(),
             process,
             opened,
             self.sink.clone(),
@@ -177,36 +181,59 @@ impl Adapter {
             session: session.clone(),
             events,
             live: live.clone(),
+            owners: std::sync::Mutex::default(),
         });
-        let session = Arc::downgrade(&session);
+        let weak = Arc::downgrade(&process);
         tokio::spawn(async move {
             while let Some(event) = incoming.recv().await {
-                match event {
-                    Event::Request { id, .. } => {
-                        let Some(session) = session.upgrade() else {
-                            break;
-                        };
-                        // Interactive approvals and elicitations are wired in 18l-6.
-                        let _ = session
+                if let Event::Request { id, params, .. } = &event {
+                    let thread = params["threadId"]
+                        .as_str()
+                        .or_else(|| params["conversationId"].as_str());
+                    let Some(owner) = weak.upgrade() else { break };
+                    let registered = thread.is_some_and(|id| owner.owns_thread(id));
+                    if !registered {
+                        let _ = owner
+                            .session
                             .client()
                             .respond(
-                                id,
-                                Err(RpcError::new(
-                                    RpcError::UNSUPPORTED,
-                                    "The Rust Codex adapter cannot handle this request yet.",
+                                id.clone(),
+                                Err(requests::invalid(
+                                    "No live Codex session owns this request.",
                                 )),
                             )
                             .await;
-                    }
-                    event => {
-                        let _ = send.send(Arc::new(event));
+                        continue;
                     }
                 }
+                let _ = send.send(Arc::new(event));
             }
             live.store(false, Ordering::Release);
         });
         processes.insert(id.to_owned(), Arc::downgrade(&process));
         Ok(process)
+    }
+}
+
+impl Process {
+    fn owners(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.owners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn owns_thread(&self, native: &str) -> bool {
+        self.owners().contains_key(native)
+    }
+
+    fn claim(&self, native: String, session: &str) {
+        let mut owners = self.owners();
+        owners.retain(|_, id| id != session);
+        owners.insert(native, session.to_owned());
+    }
+
+    fn release(&self, session: &str) {
+        self.owners().retain(|_, owner| owner != session);
     }
 }
 

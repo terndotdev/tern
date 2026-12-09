@@ -4,6 +4,8 @@
 //! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> \
 //!   cargo test -p tern-server --test own_codex -- --ignored differential --nocapture
 
+#[path = "own_codex/controls.rs"]
+mod controls;
 mod harness;
 
 use std::fs;
@@ -373,6 +375,7 @@ async fn rust_client() {
             approvals_reviewer: "user".to_owned(),
             summary: "auto".to_owned(),
             effort: None,
+            collaboration_mode: None,
         })
         .await
         .unwrap();
@@ -573,4 +576,10 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
     let events = fs::read_to_string(&replay.log).unwrap();
     assert!(events.contains("replay-complete"), "{events}");
     assert!(!events.contains("replay-error"), "{events}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Node and an installed upstream checkout to attach the bridge services"]
+async fn rust_controls() {
+    controls::run().await;
 }

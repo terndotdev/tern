@@ -262,7 +262,7 @@ async fn wait_for_close(mut closing: CloseWaiter) -> Result<CloseOutcome, Error>
         .clone())
 }
 
-fn archived(message: &str) -> bool {
+pub(crate) fn archived(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
     message.contains("codex unarchive")
         || (message.contains("session ") && message.contains(" is archived"))

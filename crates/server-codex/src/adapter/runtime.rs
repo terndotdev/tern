@@ -1,27 +1,36 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server_provider::adapter::{Answer, Opened, Operation, SessionRuntime};
 use tern_server_provider::event::SessionEvent;
 use tern_server_provider::{AdapterError, EventSink, ids};
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, broadcast, oneshot};
 use tokio::task::AbortHandle;
 
 use crate::Event;
-use crate::methods::{TurnStart, UserInput};
+use crate::methods::{
+    CollaborationMode, CollaborationSettings, CompactStart, InteractionMode, NativeTurn, TurnStart,
+    UserInput,
+};
 use crate::turns::{Turn, TurnContext};
 
+use super::history;
+use super::requests::{self, Requests, invalid};
 use super::{NAME, Process, failure, native_error, required, unsupported};
 
 struct State {
     native_thread: Option<String>,
     turn: Option<Turn>,
+    compacting: Option<(TurnContext, oneshot::Sender<()>)>,
     closed: bool,
+    requests: Requests,
 }
 
 struct RuntimeState {
     id: String,
     instance: String,
+    cwd: String,
     process: Arc<Process>,
     state: Mutex<State>,
 }
@@ -36,6 +45,7 @@ impl Runtime {
     pub(super) fn new(
         id: String,
         instance: String,
+        cwd: String,
         process: Arc<Process>,
         opened: Opened,
         sink: EventSink,
@@ -44,11 +54,14 @@ impl Runtime {
         let shared = Arc::new(RuntimeState {
             id,
             instance,
+            cwd,
             process,
             state: Mutex::new(State {
                 native_thread: None,
                 turn: None,
+                compacting: None,
                 closed: false,
+                requests: Requests::new(),
             }),
         });
         let state = Arc::downgrade(&shared);
@@ -58,16 +71,7 @@ impl Runtime {
                 match events.recv().await {
                     Ok(event) => {
                         let Some(runtime) = state.upgrade() else { return };
-                        let Event::Notification { method, params } = event.as_ref() else { continue };
-                        let projected = {
-                            let mut state = runtime.state.lock().await;
-                            if state.native_thread.as_deref() != params["threadId"].as_str() {
-                                continue;
-                            }
-                            let Some(turn) = state.turn.as_mut() else { continue };
-                            let event = Event::Notification { method: method.clone(), params: params.clone() };
-                            turn.handle(event, jiff::Timestamp::now())
-                        };
+                        let projected = runtime.project(event.as_ref()).await;
                         for item in projected {
                             if sink.send(SessionEvent::Event { session_id: session_id.clone(), event: item.encode() }).await.is_err() {
                                 return;
@@ -81,6 +85,12 @@ impl Runtime {
                     })),
                 }
             };
+            if let Some(runtime) = state.upgrade() {
+                runtime.process.release(&runtime.id);
+                let mut state = runtime.state.lock().await;
+                state.compacting = None;
+                state.requests.cancel(&runtime.process.session).await;
+            }
             let _ = sink.send(SessionEvent::Ended { session_id, error }).await;
         }).abort_handle();
         Arc::new(Self {
@@ -93,6 +103,7 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        self.shared.process.release(&self.shared.id);
         self.reader.abort();
     }
 }
@@ -113,6 +124,13 @@ impl SessionRuntime for Runtime {
             operation,
             Operation::EnsureThread
                 | Operation::ResumeThread
+                | Operation::ReadThreadSnapshot
+                | Operation::RollbackThread
+                | Operation::ForkThread
+                | Operation::CompactThread
+                | Operation::SteerTurn
+                | Operation::InterruptTurn
+                | Operation::RespondToRuntimeRequest
                 | Operation::StartTurn
                 | Operation::UnloadThread
         )
@@ -128,6 +146,55 @@ impl SessionRuntime for Runtime {
             match op {
                 Operation::EnsureThread | Operation::ResumeThread => {
                     runtime.load(&mut state, op, &input).await
+                }
+                Operation::SteerTurn | Operation::InterruptTurn => {
+                    runtime.control(&mut state, op, &input).await
+                }
+                Operation::RespondToRuntimeRequest => {
+                    state
+                        .requests
+                        .respond(&runtime.process.session, input)
+                        .await
+                }
+                Operation::ReadThreadSnapshot => {
+                    history::read(&runtime.process.session, &input).await
+                }
+                Operation::RollbackThread => {
+                    history::rollback(&runtime.process.session, &input, &runtime.cwd).await
+                }
+                Operation::ForkThread => {
+                    if state.native_thread.is_some() {
+                        return Err(failure(
+                            "The Codex fork requires an unloaded destination session.",
+                        ));
+                    }
+                    let (id, thread) = history::fork(
+                        &runtime.process.session,
+                        &input,
+                        &runtime.id,
+                        &runtime.instance,
+                    )
+                    .await?;
+                    runtime.process.claim(id.clone(), &runtime.id);
+                    state.native_thread = Some(id);
+                    Ok(thread)
+                }
+                Operation::CompactThread => {
+                    let started = runtime.compact(&mut state, &input).await?;
+                    drop(state);
+                    if !matches!(
+                        tokio::time::timeout(Duration::from_secs(30), started).await,
+                        Ok(Ok(()))
+                    ) {
+                        let mut state = runtime.state.lock().await;
+                        if state.compacting.as_ref().is_some_and(|(context, _)| {
+                            input["attemptId"] == context.run_attempt_id
+                        }) {
+                            state.compacting = None;
+                        }
+                        return Err(failure("Codex did not start compaction."));
+                    }
+                    Ok(Value::Null)
                 }
                 Operation::StartTurn => runtime.start(&mut state, &input).await,
                 Operation::UnloadThread => runtime.unload(&mut state).await.map(|()| Value::Null),
@@ -160,6 +227,153 @@ impl SessionRuntime for Runtime {
 }
 
 impl RuntimeState {
+    async fn project(&self, event: &Event) -> Vec<tern_server_provider::ProviderEvent> {
+        let mut state = self.state.lock().await;
+        let State {
+            native_thread,
+            turn,
+            compacting,
+            requests,
+            ..
+        } = &mut *state;
+        match event {
+            Event::Notification { method, params }
+                if native_thread.as_deref().is_some_and(|id| {
+                    params["threadId"] == id && self.process.owners().get(id) == Some(&self.id)
+                }) =>
+            {
+                if compacting.is_some()
+                    && matches!(method.as_str(), "turn/started" | "turn/completed")
+                    && let Ok(native) = serde_json::from_value::<NativeTurn>(params["turn"].clone())
+                    && turn
+                        .as_ref()
+                        .is_none_or(|previous| !previous.has_native_id(&native.id))
+                    && let Some((context, started)) = compacting.take()
+                {
+                    *turn = Some(Turn::new(context, &native));
+                    let _ = started.send(());
+                }
+                let Some(turn) = turn.as_mut() else {
+                    return Vec::new();
+                };
+                let was_active = turn.owns_request(None);
+                let events = turn.handle(
+                    Event::Notification {
+                        method: method.clone(),
+                        params: params.clone(),
+                    },
+                    jiff::Timestamp::now(),
+                );
+                if was_active && !turn.owns_request(None) {
+                    requests.cancel(&self.process.session).await;
+                }
+                events
+            }
+            Event::Request { id, method, params } => {
+                let thread = params["threadId"]
+                    .as_str()
+                    .or_else(|| params["conversationId"].as_str());
+                if thread.is_none()
+                    || native_thread.as_deref() != thread
+                    || self.process.owners().get(thread.unwrap_or_default()) != Some(&self.id)
+                {
+                    return Vec::new();
+                }
+                if method == "mcpServer/elicitation/request"
+                    && (!requests::supports_elicitation(params)
+                        || !turn
+                            .as_ref()
+                            .is_some_and(|turn| turn.owns_request(params["turnId"].as_str())))
+                {
+                    let _ = self
+                        .process
+                        .session
+                        .client()
+                        .respond(id.clone(), Ok(json!({"action": "cancel"})))
+                        .await;
+                    return Vec::new();
+                }
+                let result = match turn
+                    .as_mut()
+                    .filter(|turn| turn.owns_request(params["turnId"].as_str()))
+                {
+                    Some(turn) => requests.open(&self.id, turn, id, method, params),
+                    None => Err(invalid("No active Codex turn owns this request.")),
+                };
+                match result {
+                    Ok(events) => events,
+                    Err(error) => {
+                        let _ = self
+                            .process
+                            .session
+                            .client()
+                            .respond(id.clone(), Err(error))
+                            .await;
+                        Vec::new()
+                    }
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    async fn control(
+        &self,
+        state: &mut State,
+        op: Operation,
+        input: &Value,
+    ) -> Result<Value, AdapterError> {
+        let native = required(&input["providerThread"]["nativeThreadRef"], "nativeId")?;
+        if state.native_thread.as_deref() != Some(native) {
+            return Err(failure(
+                "The operation does not match the loaded Codex thread.",
+            ));
+        }
+        let provider_turn = required(input, "providerTurnId")?;
+        let Some(turn) = state
+            .turn
+            .as_ref()
+            .and_then(|turn| turn.active_native_id(provider_turn))
+        else {
+            if op == Operation::InterruptTurn {
+                return Ok(Value::Null);
+            }
+            return Err(failure("The Codex turn is no longer active."));
+        };
+        let client = self.process.session.client();
+        if op == Operation::SteerTurn {
+            let message = &input["message"];
+            if message["attachments"]
+                .as_array()
+                .is_some_and(|files| !files.is_empty())
+            {
+                return Err(unsupported(
+                    "Steering with attachments is not available on the opt-in Rust Codex adapter.",
+                ));
+            }
+            client
+                .call(crate::methods::TurnSteer {
+                    thread_id: native.to_owned(),
+                    expected_turn_id: turn.to_owned(),
+                    input: vec![UserInput::Text {
+                        text: message["text"].as_str().unwrap_or_default().to_owned(),
+                    }],
+                })
+                .await
+                .map_err(native_error)?;
+        } else {
+            state.requests.cancel(&self.process.session).await;
+            client
+                .call(crate::methods::TurnInterrupt {
+                    thread_id: native.to_owned(),
+                    turn_id: turn.to_owned(),
+                })
+                .await
+                .map_err(native_error)?;
+        }
+        Ok(Value::Null)
+    }
+
     async fn load(
         &self,
         state: &mut State,
@@ -179,6 +393,7 @@ impl RuntimeState {
             self.process.session.start_thread(cwd).await
         }
         .map_err(native_error)?;
+        self.process.claim(thread.id.clone(), &self.id);
         state.native_thread = Some(thread.id.clone());
         let mut result = source.as_object().cloned().unwrap_or_default();
         if op == Operation::EnsureThread {
@@ -212,6 +427,7 @@ impl RuntimeState {
     }
 
     async fn unload(&self, state: &mut State) -> Result<(), AdapterError> {
+        state.requests.cancel(&self.process.session).await;
         if let Some(native) = &state.native_thread {
             self.process
                 .session
@@ -220,11 +436,49 @@ impl RuntimeState {
                 .map_err(native_error)?;
         }
         state.turn = None;
+        state.compacting = None;
         state.native_thread = None;
+        self.process.release(&self.id);
         Ok(())
     }
 
+    async fn compact(
+        &self,
+        state: &mut State,
+        input: &Value,
+    ) -> Result<oneshot::Receiver<()>, AdapterError> {
+        let native = required(&input["providerThread"]["nativeThreadRef"], "nativeId")?;
+        if state.native_thread.as_deref() != Some(native) {
+            return Err(failure(
+                "The compaction does not match the loaded Codex thread.",
+            ));
+        }
+        if state.compacting.is_some()
+            || state
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.owns_request(None))
+        {
+            return Err(failure("The Codex thread is already running."));
+        }
+        let context = turn_context(native, input)?;
+        self.process
+            .session
+            .client()
+            .call(CompactStart {
+                thread_id: native.to_owned(),
+            })
+            .await
+            .map_err(native_error)?;
+        let (started, confirmation) = oneshot::channel();
+        state.compacting = Some((context, started));
+        Ok(confirmation)
+    }
+
     async fn start(&self, state: &mut State, input: &Value) -> Result<Value, AdapterError> {
+        if state.compacting.is_some() {
+            return Err(failure("The Codex thread is still compacting."));
+        }
         let native = state
             .native_thread
             .clone()
@@ -234,11 +488,11 @@ impl RuntimeState {
             return Err(failure("The turn does not match the loaded Codex thread."));
         }
         let policy = &input["runtimePolicy"];
-        if policy["interactionMode"] == "plan" {
-            return Err(unsupported(
-                "Plan mode is not available on the opt-in Rust Codex adapter yet.",
-            ));
-        }
+        let mode = match policy["interactionMode"].as_str() {
+            Some("plan") => InteractionMode::Plan,
+            Some("default") | None => InteractionMode::Default,
+            _ => return Err(failure("Unsupported Codex interaction mode.")),
+        };
         let (approval_policy, sandbox_policy, reviewer) = match required(policy, "runtimeMode")? {
             "approval-required" => (json!("untrusted"), "readOnly", "user"),
             "auto-accept-edits" => (json!("on-request"), "workspaceWrite", "user"),
@@ -272,20 +526,9 @@ impl RuntimeState {
             })
             .and_then(|option| option["value"].as_str())
             .map(str::to_owned);
-        let context = TurnContext {
-            native_thread_id: native.clone(),
-            thread_id: required(input, "threadId")?.to_owned(),
-            run_id: required(input, "runId")?.to_owned(),
-            run_attempt_id: required(input, "attemptId")?.to_owned(),
-            root_node_id: required(input, "rootNodeId")?.to_owned(),
-            provider_thread_id: required(provider, "id")?.to_owned(),
-            run_ordinal: input["runOrdinal"]
-                .as_u64()
-                .ok_or_else(|| failure("Missing Codex run ordinal."))?,
-            provider_turn_ordinal: input["providerTurnOrdinal"]
-                .as_u64()
-                .ok_or_else(|| failure("Missing Codex turn ordinal."))?,
-        };
+        let model = required(selection, "model")?.to_owned();
+        let context = turn_context(&native, input)?;
+        state.requests.cancel(&self.process.session).await;
         let started = self
             .process
             .session
@@ -295,11 +538,18 @@ impl RuntimeState {
                     text: message["text"].as_str().unwrap_or_default().to_owned(),
                 }],
                 cwd: required(policy, "cwd")?.to_owned(),
-                model: required(selection, "model")?.to_owned(),
+                model: model.clone(),
                 approval_policy,
                 sandbox_policy: json!({"type": sandbox_policy}),
                 approvals_reviewer: reviewer.to_owned(),
                 summary: "auto".to_owned(),
+                collaboration_mode: Some(CollaborationMode {
+                    mode,
+                    settings: CollaborationSettings {
+                        model,
+                        reasoning_effort: effort.clone(),
+                    },
+                }),
                 effort,
             })
             .await
@@ -307,4 +557,22 @@ impl RuntimeState {
         state.turn = Some(Turn::new(context, &started.turn));
         Ok(Value::Null)
     }
+}
+
+fn turn_context(native: &str, input: &Value) -> Result<TurnContext, AdapterError> {
+    let provider = &input["providerThread"];
+    Ok(TurnContext {
+        native_thread_id: native.to_owned(),
+        thread_id: required(input, "threadId")?.to_owned(),
+        run_id: required(input, "runId")?.to_owned(),
+        run_attempt_id: required(input, "attemptId")?.to_owned(),
+        root_node_id: required(input, "rootNodeId")?.to_owned(),
+        provider_thread_id: required(provider, "id")?.to_owned(),
+        run_ordinal: input["runOrdinal"]
+            .as_u64()
+            .ok_or_else(|| failure("Missing Codex run ordinal."))?,
+        provider_turn_ordinal: input["providerTurnOrdinal"]
+            .as_u64()
+            .ok_or_else(|| failure("Missing Codex turn ordinal."))?,
+    })
 }
