@@ -5,6 +5,7 @@ mod account;
 mod adapter;
 pub use adapter::{CodexAdapter, CodexHost, ManagedSpawn};
 mod client;
+pub mod installation;
 pub mod methods;
 mod session;
 pub mod turns;
