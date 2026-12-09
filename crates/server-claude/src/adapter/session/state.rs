@@ -39,6 +39,8 @@ pub(crate) struct State {
     /// A start-up retry runs under another id, and a later turn resumes that one
     /// (`clearedNativeSessions`).
     pub cleared_native_sessions: HashMap<String, String>,
+    /// How the query that last ended echoed prompts, for the turn it leaves to settle.
+    pub ended_query_echo: Option<EchoMode>,
 }
 
 /// The query Claude runs for one native session (`ClaudeLiveQueryContext`).
@@ -66,6 +68,38 @@ pub(crate) struct LiveQuery {
     pub end: EndClassifier,
     /// Ends when the query's frames end.
     pub closed: tokio::sync::watch::Receiver<bool>,
+    /// How this CLI echoes the prompts it takes (`promptEchoMode`).
+    pub echo_mode: EchoMode,
+}
+
+/// How a CLI echoes the prompts it takes (`promptEchoMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EchoMode {
+    /// Not seen yet.
+    Unknown,
+    /// It reports a prompt's lifecycle, but no echo was seen yet.
+    Acknowledged,
+    /// It echoes a prompt on the first frame that answers it.
+    Early,
+    /// It echoes a prompt only on its result.
+    ResultOnly,
+}
+
+/// A steer Claude has not read yet (`pendingSteers`' values).
+#[derive(Debug, Clone)]
+pub(crate) struct PendingSteer {
+    pub message_id: String,
+    pub text: String,
+    /// The query it was sent to ([`LiveQuery::number`]).
+    pub query: u64,
+}
+
+/// The reply the turn last sent (`lastReply`), which a steer or a held result completes.
+#[derive(Debug, Clone)]
+pub(crate) struct Reply {
+    pub native_item_id: String,
+    pub text: String,
+    pub started_at: String,
 }
 
 /// A text block of the reply the stream opened (`streamItems`).
@@ -91,7 +125,21 @@ pub(crate) struct Assistant {
     pub next_block_index: HashMap<String, u64>,
     pub snapshot_block_index: HashMap<String, u64>,
     pub stream_items: HashMap<String, StreamItem>,
+    pub last_reply: Option<Reply>,
     pub notice_texts: HashSet<String>,
+}
+
+/// A tool call the turn started (`ActiveClaudeToolCall`).
+#[derive(Debug, Clone)]
+pub(crate) struct ToolCall {
+    pub native_item_id: String,
+    pub tool_name: String,
+    pub classification: crate::adapter::tool::Classification,
+    pub input: Value,
+    pub ordinal: u64,
+    pub started_at: String,
+    /// The display name and icon the CLI gave it (`mcpToolPresentation`).
+    pub presentation: Option<Value>,
 }
 
 /// A thinking block (`reasoning.blocks`).
@@ -129,6 +177,8 @@ pub(crate) struct ActiveTurn {
     pub item_ordinals: HashMap<String, u64>,
     pub assistant: Assistant,
     pub reasoning: Reasoning,
+    /// The calls still running, by id (`toolCalls`).
+    pub tool_calls: HashMap<String, ToolCall>,
     /// The context the current API message filled (`streamUsage`), and when its request went
     /// out.
     pub stream_usage: Option<Value>,
@@ -149,6 +199,26 @@ pub(crate) struct ActiveTurn {
     pub steered_ledger_usage: Option<LedgerUsage>,
     /// Tern asked the turn to stop (`interruptedTurns`).
     pub interrupted: bool,
+    /// The prompt's uuid; `None` for a continuation, which sends none.
+    pub prompt_uuid: Option<String>,
+    /// Claude echoed the prompt, so frames are the turn's (`promptEcho`).
+    pub prompt_echo_confirmed: bool,
+    /// Claude said it started the prompt (`promptStarted`).
+    pub prompt_started: bool,
+    /// Gated frames seen before the echo (`gatedFramesBeforeEcho`).
+    pub gated_frames_before_echo: u32,
+    /// Root frames held until the echo says they are the turn's (`heldRootFrames`).
+    pub held_root_frames: Vec<serde_json::Value>,
+    /// Steers sent and not read yet, oldest first (`pendingSteers`).
+    pub pending_steers: Vec<(String, PendingSteer)>,
+    pub steer_uuids: HashSet<String>,
+    /// The turn is ending, so a steer would start a turn nobody asked for (`steersClosed`).
+    pub steers_closed: bool,
+    /// A steer was sent (`steeredTurns`).
+    pub steered: bool,
+    /// A completed result kept while Claude still owes a steer its answer, with its ledger
+    /// growth (`heldResult`).
+    pub held_result: Option<(serde_json::Value, Option<LedgerUsage>)>,
     /// The query it runs on ([`LiveQuery::number`]).
     pub query: u64,
 }

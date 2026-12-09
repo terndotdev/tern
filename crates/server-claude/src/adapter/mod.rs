@@ -18,6 +18,7 @@ pub mod instance;
 pub mod result;
 mod session;
 mod shared;
+pub mod tool;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};

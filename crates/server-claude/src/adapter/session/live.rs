@@ -158,7 +158,7 @@ impl Session {
                 shared.reported_context_windows.insert(model, window as f64);
             }
         }
-        self.handle_message(&mut state, number, message, growth);
+        self.route_frame(&mut state, number, message, growth);
     }
 
     /// The query's frames ended: a query tern was not closing failed, and its turn with it.
@@ -169,14 +169,24 @@ impl Session {
         };
         let failure = live.end.failure(end);
         let stopping = live.stopping;
+        let echo_mode = live.echo_mode;
         if let Some(failure) = &failure
             && failure.conversation_not_found()
         {
             let native = live.native_thread_id.clone();
             state.missing_native_threads.insert(native);
         }
+        state.ended_query_echo = Some(echo_mode);
         state.live = None;
         state.live_native_thread = None;
+        // Frames held for an echo that will not come are the turn's after all.
+        if state
+            .active_turn
+            .as_ref()
+            .is_some_and(|turn| turn.query == number && !turn.held_root_frames.is_empty())
+        {
+            self.release_held_frames(&mut state, number);
+        }
         let Some(turn) = state
             .active_turn
             .as_ref()

@@ -217,6 +217,7 @@ impl Session {
                     ..Assistant::default()
                 },
                 reasoning: Default::default(),
+                tool_calls: Default::default(),
                 stream_usage: None,
                 stream_requested_at_ms: None,
                 auto_compact_window,
@@ -233,6 +234,16 @@ impl Session {
                     output_tokens: 0,
                 }),
                 interrupted: false,
+                prompt_echo_confirmed: continuation || resume,
+                prompt_uuid: prompt_uuid.clone(),
+                prompt_started: false,
+                gated_frames_before_echo: 0,
+                held_root_frames: Vec::new(),
+                pending_steers: Vec::new(),
+                steer_uuids: Default::default(),
+                steers_closed: false,
+                steered: false,
+                held_result: None,
                 query,
             };
             self.announce_bypass_downgrade(&mut turn, &query_policy, continuation);
@@ -557,6 +568,7 @@ impl Session {
                 model_ledger: ledger,
                 end: EndClassifier::new(),
                 closed,
+                echo_mode: super::state::EchoMode::Unknown,
             });
             number
         };

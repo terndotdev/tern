@@ -337,19 +337,19 @@ impl Session {
         self.emit_turn_item(item);
     }
 
-    /// `emitAssistantTextArtifacts`: a reply no stream sent, once.
+    /// `emitAssistantTextArtifacts`: a reply no stream sent, once. Returns when it started.
     pub(crate) fn emit_assistant_text(
         &self,
         turn: &mut ActiveTurn,
         native_item_id: &str,
         text: &str,
-    ) {
+    ) -> Option<String> {
         if !turn
             .assistant
             .emitted_native_item_ids
             .insert(native_item_id.to_owned())
         {
-            return;
+            return None;
         }
         let now = now();
         self.publish_assistant(
@@ -362,6 +362,7 @@ impl Session {
             &now,
             false,
         );
+        Some(now)
     }
 
     /// `cutOffStreamedText`: streamed text no snapshot will complete ends where it stopped.
