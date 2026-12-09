@@ -12,12 +12,13 @@ use super::Session;
 
 /// The operations the session runs so far; the rest come with the steps after 18n-5, and until
 /// then the adapter stays out of the registry unless `TERN_RUST_ADAPTERS` names it.
-const OPERATIONS: [Operation; 6] = [
+const OPERATIONS: [Operation; 7] = [
     Operation::EnsureThread,
     Operation::ResumeThread,
     Operation::ReadThreadSnapshot,
     Operation::StartTurn,
     Operation::ResumeTurn,
+    Operation::SteerTurn,
     Operation::InterruptTurn,
 ];
 
@@ -53,6 +54,7 @@ impl SessionRuntime for ClaudeSessionRuntime {
                 Operation::ReadThreadSnapshot => Err(session.read_thread_snapshot(&input)),
                 Operation::StartTurn => session.start_turn(input).await,
                 Operation::ResumeTurn => session.start_turn(resume_turn_input(input)).await,
+                Operation::SteerTurn => session.steer_turn(input).await,
                 Operation::InterruptTurn => session.interrupt_turn(input).await,
                 operation => Err(AdapterError::Failed(RpcError::new(
                     RpcError::UNSUPPORTED,

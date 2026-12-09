@@ -6,7 +6,7 @@ use tern_server_provider::event::{ProviderEvent, TurnTerminal};
 use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
 use tern_server_provider::schema;
 
-use super::state::State;
+use super::state::{EchoMode, State};
 use super::text::TextKind;
 use super::turn::provider_turn_payload;
 use super::{Session, now};
@@ -37,10 +37,17 @@ impl Session {
         } else {
             self.cut_off_streamed_text(state);
         }
+        let live_query = state.live.as_ref().map(|live| live.number);
+        let echo_mode = match &state.live {
+            Some(live) => Some(live.echo_mode),
+            None => state.ended_query_echo,
+        };
+        let echoes_prompts = matches!(echo_mode, Some(EchoMode::Early | EchoMode::ResultOnly));
         let Some(mut turn) = state.active_turn.take() else {
             return;
         };
         let completed_at = now();
+        self.settle_steers(&mut turn, status, live_query, echoes_prompts, &completed_at);
         self.end_tool_calls(&mut turn, status.as_str(), &completed_at);
 
         let fallback = join_fallback_text(

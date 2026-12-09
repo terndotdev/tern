@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tern_server_provider::event::ProviderEvent;
 
 use super::finalize::TurnEnd;
-use super::state::{ActiveTurn, State, StreamItem};
+use super::state::{ActiveTurn, Reply, State, StreamItem};
 use super::text::{TextKind, native_ref};
 use super::{Session, now};
 use crate::adapter::instance::DRIVER;
@@ -200,6 +200,7 @@ impl Session {
                         let item_id = format!("{message_id}:text:{next}");
                         *next += 1;
                         turn.assistant.stream_blocks.insert(index, item_id.clone());
+                        turn.assistant.last_reply = None;
                         turn.assistant.stream_items.insert(
                             item_id.clone(),
                             StreamItem {
@@ -280,8 +281,8 @@ impl Session {
             .unwrap_or_default()
             .to_owned();
         let mut unstreamed: Vec<String> = Vec::new();
-        // Whether the stream sent any of the snapshot's text.
-        let mut streamed_reply = false;
+        // The snapshot's last text the stream sent.
+        let mut streamed_reply: Option<Reply> = None;
         if turn.reasoning.snapshots.insert(uuid.clone()) {
             let blocks = message["message"]["content"]
                 .as_array()
@@ -326,7 +327,13 @@ impl Session {
                         {
                             item.text = Some(text.clone());
                         }
-                        streamed_reply |= !text.is_empty();
+                        if !text.is_empty() {
+                            streamed_reply = Some(Reply {
+                                native_item_id: item_id,
+                                text,
+                                started_at: streamed.started_at,
+                            });
+                        }
                     }
                     Some("thinking") => {
                         let next = turn
@@ -361,7 +368,7 @@ impl Session {
                 }
             }
             // A repeated snapshot frame must not send streamed text again under its uuid.
-            if streamed_reply
+            if streamed_reply.is_some()
                 && unstreamed.concat().is_empty()
                 && let Some(turn) = state.active_turn.as_mut()
             {
@@ -410,13 +417,14 @@ impl Session {
             turn.authentication_failure_message = Some(signed_out_message(config_dir, cwd));
         }
 
+        turn.assistant.last_reply = streamed_reply.clone();
         self.read_tool_frames(turn, message);
 
         let text = result::text_from_content(&message["message"]["content"]);
         if text.is_empty() {
             return;
         }
-        let text = if !streamed_reply {
+        let text = if streamed_reply.is_none() {
             text
         } else {
             unstreamed.concat()
@@ -424,7 +432,13 @@ impl Session {
         if text.is_empty() {
             return;
         }
-        self.emit_assistant_text(turn, &uuid, &text);
+        if let Some(started_at) = self.emit_assistant_text(turn, &uuid, &text) {
+            turn.assistant.last_reply = Some(Reply {
+                native_item_id: uuid,
+                text,
+                started_at,
+            });
+        }
     }
 
     fn read_result(&self, state: &mut State, message: &Value, growth: Option<LedgerUsage>) {
@@ -454,7 +468,27 @@ impl Session {
         }
 
         let received_at_ms = jiff::Timestamp::now().as_millisecond();
+        let completed_at = now();
         let interrupted = turn.interrupted;
+        let was_steered = turn.steered;
+        Self::absorb_held_result(turn);
+        if !interrupted && was_steered && result::is_steering_abort(message) {
+            let cut_off = turn.assistant.last_reply.take();
+            let streaming = message["terminal_reason"] == "aborted_streaming";
+            if streaming {
+                self.cut_off_streamed_text(state);
+            }
+            let Some(turn) = state.active_turn.as_mut() else {
+                return;
+            };
+            if streaming && let Some(reply) = &cut_off {
+                self.publish_reply(turn, reply, "interrupted", &completed_at, false);
+            }
+            turn.steered_segment_usage.push(message["usage"].clone());
+            turn.steered_ledger_usage = tokens::add_ledger_usage(turn.steered_ledger_usage, growth);
+            return;
+        }
+        turn.steered = false;
         let usage_limited = turn.authentication_failure_message.is_none()
             && (!turn.rejected_rate_limit_types.is_empty()
                 || turn.latest_assistant_rate_limit.is_some())
@@ -522,6 +556,20 @@ impl Session {
         } else {
             result::terminal_status(message, hint.as_deref())
         };
+        // Claude answers a steer it has not read yet as the next native turn, which echoes the
+        // steer. A result without echoes cannot prove that turn will come.
+        if status == TurnEnd::Completed
+            && failure.is_none()
+            && !turn.pending_steers.is_empty()
+            && !result::echoed_prompt_uuids(message).is_empty()
+        {
+            turn.held_result = Some((message.clone(), growth));
+            // Claude ended its native turn on this reply; the run goes on only for the steer.
+            if let Some(reply) = turn.assistant.last_reply.clone() {
+                self.publish_reply(turn, &reply, "completed", &completed_at, true);
+            }
+            return;
+        }
         self.finalize_turn(state, status, failure, Some(message), growth);
     }
 }
