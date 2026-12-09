@@ -8535,6 +8535,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "jiff",
+ "regex",
  "ring",
  "serde",
  "serde_json",

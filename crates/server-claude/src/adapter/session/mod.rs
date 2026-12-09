@@ -10,6 +10,9 @@
 //! - [`steer`]: steering the running turn.
 //! - [`text`]: the streamed text, sent in batches.
 //! - [`tools`]: the turn's tool calls, started, settled and ended.
+//! - [`requests`]: what Claude asks of the person (approvals, questions, MCP forms and the
+//!   resume dialog) and the hooks it runs, and the answers.
+//! - [`plans`]: the plans a turn shows.
 //! - [`finalize`]: a turn's end.
 //! - [`runtime`]: the session as the server holds it, each operation run on the [`Session`].
 //!
@@ -21,7 +24,9 @@ mod echo;
 mod finalize;
 mod live;
 mod messages;
+mod plans;
 mod prompt;
+mod requests;
 mod runtime;
 pub(crate) mod state;
 mod steer;
@@ -31,6 +36,8 @@ mod tools;
 mod turn;
 
 #[cfg(test)]
+mod request_tests;
+#[cfg(test)]
 mod steer_tests;
 #[cfg(test)]
 mod tests;
@@ -39,10 +46,12 @@ mod tool_tests;
 #[cfg(test)]
 mod turn_tests;
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use serde_json::{Map, Value, json};
 use tern_server_provider::event::{ProviderEvent, SessionEvent};
+use tern_server_provider::runtime_requests::RuntimeRequests;
 use tern_server_provider::{EventSink, schema};
 use tokio::sync::mpsc;
 
@@ -69,6 +78,10 @@ pub(crate) struct Session {
     /// `runtimeTransitionPermit`.
     pub transition: tokio::sync::Mutex<()>,
     events: mpsc::UnboundedSender<Value>,
+    /// The requests Claude waits on, until the person answers.
+    pub requests: RuntimeRequests,
+    /// The plan last shown of each kind, by thread (`latestPlanByKind`).
+    plans: Mutex<HashMap<String, Map<String, Value>>>,
     /// The session itself, for the tasks it starts.
     this: Weak<Session>,
 }
@@ -109,6 +122,8 @@ impl Session {
             state: Mutex::new(State::default()),
             transition: tokio::sync::Mutex::new(()),
             events,
+            requests: RuntimeRequests::new(DRIVER),
+            plans: Mutex::default(),
             this: this.clone(),
         })
     }
@@ -133,11 +148,14 @@ impl Session {
         let control = {
             let mut state = self.lock();
             state.closed = true;
+            state.pending_requests.clear();
             state.live.as_mut().map(|live| {
                 live.stopping = true;
                 live.control.clone()
             })
         };
+        // What Claude still asks is cancelled, and its cards with it.
+        self.requests.cancel_all();
         if let Some(control) = control {
             let _ = control.close(false).await;
         }

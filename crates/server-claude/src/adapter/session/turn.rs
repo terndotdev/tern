@@ -245,6 +245,10 @@ impl Session {
                 steered: false,
                 held_result: None,
                 query,
+                requires_approval: query_policy.requires_approval(),
+                permission_mode: query_policy.permission_mode.clone(),
+                plan_ids: Default::default(),
+                held_plans: Default::default(),
             };
             self.announce_bypass_downgrade(&mut turn, &query_policy, continuation);
             self.emit(ProviderEvent::ProviderTurnUpdated {
@@ -474,6 +478,8 @@ impl Session {
                 &default_selection
             }
         };
+        // Claude Code asks about compacting a session it resumes after a long pause.
+        let dialog_kinds = json!(["resume_return"]);
         let start = options::query_start(&OptionsInput {
             model_selection,
             catalog: Some(&catalog),
@@ -497,9 +503,14 @@ impl Session {
             allowed_tools: overrides.allowed_tools.as_deref(),
             disallowed_tools: None,
             permission_mode: Some(&query_policy.permission_mode),
-            callbacks: Callbacks::default(),
+            // Every mode installs it: questions and ask rules reach it even under bypass.
+            callbacks: Callbacks {
+                can_use_tool: true,
+                on_elicitation: true,
+                on_user_dialog: true,
+            },
             on_stop: false,
-            supported_dialog_kinds: None,
+            supported_dialog_kinds: Some(&dialog_kinds),
             allow_dangerously_skip_permissions: query_policy.allow_dangerously_skip_permissions,
             append_system_prompt_file_text: append_text.as_deref(),
             tool_search_override: tool_search,

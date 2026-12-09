@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 
 use regex::Regex;
 use serde_json::Value;
+use tern_server_wire::vt::strip_vt_control_characters;
 use unicode_width::UnicodeWidthChar;
 
 use super::xml::{ExtractError, check_cancelled};
@@ -18,29 +19,6 @@ static ERASE_IN_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:\x1b\[|\u{009b})[\d;]*K").unwrap());
 static ZERO_WIDTH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{Mark}\p{Default_Ignorable_Code_Point}]").unwrap());
-// Matches Node.js `util.stripVTControlCharacters` (`lib/internal/util/inspect.js` `ansi` regex).
-static VT_CONTROL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?:",
-        r"\x1b\[[0-?]*[ -/]*[@-~]",    // 7-bit CSI
-        r"|\u{009b}[0-?]*[ -/]*[@-~]", // 8-bit CSI
-        r"|\x1b\][^\x07\x1b\u{009c}]*(?:\x07|\x1b\\|\u{009c})?", // 7-bit OSC
-        r"|\u{009d}[^\x07\x1b\u{009c}]*(?:\x07|\x1b\\|\u{009c})?", // 8-bit OSC
-        r"|\x1b[PX^_][^\x1b\u{009c}]*(?:\x1b\\|\u{009c})?", // 7-bit DCS/SOS/PM/APC
-        r"|[\u{0090}\u{0098}\u{009e}\u{009f}][^\x1b\u{009c}]*(?:\x1b\\|\u{009c})?", // 8-bit
-        r"|\x1b[ -/]*[0-~]",           // 2-byte / intermediate ESC sequences
-        r")",
-    ))
-    .unwrap()
-});
-
-pub fn strip_vt_control_characters(text: &str) -> String {
-    if !text.contains('\x1b') && !text.chars().any(|c| ('\u{0080}'..='\u{009f}').contains(&c)) {
-        return text.to_owned();
-    }
-    VT_CONTROL.replace_all(text, "").into_owned()
-}
-
 fn char_width(ch: char) -> usize {
     if ch.is_ascii() {
         return 1;

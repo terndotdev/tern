@@ -225,6 +225,32 @@ impl ClaudeHost for OwnClaude {
     fn attachments_dir(&self) -> PathBuf {
         self.attachments_dir.clone()
     }
+
+    fn idle_compaction(&self, instance_id: &str) -> String {
+        let current = self
+            .settings
+            .upgrade()
+            .map_or(Value::Null, |settings| settings.current());
+        idle_compaction(&current, instance_id)
+    }
+}
+
+/// `resolveIdleCompaction`: the instance's own mode, unless it keeps the default, and then the
+/// server's (`globalIdleCompaction`, which the store reads from either field).
+fn idle_compaction(settings: &Value, instance_id: &str) -> String {
+    let own = settings["providerInstances"][instance_id]["config"]["idleCompaction"]
+        .as_str()
+        .filter(|mode| *mode != "default");
+    let global = settings["idleCompaction"].as_str().or_else(|| {
+        settings["compactIdleThreads"].as_str().or(Some(
+            if settings["compactIdleThreads"] == true {
+                "beforeCacheExpires"
+            } else {
+                "onReturn"
+            },
+        ))
+    });
+    own.or(global).unwrap_or("onReturn").to_owned()
 }
 
 /// The catalog of the models `providers` (`ServerProvider[]`) lists for `instance_id`.
@@ -335,5 +361,29 @@ mod tests {
             .collect();
         assert_eq!(slugs, ["claude-opus-5-5", "my-model"]);
         assert!(snapshot_catalog(&providers, "missing").models.is_empty());
+    }
+
+    #[test]
+    fn claudes_idle_compaction_is_the_instances_own_unless_it_keeps_the_default() {
+        let settings = serde_json::json!({
+            "idleCompaction": "beforeCacheExpires",
+            "providerInstances": {
+                "claudeAgent": { "config": { "idleCompaction": "off" } },
+                "work": { "config": { "idleCompaction": "default" } },
+            },
+        });
+        assert_eq!(idle_compaction(&settings, "claudeAgent"), "off");
+        assert_eq!(idle_compaction(&settings, "work"), "beforeCacheExpires");
+        assert_eq!(idle_compaction(&settings, "missing"), "beforeCacheExpires");
+        // A file from before the mode kept a switch.
+        let legacy = serde_json::json!({ "compactIdleThreads": true });
+        assert_eq!(
+            idle_compaction(&legacy, "claudeAgent"),
+            "beforeCacheExpires"
+        );
+        assert_eq!(
+            idle_compaction(&serde_json::Value::Null, "claudeAgent"),
+            "onReturn"
+        );
     }
 }

@@ -32,4 +32,8 @@ pub trait ClaudeHost: Send + Sync {
 
     /// `serverConfig.attachmentsDir`.
     fn attachments_dir(&self) -> PathBuf;
+
+    /// `resolveIdleCompaction`: the instance's idle compaction mode (`off`, `onReturn` or
+    /// `beforeCacheExpires`), its own or the server's.
+    fn idle_compaction(&self, instance_id: &str) -> String;
 }

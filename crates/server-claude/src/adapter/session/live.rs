@@ -1,7 +1,7 @@
 //! The live query's frames, read in order (`openQuery`'s `querySession.messages` loop), and what
 //! the SDK asks of the session while it runs.
 
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 use serde_json::Value;
 use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
@@ -13,15 +13,27 @@ use crate::adapter::result;
 use crate::pipe::{CallbackAnswer, CallbackError, QueryCallbacks, QueryEvent};
 use crate::usage::tokens;
 
-/// What the SDK asks of a query. Permission requests, questions and hooks come with later
-/// steps; until then the query is opened without them, so only the spawn is asked.
+/// What the SDK asks of a query: the CLI's start, tool requests, MCP forms, dialogs and
+/// hooks, each answered by the session ([`super::requests`]).
 pub(crate) struct Callbacks {
     pub session: Weak<Session>,
 }
 
-fn not_yet(what: &str) -> CallbackAnswer {
-    let message = format!("Claude's Rust adapter does not answer {what} yet.");
-    Box::pin(async move { Err(CallbackError(message)) })
+impl Callbacks {
+    /// Runs `answer` on the session, or fails when it closed.
+    fn on_session<F, Fut>(&self, answer: F) -> CallbackAnswer
+    where
+        F: FnOnce(Arc<Session>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<Value, CallbackError>> + Send,
+    {
+        let session = self.session.upgrade();
+        Box::pin(async move {
+            match session {
+                Some(session) => answer(session).await,
+                None => Err(CallbackError("The Claude session closed.".into())),
+            }
+        })
+    }
 }
 
 impl QueryCallbacks for Callbacks {
@@ -40,20 +52,20 @@ impl QueryCallbacks for Callbacks {
         })
     }
 
-    fn can_use_tool(&self, _request: Value) -> CallbackAnswer {
-        not_yet("permission requests")
+    fn can_use_tool(&self, request: Value) -> CallbackAnswer {
+        self.on_session(move |session| async move { session.can_use_tool(&request, true).await })
     }
 
-    fn elicitation(&self, _request: Value) -> CallbackAnswer {
-        not_yet("MCP questions")
+    fn elicitation(&self, request: Value) -> CallbackAnswer {
+        self.on_session(move |session| async move { session.elicitation(&request).await })
     }
 
-    fn user_dialog(&self, _request: Value) -> CallbackAnswer {
-        not_yet("dialogs")
+    fn user_dialog(&self, request: Value) -> CallbackAnswer {
+        self.on_session(move |session| async move { session.user_dialog(&request).await })
     }
 
-    fn hook(&self, _request: Value) -> CallbackAnswer {
-        not_yet("hooks")
+    fn hook(&self, request: Value) -> CallbackAnswer {
+        self.on_session(move |session| async move { Ok(session.hook(&request)) })
     }
 }
 
@@ -177,6 +189,8 @@ impl Session {
             state.missing_native_threads.insert(native);
         }
         state.ended_query_echo = Some(echo_mode);
+        // It reads no answer any more.
+        self.cancel_requests_of(&mut state, number);
         state.live = None;
         state.live_native_thread = None;
         // Frames held for an echo that will not come are the turn's after all.

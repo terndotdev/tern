@@ -12,6 +12,7 @@
 //! - `shared`: what the adapter keeps for an instance across its sessions.
 //! - `session`: one session and its operations.
 
+pub mod approval;
 mod capabilities;
 mod host;
 pub mod instance;

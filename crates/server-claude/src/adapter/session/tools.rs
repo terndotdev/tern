@@ -2,7 +2,7 @@
 //! results that answer them, and ended with the turn (`ensureToolCallStarted`, `startToolCall`,
 //! `settleToolCall` and `endToolCalls`).
 //!
-//! Subagents, plans and task lists, MCP apps and the output tail of background tasks come with
+//! Subagents, task lists, MCP apps and the output tail of background tasks come with
 //! later steps; until then a subagent's calls show on the turn, as upstream shows a call whose
 //! subagent it does not know.
 
@@ -54,7 +54,7 @@ impl Session {
 
     /// `ensureToolCallStarted`: the call's row, started once. A later frame with the call's
     /// display name and icon redraws it.
-    fn ensure_tool_started(
+    pub(crate) fn ensure_tool_started(
         &self,
         turn: &mut ActiveTurn,
         native_item_id: &str,
@@ -106,6 +106,7 @@ impl Session {
                 )
             });
             self.ensure_tool_started(turn, id, name, block["input"].clone(), Some(presentation));
+            self.release_held_plan(turn, id);
         }
         for (block, output) in tool::result_entries(message) {
             let Some(id) = block["tool_use_id"].as_str() else {
