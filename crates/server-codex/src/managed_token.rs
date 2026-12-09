@@ -2,6 +2,11 @@
 //! The listener supplies peer protection and authorizes the request's selector.
 
 #[cfg(unix)]
+mod launch;
+#[cfg(unix)]
+pub use launch::app_server_args;
+
+#[cfg(unix)]
 mod unix;
 #[cfg(unix)]
 pub use unix::{Broker, exchange};
@@ -14,6 +19,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 const REQUEST_BYTES: usize = 1024;
 const RESPONSE_BYTES: usize = 64 * 1024;
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
+pub const AUTH_COMMAND: &str = "__managed-chatgpt-token";
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(80);
 
 #[derive(Debug, thiserror::Error)]
