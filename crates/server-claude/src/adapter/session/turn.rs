@@ -251,6 +251,7 @@ impl Session {
                 held_plans: Default::default(),
                 subagent_count: 0,
                 ignored_task_ids: Default::default(),
+                wake_started: false,
             };
             self.announce_bypass_downgrade(&mut turn, &query_policy, continuation);
             self.emit(ProviderEvent::ProviderTurnUpdated {
@@ -259,7 +260,16 @@ impl Session {
                 provider_turn: provider_turn_payload(&turn, "running", None),
                 retained_runtime_request_ids: None,
             });
+            let route = (
+                turn.thread_id().to_owned(),
+                turn.provider_thread_id().to_owned(),
+            );
             state.active_turn = Some(turn);
+            state.wakes.route = Some(route);
+            // A continuation shows what Claude did on its own, before any later frame.
+            if continuation {
+                self.drain_wake(&mut state, query);
+            }
             control
         };
 

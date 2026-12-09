@@ -38,6 +38,7 @@ pub mod mcp_sessions;
 pub mod mcp_tool_presentation;
 pub mod media_preview;
 pub mod model_options;
+pub mod notification;
 pub mod registry;
 pub mod runtime_requests;
 pub mod schema;

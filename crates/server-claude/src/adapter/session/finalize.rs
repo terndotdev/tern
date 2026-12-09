@@ -128,7 +128,7 @@ impl Session {
             thread.insert("firstRunOrdinal".into(), run_ordinal.clone());
         }
         thread.insert("lastRunOrdinal".into(), run_ordinal.clone());
-        thread.insert("pendingBackgroundTasks".into(), json!([]));
+        thread.insert("pendingBackgroundTasks".into(), json!(state.wakes.roster));
         thread.insert(
             "status".into(),
             json!(if status == TurnEnd::Completed {
@@ -144,7 +144,7 @@ impl Session {
         self.emit(ProviderEvent::ProviderThreadUpdated {
             driver: DRIVER.into(),
             provider_thread: schema::ordered(&thread, schema::PROVIDER_THREAD),
-            pending_background_work: Some(false),
+            pending_background_work: Some(!state.wakes.reports.is_empty()),
             session_scoped: None,
             retained_native_turn_ids: None,
         });
