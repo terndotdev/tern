@@ -1,5 +1,6 @@
-//! The provider registry the turns run on: the bridge's adapter for every driver, and the Rust
-//! adapters `TERN_RUST_ADAPTERS` names in place of the bridge's for their driver's row.
+//! The provider registry the turns run on: the bridge's adapter for every driver, the Rust ACP
+//! adapter for `acpRegistry` and `antigravity` (step 18k), and the Rust adapters
+//! `TERN_RUST_ADAPTERS` names in place of the bridge's for their driver's row (none yet).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -8,54 +9,52 @@ use serde_json::Value;
 use tern_server_acp::adapter::{AcpAdapter, AcpHost, Drivers, SelfInvocation};
 use tern_server_provider::mcp_sessions::{McpSessionConfig, McpSessions};
 use tern_server_provider::registry::BUILT_IN_DRIVERS;
-use tern_server_provider::{EventSink, ProviderAdapter, Registry, RustAdapters};
+use tern_server_provider::{EventSink, ProviderAdapter, Registry};
 
+use super::antigravity::{BridgeRegistry, RegistryAntigravity};
 use super::{Own, bridge};
 
-/// The registry for a bridge started with `command`, whose adapter is `bridge_adapter`.
+/// The registry for `bridge`, started with `command`, whose adapter is `bridge_adapter`.
 pub(super) fn registry(
     own: &Arc<Own>,
     command: &bridge::Command,
+    bridge: &Arc<bridge::Bridge>,
     bridge_adapter: Arc<dyn ProviderAdapter>,
     sink: EventSink,
 ) -> Registry {
-    let mut registry = BUILT_IN_DRIVERS
+    // The ACP adapter hands the `acpRegistry` instances it does not run (registry agents and the
+    // agents upstream gives a flavor) to the bridge's until step 18p.
+    let acp: Arc<dyn ProviderAdapter> = AcpAdapter::new(
+        acp_host(own, command, bridge),
+        bridge_adapter.clone(),
+        sink,
+        ACP_DRIVERS,
+    );
+    routes(bridge_adapter, acp)
+}
+
+/// The bridge's adapter for every built-in driver, but the rows the ACP adapter takes.
+fn routes(bridge_adapter: Arc<dyn ProviderAdapter>, acp: Arc<dyn ProviderAdapter>) -> Registry {
+    let registry = BUILT_IN_DRIVERS
         .into_iter()
         .fold(Registry::new(bridge_adapter.clone()), |registry, driver| {
             registry.route(driver, bridge_adapter.clone())
         });
-    let drivers = acp_drivers(&RustAdapters::from_env());
-    if drivers != Drivers::default() {
-        let adapter: Arc<dyn ProviderAdapter> =
-            AcpAdapter::new(acp_host(own, command), bridge_adapter, sink, drivers);
-        for driver in acp_rows(drivers) {
-            registry = registry.route(driver, adapter.clone());
-        }
-    }
-    registry
+    ACP_ROWS
+        .into_iter()
+        .fold(registry, |registry, row| registry.route(row, acp.clone()))
 }
 
-/// The drivers the Rust ACP adapter runs: `acpRegistry` with `acp`, and Antigravity's
-/// existing mode with `antigravity`.
-fn acp_drivers(rust: &RustAdapters) -> Drivers {
-    Drivers {
-        acp_registry: rust.enabled("acp"),
-        antigravity: rust.enabled("antigravity"),
-    }
-}
+/// What the Rust ACP adapter runs: the generic path of `acpRegistry` and Antigravity.
+const ACP_DRIVERS: Drivers = Drivers {
+    acp_registry: true,
+    antigravity: true,
+};
 
-/// The registry rows the adapter takes for `drivers`.
-fn acp_rows(drivers: Drivers) -> Vec<&'static str> {
-    [
-        (drivers.acp_registry, "acpRegistry"),
-        (drivers.antigravity, "antigravity"),
-    ]
-    .into_iter()
-    .filter_map(|(enabled, row)| enabled.then_some(row))
-    .collect()
-}
+/// The registry rows the ACP adapter takes.
+const ACP_ROWS: [&str; 2] = ["acpRegistry", "antigravity"];
 
-fn acp_host(own: &Arc<Own>, command: &bridge::Command) -> AcpHost {
+fn acp_host(own: &Arc<Own>, command: &bridge::Command, bridge: &Arc<bridge::Bridge>) -> AcpHost {
     let settings = Arc::downgrade(&own.settings);
     let attachments_dir = own.assets.attachments_dir().to_owned();
     AcpHost {
@@ -81,7 +80,18 @@ fn acp_host(own: &Arc<Own>, command: &bridge::Command) -> AcpHost {
         }),
         attachments_dir: own.assets.attachments_dir().into(),
         server_version: crate::store::baseline::SERVER_VERSION.to_owned(),
-        antigravity: Arc::new(tern_server_acp::antigravity::host::NoAntigravityHost),
+        antigravity: Arc::new(RegistryAntigravity::new(
+            Arc::new(BridgeRegistry(bridge.clone())),
+            own.antigravity_leases.clone(),
+            {
+                let providers = Arc::downgrade(&own.providers);
+                Arc::new(move || {
+                    providers
+                        .upgrade()
+                        .map_or(Value::Null, |providers| providers.current())
+                })
+            },
+        )),
     }
 }
 
@@ -120,24 +130,37 @@ impl McpSessions for ThreadMcp {
 
 #[cfg(test)]
 mod tests {
+    use tern_server_provider::adapter::{Answer, SessionRuntime};
+
     use super::*;
 
+    struct Named(&'static str);
+
+    impl ProviderAdapter for Named {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+        fn capabilities(&self, _: &str) -> Answer {
+            Box::pin(async { Ok(Value::Null) })
+        }
+        fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
+            Box::pin(async { Ok(Value::Null) })
+        }
+        fn try_handle_prompt_command(&self, _: Value) -> Answer {
+            Box::pin(async { Ok(Value::Null) })
+        }
+        fn open_session(&self, _: &str, _: Value) -> Answer<Arc<dyn SessionRuntime>> {
+            Box::pin(async { Err(tern_server_provider::AdapterError::Closed) })
+        }
+    }
+
     #[test]
-    fn antigravity_runs_on_the_rust_adapter_only_when_named() {
-        let unset = acp_drivers(&RustAdapters::default());
-        assert_eq!(unset, Drivers::default());
-        assert!(acp_rows(unset).is_empty());
-        assert_eq!(
-            acp_rows(acp_drivers(&RustAdapters::parse("acp"))),
-            ["acpRegistry"]
-        );
-        assert_eq!(
-            acp_rows(acp_drivers(&RustAdapters::parse("antigravity"))),
-            ["antigravity"]
-        );
-        assert_eq!(
-            acp_rows(acp_drivers(&RustAdapters::parse("acp, Antigravity"))),
-            ["acpRegistry", "antigravity"]
-        );
+    fn acp_registry_and_antigravity_run_on_the_acp_adapter_and_the_rest_on_the_bridge() {
+        let registry = routes(Arc::new(Named("bridge")), Arc::new(Named("acp")));
+        let row = |driver| registry.adapter(Some(driver)).name();
+        assert_eq!(row("acpRegistry"), "acp");
+        assert_eq!(row("antigravity"), "acp");
+        assert_eq!(row("claudeAgent"), "bridge");
+        assert_eq!(row("codex"), "bridge");
     }
 }

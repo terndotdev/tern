@@ -2,11 +2,10 @@
 //! `packages/provider-acp/src/server/adapter.ts` with the generic flavor of
 //! `makeAcpRegistryAdapterV2` (`packages/provider-acp-registry/src/server/adapter.ts`).
 //!
-//! [`AcpAdapter`] takes the `acpRegistry` row of the server's registry when
-//! `TERN_RUST_ADAPTERS` names `acp`, and the `antigravity` row when it names `antigravity`. It
-//! runs a local `acpRegistry` instance with a plain command, and an Antigravity instance that
-//! runs the user's own agy (`setupMode: "existing"`), itself, each with its driver's flavor, and
-//! hands every other instance to the adapter it wraps, the bridge's.
+//! [`AcpAdapter`] takes the `acpRegistry` and `antigravity` rows of the server's registry. It
+//! runs a local `acpRegistry` instance with a plain command and every Antigravity instance
+//! itself, each with its driver's flavor, and hands every other instance (the registry's agents
+//! and the agents upstream gives a flavor) to the adapter it wraps, the bridge's.
 //!
 //! - `host`: what the server lends the adapter.
 //! - `instance`: which instances it runs, and how their agent starts.
@@ -28,7 +27,8 @@ mod session;
 pub(crate) mod tool_item;
 mod usage;
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use flavor::Flavor;
 use serde_json::Value;
@@ -37,7 +37,7 @@ use tern_server_provider::adapter::{Answer, Opened, ProviderAdapter, SessionRunt
 use tern_server_provider::selection_transition::acp_selection_transition;
 
 use crate::antigravity::flavor::Antigravity;
-use crate::antigravity::local::{SetupMode, antigravity_instance};
+use crate::antigravity::local::antigravity_instance;
 pub use host::{AcpHost, AttachmentPath, InstanceSettings};
 pub use mcp::SelfInvocation;
 pub(crate) use session::image_mime_type_from_bytes;
@@ -58,6 +58,9 @@ pub struct AcpAdapter {
     bridge: Arc<dyn ProviderAdapter>,
     sink: EventSink,
     drivers: Drivers,
+    /// The `acpRegistry` instances whose agent answered as an ACP v2 agent, which the bridge's
+    /// adapter runs until tern's client speaks v2.
+    speak_v2: Arc<Mutex<HashSet<String>>>,
 }
 
 impl AcpAdapter {
@@ -74,19 +77,31 @@ impl AcpAdapter {
             bridge,
             sink,
             drivers,
+            speak_v2: Arc::default(),
         })
     }
 
     /// The instance as the adapter runs it, with its driver's flavor, or `None` when it stays
     /// on the bridge.
     fn resolve(&self, instance_id: &str) -> Option<(instance::LocalInstance, Arc<dyn Flavor>)> {
+        if self.v2_agent(instance_id) {
+            return None;
+        }
         let entry = (self.host.instance)(instance_id)?;
         resolve_instance(instance_id, &entry, &self.host, self.drivers)
     }
+
+    fn v2_agent(&self, instance_id: &str) -> bool {
+        self.speak_v2
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(instance_id)
+    }
 }
 
-/// [`AcpAdapter::resolve`] for the settings `entry`. A managed Antigravity instance stays on the
-/// bridge, which keeps its profile, installation and sign-in.
+/// [`AcpAdapter::resolve`] for the settings `entry`. A managed Antigravity instance's spawn comes
+/// from the provider registry, which keeps its profile, installation and sign-in
+/// (`AcpHost::antigravity`).
 fn resolve_instance(
     instance_id: &str,
     entry: &Value,
@@ -101,9 +116,9 @@ fn resolve_instance(
     if !drivers.antigravity {
         return None;
     }
-    let antigravity = antigravity_instance(entry, &host.environment)
-        .filter(|antigravity| antigravity.mode == SetupMode::Existing)?;
-    // The flavor resolves `agy` for each runtime, as upstream's `makeRuntime` does.
+    let antigravity = antigravity_instance(entry, &host.environment)?;
+    // The flavor makes each runtime's spawn, as upstream's `makeRuntime` does: the user's own
+    // agy, or what the registry prepares for a managed instance.
     let local = instance::LocalInstance {
         command: "agy".into(),
         args: vec!["acp".to_owned()],
@@ -149,6 +164,7 @@ impl ProviderAdapter for AcpAdapter {
             return self.bridge.open_session(instance_id, input);
         };
         let state = session::open::initial_state(&input);
+        let bridge_input = input.clone();
         let session = session::Session::new(
             instance_id,
             input,
@@ -158,9 +174,23 @@ impl ProviderAdapter for AcpAdapter {
             state,
             flavor,
         );
+        let bridge = self.bridge.clone();
+        let speak_v2 = self.speak_v2.clone();
+        let instance_id = instance_id.to_owned();
         Box::pin(async move {
             if let Err(cause) = session.open().await {
                 session.close().await;
+                // Upstream's client speaks both generations of ACP and tern's only v1, so a v2
+                // agent of the generic path opens on the bridge's adapter, now and from then on.
+                if session.driver == flavor::Generic.driver()
+                    && matches!(&cause, errors::Failure::Acp(error) if crate::handshake::speaks_v2(error))
+                {
+                    speak_v2
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(instance_id.clone());
+                    return bridge.open_session(&instance_id, bridge_input).await;
+                }
                 return Err(errors::open_session(
                     session.driver,
                     &session.provider_session_id,

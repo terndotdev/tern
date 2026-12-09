@@ -23,14 +23,37 @@ const { isExternalCliDependency, shouldBundleCliDependency } = await import(
 // Bare imports resolve as they would inside upstream's server package, as
 // `src/dev.mjs` does when the bridge runs from source.
 const anchor = NodePath.join(upstream, "apps/server/src/bin.ts");
-// The drivers get Claude's and Codex's text generation from `textGenerationLaunch.ts`, which
-// alone imports upstream's (`src/dev.mjs` does the same).
-const launch = NodePath.join(source, "textGenerationLaunch.ts");
-const replaced = new Set(
-  ["ClaudeTextGeneration.ts", "CodexTextGeneration.ts"].map((file) =>
-    NodePath.join(upstream, "apps/server/src/textGeneration", file),
-  ),
-);
+// Some upstream modules are stood in for by tern's (`src/dev.mjs` does the same): the drivers
+// get Claude's and Codex's text generation from `textGenerationLaunch.ts`, and Antigravity's
+// driver its adapter and its sessions' runtime from `antigravityAdapter.ts` and
+// `antigravityRuntime.ts`. Each stand-in imports the module it replaces.
+const ours = (file: string) => NodePath.join(source, file);
+const theirs = (file: string) => NodePath.join(upstream, "apps/server/src", file);
+const antigravityDriver = theirs("provider/Drivers/AntigravityDriver.ts");
+// The upstream module, its stand-in, and the only module it stands in for (all when unset).
+const replacements = new Map<string, { readonly by: string; readonly for?: string }>([
+  [theirs("textGeneration/ClaudeTextGeneration.ts"), { by: ours("textGenerationLaunch.ts") }],
+  [theirs("textGeneration/CodexTextGeneration.ts"), { by: ours("textGenerationLaunch.ts") }],
+  [
+    theirs("orchestration-v2/Adapters/AntigravityAdapterV2.ts"),
+    { by: ours("antigravityAdapter.ts"), for: antigravityDriver },
+  ],
+  [
+    theirs("provider/acp/AntigravityAcpSupport.ts"),
+    { by: ours("antigravityRuntime.ts"), for: antigravityDriver },
+  ],
+]);
+const replaced = (path: string, importer: string | undefined) => {
+  const replacement = replacements.get(path);
+  if (
+    replacement === undefined ||
+    importer === replacement.by ||
+    (replacement.for !== undefined && importer !== replacement.for)
+  ) {
+    return undefined;
+  }
+  return replacement.by;
+};
 const isBare = (id: string) =>
   !id.startsWith(".") && !id.startsWith("/") && !id.startsWith("#") && !/^[a-z]+:/.test(id);
 
@@ -54,11 +77,11 @@ export default defineConfig({
         async resolveId(id: string, importer: string | undefined, options: object) {
           if (id.startsWith("#upstream/")) {
             const path = NodePath.join(upstream, id.slice("#upstream/".length));
-            return replaced.has(path) && importer !== launch ? launch : path;
+            return replaced(path, importer) ?? path;
           }
-          if (/(?:Claude|Codex)TextGeneration\.ts$/.test(id) && importer !== undefined && importer !== launch) {
-            const path = NodePath.resolve(NodePath.dirname(importer), id);
-            if (replaced.has(path)) return launch;
+          if (id.startsWith(".") && importer !== undefined) {
+            const stand = replaced(NodePath.resolve(NodePath.dirname(importer), id), importer);
+            if (stand !== undefined) return stand;
           }
           if (isBare(id) && importer?.startsWith(source)) {
             return this.resolve(id, anchor, { ...options, skipSelf: true });

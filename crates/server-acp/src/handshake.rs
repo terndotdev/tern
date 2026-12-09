@@ -42,15 +42,21 @@ pub fn initialize_request(
     Value::Object(payload)
 }
 
+/// Why the client refuses an agent that speaks ACP v2.
+const SPEAKS_V2: &str = "The agent speaks ACP v2, which tern's ACP client does not speak yet";
+
 /// Accepts an `initialize` answer tern's client speaks: an agent that answers with v2's `info`
-/// speaks v2, which the client does not yet.
+/// (`isV2InitializeResponse`) speaks v2, which the client does not yet.
 pub fn accept_initialize_result(result: &Value) -> Result<(), AcpError> {
     if result.get("info").is_some() {
-        return Err(AcpError::transport(
-            "The agent speaks ACP v2, which tern's ACP client does not speak yet",
-        ));
+        return Err(AcpError::transport(SPEAKS_V2));
     }
     Ok(())
+}
+
+/// Whether `error` is [`accept_initialize_result`]'s refusal of a v2 agent.
+pub fn speaks_v2(error: &AcpError) -> bool {
+    matches!(error, AcpError::Transport { detail: Some(detail), .. } if detail == SPEAKS_V2)
 }
 
 /// `selectAcpAgentAuthMethod`: the configured method, else the first the agent runs itself.
@@ -151,7 +157,9 @@ mod tests {
     #[test]
     fn a_v2_answer_is_refused() {
         assert!(accept_initialize_result(&json!({ "protocolVersion": 1 })).is_ok());
-        assert!(accept_initialize_result(&json!({ "protocolVersion": 2, "info": {} })).is_err());
+        let refused = accept_initialize_result(&json!({ "protocolVersion": 2, "info": {} }));
+        assert!(speaks_v2(&refused.unwrap_err()));
+        assert!(!speaks_v2(&AcpError::transport("another failure")));
     }
 
     #[test]

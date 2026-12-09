@@ -28,6 +28,7 @@
 pub use tern_server_assets as assets;
 pub use tern_server_auth::access;
 pub use tern_server_command_output as command_output;
+mod antigravity;
 mod config;
 pub use tern_server_store::db;
 pub mod devices;
@@ -105,6 +106,8 @@ pub struct Own {
     pub vcs: Arc<vcs::Vcs>,
     pub source_control: Arc<source_control::SourceControl>,
     pub providers: Arc<providers::Providers>,
+    /// The leases of the managed Antigravity agents tern runs (`antigravity`).
+    antigravity_leases: Arc<antigravity::Leases>,
     pub terminals: Arc<terminals::manager::TerminalManager>,
     pub ports: Arc<terminals::ports::PortDiscovery>,
     pub devices: Arc<devices::DeviceHub>,
@@ -225,6 +228,7 @@ impl Own {
             vcs,
             source_control,
             providers: providers::Providers::new(),
+            antigravity_leases: Arc::default(),
             terminals,
             ports,
             devices: devices::DeviceHub::new(),
@@ -350,12 +354,12 @@ impl Own {
                 }
             }
         });
-        // Every instance's adapter is the bridge's, but for the drivers whose Rust adapter
-        // `TERN_RUST_ADAPTERS` turns on (`rust_adapters`).
+        // Every instance's adapter is the bridge's, but for the drivers that run on a Rust
+        // adapter (`rust_adapters`).
         let (sink, adapter_events) = tokio::sync::mpsc::channel(256);
         let adapter: Arc<dyn tern_server_provider::ProviderAdapter> =
             tern_server_provider::BridgeAdapter::new(bridge.clone(), turn_events, sink.clone());
-        let adapters = rust_adapters::registry(self, &command, adapter, sink);
+        let adapters = rust_adapters::registry(self, &command, &bridge, adapter, sink);
         self.turns
             .attach(bridge.clone(), Arc::new(adapters), adapter_events);
         self.providers.attach(bridge.clone());
@@ -656,6 +660,12 @@ impl bridge::Handler for Requests {
                         .map_err(joined)?
                         .map(Value::from)
                         .map_err(|error| failed(error.to_string()))
+                }
+                // The provider registry's sign-in stops an Antigravity agent tern runs.
+                "antigravity.stopProcess" => {
+                    let lease = params["leaseId"].as_str().unwrap_or_default();
+                    own.antigravity_leases.stop(lease).await;
+                    Ok(Value::Null)
                 }
                 "providerSessions.release" => {
                     if let Some(id) = params["providerSessionId"].as_str() {

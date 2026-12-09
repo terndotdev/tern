@@ -2,7 +2,8 @@
 //! `bridge/src/antigravityLocal.ts`. `setupMode: "existing"` runs the user's own `agy acp`, on
 //! PATH or at the instance's `binaryPath`, signed in as the user is, with its profile at
 //! `~/.gemini` (or `$GEMINI_HOME`) and its app data in `antigravity-cli`. The managed mode, with
-//! tern's own profile, browser helper and installation, stays on the bridge for now.
+//! tern's own profile, browser helper and installation, gets its spawn from the provider
+//! registry in the bridge (`host`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

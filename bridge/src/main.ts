@@ -66,6 +66,7 @@ import * as Providers from "./providers.ts";
 import * as Devices from "./devices.ts";
 import { makeSourceControlRuntime, sourceControlMethods, sourceControlStreams } from "./sourceControl.ts";
 import * as Mcp from "./mcp.ts";
+import * as Antigravity from "./antigravitySessions.ts";
 import { ErrorCode, Peer, PROTOCOL_VERSION, RpcError } from "./protocol.ts";
 
 const log = (message: string) => process.stderr.write(`${message}\n`);
@@ -376,6 +377,17 @@ const main = async () => {
   const subscriptions = new Map<string, AbortController>();
   /** Continuation offers waiting for Rust, by id. */
   const offers = new Map<string, ProviderContinuationRequests.ProviderContinuationRequest>();
+  // What Antigravity's sessions in tern-server tell the registry, applied in the order sent.
+  let antigravityTold: Promise<unknown> = Promise.resolve();
+  const antigravityNotifications: Record<
+    string,
+    (fields: Record<string, unknown>) => Effect.Effect<unknown, unknown>
+  > = {
+    "antigravity.release": Antigravity.release,
+    "antigravity.sessionStarted": Antigravity.sessionStarted,
+    "antigravity.sessionEvent": Antigravity.sessionEvent,
+    "antigravity.authRequired": Antigravity.authRequired,
+  };
   let nextOffer = 1;
 
   const run = <A>(effect: Effect.Effect<A, unknown, any>, signal?: AbortSignal): Promise<A> => {
@@ -454,6 +466,16 @@ const main = async () => {
                   ? undefined
                   : () => offer.dispatchIfCurrent!(Effect.void).pipe(Effect.asVoid));
           if (callback !== undefined) void run(callback()).catch(() => undefined);
+          return;
+        }
+        case "antigravity.release":
+        case "antigravity.sessionStarted":
+        case "antigravity.sessionEvent":
+        case "antigravity.authRequired": {
+          const tell = antigravityNotifications[method]!(fields);
+          antigravityTold = antigravityTold
+            .then(() => run(tell))
+            .catch((error) => log(`${method}: ${String(error)}`));
           return;
         }
         default:
@@ -655,6 +677,23 @@ const main = async () => {
             }),
             signal,
           );
+        case "antigravity.prepareSpawn":
+          return run(
+            Antigravity.prepareSpawn(fields, (leaseId) =>
+              // The sign-in gate waits for the agent to end, as it waits for its own process.
+              Effect.tryPromise(() => peer.request("antigravity.stopProcess", { leaseId })).pipe(
+                Effect.timeout("10 seconds"),
+                Effect.catch((error) =>
+                  Effect.sync(() => log(`antigravity.stopProcess: ${String(error)}`)),
+                ),
+              ),
+            ),
+            signal,
+          );
+        case "antigravity.checkVersion":
+          return run(Antigravity.checkVersion(fields), signal);
+        case "antigravity.defaultModel":
+          return run(Antigravity.defaultModel(fields), signal);
         case "session.mcpSignIn": {
           // `McpSignIn` in upstream's server: Rust found the session; this runs its sign-in.
           const signIn = session(fields.sessionId).runtime.mcpSignIn;

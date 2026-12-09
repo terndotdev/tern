@@ -255,13 +255,15 @@ impl AcpRuntime {
     /// Starts the agent's process and connects to it. Nothing is sent before
     /// [`AcpRuntime::initialize`] or [`AcpRuntime::start`].
     pub fn spawn(
-        options: Options,
+        mut options: Options,
         handler: Arc<dyn ClientHandler>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<RuntimeEvent>), AcpError> {
         let on_stderr = options.hooks.on_stderr.as_ref().map(|make| make());
         let (process, stdin, stdout) = AgentProcess::spawn_with(&options.spawn, on_stderr)?;
         let failures = process.stderr_failures();
-        let stop = options.hooks.stop.clone();
+        // The stop task holds the only receiver, so the registry sees it go once the agent is
+        // killed.
+        let stop = options.hooks.stop.take();
         let (runtime, events) = Self::connect(options, handler, Some(process), stdout, stdin);
         if let Some(mut stop) = stop {
             let inner = Arc::downgrade(&runtime.inner);
