@@ -2,9 +2,11 @@
 //! existing installer so switching implementations does not require a reinstall.
 
 mod archive;
+mod local;
 mod release;
 mod service;
 
+pub use local::LocalCodex;
 pub use service::{InstallState, Installer, Lease, Phase};
 
 use std::fs::{self, File};
@@ -337,20 +339,39 @@ fn activate(
 async fn probe(executable: &Executable) -> Result<(), Error> {
     let home = blocking(|| Ok(tempfile::tempdir()?)).await?;
     let mut process = Command::new(&executable.path);
+    process.arg("--version").env_clear();
+    let output = probe_output(
+        process.stdout(Stdio::piped()),
+        home.path(),
+        Duration::from_secs(20),
+    )
+    .await?;
+    let want = format!("codex-cli {}", executable.version);
+    if output.trim() != want {
+        return Err(Error::Probe);
+    }
+    Ok(())
+}
+
+async fn probe_output(
+    process: &mut Command,
+    home: &Path,
+    timeout: Duration,
+) -> Result<String, Error> {
     process
-        .arg("--version")
-        .env_clear()
-        .env("HOME", home.path())
-        .env("CODEX_HOME", home.path())
+        .env("HOME", home)
+        .env("CODEX_HOME", home)
+        .env("USERPROFILE", home)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
     let mut child = process.spawn()?;
-    let stdout = child.stdout.take().ok_or(Error::Probe)?;
+    let stdout = child.stdout.take();
     let mut output = Vec::new();
-    let status = tokio::time::timeout(Duration::from_secs(20), async {
-        stdout.take(4097).read_to_end(&mut output).await?;
+    let status = tokio::time::timeout(timeout, async {
+        if let Some(stdout) = stdout {
+            stdout.take(4097).read_to_end(&mut output).await?;
+        }
         if output.len() > 4096 {
             return Err(Error::Probe);
         }
@@ -358,12 +379,10 @@ async fn probe(executable: &Executable) -> Result<(), Error> {
     })
     .await
     .map_err(|_| Error::Probe)??;
-    let want = format!("codex-cli {}", executable.version);
-    if !status.success() || std::str::from_utf8(&output).ok().map(str::trim) != Some(want.as_str())
-    {
+    if !status.success() {
         return Err(Error::Probe);
     }
-    Ok(())
+    String::from_utf8(output).map_err(|_| Error::Probe)
 }
 
 #[cfg(test)]
