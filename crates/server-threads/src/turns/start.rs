@@ -1156,24 +1156,6 @@ impl Turns {
             self.mcp.touch(&thread_id);
             return Ok((session.clone(), false));
         }
-        // `prepareMcpSession`: a credential for T3's tools and the user's own MCP servers, which
-        // the adapter reads as the session opens.
-        let facts = self.mcp_facts(&thread_id).await;
-        let credential = match &facts {
-            Some((project_id, tool_overrides, subagent)) => {
-                self.mcp
-                    .prepare(&crate::mcp::Prepare {
-                        thread_id: &thread_id,
-                        provider_instance_id: instance_id,
-                        project_id: project_id.as_deref(),
-                        tool_overrides: tool_overrides.as_ref(),
-                        subagent: *subagent,
-                        device: crate::mcp::device_tools(&self.settings(), project_id.as_deref()),
-                    })
-                    .await
-            }
-            None => None,
-        };
         let session_id = held_id.map_or_else(
             || ids::provider_session(instance_id, &thread_id),
             str::to_owned,
@@ -1181,6 +1163,20 @@ impl Turns {
         let adapter = self
             .adapter(instance_id)
             .ok_or_else(|| "The provider bridge is not running.".to_owned())?;
+        // The bridge's provider adapter receives its MCP config with the open, while Rust
+        // adapters read the native session from the same registry that issued its token.
+        let facts = self.mcp_facts(&thread_id).await;
+        let prepared = facts.as_ref().and_then(|(project, _, subagent)| {
+            self.mcp.prepare(&crate::mcp::Prepare {
+                thread_id: &thread_id,
+                provider_instance_id: instance_id,
+                subagent: *subagent,
+                device: crate::mcp::device_tools(&self.settings(), project.as_deref()),
+            })
+        });
+        let credential = prepared
+            .as_ref()
+            .map(|session| session.credential_id.clone());
         let hub = Arc::new(super::Hub::new(adapter.name()));
         self.routes
             .lock()
@@ -1204,13 +1200,31 @@ impl Turns {
         if !version.is_null() {
             input["initialProviderItemIdentityVersion"] = version.clone();
         }
+        if let (Some(session), Some((project, overrides, _))) = (&prepared, facts) {
+            let settings = self.settings.clone();
+            let mcp = self.mcp.clone();
+            let tools = tokio::task::spawn_blocking(move || {
+                let resolved = settings.for_bridge(&settings.current());
+                mcp.provider_tools(&resolved, project.as_deref(), overrides.as_ref())
+            })
+            .await
+            .unwrap_or_else(|_| json!({"servers": [], "disabledSkills": []}));
+            input["mcpSession"] = json!({
+                "environmentId": self.mcp.environment_id.get().cloned().unwrap_or_default(),
+                "providerSessionId": session.credential_id,
+                "endpoint": session.endpoint,
+                "authorizationHeader": session.authorization_header,
+                "capabilities": session.capabilities,
+                "tools": tools,
+            });
+        }
         let opened = adapter.open_session(instance_id, input).await;
         let runtime = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 self.unroute(&session_id);
                 if let Some(credential) = &credential {
-                    self.mcp.release(&thread_id, credential).await;
+                    self.mcp.release(&thread_id, credential);
                 }
                 return Err(explain_failure("open a provider session", &error));
             }

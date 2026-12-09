@@ -238,6 +238,49 @@ async fn run(client: &mut McpClient, root: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// Replays the pinned upstream tool catalog without Node, the bridge or a provider process.
+#[tokio::test]
+async fn recorded_tool_catalog() {
+    let base = tempfile::tempdir().unwrap();
+    let (own, address) = start_own(base.path()).await;
+    let port = address
+        .trim_start_matches("ws://127.0.0.1:")
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (token, _) = own
+        .turns
+        .mcp
+        .issue("recorded-catalog", "codex", false, true);
+    let mut client = McpClient::new(port, &token);
+    client.open().await;
+    let list = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" });
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../server-agent-tools/fixtures/tools-list.json"
+    ))
+    .unwrap();
+    let recorded = recorded.as_array().unwrap();
+    for (header, deferred) in [
+        (vec![], false),
+        (vec![("t3-tool-exposure", "deferred-proxy")], true),
+    ] {
+        let expected = recorded
+            .iter()
+            .filter(|tool| {
+                let name = tool["name"].as_str().unwrap();
+                matches!(name, "tool_call" | "tool_search") == deferred
+            })
+            .collect::<Vec<_>>();
+        let (status, reply) = client.post(&list, &header).await;
+        assert_eq!(status, 200, "{reply}");
+        assert!(same_text(&reply["result"]["tools"], &json!(expected)));
+    }
+    own.turns.mcp.revoke_thread("recorded-catalog");
+    assert_eq!(client.post(&list, &[]).await.0, 401);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs an installed upstream checkout and Node"]
 async fn differential() {
@@ -435,7 +478,7 @@ async fn differential() {
     device_client.open().await;
     let reached = device_client.call(1, "device_list", json!({})).await;
     assert_eq!(reached["result"]["content"][0]["text"], off, "{reached}");
-    own.turns.mcp.revoke_thread("t-a").await;
+    own.turns.mcp.revoke_thread("t-a");
     let (status, _) = thread_client
         .post(&json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }), &[])
         .await;

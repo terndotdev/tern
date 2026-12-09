@@ -601,7 +601,7 @@ impl Turns {
 
     /// One request to the bridge only while it runs: `None` when it does not, since a bridge
     /// that is not running holds no terminals.
-    pub(crate) async fn ask_running_bridge(
+    pub async fn ask_running_bridge(
         &self,
         method: &str,
         params: Value,

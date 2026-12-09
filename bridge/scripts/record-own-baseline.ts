@@ -11,6 +11,9 @@
 //   `inferImageExtension` keeps, and the type it gives `.bin`
 //   (`Mime.getType`), which an attachment stored without a known image type
 //   is served as.
+// - tools-list.json: the served MCP tool schemas from an upstream scratch thread.
+//   Set TERN_MCP_RECORD_URL (the scratch loopback /mcp URL) and
+//   TERN_MCP_RECORD_TOKEN (that thread's short-lived credential) to record it.
 // - rpc-scopes.json: the scope each RPC method requires (`RPC_REQUIRED_SCOPES`),
 //   and the `requiredScope` a refusal names for each scope
 //   (`authScopeRequiredResponse`), which own mode checks on its sockets.
@@ -86,6 +89,7 @@ const homes: Record<string, string> = {
   "text-generation.json": "server-store/src/baseline",
   "image-extensions.json": "server-assets/src/baseline",
   "rpc-scopes.json": "server-auth/src/baseline",
+  "tools-list.json": "server-agent-tools/fixtures",
 };
 const outFor = (name: string) => NodePath.join(crates, homes[name] ?? "server/src/own/baseline");
 
@@ -210,4 +214,60 @@ await Effect.runPromise(
     Effect.scoped,
   ),
 );
+// A scratch upstream server's own MCP tool registry remains the authority for the
+// descriptors, including image-tool annotations and normalized argument schemas.
+const mcpUrl = process.env.TERN_MCP_RECORD_URL;
+if (mcpUrl !== undefined) {
+  const endpoint = new URL(mcpUrl);
+  if (endpoint.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(endpoint.hostname) ||
+      endpoint.pathname !== "/mcp" || endpoint.username || endpoint.password) {
+    throw new Error("Use an upstream scratch server on the loopback address");
+  }
+  const token = process.env.TERN_MCP_RECORD_TOKEN;
+  if (!token) throw new Error("Set the scratch thread's MCP recording credential");
+  const headers = new Headers({
+    authorization: `Bearer ${token}`,
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+  });
+  const rpc = async (method: string, id?: number, params?: unknown) => {
+    const response = await fetch(endpoint, {
+      method: "POST", headers, redirect: "error", signal: AbortSignal.timeout(15_000),
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    });
+    if (!response.ok) throw new Error(`The scratch MCP server rejected ${method} (${response.status})`);
+    const session = response.headers.get("mcp-session-id");
+    if (session) headers.set("mcp-session-id", session);
+    const body = await response.text();
+    if (id === undefined) return undefined;
+    const data = response.headers.get("content-type")?.includes("text/event-stream")
+      ? body.split("\n").filter((line) => line.startsWith("data:")).at(-1)?.slice(5)
+      : body;
+    const reply = JSON.parse(data ?? "{}");
+    if (!reply.result) throw new Error(`The scratch MCP server did not answer ${method}`);
+    return reply.result;
+  };
+  await rpc("initialize", 1, {
+    protocolVersion: "2025-06-18", capabilities: {},
+    clientInfo: { name: "tern baseline recorder", version: "1.0" },
+  });
+  headers.set("mcp-protocol-version", "2025-06-18");
+  try {
+    await rpc("notifications/initialized");
+    const listed = (await rpc("tools/list", 2, {})).tools;
+    headers.set("t3-tool-exposure", "deferred-proxy");
+    const deferred = (await rpc("tools/list", 3, {})).tools;
+    const previous = JSON.parse(NodeFS.readFileSync(NodePath.join(outFor("tools-list.json"), "tools-list.json"), "utf-8"));
+    const byName = new Map([...listed, ...deferred].map((tool) => [tool.name, tool]));
+    const tools = previous.map(({ name }: { name: string }) => {
+      const tool = byName.get(name);
+      if (tool === undefined) throw new Error(`The scratch server does not list ${name}`);
+      return tool;
+    });
+    write("tools-list.json", JSON.parse(JSON.stringify(tools).replaceAll("T3 Code", "tern")));
+  } finally {
+    await fetch(endpoint, { method: "DELETE", headers, redirect: "error", signal: AbortSignal.timeout(15_000) });
+  }
+}
+
 process.stdout.write(`wrote the baselines under ${crates}\n`);

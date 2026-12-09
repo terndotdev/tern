@@ -39,6 +39,7 @@ tern-server-codex.workspace = true
 tern-server-command-output.workspace = true
 tern-server-files.workspace = true
 tern-server-mcp.workspace = true
+tern-server-agent-tools.workspace = true
 tern-server-projection.workspace = true
 tern-server-projects.workspace = true
 tern-server-provider.workspace = true

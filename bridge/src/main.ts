@@ -64,7 +64,7 @@ import {
 import { textGenerationMethods } from "./textGeneration.ts";
 import * as Providers from "./providers.ts";
 import { makeSourceControlRuntime, sourceControlMethods } from "./sourceControl.ts";
-import * as Mcp from "./mcp.ts";
+import * as ProviderMcp from "./providerMcp.ts";
 import * as Antigravity from "./antigravitySessions.ts";
 import { prepareManagedRuntime, releaseManagedRuntime } from "./codexRuntime.ts";
 import { ErrorCode, Peer, PROTOCOL_VERSION, RpcError } from "./protocol.ts";
@@ -370,7 +370,6 @@ const main = async () => {
   let runtime: ManagedRuntime.ManagedRuntime<any, never> | undefined;
   let feed: SettingsFeed | undefined;
   let sourceControl: ReturnType<typeof makeSourceControlRuntime> | undefined;
-  let mcp: ReturnType<typeof Mcp.makeMcpServer> | undefined;
   const sessions = new Map<string, OpenSession>();
   /** Streams Rust subscribed to (`rpc.subscribe`), by its id. */
   const subscriptions = new Map<string, AbortController>();
@@ -512,7 +511,6 @@ const main = async () => {
             })),
           );
           const scRuntime = sourceControl;
-          mcp = Mcp.makeMcpServer(ask, () => main, () => scRuntime.get());
           await run(Effect.void);
           void run(watchSettings(settingsFeed)).catch((error) => {
             if (!(error instanceof RpcError && error.code === ErrorCode.cancelled)) {
@@ -530,17 +528,9 @@ const main = async () => {
             await run(Scope.close(open.scope, Exit.void)).catch(() => undefined);
           }
           sessions.clear();
-          await mcp?.dispose().catch(() => undefined);
           await sourceControl?.dispose().catch(() => undefined);
           return null;
         }
-        case "mcp.address":
-          if (mcp === undefined) throw new RpcError(ErrorCode.internal, "initialize first");
-          return mcp.address(fields.secret);
-        case "mcpSessions.prepare":
-          return run(Mcp.prepareSession(fields), signal);
-        case "mcpSessions.clear":
-          return run(Mcp.clearSession(fields), signal);
         case "providers.current":
           return run(Providers.currentProviders, signal);
         case "rpc.call":
@@ -597,6 +587,10 @@ const main = async () => {
             }),
             signal,
           );
+        case "provider.mcpResultEpoch":
+          return run(ProviderMcp.resultEpoch(fields), signal);
+        case "provider.mcpResult":
+          return run(ProviderMcp.rememberResult(fields), signal);
         case "session.open":
           return run(
             Effect.gen(function* () {
@@ -604,6 +598,9 @@ const main = async () => {
               const input = yield* decode(method, OpenSessionInput, fields.input);
               const { promptSuggestions, ...rest } = input;
               const scope = yield* Scope.make();
+              const clearMcp = yield* ProviderMcp.configure(
+                fields.mcpSession, input.threadId, ProviderInstanceId.make(String(fields.instanceId)), scope,
+              ).pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
               const opened = yield* found.orchestrationAdapter
                 .openSession({
                   ...rest,
@@ -632,7 +629,7 @@ const main = async () => {
                         ? { error: toRpcError(exit.cause).toJSON() }
                         : {}),
                     });
-                  }),
+                  }).pipe(Effect.andThen(clearMcp)),
                 ),
                 Effect.forkIn(scope),
               );

@@ -19,7 +19,7 @@ pub use process::{Bridge, BridgeError, Client, Command, Event, Options, StartErr
 
 /// The protocol both sides speak. Bump it with any change to a method, its
 /// params or its answer, in Rust and in `bridge/src/protocol.ts` together.
-pub const PROTOCOL_VERSION: u64 = 24;
+pub const PROTOCOL_VERSION: u64 = 25;
 
 /// The upstream commit the bridge must be built from: tern's porting
 /// baseline, so the adapters it runs are the ones the store and the wire

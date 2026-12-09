@@ -100,10 +100,13 @@ impl ProviderAdapter for ClaudeAdapter {
         self.bridge.try_handle_prompt_command(input)
     }
 
-    fn open_session(&self, instance_id: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
+    fn open_session(&self, instance_id: &str, mut input: Value) -> Answer<Arc<dyn SessionRuntime>> {
         let Some(instance) = self.resolve(instance_id) else {
             return self.bridge.open_session(instance_id, input);
         };
+        if let Some(fields) = input.as_object_mut() {
+            fields.shift_remove("mcpSession");
+        }
         let session = session::Session::new(
             Arc::new(instance),
             input,

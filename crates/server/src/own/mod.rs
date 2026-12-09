@@ -89,6 +89,7 @@ pub use tern_server_wire::Body;
 
 /// What own mode serves from one base folder.
 pub struct Own {
+    mcp_exposure: tern_server_agent_tools::Exposure,
     base_dir: PathBuf,
     /// Where the server started, as upstream's `cwd`.
     cwd: PathBuf,
@@ -185,6 +186,7 @@ impl Own {
         let legacy = legacy::Legacy::new(db.clone());
         let reads = reads::Reads::new(db.clone(), legacy.clone());
         let turns = turns::Turns::new(db.clone(), settings.clone(), reads.viewers.clone());
+        turns.mcp.login_variables(login_shell::variables);
         let devices = Arc::new(make_devices(settings.clone(), &base_dir, &cwd));
         turns.attach_device_service(devices.clone());
         let ports = terminals::ports::PortDiscovery::new();
@@ -232,6 +234,7 @@ impl Own {
         let file_reads =
             crate::reads::Reads::new(crate::reads::ServerPaths::own(&base_dir, &state));
         Ok(Arc::new(Self {
+            mcp_exposure: tern_server_agent_tools::Exposure::default(),
             base_dir,
             cwd,
             access,
@@ -397,7 +400,6 @@ impl Own {
             .attach(bridge.clone(), Arc::new(adapters), adapter_events);
         self.providers.attach(bridge.clone());
         self.source_control.attach(bridge.clone());
-        self.turns.mcp.attach(bridge.clone());
         self.follow_settings(bridge.clone());
         tokio::spawn(async move {
             if let Err(error) = bridge.client().await {
@@ -480,78 +482,6 @@ impl bridge::Handler for Requests {
                             .map_err(|error| failed(error.to_string()))?;
                     Ok(project.map_or(Value::Null, |id| json!({ "projectId": id })))
                 }
-                // A thread's shell for the agent tools (`bridge/src/mcp.ts`): `null` when missing,
-                // a deleted one with its `deletedAt`.
-                "threads.shell" => {
-                    let thread_id = params["threadId"].as_str().unwrap_or_default().to_owned();
-                    let shell = own.shell.clone();
-                    tokio::task::spawn_blocking(move || shell.thread_shell(&thread_id))
-                        .await
-                        .map_err(joined)?
-                        .map_err(failed)
-                }
-                // What the thread tools read (`bridge/src/mcp.ts`): records with upstream's
-                // filters, run counts, timeline pages, and the active listings. A failed read
-                // carries upstream's tagged store error as the RPC error's data.
-                "threads.records" => {
-                    let thread_id = params["threadId"].as_str().unwrap_or_default().to_owned();
-                    let fields: Vec<String> =
-                        serde_json::from_value(params["fields"].clone()).unwrap_or_default();
-                    let filter = params["filter"].as_object().cloned().unwrap_or_default();
-                    let db = own.db.clone();
-                    let read = tokio::task::spawn_blocking(move || {
-                        reads::thread_records(&db, &thread_id, &fields, &filter)
-                    })
-                    .await
-                    .map_err(joined)?;
-                    store_answer(read)
-                }
-                "threads.runCount" => {
-                    let thread_id = params["threadId"].as_str().unwrap_or_default().to_owned();
-                    let db = own.db.clone();
-                    let read =
-                        tokio::task::spawn_blocking(move || reads::run_count(&db, &thread_id))
-                            .await
-                            .map_err(joined)?;
-                    store_answer(read)
-                }
-                "threads.timelinePage" => {
-                    let thread_id = params["threadId"].as_str().unwrap_or_default().to_owned();
-                    let options = params["options"].as_object().cloned().unwrap_or_default();
-                    let db = own.db.clone();
-                    let read = tokio::task::spawn_blocking(move || {
-                        reads::timeline_page(&db, &thread_id, &options)
-                    })
-                    .await
-                    .map_err(joined)?;
-                    store_answer(read)
-                }
-                "threads.listActive" => {
-                    let project_id = params["projectId"].as_str().map(str::to_owned);
-                    let db = own.db.clone();
-                    tokio::task::spawn_blocking(move || {
-                        reads::active_threads(&db, project_id.as_deref())
-                    })
-                    .await
-                    .map_err(joined)?
-                    .map_err(failed)
-                }
-                "threads.activeShellIndex" => {
-                    let db = own.db.clone();
-                    tokio::task::spawn_blocking(move || reads::active_shell_index(&db))
-                        .await
-                        .map_err(joined)?
-                        .map_err(failed)
-                }
-                "threads.activeShells" => {
-                    let thread_ids: Vec<String> =
-                        serde_json::from_value(params["threadIds"].clone()).unwrap_or_default();
-                    let shell = own.shell.clone();
-                    tokio::task::spawn_blocking(move || shell.active_shells(&thread_ids))
-                        .await
-                        .map_err(joined)?
-                        .map_err(failed)
-                }
                 "projects.byWorkspaceRoot" => {
                     let root = params["workspaceRoot"]
                         .as_str()
@@ -564,56 +494,11 @@ impl bridge::Handler for Requests {
                         .map_err(|error| failed(error.to_string()))?;
                     Ok(project.map_or(Value::Null, |id| json!({ "projectId": id })))
                 }
-                // The thread tools' launches, sends, waits and settles (`threads::agents`). An
-                // answer that is an error carries upstream's tagged error as the RPC error's
-                // data.
-                "threads.launch"
-                | "threads.checkWorktreeBase"
-                | "threads.send"
-                | "threads.wait"
-                | "threads.settle" => {
-                    let answer = match method.as_str() {
-                        "threads.launch" => own.threads.launch_agent(&params["input"]).await,
-                        "threads.checkWorktreeBase" => {
-                            own.threads.check_launch_base(&params["input"]).await
-                        }
-                        "threads.send" => own.threads.send(&params).await,
-                        "threads.wait" => own.threads.wait(&params).await,
-                        _ => own.threads.settle_thread(&params).await,
-                    };
-                    agent_answer(answer)
-                }
                 // A guarded continuation's dispatch, which its adapter found still current
                 // (`threads::continuations`).
                 "continuation.run" => {
                     let offer_id = params["offerId"].as_str().unwrap_or_default();
                     agent_answer(own.threads.run_guarded_continuation(offer_id).await)
-                }
-                "threads.dispatch" => {
-                    let Some(link) = threads::pull_requests::Link::read(&params["command"]) else {
-                        // Another command an agent's tool sends, with the agent's modes.
-                        return agent_answer(
-                            own.threads
-                                .dispatch_with(&params["command"], threads::agents::limit(&params))
-                                .await,
-                        );
-                    };
-                    let committed = own
-                        .threads
-                        .apply_pull_request_link(link)
-                        .await
-                        .map_err(failed)?;
-                    Ok(json!({ "sequence": committed }))
-                }
-                "threads.worktree" => {
-                    let thread_id = params["threadId"].as_str().unwrap_or_default().to_owned();
-                    let db = own.db.clone();
-                    let path =
-                        tokio::task::spawn_blocking(move || thread_worktree(&db, &thread_id))
-                            .await
-                            .map_err(joined)?
-                            .map_err(|error| failed(error.to_string()))?;
-                    Ok(json!({ "worktreePath": path }))
                 }
                 "threads.worktreeProjectRoot" => {
                     let path = params["worktreePath"]
@@ -637,7 +522,6 @@ impl bridge::Handler for Requests {
                             .map_err(|error| failed(error.to_string()))?;
                     Ok(json!({ "id": id }))
                 }
-                "devices.agent" => devices::agent_call(&own, params).await,
                 "providerSessions.threads" => Ok(json!(own.turns.threads_with_sessions().await)),
                 "providerSessions.ofThread" => {
                     let thread_id = params["threadId"].as_str().unwrap_or_default().to_owned();
@@ -686,18 +570,6 @@ impl bridge::Handler for Requests {
 /// A thread request's answer to the bridge: the value, or an RPC error whose data is the error
 /// upstream answers, so the bridge raises it as upstream's own.
 /// A store read's answer, its error as the RPC error's data.
-fn store_answer(read: Result<Value, Value>) -> Result<Value, bridge::RpcError> {
-    read.map_err(|error| {
-        let message = error["message"]
-            .as_str()
-            .unwrap_or("read failed")
-            .to_owned();
-        let mut failure = bridge::RpcError::new(bridge::RpcError::FAILED, message);
-        failure.data = Some(error);
-        failure
-    })
-}
-
 fn agent_answer(answer: threads::Answer) -> Result<Value, bridge::RpcError> {
     match answer {
         threads::Answer::Exit(Ok(value)) => Ok(value),
@@ -747,6 +619,7 @@ fn project_at(db: &db::Database, workspace_root: &str) -> rusqlite::Result<Optio
 
 /// A thread's worktree, as the shell has it (`getThreadShell`), for the terminals the bridge
 /// opens; `None` for a thread without one, deleted or missing.
+/// included (`ProjectService.workspaceScanDirectory`).
 fn thread_worktree(db: &db::Database, thread_id: &str) -> rusqlite::Result<Option<String>> {
     use rusqlite::OptionalExtension;
     db.read(|transaction| {
@@ -809,8 +682,6 @@ async fn run_workspace_script(own: &Own, params: Value) -> Result<Value, bridge:
     .map_err(failed)
 }
 
-/// The project folder of a thread that recorded `worktree_path` on a branch, archived threads
-/// included (`ProjectService.workspaceScanDirectory`).
 fn worktree_project_root(
     db: &db::Database,
     worktree_path: &str,

@@ -41,8 +41,13 @@ fn webhook_url_token() -> &'static Regex {
 /// The message as it reads: `withoutWebhookUrlToken(text.replace(MARKDOWN_LINK, "$1"))`.
 pub fn readable(text: &str) -> String {
     let linked: Cow<'_, str> = markdown_link().replace_all(text, "${1}");
+    without_webhook_token(&linked)
+}
+
+/// Withholds the bearer embedded in a webhook URL.
+pub fn without_webhook_token(text: &str) -> String {
     webhook_url_token()
-        .replace_all(&linked, "${1}[withheld]")
+        .replace_all(text, "${1}[withheld]")
         .into_owned()
 }
 

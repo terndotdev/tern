@@ -291,7 +291,7 @@ impl Turns {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some((thread_id, credential)) = credential {
-            self.mcp.release(&thread_id, &credential).await;
+            self.mcp.release(&thread_id, &credential);
         }
         self.unroute(&session.id);
         if let Err(error) = session.runtime.close().await {
