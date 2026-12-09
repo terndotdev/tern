@@ -5,17 +5,14 @@
 //! so this checks what Rust answers it and what it commits.
 //!
 //! `differential` builds the same workspace twice, each with a forge of its own
-//! (`fixtures/fake-forge.mjs`: GitHub's API and Git over HTTPS for `https://127.0.0.1`) and a
-//! fake Codex binary that writes the messages. It starts a scratch upstream on one and own
+//! (`fixtures/fake-forge.mjs`: GitHub's API and Git over HTTPS for `https://127.0.0.1`, and a
+//! fake Codex binary that writes the messages), starts a scratch upstream on one and own
 //! mode with the bridge on the other, and runs the same steps in both. Neither reaches a forge, a
 //! paid model or the developer's logins: a fake `gh` hands out a token for `127.0.0.1`, Git reads
 //! a scratch global config, and every home's shell profiles pin `PATH`. Run it with an installed
 //! upstream checkout, Node and OpenSSL:
 //!
-//! ```sh
-//! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> TERN_HARNESS_DIR=<scratch dir> \
-//!   <test binary> --ignored differential --nocapture
-//! ```
+//! Use `scripts/run-harnesses.sh own_git_actions` for both Rust and bridge paths.
 
 #[path = "own_git_actions/commits.rs"]
 mod commits;
@@ -396,6 +393,7 @@ struct Forge {
     dir: PathBuf,
     log: PathBuf,
     writer: PathBuf,
+    proxy_port: u16,
     env: Vec<(&'static str, String)>,
 }
 
@@ -466,6 +464,7 @@ fn start_forge(node: &Path, scratch: &Path, name: &str, path: &str) -> Forge {
         dir,
         log,
         writer,
+        proxy_port,
         env,
     }
 }
@@ -553,10 +552,38 @@ async fn compare(native: bool) {
     if native && std::env::var("TERN_RUST_GIT_ACTIONS").as_deref() != Ok("1") {
         own.vcs.enable_rust_git_actions();
     }
-    assert_eq!(
-        own.vcs.runs_git_action(&json!({"action": "commit"})),
-        native
-    );
+    for action in [
+        "commit",
+        "push",
+        "commit_push",
+        "create_pr",
+        "commit_push_pr",
+    ] {
+        assert_eq!(own.vcs.runs_git_action(&json!({"action": action})), native);
+    }
+    if native {
+        own.source_control.enable_github(fake_github_client(
+            &home,
+            &scratch.join("tls"),
+            &path,
+            own_forge.proxy_port,
+        ));
+        let repo = own_root.join("demo");
+        for (key, value) in [
+            (
+                "http.proxy",
+                format!("http://127.0.0.1:{}", own_forge.proxy_port),
+            ),
+            (
+                "http.sslCAInfo",
+                scratch.join("tls/ca.pem").to_string_lossy().into_owned(),
+            ),
+            ("user.name", "tern".into()),
+            ("user.email", "tern@example.invalid".into()),
+        ] {
+            run_git(&repo, &["config", "--local", key, &value]);
+        }
+    }
     let tmp = scratch.join("own-tmp");
     std::fs::create_dir_all(&tmp).unwrap();
     let mut command = own::source_bridge(&node, &checkout)
