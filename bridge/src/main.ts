@@ -652,6 +652,8 @@ const main = async () => {
           );
         case "codex.prepareManagedRuntime":
           return run(prepareManagedRuntime(fields), signal);
+        case "codex.prepareManagedLaunch":
+          return run(prepareManagedRuntime(fields, true), signal);
         case "antigravity.prepareSpawn":
           return run(
             Antigravity.prepareSpawn(fields, (leaseId) =>

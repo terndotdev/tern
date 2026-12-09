@@ -1,0 +1,231 @@
+//! Prepare an opt-in Rust Codex process with the private token helper. The
+//! existing provider registry retains the setup, authorization and install lease.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde::Deserialize;
+use serde_json::json;
+use tern_server_codex::managed_home::ManagedHomes;
+use tern_server_codex::managed_token::{self, Broker, Request, Token};
+use tern_server_codex::{ManagedSpawn, PrepareManaged, ReleaseManaged};
+use tern_server_provider::AdapterError;
+use tokio::sync::OnceCell;
+
+use super::{Own, bridge, environment};
+
+pub(super) fn hooks(
+    own: &Arc<Own>,
+    bridge: &Arc<bridge::Bridge>,
+    environment: &HashMap<String, String>,
+) -> (PrepareManaged, ReleaseManaged) {
+    let state_dir = own.state_dir();
+    let home = environment
+        .get("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let runtime = Arc::new(Runtime {
+        bridge: bridge.clone(),
+        homes: ManagedHomes::new(state_dir.clone(), home, own.cwd.clone()),
+        state_dir,
+        program: own.server_program(),
+        grants: Arc::default(),
+        context: OnceCell::new(),
+    });
+    let prepare = runtime.clone();
+    (
+        Arc::new(move |instance, lease| {
+            let runtime = prepare.clone();
+            let (instance, lease) = (instance.to_owned(), lease.to_owned());
+            Box::pin(async move { runtime.prepare(&instance, &lease).await })
+        }),
+        Arc::new(move |lease| runtime.release(lease)),
+    )
+}
+
+struct Runtime {
+    bridge: Arc<bridge::Bridge>,
+    homes: ManagedHomes,
+    state_dir: PathBuf,
+    program: PathBuf,
+    grants: Arc<Grants>,
+    context: OnceCell<Context>,
+}
+
+struct Context {
+    environment_id: String,
+    broker: Broker,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Launch {
+    command: String,
+    endpoint: PathBuf,
+    profile_key: String,
+    home_path: String,
+    shadow_home_path: String,
+}
+
+#[derive(Default)]
+struct Grants(Mutex<HashMap<String, Arc<Grant>>>);
+
+struct Grant {
+    instance: String,
+    profile_key: String,
+    endpoint: PathBuf,
+}
+
+impl Grants {
+    fn add(&self, lease: &str, grant: Grant) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(lease.to_owned(), Arc::new(grant));
+    }
+
+    fn remove(&self, lease: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(lease);
+    }
+
+    async fn access(&self, request: Request) -> Result<Token, managed_token::Error> {
+        let grant = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .find(|grant| {
+                grant.instance == request.instance_id()
+                    && grant.profile_key == request.profile_key()
+            })
+            .cloned()
+            .ok_or(managed_token::Error)?;
+        let token = managed_token::exchange(&grant.endpoint, &request).await?;
+        if self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(|live| Arc::ptr_eq(live, &grant))
+        {
+            Ok(token)
+        } else {
+            Err(managed_token::Error)
+        }
+    }
+
+    async fn listen(
+        self: &Arc<Self>,
+        temporary: &Path,
+        environment_id: &str,
+    ) -> Result<Broker, managed_token::Error> {
+        let grants = self.clone();
+        Broker::start(temporary, environment_id.to_owned(), move |request| {
+            let grants = grants.clone();
+            async move { grants.access(request).await }
+        })
+        .await
+    }
+}
+
+impl Runtime {
+    async fn context(&self) -> Result<&Context, AdapterError> {
+        self.context
+            .get_or_try_init(|| async {
+                let state = self.state_dir.clone();
+                let environment_id =
+                    tokio::task::spawn_blocking(move || environment::environment_id(&state))
+                        .await
+                        .map_err(|_| failure())?
+                        .map_err(|_| failure())?;
+                let broker = match self
+                    .grants
+                    .listen(&std::env::temp_dir(), &environment_id)
+                    .await
+                {
+                    Ok(broker) => broker,
+                    Err(_) => self
+                        .grants
+                        .listen(Path::new("/tmp"), &environment_id)
+                        .await
+                        .map_err(|_| failure())?,
+                };
+                Ok(Context {
+                    environment_id,
+                    broker,
+                })
+            })
+            .await
+    }
+
+    async fn prepare(&self, instance: &str, lease: &str) -> Result<ManagedSpawn, AdapterError> {
+        let context = self.context().await?;
+        // Request the provider's grant on its existing private endpoint. The
+        // bridge response carries the binary and selector, with tokens staying in IPC.
+        let value = self
+            .bridge
+            .request(
+                "codex.prepareManagedLaunch",
+                json!({"instanceId": instance, "leaseId": lease}),
+            )
+            .await?;
+        let launch: Launch = serde_json::from_value(value).map_err(|_| failure())?;
+        let request = Request::new(
+            instance.to_owned(),
+            context.environment_id.clone(),
+            launch.profile_key.clone(),
+        )
+        .map_err(|_| failure())?;
+        let home = self
+            .homes
+            .prepare(instance, &launch.home_path, &launch.shadow_home_path)
+            .await
+            .map_err(|error| {
+                AdapterError::Failed(bridge::RpcError::new(
+                    bridge::RpcError::FAILED,
+                    error.to_string(),
+                ))
+            })?;
+        let args =
+            managed_token::app_server_args(&self.program, context.broker.endpoint(), &request)
+                .map_err(|_| failure())?;
+        let home = home.into_os_string().into_string().map_err(|_| failure())?;
+        self.grants.add(
+            lease,
+            Grant {
+                instance: instance.to_owned(),
+                profile_key: launch.profile_key,
+                endpoint: launch.endpoint,
+            },
+        );
+        Ok(ManagedSpawn {
+            command: launch.command,
+            args,
+            home,
+        })
+    }
+
+    fn release(&self, lease: String) {
+        self.grants.remove(&lease);
+        let bridge = self.bridge.clone();
+        tokio::spawn(async move {
+            if let Some(client) = bridge.running().await {
+                let _ = client.notify("codex.releaseManagedRuntime", json!({"leaseId": lease}));
+            }
+        });
+    }
+}
+
+fn failure() -> AdapterError {
+    AdapterError::Failed(bridge::RpcError::new(
+        bridge::RpcError::FAILED,
+        "Managed Codex could not start. Check the installed version and ChatGPT sign-in in provider settings.",
+    ))
+}
+
+#[cfg(test)]
+mod tests;
