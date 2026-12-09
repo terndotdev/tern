@@ -1,12 +1,19 @@
 //! The provider registry the turns run on: the bridge's adapter for every driver, the Rust ACP
 //! adapter for `acpRegistry` and `antigravity` (step 18k), and the Rust adapters
-//! `TERN_RUST_ADAPTERS` names in place of the bridge's for their driver's row.
+//! `TERN_RUST_ADAPTERS` names in place of the bridge's for their driver's row: `claude`
+//! (step 18n).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use serde_json::Value;
 use tern_server_acp::adapter::{AcpAdapter, AcpHost, Drivers, SelfInvocation};
+use tern_server_claude::adapter::{ClaudeAdapter, ClaudeHost};
+use tern_server_claude::model::ModelCatalog;
+use tern_server_claude::model::catalog::{CatalogModel, CatalogModelInfo};
+use tern_server_claude::pipe::ClaudeSdk;
+use tern_server_claude::pipe::node::NodePipe;
 use tern_server_codex::{CodexAdapter, CodexHost};
 use tern_server_provider::mcp_sessions::{McpSessionConfig, McpSessions};
 use tern_server_provider::registry::{BUILT_IN_DRIVERS, RustAdapters};
@@ -32,7 +39,15 @@ pub(super) fn registry(
         sink.clone(),
         ACP_DRIVERS,
     );
-    let registry = routes(bridge_adapter.clone(), acp);
+    let mut registry = routes(bridge_adapter.clone(), acp);
+    if selection.enabled(tern_server_claude::adapter::NAME) {
+        let claude: Arc<dyn ProviderAdapter> = ClaudeAdapter::new(
+            claude_host(own, command),
+            bridge_adapter.clone(),
+            sink.clone(),
+        );
+        registry = registry.route(tern_server_claude::adapter::instance::DRIVER, claude);
+    }
     if !selection.enabled("codex") {
         return registry;
     }
@@ -150,6 +165,87 @@ fn acp_host(own: &Arc<Own>, command: &bridge::Command, bridge: &Arc<bridge::Brid
     }
 }
 
+/// What the Claude adapter is lent: its SDK runs in the bridge's program, as its own
+/// `claude-adapter` process.
+fn claude_host(own: &Arc<Own>, command: &bridge::Command) -> Arc<dyn ClaudeHost> {
+    Arc::new(OwnClaude {
+        settings: Arc::downgrade(&own.settings),
+        providers: Arc::downgrade(&own.providers),
+        mcp: Arc::new(ThreadMcp {
+            mcp: Arc::downgrade(&own.turns.mcp),
+        }),
+        environment: bridge_environment(command),
+        sdk: Arc::new(NodePipe::spawn(command.clone().arg("claude-adapter"))),
+        attachments_dir: own.assets.attachments_dir().into(),
+    })
+}
+
+/// [`ClaudeHost`] on the server's state.
+struct OwnClaude {
+    settings: Weak<super::Settings>,
+    providers: Weak<super::providers::Providers>,
+    mcp: Arc<ThreadMcp>,
+    environment: HashMap<String, String>,
+    sdk: Arc<NodePipe>,
+    attachments_dir: PathBuf,
+}
+
+impl ClaudeHost for OwnClaude {
+    fn instance(&self, instance_id: &str) -> Option<Value> {
+        let settings = self.settings.upgrade()?;
+        let current = settings.for_bridge(&settings.current());
+        current["providerInstances"]
+            .get(instance_id)
+            .filter(|entry| !entry.is_null())
+            .cloned()
+    }
+
+    fn environment(&self) -> HashMap<String, String> {
+        self.environment.clone()
+    }
+
+    fn sdk(&self) -> Arc<dyn ClaudeSdk> {
+        self.sdk.clone()
+    }
+
+    fn mcp(&self) -> Arc<dyn McpSessions> {
+        self.mcp.clone()
+    }
+
+    /// The models the provider snapshot lists for the instance. The bridge's registry keeps the
+    /// full catalog (how Claude Code runs each model) until the switch asks it for that.
+    fn model_catalog(&self, instance_id: &str) -> ModelCatalog {
+        let providers = self
+            .providers
+            .upgrade()
+            .map_or(Value::Null, |providers| providers.current());
+        snapshot_catalog(&providers, instance_id)
+    }
+
+    fn attachments_dir(&self) -> PathBuf {
+        self.attachments_dir.clone()
+    }
+}
+
+/// The catalog of the models `providers` (`ServerProvider[]`) lists for `instance_id`.
+fn snapshot_catalog(providers: &Value, instance_id: &str) -> ModelCatalog {
+    let models = providers
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|provider| provider["instanceId"] == instance_id)
+        .and_then(|provider| provider["models"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|model| serde_json::from_value::<CatalogModelInfo>(model.clone()).ok())
+        .map(|model| CatalogModel {
+            model,
+            ..CatalogModel::default()
+        })
+        .collect();
+    ModelCatalog { models }
+}
+
 /// The environment the bridge runs with, which the agents it starts inherit: tern-server's with
 /// what the login shell sets, as the bridge reads it again at its start (`fixPath`), so the
 /// user's own agy in `/opt/homebrew/bin` is found when tern starts from Finder.
@@ -219,5 +315,25 @@ mod tests {
         assert_eq!(row("antigravity"), "acp");
         assert_eq!(row("claudeAgent"), "bridge");
         assert_eq!(row("codex"), "bridge");
+    }
+
+    #[test]
+    fn claudes_catalog_lists_the_snapshots_models_for_its_instance() {
+        let providers = serde_json::json!([
+            { "instanceId": "codex", "models": [{ "slug": "gpt-5" }] },
+            { "instanceId": "claudeAgent", "models": [
+                { "slug": "claude-opus-5-5", "name": "Opus 5.5", "capabilities": { "optionDescriptors": [] } },
+                { "slug": "my-model", "isCustom": true },
+                { "name": "no slug" },
+            ] },
+        ]);
+        let catalog = snapshot_catalog(&providers, "claudeAgent");
+        let slugs: Vec<&str> = catalog
+            .models
+            .iter()
+            .map(|model| model.model.slug.as_str())
+            .collect();
+        assert_eq!(slugs, ["claude-opus-5-5", "my-model"]);
+        assert!(snapshot_catalog(&providers, "missing").models.is_empty());
     }
 }

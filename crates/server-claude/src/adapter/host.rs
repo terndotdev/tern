@@ -1,0 +1,35 @@
+//! What the server lends the adapter.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::Value;
+use tern_server_provider::mcp_sessions::McpSessions;
+
+use crate::model::ModelCatalog;
+use crate::pipe::ClaudeSdk;
+
+/// What the server lends the Claude adapter. `tern-server` builds it from its own state, so this
+/// crate stays free of it.
+pub trait ClaudeHost: Send + Sync {
+    /// A provider instance's settings entry (`providerInstances[id]`, secrets materialized), read
+    /// when a session opens.
+    fn instance(&self, instance_id: &str) -> Option<Value>;
+
+    /// The environment the server's agents start from (the bridge's, until step 18p).
+    fn environment(&self) -> HashMap<String, String>;
+
+    /// The Claude agent SDK, run by `bridge/src/claude`.
+    fn sdk(&self) -> Arc<dyn ClaudeSdk>;
+
+    /// The threads' MCP sessions.
+    fn mcp(&self) -> Arc<dyn McpSessions>;
+
+    /// The instance's model catalog, its custom models included. The provider registry keeps it
+    /// until step 18o.
+    fn model_catalog(&self, instance_id: &str) -> ModelCatalog;
+
+    /// `serverConfig.attachmentsDir`.
+    fn attachments_dir(&self) -> PathBuf;
+}

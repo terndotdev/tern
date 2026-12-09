@@ -1,0 +1,122 @@
+//! Claude's adapter, ported from `makeClaudeAdapterV2` in upstream's
+//! `orchestration-v2/Adapters/ClaudeAdapterV2.ts`.
+//!
+//! [`ClaudeAdapter`] takes the `claudeAgent` row of the server's registry when
+//! `TERN_RUST_ADAPTERS` names `claude`. It runs every Claude instance itself and hands any other
+//! instance, and account commands, to the adapter it wraps, the bridge's.
+//!
+//! - `host`: what the server lends the adapter.
+//! - `instance`: an instance's settings and the environment Claude Code runs with.
+//! - `capabilities`: what a session can do.
+//! - `shared`: what the adapter keeps for an instance across its sessions.
+//! - `session`: one session and its operations.
+
+mod capabilities;
+mod host;
+pub mod instance;
+mod session;
+mod shared;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde_json::Value;
+use tern_server_provider::EventSink;
+use tern_server_provider::adapter::{Answer, Opened, ProviderAdapter, SessionRuntime};
+use tern_server_provider::selection_transition::turn_scoped_selection_transition;
+
+pub use capabilities::claude_provider_capabilities;
+pub use host::ClaudeHost;
+use instance::Instance;
+use shared::Shared;
+
+/// What names the adapter in logs, and in `TERN_RUST_ADAPTERS`.
+pub const NAME: &str = "claude";
+
+/// Claude's adapter.
+pub struct ClaudeAdapter {
+    host: Arc<dyn ClaudeHost>,
+    bridge: Arc<dyn ProviderAdapter>,
+    sink: EventSink,
+    /// What each instance keeps across its sessions, by instance id.
+    shared: Mutex<HashMap<String, Arc<Shared>>>,
+}
+
+impl ClaudeAdapter {
+    /// The adapter, which runs Claude's instances, sends their sessions' events to `sink` and
+    /// leaves the rest to `bridge`.
+    pub fn new(
+        host: Arc<dyn ClaudeHost>,
+        bridge: Arc<dyn ProviderAdapter>,
+        sink: EventSink,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            host,
+            bridge,
+            sink,
+            shared: Mutex::default(),
+        })
+    }
+
+    /// The instance as the adapter runs it, or `None` when it is not Claude's.
+    fn resolve(&self, instance_id: &str) -> Option<Instance> {
+        let entry = self.host.instance(instance_id)?;
+        instance::resolve(instance_id, &entry, &self.host.environment())
+    }
+
+    fn shared(&self, instance_id: &str) -> Arc<Shared> {
+        self.shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(instance_id.to_owned())
+            .or_default()
+            .clone()
+    }
+}
+
+impl ProviderAdapter for ClaudeAdapter {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    fn capabilities(&self, instance_id: &str) -> Answer {
+        if self.resolve(instance_id).is_none() {
+            return self.bridge.capabilities(instance_id);
+        }
+        Box::pin(async { Ok(claude_provider_capabilities()) })
+    }
+
+    fn plan_selection_transition(&self, instance_id: &str, input: Value) -> Answer {
+        if self.resolve(instance_id).is_none() {
+            return self.bridge.plan_selection_transition(instance_id, input);
+        }
+        Box::pin(async { Ok(turn_scoped_selection_transition()) })
+    }
+
+    fn try_handle_prompt_command(&self, input: Value) -> Answer {
+        self.bridge.try_handle_prompt_command(input)
+    }
+
+    fn open_session(&self, instance_id: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
+        let Some(instance) = self.resolve(instance_id) else {
+            return self.bridge.open_session(instance_id, input);
+        };
+        let session = session::Session::new(
+            Arc::new(instance),
+            input,
+            self.host.clone(),
+            self.shared(instance_id),
+            self.sink.clone(),
+        );
+        Box::pin(async move {
+            let opened = Opened {
+                provider_session: session.provider_session.clone(),
+                can_resume_after_restart: true,
+                background_tasks_end_with_process: true,
+            };
+            let runtime: Arc<dyn SessionRuntime> =
+                Arc::new(session::ClaudeSessionRuntime { session, opened });
+            Ok(runtime)
+        })
+    }
+}

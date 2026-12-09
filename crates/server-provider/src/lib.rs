@@ -4,7 +4,9 @@
 //! - [`adapter`]: the [`ProviderAdapter`] and [`SessionRuntime`] traits, ported from
 //!   `ProviderAdapter.ts`.
 //! - [`event`]: what sessions report ([`ProviderEvent`]) and how it reaches the server
-//!   ([`SessionEvent`]); [`error`]: why an adapter did not answer.
+//!   ([`SessionEvent`]); [`error`]: why an adapter did not answer; [`adapter_error`]: upstream's
+//!   tagged errors a Rust adapter fails with; [`schema`]: the entities it reports, as their
+//!   schemas encode them.
 //! - [`ids`]: the id allocator (`IdAllocator.ts`), so every adapter names its rows as upstream's
 //!   does.
 //! - [`runtime_requests`]: the questions and approvals a session waits on.
@@ -13,13 +15,15 @@
 //!   packages: [`tool_activity`], [`t3_mcp_tools`], [`text_diff`] (jsdiff's patches),
 //!   [`tool_output`], [`grep_output`], [`media_preview`], [`mcp_tool_presentation`],
 //!   [`failure`] (a provider failure and its turn items), [`instructions`],
-//!   [`selection_transition`], [`attachment_prompt`], [`subagent_projection`] and
+//!   [`selection_transition`], [`attachment_prompt`], [`instance_environment`],
+//!   [`subagent_projection`] and
 //!   [`model_options`] (a model selection against its options); [`js`] reads strings as
 //!   JavaScript does.
 //! - [`registry`]: which adapter runs each instance; [`bridge`]: the adapter that reaches
 //!   upstream's adapters in the bridge.
 
 pub mod adapter;
+pub mod adapter_error;
 pub mod attachment_prompt;
 pub mod bridge;
 pub mod error;
@@ -27,6 +31,7 @@ pub mod event;
 pub mod failure;
 pub mod grep_output;
 pub mod ids;
+pub mod instance_environment;
 pub mod instructions;
 pub mod js;
 pub mod mcp_sessions;
@@ -35,6 +40,7 @@ pub mod media_preview;
 pub mod model_options;
 pub mod registry;
 pub mod runtime_requests;
+pub mod schema;
 pub mod selection_transition;
 pub mod subagent_projection;
 pub mod t3_mcp_tools;

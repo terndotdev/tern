@@ -1,0 +1,148 @@
+//! One Claude session: what `makeClaudeAdapterV2`'s `openSession` builds and the
+//! `ProviderAdapterV2SessionRuntime` it returns.
+//!
+//! - [`state`]: what the session keeps, under one lock.
+//! - [`threads`]: `ensureThread`, `resumeThread` and the thread reads.
+//! - [`runtime`]: the session as the server holds it, each operation run on the [`Session`].
+//!
+//! Events are sent while the lock is held, so they leave in the order the state changed; a task
+//! forwards them to the server's sink. Operations that change the session take the transition
+//! permit and never hold the lock across an await.
+
+mod runtime;
+pub(crate) mod state;
+mod threads;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use serde_json::{Map, Value, json};
+use tern_server_provider::event::{ProviderEvent, SessionEvent};
+use tern_server_provider::{EventSink, schema};
+use tokio::sync::mpsc;
+
+pub(crate) use runtime::ClaudeSessionRuntime;
+pub(crate) use state::State;
+
+use super::capabilities::claude_provider_capabilities;
+use super::host::ClaudeHost;
+use super::instance::{DRIVER, Instance};
+use super::shared::Shared;
+
+/// One session.
+pub(crate) struct Session {
+    pub instance: Arc<Instance>,
+    pub provider_session_id: String,
+    /// The open input (`ProviderAdapterV2OpenSessionInput`).
+    pub input: Value,
+    pub host: Arc<dyn ClaudeHost>,
+    /// What the adapter keeps for the instance across its sessions.
+    pub shared: Arc<Shared>,
+    /// `providerSession`, as opened.
+    pub provider_session: Map<String, Value>,
+    state: Mutex<State>,
+    /// `runtimeTransitionPermit`.
+    pub transition: tokio::sync::Mutex<()>,
+    events: mpsc::UnboundedSender<Value>,
+}
+
+impl Session {
+    pub(crate) fn new(
+        instance: Arc<Instance>,
+        input: Value,
+        host: Arc<dyn ClaudeHost>,
+        shared: Arc<Shared>,
+        sink: EventSink,
+    ) -> Arc<Self> {
+        let provider_session_id = input["providerSessionId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let (events, mut pending) = mpsc::unbounded_channel::<Value>();
+        let session_id = provider_session_id.clone();
+        tokio::spawn(async move {
+            while let Some(event) = pending.recv().await {
+                let event = SessionEvent::Event {
+                    session_id: session_id.clone(),
+                    event,
+                };
+                if sink.send(event).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let provider_session = provider_session(&instance, &provider_session_id, &input);
+        Arc::new(Self {
+            instance,
+            provider_session_id,
+            input,
+            host,
+            shared,
+            provider_session,
+            state: Mutex::new(State::default()),
+            transition: tokio::sync::Mutex::new(()),
+            events,
+        })
+    }
+
+    pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The session's folder: the open input's, or the server's own.
+    pub(crate) fn cwd(&self) -> String {
+        session_cwd(&self.input)
+    }
+
+    /// Sends `event`. Callers hold the state lock, so events leave in order.
+    #[allow(dead_code)]
+    pub(crate) fn emit(&self, event: ProviderEvent) {
+        let _ = self.events.send(event.encode());
+    }
+
+    /// Closes the session: its events end.
+    pub(crate) async fn close(&self) {
+        let _permit = self.transition.lock().await;
+        self.lock().closed = true;
+    }
+}
+
+/// `DateTime.now`, as the bridge encodes it.
+pub(crate) fn now() -> String {
+    tern_server_wire::time::format_iso(jiff::Timestamp::now())
+}
+
+/// The open input's folder, or the server's own (`input.cwd ?? process.cwd()`).
+fn session_cwd(input: &Value) -> String {
+    input["runtimePolicy"]["cwd"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|dir| dir.display().to_string())
+                .unwrap_or_default()
+        })
+}
+
+/// `providerSession`, as the schema orders it.
+fn provider_session(
+    instance: &Instance,
+    provider_session_id: &str,
+    input: &Value,
+) -> Map<String, Value> {
+    let now = now();
+    schema::provider_session(&schema::object(json!({
+        "id": provider_session_id,
+        "driver": DRIVER,
+        "providerInstanceId": instance.instance_id,
+        "status": "ready",
+        "cwd": session_cwd(input),
+        "model": input["modelSelection"]["model"],
+        "capabilities": claude_provider_capabilities(),
+        "createdAt": now,
+        "updatedAt": now,
+        "lastError": null,
+    })))
+}

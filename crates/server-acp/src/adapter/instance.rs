@@ -7,11 +7,14 @@
 //! claude-agent-acp, Droid, GLM, Mistral Vibe and Command Code) stay on the bridge's adapter.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::Value;
+pub(crate) use tern_server_provider::instance_environment::{
+    expand_home_path, merge_instance_environment,
+};
 
 /// The command names upstream gives a flavor of its own (`makeAcpRegistryAdapterV2`), and
 /// Command Code's, which takes T3's MCP server over HTTP (`prefersHttpMcpTransport`).
@@ -43,9 +46,6 @@ static COMMAND_CODE_ENTRY_POINTS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .map(|pattern| Regex::new(pattern).expect("the pattern compiles"))
     .collect()
 });
-
-/// The variables whose `~` a spawn would not expand (`HOME_PATH_VARIABLES`).
-const HOME_PATH_VARIABLES: [&str; 3] = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME"];
 
 /// A local instance the Rust adapter runs.
 #[derive(Debug, Clone, PartialEq)]
@@ -113,42 +113,6 @@ pub(crate) fn generic_local_instance(
             .map(str::to_owned),
         custom_models: custom_model_slugs(&config["customModels"]),
     })
-}
-
-/// `mergeProviderInstanceEnvironment`: the instance's variables with a value over `host`.
-pub(crate) fn merge_instance_environment(
-    environment: &Value,
-    host: &HashMap<String, String>,
-) -> HashMap<String, String> {
-    let mut merged = host.clone();
-    let home = host.get("HOME").map(PathBuf::from).unwrap_or_default();
-    for variable in environment.as_array().into_iter().flatten() {
-        let (Some(name), Some(value)) = (variable["name"].as_str(), variable["value"].as_str())
-        else {
-            continue;
-        };
-        let value = if HOME_PATH_VARIABLES.contains(&name) {
-            expand_home_path(value, &home)
-        } else {
-            value.to_owned()
-        };
-        merged.insert(name.to_owned(), value);
-    }
-    merged
-}
-
-/// `expandHomePath`.
-pub(crate) fn expand_home_path(value: &str, home: &Path) -> String {
-    if value == "~" {
-        return home.display().to_string();
-    }
-    match value
-        .strip_prefix("~/")
-        .or_else(|| value.strip_prefix("~\\"))
-    {
-        Some(rest) => home.join(rest).display().to_string(),
-        None => value.to_owned(),
-    }
 }
 
 /// `readCustomModelEntries(...).map((entry) => entry.slug)`.
