@@ -4,7 +4,7 @@
 
 import * as Readline from "node:readline";
 
-export const PROTOCOL_VERSION = 25;
+export const PROTOCOL_VERSION = 26;
 
 export const ErrorCode = {
   methodNotFound: -32601,

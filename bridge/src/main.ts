@@ -447,6 +447,11 @@ const main = async () => {
         case "providers.refreshUsage":
           void run(Providers.refreshUsage(fields)).catch(() => undefined);
           return;
+        case "claude.usageLimits":
+          void run(Providers.applyClaudeUsageLimits(fields)).catch((error) =>
+            log(`claude.usageLimits: ${String(error)}`),
+          );
+          return;
         // What became of an offer (`ProviderContinuationService`): dropped, its run ended
         // before it started, or done with.
         case "continuation.clear":
@@ -671,6 +676,8 @@ const main = async () => {
           return run(Antigravity.checkVersion(fields), signal);
         case "antigravity.defaultModel":
           return run(Antigravity.defaultModel(fields), signal);
+        case "claude.modelCatalog":
+          return run(Providers.claudeModelCatalog(fields), signal);
         case "session.mcpSignIn": {
           // `McpSignIn` in upstream's server: Rust found the session; this runs its sign-in.
           const signIn = session(fields.sessionId).runtime.mcpSignIn;

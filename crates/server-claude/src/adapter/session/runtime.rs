@@ -10,8 +10,9 @@ use tern_server_provider::adapter::{Answer, Opened, Operation, SessionRuntime};
 
 use super::Session;
 
-/// The operations the session runs so far; the rest come with the steps after 18n-10, and
-/// until then the adapter stays out of the registry unless `TERN_RUST_ADAPTERS` names it.
+/// The operations the session runs. tern never sends the rest to Claude (`task.stop`,
+/// `tasks.await`, `subagent.stop`, `feedback.upload`), nor history injection, an unload or a kept
+/// turn, which upstream's Claude adapter does not run either.
 const OPERATIONS: [Operation; 14] = [
     Operation::EnsureThread,
     Operation::ResumeThread,
@@ -72,10 +73,7 @@ impl SessionRuntime for ClaudeSessionRuntime {
                 Operation::RespondToRuntimeRequest => session.respond(input),
                 operation => Err(AdapterError::Failed(RpcError::new(
                     RpcError::UNSUPPORTED,
-                    format!(
-                        "Claude's Rust adapter does not run {} yet. Unset TERN_RUST_ADAPTERS to run Claude on the bridge.",
-                        operation.method()
-                    ),
+                    format!("Claude's adapter does not run {}.", operation.method()),
                 ))),
             }
         })

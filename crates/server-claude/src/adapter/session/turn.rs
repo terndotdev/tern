@@ -116,6 +116,10 @@ impl Session {
     }
 
     async fn start_turn_unlocked(&self, input: &Value) -> Result<(), StartFailure> {
+        // Reloaded at each turn and steer, so a downloaded manifest applies without a release.
+        self.host
+            .reload_model_catalog(&self.instance.instance_id)
+            .await;
         let provider_thread = &input["providerThread"];
         let native_thread_id = native_thread_id(provider_thread)?;
         let native_turn_id = format!("turn:{}", input["attemptId"].as_str().unwrap_or_default());
@@ -437,8 +441,8 @@ impl Session {
         }))
     }
 
-    /// The thread's MCP session as the options read it. The user's own servers and skill
-    /// switches come with the switch to this adapter.
+    /// The thread's MCP session as the options read it, with the user's servers and skill
+    /// switches the session opened with.
     fn mcp_session(&self, thread_id: &str) -> (Option<McpSession>, bool) {
         let Some(config) = self.host.mcp().read(thread_id) else {
             return (None, false);
@@ -448,8 +452,8 @@ impl Session {
             Some(McpSession {
                 endpoint: config.endpoint,
                 authorization_header: config.authorization_header,
-                servers: Vec::new(),
-                disabled_skills: Vec::new(),
+                servers: self.mcp_tools.servers.clone(),
+                disabled_skills: self.mcp_tools.disabled_skills.clone(),
             }),
             device,
         )

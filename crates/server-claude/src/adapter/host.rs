@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tern_server_provider::mcp_sessions::McpSessions;
 
@@ -26,9 +27,20 @@ pub trait ClaudeHost: Send + Sync {
     /// The threads' MCP sessions.
     fn mcp(&self) -> Arc<dyn McpSessions>;
 
-    /// The instance's model catalog, its custom models included. The provider registry keeps it
-    /// until step 18o.
+    /// The instance's model catalog, its custom models included, as last read. The provider
+    /// registry keeps it until step 18o.
     fn model_catalog(&self, instance_id: &str) -> ModelCatalog;
+
+    /// `loadModelCatalog`: reads the instance's catalog again, as a session opening, a turn and
+    /// a steer do, so a downloaded model manifest applies without a release. A catalog that
+    /// cannot be read leaves the last one.
+    fn reload_model_catalog(&self, _instance_id: &str) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    /// `onUsageLimits`: the limits a `rate_limit_event` reported (`ProviderUsageLimitsReport`),
+    /// for the instance's provider snapshot.
+    fn usage_limits(&self, _instance_id: &str, _report: Value) {}
 
     /// `serverConfig.attachmentsDir`.
     fn attachments_dir(&self) -> PathBuf;

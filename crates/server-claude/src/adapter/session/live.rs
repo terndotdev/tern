@@ -11,7 +11,7 @@ use super::Session;
 use super::finalize::TurnEnd;
 use crate::adapter::result;
 use crate::pipe::{CallbackAnswer, CallbackError, QueryCallbacks, QueryEvent};
-use crate::usage::tokens;
+use crate::usage::{limits, tokens};
 
 /// What the SDK asks of a query: the CLI's start, tool requests, MCP forms, dialogs and
 /// hooks, each answered by the session ([`super::requests`]).
@@ -119,6 +119,17 @@ impl Session {
         live.end.saw(message);
         let kind = message["type"].as_str().unwrap_or_default();
         let subtype = message["subtype"].as_str().unwrap_or_default();
+        // The panel's limits follow what Claude reports, idle or in a turn (`onUsageLimits`). A
+        // bucket only the usage probe names stays the probe's until step 18o.
+        if kind == "rate_limit_event"
+            && let Some(mut report) = limits::rate_limit_event_update(
+                &message["rate_limit_info"],
+                &limits::ScopedLimitNames::default(),
+            )
+        {
+            report["checkedAt"] = serde_json::json!(super::now());
+            self.host.usage_limits(&self.instance.instance_id, report);
+        }
         if kind == "system" && subtype == "init" {
             if !live.received_init {
                 live.received_init = true;
