@@ -231,6 +231,10 @@ async function install(name, version, entry) {
   const releaseHost = await acquireLock(hostLock);
   try {
   const hubFile = path.join(state, 'hub.json');
+  const logFile = path.join(state, 'hub.redacted.log');
+  // Older hubs wrote the startup URL directly to this file. Unlink it so
+  // their open descriptor can never append to the new diagnostic log.
+  fs.rmSync(path.join(state, 'hub.log'), { force: true });
   const daemonFile = path.join(state, 'daemon.json');
   const agentFile = path.join(state, 'agent.json');
   const stopAgent = () => {
@@ -270,45 +274,55 @@ async function install(name, version, entry) {
   }) : [];
   const emulatorExtraArgs = [cameraArgs.join(' '), process.env.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS].filter(Boolean).join(' ');
   let hub = read(hubFile);
-  // A hub recorded without a token predates --require-token and is replaced.
-  if (!hub || hub.owner !== owner || !hub.token || hub.entryPath !== hubEntry || hub.platform !== hubPlatform || hub.emulatorExtraArgs !== emulatorExtraArgs || !await healthy(hub.port, '/readyz')) {
+  // Replace hubs that wrote their startup credential to a diagnostic file.
+  if (!hub || hub.owner !== owner || !hub.token || !hub.redactedOutput || hub.entryPath !== hubEntry || hub.platform !== hubPlatform || hub.emulatorExtraArgs !== emulatorExtraArgs || !await healthy(hub.port, '/readyz')) {
     stopHub(hub);
     for (let attempt = 0; attempt < 5; attempt++) {
       const hubPort = await port();
-      // The hub prints the session token it generates, so its log is private and read from here on.
-      // It also records the token in its state folder, kept in this host's private folder.
-      const logFile = path.join(state, 'hub.log');
-      const log = fs.openSync(logFile, 'a', 0o600);
-      fs.fchmodSync(log, 0o600);
-      const logStart = fs.fstatSync(log).size;
-      const announcedToken = () => {
-        const fd = fs.openSync(logFile, 'r');
-        try {
-          const length = Math.min(1024 * 1024, Math.max(0, fs.fstatSync(fd).size - logStart));
-          const bytes = Buffer.alloc(length);
-          const read = fs.readSync(fd, bytes, 0, length, logStart);
-          return /\btoken=([\w.~-]+)/.exec(bytes.toString('utf8', 0, read))?.[1];
-        } finally { fs.closeSync(fd); }
-      };
-      const child = spawn(process.execPath, [hubEntry, '--port', String(hubPort), '--host', '127.0.0.1', '--require-token', '--hide-sidebar', '--hide-boot-device', ...(hubPlatform ? ['--platform', hubPlatform] : [])], {
-        cwd: state, detached: true, stdio: ['ignore', log, log], env: { ...process.env, EXPO_DEVICE_HUB_STATE_DIR: state, EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: emulatorExtraArgs, FORCE_COLOR: '0', NO_COLOR: '1' },
+      const args = [
+        hubEntry, '--port', String(hubPort), '--host', '127.0.0.1', '--require-token',
+        '--hide-sidebar', '--hide-boot-device', ...(hubPlatform ? ['--platform', hubPlatform] : []),
+      ];
+      const output = spawn(process.execPath, ['--eval', hubOutput, '--', logFile, ...args], {
+        cwd: state, detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        env: { ...process.env, EXPO_DEVICE_HUB_STATE_DIR: state, EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: emulatorExtraArgs, FORCE_COLOR: '0', NO_COLOR: '1' },
       });
-      try { await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); }); }
-      finally { fs.closeSync(log); }
-      child.unref();
-      hub = { owner, pid: child.pid, port: hubPort, entryPath: hubEntry, platform: hubPlatform, emulatorExtraArgs };
-      write(hubFile, hub);
-      const deadline = Date.now() + 30000;
+      let pid;
+      let token;
+      output.on('message', message => {
+        if (message?.pid) pid = message.pid;
+        if (message?.token) token = message.token;
+      });
       let listening = false;
-      while (child.exitCode === null && child.signalCode === null) {
-        if (await healthy(hub.port, '/readyz') && (hub.token = announcedToken())) { write(hubFile, hub); listening = true; break; }
-        if (Date.now() > deadline) { stopHub(hub); throw Error('Device hub did not become ready. See ' + path.join(state, 'hub.log')); }
-        await sleep(200);
+      let timedOut = false;
+      try {
+        await new Promise((resolve, reject) => { output.once('spawn', resolve); output.once('error', reject); });
+        const deadline = Date.now() + 30000;
+        hub = null;
+        while (output.exitCode === null && output.signalCode === null) {
+          if (pid && !hub) {
+            hub = { owner, pid, port: hubPort, entryPath: hubEntry, platform: hubPlatform, emulatorExtraArgs, redactedOutput: true };
+            write(hubFile, hub);
+          }
+          if (hub && token && await healthy(hub.port, '/readyz')) {
+            hub.token = token;
+            write(hubFile, hub);
+            await new Promise((resolve, reject) => output.send({ adopt: true }, error => error ? reject(error) : resolve()));
+            listening = true;
+            break;
+          }
+          if (Date.now() > deadline) { timedOut = true; break; }
+          await sleep(200);
+        }
+      } finally {
+        if (output.connected) output.disconnect();
+        output.unref();
       }
       if (listening) break;
-      // Port reservation and binding happen in different processes. Retry an early exit with a fresh port.
       fs.rmSync(hubFile, { force: true });
-      if (attempt === 4) throw Error('Device hub exited before becoming ready. See ' + path.join(state, 'hub.log'));
+      if (timedOut) throw Error('Device hub did not become ready. See ' + logFile);
+      // Port reservation and binding happen in different processes. Retry an early exit with a fresh port.
+      if (attempt === 4) throw Error('Device hub exited before becoming ready. See ' + logFile);
     }
   }
   let agentResult = {};

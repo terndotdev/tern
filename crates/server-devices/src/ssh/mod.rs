@@ -36,11 +36,12 @@ const FAILED_PROBES: u8 = 3;
 
 fn script(owner: &str, mode: Mode) -> String {
     format!(
-        "const owner = {};\nconst mode = {};\nconst hubVersion = {};\nconst agentVersion = {};\n{}",
+        "const owner = {};\nconst mode = {};\nconst hubVersion = {};\nconst agentVersion = {};\nconst hubOutput = {};\n{}",
         json!(owner),
         json!(mode.name()),
         json!(HUB_VERSION),
         json!(AGENT_VERSION),
+        json!(include_str!("hub-output.cjs")),
         include_str!("bootstrap.cjs"),
     )
 }
