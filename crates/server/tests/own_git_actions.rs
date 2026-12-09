@@ -5,18 +5,17 @@
 //! so this checks what Rust answers it and what it commits.
 //!
 //! `differential` builds the same workspace twice, each with a forge of its own
-//! (`fixtures/fake-forge.mjs`: GitHub's API and Git over HTTPS for `https://127.0.0.1`, and an
-//! OpenAI-compatible model that writes the messages), starts a scratch upstream on one and own
+//! (`fixtures/fake-forge.mjs`: GitHub's API and Git over HTTPS for `https://127.0.0.1`, and a
+//! fake Codex binary that writes the messages), starts a scratch upstream on one and own
 //! mode with the bridge on the other, and runs the same steps in both. Neither reaches a forge, a
 //! paid model or the developer's logins: a fake `gh` hands out a token for `127.0.0.1`, Git reads
 //! a scratch global config, and every home's shell profiles pin `PATH`. Run it with an installed
 //! upstream checkout, Node and OpenSSL:
 //!
-//! ```sh
-//! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> TERN_HARNESS_DIR=<scratch dir> \
-//!   <test binary> --ignored differential --nocapture
-//! ```
+//! Use `scripts/run-harnesses.sh own_git_actions` for both Rust and bridge paths.
 
+#[path = "own_git_actions/commits.rs"]
+mod commits;
 mod harness;
 
 use std::path::{Path, PathBuf};
@@ -379,12 +378,22 @@ esac
 exit 1
 "#;
 
+// The provider's version probe must use the same isolated tools as its writer.
+const FAKE_NPM: &str = r#"#!/bin/sh
+if [ "$1" = view ] && [ "$4" = '@openai/codex@latest' ]; then
+  echo '"0.130.0"'
+  exit 0
+fi
+exit 1
+"#;
+
 /// One server's forge and the environment that reaches it.
 struct Forge {
     _process: Fake,
     dir: PathBuf,
     log: PathBuf,
-    model_port: u16,
+    writer: PathBuf,
+    proxy_port: u16,
     env: Vec<(&'static str, String)>,
 }
 
@@ -421,6 +430,16 @@ fn start_forge(node: &Path, scratch: &Path, name: &str, path: &str) -> Forge {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+    use std::os::unix::fs::PermissionsExt;
+    let writer = scratch.join(format!("{name}-codex"));
+    let source = include_str!("fixtures/fake-git-writer.cjs");
+    let script = format!(
+        "#!{}\nconst LOG = {};\n{source}",
+        node.display(),
+        json!(log)
+    );
+    std::fs::write(&writer, script).unwrap();
+    std::fs::set_permissions(&writer, std::fs::Permissions::from_mode(0o755)).unwrap();
     let git_config = scratch.join("gitconfig");
     let ca = tls.join("ca.pem").to_string_lossy().into_owned();
     let env = vec![
@@ -444,43 +463,45 @@ fn start_forge(node: &Path, scratch: &Path, name: &str, path: &str) -> Forge {
         _process: process,
         dir,
         log,
-        model_port,
+        writer,
+        proxy_port,
         env,
     }
 }
 
-/// Settings whose Git writing goes to the forge's model, with the dev Replay agent for turns.
-fn settings(node: &Path, checkout: &Path, model_port: u16) -> Value {
+/// Settings whose Git writing runs the fake Codex, with dev Replay for turns.
+fn settings(node: &Path, checkout: &Path, writer: &Path) -> Value {
     let mut settings = harness::replay::settings(node, checkout);
-    let writing = json!({
-        "textGenerators": {
-            "fakegen": {
-                "kind": "openaiCompatible",
-                "label": "Fake model",
-                "baseUrl": format!("http://127.0.0.1:{model_port}/v1"),
-            },
-        },
-        "textGenerationModelSelection": { "instanceId": "fakegen", "model": "fake-model" },
-    });
-    for (key, value) in writing.as_object().unwrap() {
-        settings[key] = value.clone();
-    }
+    settings["providerInstances"]["codex"] =
+        json!({ "driver": "codex", "config": { "binaryPath": writer } });
+    settings["textGenerationModelSelection"] = json!({ "instanceId": "codex", "model": "gpt-5.5" });
     settings
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs an installed upstream checkout, Node and OpenSSL; see the file's comment"]
 async fn differential() {
+    compare(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an installed upstream checkout, Node and OpenSSL; see the file's comment"]
+async fn differential_rust() {
+    compare(true).await;
+}
+
+async fn compare(native: bool) {
     let checkout = PathBuf::from(std::env::var("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
     let node = PathBuf::from(std::env::var("TERN_NODE").expect("TERN_NODE"));
     let scratch = scratch_dir();
     certificates(&scratch.join("tls"));
     let bin = scratch.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("gh"), FAKE_GH).unwrap();
-    {
+    for (name, source) in [("gh", FAKE_GH), ("npm", FAKE_NPM)] {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = bin.join(name);
+        std::fs::write(&script, source).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     std::fs::write(
         scratch.join("gitconfig"),
@@ -508,7 +529,7 @@ async fn differential() {
     std::fs::create_dir_all(upstream_base.join("userdata")).unwrap();
     std::fs::write(
         upstream_base.join("userdata/settings.json"),
-        settings(&node, &checkout, upstream_forge.model_port).to_string(),
+        settings(&node, &checkout, &upstream_forge.writer).to_string(),
     )
     .unwrap();
     let env: Vec<(&str, String)> = upstream_forge.env.clone();
@@ -522,12 +543,47 @@ async fn differential() {
     std::fs::create_dir_all(own_base.join("userdata")).unwrap();
     std::fs::write(
         own_base.join("userdata/settings.json"),
-        settings(&node, &checkout, own_forge.model_port).to_string(),
+        settings(&node, &checkout, &own_forge.writer).to_string(),
     )
     .unwrap();
     let home = scratch.join("own-home");
     pinned_home(&home, &path);
     let (own, own_address) = start_own_with(&own_base, scratch_tools(&home)).await;
+    if native && std::env::var("TERN_RUST_GIT_ACTIONS").as_deref() != Ok("1") {
+        own.vcs.enable_rust_git_actions();
+    }
+    for action in [
+        "commit",
+        "push",
+        "commit_push",
+        "create_pr",
+        "commit_push_pr",
+    ] {
+        assert_eq!(own.vcs.runs_git_action(&json!({"action": action})), native);
+    }
+    if native {
+        own.source_control.enable_github(fake_github_client(
+            &home,
+            &scratch.join("tls"),
+            &path,
+            own_forge.proxy_port,
+        ));
+        let repo = own_root.join("demo");
+        for (key, value) in [
+            (
+                "http.proxy",
+                format!("http://127.0.0.1:{}", own_forge.proxy_port),
+            ),
+            (
+                "http.sslCAInfo",
+                scratch.join("tls/ca.pem").to_string_lossy().into_owned(),
+            ),
+            ("user.name", "tern".into()),
+            ("user.email", "tern@example.invalid".into()),
+        ] {
+            run_git(&repo, &["config", "--local", key, &value]);
+        }
+    }
     let tmp = scratch.join("own-tmp");
     std::fs::create_dir_all(&tmp).unwrap();
     let mut command = own::source_bridge(&node, &checkout)
@@ -555,6 +611,13 @@ async fn differential() {
         let lines: Vec<String> = answers.iter().map(Value::to_string).collect();
         std::fs::write(scratch.join(format!("{name}.jsonl")), lines.join("\n")).unwrap();
     }
+    let expected = commits::run(&upstream_address, &upstream_root).await;
+    let actual = commits::run(&own_address, &own_root).await;
+    assert_eq!(
+        expected, actual,
+        "standalone commit streams and resulting repositories"
+    );
+
     let mut differences = reply_differences(&upstream_answers, &own_answers);
     for (upstream, own) in upstream_answers.iter().zip(&own_answers) {
         if !same_text(&upstream["items"], &own["items"]) {
@@ -564,8 +627,25 @@ async fn differential() {
             ));
         }
     }
-    // Upstream links on its own thread after the answer; give its writes a moment.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Upstream links the new PRs after the answer. Compare the projections once both writes land.
+    let sql = "SELECT COUNT(*) FROM orchestration_v2_projection_threads \
+        WHERE thread_id IN ('t-turn', 't-wt') AND json_array_length(payload_json, '$.pullRequests') > 0";
+    let linked = Instant::now();
+    loop {
+        let count = rusqlite::Connection::open_with_flags(
+            upstream.base_dir.join("userdata/statev2.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .and_then(|db| db.query_row(sql, [], |row| row.get::<_, i64>(0)));
+        if count.is_ok_and(|count| count == 2) {
+            break;
+        }
+        assert!(
+            linked.elapsed() < Duration::from_secs(10),
+            "upstream did not link both created PRs"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     differences.extend(table_differences(
         &stored(
             &upstream.base_dir.join("userdata/statev2.sqlite"),

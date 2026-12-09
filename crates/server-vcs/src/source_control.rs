@@ -2,6 +2,7 @@
 
 pub mod github;
 mod process;
+pub(crate) mod pull_write;
 mod pulls;
 mod repository;
 
@@ -75,6 +76,16 @@ impl SourceControl {
             self.enable_github(github::Client::new(http, credentials));
         }
         Ok(())
+    }
+
+    pub(crate) async fn pull_writer(
+        &self,
+        cwd: &str,
+        remote: &str,
+        branch: &str,
+    ) -> Result<pull_write::PullWriter, github::Error> {
+        let (reads, _) = self.github.get().ok_or(github::Error::InvalidRequest)?;
+        pull_write::PullWriter::new(reads.clone(), cwd, remote, branch).await
     }
 
     /// VCS status and identity enrichment already run off the async runtime.

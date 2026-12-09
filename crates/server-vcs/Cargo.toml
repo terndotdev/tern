@@ -29,6 +29,7 @@ rustls-pemfile = "2"
 rustix = { version = "1", features = ["fs"] }
 thiserror.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+tempfile = "3"
 tern-server-bridge.workspace = true
 tern-server-files.workspace = true
 tern-server-projection.workspace = true
@@ -36,14 +37,11 @@ tern-server-provider.workspace = true
 tern-server-store.workspace = true
 tern-server-text-generation.workspace = true
 tern-server-wire.workspace = true
-tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["fs", "io-util", "process", "rt-multi-thread"] }
 tower-service = "0.3"
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-tempfile = "3"
 
 [lints]
 workspace = true
