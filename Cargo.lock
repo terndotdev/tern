@@ -8196,8 +8196,11 @@ name = "tern-server-claude"
 version = "0.0.0"
 dependencies = [
  "futures-util",
+ "serde",
  "serde_json",
  "tern-server-bridge",
+ "tern-server-provider",
+ "tern-server-wire",
  "tokio",
  "tracing",
 ]
