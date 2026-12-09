@@ -433,7 +433,7 @@ impl ThreadView {
         // The list asks only for rows it was told about, and `set_rows` tells it
         // in the same update that replaces `rows`. The list spans the main
         // area and each row is centered. The message rail beside the column
-        // stands in for a scrollbar, drawn over the whole view.
+        // stands in for a scrollbar, drawn over the conversation.
         let scroller = Scroller::new(
             "conversation",
             self.scroller.clone(),
