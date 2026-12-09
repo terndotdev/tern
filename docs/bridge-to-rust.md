@@ -236,6 +236,8 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	- the registry row switches.
 
 	Only the app-server methods the adapter calls are typed, by hand with `serde`, not the 56,590-line generated schema. The driver's status, usage reader, installation (1,062), managed token broker and Codex text generation come with it.
+	18l-5 adds command output, file changes and tool items to the Codex turn projection. `TERN_RUST_ADAPTERS=codex` selects the Rust session path, with one app-server per active instance. The differential harness exercises the bridge and Rust paths against the same fake app-server. Interactive runtime requests and managed setup stay with their later slices.
+
 13. **18m. The other providers: none.** The user dropped Cursor, Muse, Pi and OpenCode. They keep running on upstream's adapters until 18p removes them with the rest of upstream, and nothing is ported for them.
 14. **18n. The Claude adapter.** A new `bridge/` program that tern writes on the SDK, with the protocol above, and `tern-server-claude` for the mapping, in these parts, each one or more PRs as the table above splits them:
 	- the Node pipe with sessions, turns and messages;

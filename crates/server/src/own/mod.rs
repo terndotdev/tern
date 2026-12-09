@@ -337,6 +337,18 @@ impl Own {
     }
 
     pub fn attach_bridge(self: &Arc<Self>, command: bridge::Command) {
+        self.attach_bridge_with_adapters(
+            command,
+            tern_server_provider::registry::RustAdapters::from_env(),
+        );
+    }
+
+    /// Attach the bridge with the native adapter selection for this server.
+    pub fn attach_bridge_with_adapters(
+        self: &Arc<Self>,
+        command: bridge::Command,
+        selection: tern_server_provider::registry::RustAdapters,
+    ) {
         let options = self.bridge_options(
             command.clone(),
             Arc::new(Requests {
@@ -368,7 +380,7 @@ impl Own {
         let (sink, adapter_events) = tokio::sync::mpsc::channel(256);
         let adapter: Arc<dyn tern_server_provider::ProviderAdapter> =
             tern_server_provider::BridgeAdapter::new(bridge.clone(), turn_events, sink.clone());
-        let adapters = rust_adapters::registry(self, &command, &bridge, adapter, sink);
+        let adapters = rust_adapters::registry(self, &command, &bridge, adapter, sink, selection);
         self.turns
             .attach(bridge.clone(), Arc::new(adapters), adapter_events);
         self.providers.attach(bridge.clone());

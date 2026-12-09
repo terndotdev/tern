@@ -60,8 +60,11 @@ pub struct ThreadStarted {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Thread {
     pub id: String,
+    pub created_at: Option<i64>,
+    pub updated_at: Option<i64>,
 }
 
 impl Request for ThreadStart {
