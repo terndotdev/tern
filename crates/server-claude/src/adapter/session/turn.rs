@@ -144,6 +144,10 @@ impl Session {
                     .applied_session_titles
                     .insert(native_thread_id.clone(), title.to_owned());
             }
+            state
+                .goals
+                .entry(native_thread_id.clone())
+                .or_insert_with(|| provider_thread["goal"].clone());
             // Older sessions recorded no budget; they start from what they kept.
             state
                 .attachment_budgets
@@ -273,6 +277,7 @@ impl Session {
                 tool_calls: Default::default(),
                 stream_usage: None,
                 stream_requested_at_ms: None,
+                stream_message_id: None,
                 auto_compact_window,
                 max_tokens,
                 root_models: Vec::new(),
@@ -306,6 +311,14 @@ impl Session {
                 ignored_task_ids: Default::default(),
                 wake_started: false,
                 app_context_offered: None,
+                compaction: None,
+                compaction_failure: None,
+                compaction_tokens: None,
+                provider_retry: None,
+                retry_budget_failure: None,
+                unanswered_request: None,
+                unanswered_watch: None,
+                goal_checked: false,
             };
             self.announce_bypass_downgrade(&mut turn, &query_policy, continuation);
             self.emit(ProviderEvent::ProviderTurnUpdated {
@@ -684,6 +697,9 @@ impl Session {
                 end: EndClassifier::new(),
                 closed,
                 echo_mode: super::state::EchoMode::Unknown,
+                check_mcp_sign_ins: false,
+                result_mcp_statuses: None,
+                result_new_window: false,
             });
             number
         };

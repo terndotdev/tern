@@ -10,6 +10,7 @@
 //! - `capabilities`: what a session can do.
 //! - `attachments`: the images, PDFs and app notes a prompt carries, within the session's budget.
 //! - `skills`: a skill named in a prompt, as Claude runs it.
+//! - `goals`: a thread's `/goal`, as Claude reports it.
 //! - `result`: how a turn's `result` ends it, and the failure it reports.
 //! - `shared`: what the adapter keeps for an instance across its sessions.
 //! - `rewind`: where a rollback resumes Claude's session and where a fork copies it up to.
@@ -18,6 +19,7 @@
 pub mod approval;
 mod attachments;
 mod capabilities;
+mod goals;
 mod host;
 pub mod instance;
 pub mod result;

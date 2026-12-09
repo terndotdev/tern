@@ -16,6 +16,8 @@
 //! - [`plans`]: the plans a turn shows.
 //! - [`subagents`]: the subagents Claude starts, each with its child thread.
 //! - [`wakes`]: background work, and what Claude does on its own once it finishes.
+//! - [`system`]: what Claude Code says beside the reply: compaction, notices, retries, MCP
+//!   sign-ins and the goal, and the stalls tern stops.
 //! - [`finalize`]: a turn's end.
 //! - [`operations`]: a model or title change on the running query, compaction, an MCP
 //!   server's sign-in, rollback and fork.
@@ -37,6 +39,7 @@ mod runtime;
 pub(crate) mod state;
 mod steer;
 mod subagents;
+mod system;
 mod text;
 mod threads;
 mod tools;
@@ -53,6 +56,8 @@ mod request_tests;
 mod steer_tests;
 #[cfg(test)]
 mod subagent_tests;
+#[cfg(test)]
+mod system_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

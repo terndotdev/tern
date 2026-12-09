@@ -4,13 +4,14 @@
 
 use serde_json::{Value, json};
 use tern_server_provider::event::ProviderEvent;
+use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
 
 use super::finalize::TurnEnd;
 use super::state::{ActiveTurn, Reply, State, StreamItem};
 use super::text::{TextKind, native_ref};
 use super::{Session, now};
 use crate::adapter::instance::DRIVER;
-use crate::adapter::result;
+use crate::adapter::{goals, result, rewind};
 use crate::usage::tokens::{self, LedgerUsage};
 
 /// The frame comes from the root agent, not a subagent.
@@ -43,6 +44,15 @@ fn overage_allowed(info: &Value) -> bool {
         || info["overageInUse"] == true
 }
 
+/// What [`Session::emit_context_usage`] measures.
+#[derive(Clone, Copy)]
+pub(crate) enum ContextUsage<'a> {
+    /// A request's message usage.
+    Message(&'a Value),
+    /// The tokens a compaction left.
+    Tokens(u64),
+}
+
 impl Session {
     /// One frame on query `number`, with the ledger growth a result reported.
     pub(crate) fn handle_message(
@@ -70,8 +80,10 @@ impl Session {
                 return;
             }
         }
+        self.read_goal(state, message);
         match message["type"].as_str().unwrap_or_default() {
             "rate_limit_event" => self.read_rate_limit(state, message),
+            "conversation_reset" => self.reset_conversation(state),
             "stream_event" if is_root(message) => self.read_stream_event(state, message),
             "assistant" if is_root(message) => self.read_assistant(state, message),
             "user" if is_root(message) => self.read_tool_frames(state, message),
@@ -79,6 +91,9 @@ impl Session {
                 self.read_subagent_frame(state, message);
             }
             "system" => {
+                if self.read_system_frame(state, message) {
+                    return;
+                }
                 if self.read_background_work(state, message) {
                     self.emit_roster(state);
                 }
@@ -115,22 +130,35 @@ impl Session {
         }
     }
 
-    /// `emitContextUsage`: the context the current request filled.
-    fn emit_context_usage(&self, turn: &ActiveTurn, usage: &Value) {
-        let token_usage = tokens::provider_turn_token_usage(
-            usage,
-            turn.max_tokens,
-            &now(),
-            &turn.auto_compact_window,
-            turn.stream_requested_at_ms,
-        );
-        if token_usage
-            .get("inputTokens")
-            .and_then(Value::as_f64)
-            .is_some_and(|tokens| tokens <= 0.0)
-        {
-            return;
-        }
+    /// `emitContextUsage`: the context the current request filled, or a compaction left.
+    pub(crate) fn emit_context_usage(&self, turn: &mut ActiveTurn, usage: ContextUsage<'_>) {
+        let token_usage = match usage {
+            ContextUsage::Message(usage) => {
+                let token_usage = tokens::provider_turn_token_usage(
+                    usage,
+                    turn.max_tokens,
+                    &now(),
+                    &turn.auto_compact_window,
+                    turn.stream_requested_at_ms,
+                );
+                // Usage without input is a placeholder, not a measurement.
+                if token_usage
+                    .get("inputTokens")
+                    .and_then(Value::as_f64)
+                    .is_some_and(|tokens| tokens <= 0.0)
+                {
+                    return;
+                }
+                turn.compaction_tokens = None;
+                token_usage
+            }
+            ContextUsage::Tokens(used) => tokens::compacted_token_usage(
+                used,
+                turn.max_tokens,
+                &now(),
+                &turn.auto_compact_window,
+            ),
+        };
         let mut provider_turn = tern_server_provider::schema::object(json!({
             "id": turn.provider_turn_id,
             "providerThreadId": turn.provider_thread_id(),
@@ -172,8 +200,9 @@ impl Session {
                     usage => usage.clone(),
                 };
                 turn.stream_requested_at_ms = Some(jiff::Timestamp::now().as_millisecond());
+                turn.stream_message_id = event["message"]["id"].as_str().map(str::to_owned);
                 turn.stream_usage = Some(usage.clone());
-                self.emit_context_usage(turn, &usage);
+                self.emit_context_usage(turn, ContextUsage::Message(&usage));
             }
             "message_delta" => {
                 let delta = &event["usage"];
@@ -182,7 +211,7 @@ impl Session {
                 {
                     let merged = tokens::merge_stream_usage(current, delta);
                     turn.stream_usage = Some(merged.clone());
-                    self.emit_context_usage(turn, &merged);
+                    self.emit_context_usage(turn, ContextUsage::Message(&merged));
                 }
             }
             "content_block_start" => {
@@ -432,6 +461,35 @@ impl Session {
                 .and_then(Value::as_str);
             turn.authentication_failure_message = Some(signed_out_message(config_dir, cwd));
         }
+        let model = message["message"]["model"].as_str().unwrap_or_default();
+        if model != "<synthetic>" {
+            self.complete_provider_retry(turn);
+            // The CLI's own frames report zero usage, not the context.
+            let snapshot = &message["message"]["usage"];
+            if !snapshot.is_null() {
+                let current = turn.stream_usage.clone().filter(|usage| !usage.is_null());
+                if turn.stream_usage.is_none()
+                    || turn.stream_message_id.as_deref() != Some(&message_id)
+                {
+                    turn.stream_message_id = Some(message_id.clone());
+                    turn.stream_usage = Some(snapshot.clone());
+                    self.emit_context_usage(turn, ContextUsage::Message(snapshot));
+                } else if let Some(current) = current
+                    && tokens::message_input_tokens(&current) == 0
+                    && tokens::message_input_tokens(snapshot) > 0
+                {
+                    let mut usage = snapshot.clone();
+                    let output = [snapshot, &current]
+                        .iter()
+                        .filter_map(|usage| usage.get("output_tokens").and_then(tokens::count))
+                        .max()
+                        .unwrap_or(0);
+                    usage["output_tokens"] = json!(output);
+                    turn.stream_usage = Some(usage.clone());
+                    self.emit_context_usage(turn, ContextUsage::Message(&usage));
+                }
+            }
+        }
 
         turn.assistant.last_reply = streamed_reply.clone();
         self.read_tool_frames(state, message);
@@ -440,6 +498,22 @@ impl Session {
         };
 
         let text = result::text_from_content(&message["message"]["content"]);
+        if goals::is_acknowledgement(message) {
+            // Claude Code repeats a local command's output as the turn's result text.
+            if !text.is_empty() {
+                turn.assistant
+                    .notice_texts
+                    .insert(result::normalize_result_text(&text));
+            }
+            return;
+        }
+        // Claude Code echoes `/compact`'s output ("Not enough messages to compact.") as its own
+        // reply; the compaction item says how it went.
+        if message.get("local_command_source").is_some()
+            && rewind::is_compaction_prompt(&turn.input["message"])
+        {
+            return;
+        }
         if text.is_empty() {
             return;
         }
@@ -484,6 +558,31 @@ impl Session {
             turn.assistant.fallback_text = text.to_owned();
             turn.assistant.fallback_native_item_id =
                 message["uuid"].as_str().unwrap_or_default().to_owned();
+        }
+
+        let frame = state.live.as_mut().map(|live| {
+            (
+                live.result_mcp_statuses.take(),
+                std::mem::take(&mut live.result_new_window),
+            )
+        });
+        let (statuses, new_window) = frame.unwrap_or_default();
+        if let Some(statuses) = statuses {
+            self.announce_mcp_sign_ins(state, &statuses);
+        }
+        let Some(turn) = state.active_turn.as_mut() else {
+            return;
+        };
+        // A window Claude reported for the first time changes how full the context is.
+        if new_window {
+            match (
+                turn.stream_usage.clone().filter(|usage| !usage.is_null()),
+                turn.compaction_tokens,
+            ) {
+                (Some(usage), _) => self.emit_context_usage(turn, ContextUsage::Message(&usage)),
+                (None, Some(tokens)) => self.emit_context_usage(turn, ContextUsage::Tokens(tokens)),
+                (None, None) => {}
+            }
         }
 
         let received_at_ms = jiff::Timestamp::now().as_millisecond();
@@ -531,8 +630,22 @@ impl Session {
                 })
             })
         };
+        // A usage-limited `/compact` reports success; it fails, so queued messages wait for the
+        // limit to clear.
+        let limited_compaction = (usage_limited
+            && message["subtype"] == "success"
+            && message["local_command"] == "compact")
+            .then(|| turn.compaction_failure.clone())
+            .flatten();
         let result_failure = if interrupted {
             None
+        } else if let Some(failure) = &limited_compaction {
+            Some(make_provider_failure(&ProviderFailureInput {
+                class: Some("usage_limit"),
+                message: failure.as_deref().or(hint.as_deref()),
+                code: Some("compaction_failed"),
+                ..ProviderFailureInput::default()
+            }))
         } else {
             result::provider_failure(message, received_at_ms, hint.as_deref(), usage_limited)
         };
@@ -572,6 +685,8 @@ impl Session {
         });
         let status = if interrupted {
             TurnEnd::Interrupted
+        } else if limited_compaction.is_some() {
+            TurnEnd::Failed
         } else {
             result::terminal_status(message, hint.as_deref())
         };

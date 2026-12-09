@@ -85,7 +85,15 @@ impl Session {
                     break;
                 };
                 match event {
-                    QueryEvent::Message(message) => session.read_frame(number, resumed, &message),
+                    QueryEvent::Message(message) => {
+                        // Frames are read in order, so the result waits here for the status.
+                        let statuses = if message["type"] == "result" {
+                            session.mcp_statuses_for_result(number).await
+                        } else {
+                            None
+                        };
+                        session.read_frame(number, resumed, &message, statuses);
+                    }
                     QueryEvent::Ended(end) => {
                         session.query_ended(number, &end);
                         break;
@@ -97,7 +105,13 @@ impl Session {
     }
 
     /// One frame: what the live query keeps of it, then the turn's handling.
-    fn read_frame(&self, number: u64, resumed: bool, message: &Value) {
+    fn read_frame(
+        &self,
+        number: u64,
+        resumed: bool,
+        message: &Value,
+        mcp_statuses: Option<Vec<Value>>,
+    ) {
         let mut state = self.lock();
         let Some(live) = state.live.as_mut().filter(|live| live.number == number) else {
             return;
@@ -119,6 +133,10 @@ impl Session {
                     live.model_ledger = Some(Default::default());
                 }
             }
+            self.read_init_mcp_servers(&mut state, message);
+            let Some(live) = state.live.as_mut() else {
+                return;
+            };
             let session_id = message["session_id"].as_str().unwrap_or_default();
             if !session_id.is_empty() && session_id != live.native_thread_id {
                 let native = live.native_thread_id.clone();
@@ -166,11 +184,24 @@ impl Session {
                 }
             }
             let mut shared = self.shared.lock();
+            let mut new_window = false;
             for (model, window) in tokens::reported_context_windows(&message["modelUsage"]) {
-                shared.reported_context_windows.insert(model, window as f64);
+                new_window |= shared.reported_context_windows.insert(model, window as f64)
+                    != Some(window as f64);
+            }
+            drop(shared);
+            if let Some(live) = state.live.as_mut() {
+                live.result_new_window = new_window;
+                live.result_mcp_statuses = mcp_statuses;
             }
         }
+        self.watch_frame(&mut state, number, message);
         self.route_frame(&mut state, number, message, growth);
+        // A result held for the echo is read without them.
+        if let Some(live) = state.live.as_mut().filter(|live| live.number == number) {
+            live.result_mcp_statuses = None;
+            live.result_new_window = false;
+        }
     }
 
     /// The query's frames ended: a query tern was not closing failed, and its turn with it.

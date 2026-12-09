@@ -66,6 +66,13 @@ pub(crate) struct State {
     pub subagent_tool_calls: HashMap<String, ToolCall>,
     /// Background work and the wakes it brings.
     pub wakes: super::wakes::Wakes,
+    /// Each native session's `/goal`, `Null` once cleared (`goalsByNativeThread`).
+    pub goals: HashMap<String, Value>,
+    /// MCP servers each native session was told need a sign-in, as `native\0server`
+    /// (`announcedMcpSignIns`).
+    pub announced_mcp_sign_ins: HashSet<String>,
+    /// Numbers the stall watches, so a stale one finds it was replaced.
+    pub next_watch: u64,
 }
 
 /// What an `Agent` call asked for (`PendingClaudeSubagentLaunch`).
@@ -162,6 +169,14 @@ pub(crate) struct LiveQuery {
     pub closed: tokio::sync::watch::Receiver<bool>,
     /// How this CLI echoes the prompts it takes (`promptEchoMode`).
     pub echo_mode: EchoMode,
+    /// An MCP server was still connecting or needed a sign-in when the query started, so a
+    /// result asks which need one (`checkMcpSignIns`).
+    pub check_mcp_sign_ins: bool,
+    /// What Claude said of its MCP servers just before the result being read.
+    pub result_mcp_statuses: Option<Vec<Value>>,
+    /// The result being read reported a context window not seen before
+    /// (`resultsReportingNewContextWindow`).
+    pub result_new_window: bool,
 }
 
 /// How a CLI echoes the prompts it takes (`promptEchoMode`).
@@ -293,6 +308,8 @@ pub(crate) struct ActiveTurn {
     /// out.
     pub stream_usage: Option<Value>,
     pub stream_requested_at_ms: Option<i64>,
+    /// The API message `stream_usage` measures (`streamUsage.messageId`).
+    pub stream_message_id: Option<String>,
     /// The window Claude compacts against, `""` for its default (`autoCompactWindow`).
     pub auto_compact_window: String,
     /// The selection's context window.
@@ -349,9 +366,45 @@ pub(crate) struct ActiveTurn {
     /// The app notes the turn's prompt or a steer carried, which Claude holds once the turn
     /// completes (`appContextOffered`).
     pub app_context_offered: Option<Digests>,
+    /// The compaction running in the turn, as its item (`compaction`).
+    pub compaction: Option<Map<String, Value>>,
+    /// How the turn's `/compact` ended: `Some(error)` when it failed (`compactionFailure`).
+    pub compaction_failure: Option<Option<String>>,
+    /// The context a compaction left, until a request measures it again (`compactionTokens`).
+    pub compaction_tokens: Option<u64>,
+    /// The API errors Claude retries (`providerRetries`).
+    pub provider_retry: Option<ProviderRetry>,
+    /// Retrying or waiting outlasted its budget, so tern stopped the turn and it fails with this
+    /// (`retryBudgetFailure`).
+    pub retry_budget_failure: Option<Value>,
+    /// A request went out and nothing answered it yet: the watch's number, which a later
+    /// request or an answer replaces (`unansweredRequestSince`).
+    pub unanswered_request: Option<u64>,
+    /// The wait on that request, cancelled once it is answered or the turn ends
+    /// (`unansweredRequestWatch`).
+    pub unanswered_watch: Option<tokio::task::AbortHandle>,
+    /// An active goal saw Claude work this turn (`goalCheckedTurns`).
+    pub goal_checked: bool,
+}
+
+/// An API error Claude retries (`ActiveClaudeProviderRetry`).
+#[derive(Debug, Clone)]
+pub(crate) struct ProviderRetry {
+    pub retry: Value,
+    pub failure: Value,
+    pub started_at: String,
+    pub item_ordinal: u64,
 }
 
 impl ActiveTurn {
+    /// The request was answered, or the turn ends: nothing waits on it any more.
+    pub(crate) fn clear_unanswered_watch(&mut self) {
+        self.unanswered_request = None;
+        if let Some(watch) = self.unanswered_watch.take() {
+            watch.abort();
+        }
+    }
+
     pub(crate) fn thread_id(&self) -> &str {
         self.input["threadId"].as_str().unwrap_or_default()
     }

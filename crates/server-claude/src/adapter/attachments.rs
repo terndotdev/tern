@@ -41,6 +41,9 @@ impl Used {
 pub(crate) struct Budget {
     pub committed: Used,
     pub pending: Used,
+    /// What the history held when a compaction started (`compacting`): files offered while it
+    /// runs are outside the history it removes.
+    pub compacting: Option<Used>,
 }
 
 impl Budget {
@@ -84,6 +87,25 @@ impl Budget {
     /// Claude dropped a delivered prompt unread, so its files never entered the history.
     pub(crate) fn refund(&mut self, used: Used) {
         self.committed.sub(used);
+    }
+
+    /// A compaction started: what the history holds now is what it can remove.
+    pub(crate) fn compaction_started(&mut self) {
+        self.compacting = Some(self.committed);
+    }
+
+    /// A compaction ended. One that kept part of the history cannot say which files that part
+    /// held, so their share stays counted.
+    pub(crate) fn compaction_ended(&mut self, kept_part: bool) {
+        let compacted = self.compacting.take().unwrap_or(self.committed);
+        if !kept_part {
+            self.committed.sub(compacted);
+        }
+    }
+
+    /// A compaction failed or stopped: the history keeps everything.
+    pub(crate) fn compaction_abandoned(&mut self) {
+        self.compacting = None;
     }
 
     /// As `nativeMetadata.claudeAttachmentBudget`.
@@ -336,6 +358,43 @@ pub(crate) fn with_app_context(message: &Value, app_context: &[Value]) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_compaction_frees_what_the_history_held_when_it_started() {
+        let mut budget = Budget::default();
+        budget.commit(Used {
+            pages: 10,
+            bytes: 1_000,
+        });
+        budget.compaction_started();
+        // Offered while it runs, so outside what it removes.
+        budget.commit(Used {
+            pages: 2,
+            bytes: 200,
+        });
+        budget.compaction_ended(false);
+        assert_eq!(
+            budget.committed,
+            Used {
+                pages: 2,
+                bytes: 200
+            }
+        );
+
+        // A compaction that kept part of the history frees nothing it cannot account for.
+        budget.compaction_started();
+        budget.compaction_ended(true);
+        assert_eq!(
+            budget.committed,
+            Used {
+                pages: 2,
+                bytes: 200
+            }
+        );
+        budget.compaction_started();
+        budget.compaction_abandoned();
+        assert_eq!(budget.compacting, None);
+    }
 
     fn pdf(pages: usize, count: &str) -> Vec<u8> {
         let mut body = String::from("%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
