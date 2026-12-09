@@ -3,6 +3,9 @@
 
 mod archive;
 mod release;
+mod service;
+
+pub use service::{InstallState, Installer, Phase};
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -38,6 +41,10 @@ pub enum Error {
         "The existing managed Codex release differs from the official package. Remove it and reinstall."
     )]
     Conflict,
+    #[error("Could not download Codex. Try again.")]
+    Download,
+    #[error("Codex installation was cancelled.")]
+    Cancelled,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +120,16 @@ impl Installation {
         release: &Release,
         archive_path: PathBuf,
     ) -> Result<Executable, Error> {
+        self.install_archive_with(release, archive_path, |_| Ok(()))
+            .await
+    }
+
+    async fn install_archive_with(
+        &self,
+        release: &Release,
+        archive_path: PathBuf,
+        phase: impl Fn(Phase) -> Result<(), Error> + Send,
+    ) -> Result<Executable, Error> {
         if release.target() != self.target {
             return Err(Error::Manifest);
         }
@@ -121,12 +138,15 @@ impl Installation {
         let release = release.clone();
         let stage_dir = directory.clone();
         let descriptor = release.clone();
+        phase(Phase::Extracting)?;
         let staged = blocking(move || stage(&stage_dir, &descriptor, &archive_path)).await?;
+        phase(Phase::Verifying)?;
         let executable = executable_at(&directory.join(release.version()), &release);
         let to_probe = staged
             .as_ref()
             .map_or(&executable, |staged| &staged.executable);
         probe(to_probe).await?;
+        phase(Phase::Activating)?;
         blocking(move || {
             // Keep the lock through activation even if the awaiting client disconnects.
             let _gate = gate;

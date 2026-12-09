@@ -13,8 +13,15 @@ const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
 const MAX_UNPACKED: u64 = 2 * MAX_ARCHIVE;
 const MAX_ENTRIES: usize = 10_000;
 
+pub(super) fn archive_limit(release: &Release) -> u64 {
+    release
+        .archive_bytes()
+        .unwrap_or(MAX_ARCHIVE)
+        .min(MAX_ARCHIVE)
+}
+
 pub(super) fn verified(mut source: File, temp: &Path, release: &Release) -> Result<File, Error> {
-    let cap = release.archive_bytes().unwrap_or(MAX_ARCHIVE);
+    let cap = archive_limit(release);
     let mut output = tempfile::tempfile_in(temp)?;
     let mut hash = Context::new(&SHA256);
     let mut received = 0;
