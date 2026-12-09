@@ -91,7 +91,7 @@ impl Registry {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn fake_processes(mut self, processes: Processes) -> Self {
         self.processes = processes;
         self
