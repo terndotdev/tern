@@ -65,3 +65,14 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 - PR titles follow Conventional Commits with a crate scope, like upstream: `feat(app): ...`, `fix(protocol): ...`.
 - Commit `Cargo.lock`. CI builds with `--locked`.
 - Do not create remote repositories, push, or change repository settings unless explicitly asked.
+
+## Delegated fixes and review rounds
+
+- Treat a subagent's or delegate's fix as a draft, not a finished change. Do not push it or request a re-review (such as `@codex review`) as soon as it comes back.
+- Before pushing, review it yourself:
+	- Read the whole diff and check that it fixes the finding without changing behavior that should stay.
+	- Search the codebase for the same class of problem in other places: sibling call sites, other hooks or implementations of the same trait, the same pattern in lower or upper stacked branches. Do not stop at the line the reviewer pointed to.
+	- Look for new problems the change introduces (ordering, races, error paths, lock scope).
+- Fix what you find yourself. Delegate only work that is large or needs a context you do not have, and then review its result the same way.
+- Run the checks (format, lint, tests, and the integration tests the change touches), then push once and request one re-review that covers everything.
+- In the reply on the review thread, list the other places you fixed, so the reviewer does not report them again.
