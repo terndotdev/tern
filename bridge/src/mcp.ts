@@ -86,6 +86,7 @@ import { requestUrl } from "#upstream/apps/server/src/requestUrl.ts";
 import * as ServerSettings from "#upstream/apps/server/src/serverSettings.ts";
 
 import type { AskServer } from "./host.ts";
+import { deviceToolkitService } from "./mcpDevices.ts";
 import { makeLoopbackServer } from "./loopback.ts";
 import { ErrorCode, RpcError } from "./protocol.ts";
 import { threadLaunch, threadManagement } from "./threads.ts";
@@ -446,7 +447,7 @@ const servicesLayer = (
     projects,
     settings,
     fromRuntime(main, McpProviderSessions.McpProviderSessions),
-    fromRuntime(main, DeviceService.DeviceService),
+    partial(DeviceService.DeviceService, deviceToolkitService(ask)),
     NodeServices.layer,
     NodeCrypto.layer,
   );

@@ -1,7 +1,6 @@
 // An HTTP server on a loopback port that only Rust reaches: started the first
 // time Rust asks for its address with the secret it will send along, and
-// stopped with the bridge. The MCP tool server (`mcp.ts`) and the device hub
-// (`devices.ts`) run on one each.
+// stopped with the bridge. The MCP tool server runs here (`mcp.ts`).
 
 import * as NodeHttp from "node:http";
 

@@ -8,9 +8,9 @@
 //!   `ProviderRegistry.streamChanges` feeds the config stream.
 //! - **Calls.** `rpc.call` runs upstream's handler for the method (`server.refreshProviders`,
 //!   `provider.consumeResetCredit`, `provider.auth.*`, `provider.install.*`,
-//!   `server.reportClientActivity`, `device.*`) and answers with its exit, encoded with the RPC's
+//!   `server.reportClientActivity`) and answers with its exit, encoded with the RPC's
 //!   schemas. `rpc.subscribe` runs a stream (`provider.auth.subscribe`,
-//!   `provider.install.subscribe`, `subscribeDeviceState`), whose elements come as `rpc.item` and
+//!   `provider.install.subscribe`), whose elements come as `rpc.item` and
 //!   whose end as `rpc.end`; dropping the subscription sends `rpc.unsubscribe`.
 //! - **MCP server sign-in** (`provider.mcpSignIn.*`) is upstream's `McpSignIn`: own mode finds the
 //!   thread's provider thread and its live session, and the bridge runs the session's sign-in.

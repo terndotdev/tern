@@ -659,9 +659,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 Some((acks, received)),
                 |socket, id, acks| async move {
                     let acks = acks.expect("a stream has acks");
-                    if method == "subscribeDeviceState"
-                        && socket.own.turns.device_service().is_some()
-                    {
+                    if method == "subscribeDeviceState" {
                         device::stream(&socket, &id, input, acks).await;
                     } else {
                         stream_provider(&socket, &id, &method, input, acks).await;

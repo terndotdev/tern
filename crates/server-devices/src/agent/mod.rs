@@ -246,7 +246,88 @@ fn stable_key(value: &str) -> String {
     value
 }
 
+/// A restarted server has no live device claims, so its old launchers must not be reused.
+pub(crate) fn prune_launchers(state_dir: &Path) {
+    let device = state_dir.join("device");
+    if !std::fs::symlink_metadata(&device).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    let targets = device.join("targets");
+    if let Err(error) = std::fs::remove_dir_all(targets)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!("could not remove stale agent-device launchers");
+    }
+}
+
 impl DeviceService {
+    pub(crate) fn check_agent_access(&self) -> HostResult<()> {
+        let settings = self.settings.current();
+        if !enabled(&settings, "enableDeviceSupport")
+            || !enabled(&settings, "enableAgentDeviceAccess")
+        {
+            return Err(json!({
+                "_tag": "DeviceHostUnavailableError", "hostId": crate::LOCAL_HOST_ID,
+                "reason": "Enable device support and agent device access first.",
+            }));
+        }
+        Ok(())
+    }
+
+    pub fn agent_snapshot(&self) -> Value {
+        let mut state = self.state.wire();
+        for group in ["easHosts", "simlockHosts"] {
+            let mut hosts = state[group].as_array().cloned().unwrap_or_default();
+            state["hosts"]
+                .as_array_mut()
+                .expect("the hosts array")
+                .append(&mut hosts);
+        }
+        state
+    }
+
+    pub async fn agent_ready(&self, host_id: &str) -> HostResult<bool> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.sync_config().await;
+        self.check_agent_access()?;
+        let (summary, _) = self.host(host_id)?;
+        if summary.kind == crate::HostKind::Local && !summary.platforms.iter().any(|p| p.available)
+        {
+            return Ok(false);
+        }
+        if let Some(registry) = &self.registry {
+            registry.cli.ensure().await?;
+        }
+        Ok(true)
+    }
+
+    pub async fn agent_launcher(
+        &self,
+        thread_id: &str,
+        host_id: &str,
+        device_id: &str,
+    ) -> HostResult<Option<PathBuf>> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.sync_config().await;
+        self.check_agent_access()?;
+        let Some(claim) = self.state.snapshot().sessions.into_iter().find(|claim| {
+            claim.thread_id == thread_id && claim.host_id == host_id && claim.device_id == device_id
+        }) else {
+            return Ok(None);
+        };
+        let Some(registry) = &self.registry else {
+            return Ok(None);
+        };
+        let path = TargetFiles::new(&registry.state_dir, &claim)
+            .launcher_dir
+            .join(if cfg!(windows) {
+                "agent-device.cmd"
+            } else {
+                "agent-device"
+            });
+        Ok(path.is_file().then_some(path))
+    }
+
     /// Resolve credentials and a scoped launcher only for an existing live claim.
     pub async fn agent_target(
         &self,
@@ -257,15 +338,7 @@ impl DeviceService {
         let _lifecycle = self.lifecycle.lock().await;
         self.sync_config().await;
         let (summary, host) = self.host(host_id)?;
-        let settings = self.settings.current();
-        if !enabled(&settings, "enableDeviceSupport")
-            || !enabled(&settings, "enableAgentDeviceAccess")
-        {
-            return Err(unavailable(
-                &summary,
-                "Enable device support and agent device access first.",
-            ));
-        }
+        self.check_agent_access()?;
         let claim = self
             .state
             .snapshot()

@@ -51,7 +51,9 @@ impl DeviceService {
             settings,
             [Arc::new(local::LocalHost::new(base, cwd)) as Arc<dyn DeviceHost>],
         );
-        devices.registry = Some(registry::Registry::new(base, cwd));
+        let registry = registry::Registry::new(base, cwd);
+        agent::prune_launchers(&registry.state_dir);
+        devices.registry = Some(registry);
         devices
     }
 

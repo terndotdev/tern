@@ -111,7 +111,8 @@ pub struct Own {
     antigravity_leases: Arc<antigravity::Leases>,
     pub terminals: Arc<terminals::manager::TerminalManager>,
     pub ports: Arc<terminals::ports::PortDiscovery>,
-    pub devices: Arc<devices::DeviceHub>,
+    pub devices: Arc<tern_server_devices::DeviceService>,
+    device_hub: tern_server_devices::hub::HubProxy,
     pub scheduled_tasks: Arc<scheduled_tasks::ScheduledTasks>,
     /// The stateless reads: host resources, browsing, file reads and search.
     pub file_reads: Arc<crate::reads::Reads>,
@@ -158,6 +159,21 @@ impl Own {
         cwd: impl Into<PathBuf>,
         tools: identity::Tools,
     ) -> Result<Arc<Self>, OpenError> {
+        Self::open_with_device_service(
+            base_dir,
+            cwd,
+            tools,
+            tern_server_devices::DeviceService::local,
+        )
+    }
+
+    /// Build own mode with a supplied device service, including its settings store.
+    pub fn open_with_device_service(
+        base_dir: impl Into<PathBuf>,
+        cwd: impl Into<PathBuf>,
+        tools: identity::Tools,
+        make_devices: impl FnOnce(Arc<Settings>, &Path, &Path) -> tern_server_devices::DeviceService,
+    ) -> Result<Arc<Self>, OpenError> {
         let base_dir = base_dir.into();
         let cwd = cwd.into();
         let state = state_dir(&base_dir);
@@ -169,13 +185,8 @@ impl Own {
         let legacy = legacy::Legacy::new(db.clone());
         let reads = reads::Reads::new(db.clone(), legacy.clone());
         let turns = turns::Turns::new(db.clone(), settings.clone(), reads.viewers.clone());
-        if std::env::var_os("TERN_RUST_DEVICES").as_deref() == Some(std::ffi::OsStr::new("1")) {
-            turns.attach_device_service(Arc::new(tern_server_devices::DeviceService::local(
-                settings.clone(),
-                &base_dir,
-                &cwd,
-            )));
-        }
+        let devices = Arc::new(make_devices(settings.clone(), &base_dir, &cwd));
+        turns.attach_device_service(devices.clone());
         let ports = terminals::ports::PortDiscovery::new();
         let terminals = terminals::manager::TerminalManager::new(
             state.join("logs/terminals"),
@@ -240,7 +251,8 @@ impl Own {
             antigravity_leases: Arc::default(),
             terminals,
             ports,
-            devices: devices::DeviceHub::new(),
+            devices,
+            device_hub: Default::default(),
             scheduled_tasks,
             file_reads,
             server_program: OnceLock::new(),
@@ -386,7 +398,6 @@ impl Own {
         self.providers.attach(bridge.clone());
         self.source_control.attach(bridge.clone());
         self.turns.mcp.attach(bridge.clone());
-        self.devices.attach(bridge.clone());
         self.follow_settings(bridge.clone());
         tokio::spawn(async move {
             if let Err(error) = bridge.client().await {
@@ -626,17 +637,7 @@ impl bridge::Handler for Requests {
                             .map_err(|error| failed(error.to_string()))?;
                     Ok(json!({ "id": id }))
                 }
-                // What `device.configure` writes (`bridge/src/devices.ts`): the settings after,
-                // as the bridge reads them.
-                "settings.update" => {
-                    let input = json!({ "patch": params["patch"] });
-                    let settings = own
-                        .settings
-                        .update(&input)
-                        .await
-                        .map_err(|error| failed(error.to_string()))?;
-                    Ok(json!({ "settings": own.settings.for_bridge(&settings) }))
-                }
+                "devices.agent" => devices::agent_call(&own, params).await,
                 "providerSessions.threads" => Ok(json!(own.turns.threads_with_sessions().await)),
                 "providerSessions.ofThread" => {
                     let thread_id = params["threadId"].as_str().unwrap_or_default().to_owned();
@@ -955,9 +956,7 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
         own.describe(listener.local_addr()?.port()).await;
     }
     let mut device_tasks = tokio::task::JoinSet::new();
-    if let Some(devices) = own.turns.device_service() {
-        device_tasks.spawn(devices.clone().watch_device_settings());
-    }
+    device_tasks.spawn(own.devices.clone().watch_device_settings());
     own.turns.mcp.listening(
         listener.local_addr()?,
         own.environment().map(|environment| environment.id.as_str()),

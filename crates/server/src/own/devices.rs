@@ -1,42 +1,22 @@
-//! The device hub proxy (`/api/device-hub/*`), the half of `device/DeviceHubProxy.ts` that
-//! decides who may reach a hub.
-//!
-//! The hubs the device tools start listen on loopback and run whatever they are sent, so the
-//! proxy lets through only the paths the client uses, with the credential's scope: reading
-//! streams and listings needs `orchestration:read`; input, tuning a stream and every socket but
-//! the device list need `orchestration:operate`. Rust checks the path, the credential (a media
-//! ticket or the request's own, `authenticateMediaRequest`) and the scope, then passes the
-//! request on to upstream's handler, which the bridge runs on a loopback port
-//! (`bridge/src/devices.ts`), with a secret and the session in headers. That handler finds the
-//! hub (`503` while none runs), answers screenshots itself and proxies the rest, sockets
-//! included. A response or socket ends when its session is revoked or expires, as upstream's
-//! does. The opt-in Rust device service forwards directly from this same authenticated route.
+//! The authenticated device hub proxy for own mode.
 
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock};
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Empty, Full};
+use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
-use hyper::header::{self, HeaderName, HeaderValue};
+use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::{TokioExecutor, TokioIo};
 use regex::Regex;
-use serde_json::json;
-use tern_server_devices::hub::{HubProxy, Invalidation, safe_path, until_invalidated};
+use tern_server_devices::hub::{Invalidation, safe_path};
 
-use super::{Own, access, http, now_ms};
+use super::{Own, access, http, now_ms, shell::Shell};
 use crate::auth::Upgrade;
-use crate::bridge::Bridge;
 use crate::own::Body;
+use tern_server_devices::Request as DeviceRequest;
 
 /// `DEVICE_HUB_ROUTE_PREFIX`.
 const PREFIX: &str = tern_server_devices::HUB_BASE_PATH;
-/// What the bridge's hub proxy reads Rust's secret and the session from (`bridge/src/devices.ts`).
-const SECRET_HEADER: &str = "x-tern-device-hub-secret";
-const SESSION_HEADER: &str = "x-tern-device-hub-session";
-const SCOPES_HEADER: &str = "x-tern-device-hub-scopes";
 const READ_SCOPE: &str = "orchestration:read";
 const OPERATE_SCOPE: &str = "orchestration:operate";
 
@@ -93,7 +73,7 @@ pub fn handles(path: &str) -> bool {
     path.starts_with("/api/device-hub/")
 }
 
-/// What a hub request needs before it reaches the bridge.
+/// The permissions required to reach the hub.
 #[derive(Debug, PartialEq, Eq)]
 enum Admission {
     NotFound,
@@ -123,33 +103,6 @@ fn admit(hub_path: &str, method: &Method, upgrade: bool) -> Admission {
     let controls =
         (upgrade && hub_path != "/api/devices/ws") || (!read_only && CONTROLS.is_match(hub_path));
     Admission::Needs(if controls { OPERATE_SCOPE } else { READ_SCOPE })
-}
-
-/// Where hub requests go: the bridge's proxy.
-pub struct DeviceHub {
-    /// Proves to the bridge's proxy that a request came through Rust.
-    secret: String,
-    bridge: OnceLock<Arc<Bridge>>,
-    client: Client<HttpConnector, Body>,
-    rust: OnceLock<HubProxy>,
-}
-
-impl DeviceHub {
-    pub fn new() -> Arc<Self> {
-        let secret = crate::own::secrets::random(32)
-            .map(|bytes| crate::auth::encoding::base64url_encode(&bytes))
-            .unwrap_or_else(|_| uuid::Uuid::new_v4().simple().to_string());
-        Arc::new(Self {
-            secret,
-            bridge: OnceLock::new(),
-            client: Client::builder(TokioExecutor::new()).build_http(),
-            rust: OnceLock::new(),
-        })
-    }
-
-    pub fn attach(&self, bridge: Arc<Bridge>) {
-        let _ = self.bridge.set(bridge);
-    }
 }
 
 fn text(status: StatusCode, body: &'static str) -> Response<Body> {
@@ -211,101 +164,137 @@ pub async fn route(request: Request<Incoming>, own: Arc<Own>) -> Response<Body> 
     if !session.scopes.iter().any(|held| held == scope) {
         return http::scope_required(scope);
     }
-    if let Some(devices) = own.turns.device_service() {
-        return own
-            .devices
-            .rust
-            .get_or_init(HubProxy::default)
-            .forward(
-                devices,
-                request,
-                &hub_path,
-                upgrade,
-                ended(own.access.clone(), session.session_id),
-            )
-            .await;
-    }
-    forward(request, own, session, &path_and_query, upgrade).await
-}
-
-/// Passes an admitted request on to the bridge's proxy.
-async fn forward(
-    mut request: Request<Incoming>,
-    own: Arc<Own>,
-    session: crate::auth::Verified,
-    path_and_query: &str,
-    upgrade: bool,
-) -> Response<Body> {
-    let hub = own.devices.clone();
-    let unavailable = || text(StatusCode::SERVICE_UNAVAILABLE, "Device hub is not running");
-    let Some(bridge) = hub.bridge.get() else {
-        return unavailable();
-    };
-    let port = match bridge
-        .request("deviceHub.address", json!({ "secret": hub.secret }))
+    own.device_hub
+        .forward(
+            &own.devices,
+            request,
+            &hub_path,
+            upgrade,
+            ended(own.access.clone(), session.session_id),
+        )
         .await
-    {
-        Ok(answer) if answer["port"].is_u64() => answer["port"].as_u64().unwrap_or_default(),
-        Ok(answer) => {
-            tracing::warn!(%answer, "the bridge's device hub proxy has no port");
-            return unavailable();
-        }
-        Err(error) => {
-            tracing::warn!(%error, "the bridge's device hub proxy did not start");
-            return unavailable();
-        }
-    };
-    let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut request));
-    let (mut parts, body) = request.into_parts();
-    let Ok(uri) = format!("http://127.0.0.1:{port}{path_and_query}").parse() else {
-        return unavailable();
-    };
-    parts.uri = uri;
-    if !upgrade {
-        parts.headers.remove(header::CONNECTION);
-    }
-    for (name, value) in [
-        (SECRET_HEADER, hub.secret.clone()),
-        (SESSION_HEADER, session.session_id.clone()),
-        (SCOPES_HEADER, session.scopes.join(" ")),
-    ] {
-        if let Ok(value) = HeaderValue::from_str(&value) {
-            parts.headers.insert(HeaderName::from_static(name), value);
-        }
-    }
-    let request = Request::from_parts(parts, body.boxed());
-    let mut response = match hub.client.request(request).await {
-        Ok(response) => response,
-        Err(error) => {
-            tracing::warn!(%error, "the bridge's device hub proxy did not answer");
-            return unavailable();
-        }
-    };
-    let ended = ended(own.access.clone(), session.session_id);
-    if let Some(client_upgrade) = client_upgrade
-        && response.status() == StatusCode::SWITCHING_PROTOCOLS
-    {
-        let bridge_upgrade = hyper::upgrade::on(&mut response);
-        tokio::spawn(async move {
-            let Ok((client, bridge)) = tokio::try_join!(client_upgrade, bridge_upgrade) else {
-                return;
-            };
-            let (mut client, mut bridge) = (TokioIo::new(client), TokioIo::new(bridge));
-            tokio::select! {
-                _ = tokio::io::copy_bidirectional(&mut client, &mut bridge) => {}
-                _ = ended => {}
-            }
-        });
-        let (parts, _) = response.into_parts();
-        return Response::from_parts(parts, Empty::new().map_err(|never| match never {}).boxed());
-    }
-    let (parts, body) = response.into_parts();
-    Response::from_parts(parts, until_invalidated(body.boxed(), ended))
 }
 
 /// Resolves when the session can no longer reach a hub (`awaitInvalidation`).
 fn ended(access: Arc<access::Access>, session_id: String) -> Invalidation {
     Box::pin(access.invalidated(session_id))
+}
+
+pub(super) async fn workspace_for(shell: &Arc<Shell>, request: &DeviceRequest) -> Option<String> {
+    let thread = request.workspace_thread()?.to_owned();
+    let shell = shell.clone();
+    tokio::task::spawn_blocking(move || workspace_root(&shell, &thread))
+        .await
+        .ok()
+        .flatten()
+}
+
+fn workspace_root(shell: &Shell, thread_id: &str) -> Option<String> {
+    let thread = shell.thread_shell(thread_id).ok()?;
+    if let Some(path) = thread["worktreePath"]
+        .as_str()
+        .filter(|path| !path.is_empty())
+    {
+        return Some(path.to_owned());
+    }
+    let ids = [thread["projectId"].as_str()?.to_owned()];
+    let projects = shell.project_shells(Some(&ids)).ok()?;
+    projects.as_array()?.first()?["workspaceRoot"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The loopback MCP bridge already checked its invocation's per-thread capability.
+pub(super) async fn agent_call(
+    own: &Own,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, crate::bridge::RpcError> {
+    use crate::bridge::RpcError;
+    use serde_json::{Value, json};
+    use tern_server_wire::Answer;
+
+    let invalid = || RpcError::new(RpcError::INVALID_PARAMS, "Invalid MCP device request.");
+    let args = &request["input"];
+    let text = |key: &str, max: usize| {
+        args[key]
+            .as_str()
+            .filter(|text| !text.is_empty() && text.len() <= max)
+            .ok_or_else(invalid)
+    };
+    let failed = |error: Value| {
+        let mut rpc = RpcError::new(
+            RpcError::FAILED,
+            "The device service could not complete the request.",
+        );
+        rpc.data = Some(error);
+        rpc
+    };
+    let devices = &own.devices;
+    let result = match request["operation"].as_str() {
+        Some("state") => Ok(devices.agent_snapshot()),
+        Some("ready") => devices
+            .agent_ready(text("hostId", 128)?)
+            .await
+            .map(Value::from),
+        Some("target") => {
+            let target = devices
+                .agent_target(
+                    text("threadId", 512)?,
+                    text("hostId", 128)?,
+                    text("deviceId", 256)?,
+                )
+                .await
+                .map_err(failed)?;
+            let args = target
+                .args
+                .iter()
+                .map(|arg| arg.to_str().ok_or_else(invalid))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(json!({
+                "agentDeviceId": target.agent_device_id, "session": target.session,
+                "args": args, "installDirectory": target.install_directory,
+            }))
+        }
+        Some("launcher") => devices
+            .agent_launcher(
+                text("threadId", 512)?,
+                text("hostId", 128)?,
+                text("deviceId", 256)?,
+            )
+            .await
+            .map(|path| {
+                path.and_then(|path| path.to_str().map(str::to_owned))
+                    .map(Value::from)
+                    .unwrap_or(Value::Null)
+            }),
+        Some("screenshot") => {
+            devices
+                .agent_screenshot(
+                    text("threadId", 512)?,
+                    text("hostId", 128)?,
+                    text("deviceId", 256)?,
+                )
+                .await
+        }
+        Some("device.list") => {
+            let input =
+                DeviceRequest::decode("device.list", Some(json!({}))).map_err(|_| invalid())?;
+            match devices.call_agent(input, None).await {
+                Answer::Exit(answer) => answer.map(|_| devices.agent_snapshot()),
+                Answer::Defect(_) => return Err(invalid()),
+            }
+        }
+        Some(method @ ("device.open" | "device.close")) => {
+            let input = DeviceRequest::decode(method, Some(args.clone())).map_err(|_| invalid())?;
+            let root = workspace_for(&own.shell, &input).await;
+            match devices.call_agent(input, root.as_deref()).await {
+                Answer::Exit(answer) => answer,
+                Answer::Defect(_) => return Err(invalid()),
+            }
+        }
+        _ => return Err(invalid()),
+    };
+    result.map_err(failed)
 }
 
 #[cfg(test)]

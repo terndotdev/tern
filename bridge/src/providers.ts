@@ -45,7 +45,6 @@ import { makeIsManagedWorktreePath } from "#upstream/apps/server/src/worktreesDi
 import * as UsageLimitSources from "#upstream/apps/server/src/usage/UsageLimitSources.ts";
 
 import { type AskServer, ServerAsk } from "./host.ts";
-import { deviceCalls, deviceStreams } from "./devices.ts";
 import { ErrorCode, RpcError } from "./protocol.ts";
 
 const asks = (ask: AskServer, method: string, params: unknown) =>
@@ -332,7 +331,6 @@ const calls: Record<string, Handler> = {
     withService(BackgroundPolicy.BackgroundPolicy, (policy: BackgroundPolicy.BackgroundPolicy["Service"]) =>
       policy.reportClientActivity(caller.authSessionId, caller.rpcClientId, input),
     ),
-  ...deviceCalls,
 };
 
 export type StreamHandler = (input: any, caller: Caller) => Stream.Stream<unknown, unknown, any>;
@@ -343,7 +341,6 @@ const streams: Record<string, StreamHandler> = {
     Stream.unwrap(auth((service) => Effect.succeed(service.subscribe(input, caller.authSessionId)))),
   "provider.install.subscribe": (input) =>
     Stream.unwrap(installation((service) => Effect.succeed(service.subscribe(input)))),
-  ...deviceStreams,
 };
 
 interface RpcSchemas {

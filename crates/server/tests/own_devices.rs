@@ -1,4 +1,4 @@
-//! Own mode's bridge and Rust device paths against upstream, with devices turned off so neither side
+//! Own mode's native device service against upstream, with devices turned off so neither side
 //! installs a tool, starts a hub or reaches a simulator: the `device.*` answers and the device
 //! state stream, a settings write through `device.configure`, the hub proxy's refusals and its
 //! answer while no hub runs, and an archive whose cleanup releases the thread's devices.
@@ -19,8 +19,6 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use tern_server::bridge;
-use tern_server::own;
 
 use harness::*;
 
@@ -40,21 +38,6 @@ fn pinned_home(home: &Path, path: &str) {
     for profile in PROFILES {
         std::fs::write(home.join(profile), format!("export PATH='{path}'\n")).unwrap();
     }
-}
-
-fn bridge_command(node: &Path, checkout: &Path, scratch: &Path) -> bridge::Command {
-    let home = scratch.join("bridge-home");
-    let tmp = scratch.join("bridge-tmp");
-    std::fs::create_dir_all(&tmp).unwrap();
-    let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
-    pinned_home(&home, &path);
-    let mut command = own::source_bridge(node, checkout)
-        .env("HOME", &home)
-        .env("PATH", path)
-        .env("SHELL", "/bin/zsh")
-        .env("TMPDIR", &tmp);
-    command.clear_env = true;
-    command
 }
 
 /// The device calls, in order. None turns devices on.
@@ -178,16 +161,6 @@ async fn cleanup_effects(db: &Path) -> Vec<(String, String)> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs an installed upstream checkout and Node"]
 async fn differential() {
-    compare(false).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an installed upstream checkout and Node"]
-async fn differential_rust() {
-    compare(true).await;
-}
-
-async fn compare(rust_devices: bool) {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "warn".to_owned()))
         .with_writer(std::io::stderr)
@@ -229,13 +202,7 @@ async fn compare(rust_devices: bool) {
     if let Some(settings) = settings_text(&upstream.base_dir) {
         std::fs::write(own_base.join("userdata/settings.json"), settings).unwrap();
     }
-    let (own, own_address) = start_own(&own_base).await;
-    if rust_devices {
-        own.turns.attach_device_service(std::sync::Arc::new(
-            tern_server_devices::DeviceService::local(own.settings.clone(), &own_base, &own_base),
-        ));
-    }
-    own.attach_bridge(bridge_command(&node, &checkout, &scratch));
+    let (_own, own_address) = start_own(&own_base).await;
     let own_port: u16 = own_address
         .trim_start_matches("ws://127.0.0.1:")
         .split('/')
