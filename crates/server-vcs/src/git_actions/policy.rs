@@ -17,16 +17,17 @@ pub(super) async fn writing_policy(actions: &GitActions, cwd: &str, writer: &Wri
         Some("conventional_commits") => json!({
             "kind": "conventional_commits",
             "commitInstructions": "Use Conventional Commits when generating commit subjects. Prefer the narrowest accurate type and include a scope only when it is obvious from the diff. Start the description after the colon with a lowercase word, never a proper noun or acronym, because commitlint rejects a capitalized description.",
+            "changeRequestInstructions": "Keep the change request title concise. When the listed commits use Conventional Commits, write the title as a Conventional Commit subject too, for example 'feat(web): add a recorder', with the narrowest accurate type, a scope only when obvious, and a lowercase description. Otherwise do not force Conventional Commit syntax into the title.",
             "inferRepositoryConventions": false,
         }),
         Some("custom") => json!({
             "kind": "custom",
             "commitInstructions": style["customInstructions"].as_str().unwrap_or_default(),
+            "changeRequestInstructions": style["customInstructions"].as_str().unwrap_or_default(),
             "inferRepositoryConventions": false,
         }),
         _ => {
-            let mut instructions =
-                "Follow the repository's established commit message style when examples are available.".to_owned();
+            let mut instructions = String::new();
             if let Ok(log) = actions
                 .git(
                     "GitManager.readRecentCommitSubjects",
@@ -85,7 +86,8 @@ pub(super) async fn writing_policy(actions: &GitActions, cwd: &str, writer: &Wri
             }
             json!({
                 "kind": "repo_conventions",
-                "commitInstructions": instructions,
+                "commitInstructions": format!("Follow the repository's established commit message style when examples are available.{instructions}"),
+                "changeRequestInstructions": format!("Follow the repository's established change request title and body style when examples are available.{instructions}"),
                 "inferRepositoryConventions": true,
             })
         }

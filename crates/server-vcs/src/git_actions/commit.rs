@@ -32,29 +32,9 @@ impl GitActions {
     pub(super) async fn run_commit(
         &self,
         request: &Request<'_>,
-        writer: Writer<'_>,
+        writer: &Writer<'_>,
         progress: &mut Progress<'_, impl FnMut(Value) + Send>,
     ) -> Result<Value> {
-        let mut root = command(
-            "GitVcsDriver.repositoryRoot",
-            request.cwd,
-            &["rev-parse", "--show-toplevel"],
-        );
-        root.allow_non_zero_exit = true;
-        let root = self.run_git(root).await?;
-        let top = if root.exit_code == 0 {
-            wire::js_trim(&root.stdout)
-        } else {
-            request.cwd
-        };
-        let _checkout = self.checkout(top).await;
-        let phases = if request.feature_branch {
-            vec!["branch", "commit"]
-        } else {
-            vec!["commit"]
-        };
-        progress.event(json!({"kind": "action_started", "phases": phases}));
-
         let stage = Stage::new(self, request).await;
         let mut message = request.message.map(Message::custom);
 
@@ -135,7 +115,7 @@ impl GitActions {
     async fn generate_message(
         &self,
         request: &Request<'_>,
-        writer: Writer<'_>,
+        writer: &Writer<'_>,
         context: Context,
     ) -> Result<Message> {
         let mut input = command(
@@ -146,7 +126,7 @@ impl GitActions {
         input.allow_non_zero_exit = true;
         let branch = self.run_git(input).await?;
         let branch = (branch.exit_code == 0).then(|| wire::js_trim(&branch.stdout));
-        let policy = writing_policy(self, request.cwd, &writer).await;
+        let policy = writing_policy(self, request.cwd, writer).await;
         let conventional = policy["kind"] == "conventional_commits";
         let mut input = json!({
             "cwd": request.cwd,
@@ -283,7 +263,7 @@ fn conventional_subject(subject: &str) -> String {
     rewritten
 }
 
-fn prompt_context(text: String, size: usize) -> String {
+pub(super) fn prompt_context(text: String, size: usize) -> String {
     let clipped = limit(&text, size);
     if clipped.len() == text.len() {
         text
@@ -292,7 +272,7 @@ fn prompt_context(text: String, size: usize) -> String {
     }
 }
 
-fn result(commit: Option<(&str, &str)>, branch: Option<&str>) -> Value {
+pub(super) fn result(commit: Option<(&str, &str)>, branch: Option<&str>) -> Value {
     let (commit, toast) = match commit {
         Some((sha, subject)) => {
             let description = limit(subject, 72);

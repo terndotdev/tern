@@ -231,7 +231,11 @@ impl Vcs {
 
     /// The native path handles a request only when all its phases have moved.
     pub fn runs_git_action(&self, payload: &Value) -> bool {
-        self.git_actions.get().is_some() && payload["action"] == "commit"
+        self.git_actions.get().is_some()
+            && matches!(
+                payload["action"].as_str(),
+                Some("commit" | "push" | "commit_push" | "create_pr" | "commit_push_pr")
+            )
     }
 
     pub async fn run_git_action(
@@ -241,8 +245,17 @@ impl Vcs {
         emit: impl FnMut(Value) + Send,
     ) -> Answer {
         match self.git_actions.get() {
-            Some(actions) if payload["action"] == "commit" => {
-                actions.commit(payload, writer, emit).await
+            Some(actions) if self.runs_git_action(payload) => {
+                let answer = actions
+                    .run(payload, writer, &self.source_control, emit)
+                    .await;
+                if let Some(cwd) = payload["cwd"]
+                    .as_str()
+                    .filter(|_| !matches!(answer, Answer::Defect(_)))
+                {
+                    self.after_checkout(wire::js_trim(cwd));
+                }
+                answer
             }
             _ => defect("git.runStackedAction"),
         }

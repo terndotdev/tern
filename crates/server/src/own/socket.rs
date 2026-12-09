@@ -15,15 +15,15 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use jiff::Timestamp;
-use serde_json::Value;
 use serde_json::value::RawValue;
+use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tokio::task::AbortHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Outcome, Own, config, providers, reads, scopes, shell, terminals, threads};
+use super::{Outcome, Own, config, providers, reads, scopes, shell, terminals, threads, turns};
 use crate::auth::Verified;
 use crate::envelope::{self, RequestKey};
 use crate::orchestration::shell::stream;
@@ -751,6 +751,16 @@ async fn stream_git_action(
     let run = async move {
         let own = &socket.own;
         let settings = own.settings.current();
+        let pr_thread = matches!(
+            input["action"].as_str(),
+            Some("create_pr" | "commit_push_pr")
+        )
+        .then(|| {
+            input["threadId"]
+                .as_str()
+                .map(tern_server_files::wire::js_trim)
+        })
+        .flatten();
         let project = if settings["projectSettingsOverrides"]
             .as_object()
             .is_some_and(|projects| !projects.is_empty())
@@ -778,18 +788,53 @@ async fn stream_git_action(
         } else {
             None
         };
+        let pull_context = if let Some(thread) = pr_thread {
+            let (db, thread, settings) = (own.db.clone(), thread.to_owned(), settings.clone());
+            tokio::task::spawn_blocking(move || turns::pull_context(&db, &thread, &settings))
+                .await
+                .unwrap_or_default()
+        } else {
+            Value::Null
+        };
         let writer = tern_server_vcs::GitActionWriter {
             text: own.threads.text_generation(),
             bridge: own.turns.as_ref(),
             settings: &settings,
             project_id: project.as_deref(),
+            pull_context: &pull_context,
         };
+        let mut pull_url = None;
         let answer = own
             .vcs
             .run_git_action(input, writer, |item| {
+                if item["kind"] == "action_finished" {
+                    pull_url = item["result"]["pr"]["url"].as_str().map(str::to_owned);
+                }
                 let _ = send.send(providers::StreamEvent::Item(item));
             })
             .await;
+        if let (Some(thread), Some(url)) = (pr_thread, pull_url)
+            && let Some((key, _)) =
+                tern_server_vcs::pull_requests::shell::parse_pull_request_url(&url)
+        {
+            let command = json!({
+                "type": "thread.pull-request.link",
+                "commandId": format!("server:pr-created-link:{}", uuid::Uuid::new_v4()),
+                "threadId": thread,
+                "host": key.host,
+                "repository": key.repository,
+                "number": key.number,
+                "url": url,
+                "source": "created",
+            });
+            if let Err(error) = own
+                .threads
+                .link_pull_request(&own.source_control, &command)
+                .await
+            {
+                tracing::warn!(thread, %error, "linking the pull request from a Git action failed");
+            }
+        }
         let _ = send.send(providers::StreamEvent::End(answer));
     };
     tokio::join!(run, stream_events(socket, id, &mut events, acks));

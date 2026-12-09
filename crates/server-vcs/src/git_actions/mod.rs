@@ -2,6 +2,8 @@
 
 mod commit;
 mod policy;
+mod pull;
+mod push;
 mod staging;
 
 use std::collections::HashMap;
@@ -27,6 +29,7 @@ pub(crate) struct GitActions {
 }
 
 struct Request<'a> {
+    action: &'a str,
     action_id: &'a str,
     cwd: &'a str,
     message: Option<&'a str>,
@@ -66,6 +69,7 @@ impl<'a> Request<'a> {
         fields.optional_trimmed_non_empty("projectId")?;
         Some(Self {
             cwd,
+            action: fields.string("action")?,
             action_id: fields.trimmed_non_empty("actionId")?,
             message,
             feature_branch: fields.optional_boolean("featureBranch")?.unwrap_or(false),
@@ -79,6 +83,7 @@ pub struct Writer<'a> {
     pub bridge: &'a dyn Bridge,
     pub settings: &'a Value,
     pub project_id: Option<&'a str>,
+    pub pull_context: &'a Value,
 }
 
 struct Progress<'a, F> {
@@ -93,7 +98,7 @@ impl<F: FnMut(Value)> Progress<'_, F> {
         let mut event = json!({
             "actionId": self.request.action_id,
             "cwd": self.request.cwd,
-            "action": "commit",
+            "action": self.request.action,
         });
         event
             .as_object_mut()
@@ -137,6 +142,14 @@ impl Failure {
         }
     }
 
+    fn manager(operation: &str, cwd: &str, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        Self {
+            message: format!("Git manager failed in {operation}: {detail}"),
+            data: json!({"_tag": "GitManagerError", "operation": operation, "cwd": cwd, "detail": detail}),
+        }
+    }
+
     fn command(operation: &str, cwd: &str, argument_count: usize, out: &VcsOutput) -> Self {
         let detail = [wire::js_trim(&out.stderr), wire::js_trim(&out.stdout)]
             .into_iter()
@@ -161,10 +174,11 @@ impl Failure {
 }
 
 impl GitActions {
-    pub(crate) async fn commit<F: FnMut(Value) + Send>(
+    pub(crate) async fn run<F: FnMut(Value) + Send>(
         &self,
         payload: &Value,
         writer: Writer<'_>,
+        source_control: &crate::source_control::SourceControl,
         emit: F,
     ) -> Answer {
         let Some(request) = Request::read(payload) else {
@@ -176,7 +190,24 @@ impl GitActions {
             phase: None,
             branch: None,
         };
-        match self.run_commit(&request, writer, &mut progress).await {
+        let cwd = request.cwd;
+        let Some(top) = self.read(cwd, &["rev-parse", "--show-toplevel"]).await else {
+            return Answer::Exit(Err(json!({
+                "_tag": "GitManagerError",
+                "operation": "GitWorkflowService.runStackedAction",
+                "cwd": cwd,
+                "detail": "Failed to resolve the VCS driver for this Git workflow.",
+                "cause": {
+                    "name": "VcsUnsupportedOperationError",
+                    "message": format!("VCS operation is unsupported for unknown in VcsDriverRegistry.resolve: No supported VCS repository was detected at {cwd}."),
+                },
+            })));
+        };
+        let _checkout = self.checkout(&top).await;
+        match self
+            .run_stacked(&request, &writer, source_control, &mut progress)
+            .await
+        {
             Ok(result) => {
                 progress.event(json!({"kind": "action_finished", "result": result}));
                 Answer::Exit(Ok(Value::Null))
@@ -194,6 +225,171 @@ impl GitActions {
                 Answer::Exit(Err(error.data))
             }
         }
+    }
+
+    async fn run_stacked(
+        &self,
+        request: &Request<'_>,
+        writer: &Writer<'_>,
+        source_control: &crate::source_control::SourceControl,
+        progress: &mut Progress<'_, impl FnMut(Value) + Send>,
+    ) -> Result<Value> {
+        let cwd = request.cwd;
+        let wants_commit = matches!(request.action, "commit" | "commit_push" | "commit_push_pr");
+        let wants_pr = matches!(request.action, "create_pr" | "commit_push_pr");
+        if request.feature_branch && !wants_commit {
+            return Err(Failure::manager(
+                "runStackedAction",
+                cwd,
+                "Feature-branch checkout is only supported for commit actions.",
+            ));
+        }
+        let branch = if request.action != "commit" && !request.feature_branch {
+            self.current_branch(cwd).await
+        } else {
+            None
+        };
+        let target = match branch.as_deref() {
+            Some(branch) => self.destination(cwd, branch).await,
+            None => None,
+        };
+        let wants_push = match request.action {
+            "push" | "commit_push" | "commit_push_pr" => true,
+            "create_pr" => match &target {
+                Some(target) => self.needs_push(cwd, target).await,
+                None => true,
+            },
+            _ => false,
+        };
+        let phases: Vec<_> = [
+            (request.feature_branch, "branch"),
+            (wants_commit, "commit"),
+            (wants_push, "push"),
+            (wants_pr, "pr"),
+        ]
+        .into_iter()
+        .filter_map(|(enabled, phase)| enabled.then_some(phase))
+        .collect();
+        progress.event(json!({"kind": "action_started", "phases": phases}));
+        if request.action != "commit" && !request.feature_branch && branch.is_none() {
+            let detail = if wants_push {
+                "Cannot push from detached HEAD."
+            } else {
+                "Cannot create a pull request from detached HEAD."
+            };
+            return Err(Failure::manager("runStackedAction", cwd, detail));
+        }
+        let mut plan = None;
+        if wants_pr && let Some(branch) = branch.as_deref() {
+            let target = target.as_ref().ok_or_else(|| {
+                Failure::manager(
+                    "runStackedAction",
+                    cwd,
+                    "Cannot create a pull request without a GitHub remote.",
+                )
+            })?;
+            let pull = self.pull_plan(source_control, cwd, branch, target).await?;
+            if pull.base == target.branch
+                && !pull.writer.cross_repository()
+                && !matches!(pull.writer.existing().await, Ok(Some(_)))
+            {
+                return Err(Failure::manager(
+                    "runStackedAction",
+                    cwd,
+                    format!(
+                        "{} is the base branch. Check out a feature branch to create a PR.",
+                        pull.base
+                    ),
+                ));
+            }
+            plan = Some(pull);
+        }
+
+        let mut result = if wants_commit {
+            self.run_commit(request, writer, progress).await?
+        } else {
+            let mut result = commit::result(None, None);
+            result["commit"]["status"] = json!("skipped_not_requested");
+            result
+        };
+        result["action"] = json!(request.action);
+        if wants_push || wants_pr {
+            let branch = progress
+                .branch
+                .as_deref()
+                .or(branch.as_deref())
+                .ok_or_else(|| {
+                    Failure::manager("runStackedAction", cwd, "Cannot push from detached HEAD.")
+                })?;
+            if wants_pr && plan.is_none() {
+                let target = self.destination(cwd, branch).await.ok_or_else(|| {
+                    Failure::manager(
+                        "runStackedAction",
+                        cwd,
+                        "Cannot create a pull request without a GitHub remote.",
+                    )
+                })?;
+                plan = Some(self.pull_plan(source_control, cwd, branch, &target).await?);
+            }
+            if wants_push {
+                let branch = branch.to_owned();
+                progress.phase("push", "Pushing...");
+                result["push"] = self.push(cwd, &branch).await?;
+                result["toast"] = self.push_toast(cwd, &branch, &result).await;
+                if !wants_pr
+                    && result["push"]["status"] == "pushed"
+                    && !request.feature_branch
+                    && result["toast"]["cta"]["kind"] == "run_action"
+                    && let Some(target) = self.destination(cwd, &branch).await
+                    && let Ok(pull) = source_control
+                        .pull_writer(cwd, &target.remote, &target.branch)
+                        .await
+                    && let Ok(Some(pr)) = pull.existing().await
+                {
+                    result["toast"]["cta"] =
+                        json!({"kind": "open_pr", "label": "View PR", "url": pr["url"]});
+                }
+            }
+            if let Some(plan) = plan {
+                result["pr"] = self.open_pull(cwd, plan, writer, progress).await?;
+                result["toast"] = pull::pull_toast(&result["pr"]);
+            }
+        }
+        Ok(result)
+    }
+
+    async fn pull_plan(
+        &self,
+        source_control: &crate::source_control::SourceControl,
+        cwd: &str,
+        branch: &str,
+        target: &push::Destination,
+    ) -> Result<pull::PullPlan> {
+        let pull = source_control
+            .pull_writer(cwd, &target.remote, &target.branch)
+            .await
+            .map_err(|error| Failure::manager("runPrStep", cwd, error.to_string()))?;
+        Ok(self.plan_pull(cwd, branch, pull).await)
+    }
+
+    async fn read(&self, cwd: &str, args: &[&str]) -> Option<String> {
+        let output = self
+            .git("GitVcsDriver.readActionContext", cwd, args)
+            .await
+            .ok()?;
+        let output = wire::js_trim(&output.stdout);
+        (!output.is_empty()).then(|| output.to_owned())
+    }
+
+    async fn current_branch(&self, cwd: &str) -> Option<String> {
+        self.read(cwd, &["symbolic-ref", "--quiet", "HEAD"])
+            .await?
+            .strip_prefix("refs/heads/")
+            .map(str::to_owned)
+    }
+
+    async fn config(&self, cwd: &str, key: &str) -> Option<String> {
+        self.read(cwd, &["config", "--get", key]).await
     }
 
     async fn checkout(&self, top: &str) -> tokio::sync::OwnedMutexGuard<()> {

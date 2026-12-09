@@ -54,10 +54,10 @@ struct LastStatus {
     pr: Value,
 }
 
-struct Remote {
-    name: String,
+pub(super) struct Remote {
+    pub(super) name: String,
     url: String,
-    repository: Repository,
+    pub(super) repository: Repository,
 }
 
 impl Remote {
@@ -136,7 +136,7 @@ impl Reads {
         String::from_utf8(output).ok()
     }
 
-    async fn remotes(&self, cwd: &str) -> Vec<Remote> {
+    pub(super) async fn remotes(&self, cwd: &str) -> Vec<Remote> {
         let (remotes, config) = tokio::join!(
             self.git(cwd, &["remote", "-v"]),
             self.git(cwd, &["config", "--get-regexp", r"^remote\..*\.url$"]),
@@ -146,7 +146,7 @@ impl Reads {
         })
     }
 
-    async fn target(&self, cwd: &str, remotes: &[Remote]) -> Option<Repository> {
+    pub(super) async fn target(&self, cwd: &str, remotes: &[Remote]) -> Option<Repository> {
         // gh's marked default wins, followed by upstream/github/origin.
         let preferred = remotes
             .iter()
@@ -374,7 +374,7 @@ impl Repository {
                     .is_some_and(|name| name.eq_ignore_ascii_case(&self.owner)))
     }
 
-    fn parse(remote: &str) -> Option<Self> {
+    pub(super) fn parse(remote: &str) -> Option<Self> {
         if !matches!(recognize_remote(remote), Some("github" | "unknown")) {
             return None;
         }

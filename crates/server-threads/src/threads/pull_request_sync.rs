@@ -817,7 +817,7 @@ impl Threads {
 
     /// `thread.pull-request.link`, decided with the bridge's source control definitions as the
     /// agents' link is (`pull_requests`).
-    pub(crate) async fn link_pull_request(
+    pub async fn link_pull_request(
         self: &Arc<Self>,
         source_control: &Arc<SourceControl>,
         command: &Value,

@@ -1,4 +1,4 @@
-//! GitHub's read transport. Credentials and API endpoints come from the same
+//! GitHub's API transport. Credentials and API endpoints come from the same
 //! validated forge host. A request does not follow redirects.
 
 mod credentials;
@@ -125,6 +125,16 @@ impl Client {
             return Err(Error::InvalidRequest);
         }
         self.request(host, Api::Rest(path), Method::GET, None).await
+    }
+
+    pub(super) async fn post(
+        &self,
+        host: &Host,
+        path: &str,
+        body: Value,
+    ) -> Result<Response, Error> {
+        self.request(host, Api::Rest(path), Method::POST, Some(body))
+            .await
     }
 
     pub async fn graphql(
