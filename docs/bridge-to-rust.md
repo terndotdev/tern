@@ -113,7 +113,6 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 | 18i | about 12,000 | 6 | The service, its state stream and `devices.closeThread`; the hub proxy; iOS (`xcrun simctl`); Android (`adb`, `emulator`); SSH; Simlock, EAS and `agent-device`, with the switch |
 | 18j | about 10,000 | 5 to 6 | The `/mcp` server and sessions; one per toolkit (thread, orchestrator, project, pull requests, device); the switch |
 | 18k | about 20,000 | 10 to 12 | Connection and handshake; the content and tool call mapping; sessions and turns; runtime requests and elicitations; rollback and fork; the MCP stdio bridge; the registry agents; Grok; Kiro and Fx; Antigravity's driver, then its installation and usage; the switch |
-| Recorded sessions | 4,000 to 5,000 | 2 | The recorder (`tern-server record`, the command log, the executables the bridge is given); the replay agents, `own_recorded` and its report |
 | 18l | 15,000 to 20,000 | 8 to 10 | The codec client and fake `codex`; sessions and threads; turn items in two parts; approvals; steering and interrupts; rollback, fork and compaction; usage limits; status, installation and the token broker; the switch |
 | 18n | 15,000 to 20,000 | 8 to 10 | The Node pipe; sessions; messages in two parts; tools and `canUseTool`; elicitations and hooks; subagents, background tasks and plans; resume, fork and rollback; compaction, MCP sign-in and model changes; the switch, with upstream's adapter kept behind a setting |
 | 18o | 8,000 to 10,000 | 4 to 5 | Status and the list; models and the manifest; usage limits; sign-in; installation and the background policy, with the switch |
@@ -225,23 +224,22 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	18k-27 (2026-12-08): the Antigravity flavor, dormant behind `TERN_RUST_ADAPTERS=antigravity`: the runtime takes the options a driver sets (`sessionMeta`, a stdout line filter, a stderr handler that fails a start the agent needs a sign-in for, the session update transform, `setMode` and the step before a prompt), the adapter picks a flavor per instance, and `Antigravity` wires the ported hooks with its read repair, plans and served reads under one lock. An instance in tern's existing mode runs the user's own `agy acp` with its environment and reads `antigravity-cli`; a managed instance stays on the bridge until the switch adds `antigravity.prepareSpawn`.
 
 	18k-28 (2026-12-08): the switch, protocol 22. The Rust ACP adapter takes the `acpRegistry` and `antigravity` rows with no opt-in, and `TERN_RUST_ADAPTERS` names no adapter until 18l. Managed Antigravity instances run on it too: the bridge prepares their spawn under the sign-in gate and the installation lease (`antigravity.prepareSpawn`, released with `antigravity.release`), checks the version the agent reports (`antigravity.checkVersion`), gives the catalog's default model (`antigravity.defaultModel`) and hears the sessions start, report their options and commands, and need a sign-in; its sign-in stops the agents it lent with `antigravity.stopProcess`. The bridge reaches these steps by standing in for the driver's adapter and runtime, so upstream's driver runs unchanged. Its Antigravity session path goes, with the local mode's adapter and prompt outcome check. The registry agents and the agents upstream gives a flavor (Grok, Kiro, Fx among them) stay on the bridge's `acpRegistry` adapter until 18p, and Antigravity's provider status, sign-in, installation, usage and text generation until 18o.
-12. **Recorded sessions** come before the 18l switch. tern records the provider sessions the user really runs and replays them against upstream and own mode, as [Recorded sessions](#recorded-sessions) sets out. They touch `tern-server` and the harnesses, not `tern-server-codex`, so they run beside 18l's slices.
-13. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
+12. **18l. Codex** goes to `tern-server-codex` (17b, folded in), in these parts, each one or more PRs as the table above splits them:
 	- the JSON-RPC client on `tern-server-bridge`'s codec, with a fake `codex`;
 	- sessions, threads and turns;
 	- runtime requests, steering and interrupts;
 	- rollback, fork, compaction and usage limits;
-	- the registry row switches, once the recorded Codex sessions replay with no difference.
+	- the registry row switches.
 
 	Only the app-server methods the adapter calls are typed, by hand with `serde`, not the 56,590-line generated schema. The driver's status, usage reader, installation (1,062), managed token broker and Codex text generation come with it.
-14. **18m. The other providers: none.** The user dropped Cursor, Muse, Pi and OpenCode. They keep running on upstream's adapters until 18p removes them with the rest of upstream, and nothing is ported for them.
-15. **18n. The Claude adapter.** A new `bridge/` program that tern writes on the SDK, with the protocol above, and `tern-server-claude` for the mapping, in these parts, each one or more PRs as the table above splits them:
+13. **18m. The other providers: none.** The user dropped Cursor, Muse, Pi and OpenCode. They keep running on upstream's adapters until 18p removes them with the rest of upstream, and nothing is ported for them.
+14. **18n. The Claude adapter.** A new `bridge/` program that tern writes on the SDK, with the protocol above, and `tern-server-claude` for the mapping, in these parts, each one or more PRs as the table above splits them:
 	- the Node pipe with sessions, turns and messages;
 	- tools, runtime requests (`canUseTool`, elicitations), the hooks, subagents, background tasks and plans;
 	- resume, fork and rollback through the session files, compaction, MCP sign-in and model changes;
-	- the registry row switches Claude, with upstream's adapter kept behind a setting until a real run holds and the recorded Claude sessions replay with no difference.
-16. **18o. The provider registry and its services** go to `tern-server-providers`: status, models, usage limits with the refresh on a window's reset and on a sign-in change that `server.md` step 7 asks for, sign-in, installation, the background policy and the model manifest. Claude's status comes from `claude.probe`. This goes after every adapter, because upstream's registry builds the drivers and cannot leave the bridge while any driver runs there.
-17. **18p. Upstream leaves the bridge.**
+	- the registry row switches Claude, with upstream's adapter kept behind a setting until a real run holds.
+15. **18o. The provider registry and its services** go to `tern-server-providers`: status, models, usage limits with the refresh on a window's reset and on a sign-in change that `server.md` step 7 asks for, sign-in, installation, the background policy and the model manifest. Claude's status comes from `claude.probe`. This goes after every adapter, because upstream's registry builds the drivers and cannot leave the bridge while any driver runs there.
+16. **18p. Upstream leaves the bridge.**
 	- `bridge/` becomes the Claude adapter alone, with its own `package.json` pinning the SDK and its peers (`@anthropic-ai/sdk`, `@modelcontextprotocol/sdk`, `zod`), and is packed without upstream.
 	- `host.ts`, the settings feed, the secret and credential asks, `dev.mjs` and `TERN_BRIDGE_BASELINE` go.
 	- `bridge/scripts/record-own-baseline.ts`, which reads upstream's code, moves to `scripts/` with the other recorders.
@@ -249,7 +247,7 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	- The Node floor becomes the SDK's `engines` (`>=18.14.0`), and `docs/server.md` changes with it.
 	- Size and memory are measured against the numbers above.
 
-Steps that share a crate are 18c, 18f, 18g and 18h (`tern-server-vcs`), which run in that order and can be stacked. 18b's two halves touch different crates and could split if a thread wants. 18d and 18e do not depend on each other and could run in parallel. 18k and 18l touch different crates and depend only on 18a, which is done. Recorded sessions depend only on the harnesses, and the switches of 18l and 18n wait for them.
+Steps that share a crate are 18c, 18f, 18g and 18h (`tern-server-vcs`), which run in that order and can be stacked. 18b's two halves touch different crates and could split if a thread wants. 18d and 18e do not depend on each other and could run in parallel. 18k and 18l touch different crates and depend only on 18a, which is done. [Recorded sessions](#recorded-sessions) come after tern's first release and hold back no step of 18.
 
 ## How each step is checked
 
@@ -271,46 +269,95 @@ Every step runs `cargo fmt --all`, `cargo clippy --workspace --all-targets --loc
 | 18l | | `own_codex`: a fake `codex app-server` that plays upstream's replay scripts (`packages/effect-codex-app-server/src/replay.ts` format, the scenarios of `CodexAdapterV2.test.ts`), set as the instance's `binaryPath` in both servers | A Codex thread, by the user |
 | 18n | | `own_claude`: a fake Claude Code executable that speaks the stream-json control protocol the SDK uses at the pinned version and plays scripted sessions (from `ClaudeAdapterV2.testkit.ts`), set as `binaryPath` in both servers | A Claude thread, by the user, before the setting's default changes |
 | 18o | | `own_providers`: the provider list, refresh, client activity, sign-in and installation with fake CLIs and a fake package registry | Settings, Providers |
-| Recorded sessions | | `own_recorded`, which replays the user's recorded sessions ([Recorded sessions](#recorded-sessions)) | A day of the user's own work with `TERN_RECORD_SESSIONS=1`, then a replay |
 | 18p | Every `own_*` harness | | `scripts/bundle-macos.sh`, then tern from the bundle: start time, RSS after a turn, bundle size |
 
 ## Recorded sessions
 
-The harnesses compare own mode with upstream only on the scenarios someone wrote down: the Replay agent, the fake CLIs and upstream's testkit scenarios. A port can pass every one of them and still differ on what a real session sends. The user runs tern every day on real Codex, Claude and Antigravity sessions, so those sessions are the input the scripted ones miss. tern records them on this Mac and replays them against upstream and own mode, the two servers the harnesses already compare.
+The harnesses compare own mode with upstream only on the scenarios someone wrote down: the Replay agent, the fake CLIs and upstream's testkit scenarios. A port can pass every one of them and still differ on what a real session sends. The user runs tern every day on real Codex, Claude and Antigravity sessions, so those sessions are the input the scripted ones miss. tern records them on this Mac and replays them against a scratch upstream and own mode, the two servers the harnesses already compare.
 
-**What is recorded.** With `TERN_RECORD_SESSIONS=1` in tern's environment (`open -a tern --env TERN_RECORD_SESSIONS=1`), `tern-server` writes one recording per thread to `~/Library/Application Support/tern/recordings/<thread id>/`:
+This comes after tern's first release. It holds back no switch of step 18: until it lands, the scripted harnesses and the user's own use check the switches, and once it lands, the providers already switched are replayed. It stays useful after 18p, when it checks each new Codex and Claude version against upstream.
 
-- every frame between the server and each provider process the thread starts (Codex's `app-server`, the Claude CLI under the SDK, an ACP agent), in both directions, with the time between them;
-- the commands clients and agent tools sent for the thread (starting it, messages, interrupts, steering, answers to runtime requests, rollback, fork), each placed after the last provider frame before it.
+### What upstream and the recording are for
 
-The frames go through `tern-server record -- <executable> <args>...`, a mode of the same binary that passes stdin, stdout, stderr and the exit status through unchanged and writes a copy. `tern-server` starts the ACP agents through it, and gives the bridge the same wrapper as Codex's and Claude's executable, so one recorder covers every provider whichever side runs its adapter. A run that is not a session (`--version`, `claude -p`, the SDK's probe) passes through without a recording.
+Upstream is the oracle; a recording is only input. The replay agent plays a recording's provider frames to both servers, and the frames each server sends are compared with each other, not with the recording. A recording made after a switch, from the Rust adapter, still serves: where own mode sends what upstream does not, upstream leaves the recording and own mode follows it, and that is a failure.
 
-Each process's frames use upstream's `CodexAppServerReplayTranscript` shape (`expect_outbound`, `emit_inbound` with `afterMs`, `runtime_exit`), which `fixtures/fake-codex.mjs` already plays, with `protocol` naming `codex.app-server`, `claude.stream-json` or `acp`, and the provider's version and `UPSTREAM_REF` in `metadata`. Every field is kept. The workspace root and the provider's home become `$WORKSPACE` and `$CODEX_HOME` (or the provider's own), so a recording replays in any scratch folder.
+Each recording ends with one verdict:
 
-**Privacy.** A recording holds the user's prompts, code and file contents. It stays on this Mac: it is never committed (the repository is public), never sent anywhere and never read by CI. The recorder replaces the per-thread MCP bearer token and every `Authorization` value with a placeholder. The recordings folder can be deleted at any time, and `tern-server` logs its size at start once it passes 1 GB.
+- **Fail.** Up to and at the point where upstream first leaves the recording, own mode sent a frame upstream did not, or the two servers' tables differ there. Own mode following the recording where upstream leaves it is a failure too.
+- **Pass.** Both servers played the whole recording, frame for frame alike, with the same tables.
+- **Partly checked.** Upstream left the recording (its version sends a request the recording never answered), and own mode matched it up to there and left it the same way. What came before counts as checked; the rest does not.
+- **Incomplete.** The recording is marked `partial` (below).
+- **Unsupported.** A scratch server cannot start the instance with a stand-in executable, as a managed Antigravity instance behind its sign-in and installation may not. The report says why.
+- **Harness error.** The harness itself failed, apart from either server.
 
-**When recording fails.** Recording never changes a session. If a write fails (a full disk, a removed folder), the recorder logs it once with the path, stops recording that process and keeps passing frames through. The thread's recording is marked `partial`, and the replay skips it and says why.
+Frames and tables are compared whole. Every difference that is allowed lives in one list of placeholders, each with its reason, and a PR that changes that list says so in its title. The list starts with what the harnesses already replace (times, random ids, the workspace root) and with `own_codex`'s session id: today's bridge opens a Codex session per thread where upstream shares one app-server per instance, a difference that goes when 18l switches.
 
-**Replay.** `own_recorded` is an `#[ignore]` harness that runs only with `TERN_RECORDINGS=<folder>`. For each recording it starts a scratch upstream and own mode as the other harnesses do, sets the provider instance's executable to a replay agent that plays the recording, and sends the recorded commands to both. A command waits until the replay agent has sent the frame recorded before it: a condition, not a sleep. The replay agent:
+### What is recorded
 
-- maps the request ids each server allocates onto the recorded ones, as `fake-codex.mjs` does;
-- compares each frame the server sends with the recorded one, whole, after the placeholders. A difference is a finding, not a stop, while the methods come in the recorded order. When a server sends another method than the recording, the session has diverged, and the replay of that recording ends there with the divergence as its finding.
+Recording is off unless the user turns it on: `TERN_RECORD_SESSIONS=1` in tern's environment (`open -a tern --env TERN_RECORD_SESSIONS=1`) records every project, and a list of project roots instead of `1` records only those.
 
-Then the harness compares the two servers' tables with `dump`, as the others do. What the provider changed on disk is not replayed, so checkpoints and diffs are compared on an unchanged scratch folder; the scripted harnesses keep covering them.
+A recording is one provider process, since a process may serve several threads (upstream's Codex shares one app-server per instance):
 
-**The report groups differences.** One cause shows up in many recordings, so the harness does not stop at the first difference. It writes `target/own-recorded/report.md`, which groups every difference by where it is (a table and column, an event type, or an outbound method and field) and by the server that differs, with a count and the recordings it appears in, largest group first. Groups seen only in recordings made at an older `UPSTREAM_REF` are listed apart. A fix takes a group, not a recording.
+- every frame between the server and the process, in both directions, with the time between them and the threads each frame names;
+- the commands clients and agent tools sent for those threads (starting one, messages, interrupts, steering, answers to runtime requests, rollback, fork), each placed after the last provider frame before it.
 
-**A fixed group leaves a scripted case.** The recordings cannot be committed, so the fix of each group adds a case to the harness of its provider (`own_codex`, `own_claude`, the ACP harnesses) that reproduces the difference without the user's content. CI then keeps it from coming back.
+A replay plays the threads that shared processes together.
 
-**When it runs.** On the user's Mac, by the coordinating thread, since only that Mac has the recordings:
+Frames use upstream's `CodexAppServerReplayTranscript` shape (`expect_outbound`, `emit_inbound` with `afterMs`, `runtime_exit`), which `fixtures/fake-codex.mjs` already plays, with `protocol` naming `codex.app-server`, `claude.stream-json` or `acp`, a format version, and the provider's version and `UPSTREAM_REF` in `metadata`. The workspace root and the provider's home become `$WORKSPACE` and `$CODEX_HOME` (or the provider's own), so a recording replays in any scratch folder.
 
-- before each switch PR of 18l and 18n merges: that provider's recordings replay with no difference, or each group left is written in the PR as a decision that tern differs on purpose;
-- once for Antigravity and the generic ACP path when the replay lands, since 18k switched before it existed;
-- after each baseline bump.
+**How frames are copied.** Where Rust holds the process's pipes (ACP agents, and Codex after 18l), the transport copies each frame in process. Where Node starts the process (Codex until 18l, and the Claude CLI under the SDK for good), `tern-server record -- <executable> <args>...`, a mode of the same binary, stands in as the executable the bridge is given. Both write through the same recording code. The stand-in:
 
-A PR someone else opens gets the group names and counts in a comment, never a recording's content.
+- passes stdin, stdout and stderr on before it copies them, into a bounded queue that a writer drains; when the queue is full, it stops recording that process instead of slowing it;
+- forwards the signals it can catch, and when the provider dies of a signal, dies of the same one, so the adapter reads the same exit;
+- relies on the provider ending at stdin's end if the stand-in is killed with `SIGKILL`, which it cannot forward (macOS has no parent death signal); each provider is checked to do so;
+- leaves a run that is not a session (`--version`, `claude -p`, the SDK's probe) unrecorded.
 
-**Record now.** Until 18l and 18n switch, Codex and Claude run on upstream's adapters in the bridge, so their recordings show what upstream sends, which is what the ports must match. The recorder therefore lands first, and recording starts before those switches. After a switch, recordings come from the Rust adapter, and the replay still compares upstream with own mode on them.
+**Recording changes nothing.** CI runs the harness groups of the recorded providers a second time with recording on, on their scripted stand-ins, and they must give the same frames, tables and exits as without it. Small tests cover what the harnesses never do: `SIGKILL`, stdin's end, a full queue, a failed write.
+
+**When recording fails.** A session never waits on its recording. A failed write (a full disk, a removed folder) is logged once with its path, the recording of that process stops, and the recording is marked `partial`.
+
+**Privacy.** A recording gathers in one place the prompts, code, file contents, tool output and paths of a session. It stays on this Mac: it is never committed (the repository is public), never sent anywhere and never read by CI. The folder is `~/Library/Application Support/tern/recordings` with mode `0700`, and each file `0600`. The recorder replaces the per-thread MCP bearer token, every `Authorization` value and known token shapes with placeholders. Deleting a thread in tern deletes its recordings. The folder has a size cap (2 GB by default); past it, the oldest recordings go first, since a recording is a test asset whatever its age.
+
+### Replay
+
+`own_recorded` is an `#[ignore]` harness that runs only with `TERN_RECORDINGS=<folder>`. For each recording it starts a scratch upstream and own mode as the other harnesses do, sets the provider instance's executable to a replay agent that plays the recording, and sends the recorded commands to both. A command waits until the replay agent has sent the frame recorded before it: a condition, not a sleep. The replay agent maps the request ids each server allocates onto the recorded ones, as `fake-codex.mjs` does.
+
+**Time.** A replay runs fast by default: a frame goes as soon as what it waits on has happened. Most of a session's time is the model writing, so keeping `afterMs` would make a day of recordings a day to replay. A group the report suspects of timing (a timer the server runs, a wake, a reset) is replayed again in real time for the recordings it appears in. Absolute times in the provider's frames (a usage window's reset, a date) move with the replay's start, so a reset that was an hour ahead is still an hour ahead.
+
+**What is on disk.** The provider's changes to files are not replayed at first. That does more than narrow what is checked: a server that reads a file the provider wrote finds it missing, and both servers can take another path than the real session did, agreeing on a failure or differing where the session never would. The report marks recordings in which a server read a file the provider had written. A later PR restores, at each turn's end, the files the turn's checkpoints say it changed; reads in the middle of a turn stay out.
+
+### The report
+
+One cause shows up in many recordings, so the harness does not stop at the first one. It writes `target/own-recorded/report.md`:
+
+- each recording's verdict, and for a failure the first frame or row where the servers part;
+- every difference grouped by where it is (a table and column, an event type, or an outbound method and field) and by the server that differs, with a count and its recordings, largest group first; groups seen only in recordings made at an older `UPSTREAM_REF` are listed apart;
+- what was checked: for each outbound method and event type, how many recordings reached it, and the ones none did.
+
+A group is where to start looking, not a proven single cause. After a fix, every recording is replayed again to see what is left.
+
+**A fixed difference leaves a scripted case.** The recordings cannot be committed, so the fix adds a case to the harness of its provider (`own_codex`, `own_claude`, the ACP harnesses) that reproduces the difference without the user's content. CI then keeps it from coming back.
+
+### When it runs
+
+On the user's Mac, by the coordinating thread, since only that Mac has the recordings:
+
+- once when the replay lands, for every provider already switched;
+- before a switch PR of 18l or 18n that is still open then: at the current `UPSTREAM_REF` and the switch's commit, no failures, a written decision in the PR for each difference tern keeps on purpose, the reason for each recording that could not be checked, and what was checked read against the switch's scope, since a pass on few recordings proves little;
+- after each baseline bump and each provider version the user installs.
+
+A PR someone else opens gets the verdicts, group names and counts in a comment, never a recording's content.
+
+### PRs
+
+Each is a slice under the [size limit](git.md#size), stacked:
+
+| PR | Takes | Expected size |
+| --- | --- | --- |
+| 1 | The recording format; the in-process copy where Rust holds the pipes; the command log; the folder, its modes, the size cap, the placeholders and deleting with a thread | 1,500 to 2,000 |
+| 2 | `tern-server record` for the processes Node starts; its tests; the CI run of the harnesses with recording on | 1,500 to 2,000 |
+| 3 | The replay agents for the three protocols; `own_recorded` with its verdicts, the time shift and the report | 1,500 to 2,000 |
+| 4 | Files at each turn's end from its checkpoints, after the first report | 1,000 to 1,500 |
 
 ## Codex and ACP
 
