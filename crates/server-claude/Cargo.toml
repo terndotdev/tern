@@ -17,6 +17,7 @@ testing = []
 
 [dependencies]
 futures-util.workspace = true
+jiff.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
 tern-server-bridge.workspace = true
@@ -25,6 +26,7 @@ tern-server-provider.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

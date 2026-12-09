@@ -8196,6 +8196,7 @@ name = "tern-server-claude"
 version = "0.0.0"
 dependencies = [
  "futures-util",
+ "jiff",
  "serde",
  "serde_json",
  "tempfile",
@@ -8205,6 +8206,7 @@ dependencies = [
  "tern-server-wire",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

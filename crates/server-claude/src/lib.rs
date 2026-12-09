@@ -2,6 +2,7 @@
 //! `ClaudeAdapterV2.ts` makes of the Claude agent SDK, with the SDK itself in a small Node
 //! program (`bridge/src/claude`) that only runs it.
 //!
+//! - [`adapter`]: the adapter the server's registry runs Claude's instances on.
 //! - [`pipe`]: the SDK as the adapter reaches it, and the Node program behind it.
 //! - [`model`]: the model catalog the adapter reads and a selection compiled into what Claude
 //!   Code runs.
@@ -12,6 +13,7 @@
 //! It lands dormant: once the adapter is in, `tern-server` routes Claude's instances to it only
 //! when `TERN_RUST_ADAPTERS` names `claude`, until the step's switch.
 
+pub mod adapter;
 pub mod model;
 pub mod pipe;
 pub mod query;

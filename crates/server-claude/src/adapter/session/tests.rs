@@ -1,0 +1,218 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use tern_server_provider::AdapterError;
+use tern_server_provider::mcp_sessions::{McpSessions, NoMcpSessions};
+
+use super::Session;
+use crate::adapter::host::ClaudeHost;
+use crate::adapter::instance;
+use crate::adapter::shared::Shared;
+use crate::model::ModelCatalog;
+use crate::pipe::ClaudeSdk;
+use crate::pipe::fake::FakeSdk;
+
+struct Host {
+    home: PathBuf,
+}
+
+impl ClaudeHost for Host {
+    fn instance(&self, _instance_id: &str) -> Option<Value> {
+        None
+    }
+
+    fn environment(&self) -> HashMap<String, String> {
+        HashMap::from([("HOME".to_owned(), self.home.display().to_string())])
+    }
+
+    fn sdk(&self) -> Arc<dyn ClaudeSdk> {
+        Arc::new(FakeSdk::default())
+    }
+
+    fn mcp(&self) -> Arc<dyn McpSessions> {
+        Arc::new(NoMcpSessions)
+    }
+
+    fn model_catalog(&self, _instance_id: &str) -> ModelCatalog {
+        ModelCatalog::default()
+    }
+
+    fn attachments_dir(&self) -> PathBuf {
+        self.home.join("attachments")
+    }
+}
+
+fn session(home: &Path) -> Arc<Session> {
+    let host = Host {
+        home: home.to_owned(),
+    };
+    let entry = json!({ "driver": "claudeAgent", "config": {} });
+    let instance = instance::resolve("claudeAgent", &entry, &host.environment()).unwrap();
+    let (sink, events) = tokio::sync::mpsc::channel(64);
+    std::mem::forget(events);
+    Session::new(
+        Arc::new(instance),
+        json!({
+            "providerSessionId": "provider-session:claude",
+            "threadId": "thread-1",
+            "runtimePolicy": { "cwd": "/work" },
+            "modelSelection": { "instanceId": "claudeAgent", "model": "claude-opus-5-5" },
+        }),
+        Arc::new(host),
+        Arc::new(Shared::default()),
+        sink,
+    )
+}
+
+fn transcript(home: &Path, native_id: &str, lines: &[&str]) {
+    let project = home.join(".claude/projects/-work");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{native_id}.jsonl")), lines.join("\n")).unwrap();
+}
+
+fn failure_tag(error: AdapterError) -> (String, String) {
+    let AdapterError::Failed(failure) = error else {
+        panic!("a failure");
+    };
+    let data = failure.data.unwrap();
+    (
+        data["_tag"].as_str().unwrap().to_owned(),
+        data["cause"]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn a_new_thread_gets_a_fresh_native_session_with_its_title() {
+    let home = tempfile::tempdir().unwrap();
+    let session = session(home.path());
+    let thread = session
+        .ensure_thread(json!({ "threadId": "thread-1", "title": "  Fix the build " }))
+        .await
+        .unwrap();
+    let native = thread["nativeThreadRef"]["nativeId"].as_str().unwrap();
+    assert_eq!(
+        thread["id"],
+        tern_server_provider::ids::provider_thread("claudeAgent", native)
+    );
+    assert_eq!(thread["providerSessionId"], "provider-session:claude");
+    assert_eq!(
+        thread["nativeMetadata"],
+        json!({ "title": "Fix the build" })
+    );
+    assert_eq!(thread["status"], "idle");
+    let other = session
+        .ensure_thread(json!({ "threadId": "thread-1" }))
+        .await
+        .unwrap();
+    assert_ne!(
+        other["nativeThreadRef"]["nativeId"],
+        thread["nativeThreadRef"]["nativeId"]
+    );
+    assert!(other.get("nativeMetadata").is_none());
+}
+
+#[tokio::test]
+async fn only_a_session_whose_transcript_holds_a_conversation_resumes() {
+    let home = tempfile::tempdir().unwrap();
+    let session = session(home.path());
+    let resume = |native: &str, imported: bool| {
+        json!({
+            "providerThread": {
+                "id": format!("provider-thread:claudeAgent:{native}"),
+                "nativeThreadRef": { "driver": "claudeAgent", "nativeId": native, "strength": "strong" },
+                "status": "running",
+                "nativeMetadata": { "title": "Recorded" },
+            },
+            "importedNativeSession": imported,
+        })
+    };
+
+    transcript(
+        home.path(),
+        "talked",
+        &[r#"{"type":"summary"}"#, r#"{"type":"user"}"#],
+    );
+    let thread = session
+        .resume_thread(resume("talked", false))
+        .await
+        .unwrap();
+    assert_eq!(thread["status"], "idle");
+    assert_eq!(thread["providerSessionId"], "provider-session:claude");
+    assert_eq!(thread["nativeMetadata"]["title"], "Recorded");
+    assert!(session.lock().opened_native_threads.contains("talked"));
+
+    transcript(home.path(), "empty", &[r#"{"type":"summary"}"#, "not json"]);
+    let (tag, detail) = failure_tag(
+        session
+            .resume_thread(resume("empty", false))
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(tag, "ProviderAdapterResumeThreadError");
+    assert_eq!(
+        detail,
+        "Claude session empty has no conversation to resume."
+    );
+
+    // A missing session resumes through the CLI, unless it was imported.
+    assert!(
+        session
+            .resume_thread(resume("never-saved", false))
+            .await
+            .is_ok()
+    );
+    assert!(!session.lock().opened_native_threads.contains("never-saved"));
+    assert!(
+        session
+            .resume_thread(resume("never-saved", true))
+            .await
+            .is_err()
+    );
+
+    session
+        .lock()
+        .missing_native_threads
+        .insert("gone".to_owned());
+    let (_, detail) = failure_tag(
+        session
+            .resume_thread(resume("gone", false))
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(detail, "Claude Code has no conversation gone to resume.");
+}
+
+#[tokio::test]
+async fn the_context_window_falls_back_to_what_results_reported() {
+    let home = tempfile::tempdir().unwrap();
+    let session = session(home.path());
+    let selection = json!({ "instanceId": "claudeAgent", "model": "claude-opus-5-5" });
+    assert_eq!(session.context_window(&selection), None);
+    session
+        .shared
+        .lock()
+        .reported_context_windows
+        .insert("claude-opus-5-5".into(), 200_000.0);
+    assert_eq!(session.context_window(&selection), Some(200_000.0));
+}
+
+#[tokio::test]
+async fn a_snapshot_is_refused_as_upstream_refuses_it() {
+    let home = tempfile::tempdir().unwrap();
+    let session = session(home.path());
+    let error = session.read_thread_snapshot(&json!({ "providerThread": { "id": "pt" } }));
+    let AdapterError::Failed(failure) = error else {
+        panic!("a failure");
+    };
+    let data = failure.data.unwrap();
+    assert_eq!(data["_tag"], "ProviderAdapterReadThreadSnapshotError");
+    assert_eq!(
+        data["cause"],
+        "Claude V2 adapter does not implement snapshots."
+    );
+}
