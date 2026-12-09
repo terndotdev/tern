@@ -9,6 +9,13 @@
 //! merged, with `sidebarAutoSettleOnMerge`) since the user last wrote, and a delegated thread
 //! once its work is done. A terminal still running a program keeps its thread open.
 //!
+//! Where tern settles fewer threads than upstream: a pull request that merged or closed settles
+//! its thread only when the agent left no background work running and took at most one turn
+//! after it, the turn that reacts to it. Settling ends the session, so a test run or a build
+//! the agent started for its next pull request would die with it, and an agent that kept
+//! working after the merge is on to the next piece of work, not done. Such a thread settles by
+//! inactivity instead, which still ends a dev server left running for days.
+//!
 //! What it leaves out: the host lookups upstream makes for a thread with a branch and no stored
 //! link (`git.branchPullRequest`, `pullRequests.summary`), so such a thread settles only by
 //! inactivity, and one that `sidebarAutoSettleKeepPullRequests` would keep for an open pull
@@ -52,10 +59,16 @@ static CANDIDATES: LazyLock<String> = LazyLock::new(|| {
     let idle_compaction = is_idle_compaction_message("message");
     let silent_latest = is_silent_shell_run("latest");
     let silent_later = is_silent_shell_run("later");
+    let silent_previous = is_silent_shell_run("previous");
     format!(
         "SELECT t.thread_id, t.payload_json,
           r.run_id, r.status, r.requested_at, json_extract(r.payload_json, '$.startedAt'),
           r.completed_at,
+          (
+            SELECT previous.requested_at FROM orchestration_v2_projection_runs previous
+            WHERE previous.thread_id = t.thread_id AND NOT {silent_previous}
+            ORDER BY previous.ordinal DESC, previous.run_id DESC LIMIT 1 OFFSET 1
+          ),
           (
             SELECT message.updated_at FROM orchestration_v2_projection_messages message
             WHERE message.thread_id = t.thread_id AND message.role = 'user'
@@ -162,6 +175,8 @@ pub struct Candidate {
     pub latest_run_requested_at: Option<i64>,
     pub latest_run_started_at: Option<i64>,
     pub latest_run_completed_at: Option<i64>,
+    /// When the run before the latest was requested, of the runs the latest is read from.
+    pub previous_run_requested_at: Option<i64>,
     pub latest_user_message_at: Option<i64>,
     pub latest_resuming_message_at: Option<i64>,
 }
@@ -415,7 +430,9 @@ pub fn is_candidate(candidate: &Candidate, now: i64) -> bool {
     !queued_turn_start(candidate, now) && !snoozed(candidate, now)
 }
 
-/// `pullRequestSettles`.
+/// `pullRequestSettles`, and, past upstream's check, only when the agent did not go on working
+/// after the pull request merged or closed: two runs requested since then are the turn that
+/// reacted to it (a watch's wake, a monitor's notice) and one more.
 fn pull_request_settles(candidate: &Candidate, pull_request: &PullRequest, on_merge: bool) -> bool {
     let terminal_at = match pull_request.state.as_str() {
         "closed" => &pull_request.closed_at,
@@ -432,7 +449,10 @@ fn pull_request_settles(candidate: &Candidate, pull_request: &PullRequest, on_me
     .into_iter()
     .flatten()
     .max();
-    anchor.is_some_and(|anchor| terminal_at >= anchor)
+    let followed_up = candidate
+        .previous_run_requested_at
+        .is_some_and(|previous| previous > terminal_at);
+    anchor.is_some_and(|anchor| terminal_at >= anchor) && !followed_up
 }
 
 /// `resolveAutoSettlementAt` without a host lookup: when the thread settles, or `None`.
@@ -471,7 +491,12 @@ pub fn settled_at(candidate: &Candidate, rules: &Rules, now: i64) -> Option<i64>
         return None;
     }
     let activity_at = candidate.activity_at();
+    // `is_candidate` lets commands and monitors the agent does not await go, so that a dev server
+    // left running does not keep a quiet thread open for good. A merge comes right after the
+    // agent's turn, while the work it started (a test run for the next pull request) still runs,
+    // and settling now would end it with the session; inactivity settles the thread later.
     if let Some(pull_request) = &pull_request
+        && candidate.pending_tasks().is_empty()
         && pull_request_settles(candidate, pull_request, rules.on_merge)
     {
         return Some(activity_at);
@@ -524,8 +549,9 @@ fn candidates(transaction: &Transaction<'_>) -> rusqlite::Result<Vec<Candidate>>
                 latest_run_requested_at: time(4)?,
                 latest_run_started_at: time(5)?,
                 latest_run_completed_at: time(6)?,
-                latest_user_message_at: time(7)?,
-                latest_resuming_message_at: time(8)?,
+                previous_run_requested_at: time(7)?,
+                latest_user_message_at: time(8)?,
+                latest_resuming_message_at: time(9)?,
             });
         }
     }
@@ -939,6 +965,83 @@ mod tests {
             ..rules(Some(7.0))
         };
         assert_eq!(settled_at(&quiet_open, &keep, NOW), None);
+    }
+
+    /// The agent's pull request merged and it reacted in one turn, the one the merge woke.
+    fn merged_and_reacted() -> Candidate {
+        let merged_at = NOW - DAY / 2;
+        let mut candidate = linked("merged", merged_at);
+        candidate.previous_run_requested_at = Some(NOW - DAY - 60_000);
+        candidate.latest_run_requested_at = Some(merged_at + 1000);
+        candidate.latest_run_completed_at = Some(merged_at + 8000);
+        candidate
+    }
+
+    #[test]
+    fn a_merge_leaves_the_background_work_the_agent_started_running() {
+        let reacted = merged_and_reacted();
+        assert_eq!(
+            settled_at(&reacted, &rules(None), NOW),
+            Some(reacted.activity_at())
+        );
+        // A test run for the next pull request, which the agent did not mark awaited.
+        let mut testing = reacted.clone();
+        testing.shell.insert(
+            "pendingBackgroundTasks".into(),
+            json!([{ "taskId": "bhhb8oz76", "kind": "command" }]),
+        );
+        assert_eq!(settled_at(&testing, &rules(None), NOW), None);
+        let mut monitoring = reacted.clone();
+        monitoring.shell.insert(
+            "pendingBackgroundTasks".into(),
+            json!([{ "taskId": "m", "kind": "monitor" }]),
+        );
+        assert_eq!(settled_at(&monitoring, &rules(None), NOW), None);
+        let off = Rules {
+            on_merge: false,
+            ..rules(None)
+        };
+        let mut closed = linked("closed", NOW - DAY / 2);
+        closed.shell.insert(
+            "pendingBackgroundTasks".into(),
+            json!([{ "taskId": "b", "kind": "command" }]),
+        );
+        assert_eq!(settled_at(&closed, &off, NOW), None);
+        // Left running for days, it no longer keeps the thread open.
+        let mut forgotten = testing.clone();
+        forgotten.previous_run_requested_at = Some(NOW - 10 * DAY);
+        forgotten.latest_run_requested_at = Some(NOW - 9 * DAY);
+        forgotten.latest_run_completed_at = Some(NOW - 8 * DAY);
+        forgotten.latest_user_message_at = Some(NOW - 9 * DAY);
+        forgotten.shell["pullRequests"][0]["snapshot"]["mergedAt"] = iso(NOW - 8 * DAY - 1000);
+        forgotten.shell["pullRequests"][0]["linkedAt"] = iso(NOW - 10 * DAY);
+        assert_eq!(
+            settled_at(&forgotten, &rules(Some(7.0)), NOW),
+            Some(NOW - 8 * DAY)
+        );
+    }
+
+    #[test]
+    fn a_merge_does_not_settle_a_thread_that_went_on_working_after_it() {
+        // The turn the merge woke, then one a monitor's notice started: the agent is on to its
+        // next pull request.
+        let mut working = merged_and_reacted();
+        working.previous_run_requested_at = working.latest_run_requested_at;
+        working.latest_run_requested_at = Some(NOW - DAY / 4);
+        working.latest_run_completed_at = Some(NOW - DAY / 4 + 5000);
+        assert_eq!(settled_at(&working, &rules(None), NOW), None);
+        // It still settles once it has been quiet for the days the settings give.
+        let mut quiet = working.clone();
+        quiet.shell["pullRequests"][0]["snapshot"]["mergedAt"] = iso(NOW - 10 * DAY);
+        quiet.shell["pullRequests"][0]["linkedAt"] = iso(NOW - 11 * DAY);
+        quiet.previous_run_requested_at = Some(NOW - 10 * DAY + 1000);
+        quiet.latest_run_requested_at = Some(NOW - 9 * DAY);
+        quiet.latest_run_completed_at = Some(NOW - 9 * DAY + 5000);
+        quiet.latest_user_message_at = Some(NOW - 11 * DAY);
+        assert_eq!(
+            settled_at(&quiet, &rules(Some(7.0)), NOW),
+            Some(NOW - 9 * DAY + 5000)
+        );
     }
 
     #[test]
