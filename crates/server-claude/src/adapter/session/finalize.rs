@@ -48,7 +48,7 @@ impl Session {
         };
         let completed_at = now();
         self.settle_steers(&mut turn, status, live_query, echoes_prompts, &completed_at);
-        self.end_tool_calls(&mut turn, status.as_str(), &completed_at);
+        self.end_turn_tool_calls(&mut turn, status.as_str(), &completed_at);
 
         let fallback = join_fallback_text(
             &turn.assistant.earlier_fallback_text,

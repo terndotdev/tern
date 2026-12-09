@@ -46,6 +46,74 @@ pub(crate) struct State {
     /// The MCP requests the person allowed for the session, by server and message
     /// (`mcpElicitationSessionGrants`).
     pub mcp_session_grants: HashSet<String>,
+    /// The subagents Claude started, by task id (`sessionSubagentsByTaskId`).
+    pub subagents: HashMap<String, Subagent>,
+    /// The task each `Agent` call started (`sessionSubagentTaskIdsByToolUseId`).
+    pub subagent_tasks: HashMap<String, String>,
+    /// What an `Agent` call asked for, until its task starts (`pendingSubagentLaunchesByToolUseId`),
+    /// oldest first.
+    pub pending_launches: Vec<(String, Launch)>,
+    /// A subagent's frames that came before its task started, by its `Agent` call
+    /// (`pendingSubagentFramesByToolUseId`), oldest first.
+    pub pending_frames: Vec<(String, Vec<Value>)>,
+    /// The calls subagents run, in their child threads (`subagentToolCalls`).
+    pub subagent_tool_calls: HashMap<String, ToolCall>,
+}
+
+/// What an `Agent` call asked for (`PendingClaudeSubagentLaunch`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Launch {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// The subagent's `Agent` call that started this one, for a nested subagent.
+    pub owner_tool_use_id: Option<String>,
+}
+
+/// A subagent Claude started (`ActiveClaudeSubagent`).
+#[derive(Debug, Clone)]
+pub(crate) struct Subagent {
+    /// The `OrchestrationV2Subagent`.
+    pub task: Map<String, Value>,
+    pub native_task_type: Option<String>,
+    pub root_node_id: Value,
+    pub child_thread_id: String,
+    pub child_root_node_id: String,
+    /// The child thread was reported.
+    pub child_thread_created: bool,
+    pub turn_item_id: String,
+    pub turn_item_ordinal: u64,
+    /// The provider turn that started it, whose cards group it.
+    pub provider_turn_id: String,
+    pub provider_thread_id: String,
+    /// The `Agent` call that started it.
+    pub run_tool_use_id: Option<String>,
+    pub effort: Option<String>,
+    pub next_child_item_ordinal: u64,
+    pub result_native_item_id: String,
+    pub result_item_ordinal: Option<u64>,
+    pub last_assistant_text: Option<String>,
+    pub last_assistant_message_id: Option<String>,
+    /// The query it runs in ([`LiveQuery::number`]), whose end ends it.
+    pub query: u64,
+}
+
+impl Subagent {
+    pub(crate) fn status(&self) -> &str {
+        self.task["status"].as_str().unwrap_or_default()
+    }
+
+    pub(crate) fn place(&self) -> Place {
+        Place::Child {
+            thread_id: self.child_thread_id.clone(),
+            root_node_id: self.child_root_node_id.clone(),
+        }
+    }
+
+    /// The next ordinal in the child thread.
+    pub(crate) fn next_ordinal(&mut self) -> u64 {
+        self.next_child_item_ordinal += 1;
+        self.next_child_item_ordinal
+    }
 }
 
 /// A request Claude waits on (`pendingRuntimeRequests`' values).
@@ -143,9 +211,22 @@ pub(crate) struct Assistant {
     pub notice_texts: HashSet<String>,
 }
 
+/// Where a call shows (`ActiveClaudeToolCall`'s thread, run and root node).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// On the turn.
+    Turn,
+    /// In a subagent's child thread.
+    Child {
+        thread_id: String,
+        root_node_id: String,
+    },
+}
+
 /// A tool call the turn started (`ActiveClaudeToolCall`).
 #[derive(Debug, Clone)]
 pub(crate) struct ToolCall {
+    pub place: Place,
     pub native_item_id: String,
     pub tool_name: String,
     pub classification: crate::adapter::tool::Classification,
@@ -244,6 +325,10 @@ pub(crate) struct ActiveTurn {
     /// Plans `ExitPlanMode` proposed while the call's frame was held for the echo, shown once it
     /// is released (`heldProposedPlansByToolUseId`).
     pub held_plans: HashMap<String, String>,
+    /// The subagents the turn started (`subagentsByTaskId`), which number their threads.
+    pub subagent_count: usize,
+    /// Background work that is not a subagent (`ignoredTaskIds`).
+    pub ignored_task_ids: HashSet<String>,
 }
 
 impl ActiveTurn {
