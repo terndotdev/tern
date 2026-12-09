@@ -344,6 +344,10 @@ pub struct Workspace {
     _thread_view_events: Subscription,
     /// Keeps the Changes tab on the thread's turns as they end.
     _thread_view_changes: Subscription,
+    /// Draws the conversation again whenever the workspace changes, since
+    /// the conversation is cached and draws the workspace's composer
+    /// controls.
+    _thread_view_follows: Subscription,
     /// The language drawn last, to see when the setting changes it.
     locale: Locale,
     _language_changes: Subscription,
@@ -472,6 +476,13 @@ impl Workspace {
         let thread_view_changes = cx.observe(&thread_view, |this, _, cx| {
             this.sync_changes(cx);
             this.sync_files_changes(cx);
+        });
+        // The conversation is drawn from its cache unless it changed, so a
+        // device's frames, a terminal's output or any other view drawing
+        // again does not lay its rows out again. It draws the workspace's
+        // composer controls, so it draws again whenever the workspace does.
+        let thread_view_follows = cx.observe_self(|this, cx| {
+            this.thread_view.update(cx, |_, cx| cx.notify());
         });
         let window_activation = cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
@@ -602,6 +613,7 @@ impl Workspace {
             }),
             _thread_view_events: thread_view_events,
             _thread_view_changes: thread_view_changes,
+            _thread_view_follows: thread_view_follows,
             locale,
             _language_changes: language_changes,
             window_active: window.is_window_active(),
@@ -1175,6 +1187,16 @@ impl Workspace {
         }
     }
 
+    /// The conversation, drawn again only when it or the workspace changed,
+    /// or its place did. A device's frames notify only the device's panel,
+    /// and drawing every row's Markdown again for each made the whole window
+    /// slow while a device showed.
+    fn cached_thread_view(&self) -> impl IntoElement + use<> {
+        self.thread_view
+            .clone()
+            .cached(StyleRefinement::default().size_full())
+    }
+
     fn render_main(&self, drawer: Option<AnyElement>, cx: &mut Context<Self>) -> impl IntoElement {
         let main = v_flex().flex_1().min_w_0().h_full();
         if self.servers.is_empty() {
@@ -1192,7 +1214,7 @@ impl Workspace {
             let _ = project;
             let inset = self.thread_view.read(cx).lane_inset();
             return main
-                .child(div().flex_1().min_h_0().child(self.thread_view.clone()))
+                .child(div().flex_1().min_h_0().child(self.cached_thread_view()))
                 .children(
                     self.render_git_line(cx)
                         .map(|line| in_column(line, inset, cx)),
@@ -1200,7 +1222,7 @@ impl Workspace {
         }
         if self.selected_thread().is_some() {
             return main
-                .child(div().flex_1().min_h_0().child(self.thread_view.clone()))
+                .child(div().flex_1().min_h_0().child(self.cached_thread_view()))
                 .children(drawer);
         }
         let t = t(cx);
