@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tern_server_provider::AdapterError;
 use tern_server_provider::adapter::{Answer, Opened, Operation, SessionRuntime};
 
-use super::{DRIVER, Session};
+use super::Session;
 
 /// The session as the server holds it.
 pub(crate) struct AcpSessionRuntime {
@@ -71,7 +71,7 @@ impl SessionRuntime for AcpSessionRuntime {
                 operation => {
                     let mut failure = tern_server_bridge::RpcError::new(
                         tern_server_bridge::RpcError::UNSUPPORTED,
-                        format!("{DRIVER} has no {}", operation.method()),
+                        format!("{} has no {}", session.driver, operation.method()),
                     );
                     failure.data = None;
                     Err(AdapterError::Failed(failure))

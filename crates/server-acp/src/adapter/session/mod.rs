@@ -35,6 +35,7 @@ mod handler;
 pub(crate) mod open;
 mod plans;
 mod prompt;
+mod reads;
 mod replace;
 mod requests;
 mod retry;
@@ -51,6 +52,7 @@ mod wakes;
 mod watchdog;
 
 pub(crate) use prompt::image_mime_type_from_bytes;
+pub(crate) use reads::blocking_in_place;
 
 #[cfg(test)]
 mod tests;
@@ -82,6 +84,9 @@ mod request_hook_tests;
 #[cfg(test)]
 mod steer_tests;
 
+#[cfg(test)]
+mod antigravity_tests;
+
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use serde_json::{Map, Value, json};
@@ -96,9 +101,6 @@ use super::instance::LocalInstance;
 use super::schema;
 pub(crate) use runtime::AcpSessionRuntime;
 pub(crate) use state::State;
-
-/// The driver the generic adapter serves.
-pub(crate) const DRIVER: &str = "acpRegistry";
 
 /// What the agent's `initialize` and its session told about it, once it opened.
 #[derive(Debug, Clone)]
@@ -123,6 +125,8 @@ pub(crate) struct Session {
     pub host: Arc<AcpHost>,
     /// The driver's hooks (`AcpAdapterV2Flavor`).
     pub flavor: Arc<dyn Flavor>,
+    /// The flavor's driver, which the session's events and ids carry.
+    pub driver: &'static str,
     state: Mutex<State>,
     /// `runtimeTransitionPermit`.
     pub transition: tokio::sync::Mutex<()>,
@@ -175,6 +179,7 @@ impl Session {
             input,
             instance,
             host,
+            driver: flavor.driver(),
             flavor,
             state: Mutex::new(state),
             transition: tokio::sync::Mutex::new(()),
@@ -224,6 +229,11 @@ impl Session {
             })
     }
 
+    /// `{driver, nativeId, strength}` (`OrchestrationV2ProviderRef`).
+    pub(crate) fn native_ref(&self, native_id: &str, strength: &str) -> Value {
+        native_ref(self.driver, native_id, strength)
+    }
+
     /// Sends `event`. Callers hold the state lock, so events leave in order.
     pub(crate) fn emit(&self, event: ProviderEvent) {
         let _ = self.events.send(Outgoing::Event(event.encode()));
@@ -236,14 +246,14 @@ impl Session {
 
     pub(crate) fn emit_node(&self, node: &Map<String, Value>) {
         self.emit(ProviderEvent::NodeUpdated {
-            driver: DRIVER.into(),
+            driver: self.driver.into(),
             node: schema::node(node),
         });
     }
 
     pub(crate) fn emit_turn_item(&self, item: &Map<String, Value>) {
         self.emit(ProviderEvent::TurnItemUpdated {
-            driver: DRIVER.into(),
+            driver: self.driver.into(),
             turn_item: schema::turn_item(item),
             session_scoped: None,
         });
@@ -251,14 +261,14 @@ impl Session {
 
     pub(crate) fn emit_message(&self, message: &Map<String, Value>) {
         self.emit(ProviderEvent::MessageUpdated {
-            driver: DRIVER.into(),
+            driver: self.driver.into(),
             message: message.clone(),
         });
     }
 
     pub(crate) fn emit_provider_thread(&self, thread: &Map<String, Value>, session_scoped: bool) {
         self.emit(ProviderEvent::ProviderThreadUpdated {
-            driver: DRIVER.into(),
+            driver: self.driver.into(),
             provider_thread: schema::ordered(thread, schema::PROVIDER_THREAD),
             pending_background_work: None,
             session_scoped: session_scoped.then_some(true),
@@ -268,7 +278,7 @@ impl Session {
 
     pub(crate) fn emit_provider_session(&self, provider_session: &Map<String, Value>) {
         self.emit(ProviderEvent::ProviderSessionUpdated {
-            driver: DRIVER.into(),
+            driver: self.driver.into(),
             provider_session: provider_session.clone(),
         });
     }
@@ -280,12 +290,13 @@ pub(crate) fn now() -> String {
 }
 
 /// `{driver, nativeId, strength}` (`OrchestrationV2ProviderRef`).
-pub(crate) fn native_ref(native_id: &str, strength: &str) -> Value {
-    json!({ "driver": DRIVER, "nativeId": native_id, "strength": strength })
+pub(crate) fn native_ref(driver: &str, native_id: &str, strength: &str) -> Value {
+    json!({ "driver": driver, "nativeId": native_id, "strength": strength })
 }
 
 /// The ids a session derives from a native id (`providerNativeId` and the `derive` calls on it).
 pub(crate) struct NativeIds<'a> {
+    driver: &'static str,
     instance_id: &'a str,
     version: Option<u8>,
 }
@@ -293,6 +304,7 @@ pub(crate) struct NativeIds<'a> {
 impl<'a> NativeIds<'a> {
     pub(crate) fn of(session: &'a Session, state: &State) -> Self {
         Self {
+            driver: session.driver,
             instance_id: &session.instance_id,
             version: state.item_identity_version,
         }
@@ -311,18 +323,18 @@ impl<'a> NativeIds<'a> {
     }
 
     pub(crate) fn node(&self, native_item_id: &str) -> String {
-        ids::provider_item_node(DRIVER, &self.native(native_item_id))
+        ids::provider_item_node(self.driver, &self.native(native_item_id))
     }
 
     pub(crate) fn message(&self, native_item_id: &str) -> String {
-        ids::provider_item_message(DRIVER, &self.native(native_item_id))
+        ids::provider_item_message(self.driver, &self.native(native_item_id))
     }
 
     pub(crate) fn turn_item(&self, native_item_id: &str) -> String {
-        ids::provider_item(DRIVER, &self.native(native_item_id))
+        ids::provider_item(self.driver, &self.native(native_item_id))
     }
 
     pub(crate) fn provider_turn(&self, native_turn_id: &str) -> String {
-        ids::provider_turn(DRIVER, &self.native(native_turn_id))
+        ids::provider_turn(self.driver, &self.native(native_turn_id))
     }
 }

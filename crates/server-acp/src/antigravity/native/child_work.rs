@@ -136,7 +136,6 @@ fn byte_cap(record: &InvokeRecord) -> u64 {
 /// `readAntigravitySubagentTranscript`: the timeline entries (thinking, typed tool calls,
 /// messages, errors) of the children a subagent call launched. Empty when the records prove
 /// nothing or cannot be read.
-#[allow(dead_code, reason = "Antigravity's flavor reads subagent transcripts")]
 pub(crate) fn read_subagent_transcript(
     profile_directory: &Path,
     app_data: AppDataDir,
@@ -222,7 +221,10 @@ pub(crate) fn read_subagent_transcript(
 /// `readAntigravityChildWork`: the children a subagent call launched, proven by the parent's own
 /// session record, with the steps of each one's transcript. `siblings` are the thread's other
 /// Antigravity batches from this instance.
-#[allow(dead_code, reason = "Antigravity's flavor reads child work")]
+#[allow(
+    dead_code,
+    reason = "`NativeChildWorkQuery.ts` reads it, which is not ported yet"
+)]
 pub(crate) fn read_child_work(
     profile_directory: &Path,
     app_data: AppDataDir,

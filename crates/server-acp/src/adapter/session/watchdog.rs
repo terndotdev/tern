@@ -12,9 +12,9 @@ use serde_json::{Value, json};
 use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
 use tokio::time::Instant;
 
+use super::Session;
 use super::finalize::{FinalizeOptions, TurnEnd};
 use super::state::State;
-use super::{DRIVER, Session};
 use crate::adapter::flavor::{PromptOutcome, PromptOutcomeCheck};
 use crate::adapter::tool_item::{ProjectedToolStatus, tool_status};
 
@@ -58,6 +58,7 @@ impl Session {
 
     /// Runs `check` off the lock; `retired` bounds it, as it runs under the transition permit.
     pub(crate) async fn check_outcome(
+        driver: &str,
         check: &Arc<dyn PromptOutcomeCheck>,
         result: Value,
         retired: bool,
@@ -70,10 +71,7 @@ impl Session {
         match tokio::time::timeout(OUTCOME_CHECK_TIMEOUT, read).await {
             Ok(Ok(outcome)) => outcome,
             _ => {
-                tracing::error!(
-                    driver = DRIVER,
-                    "failed to check a silent ACP prompt's outcome"
-                );
+                tracing::error!(driver, "failed to check a silent ACP prompt's outcome");
                 None
             }
         }
@@ -210,11 +208,19 @@ impl Session {
         };
         let recorded = match check {
             Some(check) => {
-                Self::check_outcome(check, json!({ "stopReason": "end_turn" }), true).await
+                Self::check_outcome(
+                    self.driver,
+                    check,
+                    json!({ "stopReason": "end_turn" }),
+                    true,
+                )
+                .await
             }
             None => None,
         };
         {
+            // The failed turn's subagents read their last transcripts off the lock first.
+            let _reads = self.read_turn_end().await;
             let mut state = self.lock();
             let open = state
                 .active_turn
@@ -243,7 +249,7 @@ impl Session {
                         );
                     }
                     None => {
-                        let harness = self.flavor.harness_name().unwrap_or(DRIVER);
+                        let harness = self.flavor.harness_name().unwrap_or(self.driver);
                         let message = silence_message(harness, timeout);
                         let failure = make_provider_failure(&ProviderFailureInput {
                             class: Some("provider_error"),
@@ -256,7 +262,7 @@ impl Session {
             }
         }
         tracing::warn!(
-            driver = DRIVER,
+            driver = self.driver,
             provider_session_id = self.provider_session_id.as_str(),
             provider_turn_id,
             timeout_millis = timeout.as_millis() as u64,

@@ -49,6 +49,9 @@ impl AcpRuntime {
         hooks: PromptHooks,
     ) -> Result<Value, AcpError> {
         let inner = self.inner().clone();
+        if let Some(before_prompt) = &inner.options.hooks.before_prompt {
+            before_prompt();
+        }
         let serialization = inner.prompt_serialization.lock().await;
         let (task, completed_tx) = {
             let _dispatch = inner.prompt_dispatch.lock().await;

@@ -24,6 +24,8 @@ pub(super) fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeA
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
+        attachments_dir: "/attachments".into(),
+        server_version: "0.0.0".into(),
     });
     let (sink, _events) = mpsc::channel(1024);
     let state = open::initial_state(&input);
@@ -138,6 +140,8 @@ async fn a_session_the_agent_cannot_load_starts_over() {
     let first = Handler {
         session: Arc::downgrade(&session),
         generation: 0,
+        updates: None,
+        update_permit: Default::default(),
     };
     first.terminated(AcpError::transport("gone")).await;
     assert!(!session.lock().runtime_restart_required);

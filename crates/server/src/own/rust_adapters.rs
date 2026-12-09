@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use serde_json::Value;
-use tern_server_acp::adapter::{AcpAdapter, AcpHost, SelfInvocation};
+use tern_server_acp::adapter::{AcpAdapter, AcpHost, Drivers, SelfInvocation};
 use tern_server_provider::mcp_sessions::{McpSessionConfig, McpSessions};
 use tern_server_provider::registry::BUILT_IN_DRIVERS;
 use tern_server_provider::{EventSink, ProviderAdapter, Registry, RustAdapters};
@@ -24,13 +24,35 @@ pub(super) fn registry(
         .fold(Registry::new(bridge_adapter.clone()), |registry, driver| {
             registry.route(driver, bridge_adapter.clone())
         });
-    let rust = RustAdapters::from_env();
-    if rust.enabled("acp") {
+    let drivers = acp_drivers(&RustAdapters::from_env());
+    if drivers != Drivers::default() {
         let adapter: Arc<dyn ProviderAdapter> =
-            AcpAdapter::new(acp_host(own, command), bridge_adapter, sink);
-        registry = registry.route("acpRegistry", adapter);
+            AcpAdapter::new(acp_host(own, command), bridge_adapter, sink, drivers);
+        for driver in acp_rows(drivers) {
+            registry = registry.route(driver, adapter.clone());
+        }
     }
     registry
+}
+
+/// The drivers the Rust ACP adapter runs: `acpRegistry` with `acp`, and Antigravity's
+/// existing mode with `antigravity`.
+fn acp_drivers(rust: &RustAdapters) -> Drivers {
+    Drivers {
+        acp_registry: rust.enabled("acp"),
+        antigravity: rust.enabled("antigravity"),
+    }
+}
+
+/// The registry rows the adapter takes for `drivers`.
+fn acp_rows(drivers: Drivers) -> Vec<&'static str> {
+    [
+        (drivers.acp_registry, "acpRegistry"),
+        (drivers.antigravity, "antigravity"),
+    ]
+    .into_iter()
+    .filter_map(|(enabled, row)| enabled.then_some(row))
+    .collect()
 }
 
 fn acp_host(own: &Arc<Own>, command: &bridge::Command) -> AcpHost {
@@ -57,6 +79,8 @@ fn acp_host(own: &Arc<Own>, command: &bridge::Command) -> AcpHost {
         resolve_attachment_path: Arc::new(move |attachment: &Value| {
             super::assets::names::resolve(&attachments_dir, attachment)
         }),
+        attachments_dir: own.assets.attachments_dir().into(),
+        server_version: crate::store::baseline::SERVER_VERSION.to_owned(),
     }
 }
 
@@ -90,5 +114,29 @@ impl McpSessions for ThreadMcp {
             authorization_header: session.authorization_header,
             capabilities: session.capabilities,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_runs_on_the_rust_adapter_only_when_named() {
+        let unset = acp_drivers(&RustAdapters::default());
+        assert_eq!(unset, Drivers::default());
+        assert!(acp_rows(unset).is_empty());
+        assert_eq!(
+            acp_rows(acp_drivers(&RustAdapters::parse("acp"))),
+            ["acpRegistry"]
+        );
+        assert_eq!(
+            acp_rows(acp_drivers(&RustAdapters::parse("antigravity"))),
+            ["antigravity"]
+        );
+        assert_eq!(
+            acp_rows(acp_drivers(&RustAdapters::parse("acp, Antigravity"))),
+            ["acpRegistry", "antigravity"]
+        );
     }
 }

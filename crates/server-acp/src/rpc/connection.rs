@@ -11,6 +11,8 @@
 //! - When the agent's output ends, or a write to its input fails, every request waiting for an
 //!   answer fails with the connection's [`AcpError`], the requests the agent asked that are still
 //!   being answered are stopped, and [`Handler::terminated`] hears it once.
+//! - A [`LineFilter`] (`transformStdout`, as Antigravity's splits it into lines) sees each line
+//!   of the agent's output first: it drops a line, or ends the connection with its own error.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -61,6 +63,29 @@ pub fn request_identity(id: &Id) -> String {
 }
 
 type Waiter = oneshot::Sender<Result<Value, AcpError>>;
+
+/// What a [`LineFilter`] makes of one line.
+pub type LineCheck = Arc<dyn Fn(&[u8]) -> Result<bool, AcpError> + Send + Sync>;
+
+/// `transformStdout` for a transform that works line by line.
+#[derive(Clone)]
+pub struct LineFilter {
+    /// The most bytes a line may hold, its newline included; a longer one ends the connection
+    /// with `too_long` as soon as it passes the bound.
+    pub max_line_bytes: usize,
+    pub too_long: AcpError,
+    /// A whole line, with its newline when it had one: kept (`Ok(true)`), dropped
+    /// (`Ok(false)`), or the end of the connection with the error.
+    pub line: LineCheck,
+}
+
+impl std::fmt::Debug for LineFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LineFilter")
+            .field("max_line_bytes", &self.max_line_bytes)
+            .finish_non_exhaustive()
+    }
+}
 
 /// One line to write, with who waits for it to be written.
 struct Line {
@@ -141,6 +166,20 @@ impl Connection {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        Self::spawn_filtered(reader, writer, handler, None)
+    }
+
+    /// [`Connection::spawn`], with the agent's output lines through `filter` first.
+    pub fn spawn_filtered<R, W>(
+        reader: R,
+        writer: W,
+        handler: Arc<dyn Handler>,
+        filter: Option<LineFilter>,
+    ) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         let (out, lines) = mpsc::unbounded_channel();
         let (closed_tx, _) = watch::channel(false);
         let shared = Arc::new(Shared {
@@ -153,7 +192,7 @@ impl Connection {
             closed_tx,
         });
         tokio::spawn(write(writer, lines, Arc::downgrade(&shared)));
-        tokio::spawn(read(reader, shared.clone()));
+        tokio::spawn(read(reader, shared.clone(), filter));
         Self { shared }
     }
 
@@ -285,18 +324,66 @@ async fn write<W: AsyncWrite + Unpin>(
     }
 }
 
-async fn read<R: AsyncRead + Unpin>(reader: R, shared: Arc<Shared>) {
+/// Reads one line as `read_until(b'\n')` does, up to `max` bytes: `Ok(None)` once it would
+/// pass them.
+async fn read_bounded_line<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    line: &mut Vec<u8>,
+    max: usize,
+) -> std::io::Result<Option<usize>> {
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(Some(line.len()));
+        }
+        let (used, done) = match available.iter().position(|byte| *byte == b'\n') {
+            Some(newline) => (newline + 1, true),
+            None => (available.len(), false),
+        };
+        if line.len() + used > max {
+            return Ok(None);
+        }
+        line.extend_from_slice(&available[..used]);
+        reader.consume(used);
+        if done {
+            return Ok(Some(line.len()));
+        }
+    }
+}
+
+async fn read<R: AsyncRead + Unpin>(reader: R, shared: Arc<Shared>, filter: Option<LineFilter>) {
     let handler = shared.handler.clone();
     let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
     // The answers being worked out, stopped when the connection ends.
     let mut answering = JoinSet::new();
+    let mut error = AcpError::process_exited();
     loop {
         while answering.try_join_next().is_some() {}
         line.clear();
-        match reader.read_until(b'\n', &mut line).await {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
+        let read = match &filter {
+            Some(filter) => read_bounded_line(&mut reader, &mut line, filter.max_line_bytes).await,
+            None => reader.read_until(b'\n', &mut line).await.map(Some),
+        };
+        match read {
+            Ok(Some(0)) | Err(_) => break,
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                error = filter
+                    .as_ref()
+                    .map_or(error, |filter| filter.too_long.clone());
+                break;
+            }
+        }
+        if let Some(filter) = &filter {
+            match (filter.line)(&line) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(failure) => {
+                    error = failure;
+                    break;
+                }
+            }
         }
         let text = String::from_utf8_lossy(&line);
         let text = text.trim_end_matches(['\n', '\r']);
@@ -344,7 +431,6 @@ async fn read<R: AsyncRead + Unpin>(reader: R, shared: Arc<Shared>) {
         }
     }
     answering.abort_all();
-    let error = AcpError::process_exited();
     let first = shared.terminate(error.clone());
     shared.closed.store(true, Ordering::Release);
     shared.closed_tx.send_replace(true);

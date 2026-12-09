@@ -104,10 +104,6 @@ fn read_disk_swarm_members(
 /// idle notice is in the parent's inbox or its record says it was killed. These are the launching
 /// tool call ids, of `tool_call_ids`, of children with neither; none when the records prove
 /// nothing.
-#[allow(
-    dead_code,
-    reason = "Antigravity's flavor asks which subagents outlive a prompt"
-)]
 pub(crate) fn read_children_at_work(
     profile_directory: &Path,
     app_data: AppDataDir,
@@ -308,10 +304,6 @@ fn read_last_transcript_line(
 
 /// `readAntigravityPendingReply`: agy has a high priority wake queued in the session's inbox, or
 /// already took it as the transcript's trailing `SYSTEM_MESSAGE` with no `PLANNER_RESPONSE` yet.
-#[allow(
-    dead_code,
-    reason = "Antigravity's flavor asks whether a reply is pending"
-)]
 pub(crate) fn read_pending_reply(
     profile_directory: &Path,
     app_data: AppDataDir,
@@ -340,10 +332,6 @@ pub(crate) fn read_pending_reply(
 
 /// `readAntigravityExecutedModel`: the model the latest `PLANNER_RESPONSE` since the last user
 /// prompt names, in the transcript's tail. agy reports the model it ran only there, not over ACP.
-#[allow(
-    dead_code,
-    reason = "Antigravity's flavor reads the model a session ran"
-)]
 pub(crate) fn read_executed_model(
     profile_directory: &Path,
     app_data: AppDataDir,

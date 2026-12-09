@@ -2,7 +2,8 @@
 //! session shows in it, its end reads the transcript once more, and one still working when the
 //! turn ends goes idle or waits for the next turn.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::ThreadId;
 
 use serde_json::{Value, json};
 use tern_server_provider::event::SessionEvent;
@@ -19,6 +20,11 @@ use crate::model::{AcpToolCallState, AcpToolCallStatus};
 struct Tasks {
     idle_on_completion: bool,
     transcript: Mutex<Vec<TranscriptEntry>>,
+    /// The test's runtime runs on one thread, which holds the session's lock while it
+    /// projects; a read made there blocked it.
+    worker: OnceLock<ThreadId>,
+    /// Whether each read that finalizes ran on that thread.
+    reads_on_worker: Mutex<Vec<bool>>,
 }
 
 impl Flavor for Tasks {
@@ -66,6 +72,8 @@ impl Flavor for Tasks {
         request: &TranscriptRequest,
     ) -> Result<Vec<TranscriptEntry>, String> {
         Ok(if request.finalize {
+            let on_worker = self.worker.get() == Some(&std::thread::current().id());
+            self.reads_on_worker.lock().unwrap().push(on_worker);
             self.transcript.lock().unwrap().clone()
         } else {
             Vec::new()
@@ -74,6 +82,7 @@ impl Flavor for Tasks {
 }
 
 async fn opened(flavor: &Arc<Tasks>) -> Harness {
+    let _ = flavor.worker.set(std::thread::current().id());
     opened_with(
         "full-access",
         json!({ "protocolVersion": 1, "agentCapabilities": {} }),
@@ -247,6 +256,8 @@ async fn a_spawned_subagent_shows_in_a_child_thread_of_its_own() {
         .expect("the transcript's reply");
     assert_eq!(ended[last_reply]["message"]["text"], "Two bugs.");
     assert_eq!(ended.last().unwrap()["subagent"]["result"], "Two bugs.");
+    // The read is disk work, so it ran off the async worker before the lock was taken.
+    assert_eq!(*flavor.reads_on_worker.lock().unwrap(), [false]);
     harness
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
@@ -272,6 +283,41 @@ async fn subagents_still_working_go_idle_when_the_turn_completes() {
     assert!(events.iter().any(subagent("idle")));
     // Idle is an end, so nothing waits for the next turn.
     assert!(harness.runtime.session.lock().carryover.is_none());
+}
+
+#[tokio::test]
+async fn a_subagent_the_turn_idles_shows_its_last_transcript_before_its_end() {
+    let flavor = Arc::new(Tasks {
+        idle_on_completion: true,
+        ..Tasks::default()
+    });
+    let mut harness = opened(&flavor).await;
+    let (prompt, _) = start(&mut harness, "review", "full-access").await;
+    let child = spawn(&mut harness).await;
+    *flavor.transcript.lock().unwrap() = vec![TranscriptEntry {
+        item_id: "e1".into(),
+        kind: TranscriptKind::AssistantMessage {
+            text: "Halfway.".into(),
+        },
+        created_at: None,
+        child_key: None,
+    }];
+    harness
+        .agent
+        .answer(&prompt, json!({ "stopReason": "end_turn" }))
+        .await;
+    let events = until(&mut harness, |event| event["type"] == "turn.terminal").await;
+    let reply = events
+        .iter()
+        .position(|event| message_in(&child, "assistant")(event))
+        .expect("the transcript's reply");
+    assert_eq!(events[reply]["message"]["text"], "Halfway.");
+    let idle = events
+        .iter()
+        .position(subagent("idle"))
+        .expect("the subagent's end");
+    assert!(reply < idle);
+    assert_eq!(*flavor.reads_on_worker.lock().unwrap(), [false]);
 }
 
 #[tokio::test]

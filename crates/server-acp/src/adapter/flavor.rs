@@ -1,8 +1,10 @@
 //! What a driver adds to the generic ACP adapter (`AcpAdapterV2Flavor`). The generic flavor,
-//! which `acpRegistry` instances run, adds nothing; Antigravity's sets the hooks below. Only the
-//! hooks Antigravity or the generic path uses are ported: the ones only the dropped drivers set
+//! which `acpRegistry` instances run, adds nothing; Antigravity's
+//! ([`crate::antigravity::flavor`]) sets the hooks below. Only the hooks Antigravity or the
+//! generic path uses are ported: the ones only the dropped drivers set
 //! (`docs/bridge-to-rust.md`, "Decided") are not.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,16 +12,20 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
 use super::capabilities::acp_provider_capabilities;
+use super::errors::Failure;
 use super::host::AttachmentPath;
 use crate::elicitation::{ElicitationQuestionForm, UserInputQuestion};
 use crate::model::AcpToolCallState;
 use crate::policy::{AcpPermissionDisposition, AcpRuntimePolicy, acp_permission_disposition};
 use crate::rpc::AcpError;
-use crate::runtime::{AcpRuntime, RuntimeEvent, StartResult};
+use crate::runtime::{AcpRuntime, Options, RuntimeEvent, StartResult};
 
 /// A subagent's status (`AcpAdapterV2SubagentUpdate["status"]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "Antigravity's flavor reports the rest")]
+#[allow(
+    dead_code,
+    reason = "no flavor reports a tool call's subagent as completed"
+)]
 pub(crate) enum SubagentStatus {
     Pending,
     Running,
@@ -70,7 +76,6 @@ pub(crate) struct SubagentUpdate {
 
 /// What an entry of a subagent's transcript is (`AcpSubagentTranscriptEntry["kind"]`).
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code, reason = "Antigravity's flavor reads transcripts")]
 pub(crate) enum TranscriptKind {
     Reasoning {
         text: String,
@@ -135,8 +140,50 @@ pub(crate) struct TranscriptRequest {
     pub finalize: bool,
 }
 
+/// What `makeRuntime` gives the session: the runtime's options, and what the flavor wraps around
+/// its updates.
+pub(crate) struct FlavorRuntime {
+    pub options: Options,
+    pub updates: Option<Arc<dyn RuntimeUpdates>>,
+}
+
+/// What a flavor's `makeRuntime` wraps around one runtime's `handleSessionUpdate` and
+/// `handleReadTextFile`. The session runs both under one lock per runtime, with the projection
+/// of what they return, so a served read takes turns with the agent's updates.
+pub(crate) trait RuntimeUpdates: Send + Sync {
+    /// The update the session projects for the agent's `notification`; `None` drops it.
+    fn update(&self, notification: Value) -> Option<Value>;
+
+    /// A read of `path` the client served (`served`) or failed: the update it completes, if any.
+    fn read_attempted(&self, path: &str, served: bool) -> Option<Value>;
+}
+
 /// The flavor's hooks. Every default is the generic flavor's.
 pub(crate) trait Flavor: Send + Sync + 'static {
+    /// `driver`: the driver the sessions report.
+    fn driver(&self) -> &'static str {
+        "acpRegistry"
+    }
+
+    /// `makeRuntime`: the runtime for a new agent, from the generic runtime input, which
+    /// spawns the instance's command as it is.
+    fn make_runtime(
+        &self,
+        options: Options,
+    ) -> BoxFuture<'static, Result<FlavorRuntime, AcpError>> {
+        Box::pin(async move {
+            Ok(FlavorRuntime {
+                options,
+                updates: None,
+            })
+        })
+    }
+
+    /// `requiresSignIn`: an open failure the user's sign-in would fix.
+    fn requires_sign_in(&self, _cause: &Failure) -> bool {
+        false
+    }
+
     /// `extractSubagentUpdate`: the subagent a tool call starts or reports, if it is one.
     fn extract_subagent_update(&self, _tool_call: &AcpToolCallState) -> Option<SubagentUpdate> {
         None
@@ -147,9 +194,25 @@ pub(crate) trait Flavor: Send + Sync + 'static {
         false
     }
 
-    /// `normalizeToolCall`.
-    fn normalize_tool_call(&self, tool_call: AcpToolCallState) -> AcpToolCallState {
+    /// `normalizeToolCall`, with what it may read of the files the call names.
+    fn normalize_tool_call(
+        &self,
+        tool_call: AcpToolCallState,
+        _files: ToolCallFiles<'_>,
+    ) -> AcpToolCallState {
         tool_call
+    }
+
+    /// The files [`Flavor::normalize_tool_call`] may read for an update's tool calls, read
+    /// off the session's lock before the update is projected.
+    fn tool_call_files(&self, _notification: &Value) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Reads a file [`Flavor::tool_call_files`] names; `None` when it cannot be read. It
+    /// reads local files, so it is called off the session's lock.
+    fn read_tool_call_file(&self, _path: &str) -> Option<String> {
+        None
     }
 
     /// `subagentsIdleOnTurnCompletion`: subagents still working when the turn completes go idle.
@@ -337,6 +400,12 @@ pub(crate) trait Flavor: Send + Sync + 'static {
         None
     }
 
+    /// Whether the flavor has `executedModel` at all; it is then read off the lock before a
+    /// turn may end.
+    fn reads_executed_model(&self) -> bool {
+        false
+    }
+
     /// `onSessionEvent`: every runtime event of the current agent, with the session's folder.
     fn on_session_event(&self, _event: &RuntimeEvent, _cwd: &str) {}
 
@@ -434,7 +503,10 @@ pub(crate) type PermissionRespond = Box<dyn Fn(&Map<String, Value>) -> Option<Va
 
 /// `deferMcpTools`'s modes (`McpToolExposureMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "Antigravity's flavor proxies its tools")]
+#[allow(
+    dead_code,
+    reason = "only the dropped drivers defer their tools without the proxy"
+)]
 pub(crate) enum McpToolExposure {
     /// `true`: optional tools are listed on demand.
     Deferred,
@@ -454,10 +526,6 @@ impl McpToolExposure {
 }
 
 /// What `buildAttachmentPrompt` is handed.
-#[allow(
-    dead_code,
-    reason = "Antigravity's flavor builds its own attachment prompt"
-)]
 pub(crate) struct AttachmentPromptInput {
     /// The message's text, with the attachments' paths.
     pub text: String,
@@ -476,7 +544,6 @@ pub(crate) struct CommandHold {
 
 /// What a prompt that looked fine really ended as (`AcpPromptOutcomeFailure | "completed"`).
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code, reason = "Antigravity's flavor checks outcomes")]
 pub(crate) enum PromptOutcome {
     /// The agent had finished the prompt after all.
     Completed,
@@ -496,6 +563,33 @@ pub(crate) trait PromptOutcomeCheck: Send + Sync {
     /// The prompt's real outcome, from its answer; `retired` when the watchdog stopped it.
     /// `None` when nothing was hidden.
     fn check(&self, result: &Value, retired: bool) -> Option<PromptOutcome>;
+}
+
+/// What [`Flavor::normalize_tool_call`] may read of the files a tool call names.
+#[derive(Clone, Copy)]
+pub(crate) enum ToolCallFiles<'a> {
+    /// Only the call's status and subagent are used, which no file changes: nothing is read.
+    Unread,
+    /// The files read off the lock before the update ([`Flavor::tool_call_files`]); one not
+    /// read then is read in place.
+    Read(&'a HashMap<String, Option<String>>),
+}
+
+impl ToolCallFiles<'_> {
+    /// The file at `path`, as `read` reads it.
+    pub(crate) fn read(
+        &self,
+        path: &str,
+        read: impl FnOnce(&str) -> Option<String>,
+    ) -> Option<String> {
+        match self {
+            Self::Unread => None,
+            Self::Read(files) => match files.get(path) {
+                Some(file) => file.clone(),
+                None => crate::adapter::session::blocking_in_place(|| read(path)),
+            },
+        }
+    }
 }
 
 /// The generic flavor (`makeAcpRegistryAdapterV2`'s for a plain agent).

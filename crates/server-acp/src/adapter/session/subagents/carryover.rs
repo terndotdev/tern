@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::super::state::State;
 use super::super::{Session, now};
 use super::SubagentKey;
-use crate::adapter::flavor::SubagentStatus;
+use crate::adapter::flavor::{SubagentStatus, ToolCallFiles};
 use crate::model::AcpParsedSessionEvent;
 use crate::model::parse_session_update_event;
 
@@ -190,7 +190,9 @@ impl Session {
             let AcpParsedSessionEvent::ToolCallUpdated { tool_call, .. } = event else {
                 continue;
             };
-            let tool_call = self.flavor.normalize_tool_call(tool_call);
+            let tool_call = self
+                .flavor
+                .normalize_tool_call(tool_call, ToolCallFiles::Unread);
             let Some(update) = self.subagent_update(&tool_call) else {
                 continue;
             };

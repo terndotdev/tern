@@ -8,10 +8,10 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
 
+use super::Session;
 use super::finalize::{FinalizeOptions, TurnEnd};
 use super::prompt::PromptParts;
 use super::state::{ActiveTurn, State};
-use super::{DRIVER, Session};
 use crate::adapter::errors::Failure;
 use crate::adapter::flavor::PromptOutcome;
 use crate::adapter::tool_item::{ProjectedToolStatus, acp_unfinished_stop_message};
@@ -209,10 +209,13 @@ impl Session {
                 if !interrupted
                     && !matches!(result["stopReason"].as_str(), Some("error" | "cancelled")) =>
             {
-                Self::check_outcome(check, result.clone(), false).await
+                Self::check_outcome(self.driver, check, result.clone(), false).await
             }
             _ => None,
         };
+        // A turn the answer ends ends its subagents, whose last transcripts are read off the
+        // lock first.
+        let reads = self.read_turn_end().await;
         let settle = {
             let mut state = self.lock();
             if state.generation != generation {
@@ -348,7 +351,7 @@ impl Session {
                     }
                     let cause = Failure::from(error);
                     tracing::warn!(
-                        driver = DRIVER,
+                        driver = self.driver,
                         provider_session_id = self.provider_session_id.as_str(),
                         provider_turn_id = provider_turn_id.as_str(),
                         cause = %cause.encode(),
@@ -364,6 +367,7 @@ impl Session {
                 }
             }
         };
+        drop(reads);
         if let Some((status, defers)) = settle {
             self.settle_prompt(&provider_turn_id, &session_id, status, defers)
                 .await;
@@ -380,6 +384,7 @@ impl Session {
         defers: bool,
     ) {
         self.idle_reported_subagents(provider_turn_id).await;
+        let reads = self.read_turn_end().await;
         let open = |state: &State| {
             state
                 .active_turn
@@ -407,10 +412,12 @@ impl Session {
             }
             asks_reply
         };
+        drop(reads);
         if !asks_reply {
             return;
         }
         let pending_reply = self.pending_reply(session_id).await;
+        let _reads = self.read_turn_end().await;
         let mut state = self.lock();
         if !open(&state) {
             return;

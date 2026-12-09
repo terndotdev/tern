@@ -15,19 +15,32 @@ use tern_server_provider::subagent_projection::{
 };
 use tokio::sync::watch;
 
+use super::super::reads::blocking_in_place;
 use super::super::state::State;
-use super::super::{DRIVER, NativeIds, Session, native_ref, now};
+use super::super::{NativeIds, Session, now};
 use super::SubagentKey;
 use crate::adapter::flavor::{
-    Sibling, SubagentStatus, TranscriptEntry, TranscriptKind, TranscriptRequest,
+    Sibling, SubagentStatus, ToolCallFiles, TranscriptEntry, TranscriptKind, TranscriptRequest,
 };
 use crate::adapter::schema;
 use crate::adapter::tool_item::{
     ProjectedToolStatus, acp_mcp_tool_call_output, is_completed_status, standard_tool_item,
     tool_status,
 };
-use crate::model::{AcpToolCallStatus, extract_mcp_tool_call_identity};
+use crate::model::{
+    AcpParsedSessionEvent, AcpToolCallStatus, extract_mcp_tool_call_identity,
+    parse_session_update_event,
+};
 use crate::policy::unknown_record;
+
+/// A last read of a subagent's transcript made off the lock: what it asked, how many reads were
+/// shown when it was made, and what it found.
+#[derive(Debug)]
+pub(crate) struct FinalTranscript {
+    request: TranscriptRequest,
+    shown_reads: u64,
+    entries: Vec<TranscriptEntry>,
+}
 
 /// `ACP_SUBAGENT_TRANSCRIPT_POLL_MS`: the follower's wait, longer while nothing changes.
 const POLL_MS: [u64; 3] = [1_000, 2_000, 5_000];
@@ -110,7 +123,7 @@ impl Session {
             .or_insert_with(|| entry.created_at.clone().unwrap_or_else(|| now.clone()))
             .clone();
         let ordinal = subagent.child_ordinal(&native_item_id);
-        let reference = native_ref(&native_item_id, "strong");
+        let reference = self.native_ref(&native_item_id, "strong");
         let child_thread_id = subagent.child_thread_id.clone();
         let child_root_node_id = subagent.child_root_node_id.clone();
         let provider_thread_id = subagent.task.provider_thread_id.clone();
@@ -167,7 +180,7 @@ impl Session {
                     root_node_id: &child_root_node_id,
                     provider_thread_id: provider_thread_id.as_deref(),
                     provider_turn_id: None,
-                    native_item_ref: native_ref(&native_item_id, "weak"),
+                    native_item_ref: self.native_ref(&native_item_id, "weak"),
                     role: if user { "user" } else { "assistant" },
                     text,
                     ordinal,
@@ -340,6 +353,10 @@ impl Session {
             return changed;
         };
         subagent.drain_serial += 1;
+        // A read with nothing in it that settles nothing shows nothing.
+        if finalize || !entries.is_empty() {
+            subagent.shown_reads += 1;
+        }
         for entry in entries {
             subagent.last_transcript_kinds.insert(
                 entry.child_key.clone().unwrap_or_default(),
@@ -376,8 +393,10 @@ impl Session {
         changed
     }
 
-    /// `drainSubagentTranscript`, read where it is called: the last read of a child that ended,
-    /// before its end shows.
+    /// `drainSubagentTranscript` where it is called: the last read of a child that ended,
+    /// before its end shows. The read was made off the lock beforehand
+    /// ([`Session::read_final_transcript_keys`]) unless something changed since; a change no
+    /// caller read ahead for reads here, off the async worker but under the lock.
     pub(crate) fn drain_transcript(
         &self,
         state: &mut State,
@@ -390,11 +409,187 @@ impl Session {
         let Some(request) = self.transcript_request(state, key, finalize) else {
             return false;
         };
-        let entries = self
-            .flavor
-            .read_subagent_transcript(&request)
-            .unwrap_or_default();
+        let shown_reads = state
+            .subagents
+            .get(key)
+            .map(|subagent| subagent.shown_reads);
+        let entries = match state.final_transcripts.remove(&key) {
+            Some(read) if read.request == request && Some(read.shown_reads) == shown_reads => {
+                read.entries
+            }
+            _ => blocking_in_place(|| {
+                self.flavor
+                    .read_subagent_transcript(&request)
+                    .unwrap_or_default()
+            }),
+        };
         self.apply_transcript(state, key, &entries, finalize)
+    }
+
+    /// [`Session::read_final_transcript_keys`] for a turn's end, which ends the turn's
+    /// subagents still working when the flavor says so (`settle_turn_subagents`).
+    pub(crate) async fn read_turn_end_transcripts(&self) -> Vec<SubagentKey> {
+        if !self.flavor.subagents_idle_on_turn_completion() {
+            return Vec::new();
+        }
+        self.read_final_transcript_keys(|state| {
+            let Some(turn) = state.active_turn.as_ref() else {
+                return Vec::new();
+            };
+            turn.subagents
+                .keys()
+                .into_iter()
+                .filter(|key| {
+                    state
+                        .subagents
+                        .get(*key)
+                        .is_some_and(|subagent| subagent.task.status.blocks_settlement())
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// [`Session::read_final_transcript_keys`] for an update, which ends the subagent a
+    /// finished tool call names as its task, or the one whose own session reports itself in a
+    /// subagent tool call (`emitSubagent`, and `carryover_subagent_ends` between turns).
+    pub(crate) async fn read_update_transcripts(&self, notification: &Value) -> Vec<SubagentKey> {
+        let update = &notification["update"];
+        let ends = matches!(
+            update["sessionUpdate"].as_str(),
+            Some("tool_call" | "tool_call_update")
+        ) && matches!(update["status"].as_str(), Some("completed" | "failed"));
+        if !ends {
+            return Vec::new();
+        }
+        let task = update["toolCallId"].as_str();
+        let session_id = notification["sessionId"].as_str();
+        let reports_subagent = parse_session_update_event(notification)
+            .events
+            .into_iter()
+            .any(|event| match event {
+                AcpParsedSessionEvent::ToolCallUpdated { tool_call, .. } => self
+                    .subagent_update(
+                        &self
+                            .flavor
+                            .normalize_tool_call(tool_call, ToolCallFiles::Unread),
+                    )
+                    .is_some(),
+                _ => false,
+            });
+        self.read_final_transcript_keys(|state| {
+            Session::subagents_to_end(state)
+                .into_iter()
+                .filter(|key| {
+                    state.subagents.get(*key).is_some_and(|subagent| {
+                        Some(subagent.task.native_task_id.as_str()) == task
+                            || (reports_subagent
+                                && subagent.child_session_id.is_some()
+                                && subagent.child_session_id.as_deref() == session_id)
+                    })
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// [`Session::read_final_transcript_keys`] for a turn starting on `session_id`, which shows
+    /// the ends its carried-over subagents recorded between turns
+    /// (`project_deferred_carryover_terminals`).
+    pub(crate) async fn read_carried_transcripts(&self, session_id: &str) -> Vec<SubagentKey> {
+        self.read_final_transcript_keys(|state| {
+            let Some(carryover) = state
+                .carryover
+                .as_ref()
+                .filter(|carryover| carryover.session_id == session_id)
+            else {
+                return Vec::new();
+            };
+            carryover
+                .subagents
+                .iter()
+                .copied()
+                .filter(|key| {
+                    state.subagents.get(*key).is_some_and(|subagent| {
+                        !subagent.task.status.blocks_settlement()
+                            && !subagent.terminal_status_projected
+                    })
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// Reads the last transcript of each subagent `pick` names off the lock and the async
+    /// worker, for a change that may end them to show (`drain_transcript`); upstream reads it
+    /// where the end is projected, in the same fiber. Returns those read, for the change's
+    /// [`super::super::reads::Reads`] to drop once it is done.
+    pub(crate) async fn read_final_transcript_keys(
+        &self,
+        pick: impl FnOnce(&State) -> Vec<SubagentKey>,
+    ) -> Vec<SubagentKey> {
+        if !self.flavor.reads_subagent_transcripts() {
+            return Vec::new();
+        }
+        let requests: Vec<(SubagentKey, TranscriptRequest, u64)> = {
+            let state = self.lock();
+            pick(&state)
+                .into_iter()
+                .filter_map(|key| {
+                    let request = self.transcript_request(&state, key, true)?;
+                    let shown_reads = state.subagents.get(key)?.shown_reads;
+                    Some((key, request, shown_reads))
+                })
+                .collect()
+        };
+        if requests.is_empty() {
+            return Vec::new();
+        }
+        let flavor = self.flavor.clone();
+        let reads = tokio::task::spawn_blocking(move || {
+            requests
+                .into_iter()
+                .map(|(key, request, shown_reads)| {
+                    let entries = flavor
+                        .read_subagent_transcript(&request)
+                        .unwrap_or_default();
+                    let read = FinalTranscript {
+                        request,
+                        shown_reads,
+                        entries,
+                    };
+                    (key, read)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        let keys = reads.iter().map(|(key, _)| *key).collect();
+        self.lock().final_transcripts.extend(reads);
+        keys
+    }
+
+    /// The subagents a change may end: the active turn's and the carried-over ones whose end
+    /// has yet to show.
+    pub(crate) fn subagents_to_end(state: &State) -> Vec<SubagentKey> {
+        let mut keys = state
+            .active_turn
+            .as_ref()
+            .map(|turn| turn.subagents.keys())
+            .unwrap_or_default();
+        if let Some(carryover) = &state.carryover {
+            keys.extend(carryover.subagents.iter().copied());
+        }
+        let mut seen = HashSet::new();
+        keys.into_iter()
+            .filter(|key| seen.insert(*key))
+            .filter(|key| {
+                state
+                    .subagents
+                    .get(*key)
+                    .is_some_and(|subagent| !subagent.terminal_status_projected)
+            })
+            .collect()
     }
 
     /// `drainSubagentTranscript` from a task: the read runs off the lock, and is dropped if
@@ -500,7 +695,7 @@ impl Session {
                     subagent.task.updated_at = now();
                     let record = subagent.task.record();
                     session.emit(ProviderEvent::SubagentUpdated {
-                        driver: DRIVER.into(),
+                        driver: session.driver.into(),
                         subagent: record,
                     });
                 }
@@ -513,7 +708,7 @@ impl Session {
             state.trailing_transcript_drains.remove(&key);
             if let Some(subagent) = state.subagents.get(key) {
                 session.emit(ProviderEvent::SubagentUpdated {
-                    driver: DRIVER.into(),
+                    driver: session.driver.into(),
                     subagent: subagent.task.record(),
                 });
             }

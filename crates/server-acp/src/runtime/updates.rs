@@ -75,7 +75,10 @@ pub(crate) async fn receive(inner: &Inner, params: Value) {
         inner.handler.undecodable("session/update", &params);
         return;
     }
-    let notification = normalize_v1(params);
+    let mut notification = normalize_v1(params);
+    if let Some(transform) = &inner.options.hooks.transform_session_update {
+        notification = transform(notification);
+    }
     apply(inner, &notification).await;
     // The adapter's own handler runs after the runtime's, on every update, as upstream
     // registers both on the client.

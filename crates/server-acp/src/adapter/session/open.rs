@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::handler::Handler;
 use super::state::{Snapshot, State};
-use super::{DRIVER, Negotiated, Session, now};
+use super::{Negotiated, Session, now};
 use crate::adapter::capabilities::{
     can_switch_model_in_session, negotiated_capabilities, read_capabilities,
 };
@@ -77,6 +77,9 @@ pub(crate) fn initial_state(input: &Value) -> State {
         subagents: Default::default(),
         carryover: None,
         trailing_transcript_drains: HashSet::new(),
+        final_transcripts: HashMap::new(),
+        tool_call_files: HashMap::new(),
+        executed_model: None,
         detached_tools: Default::default(),
         wakes: Default::default(),
         open_agent_requests: HashSet::new(),
@@ -168,13 +171,15 @@ impl Session {
             previous.close().await;
         }
         let generation = self.lock().generation;
-        let runtime = self.make_runtime(generation, resume, self.thread_id())?;
+        let runtime = self
+            .make_runtime(generation, resume, self.thread_id())
+            .await?;
         self.lock().runtime = Some(runtime.clone());
         Ok(runtime)
     }
 
     /// `flavor.makeRuntime` with the handlers of `generation`, its events followed.
-    pub(crate) fn make_runtime(
+    pub(crate) async fn make_runtime(
         &self,
         generation: u64,
         resume: Option<&str>,
@@ -182,9 +187,13 @@ impl Session {
     ) -> Result<AcpRuntime, Failure> {
         let context = self.mcp_context(thread_id);
         let options = self.runtime_options(&context, resume);
+        let made = self.flavor.make_runtime(options).await?;
+        let options = made.options;
         let handler = Arc::new(Handler {
             session: self.me.clone(),
             generation,
+            updates: made.updates,
+            update_permit: Arc::default(),
         });
         #[cfg(test)]
         let pipes = {
@@ -359,7 +368,7 @@ impl Session {
         capabilities["sessions"]["supportsModelSwitchInSession"] = json!(can_switch);
         state.provider_session = crate::adapter::schema::object(json!({
             "id": self.provider_session_id,
-            "driver": DRIVER,
+            "driver": self.driver,
             "providerInstanceId": self.instance_id,
             "status": "ready",
             "cwd": self.cwd(),
@@ -399,7 +408,7 @@ impl Session {
         let activated = async {
             if !can_load && !can_resume {
                 return Err(errors::protocol(
-                    DRIVER,
+                    self.driver,
                     format!("ACP driver cannot load or resume session {session_id}"),
                 )
                 .into());

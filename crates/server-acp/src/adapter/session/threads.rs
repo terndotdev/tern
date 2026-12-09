@@ -11,7 +11,7 @@ use super::finalize::TurnEnd;
 use super::replace::NewThread;
 use super::state::{PendingAnswer, Snapshot};
 use super::turn::{native_session_id, use_provider_thread_identity};
-use super::{DRIVER, Session, now};
+use super::{Session, now};
 use crate::adapter::errors::{self, Failure};
 use crate::rpc::AcpError;
 
@@ -33,7 +33,7 @@ impl Session {
             let mut state = self.lock();
             let Some(session_id) = state.active_session_id.clone() else {
                 return Err(Failure::from(errors::protocol(
-                    DRIVER,
+                    self.driver,
                     "ACP runtime did not produce a session id",
                 )));
             };
@@ -71,7 +71,7 @@ impl Session {
                 crate::adapter::schema::PROVIDER_THREAD,
             ))),
             Err(cause) => {
-                Err(errors::ensure_thread(DRIVER, &thread_id, &cause).into_adapter_error())
+                Err(errors::ensure_thread(self.driver, &thread_id, &cause).into_adapter_error())
             }
         }
     }
@@ -81,7 +81,7 @@ impl Session {
         let provider_thread = &input["providerThread"];
         let wrap = |cause: Failure| {
             errors::resume_thread(
-                DRIVER,
+                self.driver,
                 &self.provider_session_id,
                 provider_thread["id"].as_str().unwrap_or_default(),
                 &cause,
@@ -90,7 +90,7 @@ impl Session {
         };
         if provider_thread["status"] == "error" {
             return Err(wrap(
-                errors::protocol(DRIVER, "The native session history is unusable.").into(),
+                errors::protocol(self.driver, "The native session history is unusable.").into(),
             ));
         }
         let _permit = self.transition.lock().await;
@@ -99,7 +99,7 @@ impl Session {
 
     async fn resume_unlocked(&self, input: &Value) -> Result<Value, Failure> {
         let provider_thread = &input["providerThread"];
-        let session_id = native_session_id(provider_thread)?;
+        let session_id = native_session_id(self.driver, provider_thread)?;
         let previous_version = {
             let mut state = self.lock();
             let previous = state.item_identity_version;
@@ -157,7 +157,7 @@ impl Session {
             .await
             .map_err(|cause| {
                 errors::read_snapshot(
-                    DRIVER,
+                    self.driver,
                     provider_thread["id"].as_str().unwrap_or_default(),
                     &cause,
                 )
@@ -170,7 +170,7 @@ impl Session {
         let restarted = self.restart_runtime_if_required().await;
         self.report_startup_phase(&mut self.lock(), None);
         restarted?;
-        let session_id = native_session_id(provider_thread)?;
+        let session_id = native_session_id(self.driver, provider_thread)?;
         if self.lock().active_session_id.as_deref() != Some(session_id.as_str()) {
             let can_read = self
                 .negotiated
@@ -178,7 +178,7 @@ impl Session {
                 .is_some_and(|negotiated| negotiated.can_load);
             if !can_read {
                 return Err(errors::protocol(
-                    DRIVER,
+                    self.driver,
                     "ACP driver does not support session/load snapshots",
                 )
                 .into());
@@ -246,6 +246,9 @@ impl Session {
             .unwrap_or_default()
             .to_owned();
         let _permit = self.transition.lock().await;
+        // A Stop on a settled turn ends its subagents, whose last transcripts are read off
+        // the lock first.
+        let reads = self.read_turn_end().await;
         let completed = {
             let mut state = self.lock();
             let Some(turn) = state
@@ -254,7 +257,7 @@ impl Session {
                 .filter(|turn| turn.provider_turn_id == provider_turn_id)
             else {
                 tracing::warn!(
-                    driver = DRIVER,
+                    driver = self.driver,
                     requested_provider_turn_id = provider_turn_id.as_str(),
                     "ACP interrupt raced transport teardown or a prior Stop; treating as already interrupted"
                 );
@@ -274,6 +277,7 @@ impl Session {
             }
             (completed, soft)
         };
+        drop(reads);
         let (mut completed, soft) = completed;
         let cancelled = match self.runtime() {
             Ok(_) if soft => Ok(()),
@@ -281,10 +285,13 @@ impl Session {
             Err(error) => Err(error),
         };
         if let Err(cause) = cancelled {
-            return Err(
-                errors::interrupt(DRIVER, &provider_thread_id, &provider_turn_id, &cause)
-                    .into_adapter_error(),
-            );
+            return Err(errors::interrupt(
+                self.driver,
+                &provider_thread_id,
+                &provider_turn_id,
+                &cause,
+            )
+            .into_adapter_error());
         }
         let stopped = tokio::time::timeout(
             Duration::from_millis(STOP_CONFIRM_TIMEOUT_MS),
@@ -294,7 +301,7 @@ impl Session {
         match stopped {
             Ok(_) => Ok(Value::Null),
             Err(_) => Err(errors::interrupt_timeout(
-                DRIVER,
+                self.driver,
                 &provider_thread_id,
                 &provider_turn_id,
                 STOP_CONFIRM_TIMEOUT_MS,
@@ -306,6 +313,8 @@ impl Session {
     /// The session's end: an open turn is interrupted, open requests are cancelled, the
     /// session closes where the agent can, and the agent stops.
     pub(crate) async fn close(&self) {
+        // The interrupted turn's subagents read their last transcripts off the lock first.
+        let reads = self.read_turn_end().await;
         let had_outstanding = {
             let mut state = self.lock();
             if state.closed {
@@ -346,6 +355,7 @@ impl Session {
             }
             had_outstanding
         };
+        drop(reads);
         let closes = self
             .negotiated
             .get()

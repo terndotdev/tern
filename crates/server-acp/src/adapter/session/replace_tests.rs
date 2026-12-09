@@ -104,6 +104,8 @@ async fn a_rollback_goes_on_in_a_new_session_of_a_new_agent() {
     let replaced = Handler {
         session: Arc::downgrade(&session),
         generation: 0,
+        updates: None,
+        update_permit: Default::default(),
     };
     replaced
         .session_update(json!({

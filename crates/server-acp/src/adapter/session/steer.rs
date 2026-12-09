@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 use tern_server_provider::AdapterError;
 use tokio::sync::{oneshot, watch};
 
+use super::Session;
 use super::finalize::{FinalizeOptions, TurnEnd};
 use super::follow::{AppContextOffer, PromptRun};
 use super::prompt::{app_context_pair, format_app_context_entry, unsent_app_context};
-use super::{DRIVER, Session};
 use crate::adapter::errors::{self, Failure};
 use crate::adapter::tool_item::ProjectedToolStatus;
 
@@ -23,14 +23,16 @@ impl Session {
     pub(crate) async fn steer_turn(&self, input: Value) -> Result<Value, AdapterError> {
         let provider_thread_id = input["providerThread"]["id"].as_str().unwrap_or_default();
         if !self.steers() {
-            return Err(errors::steer_unsupported(DRIVER, provider_thread_id).into_adapter_error());
+            return Err(
+                errors::steer_unsupported(self.driver, provider_thread_id).into_adapter_error()
+            );
         }
         let provider_turn_id = input["providerTurnId"].as_str().unwrap_or_default();
         match self.steer_with_prompt(&input).await {
             Ok(()) => Ok(Value::Null),
             Err(cause) => {
                 Err(
-                    errors::steer_run(DRIVER, provider_thread_id, provider_turn_id, &cause)
+                    errors::steer_run(self.driver, provider_thread_id, provider_turn_id, &cause)
                         .into_adapter_error(),
                 )
             }
@@ -53,7 +55,7 @@ impl Session {
         let provider_turn_id = input["providerTurnId"].as_str().unwrap_or_default();
         let not_active = || {
             Failure::from(errors::protocol(
-                DRIVER,
+                self.driver,
                 format!("Provider turn {provider_turn_id} is not active and cannot be steered."),
             ))
         };
@@ -166,6 +168,7 @@ impl Session {
             if self.steer_with_prompt(&input).await.is_ok() {
                 return;
             }
+            let _reads = self.read_turn_end().await;
             let mut state = self.lock();
             let open = state.generation == generation
                 && state.active_turn.as_ref().is_some_and(|turn| {

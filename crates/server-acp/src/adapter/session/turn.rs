@@ -14,7 +14,7 @@ use super::follow::{AppContextOffer, PromptRun};
 use super::prompt::PromptParts;
 use super::state::{ActiveTurn, State};
 use super::text::remember_snapshot_message;
-use super::{DRIVER, NativeIds, Session, now};
+use super::{NativeIds, Session, now};
 use crate::adapter::errors::{self, Failure};
 use crate::adapter::schema::object;
 
@@ -46,11 +46,11 @@ fn model_selections_equal(left: &Value, right: &Value) -> bool {
 }
 
 /// `nativeThreadId`: the ACP session a provider thread names.
-pub(crate) fn native_session_id(provider_thread: &Value) -> Result<String, Failure> {
+pub(crate) fn native_session_id(driver: &str, provider_thread: &Value) -> Result<String, Failure> {
     match provider_thread["nativeThreadRef"]["nativeId"].as_str() {
         Some(id) if !id.trim().is_empty() => Ok(id.to_owned()),
         _ => Err(errors::protocol(
-            DRIVER,
+            driver,
             format!(
                 "Provider thread {} is missing its ACP session id",
                 provider_thread["id"].as_str().unwrap_or_default()
@@ -74,7 +74,7 @@ impl Session {
         match self.start_turn_unlocked(&input).await {
             Ok(()) => Ok(Value::Null),
             Err(cause) => Err(errors::turn_start(
-                DRIVER,
+                self.driver,
                 input["threadId"].as_str().unwrap_or_default(),
                 input["providerThread"]["id"].as_str().unwrap_or_default(),
                 input["runId"].as_str().unwrap_or_default(),
@@ -90,7 +90,7 @@ impl Session {
             let mut state = self.lock();
             if let Some(existing) = &state.active_turn {
                 return Err(errors::protocol_with(
-                    DRIVER,
+                    self.driver,
                     format!(
                         "ACP provider turn {} is still active",
                         existing.provider_turn_id
@@ -103,7 +103,7 @@ impl Session {
             use_provider_thread_identity(&mut state, provider_thread);
             state.latest_runtime_policy = input["runtimePolicy"].clone();
         }
-        let session_id = native_session_id(provider_thread)?;
+        let session_id = native_session_id(self.driver, provider_thread)?;
         let restarted = self.restart_runtime_if_required().await?;
         let selection = &input["modelSelection"];
         let policy = &input["runtimePolicy"];
@@ -138,7 +138,7 @@ impl Session {
                 } else {
                     Some(state.active_setup.clone().ok_or_else(|| {
                         Failure::from(errors::protocol(
-                            DRIVER,
+                            self.driver,
                             format!("ACP session {session_id} has no active setup metadata"),
                         ))
                     })?)
@@ -156,7 +156,7 @@ impl Session {
         }
         if is_compaction_message(&input["message"]) && !self.advertises_compact(&session_id).await {
             return Err(errors::compaction_unsupported(
-                DRIVER,
+                self.driver,
                 provider_thread["id"].as_str().unwrap_or_default(),
             )
             .into());
@@ -170,11 +170,16 @@ impl Session {
             self.resolve_prompt_parts(input, &session_id).await?
         };
         let runtime = self.runtime()?;
+        // The ends its carried-over subagents recorded show as the turn opens, and a
+        // continuation run replays what may end any of them: what they read is read off the
+        // lock first.
+        let reads = self.read_turn_start(&session_id, wakes.continuation).await;
         let (sequence, generation) = self.open_turn(input, &session_id, &parts);
         if wakes.continuation {
             self.drain_wakes(&mut self.lock(), wakes);
             return Ok(());
         }
+        drop(reads);
         let Some(session) = self.arc() else {
             return Ok(());
         };
@@ -326,9 +331,9 @@ impl Session {
             provider_retry: None,
         };
         self.emit(ProviderEvent::ProviderTurnUpdated {
-            driver: DRIVER.into(),
+            driver: self.driver.into(),
             thread_id: Some(turn.thread_id().to_owned()),
-            provider_turn: provider_turn_payload(&turn, "running", None, false),
+            provider_turn: provider_turn_payload(self.driver, &turn, "running", None, false),
             retained_runtime_request_ids: None,
         });
         let mut thread = provider_thread.as_object().cloned().unwrap_or_default();

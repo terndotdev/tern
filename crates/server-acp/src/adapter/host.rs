@@ -2,6 +2,7 @@
 //! attachment paths.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -28,4 +29,8 @@ pub struct AcpHost {
     pub mcp: Arc<dyn McpSessions>,
     /// `resolveAttachmentPath`: an attachment's saved path.
     pub resolve_attachment_path: AttachmentPath,
+    /// `host.paths.attachmentsDir`, which Antigravity's agent may read through tern.
+    pub attachments_dir: PathBuf,
+    /// The server's version, which Antigravity's `clientInfo` carries.
+    pub server_version: String,
 }

@@ -87,6 +87,50 @@ pub struct Options {
     pub extra_roots: Vec<String>,
     /// Model ids the agent takes although it does not list them.
     pub custom_models: Vec<String>,
+    /// The options that take code, and what a driver's `makeRuntime` wraps around the runtime.
+    pub hooks: RuntimeHooks,
+}
+
+/// `sessionMeta`: the `_meta` of session setup requests, from the `initialize` answer.
+pub type SessionMeta = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
+/// Makes the `onStderr` handler of one process; the handler may keep state between pieces.
+pub type StderrHandlerFactory = Arc<dyn Fn() -> crate::rpc::process::StderrHandler + Send + Sync>;
+/// `transformSessionUpdate`: a decoded `session/update` before the runtime applies it.
+pub type SessionUpdateTransform = Arc<dyn Fn(Value) -> Value + Send + Sync>;
+/// The mode `setMode` sets for the one asked, with the session's modes.
+pub type SessionModeMap =
+    Arc<dyn Fn(&str, Option<&crate::model::AcpSessionModeState>) -> String + Send + Sync>;
+
+/// The runtime's options that take code. None is set for a generic agent.
+#[derive(Clone, Default)]
+pub struct RuntimeHooks {
+    pub session_meta: Option<SessionMeta>,
+    /// `transformStdout`.
+    pub stdout: Option<crate::rpc::LineFilter>,
+    /// `onStderr`: an error it raises ends the runtime with it, fails the requests waiting on
+    /// the agent with it, and stops the agent.
+    pub on_stderr: Option<StderrHandlerFactory>,
+    pub transform_session_update: Option<SessionUpdateTransform>,
+    /// A `setMode` wrapper's mapping (Antigravity's `antigravitySessionMode`).
+    pub session_mode: Option<SessionModeMap>,
+    /// A `prompt` wrapper's first step (Antigravity resets its read repair).
+    pub before_prompt: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl std::fmt::Debug for RuntimeHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RuntimeHooks")
+            .field("session_meta", &self.session_meta.is_some())
+            .field("stdout", &self.stdout)
+            .field("on_stderr", &self.on_stderr.is_some())
+            .field(
+                "transform_session_update",
+                &self.transform_session_update.is_some(),
+            )
+            .field("session_mode", &self.session_mode.is_some())
+            .field("before_prompt", &self.before_prompt.is_some())
+            .finish()
+    }
 }
 
 /// The MCP servers one activation offers, instead of the runtime's own.
@@ -165,6 +209,8 @@ pub(crate) struct Inner {
     pub(crate) closed: watch::Sender<bool>,
     /// The `session/load` replaying, apart from [`State`] so replay idle can poll it.
     pub(crate) load_gate: Mutex<Option<SessionLoadGate>>,
+    /// `stderrFailure`: the first error the stderr handler raised, which every request races.
+    pub(crate) stderr_failure: watch::Sender<Option<AcpError>>,
 }
 
 /// What the runtime keeps between calls.
@@ -196,14 +242,20 @@ impl AcpRuntime {
         options: Options,
         handler: Arc<dyn ClientHandler>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<RuntimeEvent>), AcpError> {
-        let (process, stdin, stdout) = AgentProcess::spawn(&options.spawn)?;
-        Ok(Self::connect(
-            options,
-            handler,
-            Some(process),
-            stdout,
-            stdin,
-        ))
+        let on_stderr = options.hooks.on_stderr.as_ref().map(|make| make());
+        let (process, stdin, stdout) = AgentProcess::spawn_with(&options.spawn, on_stderr)?;
+        let failures = process.stderr_failures();
+        let (runtime, events) = Self::connect(options, handler, Some(process), stdout, stdin);
+        if let Some(mut failures) = failures {
+            let inner = Arc::downgrade(&runtime.inner);
+            tokio::spawn(async move {
+                while let Some(error) = failures.recv().await {
+                    let Some(inner) = inner.upgrade() else { return };
+                    inner.fail_from_stderr(error).await;
+                }
+            });
+        }
+        Ok((runtime, events))
     }
 
     /// A runtime on the given pipes.
@@ -222,12 +274,13 @@ impl AcpRuntime {
         let (config_options, _) = watch::channel(Vec::new());
         let (closed, _) = watch::channel(false);
         let inner = Arc::new_cyclic(|weak: &Weak<Inner>| {
-            let connection = Connection::spawn(
+            let connection = Connection::spawn_filtered(
                 reader,
                 writer,
                 Arc::new(Wire {
                     runtime: weak.clone(),
                 }),
+                options.hooks.stdout.clone(),
             );
             Inner {
                 options,
@@ -249,6 +302,7 @@ impl AcpRuntime {
                 assistant_item_runtime_id: uuid::Uuid::new_v4().to_string(),
                 closed,
                 load_gate: Mutex::new(None),
+                stderr_failure: watch::channel(None).0,
             }
         });
         (Self { inner }, receiver)
@@ -362,16 +416,49 @@ impl Inner {
         Ok(())
     }
 
-    /// A request to the agent, with the process's stderr in the error when it exited.
+    /// A request to the agent, with the process's stderr in the error when it exited. With a
+    /// stderr handler, the handler's first error fails it as well (`raceFirst`).
     pub(crate) async fn call(
         &self,
         method: &str,
         params: Value,
         queued: Option<oneshot::Sender<()>>,
     ) -> Result<Value, AcpError> {
-        match self.connection.request(method, params, queued).await {
+        let request = self.connection.request(method, params, queued);
+        let outcome = if self.options.hooks.on_stderr.is_some() {
+            let mut failure = self.stderr_failure.subscribe();
+            let failed = async move {
+                match failure.wait_for(Option::is_some).await {
+                    Ok(error) => error.clone(),
+                    Err(_) => None,
+                }
+            };
+            tokio::select! {
+                outcome = request => outcome,
+                Some(error) = failed => Err(error),
+            }
+        } else {
+            request.await
+        };
+        match outcome {
             Ok(value) => Ok(value),
             Err(error) => Err(self.enrich(error).await),
+        }
+    }
+
+    /// The stderr handler raised `error`: the runtime ends with it, the requests waiting on
+    /// the agent fail with it, and the agent is stopped.
+    async fn fail_from_stderr(&self, error: AcpError) {
+        self.record_termination(error.clone()).await;
+        self.stderr_failure.send_if_modified(|failure| {
+            let first = failure.is_none();
+            if first {
+                *failure = Some(error);
+            }
+            first
+        });
+        if let Some(process) = &self.process {
+            process.kill().await;
         }
     }
 
