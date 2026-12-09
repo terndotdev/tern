@@ -21,7 +21,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 jiff.workspace = true
 # Clears the signal mask a parent hands over, so SIGTERM and SIGINT reach it.
-nix = { version = "0.32", default-features = false, features = ["signal"] }
+nix = { version = "0.32", default-features = false, features = ["signal", "user"] }
 regex = "1"
 # HMAC for session tokens and tickets, ECDSA P-256 for DPoP proofs.
 ring = "0.17"

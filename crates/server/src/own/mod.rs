@@ -42,6 +42,7 @@ pub mod mcp;
 pub use tern_server_projects as projects;
 pub mod providers;
 pub use tern_server_projection::reads;
+pub mod login_shell;
 pub mod runtime;
 mod rust_adapters;
 pub use tern_server_scheduled as scheduled_tasks;

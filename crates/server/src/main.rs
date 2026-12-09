@@ -275,6 +275,10 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|_| EnvFilter::new("tern_server=info")),
         )
         .init();
+    // As upstream's server does at start, before anything reads the environment.
+    if matches!(args.mode, Mode::Own { .. }) {
+        own::login_shell::hydrate();
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

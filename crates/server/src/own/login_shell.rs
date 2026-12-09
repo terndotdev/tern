@@ -1,0 +1,458 @@
+//! The environment the user's login shell sets, read once as own mode starts: upstream's server
+//! runs `fixPath` (`apps/server/src/os-jank.ts`) at start, and the bridge runs it again, so the
+//! agents either starts find the CLIs the user's shell finds even when tern starts from Finder,
+//! whose `PATH` is only `/usr/bin:/bin:/usr/sbin:/sbin`. The Rust adapters start agents too, and
+//! they take this environment instead of tern-server's own ([`process_environment`]).
+//!
+//! Own mode cannot change its own environment (`std::env::set_var` is unsafe), so the result is
+//! kept here and merged where an agent's environment is made.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// What the login shell is asked for (`LOGIN_SHELL_ENV_NAMES`, without upstream's feature flags).
+/// `__MISE_DIFF` is mise's record of the PATH entries it added, which must travel with the PATH.
+const NAMES: [&str; 4] = ["PATH", "__MISE_DIFF", "FNM_MULTISHELL_PATH", "JAVA_HOME"];
+/// `LOGIN_SHELL_TIMEOUT`, as `readEnvironmentFromLoginShell` waits.
+const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long `launchctl getenv PATH` may take (`readPathFromLaunchctl`).
+const LAUNCHCTL_TIMEOUT: Duration = Duration::from_secs(2);
+/// A profile that prints more than this is not read further.
+const MAX_OUTPUT: u64 = 1 << 20;
+
+static HYDRATED: OnceLock<HashMap<String, String>> = OnceLock::new();
+
+/// Reads the login shell once, before own mode starts its runtime. A shell that cannot be read
+/// leaves the environment as it is, as upstream's does, with a warning.
+pub fn hydrate() {
+    let _ = HYDRATED.get_or_init(|| {
+        let mut environment: HashMap<String, String> = std::env::vars().collect();
+        hydrate_home(&mut environment);
+        hydrate_path(&mut environment, read_login_shell, read_launchctl_path);
+        tracing::info!(
+            path = environment.get("PATH").map_or("", String::as_str),
+            "the agents' PATH"
+        );
+        environment
+    });
+}
+
+/// tern-server's environment with what the login shell set, once [`hydrate`] ran; its own
+/// environment before then, as in tests that never start own mode.
+pub fn process_environment() -> HashMap<String, String> {
+    HYDRATED
+        .get()
+        .cloned()
+        .unwrap_or_else(|| std::env::vars().collect())
+}
+
+/// `hydratePosixHome`: `HOME` from the user's account when it is unset.
+fn hydrate_home(environment: &mut HashMap<String, String>) {
+    if environment
+        .get("HOME")
+        .is_some_and(|home| !home.trim().is_empty())
+    {
+        return;
+    }
+    if let Some(home) = account().map(|user| user.dir.display().to_string())
+        && !home.is_empty()
+    {
+        environment.insert("HOME".into(), home);
+    }
+}
+
+fn account() -> Option<nix::unistd::User> {
+    nix::unistd::User::from_uid(nix::unistd::getuid())
+        .ok()
+        .flatten()
+}
+
+/// `hydratePosixPath`: the first login shell that answers, else (on macOS) launchd's `PATH`,
+/// applied as `applyLoginShellEnvironment` does.
+fn hydrate_path(
+    environment: &mut HashMap<String, String>,
+    read_shell: impl Fn(&str, &HashMap<String, String>) -> Result<HashMap<String, String>, String>,
+    read_launchctl: impl Fn() -> Option<String>,
+) {
+    let user_shell = account().map(|user| user.shell.display().to_string());
+    let mut shell_environment = HashMap::new();
+    for shell in shell_candidates(environment.get("SHELL").map(String::as_str), user_shell) {
+        match read_shell(&shell, environment) {
+            Ok(read) => shell_environment = read,
+            Err(error) => {
+                tracing::warn!(shell, %error, "could not read PATH from the login shell");
+            }
+        }
+        if shell_environment.contains_key("PATH") {
+            break;
+        }
+    }
+    let shell_path = shell_environment.get("PATH").cloned();
+    let fallback = if shell_path.is_none() && cfg!(target_os = "macos") {
+        read_launchctl()
+    } else {
+        None
+    };
+    apply(environment, &shell_environment, fallback);
+}
+
+/// `applyLoginShellEnvironment`: the shell's `PATH` entries first, then the ones tern-server
+/// started with that it lacks; mise's record with it; fnm's folder; `JAVA_HOME` when unset.
+fn apply(
+    environment: &mut HashMap<String, String>,
+    shell: &HashMap<String, String>,
+    fallback_path: Option<String>,
+) {
+    let shell_path = shell.get("PATH");
+    let preferred = shell_path.cloned().or(fallback_path);
+    if let Some(merged) = merge_path_entries(
+        preferred.as_deref(),
+        environment.get("PATH").map(String::as_str),
+    ) {
+        environment.insert("PATH".into(), merged);
+    }
+    if shell_path.is_some()
+        && let Some(diff) = shell.get("__MISE_DIFF")
+    {
+        environment.insert("__MISE_DIFF".into(), diff.clone());
+    }
+    if shell_path.is_some()
+        && let Some(multishell) = shell.get("FNM_MULTISHELL_PATH")
+    {
+        environment.insert("FNM_MULTISHELL_PATH".into(), multishell.clone());
+    }
+    if !environment.contains_key("JAVA_HOME")
+        && let Some(java) = shell.get("JAVA_HOME")
+    {
+        environment.insert("JAVA_HOME".into(), java.clone());
+    }
+}
+
+/// `listLoginShellCandidates`: `$SHELL`, the account's shell, then the platform's default, each
+/// once.
+fn shell_candidates(shell: Option<&str>, user_shell: Option<String>) -> Vec<String> {
+    let fallback = if cfg!(target_os = "macos") {
+        "/bin/zsh"
+    } else {
+        "/bin/bash"
+    };
+    let mut candidates: Vec<String> = Vec::new();
+    for candidate in [
+        shell.map(str::to_owned),
+        user_shell,
+        Some(fallback.to_owned()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let candidate = candidate.trim().to_owned();
+        if !candidate.is_empty() && !candidates.contains(&candidate) {
+            candidates.push(candidate);
+        }
+    }
+    candidates
+}
+
+/// `mergePathEntries` with `:`: the entries of both, trimmed, in order, each once.
+fn merge_path_entries(preferred: Option<&str>, inherited: Option<&str>) -> Option<String> {
+    let mut merged: Vec<&str> = Vec::new();
+    for entry in [preferred, inherited]
+        .into_iter()
+        .flatten()
+        .flat_map(|path| path.split(':'))
+        .map(str::trim)
+    {
+        if !entry.is_empty() && !merged.contains(&entry) {
+            merged.push(entry);
+        }
+    }
+    (!merged.is_empty()).then(|| merged.join(":"))
+}
+
+fn start_marker(name: &str) -> String {
+    format!("__TERN_ENV_{name}_START__")
+}
+
+fn end_marker(name: &str) -> String {
+    format!("__TERN_ENV_{name}_END__")
+}
+
+/// `buildEnvironmentCaptureCommand` for a POSIX shell or fish: each name between its markers.
+fn capture_command(shell: &str) -> String {
+    let capture = NAMES
+        .iter()
+        .map(|name| {
+            format!(
+                "printf '%s\\n' '{}'; printenv {name} || /usr/bin/printenv {name} || true; printf '%s\\n' '{}'",
+                start_marker(name),
+                end_marker(name),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let name = Path::new(shell)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    // A DEBUG trap that echoes each command would print the markers.
+    if ["bash", "zsh", "sh", "ksh", "ksh93"].contains(&name.as_str()) {
+        format!("(trap - DEBUG) 2>/dev/null && trap - DEBUG; {capture}")
+    } else {
+        capture
+    }
+}
+
+/// `extractEnvironmentValues`: the values printed between the markers; unset or empty ones are
+/// left out.
+fn extract(output: &str) -> HashMap<String, String> {
+    let mut values = HashMap::new();
+    for name in NAMES {
+        let start = start_marker(name);
+        let Some(index) = output.find(&start) else {
+            continue;
+        };
+        let rest = &output[index + start.len()..];
+        let rest = rest
+            .strip_prefix("\r\n")
+            .or_else(|| rest.strip_prefix('\n'))
+            .unwrap_or(rest);
+        let end = end_marker(name);
+        // The end marker is a line of its own; the same text may appear inside the value.
+        let mut value = None;
+        let mut offset = 0;
+        for line in rest.split_inclusive('\n') {
+            if line.trim_end_matches(['\r', '\n']) == end {
+                value = Some(rest[..offset].trim_end_matches('\n').trim_end_matches('\r'));
+                break;
+            }
+            offset += line.len();
+        }
+        if let Some(value) = value.filter(|value| !value.is_empty()) {
+            values.insert(name.to_owned(), value.to_owned());
+        }
+    }
+    values
+}
+
+/// `readEnvironmentFromLoginShell`: `shell -ilc <capture>` in its own process group, so job
+/// control on a terminal tern-server inherited cannot stop it, killed after [`TIMEOUT`].
+fn read_login_shell(
+    shell: &str,
+    environment: &HashMap<String, String>,
+) -> Result<HashMap<String, String>, String> {
+    let mut command = Command::new(shell);
+    command
+        .args(["-ilc", &capture_command(shell)])
+        .env_clear()
+        .envs(environment);
+    let (status, output) = run_bounded(command, TIMEOUT)?;
+    if !status.success() {
+        return Err(format!("it exited with {status}"));
+    }
+    Ok(extract(&String::from_utf8_lossy(&output)))
+}
+
+/// `readPathFromLaunchctl`, which upstream gives two seconds.
+fn read_launchctl_path() -> Option<String> {
+    let mut command = Command::new("/bin/launchctl");
+    command.args(["getenv", "PATH"]);
+    let (status, output) = run_bounded(command, LAUNCHCTL_TIMEOUT).ok()?;
+    let path = String::from_utf8_lossy(&output).trim().to_owned();
+    (status.success() && !path.is_empty()).then_some(path)
+}
+
+/// Runs `command` in its own process group, so job control on a terminal tern-server inherited
+/// cannot stop it, with no input and its standard output read up to [`MAX_OUTPUT`]. Own mode
+/// waits for this before it starts, so nothing here waits past `timeout`: not the program, and
+/// not a process it left behind holding its output open. Past the deadline the whole group is
+/// killed.
+fn run_bounded(
+    mut command: Command,
+    timeout: Duration,
+) -> Result<(std::process::ExitStatus, Vec<u8>), String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let group = nix::unistd::Pid::from_raw(child.id() as i32);
+    let stop = |child: &mut std::process::Child| {
+        let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    let stdout = child.stdout.take();
+    let (sender, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut read = Vec::new();
+        if let Some(stdout) = stdout {
+            let _ = stdout.take(MAX_OUTPUT).read_to_end(&mut read);
+        }
+        let _ = sender.send(read);
+    });
+    let deadline = Instant::now() + timeout;
+    let timed_out = || format!("no answer within {} ms", timeout.as_millis());
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                stop(&mut child);
+                return Err(timed_out());
+            }
+            Err(error) => {
+                stop(&mut child);
+                return Err(error.to_string());
+            }
+        }
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    match output.recv_timeout(remaining) {
+        Ok(read) => Ok((status, read)),
+        Err(_) => {
+            // A process the program started still holds its output open.
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+            Err(timed_out())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn environment(path: &str) -> HashMap<String, String> {
+        HashMap::from([
+            ("PATH".to_owned(), path.to_owned()),
+            ("SHELL".to_owned(), "/bin/zsh".to_owned()),
+        ])
+    }
+
+    #[test]
+    fn the_login_shells_path_comes_first_and_keeps_what_tern_started_with() {
+        let mut env = environment("/usr/bin:/bin:/usr/sbin:/sbin");
+        hydrate_path(
+            &mut env,
+            |_, _| {
+                Ok(HashMap::from([
+                    ("PATH".to_owned(), "/opt/homebrew/bin:/usr/bin".to_owned()),
+                    ("__MISE_DIFF".to_owned(), "diff".to_owned()),
+                ]))
+            },
+            || panic!("launchd is asked only when no shell answers"),
+        );
+        assert_eq!(
+            env["PATH"],
+            "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        );
+        assert_eq!(env["__MISE_DIFF"], "diff");
+    }
+
+    #[test]
+    fn a_shell_that_cannot_be_read_leaves_the_path_or_takes_launchds() {
+        let mut env = environment("/usr/bin:/bin");
+        hydrate_path(
+            &mut env,
+            |_, _| Err("no answer".into()),
+            || Some("/usr/local/bin:/usr/bin".to_owned()),
+        );
+        let expected = if cfg!(target_os = "macos") {
+            "/usr/local/bin:/usr/bin:/bin"
+        } else {
+            "/usr/bin:/bin"
+        };
+        assert_eq!(env["PATH"], expected);
+        assert!(!env.contains_key("__MISE_DIFF"));
+    }
+
+    #[test]
+    fn each_shell_is_tried_once_the_users_first() {
+        let fallback = if cfg!(target_os = "macos") {
+            "/bin/zsh"
+        } else {
+            "/bin/bash"
+        };
+        assert_eq!(
+            shell_candidates(Some(" /opt/homebrew/bin/fish "), Some(fallback.to_owned())),
+            vec!["/opt/homebrew/bin/fish".to_owned(), fallback.to_owned()]
+        );
+        assert_eq!(shell_candidates(None, None), vec![fallback.to_owned()]);
+    }
+
+    /// The regression of the switch to the Rust adapter: tern started from Finder runs with
+    /// launchd's `PATH`, and the user's agy lives where only their shell profile looks.
+    #[test]
+    fn the_users_own_agy_is_found_on_the_login_shells_path_when_tern_starts_from_finder() {
+        use std::os::unix::fs::PermissionsExt;
+        use tern_server_acp::antigravity::local::antigravity_instance;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("homebrew/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let agy = bin.join("agy");
+        std::fs::write(&agy, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let entry = serde_json::json!({
+            "driver": "antigravity",
+            "config": { "setupMode": "existing" },
+            "environment": [],
+        });
+        let mut env = environment("/usr/bin:/bin:/usr/sbin:/sbin");
+        env.insert("HOME".into(), dir.path().display().to_string());
+        let unhydrated = antigravity_instance(&entry, &env).unwrap();
+        assert!(unhydrated.resolve_executable().is_err());
+
+        let shell_path = format!("{}:/usr/bin", bin.display());
+        hydrate_path(
+            &mut env,
+            |_, _| Ok(HashMap::from([("PATH".to_owned(), shell_path.clone())])),
+            || None,
+        );
+        let hydrated = antigravity_instance(&entry, &env).unwrap();
+        assert_eq!(hydrated.resolve_executable().unwrap(), agy);
+    }
+
+    #[test]
+    fn a_real_login_shell_is_read() {
+        // A scratch home, so the developer's own profile never runs.
+        let home = tempfile::tempdir().unwrap();
+        let env = HashMap::from([
+            ("HOME".to_owned(), home.path().display().to_string()),
+            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+        ]);
+        let read = read_login_shell("/bin/sh", &env).expect("sh answers");
+        assert!(read.get("PATH").is_some_and(|path| path.contains("/bin")));
+    }
+
+    #[test]
+    fn a_program_that_leaves_its_output_open_is_not_waited_for() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 30 & echo started"]);
+        let started = Instant::now();
+        assert!(run_bounded(command, Duration::from_millis(500)).is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn values_are_read_between_their_markers_only() {
+        let output = format!(
+            "motd\n{}\n/a:/b\n{}\n{}\n{}\n",
+            start_marker("PATH"),
+            end_marker("PATH"),
+            start_marker("JAVA_HOME"),
+            end_marker("JAVA_HOME"),
+        );
+        let values = extract(&output);
+        assert_eq!(values.get("PATH").map(String::as_str), Some("/a:/b"));
+        assert!(!values.contains_key("JAVA_HOME"));
+    }
+}
