@@ -8260,6 +8260,7 @@ dependencies = [
  "flate2",
  "jiff",
  "ring",
+ "semver",
  "serde",
  "serde_json",
  "tar",
@@ -8269,6 +8270,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "ureq",
 ]
 
 [[package]]
