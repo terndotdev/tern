@@ -109,8 +109,37 @@ pub(crate) struct Session {
     pub requests: RuntimeRequests,
     /// The plan last shown of each kind, by thread (`latestPlanByKind`).
     plans: Mutex<HashMap<String, Map<String, Value>>>,
+    /// The user's MCP servers and skill switches for the thread, as the session opened.
+    pub mcp_tools: McpTools,
     /// The session itself, for the tasks it starts.
     this: Weak<Session>,
+}
+
+/// The user's MCP servers and skill switches the server resolved for the thread
+/// (`McpProviderSessionConfig.tools`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct McpTools {
+    /// `ResolvedMcpServer`s: each `{name, transport}`, secrets in place.
+    pub servers: Vec<Value>,
+    /// Skills the person turned off.
+    pub disabled_skills: Vec<String>,
+}
+
+impl McpTools {
+    /// The `tools` of the open input's `mcpSession`.
+    pub(crate) fn from_session(session: &Value) -> Self {
+        let tools = &session["tools"];
+        Self {
+            servers: tools["servers"].as_array().cloned().unwrap_or_default(),
+            disabled_skills: tools["disabledSkills"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
 }
 
 impl Session {
@@ -120,6 +149,7 @@ impl Session {
         host: Arc<dyn ClaudeHost>,
         shared: Arc<Shared>,
         sink: EventSink,
+        mcp_tools: McpTools,
     ) -> Arc<Self> {
         let provider_session_id = input["providerSessionId"]
             .as_str()
@@ -156,6 +186,7 @@ impl Session {
             events,
             requests: RuntimeRequests::new(DRIVER),
             plans: Mutex::default(),
+            mcp_tools,
             this: this.clone(),
         })
     }

@@ -1,13 +1,13 @@
 //! The provider registry the turns run on: the bridge's adapter for every driver, the Rust ACP
-//! adapter for `acpRegistry` and `antigravity` (step 18k), and the Rust adapters
-//! `TERN_RUST_ADAPTERS` names in place of the bridge's for their driver's row: `claude`
-//! (step 18n).
+//! adapter for `acpRegistry` and `antigravity` (step 18k), Claude's (step 18n), and the Rust
+//! adapters `TERN_RUST_ADAPTERS` names in place of the bridge's for their driver's row: `codex`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use serde_json::Value;
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
 use tern_server_acp::adapter::{AcpAdapter, AcpHost, Drivers, SelfInvocation};
 use tern_server_claude::adapter::{ClaudeAdapter, ClaudeHost};
 use tern_server_claude::model::ModelCatalog;
@@ -39,15 +39,15 @@ pub(super) fn registry(
         sink.clone(),
         ACP_DRIVERS,
     );
-    let mut registry = routes(bridge_adapter.clone(), acp);
-    if selection.enabled(tern_server_claude::adapter::NAME) {
-        let claude: Arc<dyn ProviderAdapter> = ClaudeAdapter::new(
-            claude_host(own, command),
-            bridge_adapter.clone(),
-            sink.clone(),
-        );
-        registry = registry.route(tern_server_claude::adapter::instance::DRIVER, claude);
-    }
+    // Claude's adapter hands an instance set to stay on the bridge's adapter
+    // (`config.adapter: "bridge"`) to it, until a real run holds.
+    let claude: Arc<dyn ProviderAdapter> = ClaudeAdapter::new(
+        claude_host(own, command, bridge),
+        bridge_adapter.clone(),
+        sink.clone(),
+    );
+    let registry = routes(bridge_adapter.clone(), acp)
+        .route(tern_server_claude::adapter::instance::DRIVER, claude);
     if !selection.enabled("codex") {
         return registry;
     }
@@ -144,8 +144,14 @@ fn acp_host(own: &Arc<Own>, command: &bridge::Command, bridge: &Arc<bridge::Brid
 
 /// What the Claude adapter is lent: its SDK runs in the bridge's program, as its own
 /// `claude-adapter` process.
-fn claude_host(own: &Arc<Own>, command: &bridge::Command) -> Arc<dyn ClaudeHost> {
+fn claude_host(
+    own: &Arc<Own>,
+    command: &bridge::Command,
+    bridge: &Arc<bridge::Bridge>,
+) -> Arc<dyn ClaudeHost> {
     Arc::new(OwnClaude {
+        bridge: bridge.clone(),
+        catalogs: Arc::default(),
         settings: Arc::downgrade(&own.settings),
         providers: Arc::downgrade(&own.providers),
         mcp: Arc::new(ThreadMcp {
@@ -157,8 +163,19 @@ fn claude_host(own: &Arc<Own>, command: &bridge::Command) -> Arc<dyn ClaudeHost>
     })
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// [`ClaudeHost`] on the server's state.
 struct OwnClaude {
+    /// The bridge, whose provider registry keeps the model catalog and the usage limits until
+    /// step 18o.
+    bridge: Arc<bridge::Bridge>,
+    /// Each instance's catalog as last read from the bridge.
+    catalogs: Arc<Mutex<HashMap<String, ModelCatalog>>>,
     settings: Weak<super::Settings>,
     providers: Weak<super::providers::Providers>,
     mcp: Arc<ThreadMcp>,
@@ -189,14 +206,54 @@ impl ClaudeHost for OwnClaude {
         self.mcp.clone()
     }
 
-    /// The models the provider snapshot lists for the instance. The bridge's registry keeps the
-    /// full catalog (how Claude Code runs each model) until the switch asks it for that.
+    /// The catalog last read from the bridge, else the models the provider snapshot lists for
+    /// the instance, which say nothing of how Claude Code runs them.
     fn model_catalog(&self, instance_id: &str) -> ModelCatalog {
+        if let Some(catalog) = lock(&self.catalogs).get(instance_id) {
+            return catalog.clone();
+        }
         let providers = self
             .providers
             .upgrade()
             .map_or(Value::Null, |providers| providers.current());
         snapshot_catalog(&providers, instance_id)
+    }
+
+    fn reload_model_catalog(&self, instance_id: &str) -> BoxFuture<'static, ()> {
+        let bridge = self.bridge.clone();
+        let catalogs = self.catalogs.clone();
+        let instance_id = instance_id.to_owned();
+        let custom_models = self.instance(&instance_id).map_or(Value::Null, |instance| {
+            instance["config"]["customModels"].clone()
+        });
+        Box::pin(async move {
+            let params = json!({ "instanceId": instance_id, "customModels": custom_models });
+            let catalog = match bridge.request("claude.modelCatalog", params).await {
+                Ok(answer) => serde_json::from_value::<ModelCatalog>(answer)
+                    .map_err(|error| format!("an odd catalog ({error})")),
+                Err(error) => Err(error.to_string()),
+            };
+            match catalog {
+                Ok(catalog) => {
+                    lock(&catalogs).insert(instance_id, catalog);
+                }
+                Err(error) => tracing::warn!(
+                    instance_id,
+                    error,
+                    "the provider bridge did not give Claude's model catalog; the last one stays"
+                ),
+            }
+        })
+    }
+
+    fn usage_limits(&self, instance_id: &str, report: Value) {
+        let bridge = self.bridge.clone();
+        let params = json!({ "instanceId": instance_id, "update": report });
+        tokio::spawn(async move {
+            if let Some(client) = bridge.running().await {
+                let _ = client.notify("claude.usageLimits", params);
+            }
+        });
     }
 
     fn attachments_dir(&self) -> PathBuf {

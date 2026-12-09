@@ -1,9 +1,9 @@
 //! Claude's adapter, ported from `makeClaudeAdapterV2` in upstream's
 //! `orchestration-v2/Adapters/ClaudeAdapterV2.ts`.
 //!
-//! [`ClaudeAdapter`] takes the `claudeAgent` row of the server's registry when
-//! `TERN_RUST_ADAPTERS` names `claude`. It runs every Claude instance itself and hands any other
-//! instance, and account commands, to the adapter it wraps, the bridge's.
+//! [`ClaudeAdapter`] takes the `claudeAgent` row of the server's registry. It runs every Claude
+//! instance itself and hands any other instance, one whose settings keep it on the bridge's adapter
+//! (`config.adapter: "bridge"`), and account commands to the adapter it wraps, the bridge's.
 //!
 //! - `host`: what the server lends the adapter.
 //! - `instance`: an instance's settings and the environment Claude Code runs with.
@@ -43,7 +43,7 @@ pub use host::ClaudeHost;
 use instance::Instance;
 use shared::Shared;
 
-/// What names the adapter in logs, and in `TERN_RUST_ADAPTERS`.
+/// What names the adapter in logs.
 pub const NAME: &str = "claude";
 
 /// Claude's adapter.
@@ -114,17 +114,26 @@ impl ProviderAdapter for ClaudeAdapter {
         let Some(instance) = self.resolve(instance_id) else {
             return self.bridge.open_session(instance_id, input);
         };
-        if let Some(fields) = input.as_object_mut() {
-            fields.shift_remove("mcpSession");
-        }
+        // The thread's MCP session gives the user's servers and skill switches; its endpoint is
+        // read from the server's sessions at each turn.
+        let mcp_tools = input
+            .as_object_mut()
+            .and_then(|fields| fields.shift_remove("mcpSession"))
+            .map(|session| session::McpTools::from_session(&session))
+            .unwrap_or_default();
         let session = session::Session::new(
             Arc::new(instance),
             input,
             self.host.clone(),
             self.shared(instance_id),
             self.sink.clone(),
+            mcp_tools,
         );
         Box::pin(async move {
+            session
+                .host
+                .reload_model_catalog(&session.instance.instance_id)
+                .await;
             // A new session has no turn and no query, so its next turn launches Claude Code
             // (`providerSession`'s getter).
             let mut provider_session = session.provider_session.clone();

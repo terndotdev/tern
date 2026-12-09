@@ -12,6 +12,7 @@
 
 import {
   AuthSessionId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
   ProviderSetupError,
@@ -21,6 +22,8 @@ import {
   WsRpcGroup,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
+import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -38,6 +41,10 @@ import * as CodexInstallation from "#upstream/apps/server/src/provider/CodexInst
 import * as ProviderAuthService from "#upstream/apps/server/src/provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "#upstream/apps/server/src/provider/providerInstallation.ts";
 import * as ProviderInstanceRegistry from "#upstream/apps/server/src/provider/ProviderInstanceRegistry.ts";
+import {
+  resolveClaudeModelCatalog,
+  scopeClaudeModelCatalog,
+} from "#upstream/apps/server/src/provider/ClaudeModelCatalog.ts";
 import * as ProviderRegistry from "#upstream/apps/server/src/provider/ProviderRegistry.ts";
 import * as SettingsService from "#upstream/apps/server/src/serverSettings.ts";
 import { invalidateSettingsSecrets } from "#upstream/apps/server/src/sourceControl/sourceControlHostSecrets.ts";
@@ -468,4 +475,36 @@ export const refreshUsage = (fields: Record<string, unknown>) =>
     const instance = yield* instances.getInstance(instanceId);
     if (!instance?.snapshot.refreshUsage) return;
     yield* instance.snapshot.refreshUsage.pipe(Effect.ignoreCause({ log: true }));
+  });
+
+const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
+
+/**
+ * `claude.modelCatalog`: the catalog an instance's Claude adapter reads at each turn and steer
+ * (`ClaudeDriver`'s `modelCatalog`, scoped to the instance's custom models), for the Rust
+ * adapter until the provider snapshot moves to Rust.
+ */
+export const claudeModelCatalog = (fields: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    const catalogService = yield* ModelCatalog.ModelCatalog;
+    const catalog = resolveClaudeModelCatalog(yield* catalogService.current(CLAUDE_DRIVER));
+    const customModels = Array.isArray(fields.customModels)
+      ? (fields.customModels as Parameters<typeof scopeClaudeModelCatalog>[1])
+      : [];
+    return scopeClaudeModelCatalog(catalog, customModels);
+  });
+
+/**
+ * `claude.usageLimits`: the limits a `rate_limit_event` of the Rust adapter reported, merged
+ * into the instance's snapshot as the bridge's adapter does (`onUsageLimits`).
+ */
+export const applyClaudeUsageLimits = (fields: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    const instanceId = ProviderInstanceId.make(String(fields.instanceId ?? ""));
+    const instance = yield* instances.getInstance(instanceId);
+    if (instance === undefined || typeof fields.update !== "object" || fields.update === null) {
+      return;
+    }
+    yield* instance.snapshot.applyUsageLimits(fields.update as ProviderUsageLimitsReport);
   });

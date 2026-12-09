@@ -3,9 +3,9 @@
 //!
 //! - `node_pipe` drives the adapter's Node program (`bridge/src/claude`) through
 //!   `tern-server-claude`'s pipe.
-//! - `differential` runs a turn through upstream and through own mode with Claude's adapter on
-//!   the bridge, and `differential_rust` with Claude's Rust adapter, and compares what each
-//!   projected.
+//! - `differential` runs a turn through upstream and through own mode with the instance kept on
+//!   the bridge's Claude adapter (`config.adapter: "bridge"`), and `differential_rust` on Claude's
+//!   Rust adapter, the default, and compares what each projected.
 //!
 //! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> TERN_HARNESS_DIR=<empty dir> \
 //!   cargo test -p tern-server --test own_claude -- --ignored --nocapture
@@ -163,7 +163,8 @@ const TABLES: &[&str] = &[
 ];
 
 /// One side's server folder, with the fake Claude Code as its Claude instance's binary.
-fn setup(scratch: &Path, side: &str, node: &Path) -> PathBuf {
+/// `adapter` is own mode's for the instance, `None` for upstream, which reads no such setting.
+fn setup(scratch: &Path, side: &str, node: &Path, adapter: Option<Adapter>) -> PathBuf {
     let base = scratch.join(side);
     let userdata = base.join("userdata");
     let claude_home = base.join("claude-home");
@@ -175,12 +176,16 @@ fn setup(scratch: &Path, side: &str, node: &Path) -> PathBuf {
         .join(" ");
     fs::write(&binary, format!("#!/bin/sh\nexec {args} \"$@\"\n")).unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = json!({ "binaryPath": binary, "homePath": claude_home });
+    if adapter == Some(Adapter::Bridge) {
+        config["adapter"] = json!("bridge");
+    }
     let settings = json!({
         "providerInstances": {
             INSTANCE: {
                 "displayName": "Claude (fake)",
                 "driver": "claudeAgent",
-                "config": { "binaryPath": binary, "homePath": claude_home },
+                "config": config,
             },
         },
     });
@@ -227,16 +232,25 @@ async fn run(address: &str, db: &Path, workspace: &Path, base: &Path) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
 async fn differential() {
-    compare(RustAdapters::default()).await;
+    compare(Adapter::Bridge).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
 async fn differential_rust() {
-    compare(RustAdapters::parse("claude")).await;
+    compare(Adapter::Rust).await;
 }
 
-async fn compare(adapters: RustAdapters) {
+/// Which of own mode's Claude adapters runs the instance.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Adapter {
+    /// The bridge's, which the instance's `config.adapter` keeps it on.
+    Bridge,
+    /// Claude's Rust adapter, the default.
+    Rust,
+}
+
+async fn compare(adapter: Adapter) {
     let checkout = PathBuf::from(std::env::var_os("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
     let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
     let scratch = scratch_dir();
@@ -244,7 +258,7 @@ async fn compare(adapters: RustAdapters) {
     fs::create_dir(&workspace).unwrap();
     let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
 
-    let upstream_base = setup(&scratch, "upstream", &node);
+    let upstream_base = setup(&scratch, "upstream", &node, None);
     let upstream = start_upstream_with(
         &checkout,
         &node,
@@ -261,7 +275,7 @@ async fn compare(adapters: RustAdapters) {
     );
     run(&upstream_address, &upstream_db, &workspace, &upstream_base).await;
 
-    let own_base = setup(&scratch, "own", &node);
+    let own_base = setup(&scratch, "own", &node, Some(adapter));
     let bridge_home = scratch.join("bridge-home");
     fs::create_dir(&bridge_home).unwrap();
     let (own, own_address) = start_own_with(&own_base, scratch_tools(&bridge_home)).await;
@@ -271,7 +285,7 @@ async fn compare(adapters: RustAdapters) {
         .env("TMPDIR", &scratch)
         .env("npm_config_offline", "true");
     command.clear_env = true;
-    own.attach_bridge_with_adapters(command, adapters);
+    own.attach_bridge_with_adapters(command, RustAdapters::default());
     run(&own_address, own.db.path(), &workspace, &own_base).await;
 
     let upstream_rows = dump(&upstream_db, &scratch, Some(TABLES));

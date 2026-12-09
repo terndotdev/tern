@@ -109,6 +109,7 @@ fn open(
         Arc::new(host),
         Arc::new(Shared::default()),
         sink,
+        super::McpTools::default(),
     );
     (session, events)
 }
