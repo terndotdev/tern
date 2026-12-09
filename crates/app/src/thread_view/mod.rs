@@ -970,7 +970,14 @@ impl Render for ThreadView {
                     .min_h_0()
                     .relative()
                     .child(body)
-                    .children(self.render_find_bar(cx)),
+                    // The rail is centered on the conversation, between the
+                    // top bar and the composer, and capped by its height, so
+                    // it follows the composer as it grows with lines typed,
+                    // attachments or a banner above it.
+                    .children(rail)
+                    .children(self.render_find_bar(cx))
+                    // After the list, so it has laid out its rows.
+                    .child(rail::probe(&self.measures, &self.scroller, cx.entity_id())),
             )
             .when_some(self.closed.clone(), |this, reason| {
                 this.child(in_lane(
@@ -993,12 +1000,6 @@ impl Render for ThreadView {
                 width,
                 inset,
             )))
-            // The rail is centered on the conversation and the composer
-            // together, as upstream's minimap is on the timeline the composer
-            // floats over, so a taller composer does not move it.
-            .children(rail)
-            // After the conversation, so the list has laid out its rows.
-            .child(rail::probe(&self.measures, &self.scroller, cx.entity_id()))
             .children(
                 self.viewer
                     .as_ref()

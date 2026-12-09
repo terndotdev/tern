@@ -14,9 +14,9 @@ use super::*;
 /// the next frame rather than at the next event.
 #[derive(Default)]
 pub(super) struct Measured {
-    /// The height of the whole view, the conversation and the composer
-    /// together, which the rail is centered in and sized for.
-    frame_height: Pixels,
+    /// The height of the conversation, from the top bar to what shows above
+    /// the composer, which the rail is centered in and sized for.
+    area_height: Pixels,
     /// The row the reader was at when the list last laid the rows out.
     reading: Option<usize>,
     /// The height and the row read the rail was last drawn with, while there
@@ -38,9 +38,10 @@ impl Measured {
 
 pub(super) type Measures = Rc<RefCell<Measured>>;
 
-/// Over the whole view, after the conversation: measures the view and reads
-/// the row the reader is at once the list has laid the rows out, and draws
-/// the view again when the rail was drawn with anything else.
+/// Over the conversation, after the list: measures the conversation and
+/// reads the row the reader is at once the list has laid the rows out, and
+/// draws the view again when the rail was drawn with anything else, such as
+/// after the composer grew or shrank.
 pub(super) fn probe(
     measures: &Measures,
     scroller: &Entity<ScrollerState>,
@@ -51,11 +52,11 @@ pub(super) fn probe(
         move |bounds, _, cx| {
             let reading = scroller.read(cx).reading_row();
             let mut measured = measures.borrow_mut();
-            measured.frame_height = bounds.size.height;
+            measured.area_height = bounds.size.height;
             if reading.is_some() {
                 measured.reading = reading;
             }
-            let now = (measured.frame_height, measured.reading);
+            let now = (measured.area_height, measured.reading);
             if measured.drawn.as_ref().is_some_and(|drawn| *drawn != now) {
                 tern_ui::redraw::after_frame(view, cx);
             }
@@ -105,11 +106,11 @@ impl ThreadView {
                 _ => None,
             })
             .collect();
-        let frame_height = self.measures.borrow().frame_height;
+        let area_height = self.measures.borrow().area_height;
         let reading = self.reading_row(cx);
         let turn_rows: Vec<usize> = prompts.iter().map(|(index, _)| *index).collect();
-        let rail = message_rail::rail(&turn_rows, reading, f32::from(frame_height))?;
-        self.measures.borrow_mut().drawn = Some((frame_height, reading));
+        let rail = message_rail::rail(&turn_rows, reading, f32::from(area_height))?;
+        self.measures.borrow_mut().drawn = Some((area_height, reading));
         let theme = cx.theme();
         // Upstream's strips: muted at a quarter, the pointed one stronger,
         // and the one of the turn being read in the text color over them.
@@ -153,8 +154,10 @@ impl ThreadView {
         });
         // The rail is laid out with the column, as the rows and the composer
         // are: centered in the list's gutter and the rail's room on each side,
-        // and centered on the whole view top to bottom. It follows the column
-        // in the frame the view is resized in, rather than a frame later.
+        // and centered on the conversation top to bottom. It follows the
+        // column in the frame the view is resized in, rather than a frame
+        // later, and its middle follows the composer's top in the frame the
+        // composer grows or shrinks in; its height follows in the next.
         let ticks = div()
             .absolute()
             .top_0()
@@ -240,7 +243,12 @@ impl ThreadView {
                                 .relative()
                                 .w_full()
                                 .h(px(rail.height))
-                                .children(popover)
+                                .debug_selector(|| RAIL_SELECTOR.into())
+                                // Drawn after the composer below the
+                                // conversation, so a card beside a tick near
+                                // the bottom of a short conversation stays
+                                // over the composer rather than under it.
+                                .children(popover.map(deferred))
                                 .child(ticks),
                             column_width(cx),
                             self.lane_inset(),
@@ -290,4 +298,121 @@ fn debug_hover() -> Option<usize> {
 #[cfg(not(debug_assertions))]
 fn debug_hover() -> Option<usize> {
     None
+}
+
+/// The rail's ticks, for a test to find where they were laid out.
+const RAIL_SELECTOR: &str = "message-rail";
+
+#[cfg(test)]
+mod tests {
+    // Named, not globbed: a glob brings in the kit's `test` macro in place
+    // of the built-in one its expansion uses.
+    use gpui_kit::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
+    use tern_conversation::outbox::Intent;
+    use tern_protocol::ids::{MessageId, ThreadId};
+
+    use super::{Place, RAIL_SELECTOR, ThreadView};
+
+    /// A thread of `turns` prompts sent from this window, more than the
+    /// rail has room for, so it is as long as it gets.
+    fn long_thread(
+        cx: &mut TestAppContext,
+        turns: usize,
+    ) -> (Entity<ThreadView>, &mut VisualTestContext) {
+        cx.update(gpui_kit::component::init);
+        let (view, cx) = cx.add_window_view(ThreadView::new);
+        cx.simulate_resize(size(px(1200.), px(900.)));
+        view.update(cx, |view, cx| {
+            let thread = ThreadId("thread".into());
+            view.open = Some(thread.clone());
+            view.place = Some(Place::Thread(thread.clone()));
+            for turn in 0..turns {
+                let text = format!("Prompt {turn}");
+                view.show_sent(
+                    thread.clone(),
+                    MessageId(format!("message-{turn}")),
+                    text.clone(),
+                    text,
+                    Vec::new(),
+                    Vec::new(),
+                    Intent::Turn,
+                    cx,
+                );
+            }
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    /// Where the rail and the composer were laid out.
+    fn laid_out(
+        view: &Entity<ThreadView>,
+        cx: &mut VisualTestContext,
+    ) -> (Bounds<Pixels>, Bounds<Pixels>) {
+        let rail = cx
+            .debug_bounds(RAIL_SELECTOR)
+            .expect("a thread of many prompts has a rail");
+        let composer = view.read_with(cx, |view, _| view.composer_bounds());
+        (rail, composer)
+    }
+
+    /// The rail ends above the composer and is centered on the conversation
+    /// above it, which starts at the top of the view.
+    fn assert_beside_conversation(rail: Bounds<Pixels>, composer: Bounds<Pixels>) {
+        let above = rail.top();
+        let below = composer.top() - rail.bottom();
+        assert!(
+            below >= px(0.),
+            "the rail runs {:?} past the composer's top",
+            -below
+        );
+        assert!(
+            (above - below).abs() <= px(1.),
+            "the rail is not centered on the conversation: {above:?} above it, {below:?} below"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_longest_rail_is_centered_on_the_conversation_above_the_composer(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = long_thread(cx, 200);
+        let (rail, composer) = laid_out(&view, cx);
+        assert_beside_conversation(rail, composer);
+    }
+
+    #[gpui_kit::test]
+    fn the_rail_follows_the_composer_as_it_grows_and_shrinks(cx: &mut TestAppContext) {
+        let (view, cx) = long_thread(cx, 200);
+        let (rail, composer) = laid_out(&view, cx);
+
+        // Lines typed and a notice above the composer make it taller.
+        view.update_in(cx, |view, window, cx| {
+            view.composer.update(cx, |composer, cx| {
+                composer.set_value("one\ntwo\nthree\nfour\nfive\nsix\nseven", window, cx)
+            });
+            view.queue_notice = Some("A notice above the composer".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (taller_rail, taller) = laid_out(&view, cx);
+        assert!(taller.top() < composer.top(), "the composer grew");
+        assert!(
+            taller_rail.size.height < rail.size.height,
+            "the rail got shorter"
+        );
+        assert_beside_conversation(taller_rail, taller);
+
+        // Cleared, it gives the rail its room back.
+        view.update_in(cx, |view, window, cx| {
+            view.composer
+                .update(cx, |composer, cx| composer.set_value("", window, cx));
+            view.queue_notice = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (again_rail, again) = laid_out(&view, cx);
+        assert_eq!(again.top(), composer.top());
+        assert_eq!(again_rail, rail);
+    }
 }
