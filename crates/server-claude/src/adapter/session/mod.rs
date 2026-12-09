@@ -7,6 +7,7 @@
 //! - [`live`]: the live query's frames, read in order, and what the SDK asks of the session.
 //! - [`echo`]: which frames are the turn's, held until Claude echoes the prompt.
 //! - [`messages`]: a frame on the turn: text, thinking, usage and the result.
+//! - [`prompt`]: what a turn or a steer sends: its text, files, skill and app notes.
 //! - [`steer`]: steering the running turn.
 //! - [`text`]: the streamed text, sent in batches.
 //! - [`tools`]: the turn's tool calls, started, settled and ended.
@@ -44,6 +45,8 @@ mod wakes;
 
 #[cfg(test)]
 mod operation_tests;
+#[cfg(test)]
+mod prompt_tests;
 #[cfg(test)]
 mod request_tests;
 #[cfg(test)]
@@ -162,7 +165,11 @@ impl Session {
     }
 
     /// Sends `event`. Callers hold the state lock, so events leave in order.
-    pub(crate) fn emit(&self, event: ProviderEvent) {
+    pub(crate) fn emit(&self, mut event: ProviderEvent) {
+        // A provider turn goes out in its schema's order, as the bridge's encoding writes it.
+        if let ProviderEvent::ProviderTurnUpdated { provider_turn, .. } = &mut event {
+            *provider_turn = schema::provider_turn(provider_turn);
+        }
         let _ = self.events.send(Outgoing::Event(event.encode()));
     }
 

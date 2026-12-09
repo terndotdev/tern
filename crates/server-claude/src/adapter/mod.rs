@@ -8,12 +8,15 @@
 //! - `host`: what the server lends the adapter.
 //! - `instance`: an instance's settings and the environment Claude Code runs with.
 //! - `capabilities`: what a session can do.
+//! - `attachments`: the images, PDFs and app notes a prompt carries, within the session's budget.
+//! - `skills`: a skill named in a prompt, as Claude runs it.
 //! - `result`: how a turn's `result` ends it, and the failure it reports.
 //! - `shared`: what the adapter keeps for an instance across its sessions.
 //! - `rewind`: where a rollback resumes Claude's session and where a fork copies it up to.
 //! - `session`: one session and its operations.
 
 pub mod approval;
+mod attachments;
 mod capabilities;
 mod host;
 pub mod instance;
@@ -21,6 +24,7 @@ pub mod result;
 mod rewind;
 mod session;
 mod shared;
+mod skills;
 pub mod tool;
 
 use std::collections::HashMap;

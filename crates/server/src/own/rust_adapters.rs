@@ -226,6 +226,18 @@ impl ClaudeHost for OwnClaude {
         self.attachments_dir.clone()
     }
 
+    fn resolve_attachment_path(&self, attachment: &Value) -> Option<String> {
+        super::assets::names::resolve(&self.attachments_dir.to_string_lossy(), attachment)
+    }
+
+    fn skills(&self, instance_id: &str, cwd: Option<&str>) -> Vec<Value> {
+        let providers = self
+            .providers
+            .upgrade()
+            .map_or(Value::Null, |providers| providers.current());
+        snapshot_skills(&providers, instance_id, cwd)
+    }
+
     fn idle_compaction(&self, instance_id: &str) -> String {
         let current = self
             .settings
@@ -233,6 +245,31 @@ impl ClaudeHost for OwnClaude {
             .map_or(Value::Null, |settings| settings.current());
         idle_compaction(&current, instance_id)
     }
+}
+
+/// The skills an instance's snapshot lists for `cwd`: its workspace snapshot for the folder,
+/// else the machine's.
+fn snapshot_skills(providers: &Value, instance_id: &str, cwd: Option<&str>) -> Vec<Value> {
+    let Some(provider) = providers
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|provider| provider["instanceId"] == instance_id)
+    else {
+        return Vec::new();
+    };
+    let workspace = cwd.and_then(|cwd| {
+        provider["workspaceSnapshots"]
+            .as_array()?
+            .iter()
+            .find(|snapshot| snapshot["cwd"] == cwd)
+    });
+    workspace
+        .unwrap_or(provider)
+        .get("skills")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// `resolveIdleCompaction`: the instance's own mode, unless it keeps the default, and then the

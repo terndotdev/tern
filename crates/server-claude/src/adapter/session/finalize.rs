@@ -37,6 +37,16 @@ impl Session {
         } else {
             self.cut_off_streamed_text(state);
         }
+        // Claude holds the notes the turn's prompt and steers carried once it completes.
+        if status == TurnEnd::Completed
+            && let Some(turn) = state.active_turn.as_ref()
+            && let Some(offered) = turn.app_context_offered.clone()
+        {
+            let native_thread_id = turn.native_thread_id.clone();
+            state
+                .delivered_app_context
+                .insert(native_thread_id, offered);
+        }
         let live_query = state.live.as_ref().map(|live| live.number);
         let echo_mode = match &state.live {
             Some(live) => Some(live.echo_mode),
@@ -141,13 +151,8 @@ impl Session {
         state
             .last_provider_thread
             .insert(turn.native_thread_id.clone(), thread.clone());
-        self.emit(ProviderEvent::ProviderThreadUpdated {
-            driver: DRIVER.into(),
-            provider_thread: schema::ordered(&thread, schema::PROVIDER_THREAD),
-            pending_background_work: Some(!state.wakes.reports.is_empty()),
-            session_scoped: None,
-            retained_native_turn_ids: None,
-        });
+        let pending = Some(!state.wakes.reports.is_empty());
+        self.emit_provider_thread(state, thread, pending);
 
         self.emit(ProviderEvent::TurnTerminal(Box::new(TurnTerminal {
             driver: DRIVER.into(),

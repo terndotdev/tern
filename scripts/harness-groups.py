@@ -37,6 +37,8 @@ GROUPS = {
         "own_codex::rust_controls",
         "own_codex::rust_sessions",
         "own_claude::node_pipe",
+        "own_claude::differential",
+        "own_claude::differential_rust",
         "own_turns::launch_titles",
         "own_turns::idle_release",
         "own_manual_continuation::differential",
