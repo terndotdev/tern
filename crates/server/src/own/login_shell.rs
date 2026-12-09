@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 const NAMES: [&str; 4] = ["PATH", "__MISE_DIFF", "FNM_MULTISHELL_PATH", "JAVA_HOME"];
 /// `LOGIN_SHELL_TIMEOUT`, as `readEnvironmentFromLoginShell` waits.
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long `launchctl getenv PATH` may take (`readPathFromLaunchctl`).
+const LAUNCHCTL_TIMEOUT: Duration = Duration::from_secs(2);
 /// A profile that prints more than this is not read further.
 const MAX_OUTPUT: u64 = 1 << 20;
 
@@ -243,25 +245,60 @@ fn read_login_shell(
     shell: &str,
     environment: &HashMap<String, String>,
 ) -> Result<HashMap<String, String>, String> {
-    let mut child = Command::new(shell)
+    let mut command = Command::new(shell);
+    command
         .args(["-ilc", &capture_command(shell)])
         .env_clear()
-        .envs(environment)
+        .envs(environment);
+    let (status, output) = run_bounded(command, TIMEOUT)?;
+    if !status.success() {
+        return Err(format!("it exited with {status}"));
+    }
+    Ok(extract(&String::from_utf8_lossy(&output)))
+}
+
+/// `readPathFromLaunchctl`, which upstream gives two seconds.
+fn read_launchctl_path() -> Option<String> {
+    let mut command = Command::new("/bin/launchctl");
+    command.args(["getenv", "PATH"]);
+    let (status, output) = run_bounded(command, LAUNCHCTL_TIMEOUT).ok()?;
+    let path = String::from_utf8_lossy(&output).trim().to_owned();
+    (status.success() && !path.is_empty()).then_some(path)
+}
+
+/// Runs `command` in its own process group, so job control on a terminal tern-server inherited
+/// cannot stop it, with no input and its standard output read up to [`MAX_OUTPUT`]. Own mode
+/// waits for this before it starts, so nothing here waits past `timeout`: not the program, and
+/// not a process it left behind holding its output open. Past the deadline the whole group is
+/// killed.
+fn run_bounded(
+    mut command: Command,
+    timeout: Duration,
+) -> Result<(std::process::ExitStatus, Vec<u8>), String> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
         .map_err(|error| error.to_string())?;
+    let group = nix::unistd::Pid::from_raw(child.id() as i32);
+    let stop = |child: &mut std::process::Child| {
+        let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+        let _ = child.kill();
+        let _ = child.wait();
+    };
     let stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut output = Vec::new();
+    let (sender, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut read = Vec::new();
         if let Some(stdout) = stdout {
-            let _ = stdout.take(MAX_OUTPUT).read_to_end(&mut output);
+            let _ = stdout.take(MAX_OUTPUT).read_to_end(&mut read);
         }
-        output
+        let _ = sender.send(read);
     });
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Instant::now() + timeout;
+    let timed_out = || format!("no answer within {} ms", timeout.as_millis());
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -269,30 +306,24 @@ fn read_login_shell(
                 std::thread::sleep(Duration::from_millis(20));
             }
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("no answer within {} seconds", TIMEOUT.as_secs()));
+                stop(&mut child);
+                return Err(timed_out());
             }
-            Err(error) => return Err(error.to_string()),
+            Err(error) => {
+                stop(&mut child);
+                return Err(error.to_string());
+            }
         }
     };
-    let output = reader.join().unwrap_or_default();
-    if !status.success() {
-        return Err(format!("it exited with {status}"));
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    match output.recv_timeout(remaining) {
+        Ok(read) => Ok((status, read)),
+        Err(_) => {
+            // A process the program started still holds its output open.
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+            Err(timed_out())
+        }
     }
-    Ok(extract(&String::from_utf8_lossy(&output)))
-}
-
-/// `readPathFromLaunchctl`.
-fn read_launchctl_path() -> Option<String> {
-    let output = Command::new("/bin/launchctl")
-        .args(["getenv", "PATH"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    (output.status.success() && !path.is_empty()).then_some(path)
 }
 
 #[cfg(test)]
@@ -392,10 +423,23 @@ mod tests {
 
     #[test]
     fn a_real_login_shell_is_read() {
-        let mut env: HashMap<String, String> = std::env::vars().collect();
-        env.insert("PATH".into(), "/usr/bin:/bin".into());
+        // A scratch home, so the developer's own profile never runs.
+        let home = tempfile::tempdir().unwrap();
+        let env = HashMap::from([
+            ("HOME".to_owned(), home.path().display().to_string()),
+            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+        ]);
         let read = read_login_shell("/bin/sh", &env).expect("sh answers");
         assert!(read.get("PATH").is_some_and(|path| path.contains("/bin")));
+    }
+
+    #[test]
+    fn a_program_that_leaves_its_output_open_is_not_waited_for() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 30 & echo started"]);
+        let started = Instant::now();
+        assert!(run_bounded(command, Duration::from_millis(500)).is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
