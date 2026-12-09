@@ -247,7 +247,7 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	- The Node floor becomes the SDK's `engines` (`>=18.14.0`), and `docs/server.md` changes with it.
 	- Size and memory are measured against the numbers above.
 
-Steps that share a crate are 18c, 18f, 18g and 18h (`tern-server-vcs`), which run in that order and can be stacked. 18b's two halves touch different crates and could split if a thread wants. 18d and 18e do not depend on each other and could run in parallel. 18k and 18l touch different crates and depend only on 18a, which is done. [Recorded sessions](#recorded-sessions) come after tern's first release and hold back no step of 18.
+Steps that share a crate are 18c, 18f, 18g and 18h (`tern-server-vcs`), which run in that order and can be stacked. 18b's two halves touch different crates and could split if a thread wants. 18d and 18e do not depend on each other and could run in parallel. 18k and 18l touch different crates and depend only on 18a, which is done. [Recorded sessions](#recorded-sessions) come after tern's first release, and no step of 18 waits for them to be built.
 
 ## How each step is checked
 
@@ -275,7 +275,7 @@ Every step runs `cargo fmt --all`, `cargo clippy --workspace --all-targets --loc
 
 The harnesses compare own mode with upstream only on the scenarios someone wrote down: the Replay agent, the fake CLIs and upstream's testkit scenarios. A port can pass every one of them and still differ on what a real session sends. The user runs tern every day on real Codex, Claude and Antigravity sessions, so those sessions are the input the scripted ones miss. tern records them on this Mac and replays them against a scratch upstream and own mode, the two servers the harnesses already compare.
 
-This comes after tern's first release. It holds back no switch of step 18: until it lands, the scripted harnesses and the user's own use check the switches, and once it lands, the providers already switched are replayed. It stays useful after 18p, when it checks each new Codex and Claude version against upstream.
+This comes after tern's first release. No switch of step 18 waits for it to be built: until it lands, the scripted harnesses and the user's own use check the switches, and once it lands, the providers already switched are replayed. It stays useful after 18p, when it checks each new Codex and Claude version against upstream.
 
 ### What upstream and the recording are for
 
