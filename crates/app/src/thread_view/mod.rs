@@ -72,6 +72,10 @@ mod rewind;
 mod rows;
 mod sending;
 
+/// The parsed text of each answer and plan, by row, with the text it was
+/// given.
+type Texts = Rc<RefCell<HashMap<SharedString, (SharedString, Entity<base::text::TextViewState>)>>>;
+
 /// One entry of the conversation as the list draws it. Texts are shared
 /// strings, so drawing a frame copies none, and a row that did not change is
 /// reused as it was.
@@ -341,10 +345,19 @@ pub struct ThreadView {
     /// How tall each user message's text is, unfolded, by row: a long one
     /// folds.
     message_heights: Rc<RefCell<HashMap<SharedString, f32>>>,
+    /// The parsed text of each answer and plan in the rows, by row, with the
+    /// text it was given. A text view parses a long text off the main thread
+    /// and draws nothing until it is done, and one made as its row is drawn
+    /// is dropped once the row leaves the list. A long answer that came back
+    /// into view measured a few pixels tall and grew a frame later, so the
+    /// rows below it jumped. Kept here, each is parsed once, as its row
+    /// arrives.
+    texts: Texts,
     /// The rail's tick under the pointer, whose prompt shows beside it.
     rail_hover: Option<usize>,
-    /// The user's prompts in the whole thread, loaded or not, which the
-    /// rail has a tick for each of.
+    /// The user's prompts in the rows loaded, which the rail has a tick for
+    /// each of. Those in pages not loaded yet have none, so the rail spans
+    /// what the list can scroll through and grows as older pages load.
     turns: usize,
     /// Turn items fetched whole, and those asked for.
     fetched: HashMap<TurnItemId, TurnItem>,
@@ -634,6 +647,7 @@ impl ThreadView {
             clock: None,
             measures: Rc::default(),
             message_heights: Rc::default(),
+            texts: Rc::default(),
             rail_hover: None,
             turns: 0,
             fetched: HashMap::new(),
@@ -797,6 +811,11 @@ impl ThreadView {
         self.reset_menu();
         self.move_draft(cx);
         self.reset(cx);
+        // Another thread opens at its newest row, wherever the reader was in
+        // the one before.
+        self.measures.borrow_mut().forget_rows();
+        self.scroller
+            .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
     }
 
     /// Forgets what the thread held. After a reconnect the server sends a new
@@ -919,6 +938,8 @@ impl Render for ThreadView {
             self.render_placeholder(Lucide::MessagesSquare, t.no_messages_yet, cx)
         };
 
+        // The rail notes what it was drawn with, if it is drawn.
+        self.measures.borrow_mut().no_rail();
         let rail = conversation.then(|| self.render_rail(cx)).flatten();
         self.tick_while_working(cx);
         let width = column_width(cx);
@@ -938,10 +959,6 @@ impl Render for ThreadView {
                     }
                 }),
             )
-            // The rail is centered on the conversation and the composer
-            // together, as upstream's minimap is on the timeline the composer
-            // floats over, so a taller composer does not move it.
-            .child(rail::measure_frame(&self.measures))
             // Files dropped anywhere on the conversation are attached, as
             // upstream takes them.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -976,7 +993,12 @@ impl Render for ThreadView {
                 width,
                 inset,
             )))
+            // The rail is centered on the conversation and the composer
+            // together, as upstream's minimap is on the timeline the composer
+            // floats over, so a taller composer does not move it.
             .children(rail)
+            // After the conversation, so the list has laid out its rows.
+            .child(rail::probe(&self.measures, &self.scroller, cx.entity_id()))
             .children(
                 self.viewer
                     .as_ref()

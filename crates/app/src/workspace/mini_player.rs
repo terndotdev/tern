@@ -562,7 +562,7 @@ impl Workspace {
                         let moved = area.replace(bounds) != bounds;
                         let composer = composer.get();
                         if (seen.replace(composer) != composer || moved) && has_player {
-                            cx.notify(workspace);
+                            tern_ui::redraw::after_frame(workspace, cx);
                         }
                     },
                     |_, _, _, _| {},

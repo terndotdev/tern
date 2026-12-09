@@ -182,6 +182,29 @@ impl ScrollerState {
         self.list_state.viewport_bounds()
     }
 
+    /// The row the reader is at, where the list last laid the rows out: the
+    /// first that reaches past a line [`READING_INSET`] below the top of the
+    /// viewport, or the last row once the list shows its end. `None` while
+    /// the list cannot tell, before it lays out the rows it was told changed,
+    /// or while it waits to lay out its newest row.
+    pub fn reading_row(&self) -> Option<usize> {
+        let viewport = self.list_state.viewport_bounds();
+        if viewport.size.height <= px(0.) {
+            return None;
+        }
+        reading_row(
+            self.list_state.logical_scroll_top().item_ix,
+            self.list_state.item_count(),
+            viewport.top() + READING_INSET,
+            viewport.bottom(),
+            |row| {
+                self.list_state
+                    .bounds_for_item(row)
+                    .map(|bounds| bounds.bottom())
+            },
+        )
+    }
+
     /// Finishes a scroll [`Self::scroll_to_item_below`] started, once the row
     /// before its row is measured. Returns whether it waits for another frame.
     fn settle(&mut self) -> bool {
@@ -227,6 +250,40 @@ impl ScrollerState {
 
     fn valid_range(&self, range: &Range<usize>) -> bool {
         range.start <= range.end && range.end <= self.list_state.item_count()
+    }
+}
+
+/// How far below the top of the viewport the row being read is taken from,
+/// so a row with only its last few pixels left on screen no longer counts.
+/// Upstream's minimap reads its current turn a target offset of 24px and a
+/// pixel of rounding down the screen.
+pub const READING_INSET: Pixels = px(25.);
+
+/// The row being read, with `top` the row at the top of the viewport and
+/// `row_bottom` where each row ends, or `None` for a row the list has not
+/// measured since it last changed: the last row while it ends on screen,
+/// by `bottom` and a pixel of rounding, else the first from `top` that ends
+/// below `line`.
+fn reading_row(
+    top: usize,
+    rows: usize,
+    line: Pixels,
+    bottom: Pixels,
+    row_bottom: impl Fn(usize) -> Option<Pixels>,
+) -> Option<usize> {
+    let last = rows.checked_sub(1)?;
+    if top > last {
+        return None;
+    }
+    if row_bottom(last).is_some_and(|end| end <= bottom + px(1.)) {
+        return Some(last);
+    }
+    let mut row = top;
+    loop {
+        if row == last || row_bottom(row)? > line {
+            return Some(row);
+        }
+        row += 1;
     }
 }
 
@@ -360,5 +417,123 @@ impl RenderOnce for Scroller {
                 )
             })
             .refine_style(&self.style)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Named, not globbed: a glob brings in the kit's `test` macro in place
+    // of the built-in one its expansion uses.
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
+        Styled as _, TestAppContext, VisualTestContext, Window, div, px, size,
+    };
+
+    use super::{Scroller, ScrollerState, reading_row};
+
+    #[test]
+    fn the_row_read_is_the_first_past_the_line_below_the_top() {
+        // Rows 100 high from y 0, the line at 25 and the screen to 400.
+        let bottom = |row: usize| Some(px(row as f32 * 100. + 100.));
+        assert_eq!(reading_row(0, 10, px(25.), px(400.), bottom), Some(0));
+        // Scrolled 90 down: the first row shows its last 10px, above the line.
+        assert_eq!(reading_row(0, 10, px(115.), px(490.), bottom), Some(1));
+        // A row that ends right on the line is left behind.
+        assert_eq!(reading_row(0, 10, px(100.), px(475.), bottom), Some(1));
+    }
+
+    #[test]
+    fn the_end_on_screen_reads_the_last_row() {
+        let bottom = |row: usize| Some(px(row as f32 * 100. + 100.));
+        // The last row ends at 1000: on screen at the end, and a pixel short.
+        assert_eq!(reading_row(6, 10, px(625.), px(1000.), bottom), Some(9));
+        assert_eq!(reading_row(6, 10, px(624.), px(999.), bottom), Some(9));
+        // Further up, the row at the line is read.
+        assert_eq!(reading_row(6, 10, px(620.), px(995.), bottom), Some(6));
+        // A list shorter than the screen is all on screen, so at its end.
+        assert_eq!(reading_row(0, 2, px(25.), px(400.), bottom), Some(1));
+    }
+
+    #[test]
+    fn rows_not_measured_leave_the_row_read_unknown() {
+        let unmeasured = |row: usize| (row != 1).then(|| px(row as f32 * 100. + 100.));
+        assert_eq!(reading_row(0, 10, px(125.), px(500.), unmeasured), None);
+        // Past the row read, a row not measured does not matter.
+        assert_eq!(reading_row(0, 10, px(25.), px(400.), unmeasured), Some(0));
+        // Scrolled to the end before laying out, the top is past the rows.
+        let bottom = |row: usize| Some(px(row as f32 * 100. + 100.));
+        assert_eq!(reading_row(10, 10, px(25.), px(400.), bottom), None);
+        assert_eq!(reading_row(0, 0, px(25.), px(400.), bottom), None);
+    }
+
+    /// A list of rows `height` high each in a window 400 high.
+    struct Rows {
+        state: Entity<ScrollerState>,
+        height: Pixels,
+    }
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let height = self.height;
+            div().size_full().child(
+                Scroller::new("rows", self.state.clone(), move |_, _, _| {
+                    div().h(height).w_full()
+                })
+                .size_full(),
+            )
+        }
+    }
+
+    fn list(count: usize, cx: &mut TestAppContext) -> (Entity<Rows>, &mut VisualTestContext) {
+        cx.update(gpui_kit::component::init);
+        let (rows, cx) = cx.add_window_view(|_, cx| Rows {
+            state: cx.new(|cx| ScrollerState::new(count, cx)),
+            height: px(100.),
+        });
+        cx.simulate_resize(size(px(600.), px(400.)));
+        cx.run_until_parked();
+        (rows, cx)
+    }
+
+    fn reading(rows: &Entity<Rows>, cx: &mut VisualTestContext) -> Option<usize> {
+        rows.read_with(cx, |rows, cx| rows.state.read(cx).reading_row())
+    }
+
+    fn state(rows: &Entity<Rows>, cx: &mut VisualTestContext) -> Entity<ScrollerState> {
+        rows.read_with(cx, |rows, _| rows.state.clone())
+    }
+
+    #[gpui_kit::test]
+    fn a_list_shows_its_newest_rows(cx: &mut TestAppContext) {
+        let (rows, cx) = list(50, cx);
+        assert_eq!(reading(&rows, cx), Some(49));
+    }
+
+    #[gpui_kit::test]
+    fn another_threads_rows_open_at_their_newest_row(cx: &mut TestAppContext) {
+        let (rows, cx) = list(50, cx);
+        let scroller = state(&rows, cx);
+        // The reader goes back to the first rows of a long thread.
+        scroller.update(cx, |state, cx| state.scroll_to_item(0, cx));
+        cx.run_until_parked();
+        assert_eq!(reading(&rows, cx), Some(0));
+        // Another thread opens as a thread view opens one: its rows go, the
+        // list goes back to following its newest row, and the new rows come.
+        let open = |count: usize, cx: &mut VisualTestContext| {
+            scroller.update(cx, |state, cx| {
+                let old = state.item_count();
+                state.splice(0..old, 0, cx);
+                state.scroll_to_end(cx);
+                state.splice(0..0, count, cx);
+            });
+            cx.run_until_parked();
+        };
+        // One longer than the screen opens at its newest row.
+        open(8, cx);
+        assert_eq!(reading(&rows, cx), Some(7));
+        assert!(scroller.read_with(cx, |state, _| state.is_following_tail()));
+        // A short one shows whole, so the reader is at its end.
+        open(2, cx);
+        assert_eq!(reading(&rows, cx), Some(1));
     }
 }

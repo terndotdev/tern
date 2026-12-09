@@ -30,8 +30,11 @@ impl Place {
         let area = self.area.clone();
         canvas(
             move |bounds, _, cx| {
+                // The panel draws again once this frame is done: a notify
+                // while the window draws is dropped, which left the picture
+                // at the old size after the panel opened or was resized.
                 if area.replace(bounds.size) != bounds.size {
-                    cx.notify(entity);
+                    tern_ui::redraw::after_frame(entity, cx);
                 }
             },
             |_, _, _, _| {},

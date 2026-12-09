@@ -179,7 +179,6 @@ impl ThreadView {
             .collect();
         let kept_tail = kept.len();
         let same_tail = kept.iter().take_while(|same| **same).count();
-        self.measures.borrow_mut().keep_rows(&rows);
         let had_rail = self.has_rail();
         let prompts = rows
             .iter()
@@ -193,8 +192,9 @@ impl ThreadView {
                 )
             })
             .count();
-        self.turns = self.thread.older_turns() + prompts;
+        self.turns = prompts;
         self.rows = rows;
+        self.keep_texts(cx);
         let rewrap = had_rail != self.has_rail();
         self.scroller.update(cx, |scroller, cx| {
             if old != new || kept_tail != new - unchanged {
@@ -278,6 +278,38 @@ impl ThreadView {
         change(&mut self.mcp_notices);
         self.set_rows(cx);
         cx.notify();
+    }
+
+    /// Keeps a parsed text for each answer and plan in the rows and lets go
+    /// of those whose rows are gone. A text that changed, as an answer does
+    /// while it streams, is handed to its parsed text, which parses only what
+    /// was added when the text grew.
+    fn keep_texts(&mut self, cx: &mut Context<Self>) {
+        let mut texts = self.texts.borrow_mut();
+        let mut kept = HashMap::with_capacity(texts.len());
+        for row in self.rows.iter() {
+            let (id, text) = match row {
+                Row::Message {
+                    id,
+                    author: Author::Assistant,
+                    text,
+                    ..
+                } => (id, text),
+                Row::Plan { id, markdown } => (id, markdown),
+                _ => continue,
+            };
+            let state = match texts.remove(id) {
+                Some((given, state)) => {
+                    if given != *text {
+                        state.update(cx, |state, cx| state.set_text(text, cx));
+                    }
+                    state
+                }
+                None => cx.new(|cx| base::text::TextViewState::markdown(text, cx)),
+            };
+            kept.insert(id.clone(), (text.clone(), state));
+        }
+        *texts = kept;
     }
 
     /// Asks for the page before the loaded rows once the user has scrolled
@@ -395,7 +427,6 @@ impl ThreadView {
         let images = self.sent_images.clone();
         let width = column_width(cx);
         let inset = self.lane_inset();
-        let measures = self.measures.clone();
         let heights = self.message_heights.clone();
         let paint = self.find_paint(cx);
         let scroller_state = self.scroller.clone();
@@ -419,20 +450,19 @@ impl ThreadView {
                     view: &view,
                     images: &images,
                 };
-                let row = in_lane(
+                in_lane(
                     render_row(index, &rows[index], &draw, marks.as_ref(), cx),
                     width,
                     inset,
                 )
-                .pb(row_gap(&rows[index], rows.get(index + 1)));
-                rail::measured(row, rows[index].id().clone(), &measures).into_any_element()
+                .pb(row_gap(&rows[index], rows.get(index + 1)))
+                .into_any_element()
             },
         )
         .size_full();
         div()
             .relative()
             .size_full()
-            .child(rail::measure_area(&self.measures))
             .child(scroller)
             .children(self.render_older_status(cx))
             .into_any_element()
@@ -1914,7 +1944,14 @@ pub(super) fn markdown(
     marks: Option<&find::RowMarks>,
     cx: &App,
 ) -> base::text::TextView {
-    let folder = view.upgrade().and_then(|view| view.read(cx).folder.clone());
+    let thread_view = view.upgrade();
+    let folder = thread_view
+        .as_ref()
+        .and_then(|view| view.read(cx).folder.clone());
+    let kept = thread_view.as_ref().and_then(|view| {
+        let texts = view.read(cx).texts.borrow();
+        texts.get(&id).map(|(_, state)| state.clone())
+    });
     // A shell command runs in a terminal of the thread, as upstream's run
     // button: once the message has stopped streaming, and only when the
     // thread has a folder to run it in.
@@ -1983,10 +2020,12 @@ pub(super) fn markdown(
         .with_dark(theme.is_dark());
     let message = id.clone();
     let code_find = marks.and_then(|marks| marks.code.clone());
-    // A row with matches in its text is drawn from the state find marks.
-    match marks.and_then(|marks| marks.text.as_ref()) {
-        Some(state) => base::text::TextView::new(state),
-        None => base::text::TextView::markdown(id, text),
+    // A row with matches in its text is drawn from the state find marks,
+    // any other from its parsed text, kept while the thread is open.
+    match (marks.and_then(|marks| marks.text.as_ref()), kept) {
+        (Some(state), _) => base::text::TextView::new(state),
+        (None, Some(state)) => base::text::TextView::new(&state),
+        (None, None) => base::text::TextView::markdown(id, text),
     }
     .selectable(true)
     .style(style)
