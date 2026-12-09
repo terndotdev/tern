@@ -11,6 +11,10 @@ layer = "server"
 tier = "feature"
 
 [dependencies]
+flate2 = "1"
+ring = "0.17"
+tar = "0.4"
+tempfile = "3"
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
