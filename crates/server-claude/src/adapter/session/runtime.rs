@@ -10,13 +10,15 @@ use tern_server_provider::adapter::{Answer, Opened, Operation, SessionRuntime};
 
 use super::Session;
 
-/// The operations the session runs so far; the turns and the operations on a live query come
-/// with the steps after 18n-4, and until then the adapter stays out of the registry unless
-/// `TERN_RUST_ADAPTERS` names it.
-const OPERATIONS: [Operation; 3] = [
+/// The operations the session runs so far; the rest come with the steps after 18n-5, and until
+/// then the adapter stays out of the registry unless `TERN_RUST_ADAPTERS` names it.
+const OPERATIONS: [Operation; 6] = [
     Operation::EnsureThread,
     Operation::ResumeThread,
     Operation::ReadThreadSnapshot,
+    Operation::StartTurn,
+    Operation::ResumeTurn,
+    Operation::InterruptTurn,
 ];
 
 /// The session as the server holds it.
@@ -49,6 +51,9 @@ impl SessionRuntime for ClaudeSessionRuntime {
                 Operation::EnsureThread => session.ensure_thread(input).await,
                 Operation::ResumeThread => session.resume_thread(input).await,
                 Operation::ReadThreadSnapshot => Err(session.read_thread_snapshot(&input)),
+                Operation::StartTurn => session.start_turn(input).await,
+                Operation::ResumeTurn => session.start_turn(resume_turn_input(input)).await,
+                Operation::InterruptTurn => session.interrupt_turn(input).await,
                 operation => Err(AdapterError::Failed(RpcError::new(
                     RpcError::UNSUPPORTED,
                     format!(
@@ -77,6 +82,23 @@ impl SessionRuntime for ClaudeSessionRuntime {
             Ok(())
         })
     }
+}
+
+/// `resumeTurnInput`: a turn that resumes an interrupted one, with an empty prompt.
+fn resume_turn_input(mut input: Value) -> Value {
+    let message_id = input
+        .as_object_mut()
+        .and_then(|input| input.remove("messageId"))
+        .unwrap_or(Value::Null);
+    input["resume"] = json!(true);
+    input["message"] = json!({
+        "messageId": message_id,
+        "text": "",
+        "attachments": [],
+        "createdBy": "user",
+        "creationSource": "server",
+    });
+    input
 }
 
 /// A number as JavaScript writes it in JSON.

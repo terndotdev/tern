@@ -1,0 +1,332 @@
+//! Turns on a scripted SDK: what tern sends Claude and what it makes of Claude's frames.
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tern_server_provider::event::SessionEvent;
+use tokio::sync::mpsc;
+
+use super::tests::{Harness, harness};
+use crate::pipe::fake::Sent;
+use crate::pipe::{Control, QueryEnd, QueryFailure};
+
+fn turn_input(attempt: &str, text: &str) -> Value {
+    json!({
+        "threadId": "thread-1",
+        "runId": format!("run-{attempt}"),
+        "attemptId": attempt,
+        "runOrdinal": 1,
+        "rootNodeId": "node-root",
+        "providerTurnOrdinal": 1,
+        "providerThread": {
+            "id": "provider-thread-1",
+            "nativeThreadRef": { "driver": "claudeAgent", "nativeId": "native-1", "strength": "strong" },
+            "nativeConversationHeadRef": null,
+        },
+        "appThread": { "title": "Fix the build", "lineage": {} },
+        "runtimePolicy": { "cwd": "/work", "runtimeMode": "full-access", "sandboxPolicy": { "type": "workspaceWrite" } },
+        "modelSelection": { "instanceId": "claudeAgent", "model": "claude-opus-5-5" },
+        "message": { "text": text, "attachments": [], "createdBy": "user", "creationSource": "user" },
+    })
+}
+
+/// The events up to and including the turn's terminal one.
+async fn until_terminal(events: &mut mpsc::Receiver<SessionEvent>) -> Vec<Value> {
+    let mut seen = Vec::new();
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("the turn ends")
+            .expect("the session sends events");
+        let SessionEvent::Event { event, .. } = event else {
+            continue;
+        };
+        let terminal = event["type"] == "turn.terminal";
+        seen.push(event);
+        if terminal {
+            return seen;
+        }
+    }
+}
+
+fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    events
+        .iter()
+        .filter(|event| event["type"] == kind)
+        .collect()
+}
+
+/// The prompt tern sent the query.
+async fn prompt(harness: &Harness, query: usize) -> Value {
+    let sent = harness.sdk.query(query).wait_sent(1).await;
+    match &sent[0] {
+        Sent::Input(message) => message.clone(),
+        other => panic!("a prompt, not {other:?}"),
+    }
+}
+
+fn stream(event: Value) -> Value {
+    json!({ "type": "stream_event", "parent_tool_use_id": null, "event": event })
+}
+
+fn success(text: &str) -> Value {
+    json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "result": text,
+        "uuid": "result-1",
+        "usage": { "input_tokens": 10, "output_tokens": 5 },
+    })
+}
+
+#[tokio::test]
+async fn a_streamed_reply_completes_with_the_turn() {
+    let mut harness = harness();
+    harness
+        .session
+        .start_turn(turn_input("a1", "fix it"))
+        .await
+        .unwrap();
+    let sent = prompt(&harness, 0).await;
+    assert_eq!(sent["message"]["content"], "fix it");
+    let query = harness.sdk.query(0);
+    query.emit(stream(
+        json!({ "type": "message_start", "message": { "id": "msg-1", "usage": {} } }),
+    ));
+    query.emit(stream(json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } })));
+    query.emit(stream(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Fixed " } })));
+    query.emit(stream(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "it." } })));
+    query.emit(stream(json!({ "type": "content_block_stop", "index": 0 })));
+    query.emit(json!({
+        "type": "assistant",
+        "uuid": "assistant-1",
+        "parent_tool_use_id": null,
+        "message": { "id": "msg-1", "model": "claude-opus-5-5", "content": [{ "type": "text", "text": "Fixed it." }] },
+    }));
+    query.emit(success("Fixed it."));
+    let events = until_terminal(&mut harness.events).await;
+
+    let messages = of_type(&events, "message.updated");
+    let last = messages.last().expect("the reply");
+    assert_eq!(last["message"]["text"], "Fixed it.");
+    assert_eq!(last["message"]["streaming"], false);
+    // The snapshot's text was streamed, so it is not sent again under its uuid.
+    assert!(
+        messages
+            .iter()
+            .all(|message| message["message"]["text"] != "Fixed it."
+                || message["message"]["id"] == last["message"]["id"])
+    );
+    let turns = of_type(&events, "provider_turn.updated");
+    assert_eq!(turns.first().unwrap()["providerTurn"]["status"], "running");
+    let done = turns.last().unwrap();
+    assert_eq!(done["providerTurn"]["status"], "completed");
+    assert_eq!(
+        done["providerTurn"]["nativeTurnRef"]["nativeId"],
+        "assistant-1"
+    );
+    let terminal = events.last().unwrap();
+    assert_eq!(terminal["status"], "completed");
+    assert_eq!(terminal["failure"], Value::Null);
+    let thread = of_type(&events, "provider_thread.updated");
+    assert_eq!(thread.last().unwrap()["providerThread"]["status"], "active");
+}
+
+#[tokio::test]
+async fn a_result_stands_in_for_a_reply_no_message_carried() {
+    let mut harness = harness();
+    harness
+        .session
+        .start_turn(turn_input("a1", "hello"))
+        .await
+        .unwrap();
+    prompt(&harness, 0).await;
+    harness.sdk.query(0).emit(success("Hello there."));
+    let events = until_terminal(&mut harness.events).await;
+    let messages = of_type(&events, "message.updated");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["message"]["text"], "Hello there.");
+}
+
+#[tokio::test]
+async fn the_next_turn_reuses_the_query_unless_the_selection_changed() {
+    let mut harness = harness();
+    harness
+        .session
+        .start_turn(turn_input("a1", "one"))
+        .await
+        .unwrap();
+    prompt(&harness, 0).await;
+    harness.sdk.query(0).emit(success("1"));
+    until_terminal(&mut harness.events).await;
+
+    let mut second = turn_input("a2", "two");
+    second["providerTurnOrdinal"] = json!(2);
+    harness.session.start_turn(second).await.unwrap();
+    let sent = harness.sdk.query(0).wait_sent(2).await;
+    assert!(matches!(&sent[1], Sent::Input(message) if message["message"]["content"] == "two"));
+    assert_eq!(harness.sdk.started(), 1);
+    harness.sdk.query(0).emit(success("2"));
+    until_terminal(&mut harness.events).await;
+
+    let mut third = turn_input("a3", "three");
+    third["providerTurnOrdinal"] = json!(3);
+    third["modelSelection"]["model"] = json!("claude-sonnet-5-5");
+    harness.session.start_turn(third).await.unwrap();
+    assert_eq!(harness.sdk.started(), 2);
+    // The old query was closed, and the new one resumes the session.
+    assert!(
+        harness
+            .sdk
+            .query(0)
+            .sent()
+            .contains(&Sent::Close { kill: false })
+    );
+    assert_eq!(harness.sdk.query(1).start().options["resume"], "native-1");
+    prompt(&harness, 1).await;
+}
+
+#[tokio::test]
+async fn a_second_turn_waits_for_the_first() {
+    let harness = harness();
+    harness
+        .session
+        .start_turn(turn_input("a1", "one"))
+        .await
+        .unwrap();
+    let error = harness
+        .session
+        .start_turn(turn_input("a2", "two"))
+        .await
+        .unwrap_err();
+    let tern_server_provider::AdapterError::Failed(failure) = error else {
+        panic!("a failure");
+    };
+    let data = failure.data.unwrap();
+    assert_eq!(data["_tag"], "ProviderAdapterTurnStartError");
+    assert_eq!(data["cause"]["reason"], "previous_turn_active");
+}
+
+#[tokio::test]
+async fn a_query_that_exits_fails_its_turn_but_a_stop_interrupts_it() {
+    let mut harness = harness();
+    harness
+        .session
+        .start_turn(turn_input("a1", "one"))
+        .await
+        .unwrap();
+    prompt(&harness, 0).await;
+    harness
+        .sdk
+        .query(0)
+        .emit(json!({ "type": "system", "subtype": "init", "session_id": "native-1" }));
+    harness.sdk.query(0).end(QueryEnd {
+        error: Some(QueryFailure {
+            message: "Claude Code process exited with code 1".into(),
+            error_class: Some("process_exited_nonzero".into()),
+            telemetry_message: Some("Claude Code process exited with code 1".into()),
+        }),
+        stderr: None,
+    });
+    let events = until_terminal(&mut harness.events).await;
+    let terminal = events.last().unwrap();
+    assert_eq!(terminal["status"], "failed");
+    assert_eq!(terminal["failure"]["class"], "transport_error");
+    assert_eq!(terminal["failure"]["code"], "process_exited_nonzero");
+    assert_eq!(
+        terminal["failure"]["message"],
+        "Claude Code process exited with code 1."
+    );
+
+    let mut second = turn_input("a2", "two");
+    second["providerTurnOrdinal"] = json!(2);
+    harness.session.start_turn(second).await.unwrap();
+    prompt(&harness, 1).await;
+    let provider_turn_id = tern_server_provider::ids::provider_turn("claudeAgent", "turn:a2");
+    harness
+        .session
+        .interrupt_turn(json!({
+            "providerThread": { "id": "provider-thread-1" },
+            "providerTurnId": provider_turn_id,
+        }))
+        .await
+        .unwrap();
+    let sent = harness.sdk.query(1).sent();
+    assert!(sent.contains(&Sent::Control(Control::Interrupt)));
+    let events = until_terminal(&mut harness.events).await;
+    assert_eq!(events.last().unwrap()["status"], "interrupted");
+}
+
+#[tokio::test]
+async fn a_usage_limit_fails_the_turn_until_its_reset() {
+    let mut harness = harness();
+    harness
+        .session
+        .start_turn(turn_input("a1", "one"))
+        .await
+        .unwrap();
+    prompt(&harness, 0).await;
+    let query = harness.sdk.query(0);
+    query.emit(json!({
+        "type": "rate_limit_event",
+        "rate_limit_info": { "status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1_900_000_000 },
+    }));
+    query.emit(json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": true,
+        "result": "You've hit your limit",
+        "uuid": "result-1",
+        "api_error_status": 429,
+    }));
+    let events = until_terminal(&mut harness.events).await;
+    let terminal = events.last().unwrap();
+    assert_eq!(terminal["status"], "failed");
+    assert_eq!(terminal["failure"]["class"], "usage_limit");
+    assert_eq!(terminal["failure"]["resetAt"], "2030-03-17T17:46:40.000Z");
+}
+
+#[tokio::test]
+async fn a_sign_out_on_the_default_home_fails_the_turn_with_its_guidance() {
+    let mut harness = harness();
+    harness
+        .session
+        .start_turn(turn_input("a1", "one"))
+        .await
+        .unwrap();
+    prompt(&harness, 0).await;
+    let query = harness.sdk.query(0);
+    query.emit(json!({
+        "type": "assistant",
+        "uuid": "assistant-1",
+        "parent_tool_use_id": null,
+        "error": "authentication_failed",
+        "message": { "id": "msg-1", "model": "<synthetic>", "content": [{ "type": "text", "text": "Not logged in" }] },
+    }));
+    query.emit(json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": true,
+        "result": "Not logged in",
+        "uuid": "result-1",
+    }));
+    let events = until_terminal(&mut harness.events).await;
+    let terminal = events.last().unwrap();
+    assert_eq!(terminal["status"], "failed");
+    let message = terminal["failure"]["message"].as_str().unwrap();
+    assert!(message.starts_with("Claude could not authenticate."));
+    assert!(!message.contains("CLAUDE_CONFIG_DIR"));
+}
+
+#[tokio::test]
+async fn a_resume_without_an_environment_reads_the_default_home() {
+    let harness = harness();
+    let mut input = turn_input("a1", "");
+    input["resume"] = json!(true);
+    input["providerTurnOrdinal"] = json!(2);
+    harness.session.start_turn(input).await.unwrap();
+    let calls = harness.sdk.history_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1.config_dir, None);
+}

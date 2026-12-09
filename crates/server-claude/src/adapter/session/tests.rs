@@ -16,6 +16,7 @@ use crate::pipe::fake::FakeSdk;
 
 struct Host {
     home: PathBuf,
+    sdk: FakeSdk,
 }
 
 impl ClaudeHost for Host {
@@ -28,7 +29,7 @@ impl ClaudeHost for Host {
     }
 
     fn sdk(&self) -> Arc<dyn ClaudeSdk> {
-        Arc::new(FakeSdk::default())
+        Arc::new(self.sdk.clone())
     }
 
     fn mcp(&self) -> Arc<dyn McpSessions> {
@@ -44,15 +45,47 @@ impl ClaudeHost for Host {
     }
 }
 
+/// A session on a scripted SDK, with its events.
+pub(super) struct Harness {
+    pub session: Arc<Session>,
+    pub sdk: FakeSdk,
+    pub events: tokio::sync::mpsc::Receiver<tern_server_provider::event::SessionEvent>,
+    _home: tempfile::TempDir,
+}
+
+pub(super) fn harness() -> Harness {
+    let home = tempfile::tempdir().unwrap();
+    let sdk = FakeSdk::default();
+    let (session, events) = open(home.path(), sdk.clone());
+    Harness {
+        session,
+        sdk,
+        events,
+        _home: home,
+    }
+}
+
 fn session(home: &Path) -> Arc<Session> {
+    let (session, events) = open(home, FakeSdk::default());
+    std::mem::forget(events);
+    session
+}
+
+fn open(
+    home: &Path,
+    sdk: FakeSdk,
+) -> (
+    Arc<Session>,
+    tokio::sync::mpsc::Receiver<tern_server_provider::event::SessionEvent>,
+) {
     let host = Host {
         home: home.to_owned(),
+        sdk,
     };
     let entry = json!({ "driver": "claudeAgent", "config": {} });
     let instance = instance::resolve("claudeAgent", &entry, &host.environment()).unwrap();
-    let (sink, events) = tokio::sync::mpsc::channel(64);
-    std::mem::forget(events);
-    Session::new(
+    let (sink, events) = tokio::sync::mpsc::channel(256);
+    let session = Session::new(
         Arc::new(instance),
         json!({
             "providerSessionId": "provider-session:claude",
@@ -63,7 +96,8 @@ fn session(home: &Path) -> Arc<Session> {
         Arc::new(host),
         Arc::new(Shared::default()),
         sink,
-    )
+    );
+    (session, events)
 }
 
 fn transcript(home: &Path, native_id: &str, lines: &[&str]) {

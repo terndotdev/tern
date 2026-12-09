@@ -1,11 +1,17 @@
 //! What a session keeps, under its lock.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
+use super::text::TextBuffers;
+use crate::pipe::QueryControl;
+use crate::query::runner::EndClassifier;
+use crate::usage::tokens::{LedgerUsage, ModelLedger};
+
 /// A session's state.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct State {
     pub closed: bool,
     /// The native session the live query runs, when one runs (`queryContext.nativeThreadId`).
@@ -21,4 +27,163 @@ pub(crate) struct State {
     pub applied_session_titles: HashMap<String, String>,
     /// The provider thread last seen for each native session (`lastProviderThreadByNativeThread`).
     pub last_provider_thread: HashMap<String, Map<String, Value>>,
+    /// The query Claude runs (`queryContext`).
+    pub live: Option<LiveQuery>,
+    /// The turn running on it (`activeTurn`).
+    pub active_turn: Option<ActiveTurn>,
+    /// What each query opened so far was numbered, so a query's late frames find their own.
+    pub next_query: u64,
+    /// The assistant's and the reasoning's streamed text, not yet sent.
+    pub assistant_text: TextBuffers,
+    pub reasoning_text: TextBuffers,
+    /// A start-up retry runs under another id, and a later turn resumes that one
+    /// (`clearedNativeSessions`).
+    pub cleared_native_sessions: HashMap<String, String>,
+}
+
+/// The query Claude runs for one native session (`ClaudeLiveQueryContext`).
+pub(crate) struct LiveQuery {
+    /// Which query this is ([`State::next_query`]).
+    pub number: u64,
+    pub native_thread_id: String,
+    pub control: Arc<dyn QueryControl>,
+    /// What the query was opened under, so a turn that would open it the same reuses it.
+    pub policy_key: String,
+    pub query_identity: String,
+    pub api_model_id: String,
+    pub launch_settings: Option<Map<String, Value>>,
+    /// Being closed by tern: a Stop or a replacement.
+    pub stopping: bool,
+    pub received_init: bool,
+    pub claude_code_version: Option<String>,
+    pub opened_permission_mode: String,
+    pub permission_mode: String,
+    /// The provider turn the query last ran (`lastTurn.providerTurnId`).
+    pub last_turn: Option<String>,
+    /// The per-model totals Claude's last result reported, to measure the next one's growth.
+    pub model_ledger: Option<ModelLedger>,
+    /// How the query ends, as its frames tell it.
+    pub end: EndClassifier,
+    /// Ends when the query's frames end.
+    pub closed: tokio::sync::watch::Receiver<bool>,
+}
+
+/// A text block of the reply the stream opened (`streamItems`).
+#[derive(Debug, Clone)]
+pub(crate) struct StreamItem {
+    pub started_at: String,
+    /// What the block ends as once the stream completes it.
+    pub status: &'static str,
+    /// Its text once the stream completed it.
+    pub text: Option<String>,
+}
+
+/// The turn's reply text (`ActiveClaudeTurnContext.assistant`).
+#[derive(Debug, Default)]
+pub(crate) struct Assistant {
+    /// A result's text, sent as the reply when no message carried one.
+    pub fallback_text: String,
+    pub earlier_fallback_text: String,
+    pub fallback_native_item_id: String,
+    pub emitted_native_item_ids: HashSet<String>,
+    /// Stream block index to the item it streams.
+    pub stream_blocks: HashMap<u64, String>,
+    pub next_block_index: HashMap<String, u64>,
+    pub snapshot_block_index: HashMap<String, u64>,
+    pub stream_items: HashMap<String, StreamItem>,
+    pub notice_texts: HashSet<String>,
+}
+
+/// A thinking block (`reasoning.blocks`).
+#[derive(Debug, Clone)]
+pub(crate) struct ReasoningBlock {
+    pub started_at: String,
+    pub ordinal: u64,
+    pub text: String,
+}
+
+/// The turn's thinking (`ActiveClaudeTurnContext.reasoning`).
+#[derive(Debug, Default)]
+pub(crate) struct Reasoning {
+    /// The API message the stream is in.
+    pub message_id: Option<String>,
+    pub stream_blocks: HashMap<u64, String>,
+    pub next_block_index: HashMap<String, u64>,
+    pub snapshot_block_index: HashMap<String, u64>,
+    /// Snapshot frames already read, by uuid.
+    pub snapshots: HashSet<String>,
+    pub blocks: HashMap<String, ReasoningBlock>,
+}
+
+/// A turn on the live query (`ActiveClaudeTurnContext`).
+#[derive(Debug)]
+pub(crate) struct ActiveTurn {
+    /// The `ProviderAdapterV2TurnInput`.
+    pub input: Value,
+    pub native_thread_id: String,
+    pub native_turn_id: String,
+    pub provider_turn_id: String,
+    /// The last root assistant message, which a rollback or a fork targets.
+    pub native_message_cursor: Option<String>,
+    pub started_at: String,
+    pub item_ordinals: HashMap<String, u64>,
+    pub assistant: Assistant,
+    pub reasoning: Reasoning,
+    /// The context the current API message filled (`streamUsage`), and when its request went
+    /// out.
+    pub stream_usage: Option<Value>,
+    pub stream_requested_at_ms: Option<i64>,
+    /// The window Claude compacts against, `""` for its default (`autoCompactWindow`).
+    pub auto_compact_window: String,
+    /// The selection's context window.
+    pub max_tokens: Option<u64>,
+    pub root_models: Vec<String>,
+    pub executed_model: Option<String>,
+    pub authentication_failure_message: Option<String>,
+    /// Limits a rejection reported, each with when it resets.
+    pub rejected_rate_limit_types: HashSet<String>,
+    pub rate_limit_reset_times: Vec<(String, Option<String>)>,
+    /// The last root assistant message's rate limit: `(type, resetAt)`.
+    pub latest_assistant_rate_limit: Option<(Option<String>, Option<String>)>,
+    pub steered_segment_usage: Vec<Value>,
+    pub steered_ledger_usage: Option<LedgerUsage>,
+    /// Tern asked the turn to stop (`interruptedTurns`).
+    pub interrupted: bool,
+    /// The query it runs on ([`LiveQuery::number`]).
+    pub query: u64,
+}
+
+impl ActiveTurn {
+    pub(crate) fn thread_id(&self) -> &str {
+        self.input["threadId"].as_str().unwrap_or_default()
+    }
+
+    pub(crate) fn run_id(&self) -> &Value {
+        &self.input["runId"]
+    }
+
+    pub(crate) fn root_node_id(&self) -> &Value {
+        &self.input["rootNodeId"]
+    }
+
+    pub(crate) fn provider_thread_id(&self) -> &str {
+        self.input["providerThread"]["id"]
+            .as_str()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn provider_turn_ordinal(&self) -> u64 {
+        self.input["providerTurnOrdinal"].as_u64().unwrap_or(0)
+    }
+
+    /// `resolveItemOrdinal`: the turn's items are numbered from its ordinal times 100.
+    pub(crate) fn item_ordinal(&mut self, native_item_id: &str) -> u64 {
+        if let Some(ordinal) = self.item_ordinals.get(native_item_id) {
+            return *ordinal;
+        }
+        let ordinal = self.provider_turn_ordinal() * 100 + self.item_ordinals.len() as u64 + 1;
+        self.item_ordinals
+            .insert(native_item_id.to_owned(), ordinal);
+        ordinal
+    }
 }
