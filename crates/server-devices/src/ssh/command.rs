@@ -239,18 +239,39 @@ impl HubCommands for Ssh {
         args: &'a [&'a str],
         limits: ProcessLimits,
     ) -> BoxFuture<'a, io::Result<ProcessOutput>> {
-        Box::pin(async move {
-            let command = std::iter::once(program)
-                .chain(args.iter().copied())
-                .map(quote)
-                .collect::<Vec<_>>()
-                .join(" ");
-            let script = format!(
-                "cd \"$HOME/.t3/device/hosts/{}\" && exec {command}",
-                self.owner
-            );
-            self.execute(&[], &shell(&script), limits, None).await
-        })
+        Box::pin(self.remote(program, args, limits, None))
+    }
+
+    fn run_with_input<'a>(
+        &'a self,
+        program: &'a str,
+        args: &'a [&'a str],
+        input: &'a [u8],
+        limits: ProcessLimits,
+    ) -> BoxFuture<'a, io::Result<ProcessOutput>> {
+        Box::pin(self.remote(program, args, limits, Some(input)))
+    }
+}
+
+impl Ssh {
+    /// Runs `program` in this owner's folder on the remote host.
+    async fn remote(
+        &self,
+        program: &str,
+        args: &[&str],
+        limits: ProcessLimits,
+        input: Option<&[u8]>,
+    ) -> io::Result<ProcessOutput> {
+        let command = std::iter::once(program)
+            .chain(args.iter().copied())
+            .map(quote)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let script = format!(
+            "cd \"$HOME/.t3/device/hosts/{}\" && exec {command}",
+            self.owner
+        );
+        self.execute(&[], &shell(&script), limits, input).await
     }
 }
 
@@ -330,6 +351,20 @@ pub(super) fn connect_error(target: &str, stderr: &str) -> Option<String> {
         ));
     }
     for line in stderr.lines().map(str::trim) {
+        // Apple's ssh reads `UseKeychain`; another OpenSSH first on PATH, such as
+        // Homebrew's, stops at it before connecting.
+        if let Some((_, option)) = line.split_once("Bad configuration option: ") {
+            return Some(if option.trim().eq_ignore_ascii_case("usekeychain") {
+                format!(
+                    "SSH on {server} stopped at `UseKeychain` in its SSH config, an option only Apple's ssh knows. Put `IgnoreUnknown UseKeychain` above it in that config, or make /usr/bin/ssh the ssh found first, then retry."
+                )
+            } else {
+                format!(
+                    "SSH on {server} could not read its SSH config: it has an option this ssh does not know ({}). Fix or remove it, then retry.",
+                    option.trim()
+                )
+            });
+        }
         if line == "Host key verification failed." {
             return Some(format!(
                 "SSH encountered an untrusted host key while connecting to {target} from {server}. Connect once with ssh from there to identify the host and verify its key before accepting it."

@@ -23,6 +23,7 @@ use crate::host::{
 };
 use crate::hub::{Discovery, HubCommands, HubReady, ProcessLimits};
 use crate::local::android;
+use crate::local::ios::{Helpers, Simulator};
 use crate::local::tools::{AGENT_VERSION, HUB_VERSION};
 use crate::{Device, DevicePlatform, HostStatus, Inventory, Session};
 
@@ -67,6 +68,9 @@ struct Started {
     probe: Probe,
     hub_port: u16,
     hub_token: String,
+    /// serve-sim's helpers beside the remote hub, for iOS settings and permissions.
+    #[serde(default)]
+    helpers: Helpers,
 }
 
 impl Probe {
@@ -385,6 +389,17 @@ impl Inner {
         }
     }
 
+    /// The remote Node and serve-sim helpers the running hub reported.
+    async fn simulator_tools(&self) -> HostResult<(String, Helpers)> {
+        let mut state = self.connection.lock().await;
+        if let Some(forward) = state.forward.as_mut()
+            && forward.alive()
+        {
+            return Ok((forward.node_path.clone(), forward.helpers.clone()));
+        }
+        Err(self.error("Device host is reconnecting. Retry after it reconnects."))
+    }
+
     async fn operations(&self) -> HostResult<Arc<crate::hub::HubOperations>> {
         let mut state = self.connection.lock().await;
         if let Some(forward) = state.forward.as_mut()
@@ -497,9 +512,12 @@ if (result.status !== 0 || !/^\s*V\S*[ \t]+libx264(?:[ \t]|$)/m.test((result.std
             if device.platform == DevicePlatform::Android {
                 return Ok(android::read_detail(&*self.inner.ssh, &device.id).await);
             }
-            Err(self
-                .inner
-                .error("iOS device details require the iOS platform adapter."))
+            let (node, helpers) = self.inner.simulator_tools().await?;
+            Ok(
+                Simulator::new(&*self.inner.ssh, &node, &helpers, &device.id)
+                    .read_detail()
+                    .await,
+            )
         })
     }
 
@@ -508,9 +526,10 @@ if (result.status !== 0 || !/^\s*V\S*[ \t]+libx264(?:[ \t]|$)/m.test((result.std
             if device.platform == DevicePlatform::Android {
                 return android::action(&*self.inner.ssh, &device.id, input).await;
             }
-            Err(self
-                .inner
-                .error("iOS device actions require the iOS platform adapter."))
+            let (node, helpers) = self.inner.simulator_tools().await?;
+            Simulator::new(&*self.inner.ssh, &node, &helpers, &device.id)
+                .action(input)
+                .await
         })
     }
 
