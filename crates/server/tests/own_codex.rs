@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server::own;
+use tern_server_provider::registry::RustAdapters;
 
 use harness::*;
 
@@ -36,10 +37,6 @@ struct Replay {
 }
 
 impl Replay {
-    fn setup(scratch: &Path, side: &str, node: &Path, workspace: &Path) -> Self {
-        Self::setup_with(scratch, side, node, workspace, "codex-turn-replay.json")
-    }
-
     fn setup_with(
         scratch: &Path,
         side: &str,
@@ -129,6 +126,52 @@ impl Replay {
     }
 }
 
+/// The commands are transcript data. The fake app-server never executes them.
+fn tool_transcript(scratch: &Path) -> PathBuf {
+    let mut transcript: Value =
+        serde_json::from_str(include_str!("fixtures/codex-turn-replay.json")).unwrap();
+    let entries = transcript["entries"].as_array_mut().unwrap();
+    let answer = entries
+        .iter()
+        .position(|entry| entry["frame"]["params"]["item"]["type"] == "agentMessage")
+        .unwrap();
+    let item = |method, item: Value| {
+        json!({
+            "type": "emit_inbound",
+            "frame": {"method": method, "params": {
+                "threadId": "codex-replay-thread", "turnId": "codex-replay-turn",
+                "completedAtMs": 1782622441000u64, "item": item,
+            }},
+        })
+    };
+    let started = json!({"id": "command", "type": "commandExecution", "command": "printf result",
+        "cwd": "/tmp", "commandActions": [], "status": "inProgress"});
+    let mut completed = started.clone();
+    completed["status"] = json!("completed");
+    completed["aggregatedOutput"] = json!("result");
+    completed["exitCode"] = json!(0);
+    entries.splice(answer..answer, [
+        item("item/started", started),
+        json!({"type": "emit_inbound", "frame": {"method": "item/commandExecution/outputDelta", "params": {
+            "threadId": "codex-replay-thread", "turnId": "codex-replay-turn", "itemId": "command", "delta": "result",
+        }}}),
+        item("item/completed", completed),
+        item("item/completed", json!({"id": "file", "type": "fileChange", "status": "completed",
+            "changes": [{"path": "result.txt", "kind": {"type": "add"}, "diff": "result\n"}]})),
+        item("item/completed", json!({"id": "mcp", "type": "mcpToolCall", "status": "completed",
+            "server": "scratch", "tool": "inspect", "arguments": {"name": "result"},
+            "result": {"content": [], "structuredContent": {"found": true}}})),
+        item("item/completed", json!({"id": "dynamic", "type": "dynamicToolCall", "status": "completed",
+            "tool": "record", "arguments": {"value": 1}, "success": true,
+            "contentItems": [{"type": "inputText", "text": "recorded"}]})),
+        item("item/completed", json!({"id": "search", "type": "webSearch", "query": "scratch",
+            "action": {"type": "search", "query": "scratch"}})),
+    ]);
+    let path = scratch.join("tool-replay.json");
+    fs::write(&path, transcript.to_string()).unwrap();
+    path
+}
+
 /// The current bridge orchestration opens a per-thread session. Upstream's
 /// Codex driver shares one app-server per instance. Compare the projected
 /// native thread, turns and items while keeping that existing difference
@@ -136,10 +179,10 @@ impl Replay {
 fn comparable_rows(
     db: &Path,
     scratch: &Path,
-    bridge_session: bool,
+    local_session: bool,
 ) -> std::collections::BTreeMap<String, Vec<String>> {
     let mut rows = dump(db, scratch, Some(TABLES));
-    if bridge_session {
+    if local_session {
         let local = format!("provider-session:provider-instance:{INSTANCE}:thread:{THREAD}:<uuid>");
         let shared = format!("provider-session:provider-instance:{INSTANCE}:shared");
         let sessions = rows
@@ -155,6 +198,16 @@ fn comparable_rows(
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
 async fn differential() {
+    compare(RustAdapters::default()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
+async fn differential_rust() {
+    compare(RustAdapters::parse("codex")).await;
+}
+
+async fn compare(adapters: RustAdapters) {
     let checkout = PathBuf::from(std::env::var_os("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
     let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
     let scratch = scratch_dir();
@@ -162,7 +215,9 @@ async fn differential() {
     fs::create_dir(&workspace).unwrap();
     let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
 
-    let upstream_replay = Replay::setup(&scratch, "upstream", &node, &workspace);
+    let transcript = tool_transcript(&scratch);
+    let transcript = transcript.to_str().unwrap();
+    let upstream_replay = Replay::setup_with(&scratch, "upstream", &node, &workspace, transcript);
     let upstream = start_upstream_with(
         &checkout,
         &node,
@@ -181,7 +236,7 @@ async fn differential() {
         .run(&upstream_address, &upstream_db, &workspace)
         .await;
 
-    let own_replay = Replay::setup(&scratch, "own", &node, &workspace);
+    let own_replay = Replay::setup_with(&scratch, "own", &node, &workspace, transcript);
     let bridge_home = scratch.join("bridge-home");
     fs::create_dir(&bridge_home).unwrap();
     let (own, own_address) = start_own_with(&own_replay.base, scratch_tools(&bridge_home)).await;
@@ -191,12 +246,13 @@ async fn differential() {
         .env("TMPDIR", &scratch)
         .env("npm_config_offline", "true");
     command.clear_env = true;
-    own.attach_bridge(command);
+    let native = adapters.enabled("codex");
+    own.attach_bridge_with_adapters(command, adapters);
     own_replay
         .run(&own_address, own.db.path(), &workspace)
         .await;
 
-    let upstream_rows = comparable_rows(&upstream_db, &scratch, false);
+    let mut upstream_rows = comparable_rows(&upstream_db, &scratch, false);
     assert!(
         upstream_rows
             .values()
@@ -204,6 +260,42 @@ async fn differential() {
             .any(|row| row.contains(ANSWER)),
         "{upstream_rows:#?}"
     );
+    for kind in [
+        "command_execution",
+        "file_change",
+        "dynamic_tool",
+        "web_search",
+    ] {
+        assert!(
+            upstream_rows["orchestration_v2_projection_turn_items"]
+                .iter()
+                .any(|row| { row.contains(&format!(r#"\"type\":\"{kind}\""#)) }),
+            "upstream did not project {kind}: {upstream_rows:#?}"
+        );
+    }
+    if native {
+        // The bridge offers a follow-up wake when an outliving command finishes.
+        // The opt-in adapter projects tool items but does not offer those wakes yet.
+        let rows = upstream_rows
+            .get_mut("orchestration_v2_projection_turn_items")
+            .unwrap();
+        for raw in rows {
+            let mut row: Value = serde_json::from_str(raw).unwrap();
+            if row["type"] != "command_execution" {
+                continue;
+            }
+            let payload = row["payload_json"].as_str().unwrap();
+            let mut payload: Value = serde_json::from_str(payload).unwrap();
+            if payload["completionWake"] == "always" {
+                payload
+                    .as_object_mut()
+                    .unwrap()
+                    .shift_remove("completionWake");
+                row["payload_json"] = json!(payload.to_string());
+                *raw = row.to_string();
+            }
+        }
+    }
     let own_rows = comparable_rows(own.db.path(), &scratch, true);
     let differences = table_differences(&upstream_rows, &own_rows);
     assert!(differences.is_empty(), "{}", differences.join("\n"));
@@ -224,7 +316,13 @@ async fn rust_client() {
     let scratch = scratch_dir();
     let workspace = scratch.join("workspace");
     fs::create_dir(&workspace).unwrap();
-    let replay = Replay::setup(&scratch, "rust", &node, &workspace);
+    let replay = Replay::setup_with(
+        &scratch,
+        "rust",
+        &node,
+        &workspace,
+        "codex-turn-replay.json",
+    );
     let mut command = tokio::process::Command::new(&replay.binary);
     command
         .arg("app-server")

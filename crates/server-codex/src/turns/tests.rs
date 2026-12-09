@@ -143,3 +143,57 @@ fn a_failed_turn_preserves_the_native_error_message() {
         assert_eq!(events[1]["failure"]["message"], expected);
     }
 }
+
+#[test]
+fn a_background_command_keeps_its_item_id_after_settlement() {
+    let mut turn = turn();
+    let started = event(
+        &mut turn,
+        "item/started",
+        json!({"item":{"type":"commandExecution","id":"command","status":"inProgress","command":"git status --short"}}),
+    );
+    let item = &started[1]["turnItem"];
+    assert_eq!(item["type"], "command_execution");
+    assert_eq!(item["status"], "running");
+    let _ = event(
+        &mut turn,
+        "turn/completed",
+        json!({"turn":{"id":"native-turn","status":"completed"}}),
+    );
+    let output = event(
+        &mut turn,
+        "item/commandExecution/outputDelta",
+        json!({"itemId":"command","delta":" M files\n"}),
+    );
+    assert_eq!(output[0]["type"], "command_output.delta");
+    assert_eq!(output[0]["itemId"], item["id"]);
+    let completed = event(
+        &mut turn,
+        "item/completed",
+        json!({"item":{"type":"commandExecution","id":"command","status":"completed","command":"git status --short","exitCode":0}}),
+    );
+    assert_eq!(completed[1]["turnItem"]["id"], item["id"]);
+    assert_eq!(completed[1]["turnItem"]["exitCode"], 0);
+}
+
+#[test]
+fn file_changes_keep_both_paths_of_a_move() {
+    let mut turn = turn();
+    let events = event(
+        &mut turn,
+        "item/completed",
+        json!({"item":{"type":"fileChange","id":"edits","status":"completed","changes":[
+            {"path":"old.txt","kind":{"type":"update","move_path":"new.txt"},"diff":"@@ -1 +1 @@\n-old\n+new\n"},
+            {"path":"add.txt","kind":{"type":"add"},"diff":"new file"}
+        ]}}),
+    );
+    let item = &events[1]["turnItem"];
+    assert_eq!(item["changes"][0]["oldPath"], "old.txt");
+    assert_eq!(item["changes"][0]["path"], "new.txt");
+    assert!(
+        item["diffStr"]
+            .as_str()
+            .unwrap()
+            .contains("+new file\n\\ No newline at end of file\n")
+    );
+}

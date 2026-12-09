@@ -1,6 +1,6 @@
 //! The provider registry the turns run on: the bridge's adapter for every driver, the Rust ACP
 //! adapter for `acpRegistry` and `antigravity` (step 18k), and the Rust adapters
-//! `TERN_RUST_ADAPTERS` names in place of the bridge's for their driver's row (none yet).
+//! `TERN_RUST_ADAPTERS` names in place of the bridge's for their driver's row.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use serde_json::Value;
 use tern_server_acp::adapter::{AcpAdapter, AcpHost, Drivers, SelfInvocation};
 use tern_server_provider::mcp_sessions::{McpSessionConfig, McpSessions};
-use tern_server_provider::registry::BUILT_IN_DRIVERS;
+use tern_server_provider::registry::{BUILT_IN_DRIVERS, RustAdapters};
 use tern_server_provider::{EventSink, ProviderAdapter, Registry};
 
 use super::antigravity::{BridgeRegistry, RegistryAntigravity};
@@ -21,16 +21,36 @@ pub(super) fn registry(
     bridge: &Arc<bridge::Bridge>,
     bridge_adapter: Arc<dyn ProviderAdapter>,
     sink: EventSink,
+    selection: RustAdapters,
 ) -> Registry {
     // The ACP adapter hands the `acpRegistry` instances it does not run (registry agents and the
     // agents upstream gives a flavor) to the bridge's until step 18p.
     let acp: Arc<dyn ProviderAdapter> = AcpAdapter::new(
         acp_host(own, command, bridge),
         bridge_adapter.clone(),
-        sink,
+        sink.clone(),
         ACP_DRIVERS,
     );
-    routes(bridge_adapter, acp)
+    let registry = routes(bridge_adapter.clone(), acp);
+    if !selection.enabled("codex") {
+        return registry;
+    }
+    let settings = Arc::downgrade(&own.settings);
+    registry.route(
+        "codex",
+        tern_server_codex::CodexAdapter::new(
+            Arc::new(move |instance| {
+                let settings = settings.upgrade()?;
+                settings.for_bridge(&settings.current())["providerInstances"]
+                    .get(instance)
+                    .cloned()
+            }),
+            bridge_environment(command),
+            crate::store::baseline::SERVER_VERSION.to_owned(),
+            sink,
+            bridge_adapter,
+        ),
+    )
 }
 
 /// The bridge's adapter for every built-in driver, but the rows the ACP adapter takes.

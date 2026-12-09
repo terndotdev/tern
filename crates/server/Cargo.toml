@@ -34,6 +34,7 @@ tern-server-acp.workspace = true
 tern-server-assets.workspace = true
 tern-server-auth.workspace = true
 tern-server-bridge.workspace = true
+tern-server-codex.workspace = true
 tern-server-command-output.workspace = true
 tern-server-files.workspace = true
 tern-server-mcp.workspace = true
@@ -57,7 +58,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 tern-server-claude.workspace = true
-tern-server-codex.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 zip.workspace = true

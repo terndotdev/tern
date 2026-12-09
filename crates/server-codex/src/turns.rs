@@ -13,6 +13,8 @@ use crate::Event;
 use crate::methods::{NativeTurn, TurnStart, TurnStarted};
 use crate::{Error, Session};
 
+mod tools;
+
 const DRIVER: &str = "codex";
 
 impl Session {
@@ -80,7 +82,16 @@ impl Turn {
         let Event::Notification { method, params } = event else {
             return Vec::new();
         };
-        if self.terminal || params["threadId"] != self.context.native_thread_id {
+        if params["threadId"] != self.context.native_thread_id {
+            return Vec::new();
+        }
+        if params["turnId"] == self.native_id {
+            let now = format!("{now:.3}");
+            if let Some(events) = self.handle_tool(&method, &params, &now) {
+                return events;
+            }
+        }
+        if self.terminal {
             return Vec::new();
         }
         if matches!(method.as_str(), "turn/started" | "turn/completed") {
