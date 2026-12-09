@@ -90,6 +90,7 @@ Locally, `./scripts/run-harnesses.sh --list-groups` shows the groups and estimat
 - **How the UI looks.** CI runs the views' logic, not their pixels. The coordinator compares light and dark screenshots with T3 Code before a UI pull request merges.
 - **The harnesses' `measure` tests**, which time own mode and upstream in release builds and compare nothing, and runs with `TERN_RECORD`, which rewrite fixtures.
 - **The two tests that write fixtures to `TERN_SEED_DIR`** (`crates/server-files/tests/reads.rs` and `refs.rs`), which record a seed rather than check one.
+- **Recorded sessions** (`own_recorded`), which replay the user's own provider sessions and so run only on the user's Mac ([Recorded sessions](bridge-to-rust.md#recorded-sessions)).
 - **Real providers.** No job signs in to a provider or sends a paid model message; the harnesses run upstream's Replay agent and stand-ins.
 - **Signing.** The bundle is signed ad hoc; signing with a certificate needs the developer's Keychain.
 
