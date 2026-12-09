@@ -95,12 +95,14 @@ fn acp_host(own: &Arc<Own>, command: &bridge::Command, bridge: &Arc<bridge::Brid
     }
 }
 
-/// The environment the bridge runs with, which the agents it starts inherit.
+/// The environment the bridge runs with, which the agents it starts inherit: tern-server's with
+/// what the login shell sets, as the bridge reads it again at its start (`fixPath`), so the
+/// user's own agy in `/opt/homebrew/bin` is found when tern starts from Finder.
 fn bridge_environment(command: &bridge::Command) -> HashMap<String, String> {
     let mut environment: HashMap<String, String> = if command.clear_env {
         HashMap::new()
     } else {
-        std::env::vars().collect()
+        super::login_shell::process_environment()
     };
     for (key, value) in &command.env {
         environment.insert(
