@@ -77,6 +77,7 @@ pub(crate) fn initial_state(input: &Value) -> State {
         subagents: Default::default(),
         carryover: None,
         trailing_transcript_drains: HashSet::new(),
+        final_transcripts: HashMap::new(),
         detached_tools: Default::default(),
         wakes: Default::default(),
         open_agent_requests: HashSet::new(),

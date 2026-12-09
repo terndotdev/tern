@@ -316,6 +316,7 @@ impl Session {
         };
         tokio::spawn(async move {
             session.idle_reported_subagents(&provider_turn_id).await;
+            let _reads = session.read_turn_end_transcripts().await;
             let mut state = session.lock();
             if state
                 .active_turn

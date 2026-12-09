@@ -213,6 +213,9 @@ impl Session {
             }
             _ => None,
         };
+        // A turn the answer ends ends its subagents, whose last transcripts are read off the
+        // lock first.
+        let reads = self.read_turn_end_transcripts().await;
         let settle = {
             let mut state = self.lock();
             if state.generation != generation {
@@ -364,6 +367,7 @@ impl Session {
                 }
             }
         };
+        drop(reads);
         if let Some((status, defers)) = settle {
             self.settle_prompt(&provider_turn_id, &session_id, status, defers)
                 .await;
@@ -380,6 +384,7 @@ impl Session {
         defers: bool,
     ) {
         self.idle_reported_subagents(provider_turn_id).await;
+        let reads = self.read_turn_end_transcripts().await;
         let open = |state: &State| {
             state
                 .active_turn
@@ -407,10 +412,12 @@ impl Session {
             }
             asks_reply
         };
+        drop(reads);
         if !asks_reply {
             return;
         }
         let pending_reply = self.pending_reply(session_id).await;
+        let _reads = self.read_turn_end_transcripts().await;
         let mut state = self.lock();
         if !open(&state) {
             return;

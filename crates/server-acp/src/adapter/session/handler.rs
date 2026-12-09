@@ -99,14 +99,23 @@ impl ClientHandler for Handler {
         let Some(session) = self.session.upgrade() else {
             return Box::pin(async {});
         };
-        let Some(updates) = self.updates.clone() else {
+        let updates = self.updates.clone();
+        let reads = session.flavor.reads_subagent_transcripts();
+        if updates.is_none() && !reads {
             Self::project(&session, self.generation, notification);
             return Box::pin(async {});
-        };
+        }
         let (generation, permit) = (self.generation, self.update_permit.clone());
         Box::pin(async move {
             let _permit = permit.lock().await;
-            if let Some(update) = updates.update(notification) {
+            let update = match &updates {
+                Some(updates) => updates.update(notification),
+                None => Some(notification),
+            };
+            if let Some(update) = update {
+                // The last transcript of a subagent the update ends is read before the lock is
+                // taken: the read is blocking disk work.
+                let _reads = session.read_update_transcripts(&update).await;
                 Self::project(&session, generation, update);
             }
         })
@@ -128,23 +137,28 @@ impl ClientHandler for Handler {
     fn terminated(&self, error: AcpError) -> BoxFuture<'static, ()> {
         // `handleRuntimeTerminationAtGeneration`: an open prompt fails with its transport; a
         // turn held open after its prompt ended has no prompt to fail it.
-        if let Some(session) = self.session.upgrade() {
+        let Some(session) = self.session.upgrade() else {
+            return Box::pin(async {});
+        };
+        let generation = self.generation;
+        Box::pin(async move {
+            // The ends the failed turn shows read their subagents' transcripts off the lock.
+            let _reads = session.read_turn_end_transcripts().await;
             let mut state = session.lock();
-            if state.generation == self.generation {
+            if state.generation == generation {
                 state.runtime_restart_required = true;
                 session.runtime_terminated(&mut state);
                 session.report_runtime_gone(&mut state);
             } else if let Some(candidate) = state
                 .candidate
                 .as_mut()
-                .filter(|candidate| candidate.generation == self.generation)
+                .filter(|candidate| candidate.generation == generation)
             {
                 // `handleCandidateTermination`: a replacement that ends before it is committed
                 // fails its replacement.
                 candidate.terminated.get_or_insert(error);
             }
-        }
-        Box::pin(async {})
+        })
     }
 
     fn undecodable(&self, method: &str, payload: &Value) {

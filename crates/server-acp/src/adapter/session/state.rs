@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use super::deferred::DetachedTools;
 use super::finalize::TurnEnd;
-use super::subagents::{Carryover, SubagentKey, Subagents, TurnSubagents};
+use super::subagents::{Carryover, FinalTranscript, SubagentKey, Subagents, TurnSubagents};
 use super::wakes::Wakes;
 use crate::adapter::flavor::McpToolExposure;
 use crate::model::{AcpAgentTerminalState, AcpToolCallState, AcpUnreadToolCalls};
@@ -345,6 +345,9 @@ pub(crate) struct State {
     pub carryover: Option<Carryover>,
     /// `trailingTranscriptDrains`: subagents whose closing reply is still read.
     pub trailing_transcript_drains: HashSet<SubagentKey>,
+    /// Last reads of subagents' transcripts, made off the lock before a change that may end
+    /// them (`Session::read_final_transcripts`).
+    pub final_transcripts: HashMap<SubagentKey, FinalTranscript>,
     /// `detachedUnawaitedTools`: outliving tools a completed turn did not wait for, with the
     /// turn that shows them.
     pub detached_tools: DetachedTools,

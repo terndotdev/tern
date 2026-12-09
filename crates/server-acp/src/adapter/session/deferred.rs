@@ -203,6 +203,19 @@ impl Session {
         let Some(at_work) = at_work else {
             return;
         };
+        // The subagents that go idle read their last transcripts off the lock first.
+        let _reads = self
+            .read_final_transcripts(|state| {
+                let Some(turn) = state.active_turn.as_ref() else {
+                    return Vec::new();
+                };
+                asked
+                    .iter()
+                    .filter(|task| !at_work.contains(task))
+                    .filter_map(|task| turn.subagents.by_task.get(task).copied())
+                    .collect()
+            })
+            .await;
         let mut state = self.lock();
         let Some(turn) = state
             .active_turn
@@ -303,6 +316,7 @@ impl Session {
             } else {
                 session.pending_reply(&session_id).await
             };
+            let _reads = session.read_turn_end_transcripts().await;
             let mut state = session.lock();
             if !session.still_deferred(&state, &provider_turn_id, generation) {
                 return;
@@ -363,7 +377,15 @@ impl Session {
         let mut quiet_since = tokio::time::Instant::now();
         // Armed even without a command yet: a pending reply can still start one.
         tokio::spawn(async move {
+            let mut waited = false;
             loop {
+                // The turn's end may end its subagents, whose last transcripts are read off
+                // the lock once a wait is over.
+                let reads = if waited {
+                    Some(session.read_turn_end_transcripts().await)
+                } else {
+                    None
+                };
                 let deadline = {
                     let mut state = session.lock();
                     let Some(turn) = state.active_turn.as_ref().filter(|turn| {
@@ -395,7 +417,9 @@ impl Session {
                     }
                     deadline
                 };
+                drop(reads);
                 tokio::time::sleep_until(deadline).await;
+                waited = true;
             }
         });
     }

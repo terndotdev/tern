@@ -246,6 +246,9 @@ impl Session {
             .unwrap_or_default()
             .to_owned();
         let _permit = self.transition.lock().await;
+        // A Stop on a settled turn ends its subagents, whose last transcripts are read off
+        // the lock first.
+        let reads = self.read_turn_end_transcripts().await;
         let completed = {
             let mut state = self.lock();
             let Some(turn) = state
@@ -274,6 +277,7 @@ impl Session {
             }
             (completed, soft)
         };
+        drop(reads);
         let (mut completed, soft) = completed;
         let cancelled = match self.runtime() {
             Ok(_) if soft => Ok(()),
@@ -309,6 +313,8 @@ impl Session {
     /// The session's end: an open turn is interrupted, open requests are cancelled, the
     /// session closes where the agent can, and the agent stops.
     pub(crate) async fn close(&self) {
+        // The interrupted turn's subagents read their last transcripts off the lock first.
+        let reads = self.read_turn_end_transcripts().await;
         let had_outstanding = {
             let mut state = self.lock();
             if state.closed {
@@ -349,6 +355,7 @@ impl Session {
             }
             had_outstanding
         };
+        drop(reads);
         let closes = self
             .negotiated
             .get()

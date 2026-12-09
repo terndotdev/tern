@@ -219,6 +219,8 @@ impl Session {
             None => None,
         };
         {
+            // The failed turn's subagents read their last transcripts off the lock first.
+            let _reads = self.read_turn_end_transcripts().await;
             let mut state = self.lock();
             let open = state
                 .active_turn

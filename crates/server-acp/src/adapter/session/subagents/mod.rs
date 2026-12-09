@@ -33,6 +33,7 @@ use crate::adapter::schema;
 use crate::model::AcpToolCallState;
 
 pub(crate) use carryover::Carryover;
+pub(crate) use transcript::FinalTranscript;
 
 /// `ACP_SUBAGENT_TEXT_FLUSH_INTERVAL`.
 const TEXT_FLUSH_INTERVAL: Duration = Duration::from_millis(400);
@@ -181,6 +182,9 @@ pub(crate) struct ActiveSubagent {
     /// Counts the transcript reads shown, so a follower's read that another read passed is
     /// dropped (`transcriptDrainPermit`).
     pub drain_serial: u64,
+    /// Counts the transcript reads that showed something, so a last read made before one is
+    /// not shown.
+    pub shown_reads: u64,
     pub follower: Option<watch::Sender<bool>>,
     pub trailing_drain: Option<watch::Sender<bool>>,
 }
@@ -466,6 +470,7 @@ impl Session {
             transcript_open_entries: Ordered::default(),
             last_transcript_kinds: HashMap::new(),
             drain_serial: 0,
+            shown_reads: 0,
             follower: None,
             trailing_drain: None,
         };
