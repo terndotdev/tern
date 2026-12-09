@@ -564,6 +564,19 @@ pub fn orientation_message(orientation: Orientation) -> Vec<u8> {
     tagged(0x07, json!({ "orientation": orientation.key() }))
 }
 
+/// The helper message for the rail's Rotate: the device turned a quarter
+/// from the way it was last asked to face, as upstream turns it.
+///
+/// It turns from `orientation`, not from the way the screen is drawn. A
+/// screen that does not take the new way, such as the iPhone home screen or
+/// an app that never turns upside down, stays as it was, so turning from it
+/// would ask for the same way again and Rotate would stop turning the device.
+/// Before the hub reports the screen, the device is taken to face upright.
+pub fn turn_message(screen: Option<&ScreenConfig>) -> Vec<u8> {
+    let current = screen.map_or(Orientation::Portrait, |screen| screen.orientation);
+    orientation_message(current.turned())
+}
+
 /// The helper message that moves the hinge of a device that folds to
 /// `angle` degrees.
 pub fn hinge_message(angle: f32) -> Vec<u8> {
@@ -1037,6 +1050,33 @@ mod tests {
         }
         assert_eq!(seen.last(), Some(&Orientation::Portrait));
         assert_eq!(orientation_message(Orientation::LandscapeLeft)[0], 0x07);
+    }
+
+    #[test]
+    fn rotate_turns_on_when_the_screen_stays_put() {
+        let request = |message: Vec<u8>| -> serde_json::Value {
+            assert_eq!(message[0], 0x07);
+            serde_json::from_slice(&message[1..]).unwrap()
+        };
+        assert_eq!(
+            request(turn_message(None)),
+            json!({ "orientation": "landscape_left" })
+        );
+        // The home screen stays upright after the device was turned.
+        let home = screen(Orientation::LandscapeLeft, Some(Orientation::Portrait));
+        assert_eq!(
+            request(turn_message(Some(&home))),
+            json!({ "orientation": "portrait_upside_down" })
+        );
+        // An app that does not turn upside down stays on its side.
+        let app = screen(
+            Orientation::PortraitUpsideDown,
+            Some(Orientation::LandscapeLeft),
+        );
+        assert_eq!(
+            request(turn_message(Some(&app))),
+            json!({ "orientation": "landscape_right" })
+        );
     }
 
     /// The iPhone Duo as the hub reports it, `screen` being the one it follows.
