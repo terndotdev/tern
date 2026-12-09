@@ -59,6 +59,7 @@ async fn open_routes_preview_and_releases_the_agent_session_and_billing() {
                             assert_eq!(input["platform"], "ANDROID");
                             let record = &read_json(&ledger, 16_384).unwrap()[0];
                             assert_eq!(input["name"], record["name"]);
+                            assert!(input["name"].as_str().unwrap().starts_with("tern · "));
                             assert!(record.get("sessionId").is_none());
                             json!({"deviceRunSession":{"createDeviceRunSession":{"id":"session-1"}}})
                         }

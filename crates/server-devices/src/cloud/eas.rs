@@ -397,7 +397,7 @@ impl EasHost {
             ));
         }
         let name = format!(
-            "T3 Code · {}",
+            "tern · {}",
             opaque_id().map_err(|_| self.failure("Could not generate an Expo session name."))?
         );
         records.push(Record {
