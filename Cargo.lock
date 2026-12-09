@@ -8329,6 +8329,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tern-server-assets",
+ "tern-server-files",
  "tern-server-projection",
  "tern-server-store",
  "tern-server-threads",

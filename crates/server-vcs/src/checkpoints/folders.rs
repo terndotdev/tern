@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use tern_server_files::node;
+use tern_server_files::{json, node};
 
 const TRACKED_FOLDERS_MAX: usize = 128;
 const FOLDER_NAME_MAX: usize = 128;
@@ -582,7 +582,7 @@ fn scan_folders(root: &str) -> Option<Vec<(String, String, bool)>> {
 
 fn code_workspace_folders(root: &str, file_name: &str) -> Option<Vec<(String, String)>> {
     let text = std::fs::read_to_string(node::join(&[root, file_name])).ok()?;
-    let Value::Object(document) = parse_lenient_json(&text)? else {
+    let Value::Object(document) = json::parse_lenient(&text)? else {
         return None;
     };
     let folders = match document.get("folders") {
@@ -628,7 +628,7 @@ fn ignored_repositories(root: &str) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(node::join(&[root, T3_PROJECT_FILE_NAME])) else {
         return Vec::new();
     };
-    let Some(Value::Object(file)) = parse_lenient_json(&text) else {
+    let Some(Value::Object(file)) = json::parse_lenient(&text) else {
         return Vec::new();
     };
     match file.get("ignoreRepositories") {
@@ -639,27 +639,6 @@ fn ignored_repositories(root: &str) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     }
-}
-
-fn parse_lenient_json(text: &str) -> Option<Value> {
-    static COMMENTS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"("(?:[^"\\]|\\.)*")|//[^\r\n]*|/\*[\s\S]*?\*/"#).unwrap());
-    static TRAILING_COMMAS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"("(?:[^"\\]|\\.)*")|,(\s*[}\]])"#).unwrap());
-    let stripped = COMMENTS.replace_all(text, |captures: &regex::Captures<'_>| {
-        captures
-            .get(1)
-            .map_or_else(|| " ".to_owned(), |s| s.as_str().to_owned())
-    });
-    let stripped =
-        TRAILING_COMMAS.replace_all(&stripped, |captures: &regex::Captures<'_>| {
-            match (captures.get(1), captures.get(2)) {
-                (Some(s), _) => s.as_str().to_owned(),
-                (None, Some(b)) => b.as_str().to_owned(),
-                (None, None) => String::new(),
-            }
-        });
-    serde_json::from_str(&stripped).ok()
 }
 
 /// `parseGitmodulesPaths`: the submodule paths a `.gitmodules` file declares, relative to its
