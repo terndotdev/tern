@@ -1,12 +1,6 @@
 # AGENTS.md
 
-Read [CLAUDE.md](CLAUDE.md) for repository conventions, [CONTRIBUTING.md](CONTRIBUTING.md) for how pull requests are made and [SECURITY.md](SECURITY.md) when handling credentials or changing a trust boundary.
-
-## Pushing and CI
-
-- Every push to an open pull request runs the full Linux and macOS CI matrix. Do not push after each commit or while work is still in progress.
-- Commit locally in logical steps, finish the planned slice or review round, run the local checks, and push once.
-- In a pull request stack, do not push upper draft pull requests after every commit, fix or merge below. Keep upper rebases local until an upper pull request becomes the next one on `main` or the round below has settled, then push once.
+Read [CLAUDE.md](CLAUDE.md) for repository conventions, [CONTRIBUTING.md](CONTRIBUTING.md) for how pull requests and pushes are made and [SECURITY.md](SECURITY.md) when handling credentials or changing a trust boundary.
 
 ## Review guidelines
 
