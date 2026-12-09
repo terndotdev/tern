@@ -101,6 +101,10 @@ pub type SessionUpdateTransform = Arc<dyn Fn(Value) -> Value + Send + Sync>;
 pub type SessionModeMap =
     Arc<dyn Fn(&str, Option<&crate::model::AcpSessionModeState>) -> String + Send + Sync>;
 
+/// A driver's check of the agent's `initialize` answer before the session starts.
+pub type InitializeCheck =
+    Arc<dyn Fn(&Value) -> BoxFuture<'static, Result<(), AcpError>> + Send + Sync>;
+
 /// The runtime's options that take code. None is set for a generic agent.
 #[derive(Clone, Default)]
 pub struct RuntimeHooks {
@@ -115,6 +119,15 @@ pub struct RuntimeHooks {
     pub session_mode: Option<SessionModeMap>,
     /// A `prompt` wrapper's first step (Antigravity resets its read repair).
     pub before_prompt: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// A `start` wrapper's check after `initialize` (Antigravity's `startCompatible`): its
+    /// error fails the start.
+    pub after_initialize: Option<InitializeCheck>,
+    /// Stops the agent once it turns true, as closing upstream's runtime scope does (the
+    /// registry's sign-in stopping the processes it lent).
+    pub stop: Option<watch::Receiver<bool>>,
+    /// Held while the runtime lives and dropped with it, as upstream's runtime scope holds what
+    /// its spawn acquired.
+    pub keep: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl std::fmt::Debug for RuntimeHooks {
@@ -129,6 +142,9 @@ impl std::fmt::Debug for RuntimeHooks {
             )
             .field("session_mode", &self.session_mode.is_some())
             .field("before_prompt", &self.before_prompt.is_some())
+            .field("after_initialize", &self.after_initialize.is_some())
+            .field("stop", &self.stop.is_some())
+            .field("keep", &self.keep.is_some())
             .finish()
     }
 }
@@ -245,7 +261,19 @@ impl AcpRuntime {
         let on_stderr = options.hooks.on_stderr.as_ref().map(|make| make());
         let (process, stdin, stdout) = AgentProcess::spawn_with(&options.spawn, on_stderr)?;
         let failures = process.stderr_failures();
+        let stop = options.hooks.stop.clone();
         let (runtime, events) = Self::connect(options, handler, Some(process), stdout, stdin);
+        if let Some(mut stop) = stop {
+            let inner = Arc::downgrade(&runtime.inner);
+            tokio::spawn(async move {
+                if stop.wait_for(|stop| *stop).await.is_ok()
+                    && let Some(inner) = inner.upgrade()
+                    && let Some(process) = &inner.process
+                {
+                    process.kill().await;
+                }
+            });
+        }
         if let Some(mut failures) = failures {
             let inner = Arc::downgrade(&runtime.inner);
             tokio::spawn(async move {

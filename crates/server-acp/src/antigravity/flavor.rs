@@ -3,10 +3,13 @@
 //! (`AntigravityAcpSupport.ts`) and the existing mode of tern's bridge
 //! (`bridge/src/antigravityLocal.ts`): every hook calls the helpers this module's siblings port.
 //!
-//! What the provider registry feeds the bridge's flavor waits for the switch: the session start
-//! and config option calls (`onSessionStarted`, `onSessionEvent`), the version check at the
-//! handshake, and the snapshot's `/goal` command and default model.
+//! A managed instance starts what the provider registry prepares (`prepareSpawn`), under its
+//! lease and sign-in gate, and the registry checks the version the agent reports
+//! (`startCompatible`). Either mode tells the registry of each session's start, the events it
+//! watches and a sign-in the agent needs, and reads the `/goal` command and the default model
+//! off its snapshot ([`super::host`]).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -18,6 +21,7 @@ use tern_server_provider::instructions::PULL_REQUEST_LINKING_INSTRUCTIONS;
 use super::auth::{
     antigravity_stderr_handler, antigravity_stdout_filter, is_antigravity_sign_in_required_error,
 };
+use super::host::{AntigravityHost, PreparedSpawn, snapshot_supports_native_goals};
 use super::local::{ANTIGRAVITY_DRIVER, AntigravityInstance, SetupMode, local_agy_environment};
 use super::native::launches::{
     ANTIGRAVITY_SUBAGENT_BATCH_TITLE, antigravity_subagent_launches,
@@ -47,11 +51,13 @@ use crate::adapter::flavor::{
     TranscriptEntry, TranscriptRequest,
 };
 use crate::elicitation::ElicitationQuestionForm;
-use crate::model::{AcpToolCallState, AcpToolCallStatus};
+use crate::model::{AcpParsedSessionEvent, AcpToolCallState, AcpToolCallStatus};
 use crate::policy::{AcpPermissionDisposition, AcpRuntimePolicy};
 use crate::rpc::AcpError;
 use crate::runtime::config::{ConfigValue, WriteOptions};
-use crate::runtime::{AcpRuntime, CancelBehavior, Options, ResumeMethod, StartResult};
+use crate::runtime::{
+    AcpRuntime, CancelBehavior, Options, ResumeMethod, RuntimeEvent, StartResult,
+};
 
 /// `postSettleCommandHold.timeout`: agy sometimes loses the end of a background command, which
 /// would hold the turn forever; this still leaves long commands room.
@@ -61,7 +67,13 @@ const PROMPT_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Antigravity's flavor for one instance.
 pub(crate) struct Antigravity {
+    instance_id: String,
     instance: AntigravityInstance,
+    host: Arc<dyn AntigravityHost>,
+    /// A managed instance's profile, as its first spawn reported it.
+    managed_profile: Arc<Mutex<Option<PathBuf>>>,
+    /// The lease of the managed runtime prepared last, whose start a sign-in failure ends.
+    managed_lease: Arc<Mutex<Option<String>>>,
     /// The server's attachments folder, which the agent may read through tern.
     attachments_dir: String,
     /// `clientInfo.version`: the server's version, as upstream sends its own.
@@ -71,28 +83,103 @@ pub(crate) struct Antigravity {
 
 impl Antigravity {
     pub(crate) fn new(
+        instance_id: &str,
         instance: AntigravityInstance,
+        host: Arc<dyn AntigravityHost>,
         attachments_dir: String,
         client_version: String,
     ) -> Self {
         Self {
+            instance_id: instance_id.to_owned(),
             instance,
+            host,
+            managed_profile: Arc::default(),
+            managed_lease: Arc::default(),
             attachments_dir,
             client_version,
             clock: turn_outcome::system_clock(),
         }
     }
 
-    /// `profileDirectory`: the agent's `GEMINI_HOME`.
-    fn profile(&self) -> &PathBuf {
-        &self.instance.gemini_home
+    /// `profileDirectory`: the user's `GEMINI_HOME`, or the managed profile once known (before
+    /// a first spawn there is nothing of the instance's to read).
+    fn profile(&self) -> PathBuf {
+        match self.instance.mode {
+            SetupMode::Existing => self.instance.gemini_home.clone(),
+            SetupMode::Managed => self
+                .managed_profile
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+                .unwrap_or_default(),
+        }
     }
 
-    /// The app data folder agy keeps its sessions in: the user's own agy runs without
-    /// `--app-data-dir`, so it is `antigravity-cli`, where the bridge reads `antigravity-acp`
-    /// for everything but the prompt outcome and so finds nothing.
+    /// The app data folder agy keeps its sessions in: `antigravity-acp` in the profile tern
+    /// manages, and `antigravity-cli` for the user's own agy, which runs without
+    /// `--app-data-dir` (where the bridge reads `antigravity-acp` for everything but the prompt
+    /// outcome and so finds nothing).
     fn app_data(&self) -> AppDataDir {
-        AppDataDir::Local
+        match self.instance.mode {
+            SetupMode::Existing => AppDataDir::Local,
+            SetupMode::Managed => AppDataDir::Managed,
+        }
+    }
+
+    /// A managed instance's runtime: the registry's spawn under its lease, the version check at
+    /// the handshake, and the process stopped when the registry stops it.
+    fn managed_runtime(
+        &self,
+        options: Options,
+    ) -> BoxFuture<'static, Result<FlavorRuntime, AcpError>> {
+        let host = self.host.clone();
+        let instance_id = self.instance_id.clone();
+        let client_version = self.client_version.clone();
+        let profile = self.managed_profile.clone();
+        let current_lease = self.managed_lease.clone();
+        let thread_env = thread_environment(&options, &self.instance);
+        Box::pin(async move {
+            let prepared = host
+                .prepare_spawn(&instance_id, &options.cwd, thread_env)
+                .await?;
+            *profile.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(PathBuf::from(&prepared.profile_directory));
+            *current_lease.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(prepared.lease_id.clone());
+            let lease = Arc::new(Lease {
+                host: host.clone(),
+                lease_id: prepared.lease_id.clone(),
+            });
+            let updates = Arc::new(AntigravityUpdates::new());
+            let PreparedSpawn {
+                command,
+                args,
+                env,
+                lease_id,
+                stop,
+                auth_method,
+                ..
+            } = prepared;
+            let launch = Launch {
+                command,
+                args,
+                env,
+                auth_method,
+            };
+            let mut options = runtime_options(options, launch, &client_version, &updates);
+            options.hooks.after_initialize = Some(Arc::new(move |initialize: &Value| {
+                let version = initialize["agentInfo"]["version"]
+                    .as_str()
+                    .map(str::to_owned);
+                host.check_version(&lease_id, version)
+            }));
+            options.hooks.stop = stop;
+            options.hooks.keep = Some(lease);
+            Ok(FlavorRuntime {
+                options,
+                updates: Some(updates),
+            })
+        })
     }
 
     /// `antigravityClientFileRoots`.
@@ -104,27 +191,71 @@ impl Antigravity {
     }
 }
 
+/// What a runtime's agent runs as, and how it signs in.
+struct Launch {
+    command: String,
+    args: Vec<String>,
+    env: HashMap<String, String>,
+    auth_method: String,
+}
+
+/// The existing mode's launch: `agy acp` with `localAgyEnvironment({ ...processEnvironment,
+/// ...threadEnvironment })`, which the adapter's spawn already holds.
+fn local_launch(options: &mut Options, command: PathBuf) -> Launch {
+    Launch {
+        command: command.display().to_string(),
+        args: vec!["acp".to_owned()],
+        env: local_agy_environment(&options.spawn.env.take().unwrap_or_default()),
+        auth_method: "oauth-personal".to_owned(),
+    }
+}
+
+/// The thread's variables: what the adapter's spawn adds to the instance's environment.
+fn thread_environment(
+    options: &Options,
+    instance: &AntigravityInstance,
+) -> Option<HashMap<String, String>> {
+    let thread: HashMap<String, String> = options
+        .spawn
+        .env
+        .iter()
+        .flatten()
+        .filter(|(key, value)| instance.environment.get(*key) != Some(value))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    (!thread.is_empty()).then_some(thread)
+}
+
+/// Ends a managed runtime's lease once the runtime is gone, as closing upstream's runtime scope
+/// does.
+struct Lease {
+    host: Arc<dyn AntigravityHost>,
+    lease_id: String,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.host.release(&self.lease_id);
+    }
+}
+
 /// `makeRuntime`'s options: the adapter's, with `makeAntigravityAcpRuntime`'s over them and the
-/// existing mode's spawn of `command`.
+/// launch's spawn.
 fn runtime_options(
     mut options: Options,
-    command: PathBuf,
+    launch: Launch,
     client_version: &str,
     updates: &Arc<AntigravityUpdates>,
 ) -> Options {
     let antigravity = antigravity_runtime_options(
-        Some("oauth-personal"),
+        Some(&launch.auth_method),
         true,
         Some(&options.client_capabilities),
         client_version,
     );
-    options.spawn.command = command.display().to_string();
-    options.spawn.args = vec!["acp".to_owned()];
-    // `localAgyEnvironment({ ...processEnvironment, ...threadEnvironment })`: the adapter's spawn
-    // already holds both.
-    options.spawn.env = Some(local_agy_environment(
-        &options.spawn.env.take().unwrap_or_default(),
-    ));
+    options.spawn.command = launch.command;
+    options.spawn.args = launch.args;
+    options.spawn.env = Some(launch.env);
     options.auth_method_id = Some(antigravity.auth_method_id);
     options.authenticate_eagerly = antigravity.authenticate_eagerly;
     options.resume_method = Some(ResumeMethod::Resume);
@@ -267,22 +398,19 @@ impl Flavor for Antigravity {
         options: Options,
     ) -> BoxFuture<'static, Result<FlavorRuntime, AcpError>> {
         if self.instance.mode == SetupMode::Managed {
-            return Box::pin(async {
-                Err(AcpError::transport(
-                    "Antigravity's managed setup runs on the bridge. Use the agy you signed in \
-                     to, or run this instance on the bridge.",
-                ))
-            });
+            return self.managed_runtime(options);
         }
         let instance = self.instance.clone();
         let client_version = self.client_version.clone();
         Box::pin(async move {
+            let mut options = options;
             let command = tokio::task::spawn_blocking(move || instance.resolve_executable())
                 .await
                 .map_err(|_| AcpError::transport("The agy executable could not be resolved."))??;
+            let launch = local_launch(&mut options, command);
             let updates = Arc::new(AntigravityUpdates::new());
             Ok(FlavorRuntime {
-                options: runtime_options(options, command, &client_version, &updates),
+                options: runtime_options(options, launch, &client_version, &updates),
                 updates: Some(updates),
             })
         })
@@ -332,7 +460,7 @@ impl Flavor for Antigravity {
         request: &TranscriptRequest,
     ) -> Result<Vec<TranscriptEntry>, String> {
         Ok(child_work::read_subagent_transcript(
-            self.profile(),
+            &self.profile(),
             self.app_data(),
             request,
         ))
@@ -370,7 +498,7 @@ impl Flavor for Antigravity {
         native_task_ids: &[String],
     ) -> Option<Vec<String>> {
         Some(activity::read_children_at_work(
-            self.profile(),
+            &self.profile(),
             self.app_data(),
             session_id,
             native_task_ids,
@@ -383,7 +511,7 @@ impl Flavor for Antigravity {
 
     fn has_pending_reply(&self, session_id: &str) -> Option<bool> {
         Some(activity::read_pending_reply(
-            self.profile(),
+            &self.profile(),
             self.app_data(),
             session_id,
         ))
@@ -407,7 +535,7 @@ impl Flavor for Antigravity {
 
     fn watch_prompt_outcome(&self, session_id: &str) -> Option<Arc<dyn PromptOutcomeCheck>> {
         Some(turn_outcome::watch_prompt_outcome(
-            self.profile(),
+            &self.profile(),
             self.app_data(),
             session_id,
             self.clock.clone(),
@@ -436,10 +564,59 @@ impl Flavor for Antigravity {
         capabilities
     }
 
-    /// The bridge reads the `/goal` command off the provider's snapshot, which the Rust side
-    /// does not have until the switch: until then, upstream's default.
+    /// The snapshot lists `/goal`.
     fn supports_native_goals(&self) -> Option<bool> {
-        Some(false)
+        Some(snapshot_supports_native_goals(
+            self.host.provider(&self.instance_id).as_ref(),
+        ))
+    }
+
+    /// `onSessionEvent`: the configuration options and commands, which the registry keeps.
+    fn on_session_event(&self, event: &RuntimeEvent, cwd: &str) {
+        let event = match event {
+            RuntimeEvent::Parsed(AcpParsedSessionEvent::ConfigOptionsUpdated {
+                config_options,
+                ..
+            }) => json!({ "_tag": "ConfigOptionsUpdated", "configOptions": config_options }),
+            RuntimeEvent::Parsed(AcpParsedSessionEvent::AvailableCommandsUpdated {
+                available_commands,
+                ..
+            }) => json!({
+                "_tag": "AvailableCommandsUpdated",
+                "availableCommands": available_commands,
+            }),
+            _ => return,
+        };
+        self.host.session_event(&self.instance_id, event, cwd);
+    }
+
+    /// `onSessionStarted`, after each start the adapter makes.
+    fn on_session_started(&self, started: &StartResult, cwd: &str, resumed: bool) {
+        let mut encoded = json!({
+            "sessionId": started.session_id,
+            "initializeResult": started.initialize_result,
+            "sessionSetupResult": started.session_setup_result,
+        });
+        if let Some(id) = &started.model_config_id {
+            encoded["modelConfigId"] = json!(id);
+        }
+        self.host
+            .session_started(&self.instance_id, encoded, cwd, resumed);
+    }
+
+    /// The `start` wrapper's tap: a start the agent needs a sign-in for tells the registry.
+    fn on_start_failed(&self, error: &AcpError) {
+        if is_antigravity_sign_in_required_error(error) {
+            let lease = match self.instance.mode {
+                SetupMode::Existing => None,
+                SetupMode::Managed => self
+                    .managed_lease
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
+            };
+            self.host.auth_required(&self.instance_id, lease.as_deref());
+        }
     }
 
     fn mcp_over_http(&self) -> bool {
@@ -500,7 +677,7 @@ impl Flavor for Antigravity {
     }
 
     fn executed_model(&self, session_id: &str) -> Option<String> {
-        activity::read_executed_model(self.profile(), self.app_data(), session_id)
+        activity::read_executed_model(&self.profile(), self.app_data(), session_id)
     }
 
     fn reads_executed_model(&self) -> bool {
@@ -511,19 +688,24 @@ impl Flavor for Antigravity {
         true
     }
 
-    /// `applyAntigravityAcpModelSelection`. The default model comes from the provider's model
-    /// list, which the Rust side does not have until the switch: until then, none.
+    /// `applyAntigravityAcpModelSelection`, with the snapshot's default model.
     fn apply_model_selection(
         &self,
         runtime: AcpRuntime,
         _setup: StartResult,
         selection: Value,
     ) -> BoxFuture<'static, Result<Option<String>, AcpError>> {
+        let default_model = self.host.default_model(&self.instance_id);
         Box::pin(async move {
+            let default_model = default_model.await;
             let model = selection["model"]
                 .as_str()
                 .filter(|model| *model != ANTIGRAVITY_DEFAULT_MODEL);
-            match antigravity_model_selection(&runtime.config_options(), model, None)? {
+            match antigravity_model_selection(
+                &runtime.config_options(),
+                model,
+                default_model.as_deref(),
+            )? {
                 AntigravityModelSelection::Keep(current) => Ok(current),
                 AntigravityModelSelection::SetModel(model) => {
                     runtime.set_model(&model).await?;

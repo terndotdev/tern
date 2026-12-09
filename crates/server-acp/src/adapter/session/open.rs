@@ -284,6 +284,27 @@ impl Session {
         self.refresh_model_switch_capability(state, runtime);
     }
 
+    /// `runtime.start()` through the flavor's `start` wrapper: it hears the start, and a start
+    /// that failed.
+    pub(crate) async fn start_tapped(
+        &self,
+        runtime: &AcpRuntime,
+        resume: Option<&str>,
+    ) -> Result<StartResult, AcpError> {
+        match runtime.start().await {
+            Ok(started) => {
+                let resumed = resume == Some(started.session_id.as_str());
+                self.flavor
+                    .on_session_started(&started, &self.cwd(), resumed);
+                Ok(started)
+            }
+            Err(error) => {
+                self.flavor.on_start_failed(&error);
+                Err(error)
+            }
+        }
+    }
+
     /// `startAcpRuntime`.
     pub(crate) async fn start_runtime(&self, resume: Option<&str>) -> Result<StartResult, Failure> {
         if let Some(resume) = resume {
@@ -291,7 +312,7 @@ impl Session {
         }
         let started = async {
             let runtime = self.spawn_runtime(resume).await?;
-            Ok::<_, Failure>(runtime.start().await?)
+            Ok::<_, Failure>(self.start_tapped(&runtime, resume).await?)
         }
         .await;
         if started.is_err() {

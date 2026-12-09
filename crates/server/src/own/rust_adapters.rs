@@ -81,6 +81,7 @@ fn acp_host(own: &Arc<Own>, command: &bridge::Command) -> AcpHost {
         }),
         attachments_dir: own.assets.attachments_dir().into(),
         server_version: crate::store::baseline::SERVER_VERSION.to_owned(),
+        antigravity: Arc::new(tern_server_acp::antigravity::host::NoAntigravityHost),
     }
 }
 

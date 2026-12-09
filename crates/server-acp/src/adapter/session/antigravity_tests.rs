@@ -5,9 +5,10 @@
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_server_provider::adapter::{Answer, Operation, ProviderAdapter, SessionRuntime};
 use tern_server_provider::instructions::PULL_REQUEST_LINKING_INSTRUCTIONS;
@@ -23,9 +24,9 @@ use crate::antigravity::auth::{
     ANTIGRAVITY_AUTH_STDOUT_PREFIX, ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
 };
 use crate::antigravity::flavor::Antigravity;
+use crate::antigravity::host::{AntigravityHost, NoAntigravityHost, PreparedSpawn};
 use crate::antigravity::local::antigravity_instance;
 use crate::rpc::AcpError;
-use crate::runtime::Options;
 
 const LINK: &str = "https://accounts.google.com/o/oauth2/v2/auth?state=abc&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2F";
 
@@ -87,7 +88,9 @@ fn agy_folder() -> tempfile::TempDir {
 fn flavor(dir: &Path) -> Arc<dyn Flavor> {
     let instance = antigravity_instance(&entry(dir, "existing"), &server_environment(dir)).unwrap();
     Arc::new(Antigravity::new(
+        "agy",
         instance,
+        Arc::new(NoAntigravityHost),
         "/attachments".to_owned(),
         "1.2.3".to_owned(),
     ))
@@ -172,13 +175,14 @@ fn each_driver_runs_with_its_own_flavor_and_a_managed_instance_stays_on_the_brid
         resolve_attachment_path: Arc::new(|_| None),
         attachments_dir: "/attachments".into(),
         server_version: "1.2.3".into(),
+        antigravity: Arc::new(crate::antigravity::host::NoAntigravityHost),
     };
     let generic = json!({
         "driver": "acpRegistry",
         "config": { "source": "local", "commandPath": "/bin/sh" },
     });
     let driver = |entry: &Value, drivers: Drivers| {
-        resolve_instance(entry, &host, drivers).map(|(_, flavor)| flavor.driver())
+        resolve_instance("agy", entry, &host, drivers).map(|(_, flavor)| flavor.driver())
     };
     let both = Drivers {
         acp_registry: true,
@@ -212,23 +216,204 @@ fn each_driver_runs_with_its_own_flavor_and_a_managed_instance_stays_on_the_brid
     );
 }
 
+/// What the provider registry heard, and the spawn it prepares.
+#[derive(Default)]
+struct FakeRegistry {
+    calls: Mutex<Vec<Value>>,
+    refuse: Option<String>,
+}
+
+impl FakeRegistry {
+    fn record(&self, call: Value) {
+        self.calls.lock().unwrap().push(call);
+    }
+
+    fn calls(&self) -> Vec<Value> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl AntigravityHost for FakeRegistry {
+    fn prepare_spawn(
+        &self,
+        instance_id: &str,
+        cwd: &str,
+        thread_env: Option<HashMap<String, String>>,
+    ) -> BoxFuture<'static, Result<PreparedSpawn, AcpError>> {
+        self.record(json!({ "prepare": instance_id, "cwd": cwd, "threadEnv": thread_env }));
+        Box::pin(async {
+            Ok(PreparedSpawn {
+                command: "/managed/agy".to_owned(),
+                args: vec!["acp".to_owned(), "--app-data-dir".to_owned()],
+                env: HashMap::from([("GEMINI_HOME".to_owned(), "/profile".to_owned())]),
+                lease_id: "lease-1".to_owned(),
+                profile_directory: "/profile".to_owned(),
+                auth_method: "gemini-api-key".to_owned(),
+                stop: None,
+            })
+        })
+    }
+
+    fn check_version(
+        &self,
+        lease_id: &str,
+        version: Option<String>,
+    ) -> BoxFuture<'static, Result<(), AcpError>> {
+        self.record(json!({ "checkVersion": lease_id, "version": version }));
+        let refused = self.refuse.clone();
+        Box::pin(async move { refused.map_or(Ok(()), |detail| Err(AcpError::transport(detail))) })
+    }
+
+    fn release(&self, lease_id: &str) {
+        self.record(json!({ "release": lease_id }));
+    }
+
+    fn session_started(&self, instance_id: &str, started: Value, cwd: &str, resumed: bool) {
+        self.record(json!({
+            "started": instance_id,
+            "sessionId": started["sessionId"],
+            "cwd": cwd,
+            "resumed": resumed,
+        }));
+    }
+
+    fn session_event(&self, instance_id: &str, event: Value, _cwd: &str) {
+        self.record(json!({ "event": instance_id, "tag": event["_tag"] }));
+    }
+
+    fn auth_required(&self, instance_id: &str, lease_id: Option<&str>) {
+        self.record(json!({ "authRequired": instance_id, "lease": lease_id }));
+    }
+
+    fn default_model(&self, _instance_id: &str) -> BoxFuture<'static, Option<String>> {
+        Box::pin(async { None })
+    }
+
+    fn provider(&self, _instance_id: &str) -> Option<Value> {
+        Some(json!({ "slashCommands": [{ "name": "goal" }], "models": [] }))
+    }
+}
+
+fn managed(dir: &Path, registry: Arc<FakeRegistry>) -> Arc<dyn Flavor> {
+    let instance = antigravity_instance(&entry(dir, "managed"), &server_environment(dir)).unwrap();
+    Arc::new(Antigravity::new(
+        "agy",
+        instance,
+        registry,
+        "/attachments".to_owned(),
+        "1.2.3".to_owned(),
+    ))
+}
+
+fn initialize(version: &str) -> Value {
+    json!({ "protocolVersion": 1, "agentInfo": { "name": "agy", "version": version }, "agentCapabilities": {} })
+}
+
 #[tokio::test]
-async fn a_managed_instance_does_not_start_on_the_rust_path() {
+async fn a_managed_instance_runs_what_the_registry_prepares_and_tells_it_how_the_session_goes() {
     let dir = agy_folder();
-    let instance = antigravity_instance(
-        &entry(dir.path(), "managed"),
-        &server_environment(dir.path()),
-    )
-    .unwrap();
-    let flavor = Antigravity::new(instance, "/attachments".to_owned(), "1.2.3".to_owned());
-    let Err(AcpError::Transport { detail, .. }) = flavor.make_runtime(Options::default()).await
-    else {
-        panic!("a managed instance starts");
-    };
+    let registry = Arc::new(FakeRegistry::default());
+    let flavor = managed(dir.path(), registry.clone());
+    assert_eq!(flavor.supports_native_goals(), Some(true));
+    let mut opening = Opening::start(open_input(dir.path()), flavor, host());
+    let request = opening.agent.expect("initialize").await;
+    opening.agent.answer(&request, initialize("1.5.9")).await;
+    let request = opening.agent.expect("authenticate").await;
+    assert_eq!(request["params"]["methodId"], "gemini-api-key");
+    opening.agent.answer(&request, json!({})).await;
+    let request = opening.agent.expect("session/new").await;
+    opening
+        .agent
+        .answer(
+            &request,
+            json!({
+                "sessionId": "s1",
+                "modes": {
+                    "currentModeId": "default",
+                    "availableModes": [{ "id": "default", "name": "Default" }],
+                },
+            }),
+        )
+        .await;
+    let mut harness = opening.opened().await;
+    harness
+        .agent
+        .update(
+            "s1",
+            json!({ "sessionUpdate": "available_commands_update", "availableCommands": [] }),
+        )
+        .await;
+    let cwd = dir.path().display().to_string();
+    let heard = |call: &Value| registry.calls().contains(call);
+    let event = json!({ "event": "agy", "tag": "AvailableCommandsUpdated" });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !heard(&event) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the registry hears the commands");
+    let calls = registry.calls();
+    assert_eq!(
+        calls[..3],
+        [
+            json!({ "prepare": "agy", "cwd": cwd, "threadEnv": null }),
+            json!({ "checkVersion": "lease-1", "version": "1.5.9" }),
+            json!({ "started": "agy", "sessionId": "s1", "cwd": cwd, "resumed": false }),
+        ]
+    );
+    // The lease ends with the runtime.
+    harness.runtime.session.close().await;
+    drop(harness);
+    let release = json!({ "release": "lease-1" });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !heard(&release) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the lease ends");
+}
+
+#[tokio::test]
+async fn a_version_the_registry_refuses_fails_the_start_and_a_needed_sign_in_tells_it() {
+    let dir = agy_folder();
+    let registry = Arc::new(FakeRegistry {
+        refuse: Some("Antigravity 1.2.0 only serves allowlisted editors.".to_owned()),
+        ..FakeRegistry::default()
+    });
+    let mut opening = Opening::start(
+        open_input(dir.path()),
+        managed(dir.path(), registry.clone()),
+        host(),
+    );
+    let request = opening.agent.expect("initialize").await;
+    opening.agent.answer(&request, initialize("1.2.0")).await;
+    let failure = opening.failure().await;
+    assert!(matches!(
+        failure,
+        Failure::Acp(AcpError::Transport { detail: Some(detail), .. })
+            if detail == "Antigravity 1.2.0 only serves allowlisted editors."
+    ));
+
+    let registry = Arc::new(FakeRegistry::default());
+    let mut opening = Opening::start(
+        open_input(dir.path()),
+        managed(dir.path(), registry.clone()),
+        host(),
+    );
+    let request = opening.agent.expect("initialize").await;
+    opening.agent.answer(&request, initialize("1.5.9")).await;
+    let request = opening.agent.expect("authenticate").await;
+    opening
+        .agent
+        .fail(&request, -32000, "Authentication required")
+        .await;
+    opening.failure().await;
     assert!(
-        detail
-            .unwrap()
-            .starts_with("Antigravity's managed setup runs on the bridge.")
+        registry
+            .calls()
+            .contains(&json!({ "authRequired": "agy", "lease": "lease-1" }))
     );
 }
 
@@ -253,6 +438,7 @@ async fn the_users_agy_starts_with_its_environment_and_a_sign_in_link_on_stderr_
         resolve_attachment_path: Arc::new(|_| None),
         attachments_dir: "/attachments".into(),
         server_version: "1.2.3".into(),
+        antigravity: Arc::new(crate::antigravity::host::NoAntigravityHost),
     };
     let (sink, _events): (EventSink, _) = mpsc::channel(1024);
     let adapter = AcpAdapter::new(
