@@ -60,6 +60,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 
 - `main` takes changes through PRs only, merged by squash. The PR title becomes the commit title.
 - Split a PR's commits into logical steps. See `docs/git.md`.
+- Do not push after every commit. Every push to an open PR runs the full Linux and macOS CI matrix: keep commits local until the slice, review round, or rebase is complete and local checks pass, then push once. In a stack, do not push upper draft PRs after every commit or merge below; push an upper PR once it moves onto `main` or the changes below have settled.
 - The rules every PR follows, for people and agents, are in `CONTRIBUTING.md`.
 - Branches: `feat/...`, `fix/...`, `chore/...`.
 - PR titles follow Conventional Commits with a crate scope, like upstream: `feat(app): ...`, `fix(protocol): ...`.

@@ -2,6 +2,12 @@
 
 Read [CLAUDE.md](CLAUDE.md) for repository conventions, [CONTRIBUTING.md](CONTRIBUTING.md) for how pull requests are made and [SECURITY.md](SECURITY.md) when handling credentials or changing a trust boundary.
 
+## Pushing and CI
+
+- Every push to an open pull request runs the full Linux and macOS CI matrix. Do not push after each commit or while work is still in progress.
+- Commit locally in logical steps, finish the planned slice or review round, run the local checks, and push once.
+- In a pull request stack, do not push upper draft pull requests after every commit, fix or merge below. Keep upper rebases local until an upper pull request becomes the next one on `main` or the round below has settled, then push once.
+
 ## Review guidelines
 
 - Post only P0 and P1 findings. Do not post P2 or P3 findings, and do not raise a finding's priority to get it posted.

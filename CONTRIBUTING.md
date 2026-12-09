@@ -27,7 +27,7 @@ This page holds the rules every pull request follows, whether a person or an age
 - **Merge order:**
   - Only the pull request whose base is `main` is merged or has auto-merge on. An upper one merged into the branch below folds both into one large pull request.
   - When the one below merges, GitHub retargets the next to `main`. Rebase it, then mark it ready.
-- **Changes below:** when review changes something an upper pull request uses, rebase the upper ones at once. Add a "Changed below this PR" section to each body, saying what changed and how the pull request adapted.
+- **Changes below:** when review changes something an upper pull request uses, rebase the upper branch locally if needed to catch conflicts or behavior shifts, and add a "Changed below this PR" section to its body when you push it. Do not push upper draft pull requests after every commit, fix or merge below; push an upper pull request once it becomes the next one on `main`, or once the changes below have settled, so CI does not re-run on every step.
 - **Replacing code:** new code that replaces old code can land dormant behind an opt-in that the tests set. A last, small pull request makes it the default and removes the old code.
 
 ### Commits
@@ -45,10 +45,10 @@ Split commits into logical steps, refactors first. Each commit builds and passes
 
 ### Flow
 
-1. Run the checks below locally.
-2. Open the pull request as a draft: `gh pr create --draft --assignee @me`.
+1. Commit locally in logical steps and run the checks below locally. Do not push after each commit: every push to an open pull request runs the full Linux and macOS CI matrix.
+2. Push once and open the pull request as a draft: `gh pr create --draft --assignee @me`.
 3. When `check` passes and the base is `main`, run `gh pr ready`. This starts the first Codex review.
-4. Fix every finding together and push once.
+4. Fix every finding together locally, re-run the checks, and push once.
 5. On each thread, reply with the fixing commit's link and resolve the thread.
 6. Comment `@codex review` once.
 7. Repeat until the review is clean.
