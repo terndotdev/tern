@@ -241,6 +241,7 @@ impl AgentTools<'_> {
         let before = linked(thread, &target.key).unwrap_or(&Value::Null);
         let was_watching = !before["watch"].is_null();
         let mut result = target.result();
+        result["watching"] = json!(false);
         result["wasWatching"] = json!(was_watching);
         let summary = if watching && !was_watching && before["snapshot"]["state"] != "merged" {
             self.source_control.read_pull_request(self.threads.db(), "summary", json!({
@@ -258,7 +259,6 @@ impl AgentTools<'_> {
                 .and_then(|summary| summary["state"].as_str())
         };
         if watching && let Some(state @ ("closed" | "merged")) = state {
-            result["watching"] = json!(false);
             result["state"] = json!(state);
             result["next"] = json!(format!(
                 "This PR is already {state}, so there is nothing to watch. Report that and end your turn."
@@ -282,7 +282,7 @@ impl AgentTools<'_> {
                     result["checksState"] = summary["checksState"].clone();
                     if summary["checksState"] == "passing" {
                         result["next"] = json!(
-                            "Checks already pass on this head, so no wake will come for them. Act on that now. The watch still wakes you on later changes."
+                            "Checks already pass on this head, so no wake will come for them. Act on that now; the watch still wakes you on later changes."
                         );
                     }
                 }
