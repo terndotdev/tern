@@ -313,3 +313,50 @@ fn the_device_boundary_rejects_invalid_optional_fields_and_actions() {
         ));
     }
 }
+
+#[tokio::test]
+async fn saved_device_flags_apply_to_the_live_subscription() {
+    let (_scratch, service) = setup(Arc::new(FakeHost::with_devices(&["phone"])));
+    let watcher = tokio::spawn(service.clone().watch_device_settings());
+    let (_, mut stream) = service.subscribe();
+
+    service.settings.update(&json!({ "patch": {
+        "enableDeviceSupport": true, "enableAgentDeviceAccess": true, "deviceOnboardingCompleted": true,
+    }})).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let state = stream.next().await.unwrap();
+            if state["devices"]
+                .as_array()
+                .is_some_and(|devices| !devices.is_empty())
+            {
+                assert_eq!(state["agentAccessEnabled"], true);
+                assert_eq!(state["onboardingCompleted"], true);
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    service
+        .settings
+        .update(&json!({ "patch": {
+            "enableDeviceSupport": false, "enableAgentDeviceAccess": false,
+        }}))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let state = stream.next().await.unwrap();
+            if state["hostStatus"] == "disabled" {
+                assert_eq!(state["agentAccessEnabled"], false);
+                assert_eq!(state["devices"], json!([]));
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    watcher.abort();
+}
