@@ -41,6 +41,20 @@ pub(crate) struct State {
     pub cleared_native_sessions: HashMap<String, String>,
     /// How the query that last ended echoed prompts, for the turn it leaves to settle.
     pub ended_query_echo: Option<EchoMode>,
+    /// The requests Claude waits on, by id (`pendingRuntimeRequests`).
+    pub pending_requests: HashMap<String, PendingRequest>,
+    /// The MCP requests the person allowed for the session, by server and message
+    /// (`mcpElicitationSessionGrants`).
+    pub mcp_session_grants: HashSet<String>,
+}
+
+/// A request Claude waits on (`pendingRuntimeRequests`' values).
+#[derive(Debug, Clone)]
+pub(crate) struct PendingRequest {
+    /// `ProviderRequestKind`, or `user_input` for questions.
+    pub kind: String,
+    /// The query that asked ([`LiveQuery::number`]), whose end cancels it.
+    pub query: u64,
 }
 
 /// The query Claude runs for one native session (`ClaudeLiveQueryContext`).
@@ -221,6 +235,15 @@ pub(crate) struct ActiveTurn {
     pub held_result: Option<(serde_json::Value, Option<LedgerUsage>)>,
     /// The query it runs on ([`LiveQuery::number`]).
     pub query: u64,
+    /// The query's policy: whether a request the CLI forwards needs a person
+    /// (`requiresClaudeApproval`), and the permission mode it opened with.
+    pub requires_approval: bool,
+    pub permission_mode: String,
+    /// Plans the turn showed, by projection (`planIds`).
+    pub plan_ids: HashMap<String, String>,
+    /// Plans `ExitPlanMode` proposed while the call's frame was held for the echo, shown once it
+    /// is released (`heldProposedPlansByToolUseId`).
+    pub held_plans: HashMap<String, String>,
 }
 
 impl ActiveTurn {

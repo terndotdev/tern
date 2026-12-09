@@ -12,7 +12,7 @@ use super::Session;
 
 /// The operations the session runs so far; the rest come with the steps after 18n-5, and until
 /// then the adapter stays out of the registry unless `TERN_RUST_ADAPTERS` names it.
-const OPERATIONS: [Operation; 7] = [
+const OPERATIONS: [Operation; 8] = [
     Operation::EnsureThread,
     Operation::ResumeThread,
     Operation::ReadThreadSnapshot,
@@ -20,6 +20,7 @@ const OPERATIONS: [Operation; 7] = [
     Operation::ResumeTurn,
     Operation::SteerTurn,
     Operation::InterruptTurn,
+    Operation::RespondToRuntimeRequest,
 ];
 
 /// The session as the server holds it.
@@ -56,6 +57,7 @@ impl SessionRuntime for ClaudeSessionRuntime {
                 Operation::ResumeTurn => session.start_turn(resume_turn_input(input)).await,
                 Operation::SteerTurn => session.steer_turn(input).await,
                 Operation::InterruptTurn => session.interrupt_turn(input).await,
+                Operation::RespondToRuntimeRequest => session.respond(input),
                 operation => Err(AdapterError::Failed(RpcError::new(
                     RpcError::UNSUPPORTED,
                     format!(

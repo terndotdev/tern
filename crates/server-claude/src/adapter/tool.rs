@@ -295,7 +295,7 @@ const WEB_FETCH_SNIPPET_MAX_CHARS: usize = 8_000;
 
 /// The first `max` UTF-16 units of `text`, never half a surrogate pair
 /// (`withoutTrailingHighSurrogate(text.slice(0, max))`).
-fn utf16_prefix(text: &str, max: usize) -> &str {
+pub(crate) fn utf16_prefix(text: &str, max: usize) -> &str {
     let mut units = 0;
     for (index, ch) in text.char_indices() {
         units += ch.len_utf16();

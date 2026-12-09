@@ -43,6 +43,10 @@ impl ClaudeHost for Host {
     fn attachments_dir(&self) -> PathBuf {
         self.home.join("attachments")
     }
+
+    fn idle_compaction(&self, _instance_id: &str) -> String {
+        "onReturn".into()
+    }
 }
 
 /// A session on a scripted SDK, with its events.
