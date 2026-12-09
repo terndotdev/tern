@@ -400,7 +400,11 @@ impl Session {
         }
         if error == Some("authentication_failed") {
             let cwd = turn.input["runtimePolicy"]["cwd"].as_str().unwrap_or(".");
-            let config_dir = self.instance.environment["CLAUDE_CONFIG_DIR"].as_str();
+            let config_dir = self
+                .instance
+                .environment
+                .get("CLAUDE_CONFIG_DIR")
+                .and_then(Value::as_str);
             turn.authentication_failure_message = Some(signed_out_message(config_dir, cwd));
         }
 

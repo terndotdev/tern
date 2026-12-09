@@ -306,8 +306,10 @@ async fn open_once(
                 .get("cwd")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-            config_dir: options["env"]["CLAUDE_CONFIG_DIR"]
-                .as_str()
+            config_dir: options
+                .get("env")
+                .and_then(|env| env.get("CLAUDE_CONFIG_DIR"))
+                .and_then(Value::as_str)
                 .map(str::to_owned),
         };
         let messages = sdk

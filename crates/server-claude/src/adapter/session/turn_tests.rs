@@ -286,3 +286,47 @@ async fn a_usage_limit_fails_the_turn_until_its_reset() {
     assert_eq!(terminal["failure"]["class"], "usage_limit");
     assert_eq!(terminal["failure"]["resetAt"], "2030-03-17T17:46:40.000Z");
 }
+
+#[tokio::test]
+async fn a_sign_out_on_the_default_home_fails_the_turn_with_its_guidance() {
+    let mut harness = harness();
+    harness
+        .session
+        .start_turn(turn_input("a1", "one"))
+        .await
+        .unwrap();
+    prompt(&harness, 0).await;
+    let query = harness.sdk.query(0);
+    query.emit(json!({
+        "type": "assistant",
+        "uuid": "assistant-1",
+        "parent_tool_use_id": null,
+        "error": "authentication_failed",
+        "message": { "id": "msg-1", "model": "<synthetic>", "content": [{ "type": "text", "text": "Not logged in" }] },
+    }));
+    query.emit(json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": true,
+        "result": "Not logged in",
+        "uuid": "result-1",
+    }));
+    let events = until_terminal(&mut harness.events).await;
+    let terminal = events.last().unwrap();
+    assert_eq!(terminal["status"], "failed");
+    let message = terminal["failure"]["message"].as_str().unwrap();
+    assert!(message.starts_with("Claude could not authenticate."));
+    assert!(!message.contains("CLAUDE_CONFIG_DIR"));
+}
+
+#[tokio::test]
+async fn a_resume_without_an_environment_reads_the_default_home() {
+    let harness = harness();
+    let mut input = turn_input("a1", "");
+    input["resume"] = json!(true);
+    input["providerTurnOrdinal"] = json!(2);
+    harness.session.start_turn(input).await.unwrap();
+    let calls = harness.sdk.history_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1.config_dir, None);
+}
