@@ -10,17 +10,23 @@ use tern_server_provider::adapter::{Answer, Opened, Operation, SessionRuntime};
 
 use super::Session;
 
-/// The operations the session runs so far; the rest come with the steps after 18n-5, and until
-/// then the adapter stays out of the registry unless `TERN_RUST_ADAPTERS` names it.
-const OPERATIONS: [Operation; 8] = [
+/// The operations the session runs so far; the rest come with the steps after 18n-10, and
+/// until then the adapter stays out of the registry unless `TERN_RUST_ADAPTERS` names it.
+const OPERATIONS: [Operation; 14] = [
     Operation::EnsureThread,
     Operation::ResumeThread,
+    Operation::CompactThread,
     Operation::ReadThreadSnapshot,
+    Operation::RollbackThread,
+    Operation::ForkThread,
+    Operation::ApplyModelSelection,
+    Operation::ApplyThreadTitle,
     Operation::StartTurn,
     Operation::ResumeTurn,
     Operation::SteerTurn,
     Operation::InterruptTurn,
     Operation::RespondToRuntimeRequest,
+    Operation::McpSignIn,
 ];
 
 /// The session as the server holds it.
@@ -52,7 +58,13 @@ impl SessionRuntime for ClaudeSessionRuntime {
             match operation {
                 Operation::EnsureThread => session.ensure_thread(input).await,
                 Operation::ResumeThread => session.resume_thread(input).await,
+                Operation::CompactThread => session.compact_thread(input).await,
                 Operation::ReadThreadSnapshot => Err(session.read_thread_snapshot(&input)),
+                Operation::RollbackThread => session.rollback_thread(input).await,
+                Operation::ForkThread => session.fork_thread(input).await,
+                Operation::ApplyModelSelection => session.apply_model_selection(input).await,
+                Operation::ApplyThreadTitle => session.apply_thread_title(input).await,
+                Operation::McpSignIn => session.mcp_sign_in(input).await,
                 Operation::StartTurn => session.start_turn(input).await,
                 Operation::ResumeTurn => session.start_turn(resume_turn_input(input)).await,
                 Operation::SteerTurn => session.steer_turn(input).await,

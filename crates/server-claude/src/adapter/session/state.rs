@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use super::text::TextBuffers;
+use crate::model::CompiledSelection;
 use crate::pipe::QueryControl;
 use crate::query::runner::EndClassifier;
 use crate::usage::tokens::{LedgerUsage, ModelLedger};
@@ -137,6 +138,8 @@ pub(crate) struct LiveQuery {
     pub policy_key: String,
     pub query_identity: String,
     pub api_model_id: String,
+    /// The selection the query runs, which a model change can apply to it live.
+    pub selection: Option<CompiledSelection>,
     pub launch_settings: Option<Map<String, Value>>,
     /// Being closed by tern: a Stop or a replacement.
     pub stopping: bool,

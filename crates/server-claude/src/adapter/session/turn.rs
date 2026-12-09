@@ -174,6 +174,18 @@ impl Session {
         let query = self
             .open_query(input, &native_thread_id, &query_policy, selection.as_ref())
             .await?;
+        let live_control = {
+            let state = self.lock();
+            state
+                .live
+                .as_ref()
+                .filter(|live| live.number == query)
+                .map(|live| live.control.clone())
+        };
+        if let (Some(control), Some(title)) = (live_control, input["appThread"]["title"].as_str()) {
+            self.apply_session_title(&control, &native_thread_id, title)
+                .await;
+        }
 
         let max_tokens = self
             .context_window(&input["modelSelection"])
@@ -394,8 +406,7 @@ impl Session {
             .map(|compiled| compiled.query_identity.clone())
             .unwrap_or_default();
 
-        let existing = {
-            let state = self.lock();
+        let existing = |state: &super::State| {
             state.live.as_ref().and_then(|live| {
                 (live.native_thread_id == native_thread_id && !live.stopping).then(|| {
                     (
@@ -407,11 +418,37 @@ impl Session {
             })
         };
         // Continuations drain what the live query still says, whatever the selection.
-        if let Some((number, _, _)) = existing
+        if let Some((number, _, _)) = existing(&self.lock())
             && prompt::is_continuation(input)
         {
             return Ok(number);
         }
+        // A selection the running query can switch to applies to it, unless a model change
+        // would carry it into another permission mode than it opened with. A failed update
+        // leaves the query to be replaced.
+        let live_change = {
+            let state = self.lock();
+            state.live.as_ref().and_then(|live| {
+                let next = compiled.as_ref()?;
+                let current = live.selection.as_ref()?;
+                (!resume
+                    && live.native_thread_id == native_thread_id
+                    && !live.stopping
+                    && live.policy_key == policy_key
+                    && live.query_identity != next.query_identity
+                    && current.can_apply_live(next)
+                    && (current.api_model_id == next.api_model_id
+                        || live.opened_permission_mode == query_policy.permission_mode))
+                    .then(|| (live.number, live.control.clone(), next.clone()))
+            })
+        };
+        if let Some((number, control, next)) = live_change
+            && let Err(error) = self.apply_selection_live(number, &control, next).await
+        {
+            let error = error.to_string();
+            tracing::warn!(error, "Claude did not take the model change");
+        }
+        let existing = existing(&self.lock());
         if let Some((number, same_policy, same_selection)) = existing
             && !resume
             && same_policy
@@ -579,8 +616,10 @@ impl Session {
                 policy_key,
                 query_identity,
                 api_model_id: compiled
-                    .map(|compiled| compiled.api_model_id)
+                    .as_ref()
+                    .map(|compiled| compiled.api_model_id.clone())
                     .unwrap_or_default(),
+                selection: compiled,
                 launch_settings,
                 stopping: false,
                 received_init: false,

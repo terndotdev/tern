@@ -345,6 +345,26 @@ pub fn interrupt_timeout(
     )
 }
 
+/// `ProviderAdapterSessionStoppedError`: no running session owns the thread.
+pub fn session_stopped(driver: &str) -> Tagged {
+    Tagged::new(
+        crate::error::SESSION_STOPPED,
+        format!("No running {driver} session owns this thread."),
+        json!({ "driver": driver }),
+        None,
+    )
+}
+
+/// `ProviderMcpSignInError`: an MCP server's sign-in failed, saying what to do.
+pub fn mcp_sign_in(server: &str, detail: String) -> Tagged {
+    Tagged::new(
+        crate::error::MCP_SIGN_IN,
+        detail.clone(),
+        json!({ "server": server, "detail": detail }),
+        None,
+    )
+}
+
 /// `ProviderAdapterRuntimeRequestResponseError`.
 pub fn runtime_request_response(driver: &str, request_id: &str, cause: &dyn Cause) -> Tagged {
     Tagged::new(

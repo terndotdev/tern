@@ -52,6 +52,27 @@ pub struct CompiledSelection {
     pub query_identity: String,
 }
 
+impl CompiledSelection {
+    /// `canApplyClaudeSelectionLive`: thinking needs a new process, and so does clearing the
+    /// effort, so Claude reloads the user's settings instead of the model's defaults.
+    pub fn can_apply_live(&self, next: &Self) -> bool {
+        self.settings.always_thinking_enabled == next.settings.always_thinking_enabled
+            && (next.effort.is_some() || self.effort.is_none())
+            && self.pinned_alias == next.pinned_alias
+    }
+
+    /// `claudeLiveSelectionFlagSettings`: what a running query applies for the selection.
+    pub fn flag_settings(&self) -> Value {
+        let mut settings = Map::new();
+        if let Some(effort) = &self.effort {
+            settings.insert("effortLevel".into(), json!(effort));
+        }
+        settings.insert("fastMode".into(), json!(self.settings.fast_mode));
+        settings.insert("ultracode".into(), json!(self.settings.ultracode));
+        Value::Object(settings)
+    }
+}
+
 /// `compileClaudeModelSelection`.
 pub fn compile(selection: &ModelSelection, catalog: &ModelCatalog) -> CompiledSelection {
     let model = Some(selection.model.as_str());
