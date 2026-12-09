@@ -15,6 +15,7 @@ pub mod collation;
 pub mod git;
 pub mod host;
 pub mod index;
+pub mod json;
 pub mod listing;
 pub mod metadata;
 pub mod node;

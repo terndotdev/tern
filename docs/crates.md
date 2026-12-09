@@ -165,7 +165,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-ui` | |
 | Server | `tern-server` | every server crate below |
 | | `tern-server-scheduled` | `tern-server-store`, `tern-server-threads`, `tern-server-projects` |
-| | `tern-server-projects` | `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-threads`, `tern-server-vcs` (dev) |
+| | `tern-server-projects` | `tern-server-files`, `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-threads`, `tern-server-vcs` (dev) |
 | | `tern-server-threads` | `tern-server-bridge`, `tern-server-provider`, `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-mcp`, `tern-server-vcs`, `tern-server-terminals`, `tern-server-text-generation` |
 | | `tern-server-text-generation` | `tern-server-store`, `tern-server-assets` |
 | | `tern-server-vcs` | `tern-server-files`, `tern-server-bridge`, `tern-server-store`, `tern-server-projection`, `tern-server-provider`, `tern-server-text-generation` |
@@ -175,7 +175,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-server-command-output` | `tern-server-store` |
 | | `tern-server-projection` | `tern-server-files`, `tern-server-store` |
 | | `tern-server-acp` | `tern-server-bridge`, `tern-server-provider` |
-| | `tern-server-claude` | `tern-server-bridge` |
+| | `tern-server-claude` | `tern-server-bridge`, `tern-server-files`, `tern-server-provider`, `tern-server-wire` |
 | | `tern-server-store` | |
 | | `tern-server-wire` | |
 | | `tern-server-files` | |
@@ -252,7 +252,7 @@ Rules:
 | Crate | Tier | Uses (server crates) | Took |
 | --- | --- | --- | --- |
 | `tern-server-wire` | Core | | `envelope.rs` (the Effect RPC envelope, which the socket and the read model's recorded tests read), `orchestration/schema.rs` (Effect Schema and JavaScript's string rules), `auth/encoding.rs` (Base64Url), the answer an RPC handler gives (`threads::Answer`), the times written as upstream writes them (`time`: `iso` and `parse_millis` from the thread row, `format_iso` from `own/projects.rs`), `encodeURIComponent` (`uri`, from `own/projects.rs`), and the HTTP body type (`own::Body`). |
-| `tern-server-files` | Core | | `reads/`: host resources, browsing, project file reads, search and its index, a folder's Git refs, with Node's paths and errors (`node`) and ICU's collation; `tests/reads.rs`, `tests/refs.rs` and `tests/support/`. |
+| `tern-server-files` | Core | | `reads/`: host resources, browsing, project file reads, search and its index, a folder's Git refs, with Node's paths and errors (`node`), lenient JSON (`json`) and ICU's collation; `tests/reads.rs`, `tests/refs.rs` and `tests/support/`. |
 | `tern-server-bridge` | Core | | `bridge/`: the provider bridge's process, peer and codec, with the log time helper (`millis`) from `lib.rs`. |
 | `tern-server-provider` | Core | wire, bridge | Added by step 18a of [the bridge's move to Rust](bridge-to-rust.md), not split off: the `ProviderAdapter` and `SessionRuntime` traits with the normalized events and errors, the id allocator (`turns/ids.rs`, ported in full from `IdAllocator.ts`), the runtime request table Rust adapters share, the registry that `tern-server` composes and `tern-server-threads` reaches each instance's adapter through, and the bridge-backed adapter every row points at until a Rust adapter takes it. |
 | `tern-server-store` | Core | wire | `store/` (snapshot, source, the baseline and its migration ledger `ledger.txt`), `own/db.rs`, `own/lock.rs`, `own/secrets.rs`, `own/settings.rs` and `own/settings_secrets.rs` with their baseline JSON, `own/maintenance.rs`, `own/threads/purge.rs`, which maintenance and thread deletion both run, the projection's `SCHEMA_VERSION`, and `statev2-baseline.sql` (now `src/baseline/`), which `db.rs` creates a new database from; `tests/store.rs`. |

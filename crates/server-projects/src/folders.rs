@@ -174,36 +174,11 @@ fn base_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Parses JSON with comments and trailing commas, as upstream's
-/// `fromLenientJson` does.
-pub fn parse_lenient_json(text: &str) -> Option<Value> {
-    static COMMENTS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"("(?:[^"\\]|\\.)*")|//[^\r\n]*|/\*[\s\S]*?\*/"#).expect("the pattern builds")
-    });
-    static TRAILING_COMMAS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"("(?:[^"\\]|\\.)*")|,(\s*[}\]])"#).expect("the pattern builds")
-    });
-    let stripped = COMMENTS.replace_all(text, |captures: &regex::Captures<'_>| {
-        captures
-            .get(1)
-            .map_or_else(|| " ".to_owned(), |string| string.as_str().to_owned())
-    });
-    let stripped =
-        TRAILING_COMMAS.replace_all(&stripped, |captures: &regex::Captures<'_>| {
-            match (captures.get(1), captures.get(2)) {
-                (Some(string), _) => string.as_str().to_owned(),
-                (None, Some(bracket)) => bracket.as_str().to_owned(),
-                (None, None) => String::new(),
-            }
-        });
-    serde_json::from_str(&stripped).ok()
-}
-
 /// The folders a `.code-workspace` file lists, or `None` when it cannot be
 /// read or does not match its shape.
 fn code_workspace_folders(root: &Path, file_name: &str) -> Option<Vec<(PathBuf, String)>> {
     let text = std::fs::read_to_string(root.join(file_name)).ok()?;
-    let Value::Object(document) = parse_lenient_json(&text)? else {
+    let Value::Object(document) = tern_server_files::json::parse_lenient(&text)? else {
         return None;
     };
     let folders = match document.get("folders") {
@@ -329,7 +304,7 @@ fn ignored_repositories(root: &Path) -> Vec<PathBuf> {
     let Ok(text) = std::fs::read_to_string(root.join(T3_PROJECT_FILE_NAME)) else {
         return Vec::new();
     };
-    let Some(Value::Object(file)) = parse_lenient_json(&text) else {
+    let Some(Value::Object(file)) = tern_server_files::json::parse_lenient(&text) else {
         return Vec::new();
     };
     match file.get("ignoreRepositories") {
@@ -625,15 +600,6 @@ mod tests {
         let long = "a".repeat(127) + "😀";
         assert_eq!(bounded_name(&long), "a".repeat(127));
         assert_eq!(bounded_name(&"b".repeat(200)).len(), 128);
-    }
-
-    #[test]
-    fn lenient_json_takes_comments_and_trailing_commas() {
-        let parsed = parse_lenient_json(
-            r#"{ // a comment
-                "folders": [ { "path": "a//b", }, ], /* block */ }"#,
-        );
-        assert_eq!(parsed, Some(json!({ "folders": [{ "path": "a//b" }] })));
     }
 
     #[test]
