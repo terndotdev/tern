@@ -98,14 +98,18 @@ if 'exec node' in command:
             'agent': dict(requiredVersion='0.21.41', installedVersions=[], runningVersion=None)
         })
     if mode == 'start':
-        result.update(hubPort=45678, hubToken='fake-hub-token')
+        result.update(hubPort=45678, hubToken='fake-hub-token', helpers=dict(
+            serveSimAxSettings='/remote/serve-sim/simax/serve-sim-ax-settings',
+            serveSimCli='/remote/serve-sim/serve-sim.js'))
     if mode == 'agent-start':
         result.update(daemonPort=45679, token='fake-agent-token')
     if mode not in ('stop', 'stop-agent'):
         print(json.dumps(result))
     sys.exit(0)
 
-record()
+record(stdin=sys.stdin.read())
+if 'simctl' in command and "'ui'" in command:
+    print('dark' if 'appearance' in command else 'accessibility-medium')
 if '-list-avds' in command:
     print('fake remote AVD')
 if 'OS%' in command:
@@ -228,6 +232,14 @@ async fn ssh_exit_255_is_classified_and_remote_failure_remains_a_bootstrap_error
             "ssh: connect to host fake port 2222: Connection refused",
             "Could not reach",
         ),
+        (
+            "/Users/fake/.ssh/config: line 4: Bad configuration option: usekeychain\n/Users/fake/.ssh/config: terminating, 1 bad configuration options",
+            "IgnoreUnknown UseKeychain",
+        ),
+        (
+            "/Users/fake/.ssh/config: line 9: Bad configuration option: madeupoption",
+            "does not know (madeupoption)",
+        ),
     ] {
         fixture
             .processes
@@ -238,7 +250,7 @@ async fn ssh_exit_255_is_classified_and_remote_failure_remains_a_bootstrap_error
     }
     assert_eq!(
         fixture.records().len(),
-        5,
+        7,
         "exit 255 never launches Windows detection"
     );
     fixture
@@ -464,6 +476,84 @@ async fn remote_command_quotes_each_argument() {
         quote("space and ;")
     ));
     assert_eq!(args.last(), Some(&json!(expected)));
+}
+
+#[tokio::test]
+async fn remote_simulators_use_the_hub_helpers_on_the_remote_mac() {
+    let fixture = Fixture::new();
+    let host = SshHost::new(fixture.connection("remote"), Arc::new(|_, _| {}));
+    host.ensure_ready(&|_, _| {}).await.unwrap();
+    let device = crate::Device {
+        id: "SIM-1".into(),
+        platform: crate::DevicePlatform::Ios,
+        name: "iPhone".into(),
+        version: "iOS 26.0".into(),
+        booted: true,
+        physical: false,
+    };
+    let detail = host.detail(&device).await.unwrap();
+    assert_eq!(detail.settings["appearance"], "dark");
+    assert_eq!(detail.settings["textSize"], "extra-large");
+    let push =
+        json!({ "type": "sendPush", "deviceId": "SIM-1", "appId": "app.fake", "payload": "Hi" });
+    host.action(&device, &push).await.unwrap();
+    let notify = json!({ "type": "setPermission", "deviceId": "SIM-1", "appId": "app.fake", "permission": "notifications", "decision": "grant" });
+    host.action(&device, &notify).await.unwrap();
+    host.stop().await;
+
+    let commands: Vec<_> = fixture
+        .records()
+        .into_iter()
+        .filter(|entry| entry["mode"].is_null())
+        .filter_map(|entry| {
+            let command = entry["args"].as_array()?.last()?.as_str()?.to_owned();
+            Some((
+                command,
+                entry["stdin"].as_str().unwrap_or_default().to_owned(),
+            ))
+        })
+        .collect();
+    let ran = |words: &str| commands.iter().find(|(command, _)| command.contains(words));
+    assert!(
+        ran(&quote_words(&[
+            "xcrun",
+            "simctl",
+            "spawn",
+            "SIM-1",
+            "/remote/serve-sim/simax/serve-sim-ax-settings",
+            "status"
+        ]))
+        .is_some()
+    );
+    let (_, stdin) = ran(&quote_words(&[
+        "xcrun", "simctl", "push", "SIM-1", "app.fake", "-",
+    ]))
+    .expect("the push runs on the remote Mac");
+    assert_eq!(stdin, r#"{"aps":{"alert":"Hi"}}"#);
+    assert!(
+        ran(&quote_words(&[
+            "/fake/node",
+            "/remote/serve-sim/serve-sim.js",
+            "permissions",
+            "grant",
+            "notifications",
+            "app.fake",
+            "-d",
+            "SIM-1"
+        ]))
+        .is_some()
+    );
+}
+
+/// The remote command line `HubCommands::run` sends, as it appears inside the outer quote.
+fn quote_words(words: &[&str]) -> String {
+    let inner = words
+        .iter()
+        .map(|word| quote(word))
+        .collect::<Vec<_>>()
+        .join(" ");
+    // The whole script is quoted once more for `sh -c`.
+    quote(&inner).trim_matches('\'').to_owned()
 }
 
 #[tokio::test]

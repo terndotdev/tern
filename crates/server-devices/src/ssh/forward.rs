@@ -19,6 +19,7 @@ use super::{
 use crate::agent::Endpoint;
 use crate::cloud::Http;
 use crate::hub::{Discovery, HubEndpoint, HubOperations};
+use crate::local::ios::Helpers;
 
 pub(super) struct Forward {
     child: Child,
@@ -27,6 +28,7 @@ pub(super) struct Forward {
     pub origin: Url,
     pub operations: Arc<HubOperations>,
     pub node_path: String,
+    pub helpers: Helpers,
     pub discovery: Discovery,
 }
 
@@ -72,6 +74,7 @@ impl Forward {
             endpoint,
             operations,
             node_path: started.probe.node_path.clone(),
+            helpers: started.helpers.clone(),
             discovery,
         };
         let waited = tokio::time::timeout(Duration::from_secs(15), async {

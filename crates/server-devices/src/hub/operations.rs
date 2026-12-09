@@ -50,6 +50,19 @@ pub trait HubCommands: Send + Sync {
         args: &'a [&'a str],
         limits: ProcessLimits,
     ) -> BoxFuture<'a, std::io::Result<ProcessOutput>>;
+
+    /// Runs `program` with `input` on its standard input. Hosts that cannot feed a
+    /// command's input say so instead of running it without.
+    fn run_with_input<'a>(
+        &'a self,
+        program: &'a str,
+        args: &'a [&'a str],
+        input: &'a [u8],
+        limits: ProcessLimits,
+    ) -> BoxFuture<'a, std::io::Result<ProcessOutput>> {
+        let _ = (program, args, input, limits);
+        Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
