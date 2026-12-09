@@ -92,13 +92,19 @@ impl ProviderAdapter for BridgeAdapter {
         self.ask("provider.tryHandlePromptCommand", json!({ "input": input }))
     }
 
-    fn open_session(&self, instance_id: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
+    fn open_session(&self, instance_id: &str, mut input: Value) -> Answer<Arc<dyn SessionRuntime>> {
         let bridge = self.bridge.clone();
         let id = input["providerSessionId"]
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        let params = json!({ "instanceId": instance_id, "input": input });
+        let mcp_config = input
+            .as_object_mut()
+            .and_then(|fields| fields.shift_remove("mcpSession"));
+        let mut params = json!({ "instanceId": instance_id, "input": input });
+        if let Some(config) = mcp_config {
+            params["mcpSession"] = config;
+        }
         Box::pin(async move {
             let opened = bridge.request("session.open", params).await?;
             let session: Arc<dyn SessionRuntime> = Arc::new(BridgeSession {

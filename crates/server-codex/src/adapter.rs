@@ -190,7 +190,10 @@ impl ProviderAdapter for CodexAdapter {
         self.bridge.try_handle_prompt_command(input)
     }
 
-    fn open_session(&self, instance_id: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
+    fn open_session(&self, instance_id: &str, mut input: Value) -> Answer<Arc<dyn SessionRuntime>> {
+        if let Some(fields) = input.as_object_mut() {
+            fields.shift_remove("mcpSession");
+        }
         let inner = self.inner.clone();
         let instance = instance_id.to_owned();
         let capabilities = self.capabilities(instance_id);

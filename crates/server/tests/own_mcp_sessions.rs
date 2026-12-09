@@ -32,7 +32,7 @@ const AGENT: &str = concat!(
     "/tests/fixtures/fake-mcp-agent.mjs"
 );
 
-/// The tools own mode lists a thread (`bridge/src/mcp.ts`), the device tools among them as
+/// The tools own mode lists to a thread, the device tools among them as
 /// upstream lists them to every thread.
 const SERVED: &[&str] = &[
     "device_close",
@@ -311,6 +311,10 @@ async fn differential() {
         );
     }
     for probe in listings(&own_probes) {
+        assert_eq!(
+            probe["currentThreadId"], "t-main",
+            "the fake agent can call a native tool: {probe}"
+        );
         assert_eq!(
             probe["tools"],
             json!(served),

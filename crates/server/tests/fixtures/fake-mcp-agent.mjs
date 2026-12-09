@@ -72,7 +72,18 @@ const listTools = async ({ endpoint, authorization }) => {
     if (listed.status !== 200) return { status: listed.status };
     const answer = await answerOf(listed);
     if (answer?.error !== undefined) return { error: answer.error.message };
-    return { tools: (answer?.result?.tools ?? []).map((tool) => tool.name).sort() };
+    const read = await post({
+      jsonrpc: "2.0", id: 3, method: "tools/call",
+      params: { name: "t3_thread_list", arguments: { limit: 1 } },
+    }, extra);
+    const listing = read.ok ? (await answerOf(read))?.result?.structuredContent : undefined;
+    if (session !== null) {
+      await fetch(endpoint, { method: "DELETE", headers: { ...headers, ...extra } }).then((r) => r.text());
+    }
+    return {
+      tools: (answer?.result?.tools ?? []).map((tool) => tool.name).sort(),
+      currentThreadId: listing?.currentThreadId,
+    };
   } catch (error) {
     return { error: String(error) };
   }

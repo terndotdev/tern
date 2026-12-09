@@ -1,0 +1,402 @@
+//! The agent tool catalog and handlers for the native MCP endpoint.
+
+mod device;
+mod exposure;
+mod orchestrator;
+mod project;
+mod pull_request;
+mod thread;
+mod timeline;
+
+use std::sync::{Arc, LazyLock};
+
+use serde_json::{Value, json};
+use tern_server_mcp::ThreadCaller;
+use tern_server_projection::shell_reads::Shell;
+use tern_server_threads::threads::{Answer, Threads};
+use tern_server_threads::turns::intake::Limit;
+
+static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../fixtures/tools-list.json"))
+        .expect("recorded MCP catalog is a JSON array")
+});
+
+pub use exposure::{Exposure, Mode};
+
+pub struct AgentTools<'a> {
+    pub threads: &'a Arc<Threads>,
+    pub shell: &'a Arc<Shell>,
+    pub caller: Caller,
+    pub environment_id: &'a str,
+    pub settings: &'a Value,
+    pub providers: &'a Value,
+    pub source_control: &'a tern_server_vcs::source_control::SourceControl,
+    pub devices: &'a Arc<tern_server_devices::DeviceService>,
+    pub exposure: &'a Exposure,
+    pub exposure_mode: Option<exposure::Mode>,
+}
+
+pub enum Caller {
+    Thread(ThreadCaller),
+    Client {
+        namespace: String,
+        access: String,
+        narrowed_to: Option<Limit>,
+    },
+}
+
+impl Caller {
+    fn thread_id(&self) -> Option<&str> {
+        match self {
+            Self::Thread(caller) => Some(&caller.thread_id),
+            Self::Client { .. } => None,
+        }
+    }
+
+    pub fn namespace(&self) -> &str {
+        match self {
+            Self::Thread(caller) => &caller.credential_id,
+            Self::Client { namespace, .. } => namespace,
+        }
+    }
+
+    fn limit(&self, shell: &Value) -> Limit {
+        match self {
+            Self::Thread(_) => Limit {
+                runtime_mode: text(shell, "runtimeMode").to_owned(),
+                interaction_mode: text(shell, "interactionMode").to_owned(),
+            },
+            Self::Client {
+                access,
+                narrowed_to,
+                ..
+            } => {
+                let mut limit = Limit {
+                    runtime_mode: if access == "read-only" {
+                        "approval-required"
+                    } else {
+                        access
+                    }
+                    .to_owned(),
+                    interaction_mode: "default".to_owned(),
+                };
+                if let Some(narrowed) = narrowed_to {
+                    if narrowed.exceeded(&limit.runtime_mode, "plan").is_some() {
+                        limit.runtime_mode.clone_from(&narrowed.runtime_mode);
+                    }
+                    limit
+                        .interaction_mode
+                        .clone_from(&narrowed.interaction_mode);
+                }
+                limit
+            }
+        }
+    }
+}
+
+type ToolResult = Result<Value, String>;
+
+fn text<'a>(value: &'a Value, field: &str) -> &'a str {
+    value[field].as_str().unwrap_or_default()
+}
+
+fn command_id() -> String {
+    format!("mcp:{}", uuid::Uuid::new_v4())
+}
+
+fn answer(answer: Answer) -> ToolResult {
+    match answer {
+        Answer::Exit(Ok(result)) => Ok(result),
+        Answer::Exit(Err(error)) => Err(error["message"]
+            .as_str()
+            .unwrap_or("The operation could not be completed.")
+            .to_owned()),
+        Answer::Defect(message) => Err(message),
+    }
+}
+
+impl AgentTools<'_> {
+    pub fn list(&self) -> Value {
+        let tools = TOOLS
+            .iter()
+            .filter(|tool| {
+                let name = text(tool, "name");
+                self.available(name)
+                    && self
+                        .exposure
+                        .listed(self.caller.namespace(), name, self.exposure_mode)
+            })
+            .collect::<Vec<_>>();
+        json!({"tools": tools})
+    }
+
+    pub(crate) fn available(&self, name: &str) -> bool {
+        !name.starts_with("device_") && !matches!(name, "tool_search" | "tool_call")
+            || self.caller.thread_id().is_some()
+    }
+
+    pub async fn call(&self, params: &Value) -> Result<Value, (i32, String)> {
+        let name = text(params, "name");
+        if name == "tool_call" && self.exposure_mode == Some(Mode::Proxy) && self.available(name) {
+            let input = &params["arguments"];
+            let nested = text(input, "name");
+            if matches!(nested, "" | "tool_call" | "tool_search") {
+                return Err((
+                    -32602,
+                    "Pass a tool name returned by tool_search.".to_owned(),
+                ));
+            }
+            return self.call_named(nested, input.get("arguments")).await;
+        }
+        self.call_named(name, params.get("arguments")).await
+    }
+
+    async fn call_named(&self, name: &str, input: Option<&Value>) -> Result<Value, (i32, String)> {
+        let tool = TOOLS
+            .iter()
+            .find(|tool| text(tool, "name") == name && self.available(name));
+        let Some(tool) = tool else {
+            return Err((-32602, format!("Tool '{name}' not found")));
+        };
+        let empty = json!({});
+        let input = input.unwrap_or(&empty);
+        let schema = &tool["inputSchema"];
+        let invalid = |message: String| {
+            (
+                -32602,
+                format!("Invalid parameters for tool '{name}': {message}"),
+            )
+        };
+        let input_object = input
+            .as_object()
+            .ok_or_else(|| invalid("Expected an object.".to_owned()))?;
+        let properties = schema["properties"]
+            .as_object()
+            .expect("recorded input properties");
+        if let Some(unknown) = input_object
+            .keys()
+            .find(|key| !properties.contains_key(*key))
+        {
+            let accepted = properties.keys().cloned().collect::<Vec<_>>().join(", ");
+            return Err(invalid(format!(
+                "Unknown argument {unknown:?}. Accepted arguments: {accepted}."
+            )));
+        }
+        if !valid(schema, input) {
+            return Err(invalid(
+                "The arguments do not match the tool schema.".to_owned(),
+            ));
+        }
+        if let Some(environment) = input["environmentId"].as_str()
+            && environment != self.environment_id
+        {
+            return Ok(tool_result(Err(
+                "This environment is not linked to the requested environment.".to_owned(),
+            )));
+        }
+        if name == "tool_search" && self.exposure_mode.is_some() {
+            return Ok(tool_result(Ok(self.search(text(input, "query")))));
+        }
+        if name.starts_with("device_") {
+            let result = self.device(name, input).await;
+            return Ok(match result {
+                Ok(shot) if name == "device_screenshot" => device::image(shot),
+                result => tool_result(result),
+            });
+        }
+        let result = match name {
+            "t3_thread_organize" => self.organize(input).await,
+            "t3_thread_list" => self.list_threads(input).await,
+            "t3_thread_read" => self.read_thread(input).await,
+            "t3_thread_send" => self.send(input).await,
+            "t3_thread_wait" => self.wait(input).await,
+            "t3_thread_launch" => self.launch(input).await,
+            "list_thread_pull_requests"
+            | "link_pull_request"
+            | "unlink_pull_request"
+            | "link_pull_requests"
+            | "unlink_pull_requests"
+            | "watch_pull_request"
+            | "unwatch_pull_request" => self.pull_request(name, input).await,
+            _ => return Err((-32602, format!("Tool '{name}' is unavailable"))),
+        };
+        Ok(tool_result(result.map_err(|message| {
+            if name.starts_with("t3_thread_") {
+                let code = if message.contains("above this caller's") {
+                    if message.contains("/default, above") && message.contains("/plan limit") {
+                        "interaction_mode_escalation_denied"
+                    } else {
+                        "runtime_mode_escalation_denied"
+                    }
+                } else if message.starts_with("Child runtime mode ")
+                    || message.starts_with("Option ")
+                        && message.contains("sets the agent's own mode")
+                {
+                    "runtime_mode_escalation_denied"
+                } else if message.starts_with("Child interaction mode ") {
+                    "interaction_mode_escalation_denied"
+                } else if message.starts_with("Model ") && message.contains(" is not advertised ") {
+                    "model_unavailable"
+                } else if message.contains("was not found")
+                    || message.contains("no longer available")
+                {
+                    "thread_not_found"
+                } else if message == "The calling provider no longer owns an active thread run." {
+                    "parent_not_active"
+                } else if name == "t3_thread_launch" || message.starts_with("Pass ") {
+                    "invalid_request"
+                } else {
+                    "orchestration_error"
+                };
+                json!({"_tag": "OrchestratorMcpFailure", "code": code, "message": message})
+                    .to_string()
+            } else {
+                message
+            }
+        })))
+    }
+
+    async fn shell(&self, id: &str) -> ToolResult {
+        let shell = self.shell.clone();
+        let id = id.to_owned();
+        let found = tokio::task::spawn_blocking(move || shell.thread_shell(&id))
+            .await
+            .map_err(|_| "The operation could not be completed.".to_owned())??;
+        Ok(found)
+    }
+
+    async fn caller_shell(&self, write: bool) -> ToolResult {
+        match &self.caller {
+            Caller::Thread(caller) => {
+                let shell = self.shell(&caller.thread_id).await?;
+                if shell.is_null() || !shell["deletedAt"].is_null() {
+                    return Err("The calling thread was not found.".to_owned());
+                }
+                let background = shell["pendingBackgroundTasks"]
+                    .as_array()
+                    .is_some_and(|tasks| {
+                        tasks.iter().any(|task| {
+                            task["kind"] == "subagent"
+                                && task["providerInstanceId"] == caller.provider_instance_id
+                        })
+                    });
+                if write
+                    && (!shell["archivedAt"].is_null()
+                        || shell["providerInstanceId"] != caller.provider_instance_id
+                        || (shell["activeRunId"].is_null() && !background))
+                {
+                    return Err(
+                        "The calling provider no longer owns an active thread run.".to_owned()
+                    );
+                }
+                Ok(shell)
+            }
+            Caller::Client { access, .. } if write && access == "read-only" => {
+                Err("This MCP client has read-only access.".to_owned())
+            }
+            Caller::Client { .. } => Ok(Value::Null),
+        }
+    }
+
+    async fn target(&self, input: &Value) -> ToolResult {
+        let id = input["threadId"]
+            .as_str()
+            .or_else(|| self.caller.thread_id())
+            .ok_or_else(|| {
+                "Pass threadId: this MCP client is not running inside a T3 thread.".to_owned()
+            })?;
+        let target = self.shell(id).await?;
+        if target.is_null() || !target["deletedAt"].is_null() {
+            return Err(format!("Thread {id} was not found."));
+        }
+        Ok(target)
+    }
+}
+
+fn check_limit(limit: &Limit, target: &Value) -> Result<(), String> {
+    let runtime = text(target, "runtimeMode");
+    let interaction = text(target, "interactionMode");
+    if limit.exceeded(runtime, interaction).is_some() {
+        return Err(format!(
+            "Thread {:?} runs in {runtime}/{interaction}, above this caller's {}/{} limit. For linked calls, this limit is also capped by the link's approved access. This call does not create an approval request. Have the user act directly in the target thread through an authorized client.",
+            text(target, "id"),
+            limit.runtime_mode,
+            limit.interaction_mode,
+        ));
+    }
+    Ok(())
+}
+
+pub fn tool_result(result: ToolResult) -> Value {
+    match result {
+        Ok(structured) => json!({
+            "content": [{"type": "text", "text": structured.to_string()}],
+            "structuredContent": structured,
+            "isError": false,
+        }),
+        Err(message) => json!({
+            "content": [{"type": "text", "text": message}],
+            "isError": true,
+        }),
+    }
+}
+
+/// The structural part of the recorded JSON Schema. Specific invariants at the service
+/// boundary (such as worktree ownership) are checked by the handler and service.
+fn valid(schema: &Value, value: &Value) -> bool {
+    if let Some(constant) = schema.get("const")
+        && constant != value
+    {
+        return false;
+    }
+    if let Some(variants) = schema["enum"].as_array()
+        && !variants.contains(value)
+    {
+        return false;
+    }
+    for alternatives in ["anyOf", "oneOf"] {
+        if let Some(options) = schema[alternatives].as_array()
+            && !options.iter().any(|option| valid(option, value))
+        {
+            return false;
+        }
+    }
+    match text(schema, "type") {
+        "object" => value.as_object().is_some_and(|object| {
+            schema["required"].as_array().is_none_or(|required| {
+                required
+                    .iter()
+                    .all(|name| object.contains_key(name.as_str().unwrap_or_default()))
+            }) && object.iter().all(|(key, value)| {
+                schema["properties"].get(key).map_or_else(
+                    || schema["additionalProperties"] != false,
+                    |property| valid(property, value),
+                )
+            })
+        }),
+        "array" => value.as_array().is_some_and(|items| {
+            within(schema, items.len() as f64, "minItems", "maxItems")
+                && items.iter().all(|item| valid(&schema["items"], item))
+        }),
+        "string" => value.as_str().is_some_and(|string| {
+            within(
+                schema,
+                string.chars().count() as f64,
+                "minLength",
+                "maxLength",
+            )
+        }),
+        "integer" | "number" => value.as_f64().is_some_and(|number| {
+            (schema["type"] != "integer" || number.fract() == 0.0)
+                && within(schema, number, "minimum", "maximum")
+        }),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        _ => true,
+    }
+}
+
+fn within(schema: &Value, size: f64, min: &str, max: &str) -> bool {
+    schema[min].as_f64().is_none_or(|min| size >= min)
+        && schema[max].as_f64().is_none_or(|max| size <= max)
+}

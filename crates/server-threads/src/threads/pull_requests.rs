@@ -8,6 +8,8 @@ use rusqlite::Transaction;
 use serde_json::{Map, Value, json};
 use tern_server_vcs::pull_requests::{Key, legacy_key, visible};
 
+use crate::turns::intake::Limit;
+
 use super::decide::{Plan, Refusal, load, thread_event};
 use super::launch::commit_internal;
 use super::thread::iso;
@@ -156,6 +158,7 @@ fn decide(
     transaction: &Transaction<'_>,
     link: &Link,
     now: i64,
+    limit: Option<&Limit>,
 ) -> rusqlite::Result<Result<Plan, Refusal>> {
     let mut updated = match load(transaction, &link.thread_id)? {
         Ok(thread) => thread,
@@ -166,6 +169,15 @@ fn decide(
             "Thread {} is deleted.",
             link.thread_id
         ))));
+    }
+    if let Some(limit) = limit
+        && let Some(refusal) = limit.refusal(
+            &link.thread_id,
+            updated.text("runtimeMode").unwrap_or("full-access"),
+            updated.text("interactionMode").unwrap_or("default"),
+        )
+    {
+        return Ok(Err(refusal));
     }
     let legacy = updated.get("linkedPullRequest").unwrap_or(&Value::Null);
     let branch = updated.get("branchPullRequest").unwrap_or(&Value::Null);
@@ -196,8 +208,12 @@ fn decide(
 }
 
 /// Decides and commits `link` in one transaction; the sequence it committed at.
-fn commit(transaction: &Transaction<'_>, link: &Link) -> rusqlite::Result<Result<i64, String>> {
-    let plan = decide(transaction, link, Timestamp::now().as_millisecond())?;
+fn commit(
+    transaction: &Transaction<'_>,
+    link: &Link,
+    limit: Option<&Limit>,
+) -> rusqlite::Result<Result<i64, String>> {
+    let plan = decide(transaction, link, Timestamp::now().as_millisecond(), limit)?;
     commit_internal(
         transaction,
         &link.command_id,
@@ -208,18 +224,24 @@ fn commit(transaction: &Transaction<'_>, link: &Link) -> rusqlite::Result<Result
 }
 
 impl super::Threads {
-    pub async fn apply_pull_request_link(&self, link: Link) -> Result<i64, String> {
-        let db = self.db().clone();
-        tokio::task::spawn_blocking(move || db.write(|transaction| commit(transaction, &link)))
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?
+    pub async fn link_pull_request(&self, command: &Value) -> Result<i64, String> {
+        self.link_pull_request_with_limit(command, None).await
     }
 
-    pub async fn link_pull_request(&self, command: &Value) -> Result<i64, String> {
+    pub async fn link_pull_request_with_limit(
+        &self,
+        command: &Value,
+        limit: Option<Limit>,
+    ) -> Result<i64, String> {
         let link =
             Link::read(command).ok_or_else(|| "Invalid pull request link command.".to_owned())?;
-        self.apply_pull_request_link(link).await
+        let db = self.db().clone();
+        tokio::task::spawn_blocking(move || {
+            db.write(|transaction| commit(transaction, &link, limit.as_ref()))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?
     }
 }
 
@@ -269,14 +291,18 @@ mod tests {
         db.write(|tx| super::super::thread::write(tx, &thread))
             .unwrap();
 
-        db.write(|tx| commit(tx, &link("c-1"))).unwrap().unwrap();
+        db.write(|tx| commit(tx, &link("c-1"), None))
+            .unwrap()
+            .unwrap();
         let (payload, events) = stored(&db);
         assert_eq!(payload["pullRequests"][0]["number"], 12);
         assert_eq!(payload["pullRequests"][0]["source"], "created");
         assert_eq!(payload["linkedPullRequest"], Value::Null);
         assert_ne!(payload["updatedAt"], thread["updatedAt"]);
         assert_eq!(events, 1);
-        db.write(|tx| commit(tx, &link("c-2"))).unwrap().unwrap();
+        db.write(|tx| commit(tx, &link("c-2"), None))
+            .unwrap()
+            .unwrap();
         assert_eq!(stored(&db), (payload, 2));
 
         db.write(|tx| {
@@ -286,7 +312,7 @@ mod tests {
                 [],
             )
         }).unwrap();
-        let refused = db.write(|tx| commit(tx, &link("c-3"))).unwrap();
+        let refused = db.write(|tx| commit(tx, &link("c-3"), None)).unwrap();
         assert_eq!(refused.unwrap_err(), "Thread t is deleted.");
         assert_eq!(stored(&db).1, 2);
     }

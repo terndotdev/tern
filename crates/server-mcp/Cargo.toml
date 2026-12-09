@@ -13,14 +13,13 @@ tier = "feature"
 
 [dependencies]
 bytes.workspace = true
+futures-util.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
-hyper-util.workspace = true
 jiff.workspace = true
 ring = "0.17"
+regex = "1"
 serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
-tern-server-auth.workspace = true
-tern-server-bridge.workspace = true
 tern-server-store.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

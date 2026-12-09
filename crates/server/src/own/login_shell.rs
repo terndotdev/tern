@@ -183,8 +183,8 @@ fn end_marker(name: &str) -> String {
 }
 
 /// `buildEnvironmentCaptureCommand` for a POSIX shell or fish: each name between its markers.
-fn capture_command(shell: &str) -> String {
-    let capture = NAMES
+fn capture_command(shell: &str, names: &[&str]) -> String {
+    let capture = names
         .iter()
         .map(|name| {
             format!(
@@ -209,9 +209,9 @@ fn capture_command(shell: &str) -> String {
 
 /// `extractEnvironmentValues`: the values printed between the markers; unset or empty ones are
 /// left out.
-fn extract(output: &str) -> HashMap<String, String> {
+fn extract(output: &str, names: &[&str]) -> HashMap<String, String> {
     let mut values = HashMap::new();
-    for name in NAMES {
+    for &name in names {
         let start = start_marker(name);
         let Some(index) = output.find(&start) else {
             continue;
@@ -245,16 +245,50 @@ fn read_login_shell(
     shell: &str,
     environment: &HashMap<String, String>,
 ) -> Result<HashMap<String, String>, String> {
+    read_named_variables(shell, environment, &NAMES)
+}
+
+pub(super) fn variables(names: &[&str]) -> HashMap<String, String> {
+    let names = names
+        .iter()
+        .copied()
+        .filter(|name| {
+            let mut bytes = name.bytes();
+            bytes
+                .next()
+                .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+                && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return HashMap::new();
+    }
+    let environment = process_environment();
+    let candidates = shell_candidates(
+        environment.get("SHELL").map(String::as_str),
+        account().map(|user| user.shell.display().to_string()),
+    );
+    candidates
+        .first()
+        .and_then(|shell| read_named_variables(shell, &environment, &names).ok())
+        .unwrap_or_default()
+}
+
+fn read_named_variables(
+    shell: &str,
+    environment: &HashMap<String, String>,
+    names: &[&str],
+) -> Result<HashMap<String, String>, String> {
     let mut command = Command::new(shell);
     command
-        .args(["-ilc", &capture_command(shell)])
+        .args(["-ilc", &capture_command(shell, names)])
         .env_clear()
         .envs(environment);
     let (status, output) = run_bounded(command, TIMEOUT)?;
     if !status.success() {
         return Err(format!("it exited with {status}"));
     }
-    Ok(extract(&String::from_utf8_lossy(&output)))
+    Ok(extract(&String::from_utf8_lossy(&output), names))
 }
 
 /// `readPathFromLaunchctl`, which upstream gives two seconds.
@@ -451,7 +485,7 @@ mod tests {
             start_marker("JAVA_HOME"),
             end_marker("JAVA_HOME"),
         );
-        let values = extract(&output);
+        let values = extract(&output, &NAMES);
         assert_eq!(values.get("PATH").map(String::as_str), Some("/a:/b"));
         assert!(!values.contains_key("JAVA_HOME"));
     }

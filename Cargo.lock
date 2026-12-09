@@ -8078,6 +8078,7 @@ dependencies = [
  "sysinfo 0.40.5",
  "tempfile",
  "tern-server-acp",
+ "tern-server-agent-tools",
  "tern-server-assets",
  "tern-server-auth",
  "tern-server-bridge",
@@ -8128,6 +8129,24 @@ dependencies = [
  "tern-server-wire",
  "tokio",
  "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "tern-server-agent-tools"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "jiff",
+ "serde_json",
+ "tern-server-devices",
+ "tern-server-mcp",
+ "tern-server-projection",
+ "tern-server-threads",
+ "tern-server-vcs",
+ "tern-server-wire",
+ "tokio",
  "url",
  "uuid",
 ]
@@ -8287,14 +8306,13 @@ name = "tern-server-mcp"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "futures-util",
  "http-body-util",
  "hyper",
- "hyper-util",
  "jiff",
+ "regex",
  "ring",
  "serde_json",
- "tern-server-auth",
- "tern-server-bridge",
  "tern-server-store",
  "tern-server-wire",
  "tokio",

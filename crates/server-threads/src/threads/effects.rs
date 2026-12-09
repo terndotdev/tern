@@ -442,7 +442,7 @@ pub fn run(
                 handle.block_on(turns.detach(thread_id, &field("providerSessionId")));
                 // An archive or a delete revokes the thread's agent tools, live session or not.
                 if claimed.request["revokeMcpCredential"] == true {
-                    handle.block_on(turns.mcp.revoke_thread(thread_id));
+                    turns.mcp.revoke_thread(thread_id);
                 }
                 Ok(())
             }

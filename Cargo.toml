@@ -64,6 +64,7 @@ tern-server-command-output = { path = "crates/server-command-output" }
 tern-server-devices = { path = "crates/server-devices" }
 tern-server-files = { path = "crates/server-files" }
 tern-server-mcp = { path = "crates/server-mcp" }
+tern-server-agent-tools = { path = "crates/server-agent-tools" }
 tern-server-projection = { path = "crates/server-projection" }
 tern-server-projects = { path = "crates/server-projects" }
 tern-server-provider = { path = "crates/server-provider" }
