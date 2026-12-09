@@ -74,13 +74,8 @@ impl Request {
     }
 
     fn validate(&self) -> Result<(), Error> {
-        let mut instance = self.instance_id.bytes();
         if self.version != 1
-            || self.instance_id.len() > 64
-            || !instance
-                .next()
-                .is_some_and(|byte| byte.is_ascii_alphabetic())
-            || !instance.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            || !valid_instance_id(&self.instance_id)
             || self.environment_id.is_empty()
             || self.environment_id.len() >= REQUEST_BYTES
             || self.environment_id.trim() != self.environment_id
@@ -95,6 +90,13 @@ impl Request {
         }
         Ok(())
     }
+}
+
+pub(crate) fn valid_instance_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    id.len() <= 64
+        && bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 /// The access token is deliberately opaque to the transport and its errors.

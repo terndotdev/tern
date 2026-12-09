@@ -1,0 +1,114 @@
+use super::*;
+
+fn setup(root: &Path) -> ManagedHomes {
+    ManagedHomes::new(root.join("state"), root.join("home"), root.join("cwd"))
+}
+
+#[tokio::test]
+async fn default_and_secondary_instances_keep_the_expected_homes() {
+    let scratch = tempfile::tempdir().unwrap();
+    let homes = setup(scratch.path());
+    let shared = homes.prepare("codex", "", "").await.unwrap();
+    assert_eq!(shared, scratch.path().join("home/.codex"));
+    fs::write(shared.join("auth.json"), b"fixture-auth").unwrap();
+    fs::write(shared.join("config.toml"), b"# fixture config").unwrap();
+    create_directory(&shared.join("memories")).unwrap();
+
+    let shadow = homes.prepare("codex-work", "", "").await.unwrap();
+    assert_eq!(
+        shadow,
+        scratch
+            .path()
+            .join("state/providers/codex/codex-work/shadow")
+    );
+    assert_eq!(
+        fs::read(shadow.join("config.toml")).unwrap(),
+        b"# fixture config"
+    );
+    assert!(shadow.join("sessions").is_dir());
+    assert!(!shadow.join("auth.json").exists());
+    assert!(!shadow.join("memories").exists());
+
+    let target = shared.join("config.toml");
+    assert_eq!(
+        fs::read_link(shadow.join("config.toml")).unwrap(),
+        fs::canonicalize(target).unwrap()
+    );
+    assert_eq!(homes.prepare("codex-work", "", "").await.unwrap(), shadow);
+}
+
+#[tokio::test]
+async fn keeps_shared_credentials_and_conflicting_files_untouched() {
+    let scratch = tempfile::tempdir().unwrap();
+    let homes = setup(scratch.path());
+    let shared = scratch.path().join("home/shared");
+    let shadow = scratch.path().join("cwd/shadow");
+    create_directory(&shared).unwrap();
+    create_directory(&shadow).unwrap();
+    fs::write(shared.join("auth.json"), b"fixture-auth").unwrap();
+    symlink(shared.join("auth.json"), shadow.join("auth.json")).unwrap();
+
+    assert!(matches!(
+        homes.prepare("codex", "~/shared", "shadow").await,
+        Err(Error::Auth)
+    ));
+    assert_eq!(fs::read(shared.join("auth.json")).unwrap(), b"fixture-auth");
+    fs::remove_file(shadow.join("auth.json")).unwrap();
+
+    fs::write(shared.join("config.toml"), b"shared").unwrap();
+    fs::write(shadow.join("config.toml"), b"local").unwrap();
+    assert!(matches!(
+        homes.prepare("codex", "~/shared", "shadow").await,
+        Err(Error::Conflict)
+    ));
+    assert_eq!(fs::read(shadow.join("config.toml")).unwrap(), b"local");
+    assert!(matches!(
+        homes.prepare("../outside", "", "").await,
+        Err(Error::Configuration)
+    ));
+}
+
+#[tokio::test]
+async fn rejects_shadow_aliases_and_preserves_existing_locks() {
+    let scratch = tempfile::tempdir().unwrap();
+    let homes = setup(scratch.path());
+    let shared = homes.prepare("codex", "", "").await.unwrap();
+    let alias = scratch.path().join("alias");
+    symlink(&shared, &alias).unwrap();
+    assert!(matches!(
+        homes.prepare("codex", "", alias.to_str().unwrap()).await,
+        Err(Error::Overlap)
+    ));
+
+    let shadow = scratch
+        .path()
+        .join("state/providers/codex/codex-work/shadow");
+    let locks = shadow.join("thread-writer-locks");
+    create_directory(&locks).unwrap();
+    let lock = locks.join("live.lock");
+    fs::write(&lock, b"fixture-lock").unwrap();
+    assert!(matches!(
+        homes.prepare("codex-work", "", "").await,
+        Err(Error::Conflict)
+    ));
+    assert_eq!(fs::read(&lock).unwrap(), b"fixture-lock");
+    fs::remove_file(lock).unwrap();
+    assert_eq!(homes.prepare("codex-work", "", "").await.unwrap(), shadow);
+    assert!(fs::symlink_metadata(locks).unwrap().is_symlink());
+}
+
+#[tokio::test]
+async fn nested_shadow_leaves_its_container_out_of_the_shared_links() {
+    let scratch = tempfile::tempdir().unwrap();
+    let homes = setup(scratch.path());
+    let ready = homes
+        .prepare("codex", "", "~/.codex/overlays/work")
+        .await
+        .unwrap();
+    assert!(ready.join("sessions").is_dir());
+    assert!(!ready.join("overlays").exists());
+    assert!(matches!(
+        homes.prepare("codex", "", "~/.codex/sessions/shadow").await,
+        Err(Error::Overlap)
+    ));
+}
