@@ -217,6 +217,7 @@ impl Session {
                     ..Assistant::default()
                 },
                 reasoning: Default::default(),
+                tool_calls: Default::default(),
                 stream_usage: None,
                 stream_requested_at_ms: None,
                 auto_compact_window,

@@ -7,6 +7,7 @@
 //! - [`live`]: the live query's frames, read in order, and what the SDK asks of the session.
 //! - [`messages`]: a frame on the turn: text, thinking, usage and the result.
 //! - [`text`]: the streamed text, sent in batches.
+//! - [`tools`]: the turn's tool calls, started, settled and ended.
 //! - [`finalize`]: a turn's end.
 //! - [`runtime`]: the session as the server holds it, each operation run on the [`Session`].
 //!
@@ -22,10 +23,13 @@ mod runtime;
 pub(crate) mod state;
 mod text;
 mod threads;
+mod tools;
 mod turn;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tool_tests;
 #[cfg(test)]
 mod turn_tests;
 

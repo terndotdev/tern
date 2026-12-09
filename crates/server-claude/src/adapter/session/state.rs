@@ -94,6 +94,19 @@ pub(crate) struct Assistant {
     pub notice_texts: HashSet<String>,
 }
 
+/// A tool call the turn started (`ActiveClaudeToolCall`).
+#[derive(Debug, Clone)]
+pub(crate) struct ToolCall {
+    pub native_item_id: String,
+    pub tool_name: String,
+    pub classification: crate::adapter::tool::Classification,
+    pub input: Value,
+    pub ordinal: u64,
+    pub started_at: String,
+    /// The display name and icon the CLI gave it (`mcpToolPresentation`).
+    pub presentation: Option<Value>,
+}
+
 /// A thinking block (`reasoning.blocks`).
 #[derive(Debug, Clone)]
 pub(crate) struct ReasoningBlock {
@@ -129,6 +142,8 @@ pub(crate) struct ActiveTurn {
     pub item_ordinals: HashMap<String, u64>,
     pub assistant: Assistant,
     pub reasoning: Reasoning,
+    /// The calls still running, by id (`toolCalls`).
+    pub tool_calls: HashMap<String, ToolCall>,
     /// The context the current API message filled (`streamUsage`), and when its request went
     /// out.
     pub stream_usage: Option<Value>,

@@ -1,5 +1,5 @@
 //! A frame of the live query on its turn (`handleSdkMessageFrame` for the root agent's text,
-//! thinking, usage and result). Tools, subagents, background work and wakes come with later
+//! thinking, tool calls, usage and result). Subagents, background work and wakes come with later
 //! steps; their frames pass by untouched until then.
 
 use serde_json::{Value, json};
@@ -62,7 +62,12 @@ impl Session {
         match message["type"].as_str().unwrap_or_default() {
             "rate_limit_event" => self.read_rate_limit(state, message),
             "stream_event" if is_root(message) => self.read_stream_event(state, message),
-            "assistant" => self.read_assistant(state, message),
+            "assistant" if is_root(message) => self.read_assistant(state, message),
+            "assistant" | "user" => {
+                if let Some(turn) = state.active_turn.as_mut() {
+                    self.read_tool_frames(turn, message);
+                }
+            }
             "result" => self.read_result(state, message, growth),
             _ => {}
         }
@@ -265,9 +270,6 @@ impl Session {
     /// A root assistant snapshot: the blocks the stream sent are completed with the snapshot's
     /// text, and text it did not send goes out now.
     fn read_assistant(&self, state: &mut State, message: &Value) {
-        if !is_root(message) {
-            return;
-        }
         let Some(turn) = state.active_turn.as_mut() else {
             return;
         };
@@ -407,6 +409,8 @@ impl Session {
                 .and_then(Value::as_str);
             turn.authentication_failure_message = Some(signed_out_message(config_dir, cwd));
         }
+
+        self.read_tool_frames(turn, message);
 
         let text = result::text_from_content(&message["message"]["content"]);
         if text.is_empty() {

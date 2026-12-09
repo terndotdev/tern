@@ -41,6 +41,7 @@ impl Session {
             return;
         };
         let completed_at = now();
+        self.end_tool_calls(&mut turn, status.as_str(), &completed_at);
 
         let fallback = join_fallback_text(
             &turn.assistant.earlier_fallback_text,

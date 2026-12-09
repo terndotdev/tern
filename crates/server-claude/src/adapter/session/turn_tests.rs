@@ -10,7 +10,7 @@ use super::tests::{Harness, harness};
 use crate::pipe::fake::Sent;
 use crate::pipe::{Control, QueryEnd, QueryFailure};
 
-fn turn_input(attempt: &str, text: &str) -> Value {
+pub(super) fn turn_input(attempt: &str, text: &str) -> Value {
     json!({
         "threadId": "thread-1",
         "runId": format!("run-{attempt}"),
@@ -31,7 +31,7 @@ fn turn_input(attempt: &str, text: &str) -> Value {
 }
 
 /// The events up to and including the turn's terminal one.
-async fn until_terminal(events: &mut mpsc::Receiver<SessionEvent>) -> Vec<Value> {
+pub(super) async fn until_terminal(events: &mut mpsc::Receiver<SessionEvent>) -> Vec<Value> {
     let mut seen = Vec::new();
     loop {
         let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
@@ -49,7 +49,7 @@ async fn until_terminal(events: &mut mpsc::Receiver<SessionEvent>) -> Vec<Value>
     }
 }
 
-fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
+pub(super) fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
     events
         .iter()
         .filter(|event| event["type"] == kind)
@@ -57,7 +57,7 @@ fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
 }
 
 /// The prompt tern sent the query.
-async fn prompt(harness: &Harness, query: usize) -> Value {
+pub(super) async fn prompt(harness: &Harness, query: usize) -> Value {
     let sent = harness.sdk.query(query).wait_sent(1).await;
     match &sent[0] {
         Sent::Input(message) => message.clone(),
@@ -69,7 +69,7 @@ fn stream(event: Value) -> Value {
     json!({ "type": "stream_event", "parent_tool_use_id": null, "event": event })
 }
 
-fn success(text: &str) -> Value {
+pub(super) fn success(text: &str) -> Value {
     json!({
         "type": "result",
         "subtype": "success",
