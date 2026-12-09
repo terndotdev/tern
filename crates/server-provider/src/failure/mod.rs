@@ -25,6 +25,12 @@ use serde_json::{Map, Value};
 /// reset time.
 pub use iso_date::{date_millis, iso_string};
 
+/// Credentials and URL secrets out of a provider's text, as a failure's message is, for logs
+/// that keep a provider's own output (`redactProviderFailureText`).
+pub fn redact_text(value: &str) -> String {
+    redact::redact_provider_failure_text(value)
+}
+
 pub use cause::{
     CONTEXT_HANDOFF_BACKGROUND_WORK_MESSAGE, CONTEXT_HANDOFF_BUDGET_MESSAGE,
     provider_process_exit_guidance,

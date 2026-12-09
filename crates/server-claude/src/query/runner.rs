@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tern_server_provider::adapter_error::Cause;
-use tern_server_provider::failure::provider_process_exit_guidance;
+use tern_server_provider::failure::{provider_process_exit_guidance, redact_text};
 
 use crate::pipe::{
     ClaudeSdk, Control, HistoryCall, HistoryTarget, Query, QueryCallbacks, QueryEnd, QueryStart,
@@ -80,6 +80,20 @@ impl RunnerError {
             } => Some((format!("{status}."), code.clone())),
             _ => None,
         }
+    }
+
+    /// The failure as a log line: its method, its kind and its text, credentials redacted, since
+    /// the SDK's message for an exit carries the CLI's output.
+    pub fn log_text(&self) -> String {
+        let detail = match &self.failure {
+            RunnerFailure::Sdk(message) => format!("the SDK failed: {message}"),
+            RunnerFailure::McpRegistrationTimeout { phase } => format!("{phase} timed out"),
+            RunnerFailure::RootRefusal => "Claude Code refused to run as root".to_owned(),
+            RunnerFailure::ConversationNotFound => "the conversation to resume is gone".to_owned(),
+            RunnerFailure::StartupExit { status, .. } => format!("{status} before it started"),
+            RunnerFailure::Ended { message, .. } => message.clone(),
+        };
+        redact_text(&format!("{}: {detail}", self.method))
     }
 
     /// Whether the session to resume is gone, so the next resume starts a fresh one.
@@ -440,7 +454,9 @@ impl EndClassifier {
             })
             .flatten();
         if let Some(status) = &startup_exit {
-            // The turn's failure leaves this output out, so the log is where it is kept.
+            // The turn's failure leaves this output out, so the log is where it is kept, its
+            // credentials redacted.
+            let stderr = redact_text(stderr);
             tracing::warn!(status, stderr, "Claude Code exited before it started");
         }
         let failure = if !self.answered && stderr.contains(ROOT_REFUSAL) {
@@ -533,6 +549,17 @@ mod tests {
             }
         );
         assert!(!failure.encode().to_string().contains("secret output"));
+        // The SDK's exit message carries the CLI's output; a log line keeps no credential of it.
+        let later = EndClassifier {
+            answered: true,
+            conversation_missing: false,
+        }
+        .failure(&end(
+            Some("process_exited_nonzero"),
+            "Authorization: Bearer sk-ant-secret-token",
+        ))
+        .unwrap();
+        assert!(!later.log_text().contains("sk-ant-secret-token"));
         assert_eq!(
             fresh.failure(&end(None, ROOT_REFUSAL)).unwrap().failure,
             RunnerFailure::RootRefusal
