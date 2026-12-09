@@ -1,0 +1,162 @@
+//! A turn's end (`finalizeActiveTurn`): its text closes, a result's text stands in for a reply
+//! no message carried, and the provider turn, the provider thread and the terminal event go out.
+
+use serde_json::{Value, json};
+use tern_server_provider::event::{ProviderEvent, TurnTerminal};
+use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
+use tern_server_provider::schema;
+
+use super::state::State;
+use super::text::TextKind;
+use super::turn::provider_turn_payload;
+use super::{Session, now};
+use crate::adapter::instance::DRIVER;
+use crate::adapter::result::join_fallback_text;
+use crate::usage::tokens::{self, LedgerUsage, TurnObservations};
+
+pub(crate) use crate::adapter::result::Terminal as TurnEnd;
+
+impl Session {
+    /// Ends the active turn as `status`. `result` is the result frame that ended it, with the
+    /// ledger growth it reported.
+    pub(crate) fn finalize_turn(
+        &self,
+        state: &mut State,
+        status: TurnEnd,
+        failure: Option<Value>,
+        result: Option<&Value>,
+        growth: Option<LedgerUsage>,
+    ) {
+        let Some(turn) = state.active_turn.as_ref() else {
+            return;
+        };
+        let turn_id = turn.native_turn_id.clone();
+        self.flush_turn_text(state, TextKind::Reasoning, &turn_id);
+        if status == TurnEnd::Completed {
+            self.flush_turn_text(state, TextKind::Assistant, &turn_id);
+        } else {
+            self.cut_off_streamed_text(state);
+        }
+        let Some(mut turn) = state.active_turn.take() else {
+            return;
+        };
+        let completed_at = now();
+
+        let fallback = join_fallback_text(
+            &turn.assistant.earlier_fallback_text,
+            &turn.assistant.fallback_text,
+        );
+        if turn.assistant.emitted_native_item_ids.is_empty() && !fallback.is_empty() {
+            let native_item_id = turn.assistant.fallback_native_item_id.clone();
+            let started_at = turn.started_at.clone();
+            self.publish_assistant(
+                &mut turn,
+                &native_item_id,
+                &fallback,
+                "completed",
+                &started_at,
+                None,
+                &completed_at,
+                false,
+            );
+        }
+
+        let failed = status == TurnEnd::Failed;
+        let failure_item_ordinal = failed
+            .then(|| turn.item_ordinal(&format!("terminal-failure:{}", turn.provider_turn_id)));
+        let failure = failed.then(|| {
+            let failure = failure.unwrap_or_else(|| {
+                make_provider_failure(&ProviderFailureInput {
+                    class: Some("provider_error"),
+                    ..ProviderFailureInput::default()
+                })
+            });
+            schema::failure(&failure)
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+        });
+
+        let mut provider_turn = provider_turn_payload(&turn, status.as_str(), Some(&completed_at));
+        let observed = TurnObservations {
+            root_models: turn.root_models.clone(),
+            ledger: result
+                .is_some()
+                .then(|| tokens::add_ledger_usage(turn.steered_ledger_usage, growth))
+                .flatten(),
+        };
+        provider_turn.insert(
+            "turnTokenUsage".into(),
+            tokens::turn_token_usage(
+                result,
+                false,
+                status.as_str(),
+                &turn.steered_segment_usage,
+                &observed,
+            ),
+        );
+        self.emit(ProviderEvent::ProviderTurnUpdated {
+            driver: DRIVER.into(),
+            thread_id: None,
+            provider_turn,
+            retained_runtime_request_ids: None,
+        });
+
+        let run_ordinal = turn.input["runOrdinal"].clone();
+        let mut thread = turn.input["providerThread"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        thread.insert("providerSessionId".into(), json!(self.provider_session_id));
+        // A stopped turn that wrote to the transcript moved past the pinned head.
+        if (status == TurnEnd::Completed || turn.native_message_cursor.is_some())
+            && thread
+                .get("nativeConversationHeadRef")
+                .is_some_and(|head| !head.is_null())
+        {
+            thread.insert("nativeConversationHeadRef".into(), Value::Null);
+        }
+        if thread.get("firstRunOrdinal").is_none_or(Value::is_null) {
+            thread.insert("firstRunOrdinal".into(), run_ordinal.clone());
+        }
+        thread.insert("lastRunOrdinal".into(), run_ordinal.clone());
+        thread.insert("pendingBackgroundTasks".into(), json!([]));
+        thread.insert(
+            "status".into(),
+            json!(if status == TurnEnd::Completed {
+                "active"
+            } else {
+                "idle"
+            }),
+        );
+        thread.insert("updatedAt".into(), json!(completed_at));
+        state
+            .last_provider_thread
+            .insert(turn.native_thread_id.clone(), thread.clone());
+        self.emit(ProviderEvent::ProviderThreadUpdated {
+            driver: DRIVER.into(),
+            provider_thread: schema::ordered(&thread, schema::PROVIDER_THREAD),
+            pending_background_work: Some(false),
+            session_scoped: None,
+            retained_native_turn_ids: None,
+        });
+
+        self.emit(ProviderEvent::TurnTerminal(Box::new(TurnTerminal {
+            driver: DRIVER.into(),
+            provider_thread_id: turn.provider_thread_id().to_owned(),
+            provider_turn_id: turn.provider_turn_id.clone(),
+            run_ordinal: run_ordinal.as_u64().unwrap_or(0),
+            status: status.as_str().to_owned(),
+            failure,
+            failure_item_ordinal,
+            failure_item_id: None,
+            retry: None,
+            retry_started_at: None,
+            reason: None,
+            thread_disposition: "reusable".into(),
+            prompt_dropped: None,
+            child_turns_continue: None,
+            retained_runtime_request_ids: None,
+        })));
+    }
+}

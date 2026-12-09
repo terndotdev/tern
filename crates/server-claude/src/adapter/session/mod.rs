@@ -3,20 +3,33 @@
 //!
 //! - [`state`]: what the session keeps, under one lock.
 //! - [`threads`]: `ensureThread`, `resumeThread` and the thread reads.
+//! - [`turn`]: a turn's start on the live query, opened or reused, and its Stop.
+//! - [`live`]: the live query's frames, read in order, and what the SDK asks of the session.
+//! - [`messages`]: a frame on the turn: text, thinking, usage and the result.
+//! - [`text`]: the streamed text, sent in batches.
+//! - [`finalize`]: a turn's end.
 //! - [`runtime`]: the session as the server holds it, each operation run on the [`Session`].
 //!
 //! Events are sent while the lock is held, so they leave in the order the state changed; a task
 //! forwards them to the server's sink. Operations that change the session take the transition
 //! permit and never hold the lock across an await.
 
+mod finalize;
+mod live;
+mod messages;
+mod prompt;
 mod runtime;
 pub(crate) mod state;
+mod text;
 mod threads;
+mod turn;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod turn_tests;
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use serde_json::{Map, Value, json};
 use tern_server_provider::event::{ProviderEvent, SessionEvent};
@@ -46,6 +59,8 @@ pub(crate) struct Session {
     /// `runtimeTransitionPermit`.
     pub transition: tokio::sync::Mutex<()>,
     events: mpsc::UnboundedSender<Value>,
+    /// The session itself, for the tasks it starts.
+    this: Weak<Session>,
 }
 
 impl Session {
@@ -74,7 +89,7 @@ impl Session {
             }
         });
         let provider_session = provider_session(&instance, &provider_session_id, &input);
-        Arc::new(Self {
+        Arc::new_cyclic(|this| Self {
             instance,
             provider_session_id,
             input,
@@ -84,6 +99,7 @@ impl Session {
             state: Mutex::new(State::default()),
             transition: tokio::sync::Mutex::new(()),
             events,
+            this: this.clone(),
         })
     }
 
@@ -97,15 +113,24 @@ impl Session {
     }
 
     /// Sends `event`. Callers hold the state lock, so events leave in order.
-    #[allow(dead_code)]
     pub(crate) fn emit(&self, event: ProviderEvent) {
         let _ = self.events.send(event.encode());
     }
 
-    /// Closes the session: its events end.
+    /// Closes the session: its query closes and its events end.
     pub(crate) async fn close(&self) {
         let _permit = self.transition.lock().await;
-        self.lock().closed = true;
+        let control = {
+            let mut state = self.lock();
+            state.closed = true;
+            state.live.as_mut().map(|live| {
+                live.stopping = true;
+                live.control.clone()
+            })
+        };
+        if let Some(control) = control {
+            let _ = control.close(false).await;
+        }
     }
 }
 

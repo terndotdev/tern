@@ -1,0 +1,225 @@
+//! The live query's frames, read in order (`openQuery`'s `querySession.messages` loop), and what
+//! the SDK asks of the session while it runs.
+
+use std::sync::Weak;
+
+use serde_json::Value;
+use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
+use tokio::sync::{mpsc, watch};
+
+use super::Session;
+use super::finalize::TurnEnd;
+use crate::adapter::result;
+use crate::pipe::{CallbackAnswer, CallbackError, QueryCallbacks, QueryEvent};
+use crate::usage::tokens;
+
+/// What the SDK asks of a query. Permission requests, questions and hooks come with later
+/// steps; until then the query is opened without them, so only the spawn is asked.
+pub(crate) struct Callbacks {
+    pub session: Weak<Session>,
+}
+
+fn not_yet(what: &str) -> CallbackAnswer {
+    let message = format!("Claude's Rust adapter does not answer {what} yet.");
+    Box::pin(async move { Err(CallbackError(message)) })
+}
+
+impl QueryCallbacks for Callbacks {
+    fn spawned(&self, pid: u32) -> CallbackAnswer<()> {
+        let open = self
+            .session
+            .upgrade()
+            .is_some_and(|session| !session.lock().closed);
+        Box::pin(async move {
+            if open {
+                tracing::debug!(pid, "Claude Code started");
+                Ok(())
+            } else {
+                Err(CallbackError("The Claude session closed.".into()))
+            }
+        })
+    }
+
+    fn can_use_tool(&self, _request: Value) -> CallbackAnswer {
+        not_yet("permission requests")
+    }
+
+    fn elicitation(&self, _request: Value) -> CallbackAnswer {
+        not_yet("MCP questions")
+    }
+
+    fn user_dialog(&self, _request: Value) -> CallbackAnswer {
+        not_yet("dialogs")
+    }
+
+    fn hook(&self, _request: Value) -> CallbackAnswer {
+        not_yet("hooks")
+    }
+}
+
+impl Session {
+    /// Reads query `number`'s frames until it ends, then settles what it leaves.
+    pub(crate) fn pump(
+        &self,
+        number: u64,
+        resumed: bool,
+        mut events: mpsc::UnboundedReceiver<QueryEvent>,
+        closed: watch::Sender<bool>,
+    ) {
+        let session = self.this.clone();
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                let Some(session) = session.upgrade() else {
+                    break;
+                };
+                match event {
+                    QueryEvent::Message(message) => session.read_frame(number, resumed, &message),
+                    QueryEvent::Ended(end) => {
+                        session.query_ended(number, &end);
+                        break;
+                    }
+                }
+            }
+            let _ = closed.send(true);
+        });
+    }
+
+    /// One frame: what the live query keeps of it, then the turn's handling.
+    fn read_frame(&self, number: u64, resumed: bool, message: &Value) {
+        let mut state = self.lock();
+        let Some(live) = state.live.as_mut().filter(|live| live.number == number) else {
+            return;
+        };
+        live.end.saw(message);
+        let kind = message["type"].as_str().unwrap_or_default();
+        let subtype = message["subtype"].as_str().unwrap_or_default();
+        if kind == "system" && subtype == "init" {
+            if !live.received_init {
+                live.received_init = true;
+                if let Some(mode) = message["permissionMode"].as_str() {
+                    live.opened_permission_mode = mode.to_owned();
+                }
+                live.claude_code_version =
+                    message["claude_code_version"].as_str().map(str::to_owned);
+                if resumed
+                    && !result::resume_restores_model_ledger(live.claude_code_version.as_deref())
+                {
+                    live.model_ledger = Some(Default::default());
+                }
+            }
+            let session_id = message["session_id"].as_str().unwrap_or_default();
+            if !session_id.is_empty() && session_id != live.native_thread_id {
+                let native = live.native_thread_id.clone();
+                state
+                    .cleared_native_sessions
+                    .insert(native, session_id.to_owned());
+            }
+        }
+        let Some(live) = state.live.as_mut() else {
+            return;
+        };
+        if kind == "system"
+            && (subtype == "init" || subtype == "status")
+            && let Some(mode) = message["permissionMode"].as_str()
+        {
+            live.permission_mode = mode.to_owned();
+        }
+        let mut growth = None;
+        if kind == "result" {
+            let ledger = tokens::model_ledger(&message["modelUsage"]);
+            growth = tokens::ledger_delta(live.model_ledger.as_ref(), ledger.as_ref());
+            // A ledger that went backwards cannot anchor the next turn's growth.
+            live.model_ledger = if growth.is_none() && live.model_ledger.is_some() {
+                None
+            } else {
+                ledger
+            };
+            // A stopping query's late result must not replace its successor's anchor.
+            if !live.stopping {
+                let native = live.native_thread_id.clone();
+                let ledger = live.model_ledger.clone();
+                let session_id = state
+                    .cleared_native_sessions
+                    .get(&native)
+                    .cloned()
+                    .unwrap_or(native);
+                let mut shared = self.shared.lock();
+                match ledger {
+                    Some(ledger) => {
+                        shared.model_ledgers.insert(session_id, ledger);
+                    }
+                    None => {
+                        shared.model_ledgers.remove(&session_id);
+                    }
+                }
+            }
+            let mut shared = self.shared.lock();
+            for (model, window) in tokens::reported_context_windows(&message["modelUsage"]) {
+                shared.reported_context_windows.insert(model, window as f64);
+            }
+        }
+        self.handle_message(&mut state, number, message, growth);
+    }
+
+    /// The query's frames ended: a query tern was not closing failed, and its turn with it.
+    fn query_ended(&self, number: u64, end: &crate::pipe::QueryEnd) {
+        let mut state = self.lock();
+        let Some(live) = state.live.as_ref().filter(|live| live.number == number) else {
+            return;
+        };
+        let failure = live.end.failure(end);
+        let stopping = live.stopping;
+        if let Some(failure) = &failure
+            && failure.conversation_not_found()
+        {
+            let native = live.native_thread_id.clone();
+            state.missing_native_threads.insert(native);
+        }
+        state.live = None;
+        state.live_native_thread = None;
+        let Some(turn) = state
+            .active_turn
+            .as_ref()
+            .filter(|turn| turn.query == number)
+        else {
+            if let Some(failure) = &failure {
+                let failure = failure.log_text();
+                tracing::warn!(failure, "Claude's query ended with an error between turns");
+            }
+            return;
+        };
+        let interrupted = stopping || turn.interrupted;
+        if let Some(failure) = &failure {
+            let failure = failure.log_text();
+            tracing::warn!(
+                provider_turn_id = turn.provider_turn_id,
+                failure,
+                "Claude's query ended with an error"
+            );
+        }
+        if interrupted {
+            self.finalize_turn(&mut state, TurnEnd::Interrupted, None, None, None);
+            return;
+        }
+        let exit = failure
+            .as_ref()
+            .and_then(crate::query::runner::RunnerError::process_exit_failure);
+        let cause = failure
+            .as_ref()
+            .map(tern_server_provider::adapter_error::Cause::live);
+        let provider_failure = make_provider_failure(&ProviderFailureInput {
+            cause: cause.as_ref(),
+            message: exit.as_ref().map(|(message, _)| message.as_str()),
+            code: exit.as_ref().map(|(_, code)| code.as_str()),
+            class: Some("transport_error"),
+            ..ProviderFailureInput::default()
+        });
+        self.finalize_turn(
+            &mut state,
+            TurnEnd::Failed,
+            Some(provider_failure),
+            None,
+            None,
+        );
+    }
+}

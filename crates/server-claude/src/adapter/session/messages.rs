@@ -1,0 +1,533 @@
+//! A frame of the live query on its turn (`handleSdkMessageFrame` for the root agent's text,
+//! thinking, usage and result). Tools, subagents, background work and wakes come with later
+//! steps; their frames pass by untouched until then.
+
+use serde_json::{Value, json};
+use tern_server_provider::event::ProviderEvent;
+
+use super::finalize::TurnEnd;
+use super::state::{ActiveTurn, State, StreamItem};
+use super::text::{TextKind, native_ref};
+use super::{Session, now};
+use crate::adapter::instance::DRIVER;
+use crate::adapter::result;
+use crate::usage::tokens::{self, LedgerUsage};
+
+/// The frame comes from the root agent, not a subagent.
+fn is_root(message: &Value) -> bool {
+    message.get("parent_tool_use_id").is_none_or(Value::is_null)
+}
+
+/// `claudeSignedOutMessage`.
+fn signed_out_message(config_dir: Option<&str>, cwd: &str) -> String {
+    let configuration = config_dir
+        .map(|dir| {
+            format!(
+                " from {}, with CLAUDE_CONFIG_DIR set to {}",
+                json!(cwd),
+                json!(dir)
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "Claude could not authenticate. For subscription login, run `claude auth login` on this environment's machine{configuration}, then start a new thread. For API-key authentication, check this instance's configured credentials."
+    )
+}
+
+/// Overage keeps a rejected limit from blocking.
+fn overage_allowed(info: &Value) -> bool {
+    matches!(
+        info["overageStatus"].as_str(),
+        Some("allowed" | "allowed_warning")
+    ) || info["isUsingOverage"] == true
+        || info["overageInUse"] == true
+}
+
+impl Session {
+    /// One frame on query `number`, with the ledger growth a result reported.
+    pub(crate) fn handle_message(
+        &self,
+        state: &mut State,
+        number: u64,
+        message: &Value,
+        growth: Option<LedgerUsage>,
+    ) {
+        if state
+            .active_turn
+            .as_ref()
+            .is_none_or(|turn| turn.query != number)
+        {
+            return;
+        }
+        match message["type"].as_str().unwrap_or_default() {
+            "rate_limit_event" => self.read_rate_limit(state, message),
+            "stream_event" if is_root(message) => self.read_stream_event(state, message),
+            "assistant" => self.read_assistant(state, message),
+            "result" => self.read_result(state, message, growth),
+            _ => {}
+        }
+    }
+
+    fn read_rate_limit(&self, state: &mut State, message: &Value) {
+        let info = &message["rate_limit_info"];
+        let Some(turn) = state.active_turn.as_mut() else {
+            return;
+        };
+        if !info.is_object() {
+            return;
+        }
+        let allowed = overage_allowed(info);
+        let blocked = info["status"] == "rejected" && !allowed;
+        let limit_type = info["rateLimitType"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned();
+        turn.rate_limit_reset_times
+            .retain(|(kind, _)| *kind != limit_type);
+        if blocked {
+            turn.rejected_rate_limit_types.insert(limit_type.clone());
+            turn.rate_limit_reset_times
+                .push((limit_type, result::usage_limit_reset_at(&info["resetsAt"])));
+        } else if matches!(info["status"].as_str(), Some("allowed" | "allowed_warning")) || allowed
+        {
+            turn.rejected_rate_limit_types.remove(&limit_type);
+        }
+    }
+
+    /// `emitContextUsage`: the context the current request filled.
+    fn emit_context_usage(&self, turn: &ActiveTurn, usage: &Value) {
+        let token_usage = tokens::provider_turn_token_usage(
+            usage,
+            turn.max_tokens,
+            &now(),
+            &turn.auto_compact_window,
+            turn.stream_requested_at_ms,
+        );
+        if token_usage
+            .get("inputTokens")
+            .and_then(Value::as_f64)
+            .is_some_and(|tokens| tokens <= 0.0)
+        {
+            return;
+        }
+        let mut provider_turn = tern_server_provider::schema::object(json!({
+            "id": turn.provider_turn_id,
+            "providerThreadId": turn.provider_thread_id(),
+            "nodeId": turn.root_node_id(),
+            "runAttemptId": turn.input.get("attemptId").cloned().unwrap_or(Value::Null),
+            "nativeTurnRef": native_ref(&turn.native_turn_id, "strong"),
+            "ordinal": turn.provider_turn_ordinal(),
+            "status": "running",
+            "startedAt": turn.started_at,
+            "completedAt": null,
+            "tokenUsage": token_usage,
+        }));
+        if let Some(model) = &turn.executed_model {
+            provider_turn.insert("model".into(), json!(model));
+        }
+        self.emit(ProviderEvent::ProviderTurnUpdated {
+            driver: DRIVER.into(),
+            thread_id: Some(turn.thread_id().to_owned()),
+            provider_turn,
+            retained_runtime_request_ids: None,
+        });
+    }
+
+    fn read_stream_event(&self, state: &mut State, message: &Value) {
+        let event = &message["event"];
+        let index = event["index"].as_u64();
+        let Some(turn) = state.active_turn.as_mut() else {
+            return;
+        };
+        let turn_id = turn.native_turn_id.clone();
+        match event["type"].as_str().unwrap_or_default() {
+            "message_start" => {
+                let message_id = event["message"]["id"].as_str().map(str::to_owned);
+                turn.reasoning.message_id = message_id;
+                turn.reasoning.stream_blocks.clear();
+                turn.assistant.stream_blocks.clear();
+                let usage = match &event["message"]["usage"] {
+                    Value::Null => json!({}),
+                    usage => usage.clone(),
+                };
+                turn.stream_requested_at_ms = Some(jiff::Timestamp::now().as_millisecond());
+                turn.stream_usage = Some(usage.clone());
+                self.emit_context_usage(turn, &usage);
+            }
+            "message_delta" => {
+                let delta = &event["usage"];
+                if let Some(current) = turn.stream_usage.as_ref().filter(|usage| !usage.is_null())
+                    && !delta.is_null()
+                {
+                    let merged = tokens::merge_stream_usage(current, delta);
+                    turn.stream_usage = Some(merged.clone());
+                    self.emit_context_usage(turn, &merged);
+                }
+            }
+            "content_block_start" => {
+                let Some(message_id) = turn.reasoning.message_id.clone() else {
+                    return;
+                };
+                let block = &event["content_block"];
+                let Some(index) = index else {
+                    return;
+                };
+                match block["type"].as_str() {
+                    Some("thinking") => {
+                        let next = turn
+                            .reasoning
+                            .next_block_index
+                            .entry(message_id.clone())
+                            .or_insert(0);
+                        let item_id = format!("{message_id}:thinking:{next}");
+                        *next += 1;
+                        turn.reasoning.stream_blocks.insert(index, item_id.clone());
+                        Self::ensure_reasoning_block(turn, &item_id);
+                        let delta = block["thinking"].as_str().unwrap_or_default().to_owned();
+                        self.append_text(state, TextKind::Reasoning, &turn_id, &item_id, &delta);
+                    }
+                    Some("text") => {
+                        let next = turn
+                            .assistant
+                            .next_block_index
+                            .entry(message_id.clone())
+                            .or_insert(0);
+                        let item_id = format!("{message_id}:text:{next}");
+                        *next += 1;
+                        turn.assistant.stream_blocks.insert(index, item_id.clone());
+                        turn.assistant.stream_items.insert(
+                            item_id.clone(),
+                            StreamItem {
+                                started_at: now(),
+                                status: "completed",
+                                text: None,
+                            },
+                        );
+                        turn.item_ordinal(&item_id);
+                        let delta = block["text"].as_str().unwrap_or_default().to_owned();
+                        self.append_text(state, TextKind::Assistant, &turn_id, &item_id, &delta);
+                    }
+                    _ => {}
+                }
+            }
+            "content_block_delta" => {
+                let Some(index) = index else {
+                    return;
+                };
+                let delta = &event["delta"];
+                match delta["type"].as_str() {
+                    Some("thinking_delta") => {
+                        if let Some(item_id) = turn.reasoning.stream_blocks.get(&index).cloned() {
+                            let text = delta["thinking"].as_str().unwrap_or_default().to_owned();
+                            self.append_text(state, TextKind::Reasoning, &turn_id, &item_id, &text);
+                        }
+                    }
+                    Some("text_delta") => {
+                        if let Some(item_id) = turn.assistant.stream_blocks.get(&index).cloned() {
+                            let text = delta["text"].as_str().unwrap_or_default().to_owned();
+                            self.append_text(state, TextKind::Assistant, &turn_id, &item_id, &text);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "content_block_stop" => {
+                let Some(index) = index else {
+                    return;
+                };
+                if let Some(item_id) = turn.reasoning.stream_blocks.remove(&index) {
+                    self.complete_text(state, TextKind::Reasoning, &turn_id, &item_id, None, false);
+                }
+                let Some(turn) = state.active_turn.as_mut() else {
+                    return;
+                };
+                let Some(item_id) = turn.assistant.stream_blocks.get(&index).cloned() else {
+                    return;
+                };
+                if !turn.assistant.stream_items.contains_key(&item_id) {
+                    return;
+                }
+                turn.assistant.stream_blocks.remove(&index);
+                let text =
+                    self.complete_text(state, TextKind::Assistant, &turn_id, &item_id, None, false);
+                if let Some(item) = state
+                    .active_turn
+                    .as_mut()
+                    .and_then(|turn| turn.assistant.stream_items.get_mut(&item_id))
+                {
+                    item.text = Some(text);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A root assistant snapshot: the blocks the stream sent are completed with the snapshot's
+    /// text, and text it did not send goes out now.
+    fn read_assistant(&self, state: &mut State, message: &Value) {
+        if !is_root(message) {
+            return;
+        }
+        let Some(turn) = state.active_turn.as_mut() else {
+            return;
+        };
+        let turn_id = turn.native_turn_id.clone();
+        let uuid = message["uuid"].as_str().unwrap_or_default().to_owned();
+        let message_id = message["message"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let mut unstreamed: Vec<String> = Vec::new();
+        // Whether the stream sent any of the snapshot's text.
+        let mut streamed_reply = false;
+        if turn.reasoning.snapshots.insert(uuid.clone()) {
+            let blocks = message["message"]["content"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            for block in blocks {
+                let Some(turn) = state.active_turn.as_mut() else {
+                    return;
+                };
+                match block["type"].as_str() {
+                    Some("text") => {
+                        let next = turn
+                            .assistant
+                            .snapshot_block_index
+                            .entry(message_id.clone())
+                            .or_insert(0);
+                        let item_id = format!("{message_id}:text:{next}");
+                        *next += 1;
+                        let block_text = block["text"].as_str().unwrap_or_default().to_owned();
+                        let Some(streamed) = turn.assistant.stream_items.get(&item_id).cloned()
+                        else {
+                            unstreamed.push(block_text);
+                            continue;
+                        };
+                        let text = match &streamed.text {
+                            Some(text) if block_text.is_empty() || block_text == *text => {
+                                text.clone()
+                            }
+                            _ => self.complete_text(
+                                state,
+                                TextKind::Assistant,
+                                &turn_id,
+                                &item_id,
+                                (!block_text.is_empty()).then_some(block_text.as_str()),
+                                false,
+                            ),
+                        };
+                        if let Some(item) = state
+                            .active_turn
+                            .as_mut()
+                            .and_then(|turn| turn.assistant.stream_items.get_mut(&item_id))
+                        {
+                            item.text = Some(text.clone());
+                        }
+                        streamed_reply |= !text.is_empty();
+                    }
+                    Some("thinking") => {
+                        let next = turn
+                            .reasoning
+                            .snapshot_block_index
+                            .entry(message_id.clone())
+                            .or_insert(0);
+                        let item_id = format!("{message_id}:thinking:{next}");
+                        *next += 1;
+                        Self::ensure_reasoning_block(turn, &item_id);
+                        let final_text = block["thinking"]
+                            .as_str()
+                            .filter(|text| !text.is_empty())
+                            .map(str::to_owned)
+                            .or_else(|| {
+                                turn.reasoning
+                                    .blocks
+                                    .get(&item_id)
+                                    .map(|block| block.text.clone())
+                                    .filter(|text| !text.is_empty())
+                            });
+                        self.complete_text(
+                            state,
+                            TextKind::Reasoning,
+                            &turn_id,
+                            &item_id,
+                            final_text.as_deref(),
+                            false,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            // A repeated snapshot frame must not send streamed text again under its uuid.
+            if streamed_reply
+                && unstreamed.concat().is_empty()
+                && let Some(turn) = state.active_turn.as_mut()
+            {
+                turn.assistant.emitted_native_item_ids.insert(uuid.clone());
+            }
+        }
+
+        let Some(turn) = state.active_turn.as_mut() else {
+            return;
+        };
+        // CLI notices and API errors arrive as assistant messages from "<synthetic>".
+        if let Some(model) = message["message"]["model"]
+            .as_str()
+            .filter(|model| !model.is_empty() && *model != "<synthetic>")
+        {
+            if !turn.root_models.iter().any(|known| known == model) {
+                turn.root_models.push(model.to_owned());
+            }
+            let catalog = self.host.model_catalog(&self.instance.instance_id);
+            turn.executed_model = Some(catalog.reported_slug(model));
+        }
+        if !uuid.is_empty() {
+            turn.native_message_cursor = Some(uuid.clone());
+        }
+        let error = message["error"].as_str();
+        turn.latest_assistant_rate_limit = (error == Some("rate_limit")).then_some((None, None));
+        let info = &message["api_error_params"]["rate_limit_info"];
+        if error == Some("rate_limit") && info["status"] == "rejected" && !overage_allowed(info) {
+            turn.latest_assistant_rate_limit = Some((
+                Some(
+                    info["rateLimitType"]
+                        .as_str()
+                        .unwrap_or("unknown")
+                        .to_owned(),
+                ),
+                result::usage_limit_reset_at(&info["resetsAt"]),
+            ));
+        }
+        if error == Some("authentication_failed") {
+            let cwd = turn.input["runtimePolicy"]["cwd"].as_str().unwrap_or(".");
+            let config_dir = self.instance.environment["CLAUDE_CONFIG_DIR"].as_str();
+            turn.authentication_failure_message = Some(signed_out_message(config_dir, cwd));
+        }
+
+        let text = result::text_from_content(&message["message"]["content"]);
+        if text.is_empty() {
+            return;
+        }
+        let text = if !streamed_reply {
+            text
+        } else {
+            unstreamed.concat()
+        };
+        if text.is_empty() {
+            return;
+        }
+        self.emit_assistant_text(turn, &uuid, &text);
+    }
+
+    fn read_result(&self, state: &mut State, message: &Value, growth: Option<LedgerUsage>) {
+        let Some(turn) = state.active_turn.as_mut() else {
+            return;
+        };
+        let terminal = result::terminal_status(message, None);
+        let failed_text = (message["subtype"] == "success" && message["is_error"] == true)
+            || terminal == TurnEnd::Failed;
+        let result_text = message["result"]
+            .as_str()
+            .filter(|_| message["subtype"] == "success" && !failed_text);
+        if let Some(text) = result_text
+            && message["local_command"] != "compact"
+            && turn.assistant.emitted_native_item_ids.is_empty()
+            && turn.assistant.fallback_text.is_empty()
+            && !text.is_empty()
+            && !turn.assistant.notice_texts.contains(text)
+            && !turn
+                .assistant
+                .notice_texts
+                .contains(&result::normalize_result_text(text))
+        {
+            turn.assistant.fallback_text = text.to_owned();
+            turn.assistant.fallback_native_item_id =
+                message["uuid"].as_str().unwrap_or_default().to_owned();
+        }
+
+        let received_at_ms = jiff::Timestamp::now().as_millisecond();
+        let interrupted = turn.interrupted;
+        let usage_limited = turn.authentication_failure_message.is_none()
+            && (!turn.rejected_rate_limit_types.is_empty()
+                || turn.latest_assistant_rate_limit.is_some())
+            && (message["subtype"] != "success"
+                || message["api_error_status"].is_null()
+                || message["api_error_status"] == 429)
+            && (message["terminal_reason"].is_null()
+                || message["terminal_reason"] == "api_error"
+                || message["terminal_reason"] == "blocking_limit");
+        // A 403 is labeled authentication_failed too; its text says why, which signing in
+        // cannot fix.
+        let permission_denied =
+            message["subtype"] == "success" && message["api_error_status"] == 403;
+        let hint = if permission_denied {
+            message["result"].as_str().map(str::to_owned)
+        } else {
+            turn.authentication_failure_message.clone().or_else(|| {
+                usage_limited.then(|| {
+                    "Claude usage limit reached. Send the message again once the limit resets."
+                        .to_owned()
+                })
+            })
+        };
+        let result_failure = if interrupted {
+            None
+        } else {
+            result::provider_failure(message, received_at_ms, hint.as_deref(), usage_limited)
+        };
+        let result_reset_at = result_failure
+            .as_ref()
+            .filter(|failure| failure["class"] == "usage_limit")
+            .and_then(|failure| failure["resetAt"].as_str())
+            .map(str::to_owned);
+        // An untyped rejection without a reset is the gateway's own 429; its text names the
+        // reset.
+        let mut reset_times: Vec<Option<String>> = turn
+            .rate_limit_reset_times
+            .iter()
+            .filter(|(kind, time)| {
+                !(kind == "unknown" && time.is_none() && result_reset_at.is_some())
+            })
+            .map(|(_, time)| time.clone())
+            .collect();
+        if let Some((Some(kind), reset_at)) = &turn.latest_assistant_rate_limit
+            && !turn
+                .rate_limit_reset_times
+                .iter()
+                .any(|(known, _)| known == kind)
+        {
+            reset_times.push(reset_at.clone());
+        }
+        if let Some(reset_at) = &result_reset_at {
+            reset_times.push(Some(reset_at.clone()));
+        }
+        let reset_at = (!reset_times.is_empty() && reset_times.iter().all(Option::is_some))
+            .then(|| reset_times.into_iter().flatten().max().unwrap_or_default());
+        let failure = result_failure.map(|mut failure| {
+            if failure["class"] == "usage_limit" {
+                failure["resetAt"] = json!(reset_at);
+            }
+            failure
+        });
+        let status = if interrupted {
+            TurnEnd::Interrupted
+        } else {
+            result::terminal_status(message, hint.as_deref())
+        };
+        self.finalize_turn(state, status, failure, Some(message), growth);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signing_out_names_the_folder_only_for_a_custom_home() {
+        assert!(!signed_out_message(None, "/work").contains("CLAUDE_CONFIG_DIR"));
+        assert!(
+            signed_out_message(Some("/claude"), "/work")
+                .contains(r#"from "/work", with CLAUDE_CONFIG_DIR set to "/claude""#)
+        );
+    }
+}

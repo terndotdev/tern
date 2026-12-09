@@ -1,0 +1,723 @@
+//! A turn's start and its Stop (`startTurn`, `openQuery` and `interruptTurn`).
+//!
+//! A turn runs on the session's live query when that query runs the same native session under
+//! the same policy and selection; otherwise the old query closes and a new one opens.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+use tern_server_provider::AdapterError;
+use tern_server_provider::adapter_error::{self, Cause, Tagged};
+use tern_server_provider::event::ProviderEvent;
+use tern_server_provider::ids;
+use tern_server_provider::model_options::ModelSelection;
+
+use super::prompt;
+use super::state::{ActiveTurn, Assistant, LiveQuery};
+use super::{Session, now};
+use crate::adapter::instance::DRIVER;
+use crate::model;
+use crate::pipe::{Callbacks, Control};
+use crate::query::options::{self, McpSession, OptionsInput, SdkSettings};
+use crate::query::policy::{self, ModeAvailability, ModeSources, QueryPolicy};
+use crate::query::runner::{self, EndClassifier, OpenRequest};
+use crate::query::settings::SettingsReader;
+
+/// `CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL`.
+const QUERY_ENDED_BEFORE_TURN: &str = "Claude provider query ended before the turn could start.";
+
+/// `CLAUDE_STOP_CONFIRM_TIMEOUT_MS`: how long a Stop waits for Claude to exit.
+const STOP_CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What `start_turn` failed with: a tagged error or the query runner's.
+enum StartFailure {
+    Tagged(Box<Tagged>),
+    Runner(runner::RunnerError),
+}
+
+impl From<Tagged> for StartFailure {
+    fn from(error: Tagged) -> Self {
+        Self::Tagged(Box::new(error))
+    }
+}
+
+impl StartFailure {
+    fn cause(&self) -> &dyn Cause {
+        match self {
+            Self::Tagged(error) => error.as_ref(),
+            Self::Runner(error) => error,
+        }
+    }
+}
+
+fn protocol(detail: impl Into<String>) -> StartFailure {
+    adapter_error::protocol(DRIVER, detail).into()
+}
+
+/// The provider thread's native session (`getNativeThreadId`).
+fn native_thread_id(provider_thread: &Value) -> Result<String, StartFailure> {
+    provider_thread["nativeThreadRef"]["nativeId"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            protocol(format!(
+                "Provider thread {} is missing a native Claude session id.",
+                provider_thread["id"].as_str().unwrap_or_default()
+            ))
+        })
+}
+
+/// The head a turn resumes at, when one is pinned (`getNativeConversationHeadId`).
+fn conversation_head(provider_thread: &Value) -> Result<Option<String>, StartFailure> {
+    let head = &provider_thread["nativeConversationHeadRef"];
+    if head.is_null() {
+        return Ok(None);
+    }
+    let id = provider_thread["id"].as_str().unwrap_or_default();
+    if head["driver"] != DRIVER {
+        return Err(protocol(format!(
+            "Provider thread {id} has a non-Claude native conversation head reference."
+        )));
+    }
+    match head["nativeId"].as_str() {
+        Some(native) => Ok(Some(native.to_owned())),
+        None => Err(protocol(format!(
+            "Provider thread {id} has a Claude native conversation head reference without a native id."
+        ))),
+    }
+}
+
+impl Session {
+    /// `startTurn`: under the transition permit. The answer comes once the prompt is queued; the
+    /// turn goes on in the query's frames.
+    pub(crate) async fn start_turn(&self, input: Value) -> Result<Value, AdapterError> {
+        let _permit = self.transition.lock().await;
+        match self.start_turn_unlocked(&input).await {
+            Ok(()) => Ok(Value::Null),
+            Err(failure) => Err(adapter_error::turn_start(
+                DRIVER,
+                input["threadId"].as_str().unwrap_or_default(),
+                input["providerThread"]["id"].as_str().unwrap_or_default(),
+                input["runId"].as_str().unwrap_or_default(),
+                failure.cause(),
+            )
+            .into_turn_start_error()),
+        }
+    }
+
+    async fn start_turn_unlocked(&self, input: &Value) -> Result<(), StartFailure> {
+        let provider_thread = &input["providerThread"];
+        let native_thread_id = native_thread_id(provider_thread)?;
+        let native_turn_id = format!("turn:{}", input["attemptId"].as_str().unwrap_or_default());
+        let continuation = prompt::is_continuation(input);
+        let resume = input["resume"] == true;
+        // Fresh uuids: native sessions can outlive this database, and Claude skips prompts it
+        // recorded before.
+        let prompt_uuid = (!continuation).then(|| uuid::Uuid::new_v4().to_string());
+        let provider_turn_id = ids::provider_turn(DRIVER, &native_turn_id);
+        {
+            let mut state = self.lock();
+            if let Some(active) = &state.active_turn {
+                return Err(adapter_error::protocol_with(
+                    DRIVER,
+                    format!(
+                        "Claude provider turn {} is still active.",
+                        active.provider_turn_id
+                    ),
+                    Some("previous_turn_active"),
+                    None,
+                )
+                .into());
+            }
+            if let Some(thread) = provider_thread.as_object() {
+                state
+                    .last_provider_thread
+                    .insert(native_thread_id.clone(), thread.clone());
+            }
+            if !state.applied_session_titles.contains_key(&native_thread_id)
+                && let Some(title) = provider_thread["nativeMetadata"]["title"].as_str()
+            {
+                state
+                    .applied_session_titles
+                    .insert(native_thread_id.clone(), title.to_owned());
+            }
+        }
+        if !input["message"]["attachments"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+        {
+            return Err(protocol(
+                "Claude's Rust adapter does not send attachments yet. Unset TERN_RUST_ADAPTERS to run Claude on the bridge.",
+            ));
+        }
+        let selection: Option<ModelSelection> =
+            serde_json::from_value(input["modelSelection"].clone()).ok();
+        let catalog = self.host.model_catalog(&self.instance.instance_id);
+        let prompt_effort = selection
+            .as_ref()
+            .and_then(|selection| model::compile(selection, &catalog).prompt_effort);
+        let user_message = prompt_uuid.as_deref().map(|uuid| {
+            if resume {
+                prompt::resume_message(uuid)
+            } else {
+                prompt::user_message(
+                    &prompt::with_effort_prefix(
+                        input["message"]["text"].as_str().unwrap_or_default(),
+                        prompt_effort.as_deref(),
+                    ),
+                    uuid,
+                )
+            }
+        });
+        let query_policy = self.query_policy_for_turn(input).await;
+        let query = self
+            .open_query(input, &native_thread_id, &query_policy, selection.as_ref())
+            .await?;
+
+        let max_tokens = self
+            .context_window(&input["modelSelection"])
+            .map(|window| window as u64);
+        // Read before the lock, as it reads the settings files.
+        let (api_model_id, launch_settings) = {
+            let state = self.lock();
+            match state.live.as_ref().filter(|live| live.number == query) {
+                Some(live) => (live.api_model_id.clone(), live.launch_settings.clone()),
+                None => (String::new(), None),
+            }
+        };
+        let auto_compact_window = self.settings_reader().auto_compact_window(
+            input["runtimePolicy"]["cwd"].as_str(),
+            &api_model_id,
+            launch_settings.as_ref(),
+            &self.instance.settings.auto_compact_window,
+        );
+        let control = {
+            let mut state = self.lock();
+            let live = state
+                .live
+                .as_mut()
+                .filter(|live| live.number == query && !live.stopping);
+            let Some(live) = live else {
+                return Err(adapter_error::protocol(DRIVER, QUERY_ENDED_BEFORE_TURN).into());
+            };
+            live.last_turn = Some(provider_turn_id.clone());
+            let control = live.control.clone();
+            let run_id = input["runId"].as_str().unwrap_or_default();
+            let mut turn = ActiveTurn {
+                input: input.clone(),
+                native_thread_id,
+                native_turn_id,
+                provider_turn_id,
+                native_message_cursor: None,
+                started_at: now(),
+                item_ordinals: Default::default(),
+                assistant: Assistant {
+                    fallback_native_item_id: format!("assistant:{run_id}"),
+                    ..Assistant::default()
+                },
+                reasoning: Default::default(),
+                stream_usage: None,
+                stream_requested_at_ms: None,
+                auto_compact_window,
+                max_tokens,
+                root_models: Vec::new(),
+                executed_model: None,
+                authentication_failure_message: None,
+                rejected_rate_limit_types: Default::default(),
+                rate_limit_reset_times: Vec::new(),
+                latest_assistant_rate_limit: None,
+                steered_segment_usage: Vec::new(),
+                steered_ledger_usage: Some(crate::usage::tokens::LedgerUsage {
+                    input_tokens: 0,
+                    output_tokens: 0,
+                }),
+                interrupted: false,
+                query,
+            };
+            self.announce_bypass_downgrade(&mut turn, &query_policy, continuation);
+            self.emit(ProviderEvent::ProviderTurnUpdated {
+                driver: DRIVER.into(),
+                thread_id: None,
+                provider_turn: provider_turn_payload(&turn, "running", None),
+                retained_runtime_request_ids: None,
+            });
+            state.active_turn = Some(turn);
+            control
+        };
+
+        let Some(message) = user_message else {
+            return Ok(());
+        };
+        if let Err(error) = control.input(message).await {
+            // The query ended under the prompt; its end settles the turn.
+            let error = tern_server_provider::failure::redact_text(&error.to_string());
+            tracing::warn!(error, "Claude did not take the prompt");
+        }
+        Ok(())
+    }
+
+    /// `queryPolicyForTurn`: bypass is checked against the settings that can turn it off.
+    async fn query_policy_for_turn(&self, input: &Value) -> QueryPolicy {
+        let runtime_policy = &input["runtimePolicy"];
+        if policy::permission_mode(runtime_policy) != "bypassPermissions" {
+            return policy::query_policy(runtime_policy, &ModeAvailability::default());
+        }
+        let availability = self
+            .mode_availability(runtime_policy["cwd"].as_str())
+            .await
+            .unwrap_or(ModeAvailability {
+                bypass_disabled: true,
+                auto_disabled: false,
+                auto_disabled_by: None,
+            });
+        policy::query_policy(runtime_policy, &availability)
+    }
+
+    fn settings_reader(&self) -> SettingsReader<'_> {
+        SettingsReader {
+            home: &self.instance.home,
+            claude_home: &self.instance.claude_home,
+            environment: &self.instance.environment,
+        }
+    }
+
+    /// `resolveClaudeModeAvailability`; `None` when a source could not be read.
+    async fn mode_availability(&self, cwd: Option<&str>) -> Option<ModeAvailability> {
+        let reader = self.settings_reader();
+        let files = reader.mode_files(self.instance.custom_home).ok()?;
+        let sources = if self.instance.custom_home {
+            vec!["project".to_owned(), "local".to_owned()]
+        } else {
+            vec!["user".to_owned(), "project".to_owned(), "local".to_owned()]
+        };
+        let resolved = self
+            .host
+            .sdk()
+            .settings(cwd.map(str::to_owned), sources)
+            .await
+            .ok()?;
+        let launch = reader
+            .launch_arg_settings(&self.instance.settings.launch_args, cwd)
+            .ok()?
+            .map(Value::Object)
+            .unwrap_or_else(|| json!({}));
+        if !policy::is_bypass_settings(&launch) {
+            return None;
+        }
+        let empty = Vec::new();
+        Some(policy::mode_availability(&ModeSources {
+            effective: &resolved["effective"],
+            sources: resolved["sources"].as_array().unwrap_or(&empty),
+            home: &files.home,
+            remote: &files.remote,
+            launch: &launch,
+        }))
+    }
+
+    /// The thread's MCP session as the options read it. The user's own servers and skill
+    /// switches come with the switch to this adapter.
+    fn mcp_session(&self, thread_id: &str) -> (Option<McpSession>, bool) {
+        let Some(config) = self.host.mcp().read(thread_id) else {
+            return (None, false);
+        };
+        let device = config.capabilities.iter().any(|kind| kind == "device");
+        (
+            Some(McpSession {
+                endpoint: config.endpoint,
+                authorization_header: config.authorization_header,
+                servers: Vec::new(),
+                disabled_skills: Vec::new(),
+            }),
+            device,
+        )
+    }
+
+    /// `openQuery`: the live query reused when it fits the turn, else a new one. Returns the
+    /// query's number.
+    async fn open_query(
+        &self,
+        input: &Value,
+        native_thread_id: &str,
+        query_policy: &QueryPolicy,
+        selection: Option<&ModelSelection>,
+    ) -> Result<u64, StartFailure> {
+        let runtime_policy = &input["runtimePolicy"];
+        let cwd = runtime_policy["cwd"].as_str();
+        let thread_id = input["threadId"].as_str().unwrap_or_default();
+        let (mcp_session, device_tools) = self.mcp_session(thread_id);
+        let overrides = options::mcp_query_overrides(
+            mcp_session.as_ref(),
+            policy::sandbox_kind(runtime_policy) == Some("readOnly"),
+            query_policy.allowed_tools.as_deref(),
+        );
+        let policy_key = policy::effective_query_policy_key(
+            query_policy,
+            &overrides,
+            runtime_policy
+                .get("workspace")
+                .filter(|value| !value.is_null()),
+        );
+        let resume_session_at = conversation_head(&input["providerThread"])?;
+        let resume = input["resume"] == true;
+        let catalog = self.host.model_catalog(&self.instance.instance_id);
+        let compiled = selection.map(|selection| model::compile(selection, &catalog));
+        let query_identity = compiled
+            .as_ref()
+            .map(|compiled| compiled.query_identity.clone())
+            .unwrap_or_default();
+
+        let existing = {
+            let state = self.lock();
+            state.live.as_ref().and_then(|live| {
+                (live.native_thread_id == native_thread_id && !live.stopping).then(|| {
+                    (
+                        live.number,
+                        live.policy_key == policy_key,
+                        live.query_identity == query_identity,
+                    )
+                })
+            })
+        };
+        // Continuations drain what the live query still says, whatever the selection.
+        if let Some((number, _, _)) = existing
+            && prompt::is_continuation(input)
+        {
+            return Ok(number);
+        }
+        if let Some((number, same_policy, same_selection)) = existing
+            && !resume
+            && same_policy
+            && same_selection
+        {
+            return Ok(number);
+        }
+
+        let reader = self.settings_reader();
+        let launch_args = &self.instance.settings.launch_args;
+        let launch_settings = reader
+            .launch_arg_settings(launch_args, cwd)
+            .map_err(|error| protocol(error.to_string()))?;
+        // Read before closing the live query, so a bad path leaves it running.
+        let append_text = reader
+            .append_system_prompt_file(launch_args, cwd)
+            .map_err(|error| protocol(error.to_string()))?;
+        let tool_search = reader.tool_search_override(cwd, launch_settings.as_ref());
+
+        let (closing, should_resume) = {
+            let mut state = self.lock();
+            state.cleared_native_sessions.remove(native_thread_id);
+            let closing = state.live.as_mut().map(|live| {
+                live.stopping = true;
+                live.control.clone()
+            });
+            let has_turns = input["nativeThreadHasTurns"]
+                .as_bool()
+                .unwrap_or_else(|| input["providerTurnOrdinal"].as_u64().unwrap_or(0) > 1);
+            let should_resume = resume_session_at.is_some()
+                || state.opened_native_threads.contains(native_thread_id)
+                || has_turns;
+            (closing, should_resume)
+        };
+        if let Some(control) = closing {
+            let _ = control.close(false).await;
+        }
+
+        let is_subagent = input["appThread"]["lineage"]["relationshipToParent"] == "subagent";
+        let subagent_ttl = if is_subagent {
+            let resolved = self
+                .host
+                .sdk()
+                .settings(cwd.map(str::to_owned), self.setting_sources())
+                .await
+                .ok();
+            reader.subagent_prompt_cache_ttl(
+                resolved.as_ref().map(|resolved| &resolved["effective"]),
+                self.instance.custom_home,
+            )
+        } else {
+            None
+        };
+        let environment = options::query_environment(
+            &self.instance.environment,
+            is_subagent,
+            subagent_ttl.as_deref(),
+            should_resume,
+        );
+        let sdk_settings = options::with_thread_skill_settings(
+            launch_settings.clone().map(policy::sdk_launch_arg_settings),
+            overrides.sdk_settings.clone(),
+        )
+        .map(SdkSettings::Object);
+        let instance_settings = self.instance.settings.query();
+        let attachments_dir = self.host.attachments_dir().display().to_string();
+        let default_selection;
+        let model_selection = match selection {
+            Some(selection) => selection,
+            None => {
+                default_selection = ModelSelection {
+                    instance_id: self.instance.instance_id.clone(),
+                    model: String::new(),
+                    options: None,
+                };
+                &default_selection
+            }
+        };
+        let start = options::query_start(&OptionsInput {
+            model_selection,
+            catalog: Some(&catalog),
+            native_thread_id,
+            title: input["appThread"]["title"].as_str(),
+            resume: should_resume,
+            resume_session_at: resume_session_at.as_deref(),
+            cwd,
+            workspace: runtime_policy
+                .get("workspace")
+                .filter(|value| !value.is_null()),
+            attachments_dir: Some(&attachments_dir),
+            settings: Some(&instance_settings),
+            prompt_suggestions: false,
+            sdk_settings,
+            environment: Some(&environment),
+            mcp_servers: overrides.mcp_servers.as_ref(),
+            agent_feedback: input["agentFeedback"].as_str().or(Some("off")),
+            device_tools_available: device_tools,
+            tools: query_policy.tools.as_deref(),
+            allowed_tools: overrides.allowed_tools.as_deref(),
+            disallowed_tools: None,
+            permission_mode: Some(&query_policy.permission_mode),
+            callbacks: Callbacks::default(),
+            on_stop: false,
+            supported_dialog_kinds: None,
+            allow_dangerously_skip_permissions: query_policy.allow_dangerously_skip_permissions,
+            append_system_prompt_file_text: append_text.as_deref(),
+            tool_search_override: tool_search,
+        });
+        let permission_mode = start
+            .options
+            .get("permissionMode")
+            .and_then(Value::as_str)
+            .unwrap_or(&query_policy.permission_mode)
+            .to_owned();
+        let callbacks = Arc::new(super::live::Callbacks {
+            session: self.this.clone(),
+        });
+        let query = runner::open(
+            &self.host.sdk(),
+            callbacks,
+            OpenRequest {
+                thread_id: thread_id.to_owned(),
+                start,
+                resume,
+            },
+        )
+        .await
+        .map_err(StartFailure::Runner)?;
+
+        let (closed_sender, closed) = tokio::sync::watch::channel(false);
+        let number = {
+            let mut state = self.lock();
+            state.next_query += 1;
+            let number = state.next_query;
+            state
+                .opened_native_threads
+                .insert(native_thread_id.to_owned());
+            // A new session took this turn's title at spawn; a resume keeps its stored one.
+            if !should_resume && let Some(title) = input["appThread"]["title"].as_str() {
+                state
+                    .applied_session_titles
+                    .insert(native_thread_id.to_owned(), title.to_owned());
+            }
+            let ledger = if should_resume {
+                self.shared
+                    .lock()
+                    .model_ledgers
+                    .get(native_thread_id)
+                    .cloned()
+            } else {
+                Some(Default::default())
+            };
+            state.live_native_thread = Some(native_thread_id.to_owned());
+            state.live = Some(LiveQuery {
+                number,
+                native_thread_id: native_thread_id.to_owned(),
+                control: query.control.clone(),
+                policy_key,
+                query_identity,
+                api_model_id: compiled
+                    .map(|compiled| compiled.api_model_id)
+                    .unwrap_or_default(),
+                launch_settings,
+                stopping: false,
+                received_init: false,
+                claude_code_version: None,
+                opened_permission_mode: permission_mode.clone(),
+                permission_mode,
+                last_turn: None,
+                model_ledger: ledger,
+                end: EndClassifier::new(),
+                closed,
+            });
+            number
+        };
+        self.pump(number, should_resume, query.events, closed_sender);
+        Ok(number)
+    }
+
+    /// The SDK's setting sources: a custom Claude home is not the host's `user` source.
+    fn setting_sources(&self) -> Vec<String> {
+        let sources: &[&str] = if self.instance.custom_home {
+            &["project", "local"]
+        } else {
+            &["user", "project", "local"]
+        };
+        sources.iter().map(|source| (*source).to_owned()).collect()
+    }
+
+    /// Full access that settings turned off runs with approval checks, said once per thread.
+    fn announce_bypass_downgrade(
+        &self,
+        turn: &mut ActiveTurn,
+        query_policy: &QueryPolicy,
+        continuation: bool,
+    ) {
+        if continuation
+            || policy::permission_mode(&turn.input["runtimePolicy"]) != "bypassPermissions"
+            || query_policy.permission_mode == "bypassPermissions"
+        {
+            return;
+        }
+        let thread_id = turn.thread_id().to_owned();
+        if !self.shared.lock().announce_bypass_downgrade(thread_id) {
+            return;
+        }
+        let native_item_id = format!("bypass-policy-downgrade:{}", turn.provider_turn_id);
+        let notice = "Claude bypass permissions could not be confirmed here, so Full access is running with approval checks.";
+        let ordinal = turn.item_ordinal(&native_item_id);
+        self.emit_turn_item(tern_server_provider::schema::object(json!({
+            "id": ids::provider_item(DRIVER, &native_item_id),
+            "threadId": turn.thread_id(),
+            "runId": turn.run_id(),
+            "nodeId": turn.root_node_id(),
+            "providerThreadId": turn.provider_thread_id(),
+            "providerTurnId": turn.provider_turn_id,
+            "nativeItemRef": super::text::native_ref(&native_item_id, "weak"),
+            "parentItemId": null,
+            "ordinal": ordinal,
+            "type": "system_notice",
+            "status": "completed",
+            "title": notice,
+            "message": notice,
+            "startedAt": turn.started_at,
+            "completedAt": turn.started_at,
+            "updatedAt": turn.started_at,
+        })));
+    }
+
+    /// `interruptTurn`: Claude is told to stop and its query closed; the turn ends as
+    /// interrupted once the query's frames end.
+    pub(crate) async fn interrupt_turn(&self, input: Value) -> Result<Value, AdapterError> {
+        let provider_thread_id = input["providerThread"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let provider_turn_id = input["providerTurnId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let fail = |cause: Tagged| {
+            adapter_error::interrupt(DRIVER, &provider_thread_id, &provider_turn_id, &cause)
+                .into_adapter_error()
+        };
+        let (control, mut closed) = {
+            let mut state = self.lock();
+            let active = state
+                .active_turn
+                .as_ref()
+                .map(|turn| turn.provider_turn_id.clone());
+            if active.is_none() && input["requestRuntimeRestart"] == true {
+                let native = input["providerThread"]["nativeThreadRef"]["nativeId"].as_str();
+                match state.live.as_mut() {
+                    Some(live) if Some(live.native_thread_id.as_str()) == native => {
+                        live.stopping = true;
+                        (live.control.clone(), live.closed.clone())
+                    }
+                    _ => return Ok(Value::Null),
+                }
+            } else {
+                let Some(live) = state.live.as_ref() else {
+                    return Err(fail(adapter_error::protocol(
+                        DRIVER,
+                        format!("Claude provider thread {provider_thread_id} has no live query."),
+                    )));
+                };
+                if active.as_deref() != Some(provider_turn_id.as_str()) {
+                    return Err(fail(adapter_error::protocol(
+                        DRIVER,
+                        format!("Claude provider turn {provider_turn_id} is not the active turn."),
+                    )));
+                }
+                let pair = (live.control.clone(), live.closed.clone());
+                if let Some(turn) = state.active_turn.as_mut() {
+                    turn.interrupted = true;
+                }
+                pair
+            }
+        };
+        if !*closed.borrow() {
+            // Teardown can close the CLI between the check and the write.
+            if let Ok(Err(error)) =
+                tokio::time::timeout(STOP_CONFIRM_TIMEOUT, control.control(Control::Interrupt))
+                    .await
+                && !*closed.borrow()
+            {
+                return Err(fail(adapter_error::protocol(
+                    DRIVER,
+                    format!("Claude did not take the interrupt: {error}"),
+                )));
+            }
+            let _ = control.close(false).await;
+        }
+        let confirmed =
+            tokio::time::timeout(STOP_CONFIRM_TIMEOUT, closed.wait_for(|closed| *closed)).await;
+        if confirmed.is_ok() {
+            return Ok(Value::Null);
+        }
+        // The turn stays open: Claude may still be working, and the user decides whether to
+        // force stop it.
+        tracing::warn!(provider_turn_id, "Claude did not confirm the Stop in time");
+        Err(adapter_error::interrupt_timeout(
+            DRIVER,
+            &provider_thread_id,
+            &provider_turn_id,
+            STOP_CONFIRM_TIMEOUT.as_millis() as u64,
+        )
+        .into_adapter_error())
+    }
+}
+
+/// `providerTurnPayload`.
+pub(crate) fn provider_turn_payload(
+    turn: &ActiveTurn,
+    status: &str,
+    completed_at: Option<&str>,
+) -> Map<String, Value> {
+    let mut payload = tern_server_provider::schema::object(json!({
+        "id": turn.provider_turn_id,
+        "providerThreadId": turn.provider_thread_id(),
+        "nodeId": turn.root_node_id(),
+        "runAttemptId": turn.input.get("attemptId").cloned().unwrap_or(Value::Null),
+        "nativeTurnRef": super::text::native_ref(
+            turn.native_message_cursor.as_deref().unwrap_or(&turn.native_turn_id),
+            "weak",
+        ),
+        "ordinal": turn.provider_turn_ordinal(),
+        "status": status,
+        "startedAt": turn.started_at,
+        "completedAt": completed_at,
+    }));
+    if let Some(model) = &turn.executed_model {
+        payload.insert("model".into(), json!(model));
+    }
+    payload
+}
