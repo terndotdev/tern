@@ -1,7 +1,7 @@
 //! The local project launch tool. It validates client-selected locations before handing them
 //! to the ordinary launch service.
 use serde_json::{Value, json};
-use tern_server_threads::threads::Answer;
+use tern_server_threads::{threads::Answer, turns::intake::model_selection};
 use tern_server_vcs::worktrees::project_setting;
 use tern_server_wire::encoding::sha256_hex;
 
@@ -156,6 +156,10 @@ impl AgentTools<'_> {
         if model.is_null() {
             return Err("Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.".to_owned());
         }
+        // Check the same option IDs and values the launch service will consume, including
+        // selections expressed as an object by MCP clients.
+        let model = model_selection(Some(model))
+            .map_err(|_| "The model selection is invalid.".to_owned())?;
         let provider = self
             .providers
             .as_array()
@@ -177,7 +181,7 @@ impl AgentTools<'_> {
                         .join(", ");
                     return Err(format!(
                         "Provider {} does not offer runtime mode {runtime}, so it would run as approval-required. Use one of: {names}.",
-                        text(model, "instanceId")
+                        text(&model, "instanceId")
                     ));
                 }
                 let orders = [
@@ -194,7 +198,10 @@ impl AgentTools<'_> {
                     })
                     .unwrap_or("approval-required");
             }
-            check_model(input, model, provider, &caller, &limit.runtime_mode)?;
+            if input.get("modelSelection").is_some() {
+                let held = model_selection(caller.get("modelSelection")).ok();
+                check_model(&model, provider, held.as_ref(), &limit.runtime_mode)?;
+            }
         }
         let title = text(input, "title")
             .lines()
@@ -268,15 +275,11 @@ async fn registered_worktree(root: String, requested: String) -> Result<String, 
 }
 
 fn check_model(
-    input: &Value,
     model: &Value,
     provider: Option<&Value>,
-    caller: &Value,
+    held: Option<&Value>,
     runtime: &str,
 ) -> Result<(), String> {
-    if input.get("modelSelection").is_none() {
-        return Ok(());
-    }
     let known = provider
         .and_then(|provider| provider["models"].as_array())
         .map(Vec::as_slice)
@@ -319,11 +322,13 @@ fn check_model(
                         })
                     })
             });
-        let held = caller["modelSelection"]["options"]
-            .as_array()
-            .is_some_and(|held| held.contains(option))
-            && caller["modelSelection"]["instanceId"] == model["instanceId"];
-        if mode && runtime != "full-access" && !held {
+        let already_held = held.is_some_and(|held| {
+            held["instanceId"] == model["instanceId"]
+                && held["options"]
+                    .as_array()
+                    .is_some_and(|options| options.contains(option))
+        });
+        if mode && runtime != "full-access" && !already_held {
             return Err(format!(
                 "Option {id} sets the agent's own mode, which tern cannot hold to {runtime}. Only a full-access caller may set it; leave it out."
             ));
@@ -404,4 +409,33 @@ async fn default_worktree(root: String) -> ToolResult {
     })
     .await
     .map_err(|_| UNREADABLE.to_owned())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_requested_and_held_options_in_the_same_format() {
+        let current = json!({
+            "instanceId": "acp",
+            "model": "local",
+            "options": { " session-profile ": " standard " },
+        });
+        let held = model_selection(Some(&current)).unwrap();
+        let provider = json!({"models": [{
+            "slug": "local",
+            "capabilities": {"optionDescriptors": [{
+                "id": "session-profile", "role": "mode", "type": "select",
+                "options": [{"id": "standard"}],
+            }]},
+        }]});
+        assert_eq!(
+            held["options"],
+            json!([{"id": "session-profile", "value": "standard"}])
+        );
+        assert!(check_model(&held, Some(&provider), Some(&held), "approval-required").is_ok());
+        assert!(check_model(&held, Some(&provider), None, "approval-required").is_err());
+        assert!(check_model(&held, Some(&provider), None, "full-access").is_ok());
+    }
 }
