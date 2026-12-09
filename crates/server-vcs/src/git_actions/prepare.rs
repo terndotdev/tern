@@ -25,13 +25,13 @@ impl GitActions {
         source: &SourceControl,
         worktrees: &Worktrees,
         settings: &Value,
+        project: &str,
     ) -> std::result::Result<Prepared, Answer> {
         let fields = wire::Fields::of(input).ok_or_else(|| crate::defect(RPC))?;
-        let (Some(cwd), Some(reference), Some(thread), Some(project)) = (
+        let (Some(cwd), Some(reference), Some(thread)) = (
             fields.trimmed_non_empty("cwd"),
             fields.trimmed_non_empty("reference"),
             fields.optional_trimmed_non_empty("threadId"),
-            fields.optional_trimmed_non_empty("projectId"),
         ) else {
             return Err(crate::defect(RPC));
         };
@@ -53,20 +53,13 @@ impl GitActions {
             .await
             .map_err(|error| Answer::Exit(Err(error)))?;
         let local = fields.string("mode") == Some("local");
-        self.materialize(
-            cwd,
-            head,
-            local,
-            project.unwrap_or_default(),
-            worktrees,
-            settings,
-        )
-        .await
-        .map(|mut prepared| {
-            prepared.run_setup &= thread.is_some();
-            prepared
-        })
-        .map_err(|error| Answer::Exit(Err(error.data)))
+        self.materialize(cwd, head, local, project, worktrees, settings)
+            .await
+            .map(|mut prepared| {
+                prepared.run_setup &= thread.is_some();
+                prepared
+            })
+            .map_err(|error| Answer::Exit(Err(error.data)))
     }
 
     async fn materialize(

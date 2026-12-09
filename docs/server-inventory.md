@@ -162,9 +162,9 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | Method | Kind | Scope | Callers | State it reads and writes | Class | PR |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
 | `vcs.listRefs` | unary | `orchestration:read` | tern (backend), web | Runs `git` in the folder; shares nothing | Rust | 3 (server.md, done); own mode 12a |
-| `git.preparePullRequestThread` | unary | `source-control:write` † | tern (backend), web | Checks out a pull request locally or in a worktree; may write a thread | Cutover | 12 (own mode: 12c, through the bridge) |
+| `git.preparePullRequestThread` | unary | `source-control:write` † | tern (backend), web | Checks out a pull request locally or in a worktree; may write a thread | Cutover | 12 (own mode: Rust, step 18h) |
 | `git.resolvePullRequest` | unary | `orchestration:read` | tern (backend), web | Reads a pull request through the source control provider and the server's credential | Cutover | 12 (own mode: 12b, through the bridge) |
-| `git.runStackedAction` | stream | `source-control:write` † | tern (backend), web | Commits, pushes and opens a pull request; may link a thread; refreshes Git status | Cutover | 12 (own mode: 12c, through the bridge) |
+| `git.runStackedAction` | stream | `source-control:write` † | tern (backend), web | Commits, pushes and opens a pull request; may link a thread; refreshes Git status | Cutover | 12 (own mode: Rust, step 18h) |
 | `vcs.createRef` | unary | `source-control:write` | tern (backend), web | Runs `git`; checks the checkout is idle; refreshes Git status | Cutover | 12 (own mode: 12a) |
 | `vcs.refreshStatus` | unary | `orchestration:read` | tern (backend), web, MCP: worktree | Refreshes `VcsStatusBroadcaster` | Cutover | 12 (own mode: 12a) |
 | `vcs.switchRef` | unary | `source-control:write` | tern (backend), web | Runs `git checkout`; checks the checkout is idle; refreshes Git status | Cutover | 12 (own mode: 12a) |

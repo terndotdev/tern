@@ -1,17 +1,12 @@
 //! `thread.pull-request.link`, which a Git action that opened a pull request dispatches
 //! (`linkCreatedPullRequest`) and the pull request tools of agents (PR 13) dispatch with
 //! `thread.pull-request.unlink`, ported from the case of `Orchestrator.ts`'s thread decider.
-//!
-//! A link's identity reads its URL through the source control definitions (hosts with
-//! authorities, GitCafe's URLs, a legacy link's host), which live in the bridge with upstream's
-//! providers. So the decision asks the bridge for the links the thread is left with
-//! (`threadPullRequests.link`), inside the command's transaction, and commits the answer as
-//! upstream commits it: `thread.pull-request-synced` with the thread, even when the thread keeps
-//! its links.
+//! The link and its orchestration event are recorded in the same transaction.
 
 use jiff::Timestamp;
 use rusqlite::Transaction;
 use serde_json::{Map, Value, json};
+use tern_server_vcs::pull_requests::{Key, legacy_key, visible};
 
 use super::decide::{Plan, Refusal, load, thread_event};
 use super::launch::commit_internal;
@@ -23,7 +18,7 @@ pub struct Link {
     pub kind: &'static str,
     pub command_id: String,
     pub thread_id: String,
-    /// The key, URL, source and web URL, as the bridge reads them.
+    /// The key, URL, source and optional repository web URL.
     pub fields: Map<String, Value>,
 }
 
@@ -49,10 +44,16 @@ impl Link {
         let number = object
             .get("number")?
             .as_u64()
-            .filter(|number| *number > 0)?;
+            .filter(|number| (1..=9_007_199_254_740_991).contains(number))?;
         fields.insert("number".to_owned(), json!(number));
         let required: &[&str] = if kind == "thread.pull-request.link" {
-            &["host", "repository", "url", "source"]
+            if !matches!(
+                fields.get("source").and_then(Value::as_str),
+                Some("manual" | "created" | "agent" | "stack" | "stack-dismissed")
+            ) {
+                return None;
+            }
+            &["host", "repository", "url"]
         } else {
             &["host", "repository"]
         };
@@ -68,43 +69,122 @@ impl Link {
     }
 }
 
-/// The decision, with `ask` answering `threadPullRequests.link` or `.unlink`.
-pub fn decide(
+fn fresh(key: &Key, url: &Value, source: &str, now: &str) -> Value {
+    json!({"host": key.host, "repository": key.repository, "number": key.number,
+        "url": url, "source": source, "linkedAt": now, "snapshot": null, "stack": null})
+}
+
+fn link_decision(
+    link: &Link,
+    now: &str,
+    legacy: &Value,
+    branch: &Value,
+    mut links: Vec<Value>,
+) -> Option<(Vec<Value>, Value)> {
+    let fields = Value::Object(link.fields.clone());
+    let key = Key::of(&fields)?;
+    let mut existing = links
+        .iter()
+        .position(|row| Key::of(row).as_ref() == Some(&key));
+    if link.kind == "thread.pull-request.link" {
+        let source = fields["source"].as_str()?;
+        if existing.is_some_and(|index| {
+            links[index]["source"] != "stack-dismissed"
+                || matches!(source, "stack" | "stack-dismissed")
+        }) {
+            return None;
+        }
+        let branch_key = legacy_key(branch);
+        let keep_branch = source == "manual"
+            || source == "created"
+                && branch_key.as_ref().is_some_and(|branch| {
+                    branch.host != key.host || branch.repository != key.repository
+                });
+        if keep_branch
+            && !links.iter().any(visible)
+            && let Some(branch_key) = branch_key
+            && branch_key != key
+            && !links
+                .iter()
+                .any(|row| Key::of(row).as_ref() == Some(&branch_key))
+        {
+            links.insert(0, fresh(&branch_key, &branch["url"], "manual", now));
+            existing = existing.map(|index| index + 1);
+        }
+        let mut entry = existing.map_or_else(
+            || fresh(&key, &fields["url"], source, now),
+            |index| links.remove(index),
+        );
+        entry["source"] = fields["source"].clone();
+        entry["url"] = fields["url"].clone();
+        if let Some(web_url) = fields.get("repositoryWebUrl") {
+            entry["repositoryWebUrl"] = web_url.clone();
+        }
+        links.push(entry);
+    } else {
+        let index = existing?;
+        let belongs_to_stack = links[index]["source"] == "stack"
+            || !links[index]["stack"].is_null()
+            || links.iter().any(|row| {
+                Key::of(row)
+                    .is_some_and(|row| row.host == key.host && row.repository == key.repository)
+                    && row["stack"]["layers"].as_array().is_some_and(|layers| {
+                        layers
+                            .iter()
+                            .any(|layer| layer["number"].as_u64() == Some(key.number))
+                    })
+            });
+        if belongs_to_stack {
+            let entry = links[index].as_object_mut()?;
+            entry.insert("source".into(), json!("stack-dismissed"));
+            if let Some(watch) = entry.remove("watch").filter(|watch| !watch.is_null()) {
+                entry.insert("endedWatch".into(), watch);
+            }
+        } else {
+            links.remove(index);
+        }
+    }
+    let kept = legacy_key(legacy).is_some_and(|key| {
+        links
+            .iter()
+            .any(|row| visible(row) && Key::of(row).as_ref() == Some(&key))
+    });
+    Some((links, if kept { legacy.clone() } else { Value::Null }))
+}
+
+fn decide(
     transaction: &Transaction<'_>,
     link: &Link,
     now: i64,
-    ask: &dyn Fn(Value) -> Result<Value, String>,
 ) -> rusqlite::Result<Result<Plan, Refusal>> {
-    let thread = match load(transaction, &link.thread_id)? {
+    let mut updated = match load(transaction, &link.thread_id)? {
         Ok(thread) => thread,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    if thread.deleted() {
+    if updated.deleted() {
         return Ok(Err(Refusal::Dispatch(format!(
             "Thread {} is deleted.",
             link.thread_id
         ))));
     }
-    let mut stored = Map::new();
-    for key in ["pullRequests", "linkedPullRequest", "branchPullRequest"] {
-        if let Some(value) = thread.get(key) {
-            stored.insert(key.to_owned(), value.clone());
-        }
-    }
-    let now = iso(now);
-    let answer = match ask(json!({ "thread": stored, "command": link.fields, "now": now })) {
-        Ok(answer) => answer,
-        Err(why) => {
-            return Ok(Err(Refusal::Failed {
-                name: "OrchestratorDispatchError",
-                message: why,
-            }));
+    let legacy = updated.get("linkedPullRequest").unwrap_or(&Value::Null);
+    let branch = updated.get("branchPullRequest").unwrap_or(&Value::Null);
+    let links = match updated.get("pullRequests") {
+        Some(Value::Array(links)) => links.clone(),
+        None => legacy_key(legacy)
+            .map(|key| fresh(&key, &legacy["url"], "manual", "1970-01-01T00:00:00.000Z"))
+            .into_iter()
+            .collect(),
+        Some(_) => {
+            return Ok(Err(Refusal::Dispatch(
+                "The stored pull request links are invalid.".into(),
+            )));
         }
     };
-    let mut updated = thread.clone();
-    if answer["changed"] == json!(true) {
-        updated.set("pullRequests", answer["pullRequests"].clone());
-        updated.set("linkedPullRequest", answer["linkedPullRequest"].clone());
+    let now = iso(now);
+    if let Some((links, legacy)) = link_decision(link, &now, legacy, branch, links) {
+        updated.set("pullRequests", Value::Array(links));
+        updated.set("linkedPullRequest", legacy);
         updated.set("updatedAt", json!(now));
     }
     Ok(
@@ -116,12 +196,8 @@ pub fn decide(
 }
 
 /// Decides and commits `link` in one transaction; the sequence it committed at.
-pub fn commit(
-    transaction: &Transaction<'_>,
-    link: &Link,
-    ask: &dyn Fn(Value) -> Result<Value, String>,
-) -> rusqlite::Result<Result<i64, String>> {
-    let plan = decide(transaction, link, Timestamp::now().as_millisecond(), ask)?;
+fn commit(transaction: &Transaction<'_>, link: &Link) -> rusqlite::Result<Result<i64, String>> {
+    let plan = decide(transaction, link, Timestamp::now().as_millisecond())?;
     commit_internal(
         transaction,
         &link.command_id,
@@ -129,6 +205,22 @@ pub fn commit(
         link.kind,
         plan,
     )
+}
+
+impl super::Threads {
+    pub async fn apply_pull_request_link(&self, link: Link) -> Result<i64, String> {
+        let db = self.db().clone();
+        tokio::task::spawn_blocking(move || db.write(|transaction| commit(transaction, &link)))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?
+    }
+
+    pub async fn link_pull_request(&self, command: &Value) -> Result<i64, String> {
+        let link =
+            Link::read(command).ok_or_else(|| "Invalid pull request link command.".to_owned())?;
+        self.apply_pull_request_link(link).await
+    }
 }
 
 #[cfg(test)]
@@ -170,56 +262,56 @@ mod tests {
     }
 
     #[test]
-    fn a_link_records_what_the_bridge_leaves_and_a_kept_one_still_commits_its_event() {
+    fn linking_an_existing_pull_request_keeps_the_link_and_records_the_event() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(dir.path()).unwrap();
         let thread: Map<String, Value> = serde_json::from_str(THREAD).unwrap();
         db.write(|tx| super::super::thread::write(tx, &thread))
             .unwrap();
-        let links = json!([{ "host": "github.com", "repository": "acme/demo", "number": 12, "url": "https://github.com/acme/demo/pull/12", "source": "created", "linkedAt": "2026-12-03T00:00:00.000Z", "snapshot": null, "stack": null }]);
-        let changed = json!({ "changed": true, "pullRequests": links, "linkedPullRequest": null });
-        let asked = std::cell::RefCell::new(Vec::new());
-        let ask = |request: Value| {
-            asked.borrow_mut().push(request);
-            Ok(changed.clone())
-        };
-        db.write(|tx| commit(tx, &link("c-1"), &ask))
-            .unwrap()
-            .unwrap();
+
+        db.write(|tx| commit(tx, &link("c-1"))).unwrap().unwrap();
         let (payload, events) = stored(&db);
-        assert_eq!(payload["pullRequests"], links);
+        assert_eq!(payload["pullRequests"][0]["number"], 12);
+        assert_eq!(payload["pullRequests"][0]["source"], "created");
         assert_eq!(payload["linkedPullRequest"], Value::Null);
         assert_ne!(payload["updatedAt"], thread["updatedAt"]);
         assert_eq!(events, 1);
-        // The bridge reads the links the thread had and the command's key.
-        assert_eq!(asked.borrow()[0]["thread"]["pullRequests"], json!([]));
-        assert_eq!(asked.borrow()[0]["command"]["source"], "created");
+        db.write(|tx| commit(tx, &link("c-2"))).unwrap().unwrap();
+        assert_eq!(stored(&db), (payload, 2));
 
-        let kept = |_: Value| Ok(json!({ "changed": false }));
-        db.write(|tx| commit(tx, &link("c-2"), &kept))
-            .unwrap()
-            .unwrap();
-        let (unchanged, events) = stored(&db);
-        assert_eq!(unchanged, payload);
-        assert_eq!(events, 2);
-
-        // A bridge that cannot answer, or a deleted thread, commits nothing.
-        let silent = |_: Value| Err("the provider bridge is not running".to_owned());
-        assert!(
-            db.write(|tx| commit(tx, &link("c-3"), &silent))
-                .unwrap()
-                .is_err()
-        );
         db.write(|tx| {
             tx.execute(
                 "UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-12-03T00:00:00.000Z', \
                  payload_json = json_set(payload_json, '$.deletedAt', '2026-12-03T00:00:00.000Z') WHERE thread_id = 't'",
                 [],
             )
-        })
-        .unwrap();
-        let refused = db.write(|tx| commit(tx, &link("c-4"), &ask)).unwrap();
+        }).unwrap();
+        let refused = db.write(|tx| commit(tx, &link("c-3"))).unwrap();
         assert_eq!(refused.unwrap_err(), "Thread t is deleted.");
         assert_eq!(stored(&db).1, 2);
+    }
+
+    #[test]
+    fn unlinking_a_stack_layer_preserves_its_ended_watch_and_allows_manual_relinking() {
+        let command = link("created");
+        let now = "2026-12-03T00:00:00.000Z";
+        let mut stack_layer = fresh(
+            &Key::of(&Value::Object(command.fields.clone())).unwrap(),
+            &command.fields["url"],
+            "stack",
+            now,
+        );
+        stack_layer["watch"] = json!({"status": "watching"});
+        let mut unlink = link("unlink");
+        unlink.kind = "thread.pull-request.unlink";
+        let (dismissed, _) =
+            link_decision(&unlink, now, &Value::Null, &Value::Null, vec![stack_layer]).unwrap();
+        assert_eq!(dismissed[0]["source"], "stack-dismissed");
+        assert_eq!(dismissed[0]["endedWatch"]["status"], "watching");
+        assert!(dismissed[0].get("watch").is_none());
+        let (relinked, _) =
+            link_decision(&command, now, &Value::Null, &Value::Null, dismissed).unwrap();
+        assert_eq!(relinked[0]["source"], "created");
+        assert_eq!(relinked[0]["endedWatch"]["status"], "watching");
     }
 }

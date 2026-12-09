@@ -41,6 +41,13 @@ struct Request<'a> {
 impl<'a> Request<'a> {
     fn read(payload: &'a Value) -> Option<Self> {
         let fields = wire::Fields::of(payload)?;
+        let action = fields.string("action")?;
+        if !matches!(
+            action,
+            "commit" | "push" | "commit_push" | "create_pr" | "commit_push_pr"
+        ) {
+            return None;
+        }
         let cwd = fields.trimmed_non_empty("cwd")?;
         let message = fields.optional_trimmed_non_empty("commitMessage")?;
         if !node::is_absolute(cwd)
@@ -70,7 +77,7 @@ impl<'a> Request<'a> {
         fields.optional_trimmed_non_empty("projectId")?;
         Some(Self {
             cwd,
-            action: fields.string("action")?,
+            action,
             action_id: fields.trimmed_non_empty("actionId")?,
             message,
             feature_branch: fields.optional_boolean("featureBranch")?.unwrap_or(false),

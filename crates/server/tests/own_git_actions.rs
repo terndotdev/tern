@@ -1,8 +1,6 @@
 //! Own mode's Git actions against upstream's: `git.runStackedAction` (commit, push and open a
 //! pull request, with the link to the thread) and `git.preparePullRequestThread`, in a checkout
-//! and in a thread's worktree. Own mode runs upstream's `GitManager` in the bridge
-//! (`bridge/src/sourceControl.ts`) and keeps the thread and project reads and the link's write,
-//! so this checks what Rust answers it and what it commits.
+//! and in a thread's worktree. The comparison checks Rust's replies and its stored links.
 //!
 //! `differential` builds the same workspace twice, each with a forge of its own
 //! (`fixtures/fake-forge.mjs`: GitHub's API and Git over HTTPS for `https://127.0.0.1`, and a
@@ -12,7 +10,7 @@
 //! a scratch global config, and every home's shell profiles pin `PATH`. Run it with an installed
 //! upstream checkout, Node and OpenSSL:
 //!
-//! Use `scripts/run-harnesses.sh own_git_actions` for both Rust and bridge paths.
+//! Use `scripts/run-harnesses.sh own_git_actions`.
 
 #[path = "own_git_actions/commits.rs"]
 mod commits;
@@ -481,16 +479,6 @@ fn settings(node: &Path, checkout: &Path, writer: &Path) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs an installed upstream checkout, Node and OpenSSL; see the file's comment"]
 async fn differential() {
-    compare(false).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an installed upstream checkout, Node and OpenSSL; see the file's comment"]
-async fn differential_rust() {
-    compare(true).await;
-}
-
-async fn compare(native: bool) {
     let checkout = PathBuf::from(std::env::var("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
     let node = PathBuf::from(std::env::var("TERN_NODE").expect("TERN_NODE"));
     let scratch = scratch_dir();
@@ -549,40 +537,26 @@ async fn compare(native: bool) {
     let home = scratch.join("own-home");
     pinned_home(&home, &path);
     let (own, own_address) = start_own_with(&own_base, scratch_tools(&home)).await;
-    if native && std::env::var("TERN_RUST_GIT_ACTIONS").as_deref() != Ok("1") {
-        own.vcs.enable_rust_git_actions();
-    }
-    for action in [
-        "commit",
-        "push",
-        "commit_push",
-        "create_pr",
-        "commit_push_pr",
+    own.source_control.enable_github(fake_github_client(
+        &home,
+        &scratch.join("tls"),
+        &path,
+        own_forge.proxy_port,
+    ));
+    let repo = own_root.join("demo");
+    for (key, value) in [
+        (
+            "http.proxy",
+            format!("http://127.0.0.1:{}", own_forge.proxy_port),
+        ),
+        (
+            "http.sslCAInfo",
+            scratch.join("tls/ca.pem").to_string_lossy().into_owned(),
+        ),
+        ("user.name", "tern".into()),
+        ("user.email", "tern@example.invalid".into()),
     ] {
-        assert_eq!(own.vcs.runs_git_action(&json!({"action": action})), native);
-    }
-    if native {
-        own.source_control.enable_github(fake_github_client(
-            &home,
-            &scratch.join("tls"),
-            &path,
-            own_forge.proxy_port,
-        ));
-        let repo = own_root.join("demo");
-        for (key, value) in [
-            (
-                "http.proxy",
-                format!("http://127.0.0.1:{}", own_forge.proxy_port),
-            ),
-            (
-                "http.sslCAInfo",
-                scratch.join("tls/ca.pem").to_string_lossy().into_owned(),
-            ),
-            ("user.name", "tern".into()),
-            ("user.email", "tern@example.invalid".into()),
-        ] {
-            run_git(&repo, &["config", "--local", key, &value]);
-        }
+        run_git(&repo, &["config", "--local", key, &value]);
     }
     let tmp = scratch.join("own-tmp");
     std::fs::create_dir_all(&tmp).unwrap();
@@ -682,9 +656,9 @@ async fn compare(native: bool) {
     assert!(differences.is_empty(), "{} differences", differences.len());
 }
 
-/// Own mode started without a bridge has no one to run a Git action: both methods say so.
+/// The native handlers reject requests outside Git even when no bridge is running.
 #[tokio::test(flavor = "multi_thread")]
-async fn without_a_bridge_git_actions_say_why() {
+async fn git_actions_reject_folders_outside_git_without_a_bridge() {
     let dir = tempfile::tempdir().unwrap();
     let dir = std::fs::canonicalize(dir.path()).unwrap();
     let (_own, address) = start_own(&dir.join("own")).await;
@@ -698,7 +672,7 @@ async fn without_a_bridge_git_actions_say_why() {
     )
     .await;
     assert!(items.is_empty());
-    assert_eq!(exit["cause"][0]["error"]["_tag"], "GitCommandError");
+    assert_eq!(exit["cause"][0]["error"]["_tag"], "GitManagerError");
     let prepared = call(
         &mut socket,
         2,
@@ -706,5 +680,5 @@ async fn without_a_bridge_git_actions_say_why() {
         &json!({ "cwd": cwd, "reference": "1", "mode": "worktree" }),
     )
     .await;
-    assert_eq!(prepared["cause"][0]["error"]["_tag"], "GitCommandError");
+    assert_eq!(prepared["cause"][0]["error"]["_tag"], "GitManagerError");
 }
