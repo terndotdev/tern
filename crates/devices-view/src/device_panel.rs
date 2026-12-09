@@ -23,7 +23,7 @@ use tern_devices::controls::{Control, HomePress, HomePresses, RailInput, Rotate}
 use tern_devices::device::{
     AndroidButton, Fold, Orientation, ScreenConfig, TouchPhase, android_button_message,
     android_touch_message, app_switcher_message, fit, hinge_message, home_message,
-    orientation_message, touch_message,
+    orientation_message, touch_message, turn_message,
 };
 use tern_devices::device_frame::FrameLayout;
 use tern_devices::hub::AxElement;
@@ -551,15 +551,9 @@ impl DevicePanel {
         cx.emit(DeviceInput(touch_message(degrees, phase, x, y)));
     }
 
-    /// Turns the device a quarter from the way its screen is drawn, which
-    /// stays right when something else, such as the agent's CLI, turned it.
+    /// Turns the device a quarter from the way it was last asked to face.
     fn turn(&mut self, cx: &mut Context<Self>) {
-        let current = self
-            .screen
-            .as_ref()
-            .map(ScreenConfig::shown)
-            .unwrap_or_default();
-        cx.emit(DeviceInput(orientation_message(current.turned())));
+        cx.emit(DeviceInput(turn_message(self.screen.as_ref())));
     }
 
     /// How many times as wide as it is tall the picture is drawn: the
