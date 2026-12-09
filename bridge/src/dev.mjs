@@ -15,19 +15,40 @@ const upstreamUrl = pathToFileURL(`${upstream}/`).href;
 // Bare specifiers resolve from upstream's server package, which depends on
 // every provider package the bridge loads.
 const anchor = pathToFileURL(`${upstream}/apps/server/src/bin.ts`).href;
-// The drivers get Claude's and Codex's text generation from `textGenerationLaunch.ts`, which
-// alone imports upstream's (`pack.config.ts` does the same).
+// Some upstream modules are stood in for by tern's (`pack.config.ts` does the same): the
+// drivers get Claude's and Codex's text generation from `textGenerationLaunch.ts`, and
+// Antigravity's driver its adapter and its sessions' runtime from `antigravityAdapter.ts` and
+// `antigravityRuntime.ts`. Each stand-in imports the module it replaces.
 // Resolved URLs name real paths, so these do too.
 const real = (url) => pathToFileURL(realpathSync(fileURLToPath(url))).href;
-const launch = real(new URL("./textGenerationLaunch.ts", import.meta.url));
-const replaced = new Set(
-  ["ClaudeTextGeneration.ts", "CodexTextGeneration.ts"].map((file) =>
-    real(new URL(`apps/server/src/textGeneration/${file}`, upstreamUrl)),
-  ),
-);
+const ours = (file) => real(new URL(`./${file}`, import.meta.url));
+const theirs = (file) => real(new URL(`apps/server/src/${file}`, upstreamUrl));
+const antigravityDriver = theirs("provider/Drivers/AntigravityDriver.ts");
+// The upstream module, its stand-in, and the only module it stands in for (all when unset).
+const replacements = new Map([
+  [theirs("textGeneration/ClaudeTextGeneration.ts"), { by: ours("textGenerationLaunch.ts") }],
+  [theirs("textGeneration/CodexTextGeneration.ts"), { by: ours("textGenerationLaunch.ts") }],
+  [
+    theirs("orchestration-v2/Adapters/AntigravityAdapterV2.ts"),
+    { by: ours("antigravityAdapter.ts"), for: antigravityDriver },
+  ],
+  [
+    theirs("provider/acp/AntigravityAcpSupport.ts"),
+    { by: ours("antigravityRuntime.ts"), for: antigravityDriver },
+  ],
+]);
 
-const redirect = (resolved, context) =>
-  replaced.has(resolved.url) && context.parentURL !== launch ? { ...resolved, url: launch } : resolved;
+const redirect = (resolved, context) => {
+  const replacement = replacements.get(resolved.url);
+  if (
+    replacement === undefined ||
+    context.parentURL === replacement.by ||
+    (replacement.for !== undefined && context.parentURL !== replacement.for)
+  ) {
+    return resolved;
+  }
+  return { ...resolved, url: replacement.by };
+};
 
 registerHooks({
   resolve(specifier, context, next) {

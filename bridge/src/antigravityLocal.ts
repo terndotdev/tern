@@ -12,9 +12,7 @@ import {
   ProviderSetupError,
   type ServerProvider,
 } from "@t3tools/contracts";
-import { makeAcpAdapterV2 } from "@t3tools/provider-acp/server/adapter";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import { makeAcpNativeLoggerFactory } from "@t3tools/provider-acp/server/nativeLogging";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import {
   defaultProviderContinuationIdentity,
@@ -25,13 +23,10 @@ import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -48,10 +43,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type * as AcpErrors from "effect-acp/errors";
 
-import {
-  makeAntigravityAcpAdapterFlavor,
-  type AntigravityAdapterV2RuntimeInput,
-} from "#upstream/apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts";
+import type { AntigravityAdapterV2RuntimeInput } from "#upstream/apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts";
 import {
   antigravityModelOptions,
   antigravityServesT3Code,
@@ -87,7 +79,7 @@ import {
 } from "#upstream/apps/server/src/textGeneration/AntigravityTextGeneration.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
-import { watchLocalAntigravityPromptOutcome } from "./antigravityTurnOutcome.ts";
+import { registerAntigravityHooks, rustSessionAdapter } from "./antigravitySessions.ts";
 import {
   attachAntigravityUsageLimits,
   probeAgyUsageLimits,
@@ -414,14 +406,9 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const host = yield* ProviderHost.ProviderHost;
-  const selfInvocation = yield* resolveSelfInvocation();
   const installation = yield* AntigravityInstallation.AntigravityInstallation;
-  const loggers = yield* ProviderEventLoggers.ProviderEventLoggers;
   const modelCatalog = yield* ModelCatalog.ModelCatalog;
   const currentCatalog = modelCatalog.current(DRIVER);
-  const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
-  const makeNativeLogger = yield* makeAcpNativeLoggerFactory();
   const platform = yield* HostProcess.Platform;
   const homeDirectory = yield* HostProcess.HomeDirectory;
   const processEnvironment = yield* mergeProviderInstanceEnvironment(environment);
@@ -803,26 +790,9 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
   const defaultModel = currentCatalog.pipe(Effect.map((catalog) => catalog?.defaultChatModel));
   const withProcess = <A, E, R>(_stop: Effect.Effect<void>, task: Effect.Effect<A, E, R>) => task;
 
-  const nativeLogging = (threadId: Parameters<typeof makeNativeLogger>[0]["threadId"]) =>
-    makeNativeLogger({
-      nativeEventLogger: loggers.native,
-      provider: DRIVER,
-      threadId,
-    });
-  // Local `agy acp` defaults `--app-data-dir` to `antigravity-cli` instead of `antigravity-acp`,
-  // so route prompt-outcome watching to `<geminiHome>/antigravity-cli/conversations/<sessionId>.db`.
-  const flavor = makeAntigravityAcpAdapterFlavor({
-    instanceId,
-    selfInvocation,
-    makeRuntime,
-    withProcess,
-    defaultModel,
-    supportsNativeGoals: usageSnapshot.getSnapshot.pipe(
-      Effect.map(
-        (snapshot) => snapshot.slashCommands?.some((command) => command.name === "goal") === true,
-      ),
-    ),
-    profileDirectory: geminiHome,
+  // The sessions run in tern-server, which tells the registry what they report
+  // (`antigravitySessions.ts`).
+  yield* registerAntigravityHooks(instanceId, {
     onSessionStarted: (started, cwd, session) => provider.onSessionStarted(started, cwd, session),
     onSessionEvent: (event, cwd) => {
       if (event._tag === "ConfigOptionsUpdated") {
@@ -832,24 +802,13 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
         ? provider.onAvailableCommands(event.availableCommands, cwd)
         : Effect.void;
     },
-    continuationRequests,
-    nativeLogging,
-    random,
-    fileSystem,
-    path,
-    host,
+    defaultModel,
+    onAuthRequired: Ref.set(localAuthRef, SIGNED_OUT).pipe(
+      Effect.andThen(initialCatalog.reset),
+      Effect.andThen(Effect.suspend(() => onAuthRequired)),
+    ),
   });
-  const orchestrationAdapter = yield* makeAcpAdapterV2({
-    instanceId,
-    flavor: {
-      ...flavor,
-      watchPromptOutcome: (sessionId: string) =>
-        watchLocalAntigravityPromptOutcome(geminiHome, sessionId),
-    },
-    selfInvocation,
-    nativeLogging,
-    continuationRequests,
-  });
+  const orchestrationAdapter = rustSessionAdapter(instanceId);
 
   const textGeneration = yield* makeAntigravityTextGeneration({
     profileDirectory: geminiHome,

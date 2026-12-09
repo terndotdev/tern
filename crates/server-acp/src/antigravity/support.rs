@@ -1,0 +1,354 @@
+//! What tern's Antigravity driver sets and decides around `agy acp`, ported from upstream's
+//! `AntigravityAcpSupport.ts`: version gates, the runtime options it starts the agent with,
+//! permission and session modes, which requests run unasked, and which model a session runs.
+//! `buildAntigravityPrompt` is in [`super::prompt`].
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde_json::{Value, json};
+use tern_server_provider::t3_mcp_tools::is_t3_mcp_tool;
+
+use crate::model::AcpSessionModeState;
+use crate::model::js::js_trim;
+use crate::policy::{
+    AcpPermissionDisposition, AcpRuntimePolicy, acp_permission_disposition, unknown_record,
+};
+use crate::rpc::AcpError;
+
+/// `ANTIGRAVITY_DEFAULT_MODEL`: the selection that leaves the model to the agent.
+pub const ANTIGRAVITY_DEFAULT_MODEL: &str = "antigravity-default";
+/// `TOOL_SEARCH` and `TOOL_CALL` of `McpToolExposure.ts`: the proxy's own tools.
+const TOOL_SEARCH: &str = "tool_search";
+const TOOL_CALL: &str = "tool_call";
+
+/// `OPEN_MODEL_ACCESS_RELEASE`: `agy acp` 1.5.1 offers every model to every ACP client; older
+/// runtimes allowlist editors.
+pub const OPEN_MODEL_ACCESS_RELEASE: [f64; 3] = [1.0, 5.0, 1.0];
+// `agy acp` 1.5.0 steers a running turn with the next prompt; the 1.4 harness queues it.
+const PROMPT_STEERING_RELEASE: [f64; 3] = [1.0, 5.0, 0.0];
+
+static VERSION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:v|agy_acp_server_)?([0-9]+)\.([0-9]+)\.([0-9]+)").expect("valid regex")
+});
+
+/// `parseAntigravityVersion`. Parts are JavaScript numbers, so a long one rounds as upstream's
+/// does.
+fn parse_version(version: Option<&str>) -> Option<[f64; 3]> {
+    let captures = VERSION.captures(js_trim(version.unwrap_or("")))?;
+    let part = |index: usize| captures[index].parse::<f64>().unwrap_or(f64::INFINITY);
+    Some([part(1), part(2), part(3)])
+}
+
+fn at_least(version: [f64; 3], release: [f64; 3]) -> bool {
+    for (part, wanted) in version.into_iter().zip(release) {
+        if part != wanted {
+            return part > wanted;
+        }
+    }
+    true
+}
+
+/// `antigravitySteersWithPrompt`: whether the agent, by its `initialize` answer, steers a running
+/// turn with a prompt sent mid-turn.
+pub fn antigravity_steers_with_prompt(initialize: &Value) -> bool {
+    parse_version(initialize["agentInfo"]["version"].as_str())
+        .is_some_and(|version| at_least(version, PROMPT_STEERING_RELEASE))
+}
+
+/// `antigravityServesT3Code`: whether a runtime that reported its version serves tern, not only
+/// allowlisted editors. A version it cannot read is taken to.
+pub fn antigravity_serves_t3_code(version: &str) -> bool {
+    parse_version(Some(version)).is_none_or(|version| at_least(version, OPEN_MODEL_ACCESS_RELEASE))
+}
+
+/// `antigravityAppendsSystemPrompt`: whether the agent takes text appended to its system prompt.
+pub fn antigravity_appends_system_prompt(initialize: &Value) -> bool {
+    initialize["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true
+}
+
+/// `antigravitySessionMeta`: the `session/new` `_meta` that appends to the system prompt, for
+/// conversational sessions of an agent that takes it.
+pub fn antigravity_session_meta(
+    initialize: &Value,
+    system_prompt_append: Option<&str>,
+) -> Option<Value> {
+    let append = system_prompt_append.filter(|_| antigravity_appends_system_prompt(initialize))?;
+    Some(json!({ "antigravity": { "systemPrompt": { "append": append } } }))
+}
+
+/// The runtime options `makeAntigravityAcpRuntime` sets over the adapter's. The stdout and stderr
+/// handlers for the sign-in URL and `transformSessionUpdate`
+/// ([`super::normalize_antigravity_session_update`]) come with the flavor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AntigravityRuntimeOptions {
+    pub auth_method_id: String,
+    pub authenticate_eagerly: bool,
+    /// `resumeMethod: "resume"`.
+    pub resume_with_resume: bool,
+    /// `cancelBehavior: "wait-for-prompt"`.
+    pub cancel_waits_for_prompt: bool,
+    pub client_info: Value,
+    pub client_capabilities: Value,
+}
+
+/// `makeAntigravityAcpRuntime`'s options. `client_file_reads` serves `fs/read_text_file` from
+/// tern instead of the agent's own reader; `client_capabilities` are the adapter's.
+pub fn antigravity_runtime_options(
+    auth_method: Option<&str>,
+    client_file_reads: bool,
+    client_capabilities: Option<&Value>,
+    version: &str,
+) -> AntigravityRuntimeOptions {
+    let mut capabilities = client_capabilities
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    // Advertising writes swaps the agent's diff edits for whole-file client_edit_file.
+    capabilities.insert(
+        "fs".to_owned(),
+        json!({ "readTextFile": client_file_reads, "writeTextFile": false }),
+    );
+    capabilities.insert("terminal".to_owned(), json!(false));
+    AntigravityRuntimeOptions {
+        auth_method_id: auth_method.unwrap_or("oauth-personal").to_owned(),
+        authenticate_eagerly: true,
+        resume_with_resume: true,
+        cancel_waits_for_prompt: true,
+        // The name `agy` knows the client by, as upstream sends it.
+        client_info: json!({ "name": "t3-code", "title": "T3 Code", "version": version }),
+        client_capabilities: Value::Object(capabilities),
+    }
+}
+
+/// `antigravityPermissionMode`: the session mode for a runtime mode.
+pub fn antigravity_permission_mode(runtime_mode: &str) -> Option<&'static str> {
+    match runtime_mode {
+        "full-access" => Some("yolo"),
+        "auto-accept-edits" => Some("auto_edit"),
+        "auto" => Some("auto"),
+        "approval-required" => Some("default"),
+        _ => None,
+    }
+}
+
+/// `antigravitySessionMode`: the agy CLI rejects `yolo` and `auto_edit`, and sessions without
+/// native Auto reject `auto`. Those stay in `default`, where it asks before acting and tern
+/// answers from the live runtime policy, so permission changes apply on the next turn without a
+/// restart.
+pub fn antigravity_session_mode(mode_id: &str, mode_state: Option<&AcpSessionModeState>) -> String {
+    let offers_auto =
+        mode_state.is_some_and(|state| state.available_modes.iter().any(|mode| mode.id == "auto"));
+    match mode_id {
+        "auto" if offers_auto => "auto",
+        "auto" | "yolo" | "auto_edit" => "default",
+        other => other,
+    }
+    .to_owned()
+}
+
+/// `antigravityRuntimeModeForSessionMode`: the runtime mode a session mode grants; the inverse of
+/// [`antigravity_permission_mode`].
+pub fn antigravity_runtime_mode_for_session_mode(mode_id: &str) -> Option<&'static str> {
+    match mode_id {
+        "yolo" => Some("full-access"),
+        "auto_edit" => Some("auto-accept-edits"),
+        "auto" => Some("auto"),
+        "default" => Some("approval-required"),
+        _ => None,
+    }
+}
+
+// Only calls that name T3's server: before agy 1.5.8 "Running <tool>" names no server, so another
+// MCP server's tool of the same name would pass.
+static T3_MCP_TITLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Run mcp_t3-code_([A-Za-z0-9_]+)\??$").expect("valid regex"));
+// call_mcp_tool is the one call whose rawInput names a server and tool; in every other call
+// rawInput is the tool's own arguments.
+static PROXIED_MCP_TITLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^MCP Tool ([A-Za-z0-9_]+)\??$").expect("valid regex"));
+
+/// `isAntigravityT3McpTool`.
+fn is_t3_tool(tool: &str, arguments: Option<&serde_json::Map<String, Value>>) -> bool {
+    if is_t3_mcp_tool(tool) || tool == TOOL_SEARCH {
+        return true;
+    }
+    if tool != TOOL_CALL {
+        return false;
+    }
+    let target = arguments
+        .and_then(|arguments| arguments.get("name"))
+        .and_then(Value::as_str)
+        .map_or("", js_trim);
+    !target.is_empty() && target != TOOL_CALL && target != TOOL_SEARCH && is_t3_mcp_tool(target)
+}
+
+/// `isAntigravityT3McpRequest`: a permission request for one of T3's own MCP tools, named by its
+/// server.
+fn is_t3_mcp_request(request: &Value) -> bool {
+    let tool_call = &request["toolCall"];
+    let title = tool_call["title"].as_str().map_or("", js_trim);
+    let raw_input = unknown_record(tool_call.get("rawInput"));
+    let field = |key: &str| raw_input.and_then(|input| input.get(key));
+    if let Some(captures) = PROXIED_MCP_TITLE.captures(title) {
+        let tool = &captures[1];
+        return field("ServerName").and_then(Value::as_str) == Some("t3-code")
+            && field("ToolName").and_then(Value::as_str) == Some(tool)
+            && is_t3_tool(tool, unknown_record(field("Arguments")));
+    }
+    if field("CommandLine").is_some_and(Value::is_string) {
+        return false;
+    }
+    T3_MCP_TITLE
+        .captures(title)
+        .is_some_and(|captures| is_t3_tool(&captures[1], raw_input))
+}
+
+/// `antigravityPermissionDisposition`. `request` is the permission request's params as sent.
+pub fn antigravity_permission_disposition(
+    policy: &AcpRuntimePolicy,
+    request: &Value,
+) -> AcpPermissionDisposition {
+    let disposition = acp_permission_disposition(policy, request);
+    if disposition == AcpPermissionDisposition::Deny {
+        return AcpPermissionDisposition::Deny;
+    }
+    let mode = policy.runtime_mode.as_str();
+    let never_asks = policy
+        .approval_policy
+        .as_ref()
+        .is_none_or(|approval| approval == "never");
+    // T3 authorizes its own MCP server, so Auto and Auto-accept edits run it unasked, as Claude
+    // does.
+    if matches!(mode, "auto" | "auto-accept-edits") && never_asks && is_t3_mcp_request(request) {
+        return AcpPermissionDisposition::Allow;
+    }
+    // agy's Auto has already reviewed what it sends; the user decides unless the sandbox forbids
+    // it.
+    if mode == "auto" {
+        AcpPermissionDisposition::Ask
+    } else {
+        disposition
+    }
+}
+
+/// The session's `model` select option.
+fn model_config(config_options: &[Value]) -> Option<&Value> {
+    config_options
+        .iter()
+        .find(|option| option["id"] == "model")
+        .filter(|option| option["type"] == "select")
+}
+
+/// `antigravityModelOptions`: the model choices, flattened out of their groups.
+pub fn antigravity_model_options(config_options: &[Value]) -> Vec<&Value> {
+    let Some(options) = model_config(config_options).and_then(|model| model["options"].as_array())
+    else {
+        return Vec::new();
+    };
+    options
+        .iter()
+        .flat_map(|entry| match entry.get("value") {
+            Some(_) => vec![entry],
+            None => entry["options"]
+                .as_array()
+                .map(|group| group.iter().collect())
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// `antigravityThinkingConfig`: runtime 1.4 reports thinking as its own option; 1.3 encoded it in
+/// the model id.
+pub fn antigravity_thinking_config(config_options: Option<&[Value]>) -> Option<&Value> {
+    config_options?
+        .iter()
+        .find(|option| option["category"] == "thought_level")
+        .filter(|option| option["type"] == "select")
+}
+
+/// `legacyAntigravityFamily`: runtime 1.4 lists `gemini-3.8-flash` where 1.3 listed
+/// `gemini-3.8-flash-high`. The agent still accepts the old ids, so they pass through; the
+/// current model may have no thinking option.
+fn legacy_family(config_options: &[Value], model: &str) -> Option<String> {
+    let mut families: Vec<&str> = antigravity_model_options(config_options)
+        .into_iter()
+        .filter_map(|option| option["value"].as_str())
+        .filter(|family| model.starts_with(&format!("{family}-")))
+        .collect();
+    families.sort_by_key(|family| std::cmp::Reverse(family.len()));
+    families.first().map(|family| (*family).to_owned())
+}
+
+fn offers(config_options: &[Value], model: &str) -> bool {
+    antigravity_model_options(config_options)
+        .iter()
+        .any(|option| option["value"] == model)
+}
+
+/// What [`antigravity_model_selection`] sends the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AntigravityModelSelection {
+    /// Nothing; the session runs the model it has, if it reports one.
+    Keep(Option<String>),
+    /// `setModel` with the model.
+    SetModel(String),
+    /// `setConfigOption("model", value, { allowUnlistedValue: true })` with a model id saved on
+    /// runtime 1.3, which then runs as `family`.
+    SetLegacy { value: String, family: String },
+}
+
+impl AntigravityModelSelection {
+    /// The model the session runs once it is applied.
+    pub fn model(&self) -> Option<&str> {
+        match self {
+            Self::Keep(current) => current.as_deref(),
+            Self::SetModel(model) => Some(model),
+            Self::SetLegacy { family, .. } => Some(family),
+        }
+    }
+}
+
+/// `applyAntigravityAcpModelSelection`'s decision, which the flavor carries out: never replace a
+/// saved selection with the default a cold resume returns. `model` is the selection's,
+/// `default_model` the manifest's.
+pub fn antigravity_model_selection(
+    config_options: &[Value],
+    model: Option<&str>,
+    default_model: Option<&str>,
+) -> Result<AntigravityModelSelection, AcpError> {
+    let current = model_config(config_options)
+        .and_then(|model| model["currentValue"].as_str())
+        .map(str::to_owned);
+    let explicit = model.filter(|model| !model.is_empty() && *model != ANTIGRAVITY_DEFAULT_MODEL);
+    // `resolveAntigravityModel`.
+    let resolved = match explicit {
+        Some(model) => Some(model.to_owned()),
+        None => default_model
+            .filter(|default| {
+                !default.is_empty()
+                    && (offers(config_options, default)
+                        || legacy_family(config_options, default).is_some())
+            })
+            .map(str::to_owned)
+            .or_else(|| current.clone()),
+    };
+    let Some(resolved) =
+        resolved.filter(|resolved| explicit.is_some() || Some(resolved) != current.as_ref())
+    else {
+        return Ok(AntigravityModelSelection::Keep(current));
+    };
+    if offers(config_options, &resolved) {
+        return Ok(AntigravityModelSelection::SetModel(resolved));
+    }
+    if let Some(family) = legacy_family(config_options, &resolved) {
+        return Ok(AntigravityModelSelection::SetLegacy {
+            value: resolved,
+            family,
+        });
+    }
+    Err(AcpError::invalid_params(format!(
+        "Antigravity model '{resolved}' is unavailable for this Google account. Select an \
+         available model."
+    )))
+}

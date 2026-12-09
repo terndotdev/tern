@@ -22,8 +22,43 @@ pub enum SessionEvent {
     },
     /// A provider offers to continue a thread on its own (`continuation.offer`).
     ContinuationOffer(Value),
+    /// An adapter in Rust offers to continue a thread, and keeps the offer's callbacks itself:
+    /// `request` is `ProviderContinuationRequest` without them.
+    GuardedContinuationOffer { request: Value, guard: OfferGuard },
     /// The adapter's runtime exited: every session it held ended with it.
     Exited { adapter: &'static str },
+}
+
+/// What a dispatch the server runs for a guarded offer returns: whether it went through.
+pub type Dispatch = futures_util::future::BoxFuture<'static, Result<(), String>>;
+
+/// `ProviderContinuationRequest`'s callbacks, which a Rust adapter keeps for an offer.
+pub trait ContinuationGuard: Send + Sync {
+    /// `clearIfCurrent`: the offer is dropped, so the adapter may offer again.
+    fn clear_if_current(&self);
+
+    /// `dispatchIfCurrent`: runs `dispatch` only while the offer is still the adapter's
+    /// current one; `None` when it did not run.
+    fn dispatch_if_current(
+        &self,
+        dispatch: Dispatch,
+    ) -> futures_util::future::BoxFuture<'static, Option<Result<(), String>>>;
+}
+
+/// A guarded offer's callbacks, as [`SessionEvent`] carries them.
+#[derive(Clone)]
+pub struct OfferGuard(pub std::sync::Arc<dyn ContinuationGuard>);
+
+impl std::fmt::Debug for OfferGuard {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("OfferGuard")
+    }
+}
+
+impl PartialEq for OfferGuard {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// Where an adapter sends what it reports.

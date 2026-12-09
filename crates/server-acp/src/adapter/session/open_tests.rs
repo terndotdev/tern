@@ -17,13 +17,16 @@ use crate::runtime::ClientHandler;
 use crate::testing::FakeAgent;
 
 /// A session whose runtimes run on FakeAgents, one per runtime it starts.
-fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeAgent>) {
+pub(super) fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeAgent>) {
     let host = Arc::new(AcpHost {
         instance: Arc::new(|_| None),
         environment: HashMap::new(),
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
+        attachments_dir: "/attachments".into(),
+        server_version: "0.0.0".into(),
+        antigravity: Arc::new(crate::antigravity::host::NoAntigravityHost),
     });
     let (sink, _events) = mpsc::channel(1024);
     let state = open::initial_state(&input);
@@ -34,7 +37,15 @@ fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeAgent>) {
         auth_method_id: None,
         custom_models: Vec::new(),
     };
-    let session = Session::new("local", input, instance, host, sink, state);
+    let session = Session::new(
+        "local",
+        input,
+        instance,
+        host,
+        sink,
+        state,
+        Arc::new(crate::adapter::flavor::Generic),
+    );
     let mut agents = Vec::new();
     for _ in 0..runtimes {
         let (agent, reader, writer) = FakeAgent::pipes();
@@ -44,7 +55,7 @@ fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeAgent>) {
     (session, agents)
 }
 
-fn input(initial_native_thread_id: Option<&str>) -> Value {
+pub(super) fn input(initial_native_thread_id: Option<&str>) -> Value {
     let mut input = json!({
         "providerSessionId": "ps1",
         "threadId": "t1",
@@ -130,6 +141,8 @@ async fn a_session_the_agent_cannot_load_starts_over() {
     let first = Handler {
         session: Arc::downgrade(&session),
         generation: 0,
+        updates: None,
+        update_permit: Default::default(),
     };
     first.terminated(AcpError::transport("gone")).await;
     assert!(!session.lock().runtime_restart_required);

@@ -67,6 +67,17 @@ impl PartialEq for OutputIdentity {
     }
 }
 
+impl OutputIdentity {
+    /// New tokens for both values, for a state whose data was copied: a copy is never the very
+    /// value another state holds, as a JavaScript copy is not.
+    pub fn fresh() -> Self {
+        Self {
+            content: Some(fresh_identity()),
+            raw_output: Some(fresh_identity()),
+        }
+    }
+}
+
 fn fresh_identity() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)

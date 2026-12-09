@@ -116,7 +116,7 @@ pub(crate) fn generic_local_instance(
 }
 
 /// `mergeProviderInstanceEnvironment`: the instance's variables with a value over `host`.
-fn merge_instance_environment(
+pub(crate) fn merge_instance_environment(
     environment: &Value,
     host: &HashMap<String, String>,
 ) -> HashMap<String, String> {
@@ -138,7 +138,7 @@ fn merge_instance_environment(
 }
 
 /// `expandHomePath`.
-fn expand_home_path(value: &str, home: &Path) -> String {
+pub(crate) fn expand_home_path(value: &str, home: &Path) -> String {
     if value == "~" {
         return home.display().to_string();
     }

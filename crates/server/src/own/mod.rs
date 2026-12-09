@@ -28,6 +28,7 @@
 pub use tern_server_assets as assets;
 pub use tern_server_auth::access;
 pub use tern_server_command_output as command_output;
+mod antigravity;
 mod config;
 pub use tern_server_store::db;
 pub mod devices;
@@ -42,6 +43,7 @@ pub use tern_server_projects as projects;
 pub mod providers;
 pub use tern_server_projection::reads;
 pub mod runtime;
+mod rust_adapters;
 pub use tern_server_scheduled as scheduled_tasks;
 #[cfg(test)]
 mod scheduled_tasks_tests;
@@ -104,12 +106,16 @@ pub struct Own {
     pub vcs: Arc<vcs::Vcs>,
     pub source_control: Arc<source_control::SourceControl>,
     pub providers: Arc<providers::Providers>,
+    /// The leases of the managed Antigravity agents tern runs (`antigravity`).
+    antigravity_leases: Arc<antigravity::Leases>,
     pub terminals: Arc<terminals::manager::TerminalManager>,
     pub ports: Arc<terminals::ports::PortDiscovery>,
     pub devices: Arc<devices::DeviceHub>,
     pub scheduled_tasks: Arc<scheduled_tasks::ScheduledTasks>,
     /// The stateless reads: host resources, browsing, file reads and search.
     pub file_reads: Arc<crate::reads::Reads>,
+    /// The `tern-server` program agents run for its subcommands, when it is not this process's.
+    server_program: OnceLock<PathBuf>,
     _lock: lock::OwnerLock,
 }
 
@@ -230,11 +236,13 @@ impl Own {
             vcs,
             source_control,
             providers: providers::Providers::new(),
+            antigravity_leases: Arc::default(),
             terminals,
             ports,
             devices: devices::DeviceHub::new(),
             scheduled_tasks,
             file_reads,
+            server_program: OnceLock::new(),
             _lock: lock,
         }))
     }
@@ -312,9 +320,24 @@ impl Own {
     /// Runs turns through a provider bridge started with `command`, which gets each settings
     /// change and is every provider instance's adapter (`tern-server-provider`'s registry). It starts now, as upstream loads its adapters when it starts, so the first turn
     /// does not wait for it.
+    /// Names the `tern-server` program agents run for its subcommands (`acp-mcp-bridge`), for a
+    /// server that runs inside another program, such as a test.
+    pub fn set_server_program(&self, program: PathBuf) {
+        let _ = self.server_program.set(program);
+    }
+
+    /// The `tern-server` program: the one set, else this process's.
+    pub(crate) fn server_program(&self) -> PathBuf {
+        self.server_program
+            .get()
+            .cloned()
+            .or_else(|| std::env::current_exe().ok())
+            .unwrap_or_else(|| PathBuf::from("tern-server"))
+    }
+
     pub fn attach_bridge(self: &Arc<Self>, command: bridge::Command) {
         let options = self.bridge_options(
-            command,
+            command.clone(),
             Arc::new(Requests {
                 own: Arc::downgrade(self),
             }),
@@ -339,16 +362,12 @@ impl Own {
                 }
             }
         });
-        // Every instance's adapter is the bridge's until a driver's Rust adapter takes its row.
+        // Every instance's adapter is the bridge's, but for the drivers that run on a Rust
+        // adapter (`rust_adapters`).
         let (sink, adapter_events) = tokio::sync::mpsc::channel(256);
         let adapter: Arc<dyn tern_server_provider::ProviderAdapter> =
-            tern_server_provider::BridgeAdapter::new(bridge.clone(), turn_events, sink);
-        let adapters = tern_server_provider::registry::BUILT_IN_DRIVERS
-            .into_iter()
-            .fold(
-                tern_server_provider::Registry::new(adapter.clone()),
-                |registry, driver| registry.route(driver, adapter.clone()),
-            );
+            tern_server_provider::BridgeAdapter::new(bridge.clone(), turn_events, sink.clone());
+        let adapters = rust_adapters::registry(self, &command, &bridge, adapter, sink);
         self.turns
             .attach(bridge.clone(), Arc::new(adapters), adapter_events);
         self.providers.attach(bridge.clone());
@@ -649,6 +668,12 @@ impl bridge::Handler for Requests {
                         .map_err(joined)?
                         .map(Value::from)
                         .map_err(|error| failed(error.to_string()))
+                }
+                // The provider registry's sign-in stops an Antigravity agent tern runs.
+                "antigravity.stopProcess" => {
+                    let lease = params["leaseId"].as_str().unwrap_or_default();
+                    own.antigravity_leases.stop(lease).await;
+                    Ok(Value::Null)
                 }
                 "providerSessions.release" => {
                     if let Some(id) = params["providerSessionId"].as_str() {

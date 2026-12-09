@@ -20,6 +20,19 @@ fn is_plan_mode_id(id: &str) -> bool {
     name == "plan" || name == "architect"
 }
 
+/// `isRuntimeModeAbove`: whether `mode` grants the agent more than `ceiling`; no ceiling allows
+/// every mode.
+fn is_runtime_mode_above(mode: &str, ceiling: Option<&str>) -> bool {
+    const RANK: [&str; 4] = [
+        "approval-required",
+        "auto-accept-edits",
+        "auto",
+        "full-access",
+    ];
+    let rank = |mode: &str| RANK.iter().position(|known| *known == mode);
+    ceiling.is_some_and(|ceiling| rank(mode) > rank(ceiling))
+}
+
 /// The values a select option offers, out of their groups.
 fn advertised_values(option: &Value) -> Vec<String> {
     flatten_select_choices(&option["options"])
@@ -84,7 +97,8 @@ impl Session {
     /// `validateModelSelection`.
     pub(crate) fn validate_model_selection(&self, selection: &Value) -> Result<(), Failure> {
         let model = selection["model"].as_str().unwrap_or_default();
-        if model.is_empty()
+        if self.flavor.applies_model_selection()
+            || model.is_empty()
             || model == "default"
             || model == "auto"
             || self
@@ -136,7 +150,13 @@ impl Session {
         self.validate_model_selection(selection)?;
         let requested = selection["model"].as_str().unwrap_or_default();
         let mut applied: Option<String> = None;
-        if !requested.is_empty() {
+        if self.flavor.applies_model_selection() {
+            applied = self
+                .flavor
+                .apply_model_selection(runtime.clone(), setup.clone(), selection.clone())
+                .await
+                .map_err(|error| rejected_model(requested, error))?;
+        } else if !requested.is_empty() {
             let is_custom = self.instance.custom_models.iter().any(|m| m == requested);
             let options = runtime.config_options();
             let model_option = find_model_config_option(Some(&options)).cloned();
@@ -183,18 +203,31 @@ impl Session {
             }
         }
         let options = runtime.config_options();
-        let ceiling = policy["maxRuntimeMode"].as_str();
+        // A picked mode applies only when the flavor places it within the bound: an unknown mode
+        // could be the agent's own skip-approval mode. Modes known to be permission levels are
+        // also bounded by the thread's runtime mode, so model options cannot widen it.
+        let runtime_mode = policy["runtimeMode"].as_str().unwrap_or("full-access");
+        let max_runtime_mode = policy["maxRuntimeMode"].as_str();
+        let ceiling = if !self.flavor.maps_session_modes()
+            || is_runtime_mode_above(runtime_mode, max_runtime_mode)
+        {
+            max_runtime_mode
+        } else {
+            Some(runtime_mode)
+        };
         let is_mode_choice = |id: &str| {
             id == ACP_SESSION_MODE_OPTION_ID
                 || options
                     .iter()
                     .any(|option| option["id"] == id && is_mode_option_category(option))
         };
-        // The generic flavor knows no mode's permission level, so under a ceiling below full
-        // access a mode choice is never applied.
-        let within_ceiling = |id: &str| match ceiling {
+        let within_ceiling = |id: &str, value: &Value| match ceiling {
             None | Some("full-access") => true,
-            Some(_) => !is_mode_choice(id),
+            Some(_) if !is_mode_choice(id) => true,
+            Some(_) => value
+                .as_str()
+                .and_then(|mode| self.flavor.runtime_mode_for_session_mode(mode))
+                .is_some_and(|granted| !is_runtime_mode_above(granted, ceiling)),
         };
         let selections: Vec<(String, Value)> = selection["options"]
             .as_array()
@@ -202,7 +235,7 @@ impl Session {
             .flatten()
             .filter_map(|option| {
                 let id = option["id"].as_str()?.to_owned();
-                if !within_ceiling(&id) {
+                if !within_ceiling(&id, &option["value"]) {
                     return None;
                 }
                 let value = if option["value"] == ACP_EMPTY_OPTION_VALUE {
@@ -247,6 +280,9 @@ impl Session {
                 }
                 Err(error) => return Err(error.into()),
             }
+        }
+        if let Some(mode) = self.flavor.session_mode_for_policy(policy) {
+            runtime.set_mode(&mode).await?;
         }
         if let (Some((_, Value::String(mode))), Some(mode_state)) =
             (&mode_selection, runtime.mode_state())
