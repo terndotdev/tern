@@ -128,6 +128,7 @@ A pull request's CI is the wall clock from its push to `check` passing. Jobs tha
 - Tests run with `cargo nextest`, which runs test binaries side by side.
 - Clippy and the tests of the client and of macOS run as separate jobs, and the harnesses across ten named domain groups, so no job waits for another's build. Each harness runner builds only the test targets of its group, while it restores upstream, and runs its group longest first, two at a time. `scripts/harness-groups.py` holds the group assignments and CI durations (`TAKES`); update it when a harness is added or grows so no group becomes a bottleneck.
 - The toolchain installs with the minimal profile (`rust-toolchain.toml`).
+- Debug info is set in `Cargo.toml`, not by CI: `[profile.dev]` keeps line tables for tern's own crates, so a panic still names the file and line of tern's frames, and `[profile.dev.package."*"]` drops debug info for dependencies. Full debug info was most of what test binaries took to link and what the cache took to restore. CI and local builds use the same profile, so do not set `CARGO_PROFILE_DEV_DEBUG` or other profile variables in a workflow or by hand: a different profile rebuilds the whole graph.
 
 ## Adding a check
 

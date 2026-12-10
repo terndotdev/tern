@@ -21,10 +21,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# No debug info: nothing reads it in CI, and it is most of what the test
-# binaries take to link and what the cache takes to restore.
-env:
-  CARGO_PROFILE_DEV_DEBUG: "0"
+# Debug info comes from `[profile.dev]` in Cargo.toml, as in local builds:
+# line tables for tern's crates and none for dependencies. Do not override it
+# here, or CI's builds stop matching the ones developers make.
 
 jobs:
   # Which jobs the change needs, from the paths it touches
