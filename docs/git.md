@@ -35,6 +35,15 @@ A feature larger than that becomes several pull requests, stacked, each on the l
 - Only the pull request whose base is `main` gets auto-merge or is merged. An upper pull request whose base is still the branch below it must not be merged or have auto-merge on: it would merge into that branch, fold the two into one large pull request, and give it a new head that needs a full `codex-review` again (#338 and #340). When the one below merges, GitHub retargets the next to `main`; then mark it ready and turn on its auto-merge.
 - New code that replaces old code can land dormant, behind an opt-in such as an environment variable the tests and harnesses set, so it is checked as it grows. A last, small pull request makes it the default and removes the old code.
 
+## Merging
+
+`main` takes a pull request through GitHub's merge queue, which runs CI on the pull request on top of `main` and every pull request queued ahead of it, and squashes it in only when that passes ([CI](ci.md#the-merge-queue)). Two pull requests that pass on their own but break `main` together no longer both land.
+
+- Turn on auto-merge with `gh pr merge --auto --squash --delete-branch` as before. With the queue, the strategy is the queue's (squash) and the flags change nothing: once `check` and `codex-review` pass on the head, GitHub adds the pull request to the queue, and the queue merges it a few minutes later, after CI passes on its entry. The branch on GitHub is deleted when it merges; a local branch or worktree stays until you clean it up.
+- `gh pr merge` without `--auto` on a pull request whose checks already passed adds it to the queue at once. Either way, the command returns before the merge, so wait for the pull request to show as merged, not for the command, before rebasing what sits above it.
+- A pull request that fails in the queue leaves it, and its timeline says why. Fix it, push, and run `gh pr merge --auto` again if auto-merge is off.
+- A queued pull request still counts as open, so a stack's upper pull request is retargeted to `main` only once the queue has merged the one below.
+
 ## Opening and updating a pull request
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md#flow) for the pull request, push, and review flow.
