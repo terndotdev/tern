@@ -41,8 +41,8 @@ fn script(owner: &str, mode: Mode) -> String {
         json!(mode.name()),
         json!(HUB_VERSION),
         json!(AGENT_VERSION),
-        json!(include_str!("hub-output.cjs")),
-        include_str!("bootstrap.cjs"),
+        json!(include_str!("ssh/hub-output.cjs")),
+        include_str!("ssh/bootstrap.cjs"),
     )
 }
 

@@ -461,7 +461,7 @@ fn write_launcher(dir: &Path, node: &Path, entry: &Path, args: &[OsString]) -> i
         json!(node),
         json!(entry),
         json!(args),
-        include_str!("launcher.mjs")
+        include_str!("agent/launcher.mjs")
     );
     private_write(&launcher, source.as_bytes())?;
     let launcher = utf8(&launcher)?;
