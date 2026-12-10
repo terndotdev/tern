@@ -390,7 +390,6 @@ impl Own {
         let adapters = rust_adapters::registry(self, &command, started, adapter, sink);
         self.turns
             .attach(bridge.clone(), Arc::new(adapters), adapter_events);
-        self.source_control.attach(bridge.clone());
         self.follow_settings(bridge.clone());
         tokio::spawn(async move {
             if let Err(error) = bridge.client().await {

@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-vcs"
-description = "tern-server's Git: a folder's refs, status and checkout as upstream answers them, the git runner, and the source control providers in the bridge"
+description = "tern-server's Git: a folder's refs, status and checkout as upstream answers them, the git runner, and the GitHub source control client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -30,7 +30,6 @@ rustix = { version = "1", features = ["fs"] }
 thiserror.workspace = true
 serde_json.workspace = true
 tempfile = "3"
-tern-server-bridge.workspace = true
 tern-server-files.workspace = true
 tern-server-projection.workspace = true
 tern-server-provider.workspace = true

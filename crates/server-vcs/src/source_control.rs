@@ -1,4 +1,5 @@
-//! Native GitHub reads and writes. The bridge resolves hosted secret references.
+//! Native GitHub reads and writes, with the token the settings, the environment or the GitHub
+//! CLI holds for each host.
 
 pub mod github;
 mod links;
@@ -12,25 +13,17 @@ mod repository;
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::runtime::Handle;
-
-use tern_server_bridge::{self as bridge, BridgeError};
 
 #[derive(Default)]
 pub struct SourceControl {
-    bridge: OnceLock<Arc<bridge::Bridge>>,
     github: OnceLock<(Arc<repository::Reads>, Handle)>,
 }
 
 impl SourceControl {
     pub fn new() -> Arc<Self> {
         Arc::default()
-    }
-
-    /// Asks `bridge` from now on. Call it on the runtime the bridge runs on.
-    pub fn attach(&self, bridge: Arc<bridge::Bridge>) {
-        let _ = self.bridge.set(bridge);
     }
 
     /// Install GitHub reads using the runtime that owns their connections.
@@ -49,24 +42,7 @@ impl SourceControl {
                 github::load_roots(None)?,
                 hyper_util::client::proxy::matcher::Matcher::from_env(),
             );
-            let source_control = Arc::downgrade(self);
-            let credentials = github::Credentials::from_environment().with_settings(
-                settings,
-                Arc::new(move |host| {
-                    let source_control = source_control.clone();
-                    Box::pin(async move {
-                        let source_control = source_control.upgrade()?;
-                        let reply = source_control
-                            .request(
-                                "settings.resolveGitHubToken",
-                                json!({"host": host.as_str()}),
-                            )
-                            .await?
-                            .ok()?;
-                        reply.as_str().map(str::to_owned)
-                    })
-                }),
-            );
+            let credentials = github::Credentials::from_environment().with_settings(settings);
             self.enable_github(github::Client::new(http, credentials));
         }
         Ok(())
@@ -83,7 +59,7 @@ impl SourceControl {
     }
 
     /// VCS status and identity enrichment already run off the async runtime.
-    /// Submit the GitHub work to the runtime as with the bridge asks below.
+    /// Submit the GitHub work to the runtime that owns its connections.
     fn github_blocking<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
         &self,
         run: impl FnOnce(Arc<repository::Reads>) -> F,
@@ -95,10 +71,6 @@ impl SourceControl {
             let _ = send.send(task.await);
         });
         wait.recv().ok()
-    }
-
-    async fn request(&self, method: &str, params: Value) -> Option<Result<Value, BridgeError>> {
-        Some(self.bridge.get()?.request(method, params).await)
     }
 
     pub(crate) async fn github_checks(
@@ -143,8 +115,8 @@ impl SourceControl {
 /// Why a pull request read failed, as upstream's `PullRequestService` failed it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ReadFailure {
-    /// `PullRequestUnavailableError` or `PullRequestOperationError`; empty when the bridge or its
-    /// transport failed instead.
+    /// `PullRequestUnavailableError` or `PullRequestOperationError`; empty when the read failed
+    /// otherwise.
     pub tag: String,
     /// `PullRequestOperationError`'s `not-found`, or `PullRequestUnavailableError`'s reason.
     pub reason: Option<String>,

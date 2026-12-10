@@ -78,6 +78,9 @@ pub enum Error {
     CredentialLookup(Host),
     #[error("GitHub CLI credential lookup timed out for {0}")]
     CredentialTimeout(Host),
+    /// A token the settings name in a secret provider could not be read.
+    #[error("{0}")]
+    SecretUnresolved(String),
     #[error("could not load GitHub TLS roots")]
     TlsRoots,
     #[error("no trusted TLS roots for the GitHub API")]
