@@ -174,6 +174,15 @@ impl AuthService {
             .await
     }
 
+    /// `provider.auth.complete`: `{instanceId, flowId, callbackUrl}`, the redirect the person
+    /// pasted.
+    pub async fn complete(&self, input: &Value, owner: &str) -> Result<Value, SetupError> {
+        let instance_id = input["instanceId"].as_str().unwrap_or_default();
+        self.flow(instance_id, "complete")?
+            .complete(owner, input)
+            .await
+    }
+
     /// `provider.auth.cancel`: `{instanceId, flowId}`.
     pub async fn cancel(&self, input: &Value, owner: &str) -> Result<Value, SetupError> {
         let instance_id = input["instanceId"].as_str().unwrap_or_default();

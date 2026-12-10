@@ -25,6 +25,8 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// What answers a question the flow asked the person, with their answer.
 pub type Respond = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<(), SetupError>> + Send + Sync>;
+/// Takes the redirect URL the person pasted into a browser interaction that accepts one.
+pub type Complete = Arc<dyn Fn(String) -> BoxFuture<'static, Result<(), SetupError>> + Send + Sync>;
 /// Stops something a sign-in change must not leave running.
 pub type Stop = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 /// Stops the registry's sessions of the instance (and of instances sharing its sign-in).
@@ -84,6 +86,7 @@ struct Flow {
     owner: String,
     expires_at: i64,
     respond: Option<Respond>,
+    complete: Option<Complete>,
     task: Option<tokio::task::AbortHandle>,
     response: Option<tokio::task::AbortHandle>,
 }
@@ -133,6 +136,15 @@ impl FlowContext {
     /// Shows `interaction` (`ProviderAuthInteraction`) to the flow's owner; `respond` takes the
     /// answer to it.
     pub fn set_interaction(&self, interaction: Value, respond: Option<Respond>) {
+        self.show(interaction, respond, None);
+    }
+
+    /// Shows a browser `interaction` that accepts a pasted redirect, which `complete` takes.
+    pub fn set_browser_interaction(&self, interaction: Value, complete: Complete) {
+        self.show(interaction, None, Some(complete));
+    }
+
+    fn show(&self, interaction: Value, respond: Option<Respond>, complete: Option<Complete>) {
         let Some(flow) = self.flow.upgrade() else {
             return;
         };
@@ -145,6 +157,7 @@ impl FlowContext {
             return;
         };
         active.respond = respond;
+        active.complete = complete;
         let url = match interaction["type"].as_str() {
             Some("browser" | "deviceCode") => interaction["url"].clone(),
             _ => Value::Null,
@@ -172,6 +185,7 @@ impl FlowContext {
             .filter(|active| active.id == self.flow_id)
         {
             active.respond = None;
+            active.complete = None;
         }
         flow.publish_flow(
             &self.flow_id,
@@ -379,6 +393,7 @@ impl AuthFlow {
                     owner: owner.clone(),
                     expires_at,
                     respond: None,
+                    complete: None,
                     task: None,
                     response: None,
                 });
@@ -403,7 +418,7 @@ impl AuthFlow {
     }
 
     /// The active flow of `owner` with `id`, unexpired.
-    fn require_flow(&self, owner: &str, id: &str) -> Result<(), SetupError> {
+    fn require_flow(&self, owner: &str, id: &str, operation: &str) -> Result<(), SetupError> {
         let inner = lock(&self.inner);
         let live = inner.operation == Operation::Auth
             && inner.active.as_ref().is_some_and(|active| {
@@ -413,10 +428,44 @@ impl AuthFlow {
             Ok(())
         } else {
             Err(self.error(
-                "respond",
+                operation,
                 "This sign-in is no longer active in this client.",
             ))
         }
+    }
+
+    /// Finishes `owner`'s flow with the redirect URL they pasted (`{flowId, callbackUrl}`), for a
+    /// browser that could not reach the server's callback.
+    pub fn complete<'a>(
+        &'a self,
+        owner: &'a str,
+        input: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, SetupError>> {
+        Box::pin(async move {
+            let complete = {
+                let _locked = self.lock.lock().await;
+                let flow_id = input["flowId"].as_str().unwrap_or_default();
+                self.require_flow(owner, flow_id, "complete")?;
+                let state = self.current();
+                let interaction = &state["interaction"];
+                lock(&self.inner)
+                    .active
+                    .as_ref()
+                    .and_then(|active| active.complete.clone())
+                    .filter(|_| {
+                        state["phase"] == "waiting"
+                            && interaction["type"] == "browser"
+                            && interaction["acceptsCallback"] == true
+                    })
+            };
+            let Some(complete) = complete else {
+                return Err(self.error("complete", "This sign-in does not accept a redirect URL."));
+            };
+            // Without the lock: delivering the redirect may wait, and a cancel must not.
+            let url = input["callbackUrl"].as_str().unwrap_or_default().trim();
+            complete(url.to_owned()).await?;
+            Ok(self.current())
+        })
     }
 
     /// Answers the question the flow asked (`{flowId, interactionId, response}`).
@@ -429,7 +478,7 @@ impl AuthFlow {
             let flow_id = input["flowId"].as_str().unwrap_or_default();
             let (callback, done) = {
                 let _locked = self.lock.lock().await;
-                self.require_flow(owner, flow_id)?;
+                self.require_flow(owner, flow_id, "respond")?;
                 let interaction = self.current()["interaction"].clone();
                 let mut inner = lock(&self.inner);
                 let Some(active) = inner.active.as_mut() else {
@@ -481,7 +530,7 @@ impl AuthFlow {
         Box::pin(async move {
             let flow = {
                 let _locked = self.lock.lock().await;
-                self.require_flow(owner, flow_id)?;
+                self.require_flow(owner, flow_id, "respond")?;
                 self.publish_flow(
                     flow_id,
                     json!({

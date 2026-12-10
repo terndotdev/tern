@@ -7,6 +7,7 @@
 //! ask of it, through [`CodexInstance`]: an existing launch, a managed launch and its release,
 //! the usage a session reads, a folder's skills, and a text generation's launch.
 
+mod auth;
 pub mod catalog;
 mod existing;
 mod hooks;
@@ -22,16 +23,18 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tern_server_codex::provider::chatgpt::{Failure, Renew, Store};
+use tern_server_codex::provider::chatgpt::Failure;
 use tern_server_codex::provider::helper::Helper;
 use tern_server_codex::provider::install::Installs;
 use tern_server_codex::provider::launch::{self, Existing as Resolved};
 use tern_server_codex::provider::managed::{Access, EnvironmentId, ManagedRuntime};
+use tern_server_codex::provider::oauth::{ChatGptAuth, Endpoints};
 use tern_server_codex::provider::settings::{HomeLayout, Settings};
 use tern_server_codex::provider::status::Identity;
 use tern_server_codex::{ExistingSpawn, ManagedSpawn, managed_token};
 use tern_server_provider::instance_environment::merge_instance_environment;
 
+use crate::auth::AuthFlow;
 use crate::driver::{CreateInput, Driver, Host, Instance, Metadata};
 use crate::snapshot::ManagedSnapshot;
 use crate::usage_limits::Report;
@@ -48,9 +51,12 @@ pub struct Services {
     pub environment_id: EnvironmentId,
     /// Where an account's ChatGPT catalog is read (`chatgpt::MODELS_URL`).
     pub models_url: String,
-    /// Renews a due ChatGPT connection (`access` steps 6 to 10).
-    pub renew: Renew,
+    /// Where ChatGPT sign-in is asked: OpenAI's, unless a test points it at a fake issuer.
+    pub oauth: Endpoints,
 }
+
+/// Stops the managed app-servers of an instance (`CodexAdapter::stop_managed_instance`).
+pub type StopProcesses = Arc<dyn Fn(String) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// What every Codex instance shares: the installs, the token broker and the managed instances
 /// the broker hands tokens for.
@@ -63,6 +69,8 @@ pub(crate) struct Shared {
     managed: Mutex<HashMap<String, Weak<managed::Managed>>>,
     /// The instance each session lease's launch belongs to.
     lease_owners: Mutex<HashMap<String, String>>,
+    /// What a sign-in change stops, once the server gave it.
+    stop_processes: OnceLock<StopProcesses>,
 }
 
 impl Shared {
@@ -85,10 +93,6 @@ impl Shared {
             .get()
             .cloned()
             .expect("set at the first create")
-    }
-
-    fn renew(&self) -> Renew {
-        self.services.renew.clone()
     }
 
     /// Sets up what needs the registry's host, once.
@@ -187,6 +191,7 @@ impl CodexDriver {
                 runtime: OnceLock::new(),
                 managed: Mutex::default(),
                 lease_owners: Mutex::default(),
+                stop_processes: OnceLock::new(),
             }),
         })
     }
@@ -194,6 +199,12 @@ impl CodexDriver {
     /// The installs managed instances run, once an instance was built.
     pub fn installs(&self) -> Option<Arc<Installs>> {
         self.shared.installs.get().cloned()
+    }
+
+    /// Gives what stops a managed instance's app-servers when its sign-in changes, so no
+    /// process keeps running on the old ChatGPT connection.
+    pub fn stop_managed_processes_with(&self, stop: StopProcesses) {
+        let _ = self.shared.stop_processes.set(stop);
     }
 }
 
@@ -402,6 +413,13 @@ impl Instance for CodexInstance {
         &self.snapshot
     }
 
+    fn auth(&self) -> Option<Arc<AuthFlow>> {
+        match &self.kind {
+            Kind::Managed(managed) => Some(managed.flow.clone()),
+            Kind::Existing(_) => None,
+        }
+    }
+
     fn invalidate_caches(&self) -> BoxFuture<'static, ()> {
         match &self.kind {
             Kind::Existing(existing) => {
@@ -413,9 +431,12 @@ impl Instance for CodexInstance {
     }
 
     fn close(&self) {
-        if let Kind::Existing(existing) = &self.kind {
-            let existing = existing.clone();
-            tokio::spawn(async move { existing.helper.invalidate_all().await });
+        match &self.kind {
+            Kind::Existing(existing) => {
+                let existing = existing.clone();
+                tokio::spawn(async move { existing.helper.invalidate_all().await });
+            }
+            Kind::Managed(managed) => managed.flow.close(),
         }
     }
 
@@ -469,9 +490,19 @@ impl Driver for CodexDriver {
                     &home_dir,
                     &cwd,
                 );
-                let store = Store::new(
+                let oauth = ChatGptAuth::new(
                     tern_server_store::secrets::dir(&host.state_dir),
                     &input.instance_id,
+                    shared.services.oauth.clone(),
+                    shared.services.environment_id.clone(),
+                );
+                let flow = AuthFlow::new(
+                    &input.instance_id,
+                    auth::binding(&input.instance_id),
+                    Arc::new(auth::ChatGptAuthenticator {
+                        instance_id: input.instance_id.clone(),
+                        oauth: oauth.clone(),
+                    }),
                 );
                 let managed = Arc::new(managed::Managed {
                     id: input.instance_id.clone(),
@@ -480,7 +511,8 @@ impl Driver for CodexDriver {
                     settings,
                     environment,
                     layout,
-                    store,
+                    oauth,
+                    flow: flow.clone(),
                     shared: shared.clone(),
                     leases: Default::default(),
                 });
@@ -494,6 +526,7 @@ impl Driver for CodexDriver {
                     Arc::new(ManagedCheck(managed.clone())),
                     host,
                 );
+                refresh_on_sign_in(&flow, &snapshot);
                 return Ok(Arc::new(CodexInstance {
                     snapshot,
                     kind: Kind::Managed(managed),
@@ -521,6 +554,52 @@ impl Driver for CodexDriver {
             }) as Arc<dyn Instance>)
         })
     }
+}
+
+/// `CodexManagedProvider`'s subscription: the row is checked again each time a sign-in, a
+/// sign-out or a removal ends, once the flow admits work again.
+fn refresh_on_sign_in(flow: &Arc<AuthFlow>, snapshot: &Arc<ManagedSnapshot>) {
+    use futures_util::StreamExt;
+    let mut states = flow.subscribe("managed-codex-snapshot");
+    let (flow, snapshot) = (Arc::downgrade(flow), Arc::downgrade(snapshot));
+    // A state that only lists the methods again changed nothing the row shows.
+    let shown = |mut state: Value| {
+        if let Some(state) = state.as_object_mut() {
+            state.remove("methods");
+        }
+        state
+    };
+    tokio::spawn(async move {
+        // The first state is the current one, which the snapshot's own first check covers.
+        let Some(first) = states.next().await else {
+            return;
+        };
+        let mut last = shown(first);
+        while let Some(state) = states.next().await {
+            let state = shown(state);
+            let ended = matches!(
+                state["phase"].as_str(),
+                Some("idle" | "succeeded" | "failed" | "cancelled")
+            );
+            if !ended || state == last {
+                last = state;
+                continue;
+            }
+            last = state;
+            for _ in 0..100 {
+                match flow.upgrade() {
+                    Some(flow) if flow.is_changing() => {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    _ => break,
+                }
+            }
+            let Some(snapshot) = snapshot.upgrade() else {
+                return;
+            };
+            snapshot.refresh().await;
+        }
+    });
 }
 
 /// The checks of a managed instance: no usage of its own, and no catalog of the manifest's.

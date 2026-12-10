@@ -186,37 +186,67 @@ impl Store {
         Ok(self.saved().await?.active().cloned())
     }
 
-    /// Saves `saved`, or deletes the secret when nothing is left.
+    /// Saves `saved`.
     pub async fn write(&self, saved: &Saved) -> Result<(), Failure> {
+        let failed = || Failure::new("save", "Could not save the ChatGPT connection.");
         let (dir, name) = (self.secrets_dir.clone(), self.name.clone());
-        let bytes = (!saved.sessions.is_empty())
-            .then(|| serde_json::to_vec(saved))
-            .transpose()
-            .map_err(|_| Failure::new("write", "Could not save the ChatGPT connection."))?;
-        tokio::task::spawn_blocking(move || match bytes {
-            Some(bytes) => secrets::set(&dir, &name, &bytes),
-            None => secrets::remove(&dir, &name),
+        let bytes = serde_json::to_vec(saved).map_err(|_| failed())?;
+        tokio::task::spawn_blocking(move || secrets::set(&dir, &name, &bytes))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(failed)
+    }
+
+    /// `save`: `record` in place of its client's, made the active one when `activate`.
+    pub async fn save(&self, record: Record, activate: bool) -> Result<(), Failure> {
+        let saved = self.saved().await?;
+        let active_client_id = if activate {
+            Some(record.client_id.clone())
+        } else {
+            saved.active_client_id
+        };
+        let mut sessions: Vec<Record> = saved
+            .sessions
+            .into_iter()
+            .filter(|session| session.client_id != record.client_id)
+            .collect();
+        sessions.push(record);
+        self.write(&Saved {
+            active_client_id,
+            sessions,
         })
         .await
-        .ok()
-        .and_then(Result::ok)
-        .ok_or_else(|| Failure::new("write", "Could not save the ChatGPT connection."))
     }
 
-    /// Replaces the saved record of `record`'s client.
-    pub async fn replace(&self, record: Record) -> Result<(), Failure> {
-        let mut saved = self.saved().await?;
-        match saved
+    /// `clearTokens`: the active connection forgotten; the secret goes once none is left.
+    pub async fn clear_active(&self) -> Result<(), Failure> {
+        let saved = self.saved().await?;
+        let sessions: Vec<Record> = saved
             .sessions
-            .iter_mut()
-            .find(|session| session.client_id == record.client_id)
-        {
-            Some(session) => *session = record,
-            None => saved.sessions.push(record),
+            .into_iter()
+            .filter(|session| Some(&session.client_id) != saved.active_client_id.as_ref())
+            .collect();
+        if !sessions.is_empty() {
+            return self
+                .write(&Saved {
+                    active_client_id: None,
+                    sessions,
+                })
+                .await;
         }
-        self.write(&saved).await
+        let (dir, name) = (self.secrets_dir.clone(), self.name.clone());
+        tokio::task::spawn_blocking(move || secrets::remove(&dir, &name))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| {
+                Failure::new(
+                    "disconnect",
+                    "Could not clear the ChatGPT connection. Try again.",
+                )
+            })
     }
-
     /// `access`: the active connection with a token good for at least a minute, renewed with
     /// `renew` when due. `expected` is the profile a launch was made for, which must not have
     /// changed meanwhile.
@@ -323,7 +353,7 @@ mod tests {
             Box::pin(async move {
                 record.access_token = token.into();
                 record.expires_at = now_ms() + 3_600_000.0;
-                store.replace(record).await
+                store.save(record, true).await
             })
         })
     }
@@ -392,7 +422,7 @@ mod tests {
 
         let mut waiting = record("oaiapp_a", -1.0, REQUIRED_SCOPE);
         waiting.earliest_refresh_at = Some(now_ms() + 60_000.0);
-        store.replace(waiting).await.unwrap();
+        store.save(waiting, true).await.unwrap();
         assert_eq!(
             store.access(None, &failing()).await.unwrap_err().detail,
             "ChatGPT cannot renew this connection yet. Try again shortly."

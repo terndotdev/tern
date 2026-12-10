@@ -204,3 +204,89 @@ async fn signing_out_stops_the_sign_in_running_and_says_so() {
     assert_eq!(pasted.logouts.load(Ordering::SeqCst), 1);
     assert!(!flow.is_changing());
 }
+
+/// A provider whose browser sign-in lands on a callback, or takes the redirect pasted instead.
+struct Redirected;
+
+impl Authenticator for Redirected {
+    fn methods(&self) -> BoxFuture<'static, Result<Vec<Value>, SetupError>> {
+        Box::pin(async { Ok(vec![json!({ "id": "browser", "label": "Browser" })]) })
+    }
+
+    fn authenticate(
+        &self,
+        _method: String,
+        flow: FlowContext,
+    ) -> BoxFuture<'static, Result<(), SetupError>> {
+        Box::pin(async move {
+            let (pasted, redirected) = oneshot::channel::<String>();
+            let pasted = Mutex::new(Some(pasted));
+            flow.set_browser_interaction(
+                json!({ "id": "browser", "type": "browser", "url": "https://example.test",
+                        "requiresConsent": false, "acceptsCallback": true }),
+                Arc::new(move |url: String| {
+                    let taken = if url.starts_with("http://127.0.0.1/") {
+                        let _ = lock(&pasted).take().map(|pasted| pasted.send(url));
+                        Ok(())
+                    } else {
+                        Err(SetupError::new("codex", "complete", "Not this sign-in."))
+                    };
+                    Box::pin(async move { taken })
+                }),
+            );
+            redirected.await.map(|_| ()).map_err(|_| {
+                SetupError::new("codex", "callback", "The sign-in could not be completed.")
+            })
+        })
+    }
+
+    fn logout(&self) -> BoxFuture<'static, Result<Option<String>, SetupError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+#[tokio::test]
+async fn a_pasted_redirect_finishes_only_a_browser_sign_in_that_takes_one() {
+    let binding = Binding {
+        owner: "t3".into(),
+        key: "codex".into(),
+    };
+    let flow = AuthFlow::with_timeout("codex", binding, Arc::new(Redirected), DEFAULT_TIMEOUT);
+    let started = flow.start("alice", no_sessions(), None).await.unwrap();
+    settle().await;
+    let paste = |url: &str| json!({ "flowId": started["flowId"], "callbackUrl": url });
+    let refused = flow
+        .complete("bob", &paste("http://127.0.0.1/auth/callback?code=1"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.detail,
+        "This sign-in is no longer active in this client."
+    );
+    let wrong = flow
+        .complete("alice", &paste("https://elsewhere.test/"))
+        .await
+        .unwrap_err();
+    assert_eq!(wrong.detail, "Not this sign-in.");
+    flow.complete("alice", &paste("  http://127.0.0.1/auth/callback?code=1  "))
+        .await
+        .unwrap();
+    settle().await;
+    assert_eq!(flow.current()["phase"], "succeeded");
+
+    // A sign-in that shows a code to paste takes no redirect.
+    let (flow, _, waiting) = self::flow(DEFAULT_TIMEOUT);
+    let started = flow.start("alice", no_sessions(), None).await.unwrap();
+    waiting.await.unwrap();
+    let refused = flow
+        .complete(
+            "alice",
+            &json!({ "flowId": started["flowId"], "callbackUrl": "http://127.0.0.1/" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.detail,
+        "This sign-in does not accept a redirect URL."
+    );
+}

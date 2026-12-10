@@ -10,6 +10,7 @@
 //!   login's usage limits and whether its quota is in play.
 //! - Managed instances: [`install`] picks the Codex they run, [`chatgpt`] keeps their ChatGPT
 //!   connection, and [`managed`] prepares their processes with tern's token broker.
+//!   [`oauth`] signs in to ChatGPT.
 
 pub mod chatgpt;
 pub mod helper;
@@ -18,6 +19,7 @@ pub mod install;
 pub mod launch;
 pub mod managed;
 pub mod models;
+pub mod oauth;
 pub mod probe;
 pub mod settings;
 pub mod status;

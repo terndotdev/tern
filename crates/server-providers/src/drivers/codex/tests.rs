@@ -99,9 +99,11 @@ impl Fixture {
             program: self.root.join("tern-server"),
             environment_id: Arc::new(|| Ok("fixture-environment".to_owned())),
             models_url: models_url.to_owned(),
-            renew: Arc::new(|_, _| {
-                Box::pin(async { Err(Failure::new("refresh", "no renewal in tests")) })
-            }),
+            // Nothing listens there: no test reaches OpenAI's sign-in.
+            oauth: Endpoints {
+                discovery_url: Some("http://127.0.0.1:1/.well-known/openid-configuration".into()),
+                resource: "https://api.openai.com/v1".into(),
+            },
         })
     }
 
@@ -456,5 +458,41 @@ async fn a_managed_check_lists_the_accounts_chatgpt_catalog() {
     assert_eq!(
         codex.prepare_existing().await.unwrap_err(),
         "This Codex instance is managed."
+    );
+}
+
+#[tokio::test]
+async fn a_sign_in_change_stops_the_managed_app_servers() {
+    let fixture = Fixture::new();
+    signed_in(&fixture);
+    // Without a refresh token there is nothing to revoke, so the sign-out stays on this Mac.
+    fixture.save(
+        "work",
+        Record {
+            refresh_token: None,
+            ..record(REQUIRED_SCOPE)
+        },
+    );
+    let driver = fixture.driver("http://127.0.0.1:1/v1/models");
+    let stopped = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = stopped.clone();
+    driver.stop_managed_processes_with(Arc::new(move |id| {
+        seen.lock().unwrap().push(id);
+        Box::pin(async {})
+    }));
+    let instance = fixture
+        .create(&driver, "work", json!({ "setupMode": "managed" }))
+        .await;
+    let codex = codex_instance(&instance).unwrap();
+    codex.prepare_managed("codex-1").await.unwrap();
+    assert!(stopped.lock().unwrap().is_empty());
+
+    let flow = instance.auth().unwrap();
+    let state = flow.logout(Box::pin(async { Ok(()) })).await.unwrap();
+    assert_eq!(state["message"], "Signed out.");
+    assert_eq!(*stopped.lock().unwrap(), ["work"]);
+    assert_eq!(
+        codex.prepare_managed("codex-2").await.unwrap_err(),
+        "Sign in with ChatGPT to use managed Codex."
     );
 }
