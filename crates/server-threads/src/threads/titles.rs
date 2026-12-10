@@ -362,12 +362,7 @@ impl Threads {
             Prepared::Generate(input) => {
                 let settings = self.turns.settings();
                 let generation = self.text_generation.clone();
-                Some(
-                    generation
-                        .thread_title(self.turns.as_ref(), &settings, &input)
-                        .await
-                        .into(),
-                )
+                Some(generation.thread_title(&settings, &input).await.into())
             }
         };
         let db = self.db.clone();

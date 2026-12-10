@@ -14,6 +14,7 @@
 //! - [`background`]: when background checks run, from the clients' activity leases.
 //! - [`instances`]: which instances the settings ask for.
 //! - [`order`]: the order names and providers are listed in.
+//! - [`text_generation`]: which instance writes a text, and what runs it.
 //!
 //! `tern-server` runs it in own mode (`own/providers.rs`); the provider bridge keeps no registry.
 
@@ -30,6 +31,7 @@ pub mod registry;
 pub mod snapshot;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod text_generation;
 pub mod usage_limits;
 
 pub use driver::{CreateInput, Driver, Host, Instance, Metadata};

@@ -127,6 +127,31 @@ impl Client {
         self.request(host, Api::Rest(path), Method::GET, None).await
     }
 
+    /// A GET whose answer may be at most `max_bytes` long.
+    pub async fn get_limited(
+        &self,
+        host: &Host,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<Response, Error> {
+        if !path.starts_with('/') || path.starts_with("//") {
+            return Err(Error::InvalidRequest);
+        }
+        let url = host.uri(Api::Rest(path))?;
+        let authorized = self.authorize(host).await?;
+        authorized
+            .http
+            .send(
+                url,
+                Method::GET,
+                authorized.authorization.clone(),
+                None,
+                max_bytes,
+            )
+            .await?
+            .checked(host, false)
+    }
+
     pub(super) async fn post(
         &self,
         host: &Host,
@@ -210,7 +235,13 @@ impl Authorized<'_> {
         graphql: bool,
     ) -> Result<Response, Error> {
         self.http
-            .send(url, method, self.authorization.clone(), body)
+            .send(
+                url,
+                method,
+                self.authorization.clone(),
+                body,
+                http::MAX_RESPONSE_BYTES,
+            )
             .await?
             .checked(self.host, graphql)
     }

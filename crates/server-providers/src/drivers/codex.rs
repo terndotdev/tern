@@ -304,7 +304,7 @@ impl CodexInstance {
         }
     }
 
-    /// `textGeneration.prepare` for Codex: the launch of a text generation for `selection`
+    /// The launch of a text generation for `selection`
     /// (`{instanceId, model, options?}`), with the model the row lists for it.
     pub fn text_generation(
         &self,

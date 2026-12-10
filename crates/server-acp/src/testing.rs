@@ -1,18 +1,23 @@
-//! A scripted agent on in-memory pipes, for the client's tests.
+//! A scripted agent on in-memory pipes, for the client's tests and, behind the `testing`
+//! feature, other crates'.
+
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::sync::mpsc;
 
+use crate::runtime::{AcpRuntime, ClientHandler, Options, RuntimeEvent};
+
 /// The agent's end of the pipes: the lines tern wrote, and a way to write lines back.
-pub(crate) struct FakeAgent {
+pub struct FakeAgent {
     lines: mpsc::UnboundedReceiver<Value>,
     writer: DuplexStream,
 }
 
 impl FakeAgent {
     /// The agent, with the end tern reads and the end tern writes.
-    pub(crate) fn pipes() -> (Self, DuplexStream, DuplexStream) {
+    pub fn pipes() -> (Self, DuplexStream, DuplexStream) {
         let (tern_out, agent_in) = tokio::io::duplex(1 << 16);
         let (agent_out, tern_in) = tokio::io::duplex(1 << 16);
         let (sender, lines) = mpsc::unbounded_channel();
@@ -33,28 +38,28 @@ impl FakeAgent {
     }
 
     /// The next line tern wrote.
-    pub(crate) async fn next(&mut self) -> Value {
+    pub async fn next(&mut self) -> Value {
         self.lines.recv().await.expect("a line from tern")
     }
 
     /// A line tern already wrote, if any.
-    pub(crate) fn try_next(&mut self) -> Option<Value> {
+    pub fn try_next(&mut self) -> Option<Value> {
         self.lines.try_recv().ok()
     }
 
     /// The next line, which must be a request or notification of `method`.
-    pub(crate) async fn expect(&mut self, method: &str) -> Value {
+    pub async fn expect(&mut self, method: &str) -> Value {
         let line = self.next().await;
         assert_eq!(line["method"], method, "tern wrote {line}");
         line
     }
 
-    pub(crate) async fn send(&mut self, message: Value) {
+    pub async fn send(&mut self, message: Value) {
         self.send_line(&message.to_string()).await;
     }
 
     /// Writes `line` as it is, with a newline.
-    pub(crate) async fn send_line(&mut self, line: &str) {
+    pub async fn send_line(&mut self, line: &str) {
         self.writer
             .write_all(format!("{line}\n").as_bytes())
             .await
@@ -62,13 +67,13 @@ impl FakeAgent {
     }
 
     /// Answers `request` with `result`.
-    pub(crate) async fn answer(&mut self, request: &Value, result: Value) {
+    pub async fn answer(&mut self, request: &Value, result: Value) {
         self.send(json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }))
             .await;
     }
 
     /// Fails `request` with a JSON-RPC error.
-    pub(crate) async fn fail(&mut self, request: &Value, code: i64, message: &str) {
+    pub async fn fail(&mut self, request: &Value, code: i64, message: &str) {
         self.send(json!({
             "jsonrpc": "2.0",
             "id": request["id"],
@@ -78,7 +83,7 @@ impl FakeAgent {
     }
 
     /// A `session/update` of `session_id`.
-    pub(crate) async fn update(&mut self, session_id: &str, update: Value) {
+    pub async fn update(&mut self, session_id: &str, update: Value) {
         self.send(json!({
             "jsonrpc": "2.0",
             "method": "session/update",
@@ -86,4 +91,14 @@ impl FakeAgent {
         }))
         .await;
     }
+}
+
+/// A runtime with `options` and `handler` on a scripted agent's pipes.
+pub fn runtime(
+    options: Options,
+    handler: Arc<dyn ClientHandler>,
+) -> (AcpRuntime, mpsc::UnboundedReceiver<RuntimeEvent>, FakeAgent) {
+    let (agent, reader, writer) = FakeAgent::pipes();
+    let (runtime, events) = AcpRuntime::connect(options, handler, None, reader, writer);
+    (runtime, events, agent)
 }

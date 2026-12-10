@@ -20,6 +20,7 @@
 //! - [`sessions`]: the spawn and version check the ACP adapter asks for, under leases.
 //! - [`signin`]: a managed instance's sign-in and sign-out.
 //! - [`usage`], [`limits`]: usage limits through `agy usage --json`.
+//! - `text`: text generation in a throwaway session that may only answer.
 
 pub(crate) mod catalog;
 pub(crate) mod installation;
@@ -31,6 +32,7 @@ pub(crate) mod sessions;
 pub(crate) mod settings;
 pub(crate) mod signin;
 pub(crate) mod status;
+mod text;
 pub(crate) mod usage;
 
 use std::any::Any;
@@ -634,6 +636,11 @@ impl Check for CoreCheck {
         let core = self.0.clone();
         Box::pin(async move { limits::read(&core).await })
     }
+}
+
+/// The live Antigravity instance `instance` is, when it is one.
+pub fn antigravity_instance(instance: &Arc<dyn Instance>) -> Option<&AntigravityInstance> {
+    instance.as_any().downcast_ref::<AntigravityInstance>()
 }
 
 /// A live Antigravity instance.

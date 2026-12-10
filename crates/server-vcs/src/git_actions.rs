@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server_files::{node, wire};
-use tern_server_text_generation::{Bridge, TextGeneration};
+use tern_server_text_generation::TextGeneration;
 use tern_server_wire::Answer;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -88,7 +88,6 @@ impl<'a> Request<'a> {
 
 pub struct Writer<'a> {
     pub text: &'a TextGeneration,
-    pub bridge: &'a dyn Bridge,
     pub settings: &'a Value,
     pub project_id: Option<&'a str>,
     pub pull_context: &'a Value,

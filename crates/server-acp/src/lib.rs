@@ -31,5 +31,5 @@ pub mod runtime;
 pub mod session_config;
 pub mod stderr;
 
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;

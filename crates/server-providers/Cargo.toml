@@ -33,6 +33,7 @@ tern-server-claude.workspace = true
 tern-server-codex.workspace = true
 tern-server-provider.workspace = true
 tern-server-store.workspace = true
+tern-server-text-generation.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "process", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
@@ -45,6 +46,7 @@ rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 tempfile = "3"
+tern-server-acp = { workspace = true, features = ["testing"] }
 tern-server-claude = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 

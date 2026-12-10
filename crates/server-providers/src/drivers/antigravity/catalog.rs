@@ -15,7 +15,7 @@ use tern_server_acp::antigravity::native::session_files::remove_session_files;
 use tern_server_acp::antigravity::setup::{NoClient, SetupLaunch, setup_runtime_options};
 use tern_server_acp::antigravity::{antigravity_model_options, antigravity_thinking_config};
 use tern_server_acp::rpc::AcpError;
-use tern_server_acp::runtime::{AcpRuntime, RuntimeEvent, StartResult};
+use tern_server_acp::runtime::{AcpRuntime, ClientHandler, RuntimeEvent, StartResult};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::sessions::{Failure, Prepared};
@@ -66,7 +66,7 @@ pub(crate) struct Disposable {
 /// What closing a [`Disposable`] stops and removes.
 struct Leftovers {
     cwd: tempfile::TempDir,
-    /// A managed profile, whose conversation of this folder is removed after.
+    /// The profile whose conversation of this folder is removed after.
     profile: Option<std::path::PathBuf>,
     session_id: Option<String>,
     /// The installation lease, released only once the agent is stopped.
@@ -111,6 +111,18 @@ impl Disposable {
         }
     }
 
+    /// The folder the agent runs in, until the runtime closes.
+    pub(crate) fn cwd(&self) -> Option<&std::path::Path> {
+        self.leftovers
+            .as_ref()
+            .map(|leftovers| leftovers.cwd.path())
+    }
+
+    /// Stops the agent, leaving its conversation and folder for [`Disposable::close`].
+    pub(crate) async fn stop_agent(&self) {
+        self.runtime.close().await;
+    }
+
     /// Stops the agent, then removes its conversation and folder.
     pub(crate) async fn close(mut self) {
         if let Some(leftovers) = self.leftovers.take() {
@@ -131,31 +143,51 @@ impl Drop for Disposable {
     }
 }
 
+/// What a throwaway runtime is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// A model refresh, a sign-in, a sign-out or a version check.
+    Setup,
+    /// A text generation (`AntigravityTextGeneration.ts`), whose conversation is removed after in
+    /// either mode.
+    Text,
+}
+
 /// `makeDisposableRuntime`: agy in a new temporary folder, managed or the user's own. A sign-in
 /// gives a `sink` for the link agy prints.
 pub(crate) async fn disposable(
     core: &Arc<Core>,
     sink: Option<AuthorizationUrlSink>,
 ) -> Result<Disposable, Failure> {
+    disposable_with(core, sink, Purpose::Setup, Arc::new(NoClient)).await
+}
+
+/// [`disposable`] for `purpose`, with `handler` answering what the agent asks.
+pub(crate) async fn disposable_with(
+    core: &Arc<Core>,
+    sink: Option<AuthorizationUrlSink>,
+    purpose: Purpose,
+    handler: Arc<dyn ClientHandler>,
+) -> Result<Disposable, Failure> {
     let managed = core.managed();
-    let prefix = if managed {
-        "t3-antigravity-setup-"
-    } else {
-        "tern-agy-local-"
+    let (prefix, detail) = match purpose {
+        Purpose::Text => (
+            "t3-antigravity-text-",
+            "Antigravity text generation failed.",
+        ),
+        Purpose::Setup if managed => (
+            "t3-antigravity-setup-",
+            "Could not create an Antigravity setup workspace.",
+        ),
+        Purpose::Setup => (
+            "tern-agy-local-",
+            "Could not create a temporary workspace for agy.",
+        ),
     };
     let cwd = tempfile::Builder::new()
         .prefix(prefix)
         .tempdir()
-        .map_err(|_| {
-            Failure::setup(
-                "start",
-                if managed {
-                    "Could not create an Antigravity setup workspace."
-                } else {
-                    "Could not create a temporary workspace for agy."
-                },
-            )
-        })?;
+        .map_err(|_| Failure::setup("start", detail))?;
     let refused = Arc::new(std::sync::Mutex::new(None));
     let settings = &core.settings;
     let (launch, prepared) = if managed {
@@ -211,14 +243,18 @@ pub(crate) async fn disposable(
             )
         }));
     }
-    let (runtime, events) = AcpRuntime::spawn(options, Arc::new(NoClient)).map_err(Failure::Acp)?;
+    let (runtime, events) = AcpRuntime::spawn(options, handler).map_err(Failure::Acp)?;
+    let profile = match purpose {
+        Purpose::Text => Some(core.profile_directory().to_path_buf()),
+        Purpose::Setup => managed.then(|| settings.profile.clone()),
+    };
     Ok(Disposable {
         runtime,
         events: Some(events),
         refused,
         leftovers: Some(Leftovers {
             cwd,
-            profile: managed.then(|| settings.profile.clone()),
+            profile,
             session_id: None,
             prepared,
         }),

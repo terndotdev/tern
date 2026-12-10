@@ -1,30 +1,41 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
-use tern_server_text_generation::Bridge;
+use tern_server_text_generation::{Error, Operation, Routed, Router};
 use tern_server_wire::Answer;
 
 use super::{GitActions, TextGeneration, Writer, wire};
 
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A router that finds no writer.
 struct Reject;
 
-impl Bridge for Reject {
-    fn prepare(
-        &self,
-        _: Value,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + '_>> {
-        Box::pin(async {
-            Ok(json!({
-                "exit": "failure",
-                "error": {
-                    "_tag": "TextGenerationError",
-                    "operation": "generateCommitMessage",
-                    "detail": "writer refused",
-                },
-            }))
-        })
+impl Router for Reject {
+    fn route<'a>(
+        &'a self,
+        operation: Operation,
+        _: &'a Value,
+    ) -> BoxFuture<'a, Result<Routed, Error>> {
+        Box::pin(async move { Err(Error::Generation(operation.error("writer refused"))) })
     }
+
+    fn prepare<'a>(
+        &'a self,
+        operation: Operation,
+        _: &'a Value,
+    ) -> BoxFuture<'a, Result<Routed, Error>> {
+        self.route(operation, &Value::Null)
+    }
+}
+
+/// Text generation that every request fails in.
+fn text(cwd: &str) -> TextGeneration {
+    let text = TextGeneration::new(cwd);
+    text.route_with(Arc::new(Reject));
+    text
 }
 
 async fn git(actions: &GitActions, cwd: &str, args: &[&str]) -> String {
@@ -65,8 +76,7 @@ async fn generation_failure_preserves_the_index() {
         .run(
             &json!({"action": "commit", "actionId": "a", "cwd": cwd}),
             Writer {
-                text: &TextGeneration::new(cwd),
-                bridge: &Reject,
+                text: &text(cwd),
                 settings: &json!({}),
                 project_id: None,
                 pull_context: &Value::Null,
@@ -102,7 +112,7 @@ async fn unresolved_merge_markers_are_never_staged() {
 
     let result = actions.run(
         &json!({"action": "commit", "actionId": "a", "cwd": cwd, "commitMessage": "Merge topic"}),
-        Writer { text: &TextGeneration::new(cwd), bridge: &Reject, settings: &json!({}), project_id: None, pull_context: &Value::Null },
+        Writer { text: &text(cwd), settings: &json!({}), project_id: None, pull_context: &Value::Null },
         &crate::source_control::SourceControl::default(),
         |_| {},
     ).await;
@@ -144,7 +154,7 @@ async fn pushing_publishes_a_branch_and_keeps_tracking_on_a_separate_push_remote
     .await;
     git(&actions, cwd, &["commit", "--allow-empty", "-m", "topic"]).await;
     let source_control = crate::source_control::SourceControl::default();
-    let text = TextGeneration::new(cwd);
+    let text = text(cwd);
     let push = || async {
         let mut items = Vec::new();
         let answer = actions
@@ -152,7 +162,6 @@ async fn pushing_publishes_a_branch_and_keeps_tracking_on_a_separate_push_remote
                 &json!({"action": "push", "actionId": "push-topic", "cwd": cwd}),
                 Writer {
                     text: &text,
-                    bridge: &Reject,
                     settings: &Value::Null,
                     project_id: None,
                     pull_context: &Value::Null,

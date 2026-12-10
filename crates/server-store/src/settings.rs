@@ -620,6 +620,16 @@ pub fn text_generation_selection_enabled(
         // `enabled` decodes to true when the file leaves it out.
         return generator["enabled"] != false;
     }
+    project_provider_instance_enabled(settings, project_id, instance_id)
+}
+
+/// `resolveProjectProviderInstanceEnabled`: whether provider instance `instance_id` is on, for
+/// a project when `project_id` names one.
+pub fn project_provider_instance_enabled(
+    settings: &Value,
+    project_id: Option<&str>,
+    instance_id: &str,
+) -> bool {
     let project_override = project_id.and_then(|project| {
         settings["projectSettingsOverrides"][project]["providerInstances"][instance_id]["enabled"]
             .as_bool()
@@ -636,6 +646,63 @@ pub fn text_generation_selection_enabled(
     }
 }
 
+/// `fallbackTextGenerationModelSelection`: the first selection `is_enabled(instance, driver,
+/// model)` takes, over every driver's default instance and then the configured instances, each
+/// with its driver's text generation model; the thread default's custom model comes first on its
+/// own instance.
+pub fn fallback_text_generation_selection(
+    provider_instances: &Value,
+    default_selection: &Value,
+    is_enabled: &dyn Fn(&str, &str, &str) -> bool,
+) -> Option<Value> {
+    let table = text_generation_table();
+    let instances = provider_instances.as_object().cloned().unwrap_or_default();
+    let candidates = table
+        .fallback_drivers
+        .iter()
+        .map(|driver| (driver.clone(), driver.clone()))
+        .chain(instances.iter().filter_map(|(id, instance)| {
+            let driver = instance["driver"].as_str()?;
+            table
+                .fallback_drivers
+                .iter()
+                .any(|fallback| fallback == driver)
+                .then(|| (id.clone(), driver.to_owned()))
+        }));
+    for (instance_id, driver) in candidates {
+        let custom = default_selection["instanceId"] == instance_id.as_str()
+            && instances
+                .get(&instance_id)
+                .and_then(|instance| instance["config"]["customModels"].as_array())
+                .is_some_and(|models| {
+                    models.iter().any(|model| {
+                        let slug = model.as_str().or_else(|| model["slug"].as_str());
+                        slug.map(str::trim).filter(|slug| !slug.is_empty())
+                            == default_selection["model"].as_str()
+                    })
+                });
+        let driver_default = json!({
+            "instanceId": instance_id,
+            "model": table.default_models.get(&driver).cloned().unwrap_or(Value::Null),
+        });
+        let selections = if custom {
+            vec![default_selection.clone(), driver_default]
+        } else {
+            vec![driver_default]
+        };
+        for selection in selections {
+            if is_enabled(
+                &instance_id,
+                &driver,
+                selection["model"].as_str().unwrap_or_default(),
+            ) {
+                return Some(selection);
+            }
+        }
+    }
+    None
+}
+
 /// `resolveTextGenerationProvider`, which upstream applies to every settings value it hands
 /// out: a selection whose provider is off gives way to the first provider that is on
 /// (`fallbackTextGenerationModelSelection`), and stays when none is.
@@ -645,10 +712,7 @@ fn resolve_text_generation(settings: &mut Value) {
     let Some(selected) = selection["instanceId"].as_str() else {
         return;
     };
-    let instances = settings["providerInstances"]
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
+    let instances = settings["providerInstances"].clone();
     let selected_enabled = match settings["textGenerators"].get(selected) {
         // `enabled` decodes to true when the file leaves it out.
         Some(generator) => generator["enabled"] != false,
@@ -663,47 +727,14 @@ fn resolve_text_generation(settings: &mut Value) {
     if selected_enabled {
         return;
     }
-    let thread_default = settings["defaultModelSelection"].clone();
-    let candidates = table
-        .fallback_drivers
-        .iter()
-        .map(|driver| (driver.clone(), driver.clone()))
-        .chain(instances.iter().filter_map(|(id, instance)| {
-            let driver = instance["driver"].as_str()?;
-            table
-                .fallback_drivers
-                .iter()
-                .any(|fallback| fallback == driver)
-                .then(|| (id.clone(), driver.to_owned()))
-        }));
-    for (instance_id, driver) in candidates {
-        let enabled = match instances.get(&instance_id) {
-            Some(instance) => instance_enabled(instance),
-            None => instance_enabled(&json!({ "driver": driver, "config": {} })),
-        };
-        if !enabled {
-            continue;
-        }
-        let custom = thread_default["instanceId"] == instance_id.as_str()
-            && instances
-                .get(&instance_id)
-                .and_then(|instance| instance["config"]["customModels"].as_array())
-                .is_some_and(|models| {
-                    models.iter().any(|model| {
-                        let slug = model.as_str().or_else(|| model["slug"].as_str());
-                        slug.map(str::trim).filter(|slug| !slug.is_empty())
-                            == thread_default["model"].as_str()
-                    })
-                });
-        settings["textGenerationModelSelection"] = if custom {
-            thread_default
-        } else {
-            json!({
-                "instanceId": instance_id,
-                "model": table.default_models.get(&driver).cloned().unwrap_or(Value::Null),
-            })
-        };
-        return;
+    let enabled = |instance_id: &str, driver: &str, _model: &str| match instances.get(instance_id) {
+        Some(instance) => instance_enabled(instance),
+        None => instance_enabled(&json!({ "driver": driver, "config": {} })),
+    };
+    if let Some(fallback) =
+        fallback_text_generation_selection(&instances, &settings["defaultModelSelection"], &enabled)
+    {
+        settings["textGenerationModelSelection"] = fallback;
     }
 }
 
