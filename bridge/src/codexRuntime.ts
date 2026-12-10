@@ -1,15 +1,24 @@
 // The managed installer, sign-in, and private token helper share the registry's
 // credentials. Prepare the launch without returning credentials or starting Codex.
 import { CodexSettings, ProviderInstanceId } from "@t3tools/contracts";
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Path from "effect/Path";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 
+import { resolveCodexAppServerArgs } from "#upstream/apps/server/src/provider/CodexProvider.ts";
+import { resolveCodexLaunchArgs } from "#upstream/apps/server/src/provider/codexLaunchArgs.ts";
+import {
+  codexHomeLaunchArgs,
+  materializeCodexShadowHome,
+  resolveCodexHomeLayout,
+} from "#upstream/apps/server/src/provider/Drivers/CodexHomeLayout.ts";
 import { makeCodexChatGptAuth } from "#upstream/apps/server/src/provider/CodexChatGptAuth.ts";
 import * as CodexInstallation from "#upstream/apps/server/src/provider/CodexInstallation.ts";
-import { makeCodexManagedRuntime } from "#upstream/apps/server/src/provider/CodexManagedRuntime.ts";
-import { codexAppServerArgs } from "#upstream/apps/server/src/provider/codexLaunchArgs.ts";
 import { deriveProviderInstanceConfigMap } from "#upstream/apps/server/src/provider/ProviderInstanceRegistryHydration.ts";
 import * as Settings from "#upstream/apps/server/src/serverSettings.ts";
 
@@ -24,23 +33,64 @@ export const releaseManagedRuntime = (leaseId: unknown) =>
     return scope === undefined ? Effect.void : Scope.close(scope, Exit.void);
   });
 
-const managedInstance = (input: unknown) =>
+const codexInstance = (input: unknown) =>
   Effect.gen(function* () {
     const instanceId = yield* Schema.decodeUnknownEffect(ProviderInstanceId)(input);
     const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const instance = yield* registry.getInstance(instanceId);
     const settings = yield* Settings.ServerSettingsService;
     const config = deriveProviderInstanceConfigMap(yield* settings.getSettings)[instanceId];
-    if (instance?.driverKind !== "codex" || config?.driver !== "codex" || !instance.auth?.withAccess) {
-      return yield* Effect.fail(new RpcError(ErrorCode.invalidParams, "No managed Codex instance matches the request."));
+    if (instance?.driverKind !== "codex" || config?.driver !== "codex") {
+      return yield* Effect.fail(new RpcError(ErrorCode.invalidParams, "No Codex instance matches the request."));
     }
     const decoded = yield* Schema.decodeUnknownEffect(CodexSettings)(config.config ?? {});
-    if (decoded.setupMode !== "managed") {
+    return { instanceId, instance, config, decoded };
+  });
+
+const managedInstance = (input: unknown) =>
+  Effect.gen(function* () {
+    const { instanceId, instance, decoded } = yield* codexInstance(input);
+    if (decoded.setupMode !== "managed" || !instance.auth?.withAccess) {
       return yield* Effect.fail(new RpcError(ErrorCode.invalidParams, "This Codex instance is not managed."));
     }
 
     return { instanceId, auth: instance.auth, config: decoded };
   });
+
+// Resolve the existing installation with the same home layout and argument
+// rules the provider uses for its probes. Rust starts and owns the process.
+export const prepareExistingLaunch = (fields: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    const { config, decoded } = yield* codexInstance(fields.instanceId);
+    if (decoded.setupMode === "managed") {
+      return yield* Effect.fail(new RpcError(ErrorCode.invalidParams, "This Codex instance is managed."));
+    }
+    const environment = yield* mergeProviderInstanceEnvironment(
+      config.environment ?? [],
+      yield* HostProcess.Environment,
+    );
+    const layout = yield* resolveCodexHomeLayout({
+      ...decoded,
+      homePath: decoded.homePath.trim() ? decoded.homePath : environment.CODEX_HOME ?? "",
+    });
+    yield* materializeCodexShadowHome(layout);
+    const home = layout.effectiveHomePath;
+    const command = expandHomePath(decoded.binaryPath, yield* HostProcess.HomeDirectory) || "codex";
+    const args = yield* resolveCodexAppServerArgs({
+      binaryPath: command,
+      homePath: home,
+      launchArgs: resolveCodexLaunchArgs(
+        codexHomeLaunchArgs(yield* Path.Path, layout, decoded.launchArgs),
+        environment,
+      ),
+      cwd: yield* HostProcess.WorkingDirectory,
+      environment,
+    });
+    return { command, args, home };
+  }).pipe(Effect.mapError(() => new RpcError(
+    ErrorCode.failed,
+    "Could not prepare the configured Codex installation. Check its provider settings.",
+  )));
 
 export const renewManagedToken = (fields: Record<string, unknown>) =>
   Effect.gen(function* () {
@@ -58,43 +108,28 @@ export const renewManagedToken = (fields: Record<string, unknown>) =>
     "Could not renew the managed ChatGPT connection. Reconnect in tern.",
   )));
 
-const prepare = (input: unknown, native: boolean) =>
+const prepare = (input: unknown) =>
   Effect.gen(function* () {
-    const { instanceId, auth: controller, config: decoded } = yield* managedInstance(input);
-    if (native) {
-      const installation = yield* CodexInstallation.CodexInstallation;
-      const auth = yield* makeCodexChatGptAuth({ instanceId });
-      return yield* controller.withAccess!(
-        Effect.gen(function* () {
-          const executable = yield* installation.acquire();
-          const profileKey = yield* auth.profileKey(yield* auth.access);
-          return {
-            command: executable.executablePath,
-            version: executable.version,
-            source: executable.source,
-            profileKey,
-            homePath: decoded.homePath,
-            shadowHomePath: decoded.shadowHomePath,
-          };
-        }),
-      );
-    }
-
-    const runtime = yield* makeCodexManagedRuntime({
-      instanceId,
-      enabled: true,
-      environment: {},
-      config: decoded,
-    });
-    const effective = yield* controller.withAccess!(runtime.resolve);
-    return {
-      command: effective.config.binaryPath,
-      args: codexAppServerArgs(effective.config.launchArgs),
-      home: effective.config.homePath,
-    };
+    const { instanceId, auth: controller, config } = yield* managedInstance(input);
+    const installation = yield* CodexInstallation.CodexInstallation;
+    const auth = yield* makeCodexChatGptAuth({ instanceId });
+    return yield* controller.withAccess!(
+      Effect.gen(function* () {
+        const executable = yield* installation.acquire();
+        const profileKey = yield* auth.profileKey(yield* auth.access);
+        return {
+          command: executable.executablePath,
+          version: executable.version,
+          source: executable.source,
+          profileKey,
+          homePath: config.homePath,
+          shadowHomePath: config.shadowHomePath,
+        };
+      }),
+    );
   });
 
-export const prepareManagedRuntime = (fields: Record<string, unknown>, native = false) =>
+export const prepareManagedLaunch = (fields: Record<string, unknown>) =>
   Effect.gen(function* () {
     const leaseId = fields.leaseId;
     if (typeof leaseId !== "string" || !/^codex-[1-9][0-9]*$/u.test(leaseId) || leases.has(leaseId)) {
@@ -106,7 +141,7 @@ export const prepareManagedRuntime = (fields: Record<string, unknown>, native = 
       Scope.addFinalizer(scope, Effect.sync(() => {
         if (leases.get(leaseId) === scope) leases.delete(leaseId);
       })),
-      () => prepare(fields.instanceId, native).pipe(
+      () => prepare(fields.instanceId).pipe(
         Effect.provideService(Scope.Scope, scope),
         Effect.flatMap((result) =>
           leases.get(leaseId) === scope

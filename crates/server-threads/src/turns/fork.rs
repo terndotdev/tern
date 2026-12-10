@@ -669,7 +669,7 @@ fn covered_ordinals(runs: &[Record], items: &[Record]) -> (i64, i64) {
 
 impl super::Turns {
     /// Prepares the handoff a fork's first message carries; `None` when the message resolves no
-    /// fork. The opt-in Rust Codex adapter can also make a native fork.
+    /// fork. The Rust Codex adapter can also make a native fork.
     pub async fn prepare_fork(
         &self,
         thread_id: &str,

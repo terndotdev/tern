@@ -1,4 +1,4 @@
-//! Route opt-in Codex sessions to an app-server shared by the provider instance.
+//! Route Codex sessions to an app-server shared by the provider instance.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -19,6 +19,7 @@ use crate::{Error, Event, Session};
 mod capabilities;
 mod history;
 mod mcp_sign_in;
+mod prompt;
 mod requests;
 mod runtime;
 mod thread_config;
@@ -27,17 +28,28 @@ const NAME: &str = "codex";
 
 type Instance = Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;
 type Environment = HashMap<String, String>;
+pub type PrepareExisting = Arc<dyn Fn(&str) -> Answer<ExistingSpawn> + Send + Sync>;
 pub type PrepareManaged = Arc<dyn Fn(&str, &str) -> Answer<ManagedSpawn> + Send + Sync>;
 pub type ReleaseManaged = Arc<dyn Fn(String) + Send + Sync>;
+type ResolveAttachment = Arc<dyn Fn(&Value) -> Option<String> + Send + Sync>;
 type PublishAccount = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 pub struct CodexHost {
     pub instance: Instance,
     pub environment: Environment,
     pub version: String,
+    pub prepare_existing: PrepareExisting,
+    pub resolve_attachment: ResolveAttachment,
     pub prepare_managed: PrepareManaged,
     pub release_managed: ReleaseManaged,
     pub publish_account: PublishAccount,
+}
+
+#[derive(Deserialize)]
+pub struct ExistingSpawn {
+    pub command: String,
+    pub args: Vec<String>,
+    pub home: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -235,7 +247,10 @@ impl Adapter {
             process,
             opened,
             self.sink.clone(),
-            thread_config,
+            runtime::Inputs {
+                thread_config,
+                resolve_attachment: self.host.resolve_attachment.clone(),
+            },
         ))
     }
 
@@ -251,19 +266,27 @@ impl Adapter {
         let instance = (self.host.instance)(id).unwrap_or_default();
         let config = &instance["config"];
         let managed = config["setupMode"] == "managed";
-        let environment = &self.host.environment;
         let lease = managed.then(|| ManagedLease::new(self.host.release_managed.clone()));
-        let (binary, args, home) = if let Some(lease) = &lease {
-            (self.host.prepare_managed)(id, &lease.id)
+        let (binary, args, home, environment) = if let Some(lease) = &lease {
+            let (binary, args, home) = (self.host.prepare_managed)(id, &lease.id)
                 .await?
-                .into_command()?
+                .into_command()?;
+            (binary, args, home, self.host.environment.clone())
         } else {
-            let binary = configured_path(&config["binaryPath"], environment)?
-                .unwrap_or_else(|| "codex".to_owned());
-            let home = configured_path(&config["homePath"], environment)?;
-            (binary, vec!["app-server".to_owned()], home)
+            let launch = (self.host.prepare_existing)(id).await?;
+            let environment =
+                tern_server_provider::instance_environment::merge_instance_environment(
+                    &instance["environment"],
+                    &self.host.environment,
+                );
+            if launch.command.is_empty()
+                || launch.args.first().is_none_or(|arg| arg != "app-server")
+            {
+                return Err(failure("Codex returned an invalid launch configuration."));
+            }
+            (launch.command, launch.args, launch.home, environment)
         };
-        let command = spawn_command(&binary, &args, home.as_deref(), environment, cwd, managed)?;
+        let command = spawn_command(&binary, &args, home.as_deref(), &environment, cwd, managed)?;
         let (session, _, mut incoming) = Session::open_with_guard(
             command,
             lease.map(|lease| Box::new(lease) as Box<dyn Send>),
@@ -436,6 +459,7 @@ fn spawn_command(
         .args(args)
         .current_dir(cwd)
         .env_clear()
+        .env("CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "tern")
         .envs(environment);
     if managed {
         for key in [
@@ -458,32 +482,6 @@ fn spawn_command(
     Ok(command)
 }
 
-fn configured_path(
-    value: &Value,
-    environment: &Environment,
-) -> Result<Option<String>, AdapterError> {
-    let Some(path) = value
-        .as_str()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-    else {
-        return Ok(None);
-    };
-    if let Some(relative) = path.strip_prefix("~/") {
-        let home = environment
-            .get("HOME")
-            .filter(|home| Path::new(home).is_absolute())
-            .ok_or_else(|| failure("The Codex path requires an absolute home directory."))?;
-        return Ok(Some(
-            Path::new(home)
-                .join(relative)
-                .to_string_lossy()
-                .into_owned(),
-        ));
-    }
-    Ok(Some(path.to_owned()))
-}
-
 fn required<'a>(input: &'a Value, key: &str) -> Result<&'a str, AdapterError> {
     input[key]
         .as_str()
@@ -501,16 +499,59 @@ fn unsupported(message: &str) -> AdapterError {
 
 fn native_error(error: Error) -> AdapterError {
     // The app-server can echo local configuration, URLs and credentials in its error data.
-    if matches!(error, Error::Closed) {
-        AdapterError::Closed
-    } else {
-        failure(&error.to_string())
+    match error {
+        Error::Closed => AdapterError::Closed,
+        Error::Timeout(_) => AdapterError::Failed(RpcError {
+            code: RpcError::FAILED,
+            message: error.to_string(),
+            data: Some(json!({ "outcomeUnknown": true })),
+        }),
+        _ => failure(&error.to_string()),
     }
+}
+
+/// A writer conflict must leave the existing native thread available for retry.
+fn resume_error(error: Error, source: &Value) -> AdapterError {
+    if let Error::Rpc(reply) = &error
+        && reply.code == -32600
+        && reply.message.contains("already has an active writer")
+    {
+        let detail = "This conversation is open in another Codex client, such as the Codex app, the Codex CLI, or an IDE extension. Codex lets one client write to a conversation at a time. Quit that client, then send your message again.";
+        return tern_server_provider::adapter_error::Tagged::new(
+            tern_server_provider::error::THREAD_IN_USE,
+            detail.to_owned(),
+            json!({ "driver": NAME, "providerThreadId": source["id"], "detail": detail }),
+            None,
+        )
+        .into_adapter_error();
+    }
+    native_error(error)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_errors_preserve_recovery_guards_without_echoing_native_data() {
+        let timeout = resume_error(Error::Timeout("thread/resume".into()), &Value::Null);
+        assert_eq!(timeout.data(), Some(&json!({ "outcomeUnknown": true })));
+
+        let conflict = resume_error(
+            Error::Rpc(RpcError::new(
+                -32600,
+                "thread fixture already has an active writer",
+            )),
+            &json!({ "id": "provider-thread" }),
+        );
+        assert_eq!(
+            conflict.tag(),
+            Some(tern_server_provider::error::THREAD_IN_USE)
+        );
+        let data = conflict.data().expect("tagged thread-in-use error");
+        assert_eq!(data["providerThreadId"], "provider-thread");
+        assert!(!data.to_string().contains("fixture"));
+    }
 
     #[test]
     fn managed_runtime_replaces_home_and_rejects_ambient_auth_overrides() {

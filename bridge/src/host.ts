@@ -40,7 +40,6 @@ import * as BackgroundPolicy from "#upstream/apps/server/src/background/Backgrou
 import * as HostPowerMonitor from "#upstream/apps/server/src/background/HostPowerMonitor.ts";
 import * as ServerEnvironment from "#upstream/apps/server/src/environment/ServerEnvironment.ts";
 import * as ClaudeAdapterV2 from "#upstream/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import * as CodexAdapterV2 from "#upstream/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { resolveAttachmentPath } from "#upstream/apps/server/src/attachmentStore.ts";
 import * as ServerConfig from "#upstream/apps/server/src/config.ts";
 import * as AgentScope from "#upstream/apps/server/src/process/agentScope.ts";
@@ -286,7 +285,6 @@ export const makeHostLayer = (input: HostInput, feed: SettingsFeed, ask: AskServ
   const hostEnvironment = input.environment ?? process.env;
   const infrastructure = Layer.mergeAll(
     ClaudeAdapterV2.layerQueryRunner,
-    CodexAdapterV2.layerAppServerClientFactory,
     cursorWorkerLayer(process.env.TERN_UPSTREAM_DIR),
     CursorSdk.layer,
     IdAllocator.layerWithLegacySubagentThreads(new Set(input.legacySubagentThreadIds ?? [])),

@@ -13,8 +13,7 @@
 # folder), and TERN_HARNESS_GROUP=<name> (or --group <name>) runs one named
 # domain group from scripts/harness-groups.py, as CI's matrix jobs split them.
 # Arguments filter the tests by name, as `own_turns::differential` or just
-# `own_turns`. TERN_RUST_ADAPTERS reaches the tests, so own mode runs the Rust
-# adapters it names (docs/server-orchestration.md).
+# `own_turns`.
 #
 # Only the test targets the run needs are built. `--build-only` builds them and
 # stops, so CI builds while it restores upstream; the run after it finds them
@@ -176,7 +175,6 @@ run_one() {
 	if env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=C.UTF-8 TZ=Asia/Seoul \
 		USER="${USER:-runner}" TERN_UPSTREAM_DIR="$upstream" TERN_NODE="$node" \
 		TERN_HARNESS_DIR="$dir/scratch" T3CODE_PROVIDER_COMMIT_BATCHING=false TERN_KEYCHAIN=off "${git_dates[@]}" \
-		${TERN_RUST_ADAPTERS:+TERN_RUST_ADAPTERS="$TERN_RUST_ADAPTERS"} \
 		"$executable" --ignored --exact "$test" --nocapture > "$log" 2>&1; then
 		echo "ok    $target::$test ($((SECONDS - started)) s)"
 	else

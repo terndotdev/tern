@@ -25,7 +25,6 @@ use tern_server_claude::pipe::{
     CallbackAnswer, CallbackError, Callbacks, ClaudeSdk, Control, QueryCallbacks, QueryEvent,
     QueryStart,
 };
-use tern_server_provider::registry::RustAdapters;
 
 use harness::*;
 
@@ -285,7 +284,7 @@ async fn compare(adapter: Adapter) {
         .env("TMPDIR", &scratch)
         .env("npm_config_offline", "true");
     command.clear_env = true;
-    own.attach_bridge_with_adapters(command, RustAdapters::default());
+    own.attach_bridge(command);
     run(&own_address, own.db.path(), &workspace, &own_base).await;
 
     let upstream_rows = dump(&upstream_db, &scratch, Some(TABLES));

@@ -63,45 +63,6 @@ impl Registry {
     }
 }
 
-/// The variable that names the drivers whose Rust adapter takes their row.
-pub const RUST_ADAPTERS_VARIABLE: &str = "TERN_RUST_ADAPTERS";
-
-/// Which drivers run on their Rust adapter instead of the bridge's: `TERN_RUST_ADAPTERS`, a
-/// comma-separated list of names such as `acp` or `acp,codex`, read when the registry is built.
-/// A Rust adapter stays dormant until its name is listed, so it can be compared with the bridge
-/// before it takes over (`docs/server-orchestration.md`, "Rust adapters").
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RustAdapters {
-    names: Vec<String>,
-}
-
-impl RustAdapters {
-    /// The names in `list`, trimmed and lowercased; empty entries are skipped.
-    pub fn parse(list: &str) -> Self {
-        Self {
-            names: list
-                .split(',')
-                .map(|name| name.trim().to_ascii_lowercase())
-                .filter(|name| !name.is_empty())
-                .collect(),
-        }
-    }
-
-    /// The names in [`RUST_ADAPTERS_VARIABLE`], none when it is not set.
-    pub fn from_env() -> Self {
-        std::env::var(RUST_ADAPTERS_VARIABLE)
-            .map(|list| Self::parse(&list))
-            .unwrap_or_default()
-    }
-
-    /// Whether the adapter called `name` takes its row.
-    pub fn enabled(&self, name: &str) -> bool {
-        self.names
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(name))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
@@ -140,14 +101,5 @@ mod tests {
         assert_eq!(registry.adapter(Some("custom")).name(), "bridge");
         assert_eq!(registry.adapter(None).name(), "bridge");
         assert_eq!(registry.adapters().len(), 2);
-    }
-
-    #[test]
-    fn only_the_listed_rust_adapters_take_their_rows() {
-        let listed = RustAdapters::parse(" acp , Codex,,");
-        assert!(listed.enabled("acp"));
-        assert!(listed.enabled("codex"));
-        assert!(!listed.enabled("claude"));
-        assert!(!RustAdapters::parse("").enabled("acp"));
     }
 }

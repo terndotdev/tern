@@ -5,7 +5,7 @@ tern runs its own server in Rust, `crates/server` (`tern-server`) over the `tern
 ## Direction
 
 - The upstream server (`upstream/apps/server`) is about 350k lines without tests. There was no big-bang rewrite: `tern-server` began as a proxy in front of the upstream Node server, answered reads from its database, then gained its own database and the provider bridge (own mode), and took the place of the upstream server at the cutover (PR 16). PR 17 removed the proxy; own mode is the only mode.
-- The end state: orchestration, storage, Git, terminals, the device hub, Codex (its app-server JSON-RPC) and other agents (ACP, for example through the `agent-client-protocol` crate) run in Rust. Only Claude stays behind a thin Node bridge around the official `@anthropic-ai/claude-agent-sdk`, because that SDK is the supported way to drive Claude Code. Until then the bridge (`bridge/`) runs upstream's provider adapters for every provider. How it gets there is [the bridge in tern's code](bridge-to-rust.md) (step 18).
+- The end state: orchestration, storage, Git, terminals, the device hub, Codex (its app-server JSON-RPC) and other agents (ACP, for example through the `agent-client-protocol` crate) run in Rust. Only Claude stays behind a thin Node bridge around the official `@anthropic-ai/claude-agent-sdk`, because that SDK is the supported way to drive Claude Code. The bridge (`bridge/`) hosts the provider registry and the remaining upstream session adapters. How it gets there is [the bridge in tern's code](bridge-to-rust.md) (step 18).
 
 ## How tern runs it
 

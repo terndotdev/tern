@@ -21,6 +21,11 @@ const transcript = JSON.parse(readFileSync(transcriptPath, "utf8"));
 if (transcript.provider !== "codex" || transcript.protocol !== "codex.app-server") {
   throw new Error("not a Codex app-server transcript");
 }
+if (transcript.metadata?.verifyInstanceLaunch &&
+    (!args.includes("fixture.label=two words") || process.env.CODEX_REPLAY_FIXTURE !== "instance-env")) {
+  appendFileSync(log, "replay-error: missing instance launch arguments or environment\n");
+  process.exit(1);
+}
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const requestIds = new Map();
 const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\n");

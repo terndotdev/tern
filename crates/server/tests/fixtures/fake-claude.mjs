@@ -34,6 +34,7 @@ if (args.includes("--version") || args.includes("-v")) {
 }
 
 const LOG = process.env.FAKE_CLAUDE_LOG;
+const BACKGROUND_GATE = process.env.FAKE_CLAUDE_BACKGROUND_GATE;
 const USAGE = process.env.FAKE_CLAUDE_USAGE;
 /** When the session window resets: fixed, so every report of it agrees. */
 const RESETS_AT = "2099-01-01T00:00:00.000Z";
@@ -202,9 +203,21 @@ const callTool = async (name, toolArgs) => {
   }
 };
 
+/** The harness releases the first tool frame once the initialized thread is stored. */
+const waitForBackgroundGate = async (name) => {
+  if (BACKGROUND_GATE === undefined) return;
+  const gate = `${BACKGROUND_GATE}.${name}.ready`;
+  const deadline = Date.now() + 60_000;
+  while (!Fs.existsSync(gate)) {
+    if (Date.now() >= deadline) throw new Error(`Background fixture was not released: ${name}`);
+    await sleep(10);
+  }
+};
+
 let tasks = 0;
 /** Starts a background command in the turn under way: the tool call, the task, its result. */
-const startBackground = (name, description, command) => {
+const startBackground = async (name, description, command) => {
+  await waitForBackgroundGate(name);
   tasks += 1;
   const taskId = `b${name}${tasks}`;
   const toolUseId = `toolu_fake_${tasks}`;
@@ -357,20 +370,20 @@ const turn = async (message) => {
   }
   if (text.includes("BG-WAKE")) {
     const description = "Background sleep test";
-    const task = startBackground("wake", description, "sleep 1 && echo BG_DONE");
+    const task = await startBackground("wake", description, "sleep 1 && echo BG_DONE");
     assistant([{ type: "text", text: "STARTED" }]);
     result("STARTED", { num_turns: 2 });
     setTimeout(() => void wake(task, description), 1500);
     return;
   }
   if (text.includes("BG-HOLD")) {
-    startBackground("hold", "Long build", "npm run build");
+    await startBackground("hold", "Long build", "npm run build");
     assistant([{ type: "text", text: "STARTED" }]);
     result("STARTED", { num_turns: 2 });
     return;
   }
   if (text.includes("BG-TIMER")) {
-    startBackground("timer", "Wait an hour", "sleep 3600");
+    await startBackground("timer", "Wait an hour", "sleep 3600");
     assistant([{ type: "text", text: "STARTED" }]);
     result("STARTED", { num_turns: 2 });
     return;

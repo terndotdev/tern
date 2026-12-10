@@ -3,7 +3,9 @@
 
 mod account;
 mod adapter;
-pub use adapter::{CodexAdapter, CodexHost, ManagedSpawn, PrepareManaged, ReleaseManaged};
+pub use adapter::{
+    CodexAdapter, CodexHost, ExistingSpawn, ManagedSpawn, PrepareManaged, ReleaseManaged,
+};
 mod client;
 pub mod installation;
 #[cfg(unix)]
