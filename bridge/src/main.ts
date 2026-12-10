@@ -62,11 +62,9 @@ import {
   watchSettings,
 } from "./host.ts";
 import { textGenerationMethods } from "./textGeneration.ts";
-import * as Providers from "./providers.ts";
+import { providerRegistryLayer } from "./providerList.ts";
 import { makeSourceControlRuntime, sourceControlMethods } from "./sourceControl.ts";
 import * as ProviderMcp from "./providerMcp.ts";
-import * as Antigravity from "./antigravitySessions.ts";
-import { prepareExistingLaunch, prepareManagedLaunch, releaseManagedRuntime, renewManagedToken } from "./codexRuntime.ts";
 import { ErrorCode, Peer, PROTOCOL_VERSION, RpcError } from "./protocol.ts";
 
 const log = (message: string) => process.stderr.write(`${message}\n`);
@@ -355,21 +353,8 @@ const main = async () => {
   let feed: SettingsFeed | undefined;
   let sourceControl: ReturnType<typeof makeSourceControlRuntime> | undefined;
   const sessions = new Map<string, OpenSession>();
-  /** Streams Rust subscribed to (`rpc.subscribe`), by its id. */
-  const subscriptions = new Map<string, AbortController>();
   /** Continuation offers waiting for Rust, by id. */
   const offers = new Map<string, ProviderContinuationRequests.ProviderContinuationRequest>();
-  // What Antigravity's sessions in tern-server tell the registry, applied in the order sent.
-  let antigravityTold: Promise<unknown> = Promise.resolve();
-  const antigravityNotifications: Record<
-    string,
-    (fields: Record<string, unknown>) => Effect.Effect<unknown, unknown>
-  > = {
-    "antigravity.release": Antigravity.release,
-    "antigravity.sessionStarted": Antigravity.sessionStarted,
-    "antigravity.sessionEvent": Antigravity.sessionEvent,
-    "antigravity.authRequired": Antigravity.authRequired,
-  };
   let nextOffer = 1;
 
   const run = <A>(effect: Effect.Effect<A, unknown, any>, signal?: AbortSignal): Promise<A> => {
@@ -419,23 +404,6 @@ const main = async () => {
             );
           }
           return;
-        case "rpc.unsubscribe": {
-          const id = String(fields.streamId);
-          subscriptions.get(id)?.abort();
-          subscriptions.delete(id);
-          return;
-        }
-        case "rpc.clientGone":
-          void run(Providers.clientGone(fields)).catch(() => undefined);
-          return;
-        case "providers.refreshUsage":
-          void run(Providers.refreshUsage(fields)).catch(() => undefined);
-          return;
-        case "claude.usageLimits":
-          void run(Providers.applyClaudeUsageLimits(fields)).catch((error) =>
-            log(`claude.usageLimits: ${String(error)}`),
-          );
-          return;
         // What became of an offer (`ProviderContinuationService`): dropped, its run ended
         // before it started, or done with.
         case "continuation.clear":
@@ -453,19 +421,6 @@ const main = async () => {
                   ? undefined
                   : () => offer.dispatchIfCurrent!(Effect.void).pipe(Effect.asVoid));
           if (callback !== undefined) void run(callback()).catch(() => undefined);
-          return;
-        }
-        case "codex.releaseManagedRuntime":
-          void run(releaseManagedRuntime(fields.leaseId)).catch(() => undefined);
-          return;
-        case "antigravity.release":
-        case "antigravity.sessionStarted":
-        case "antigravity.sessionEvent":
-        case "antigravity.authRequired": {
-          const tell = antigravityNotifications[method]!(fields);
-          antigravityTold = antigravityTold
-            .then(() => run(tell))
-            .catch((error) => log(`${method}: ${String(error)}`));
           return;
         }
         default:
@@ -487,7 +442,8 @@ const main = async () => {
           const current = Effect.runSync(Ref.get(settingsFeed.current));
           const ask = (askMethod: string, askParams: unknown, askSignal?: AbortSignal) =>
             peer.request(askMethod, askParams, askSignal);
-          const layer = Providers.makeProvidersLayer(ask).pipe(
+          // The provider registry runs in tern-server; what routes here reads its list.
+          const layer = providerRegistryLayer(ask).pipe(
             Layer.provideMerge(makeHostLayer(input, settingsFeed, ask, current)),
           );
           runtime = ManagedRuntime.make(layer as Layer.Layer<any, never, never>);
@@ -508,9 +464,6 @@ const main = async () => {
             }
           });
           void run(drainContinuations()).catch(() => undefined);
-          void run(
-            Providers.followProviders((providers) => peer.notify("providers.changed", { providers })),
-          ).catch(() => undefined);
           return { protocolVersion: PROTOCOL_VERSION, baseline: baseline(), pid: process.pid };
         }
         case "shutdown": {
@@ -519,29 +472,6 @@ const main = async () => {
           }
           sessions.clear();
           await sourceControl?.dispose().catch(() => undefined);
-          return null;
-        }
-        case "providers.current":
-          return run(Providers.currentProviders, signal);
-        case "rpc.call":
-          return run(Providers.call(fields), signal);
-        case "rpc.subscribe": {
-          const streamId = String(fields.streamId);
-          const controller = new AbortController();
-          // The payload is checked before the answer; the stream then runs on its own.
-          const stream = await run(
-            Providers.subscribe(
-              fields,
-              (item) => peer.notify("rpc.item", { streamId, item }),
-              (exit) => {
-                subscriptions.delete(streamId);
-                peer.notify("rpc.end", { streamId, ...(exit as object) });
-              },
-            ),
-            signal,
-          );
-          subscriptions.set(streamId, controller);
-          void run(stream, controller.signal).catch(() => undefined);
           return null;
         }
         case "provider.list":
@@ -567,8 +497,6 @@ const main = async () => {
             }),
             signal,
           );
-        case "provider.tryHandlePromptCommand":
-          return run(Providers.tryHandlePromptCommand(fields.input), signal);
         case "provider.planSelectionTransition":
           return run(
             Effect.gen(function* () {
@@ -640,31 +568,6 @@ const main = async () => {
             }),
             signal,
           );
-        case "codex.prepareExistingLaunch":
-          return run(prepareExistingLaunch(fields), signal);
-        case "codex.prepareManagedLaunch":
-          return run(prepareManagedLaunch(fields), signal);
-        case "codex.renewManagedToken":
-          return run(renewManagedToken(fields), signal);
-        case "antigravity.prepareSpawn":
-          return run(
-            Antigravity.prepareSpawn(fields, (leaseId) =>
-              // The sign-in gate waits for the agent to end, as it waits for its own process.
-              Effect.tryPromise(() => peer.request("antigravity.stopProcess", { leaseId })).pipe(
-                Effect.timeout("10 seconds"),
-                Effect.catch((error) =>
-                  Effect.sync(() => log(`antigravity.stopProcess: ${String(error)}`)),
-                ),
-              ),
-            ),
-            signal,
-          );
-        case "antigravity.checkVersion":
-          return run(Antigravity.checkVersion(fields), signal);
-        case "antigravity.defaultModel":
-          return run(Antigravity.defaultModel(fields), signal);
-        case "claude.modelCatalog":
-          return run(Providers.claudeModelCatalog(fields), signal);
         case "session.mcpSignIn": {
           // `McpSignIn` in upstream's server: Rust found the session; this runs its sign-in.
           const signIn = session(fields.sessionId).runtime.mcpSignIn;

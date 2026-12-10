@@ -28,8 +28,6 @@
 pub use tern_server_assets as assets;
 pub use tern_server_auth::access;
 pub use tern_server_command_output as command_output;
-mod antigravity;
-mod codex_installation;
 mod config;
 pub use tern_server_store::db;
 pub mod devices;
@@ -44,8 +42,6 @@ pub use tern_server_projects as projects;
 pub mod providers;
 pub use tern_server_projection::reads;
 pub mod login_shell;
-#[cfg(unix)]
-mod managed_codex;
 pub mod runtime;
 mod rust_adapters;
 pub use tern_server_scheduled as scheduled_tasks;
@@ -111,8 +107,6 @@ pub struct Own {
     pub vcs: Arc<vcs::Vcs>,
     pub source_control: Arc<source_control::SourceControl>,
     pub providers: Arc<providers::Providers>,
-    /// The leases of the managed Antigravity agents tern runs (`antigravity`).
-    antigravity_leases: Arc<antigravity::Leases>,
     pub terminals: Arc<terminals::manager::TerminalManager>,
     pub ports: Arc<terminals::ports::PortDiscovery>,
     pub devices: Arc<tern_server_devices::DeviceService>,
@@ -257,7 +251,6 @@ impl Own {
             vcs,
             source_control,
             providers: providers::Providers::new(),
-            antigravity_leases: Arc::default(),
             terminals,
             ports,
             devices,
@@ -357,61 +350,42 @@ impl Own {
             .unwrap_or_else(|| PathBuf::from("tern-server"))
     }
 
+    /// Starts the provider registry without a bridge: provider CLIs start in the server's
+    /// environment with what the login shell sets, and Claude, whose SDK runs in the bridge's
+    /// Node, shows that Node is missing. [`Own::attach_bridge`] starts it otherwise.
+    pub fn start_providers(self: &Arc<Self>) {
+        self.providers.start(
+            self,
+            login_shell::process_environment(),
+            providers::claude_sdk_without_node(),
+        );
+    }
+
     pub fn attach_bridge(self: &Arc<Self>, command: bridge::Command) {
-        let installer = codex_installation::NativeInstallation::new(
-            self.base_dir(),
-            &rust_adapters::bridge_environment(&command),
-        )
-        .map(Arc::new);
-        let mut options = self.bridge_options(
+        // The registry's Claude checks and the adapter's sessions share one SDK process.
+        let claude: Arc<dyn tern_server_claude::pipe::ClaudeSdk> = Arc::new(
+            tern_server_claude::pipe::node::NodePipe::spawn(command.clone().arg("claude-adapter")),
+        );
+        self.providers
+            .start(self, rust_adapters::bridge_environment(&command), claude);
+        let Some(started) = self.providers.started() else {
+            return;
+        };
+        let options = self.bridge_options(
             command.clone(),
             Arc::new(Requests {
                 own: Arc::downgrade(self),
-                codex_installation: installer.clone(),
             }),
         );
-        let initialize = options.initialize;
-        let native_installation = installer.is_some();
-        options.initialize = Box::new(move || {
-            let mut value = initialize();
-            value["nativeCodexInstallation"] = json!(native_installation);
-            value
-        });
-        let (bridge, mut events) = bridge::Bridge::new(options);
-        // Provider notifications go to `providers`, the rest to the turns.
-        let (forward, turn_events) = tokio::sync::mpsc::channel(256);
-        let providers = self.providers.clone();
-        let leases = installer.clone();
-        tokio::spawn(async move {
-            while let Some(event) = events.recv().await {
-                match &event {
-                    bridge::Event::Notification { method, params, .. }
-                        if providers.route(method, params) =>
-                    {
-                        continue;
-                    }
-                    bridge::Event::Exited { .. } => {
-                        providers.exited();
-                        if let Some(installer) = &leases {
-                            installer.bridge_exited();
-                        }
-                    }
-                    bridge::Event::Notification { .. } => {}
-                }
-                if forward.send(event).await.is_err() {
-                    return;
-                }
-            }
-        });
+        let (bridge, turn_events) = bridge::Bridge::new(options);
         // Every instance's adapter is the bridge's, but for the drivers that run on a Rust
         // adapter (`rust_adapters`).
         let (sink, adapter_events) = tokio::sync::mpsc::channel(256);
         let adapter: Arc<dyn tern_server_provider::ProviderAdapter> =
             tern_server_provider::BridgeAdapter::new(bridge.clone(), turn_events, sink.clone());
-        let adapters = rust_adapters::registry(self, &command, &bridge, adapter, sink, installer);
+        let adapters = rust_adapters::registry(self, &command, started, adapter, sink);
         self.turns
             .attach(bridge.clone(), Arc::new(adapters), adapter_events);
-        self.providers.attach(bridge.clone());
         self.source_control.attach(bridge.clone());
         self.follow_settings(bridge.clone());
         tokio::spawn(async move {
@@ -447,7 +421,6 @@ impl Own {
 /// What the bridge asks own mode: the turns' questions, and the project shells upstream's
 /// `PullRequestService` reads through `ProjectService`.
 struct Requests {
-    codex_installation: Option<Arc<codex_installation::NativeInstallation>>,
     own: std::sync::Weak<Own>,
 }
 
@@ -458,7 +431,6 @@ impl bridge::Handler for Requests {
         params: Value,
     ) -> futures_util::future::BoxFuture<'static, Result<Value, bridge::RpcError>> {
         let own = self.own.clone();
-        let installer = self.codex_installation.clone();
         Box::pin(async move {
             let own = own.upgrade().ok_or_else(|| {
                 bridge::RpcError::new(bridge::RpcError::INTERNAL, "own mode stopped")
@@ -467,12 +439,9 @@ impl bridge::Handler for Requests {
             let joined = |error: tokio::task::JoinError| {
                 bridge::RpcError::new(bridge::RpcError::INTERNAL, error.to_string())
             };
-            if let Some(method) = method.strip_prefix("codex.install.")
-                && let Some(installer) = installer
-            {
-                return installer.call(method, params).await;
-            }
             match method.as_str() {
+                // The providers the client sees, which the bridge's text generation routes by.
+                "providers.list" => Ok(own.providers.current()),
                 "projects.shells" => {
                     let ids: Option<Vec<String>> = params
                         .get("projectIds")
@@ -520,19 +489,6 @@ impl bridge::Handler for Requests {
                     let offer_id = params["offerId"].as_str().unwrap_or_default();
                     agent_answer(own.threads.run_guarded_continuation(offer_id).await)
                 }
-                "threads.worktreeProjectRoot" => {
-                    let path = params["worktreePath"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned();
-                    let db = own.db.clone();
-                    let root =
-                        tokio::task::spawn_blocking(move || worktree_project_root(&db, &path))
-                            .await
-                            .map_err(joined)?
-                            .map_err(|error| failed(error.to_string()))?;
-                    Ok(json!({ "workspaceRoot": root }))
-                }
                 "environment.id" => {
                     let state = own.state_dir();
                     let id =
@@ -542,29 +498,8 @@ impl bridge::Handler for Requests {
                             .map_err(|error| failed(error.to_string()))?;
                     Ok(json!({ "id": id }))
                 }
-                "providerSessions.threads" => Ok(json!(own.turns.threads_with_sessions().await)),
-                "providerSessions.ofThread" => {
-                    let thread_id = params["threadId"].as_str().unwrap_or_default().to_owned();
-                    let turns = own.turns.clone();
-                    tokio::task::spawn_blocking(move || turns.thread_sessions(&thread_id))
-                        .await
-                        .map_err(joined)?
-                        .map(Value::from)
-                        .map_err(|error| failed(error.to_string()))
-                }
-                // The provider registry's sign-in stops an Antigravity agent tern runs.
-                "antigravity.stopProcess" => {
-                    let lease = params["leaseId"].as_str().unwrap_or_default();
-                    own.antigravity_leases.stop(lease).await;
-                    Ok(Value::Null)
-                }
-                "providerSessions.release" => {
-                    if let Some(id) = params["providerSessionId"].as_str() {
-                        own.turns.release_session(id).await;
-                    }
-                    Ok(Value::Null)
-                }
-                // A Git action or branch rename the bridge prepared for Claude or Codex.
+                // A Git action or branch rename the bridge prepared for Claude, or routed to
+                // Codex, whose launch the registry prepares.
                 "textGeneration.run" => {
                     let operation = params["operation"].as_str().unwrap_or_default();
                     let Some(operation) = text_generation::Operation::from_name(operation) else {
@@ -700,27 +635,6 @@ async fn run_workspace_script(own: &Own, params: Value) -> Result<Value, bridge:
     )
     .await
     .map_err(failed)
-}
-
-fn worktree_project_root(
-    db: &db::Database,
-    worktree_path: &str,
-) -> rusqlite::Result<Option<String>> {
-    use rusqlite::OptionalExtension;
-    db.read(|transaction| {
-        transaction
-            .query_row(
-                "SELECT p.workspace_root FROM orchestration_v2_projection_threads t \
-                 JOIN projection_projects p ON p.project_id = t.project_id \
-                 WHERE json_extract(t.payload_json, '$.worktreePath') = ?1 \
-                   AND json_extract(t.payload_json, '$.branch') IS NOT NULL \
-                   AND t.deleted_at IS NULL \
-                 ORDER BY t.created_at, t.thread_id LIMIT 1",
-                [worktree_path],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-    })
 }
 
 /// The bridge's `credentials.*` and `secrets.*`, on own mode's secret store. Values cross as

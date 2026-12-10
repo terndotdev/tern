@@ -82,9 +82,6 @@ mod tests {
         fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
             Box::pin(async { Ok(Value::Null) })
         }
-        fn try_handle_prompt_command(&self, _: Value) -> Answer {
-            Box::pin(async { Ok(Value::Null) })
-        }
         fn open_session(&self, _: &str, _: Value) -> Answer<Arc<dyn SessionRuntime>> {
             Box::pin(async { Err(crate::AdapterError::Closed) })
         }

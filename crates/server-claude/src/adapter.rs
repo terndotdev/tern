@@ -106,10 +106,6 @@ impl ProviderAdapter for ClaudeAdapter {
         Box::pin(async { Ok(turn_scoped_selection_transition()) })
     }
 
-    fn try_handle_prompt_command(&self, input: Value) -> Answer {
-        self.bridge.try_handle_prompt_command(input)
-    }
-
     fn open_session(&self, instance_id: &str, mut input: Value) -> Answer<Arc<dyn SessionRuntime>> {
         let Some(instance) = self.resolve(instance_id) else {
             return self.bridge.open_session(instance_id, input);

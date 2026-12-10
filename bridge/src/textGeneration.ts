@@ -1,16 +1,19 @@
 // Text generation in the source control runtime. Upstream's `TextGeneration` still routes
 // each request here (the text generators, the fallback when the chosen provider cannot run,
-// the installation gate) and runs it for every provider but Claude and Codex, whose requests
-// Rust runs (`crates/server-text-generation`) with the launch `textGenerationLaunch.ts`
-// prepares:
+// the installation gate), on the providers tern-server's registry lists (`providerList.ts`). It
+// runs each request for every provider but Claude and Codex itself. Claude's launch is prepared
+// here (`textGenerationLaunch.ts`) and run by Rust (`crates/server-text-generation`); Codex's is
+// prepared and run by Rust, whose registry alone holds managed Codex's ChatGPT sign-in:
 //
 // - `textGeneration.prepare {operation, input}`, for Rust's callers (thread titles and a
 //   launch's branch name): answers `{exit: "success", value}` or `{exit: "failure", error}`
-//   when the request ran here, and `{exit: "prepared", prepared}` when Rust runs it. An input
-//   without `modelSelection` uses the source control writer's, resolved for its `projectId`
-//   as upstream's launch resolves it for a branch name (`generateBranchNameFor`).
+//   when the request ran here, `{exit: "prepared", prepared}` with Claude's launch, and
+//   `{exit: "rust", modelSelection, linkedContext?}` for a Codex instance. An input without
+//   `modelSelection` uses the source control writer's, resolved for its `projectId` as
+//   upstream's launch resolves it for a branch name (`generateBranchNameFor`).
 // - The Git actions, which still run here, get a `TextGeneration` that prepares the same way
-//   and asks Rust `textGeneration.run {operation, input, prepared}`.
+//   and asks Rust `textGeneration.run {operation, input, prepared}`, where a Codex request's
+//   `prepared` has no `launch`.
 
 import { ModelSelection, ProjectId, TextGenerationError } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -28,8 +31,9 @@ import * as TextGeneration from "#upstream/apps/server/src/textGeneration/TextGe
 import * as TextGenerators from "#upstream/apps/server/src/textGeneration/TextGenerators.ts";
 
 import type { AskServer } from "./host.ts";
+import { RoutedToRust, routingInstancesLayer } from "./providerList.ts";
 import { ErrorCode, RpcError } from "./protocol.ts";
-import { type Launch, PREPARE, PREPARED_OPERATIONS, Prepared } from "./textGenerationLaunch.ts";
+import { PREPARE, PREPARED_OPERATIONS, Prepared } from "./textGenerationLaunch.ts";
 
 type PreparedOperation = (typeof PREPARED_OPERATIONS)[number];
 
@@ -46,9 +50,10 @@ const decodeError = Schema.decodeUnknownEffect(Schema.toCodecJson(TextGeneration
 
 type Routed =
   | { readonly value: unknown }
-  | { readonly prepared: Prepared["value"] };
+  | { readonly prepared: Prepared["value"] }
+  | { readonly rust: RoutedToRust["value"] };
 
-/** `operation` through upstream's routing: its result, or the launch Rust runs it with. */
+/** `operation` through upstream's routing: its result, or what Rust runs it with. */
 const routed = (
   upstream: ProviderTextGeneration,
   operation: PreparedOperation,
@@ -60,7 +65,11 @@ const routed = (
   }).pipe(
     Effect.map((value): Routed => ({ value })),
     Effect.catchDefect((defect) =>
-      defect instanceof Prepared ? Effect.succeed<Routed>({ prepared: defect.value }) : Effect.die(defect),
+      defect instanceof Prepared
+        ? Effect.succeed<Routed>({ prepared: defect.value })
+        : defect instanceof RoutedToRust
+          ? Effect.succeed<Routed>({ rust: defect.value })
+          : Effect.die(defect),
     ),
   );
 
@@ -104,9 +113,10 @@ const prepare = (fields: Record<string, unknown>) =>
     const upstream = yield* UpstreamTextGeneration;
     const exit = yield* Effect.exit(routed(upstream, operation, { ...input, modelSelection }));
     if (Exit.isSuccess(exit)) {
-      return "prepared" in exit.value
-        ? { exit: "prepared", prepared: exit.value.prepared }
-        : { exit: "success", value: exit.value.value };
+      const result = exit.value;
+      if ("prepared" in result) return { exit: "prepared", prepared: result.prepared };
+      if ("rust" in result) return { exit: "rust", ...result.rust };
+      return { exit: "success", value: result.value };
     }
     const error = Exit.findErrorOption(exit);
     if (Option.isSome(error) && isTextGenerationError(error.value)) {
@@ -120,7 +130,7 @@ const runInRust = (
   ask: AskServer,
   operation: PreparedOperation,
   input: Record<string, unknown>,
-  prepared: Launch,
+  prepared: unknown,
 ) =>
   Effect.tryPromise({
     try: (signal) => ask("textGeneration.run", { operation, input, prepared }, signal),
@@ -144,12 +154,13 @@ const runInRust = (
   );
 
 /**
- * `TextGeneration` for the Git actions: upstream's, with Claude's and
- * Codex's requests run in Rust. It needs what `TextGeneration.layer` needs.
+ * `TextGeneration` for the Git actions: upstream's, with Claude's and Codex's requests run in
+ * Rust. It needs what `TextGeneration.layer` needs, the hosted instance registry among it.
  */
 export const makeTextGenerationLayer = (ask: AskServer) => {
   const upstream = Layer.effect(UpstreamTextGeneration, TextGeneration.make).pipe(
     Layer.provideMerge(TextGenerators.layer),
+    Layer.provide(routingInstancesLayer(ask)),
   );
   const viaRust = Layer.effect(
     TextGeneration.TextGeneration,
@@ -162,7 +173,9 @@ export const makeTextGenerationLayer = (ask: AskServer) => {
             Effect.flatMap((result) =>
               "prepared" in result
                 ? runInRust(ask, operation, input, result.prepared)
-                : Effect.succeed(result.value),
+                : "rust" in result
+                  ? runInRust(ask, operation, input, { driver: "codex", ...result.rust })
+                  : Effect.succeed(result.value),
             ),
           );
       return TextGeneration.TextGeneration.of({

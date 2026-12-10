@@ -2,6 +2,13 @@
 // in `initialize` instead of from upstream's settings file, secrets and
 // database. The layer graph follows `provider/ProviderInstanceRegistryHydration.ts`
 // and `server.ts` in upstream's server.
+//
+// The provider registry runs in tern-server (step 18o). The instances hosted here serve only
+// sessions of the drivers Rust has no adapter for, Claude's `config.adapter: "bridge"` opt-out
+// and text generation, so they never check their provider: server readiness never comes, no
+// background work runs, and they hear no settings change (the registry here still rebuilds an
+// instance whose entry changed). Codex is not hosted at all: its managed ChatGPT sign-in is
+// Rust's alone, and two processes renewing one rotating token would sign the user out.
 
 import { createHash } from "node:crypto";
 
@@ -36,16 +43,12 @@ import * as Stream from "effect/Stream";
 import { FetchHttpClient } from "effect/http";
 
 import * as ServerSecretStore from "#upstream/apps/server/src/auth/ServerSecretStore.ts";
-import * as BackgroundPolicy from "#upstream/apps/server/src/background/BackgroundPolicy.ts";
-import * as HostPowerMonitor from "#upstream/apps/server/src/background/HostPowerMonitor.ts";
 import * as ServerEnvironment from "#upstream/apps/server/src/environment/ServerEnvironment.ts";
 import * as ClaudeAdapterV2 from "#upstream/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { resolveAttachmentPath } from "#upstream/apps/server/src/attachmentStore.ts";
 import * as ServerConfig from "#upstream/apps/server/src/config.ts";
 import * as AgentScope from "#upstream/apps/server/src/process/agentScope.ts";
 import * as AntigravityInstallation from "#upstream/apps/server/src/provider/AntigravityInstallation.ts";
-import * as CodexInstallation from "#upstream/apps/server/src/provider/CodexInstallation.ts";
-import * as CodexManagedTokenBroker from "#upstream/apps/server/src/provider/CodexManagedTokenBroker.ts";
 import * as DocumentText from "#upstream/apps/server/src/provider/DocumentText.ts";
 import * as ProviderInstallationGate from "#upstream/apps/server/src/provider/ProviderInstallationGate.ts";
 import * as ModelManifest from "#upstream/apps/server/src/provider/ModelManifest.ts";
@@ -60,7 +63,6 @@ import * as SettingsService from "#upstream/apps/server/src/serverSettings.ts";
 import * as PortScanner from "#upstream/apps/server/src/preview/PortScanner.ts";
 
 import { AntigravityDriverWithLocalCli } from "./antigravityLocal.ts";
-import { nativeCodexInstallationLayer } from "./codexInstallation.ts";
 
 /** What `initialize` carries besides the protocol version and baseline. */
 export interface HostInput {
@@ -82,7 +84,6 @@ export interface HostInput {
   readonly legacySubagentThreadIds?: ReadonlyArray<string>;
   /** The environment providers start in; the bridge's own when absent. */
   readonly environment?: Record<string, string>;
-  readonly nativeCodexInstallation?: boolean;
 }
 
 /** Asks Rust; see `Bridge to server requests` in the protocol. */
@@ -200,7 +201,6 @@ const providerHostLayer = (input: HostInput, feed: SettingsFeed, ask: AskServer)
     ProviderHost.ProviderHost,
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
-      const background = yield* BackgroundPolicy.BackgroundPolicy;
       const manifest = yield* ModelManifest.ModelManifest;
       const credentialCall = (
         operation: "get" | "set" | "remove",
@@ -226,11 +226,14 @@ const providerHostLayer = (input: HostInput, feed: SettingsFeed, ask: AskServer)
         settings: {
           get: Ref.get(feed.current),
           withSnapshot: (use) => Ref.get(feed.current).pipe(Effect.flatMap(use)),
-          changes: Stream.fromPubSub(feed.changes),
-          subscribe: PubSub.subscribe(feed.changes).pipe(Effect.map(Stream.fromSubscription)),
+          // A settings change would check an instance again (`managedProvider.ts`).
+          changes: Stream.never,
+          subscribe: Effect.succeed(Stream.never),
         },
-        // The client activity leases Rust passes on (`server.reportClientActivity`).
-        shouldRunBackgroundWork: background.shouldRunScopeWork,
+        // Checks are Rust's: the first waits for a readiness that never comes, and the periodic
+        // ones for client activity that is never reported here.
+        awaitServerReady: Effect.never,
+        shouldRunBackgroundWork: () => Effect.succeed(false),
         resolveAttachmentPath: (attachment) =>
           resolveAttachmentPath({ attachmentsDir: config.attachmentsDir, attachment }),
         // The text Rust extracted beside an attachment (`tern-server-assets`).
@@ -255,11 +258,15 @@ const providerHostLayer = (input: HostInput, feed: SettingsFeed, ask: AskServer)
     }),
   );
 
-/** Upstream's built-in drivers, with Antigravity extended for local `agy` CLI mode. */
-export const HOSTED_DRIVERS = BUILT_IN_DRIVERS.map((driver) =>
-  driver.driverKind === AntigravityDriverWithLocalCli.driverKind
-    ? AntigravityDriverWithLocalCli
-    : driver,
+/**
+ * Upstream's built-in drivers but Codex, with Antigravity extended for local `agy` CLI mode. A
+ * Codex instance's sessions and text generation run in tern-server.
+ */
+export const HOSTED_DRIVERS = BUILT_IN_DRIVERS.filter((driver) => driver.driverKind !== "codex").map(
+  (driver) =>
+    driver.driverKind === AntigravityDriverWithLocalCli.driverKind
+      ? AntigravityDriverWithLocalCli
+      : driver,
 );
 
 /** Cursor's SDK runs in a worker process started from upstream's server entry. */
@@ -306,10 +313,6 @@ export const makeHostLayer = (input: HostInput, feed: SettingsFeed, ask: AskServ
     PortScanner.layerTest,
     ProviderInstallationGate.layer,
     AntigravityInstallation.AntigravityInstallation.layer,
-    input.nativeCodexInstallation
-      ? nativeCodexInstallationLayer(input.paths.baseDir, ask)
-      : CodexInstallation.CodexInstallation.layer,
-    CodexManagedTokenBroker.layer,
   );
   const openCode = OpenCodeRuntime.layer.pipe(
     Layer.provide(
@@ -321,17 +324,11 @@ export const makeHostLayer = (input: HostInput, feed: SettingsFeed, ask: AskServ
       ),
     ),
   );
-  // Upstream's desktop app reports the Mac's power state; tern-server has no such feed, so
-  // the policy reads it as unknown, as upstream's server does without the desktop app.
-  const background = BackgroundPolicy.layer.pipe(
-    Layer.provide(Layer.effect(HostPowerMonitor.HostPowerMonitor, HostPowerMonitor.make())),
-  );
   return registry.pipe(
     Layer.provideMerge(providerHostLayer(input, feed, ask)),
     Layer.provideMerge(Layer.mergeAll(services, openCode, AgentScope.layer)),
     Layer.provideMerge(
       Layer.mergeAll(
-        background,
         SecretResolver.layer,
         ModelManifest.layerModelCatalog.pipe(Layer.provideMerge(ModelManifest.layer)),
       ),

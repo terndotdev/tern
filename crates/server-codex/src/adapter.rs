@@ -228,11 +228,6 @@ impl ProviderAdapter for CodexAdapter {
         })
     }
 
-    fn try_handle_prompt_command(&self, _: Value) -> Answer {
-        // Codex does not implement a provider sign-out command in chat.
-        Box::pin(async { Ok(json!({ "handled": false })) })
-    }
-
     fn open_session(&self, instance_id: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
         let inner = self.inner.clone();
         let instance = instance_id.to_owned();

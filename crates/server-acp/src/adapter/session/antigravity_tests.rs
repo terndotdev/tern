@@ -43,9 +43,6 @@ impl ProviderAdapter for NoBridge {
     fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
         Box::pin(async { Ok(Value::Null) })
     }
-    fn try_handle_prompt_command(&self, _: Value) -> Answer {
-        Box::pin(async { Ok(Value::Null) })
-    }
     fn open_session(&self, _: &str, _: Value) -> Answer<Arc<dyn SessionRuntime>> {
         Box::pin(async { Err(AdapterError::Closed) })
     }
@@ -657,9 +654,6 @@ impl ProviderAdapter for CountingBridge {
         Box::pin(async { Ok(json!("bridge")) })
     }
     fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
-        Box::pin(async { Ok(Value::Null) })
-    }
-    fn try_handle_prompt_command(&self, _: Value) -> Answer {
         Box::pin(async { Ok(Value::Null) })
     }
     fn open_session(&self, _: &str, _: Value) -> Answer<Arc<dyn SessionRuntime>> {

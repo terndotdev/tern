@@ -1,32 +1,36 @@
-//! Providers in own mode: upstream's provider registry, usage limit sources, sign-in,
-//! installation, reset credits and client activity leases, which run in the provider bridge
-//! (`bridge/src/providers.ts`) on the instances it hosts. Own mode keeps the provider list the
-//! registry last reported, for `subscribeServerConfig`, and passes the RPCs on.
+//! Providers in own mode: the provider registry `tern-server-providers` runs (step 18o), and the
+//! RPCs upstream's `ws.ts` answers on it.
 //!
-//! - **Statuses.** The bridge answers `providers.current` once it starts and sends
-//!   `providers.changed` with every change of the registry, as upstream's
-//!   `ProviderRegistry.streamChanges` feeds the config stream.
-//! - **Calls.** `rpc.call` runs upstream's handler for the method (`server.refreshProviders`,
-//!   `provider.consumeResetCredit`, `provider.auth.*`, `provider.install.*`,
-//!   `server.reportClientActivity`) and answers with its exit, encoded with the RPC's
-//!   schemas. `rpc.subscribe` runs a stream (`provider.auth.subscribe`,
-//!   `provider.install.subscribe`), whose elements come as `rpc.item` and
-//!   whose end as `rpc.end`; dropping the subscription sends `rpc.unsubscribe`.
+//! - **Statuses.** The registry's list, for `subscribeServerConfig`, with each change.
+//! - **Calls.** `server.refreshProviders`, `server.reportClientActivity`,
+//!   `provider.consumeResetCredit`, `provider.auth.*` and `provider.install.*`, answered as
+//!   `ws.ts` answers them, failures encoded as upstream's `ProviderSetupError`.
+//! - **Streams.** `provider.auth.subscribe` and `provider.install.subscribe`, as
+//!   [`Subscription`]s that stop when dropped.
 //! - **MCP server sign-in** (`provider.mcpSignIn.*`) is upstream's `McpSignIn`: own mode finds the
-//!   thread's provider thread and its live session, and the bridge runs the session's sign-in.
+//!   thread's provider thread and its live session, whose adapter runs the sign-in.
 //!
-//! Without a bridge, own mode has no providers: the list is empty, refreshes and leases do
-//! nothing, and the setup methods fail with an error that says the bridge is not running.
+//! The registry starts with own mode ([`Providers::start`], `start`); until then the list is
+//! empty and the setup methods say so.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+mod start;
+
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
 use serde_json::{Value, json};
+use tern_server_providers::Registry;
+use tern_server_providers::auth::SetupError;
+use tern_server_providers::drivers::claude::ClaudeInstance;
+use tern_server_providers::drivers::codex::codex_instance;
+use tern_server_providers::manifest::Refresh;
 use tokio::sync::{mpsc, watch};
 
 use super::threads::Answer;
-use crate::bridge::{self, BridgeError};
+
+pub(crate) use start::{Started, claude_sdk_without_node};
 
 /// Who sent a call: the session that opened the socket and the socket itself, which upstream's
 /// sign-in flows and client activity leases are keyed by.
@@ -36,147 +40,123 @@ pub struct Caller {
     pub rpc_client_id: u64,
 }
 
-impl Caller {
-    fn fields(&self) -> Value {
-        json!({ "authSessionId": self.auth_session_id, "rpcClientId": self.rpc_client_id })
-    }
-}
-
 /// What a subscription sends.
 pub enum StreamEvent {
     Item(Value),
     End(Answer),
 }
 
-#[derive(Default)]
 pub struct Providers {
-    bridge: OnceLock<Arc<bridge::Bridge>>,
+    started: OnceLock<Started>,
+    /// The registry's list, as the config stream sends it.
+    list: watch::Sender<Value>,
+    /// The Codex adapter, whose live app-servers answer for their instances' usage.
     codex: OnceLock<Weak<tern_server_codex::CodexAdapter>>,
-    /// The providers the registry reported last, encoded as the wire carries them.
-    list: watch::Sender<Option<Value>>,
-    pending_codex_accounts: Mutex<HashMap<String, serde_json::Map<String, Value>>>,
-    streams: Mutex<HashMap<String, mpsc::UnboundedSender<StreamEvent>>>,
-    next_stream: AtomicU64,
-    /// The running bridge reported its providers, so one that exits is started again to read
-    /// them; a bridge that cannot start is not retried from here.
-    reported: std::sync::atomic::AtomicBool,
+    /// The manifest's `updatedAt` the last check of every instance ran with
+    /// (`probedManifestUpdatedAt`).
+    probed_manifest: Mutex<Option<Value>>,
 }
 
-/// A running stream in the bridge, stopped when dropped.
-pub struct Subscription {
-    pub events: mpsc::UnboundedReceiver<StreamEvent>,
-    id: String,
-    providers: Arc<Providers>,
-}
-
-impl Drop for Subscription {
-    fn drop(&mut self) {
-        let removed = self
-            .providers
-            .streams
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.id);
-        if removed.is_some() {
-            self.providers
-                .notify("rpc.unsubscribe", json!({ "streamId": self.id }));
+impl Default for Providers {
+    fn default() -> Self {
+        Self {
+            started: OnceLock::new(),
+            list: watch::Sender::new(json!([])),
+            codex: OnceLock::new(),
+            probed_manifest: Mutex::new(None),
         }
     }
 }
 
-/// The setup methods' error when no bridge runs, as upstream's `ProviderSetupError`.
-fn without_bridge(method: &str, payload: Option<&Value>) -> Value {
-    let instance = payload
-        .and_then(|payload| payload.get("instanceId"))
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    json!({
-        "_tag": "ProviderSetupError",
-        "instanceId": instance,
-        "operation": method.rsplit('.').next().unwrap_or(method),
-        "detail": "tern-server runs providers in the provider bridge, which is not running.",
-    })
+/// A running stream, stopped when dropped.
+pub struct Subscription {
+    pub events: mpsc::UnboundedReceiver<StreamEvent>,
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 fn invalid(method: &str) -> Answer {
     Answer::Defect(format!("{method} payload does not match its schema"))
 }
 
-/// How the bridge answered `rpc.call` or ended `rpc.subscribe`.
-fn exit(method: &str, answer: Result<Value, BridgeError>) -> Answer {
-    match answer {
-        Ok(answer) => match answer.get("exit").and_then(Value::as_str) {
-            Some("success") => Answer::Exit(Ok(answer.get("value").cloned().unwrap_or_default())),
-            Some("failure") => Answer::Exit(Err(answer.get("error").cloned().unwrap_or_default())),
-            _ => Answer::Defect(format!(
-                "{method} failed in the provider bridge: {}",
-                answer
-                    .get("defect")
-                    .and_then(Value::as_str)
-                    .unwrap_or("an odd answer")
-            )),
-        },
-        Err(BridgeError::Call(bridge::CallError::Failed(error)))
-            if error.code == bridge::RpcError::INVALID_PARAMS =>
-        {
-            invalid(method)
+fn setup_failure(error: SetupError) -> Answer {
+    Answer::Exit(Err(error.to_value()))
+}
+
+/// `ProviderInstanceId`: trimmed, a letter then letters, digits, `_` or `-`, at most 64.
+fn instance_id(value: &Value) -> Option<String> {
+    let id = value.as_str()?.trim();
+    let mut chars = id.chars();
+    let valid = chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && id.len() <= 64;
+    valid.then(|| id.to_owned())
+}
+
+/// A required trimmed, non-empty string.
+fn text_field(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+/// The payload as the method's schema decodes it: an object whose `instanceId` (when the method
+/// takes one) and other required strings read, trimmed as upstream trims them.
+fn decode(method: &str, payload: Option<Value>) -> Option<Value> {
+    let mut input = match payload {
+        Some(Value::Object(object)) => object,
+        _ => return None,
+    };
+    let required: &[&str] = match method {
+        "provider.auth.respond" => &["flowId", "interactionId"],
+        "provider.auth.cancel" => &["flowId"],
+        "provider.auth.removeMethod" => &["methodId"],
+        "provider.install.cancel" => &["operationId"],
+        _ => &[],
+    };
+    for key in required {
+        let text = text_field(input.get(*key)?)?;
+        input.insert((*key).into(), json!(text));
+    }
+    if method == "provider.auth.respond" && !input.contains_key("response") {
+        return None;
+    }
+    let takes_instance = method.starts_with("provider.auth.")
+        || method.starts_with("provider.install.")
+        || (method == "provider.consumeResetCredit" && !input.contains_key("sourceId"));
+    match input.get("instanceId") {
+        Some(id) => {
+            let id = instance_id(id)?;
+            input.insert("instanceId".into(), json!(id));
         }
-        Err(error) => Answer::Defect(format!("{method} failed in the provider bridge: {error}")),
+        None if takes_instance => return None,
+        None => {}
     }
-}
-
-fn codex_row_mut<'a>(list: &'a mut Value, instance: &str) -> Option<&'a mut Value> {
-    list.as_array_mut()?
-        .iter_mut()
-        .find(|provider| provider["instanceId"] == instance && provider["driver"] == "codex")
-}
-
-fn apply_codex_patch(provider: &mut Value, patch: &Value) -> bool {
-    if provider["auth"]["subscriptionSharing"] == true {
-        return false;
-    }
-    let mut changed = false;
-    if let Some(limits) = patch
-        .get("usageLimits")
-        .filter(|limits| *limits != &provider["usageLimits"])
+    if method == "server.refreshProviders"
+        && [
+            "fresh",
+            "refreshModels",
+            "modelCatalogOnly",
+            "limitsOnly",
+            "reloadSecrets",
+            "workspaceSnapshotsOnDemand",
+            "omitProviders",
+        ]
+        .iter()
+        .any(|key| input.get(*key).is_some_and(|flag| !flag.is_boolean()))
     {
-        // A direct refresh supplies reset credits; a notification does not.
-        let mut next = limits.clone();
-        if next.get("resetCredits").is_none()
-            && let Some(credits) = provider["usageLimits"].get("resetCredits")
-        {
-            next["resetCredits"] = credits.clone();
-        }
-        provider["usageLimits"] = next;
-        changed = true;
+        return None;
     }
-    if let Some(auth) = patch.get("auth") {
-        let mut next = auth.clone();
-        if provider["auth"]["status"] == next["status"]
-            && provider["auth"]["type"] == next["type"]
-            && provider["auth"]["email"] == next["email"]
-        {
-            if let Some(label) = provider["auth"].get("label") {
-                next["label"] = label.clone();
-            }
-            for key in [
-                "canLogout",
-                "action",
-                "profileId",
-                "workspaceId",
-                "endpoint",
-            ] {
-                if let Some(value) = provider["auth"].get(key) {
-                    next[key] = value.clone();
-                }
-            }
-        }
-        if provider["auth"] != next {
-            provider["auth"] = next;
-            changed = true;
-        }
-    }
-    changed
+    Some(Value::Object(input))
 }
 
 impl Providers {
@@ -184,228 +164,231 @@ impl Providers {
         Arc::default()
     }
 
+    /// The registry, once it started.
+    pub fn registry(&self) -> Option<&Arc<Registry>> {
+        self.started.get().map(|started| &started.registry)
+    }
+
+    pub(crate) fn started(&self) -> Option<&Started> {
+        self.started.get()
+    }
+
+    /// The Codex adapter, whose live app-servers answer for their instances' usage.
     pub fn attach_codex(&self, adapter: &Arc<tern_server_codex::CodexAdapter>) {
         let _ = self.codex.set(Arc::downgrade(adapter));
     }
 
-    pub fn update_codex_account(&self, instance: &str, patch: Value) {
-        let mut pending = self
-            .pending_codex_accounts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.list.send_if_modified(|list| {
-            if let Some(provider) = list.as_mut().and_then(|list| codex_row_mut(list, instance)) {
-                return apply_codex_patch(provider, &patch);
-            }
-            if let Value::Object(patch) = patch {
-                pending
-                    .entry(instance.to_owned())
-                    .or_default()
-                    .extend(patch);
-            }
-            false
-        });
-    }
-
-    fn publish_list(&self, mut list: Value) {
-        let mut pending = self
-            .pending_codex_accounts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = self.list.borrow().clone();
-        if self.codex.get().is_some()
-            && let Some(previous) = previous.as_ref().and_then(Value::as_array)
-        {
-            for old in previous
-                .iter()
-                .filter(|provider| provider["driver"] == "codex")
-            {
-                let Some(instance) = old["instanceId"].as_str() else {
-                    continue;
-                };
-                let Some(next) = codex_row_mut(&mut list, instance) else {
-                    continue;
-                };
-                let auth_unchanged = [
-                    "status",
-                    "type",
-                    "email",
-                    "profileId",
-                    "workspaceId",
-                    "subscriptionSharing",
-                ]
-                .iter()
-                .all(|key| old["auth"][key] == next["auth"][key]);
-                let checked_at = |limits: &Value| {
-                    limits["checkedAt"]
-                        .as_str()?
-                        .parse::<jiff::Timestamp>()
-                        .ok()
-                };
-                if auth_unchanged
-                    && next["auth"]["subscriptionSharing"] != true
-                    && checked_at(&old["usageLimits"]) > checked_at(&next["usageLimits"])
-                {
-                    next["usageLimits"] = old["usageLimits"].clone();
-                }
-            }
-        }
-        pending.retain(|instance, patch| {
-            let Some(provider) = codex_row_mut(&mut list, instance) else {
-                return true;
-            };
-            apply_codex_patch(provider, &Value::Object(std::mem::take(patch)));
-            false
-        });
-        self.list.send_replace(Some(list));
-    }
-
-    /// Asks `bridge` from now on, and reads its providers once it runs.
-    pub fn attach(self: &Arc<Self>, bridge: Arc<bridge::Bridge>) {
-        if self.bridge.set(bridge.clone()).is_err() {
-            return;
-        }
-        self.read_current();
-    }
-
-    /// Reads the registry's providers, as a started bridge has them.
-    fn read_current(self: &Arc<Self>) {
-        let Some(bridge) = self.bridge.get().cloned() else {
-            return;
-        };
-        let providers = Arc::downgrade(self);
-        tokio::spawn(async move {
-            match bridge.request("providers.current", json!({})).await {
-                Ok(list) => {
-                    if let Some(providers) = providers.upgrade() {
-                        providers.reported.store(true, Ordering::SeqCst);
-                        providers.publish_list(list);
-                    }
-                }
-                Err(error) => tracing::warn!(%error, "could not read the providers"),
-            }
-        });
-    }
-
-    pub fn attached(&self) -> bool {
-        self.bridge.get().is_some()
-    }
-
-    fn notify(&self, method: &str, params: Value) {
-        let Some(bridge) = self.bridge.get().cloned() else {
-            return;
-        };
-        let method = method.to_owned();
-        tokio::spawn(async move {
-            if let Some(client) = bridge.running().await {
-                let _ = client.notify(&method, params);
-            }
-        });
-    }
-
-    /// Takes the bridge's notifications for providers; false for any other.
-    pub fn route(&self, method: &str, params: &Value) -> bool {
-        match method {
-            "providers.changed" => {
-                self.publish_list(params["providers"].clone());
-            }
-            "rpc.item" | "rpc.end" => {
-                let Some(id) = params["streamId"].as_str() else {
-                    return true;
-                };
-                let mut streams = self
-                    .streams
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if method == "rpc.end" {
-                    if let Some(sender) = streams.remove(id) {
-                        let _ =
-                            sender.send(StreamEvent::End(exit("the stream", Ok(params.clone()))));
-                    }
-                } else if let Some(sender) = streams.get(id) {
-                    let _ = sender.send(StreamEvent::Item(params["item"].clone()));
-                }
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    /// The bridge exited: its streams end, and the providers are read again from the next one,
-    /// which starts after the bridge's restart delay, as upstream's registry is always there.
-    pub fn exited(self: &Arc<Self>) {
-        if let Some(codex) = self.codex.get().and_then(Weak::upgrade) {
-            tokio::spawn(async move { codex.stop_managed().await });
-        }
-        let providers = Arc::downgrade(self);
-        let again = self.reported.swap(false, Ordering::SeqCst);
-        tokio::spawn(async move {
-            if !again {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            if let Some(providers) = providers.upgrade() {
-                providers.read_current();
-            }
-        });
-        let streams: Vec<_> = self
-            .streams
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .drain()
-            .collect();
-        for (_, sender) in streams {
-            let _ = sender.send(StreamEvent::End(Answer::Defect(
-                "the provider bridge exited".into(),
-            )));
-        }
+    fn codex(&self) -> Option<Arc<tern_server_codex::CodexAdapter>> {
+        self.codex.get().and_then(Weak::upgrade)
     }
 
     /// The providers as the config snapshot carries them.
     pub fn current(&self) -> Value {
-        self.list.borrow().clone().unwrap_or_else(|| json!([]))
+        self.list.borrow().clone()
     }
 
     /// Each change of the providers, from now on.
-    pub fn changes(&self) -> watch::Receiver<Option<Value>> {
+    pub fn changes(&self) -> watch::Receiver<Value> {
         self.list.subscribe()
     }
 
     /// Runs upstream's handler for a unary provider method.
     pub async fn call(&self, method: &str, payload: Option<Value>, caller: &Caller) -> Answer {
-        let Some(bridge) = self.bridge.get() else {
+        let Some(input) = decode(method, payload) else {
+            return invalid(method);
+        };
+        let Some(started) = self.started() else {
             return match method {
                 "server.refreshProviders" => Answer::Exit(Ok(json!({ "providers": [] }))),
                 "server.reportClientActivity" => Answer::Exit(Ok(Value::Null)),
-                _ => Answer::Exit(Err(without_bridge(method, payload.as_ref()))),
+                _ => setup_failure(SetupError::new(
+                    input["instanceId"].as_str().unwrap_or("unknown"),
+                    method.rsplit('.').next().unwrap_or(method),
+                    "tern-server has not started its providers yet. Try again.",
+                )),
             };
         };
-        if method == "server.refreshProviders"
-            && let Some(input) = payload.as_ref()
-            && let Some(instance) = input["instanceId"].as_str()
-            && let Some(codex) = self.codex.get().and_then(Weak::upgrade)
-            && input["limitsOnly"] == true
-            && codex.refresh_active(instance, true).await
-        {
-            return Answer::Exit(Ok(json!({"providers": []})));
+        // Upstream answers once its instances are built; a call that comes while the server
+        // starts waits for them too.
+        if method != "server.reportClientActivity" {
+            started.registry.ready().await;
         }
-        let refresh_status = (method == "server.refreshProviders")
-            .then_some(payload.as_ref())
-            .flatten()
-            .filter(|input| input["modelCatalogOnly"] != true && input["limitsOnly"] != true)
-            .and_then(|input| input["instanceId"].as_str())
-            .map(str::to_owned);
-        let mut params = caller.fields();
-        params["method"] = json!(method);
-        params["payload"] = payload.unwrap_or(Value::Null);
-        let answer = exit(method, bridge.request("rpc.call", params).await);
-        if matches!(answer, Answer::Exit(Ok(_)))
-            && let Some(instance) = refresh_status
-            && let Some(codex) = self.codex.get().and_then(Weak::upgrade)
-        {
-            codex.refresh_active(&instance, false).await;
+        let owner = caller.auth_session_id.as_str();
+        let answered = |result: Result<Value, SetupError>| match result {
+            Ok(value) => Answer::Exit(Ok(value)),
+            Err(error) => setup_failure(error),
+        };
+        match method {
+            "server.refreshProviders" => answered(self.refresh(started, &input).await),
+            "server.reportClientActivity" => {
+                let background = &started.registry.host().background;
+                match background.report(&caller.auth_session_id, caller.rpc_client_id, &input) {
+                    Ok(()) => Answer::Exit(Ok(Value::Null)),
+                    Err(_) => invalid(method),
+                }
+            }
+            "provider.consumeResetCredit" => self.consume_reset_credit(started, &input).await,
+            "provider.auth.start" => answered(started.auth.start(&input, owner).await),
+            "provider.auth.respond" => answered(started.auth.respond(&input, owner).await),
+            "provider.auth.cancel" => answered(started.auth.cancel(&input, owner).await),
+            "provider.auth.removeMethod" => answered(started.auth.remove_method(&input).await),
+            "provider.auth.logout" => answered(started.auth.logout(&input).await),
+            "provider.install.start" => answered(started.installation.start(&input).await),
+            "provider.install.cancel" => answered(started.installation.cancel(&input).await),
+            "provider.install.remove" => answered(started.installation.remove(&input).await),
+            _ => Answer::Defect(format!("{method} is not a provider method")),
         }
-        answer
+    }
+
+    /// `server.refreshProviders` as `ws.ts` answers it, with tern's own steps: a Codex instance's
+    /// live app-server answers a usage refresh of it, and its account and usage win after a
+    /// status refresh.
+    async fn refresh(&self, started: &Started, input: &Value) -> Result<Value, SetupError> {
+        let registry = &started.registry;
+        let instance = input["instanceId"].as_str().map(str::to_owned);
+        let flag = |key: &str| input[key] == true;
+        if flag("modelCatalogOnly") {
+            self.refresh_model_catalog(registry).await;
+            return Ok(json!({ "providers": [] }));
+        }
+        if flag("limitsOnly") {
+            if let Some(id) = &instance
+                && let Some(codex) = self.codex()
+                && codex.refresh_active(id, true).await
+            {
+                return Ok(json!({ "providers": [] }));
+            }
+            registry.refresh_usage(instance.as_deref()).await;
+            return Ok(json!({ "providers": [] }));
+        }
+        if flag("workspaceSnapshotsOnDemand") {
+            return Err(SetupError::new(
+                instance.as_deref().unwrap_or("unknown"),
+                "refresh",
+                "tern-server does not answer with on-demand workspace snapshots.",
+            ));
+        }
+        let cwd = input["cwd"]
+            .as_str()
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty());
+        if let (Some(id), Some(_)) = (&instance, cwd) {
+            // tern's client never asks for a folder's providers, and the registry keeps none.
+            return Err(SetupError::new(
+                id,
+                "refresh",
+                "tern-server does not read providers for a folder.",
+            ));
+        }
+        if flag("refreshModels") {
+            registry.host().manifest.refresh(Refresh::Force).await;
+            for (id, _, live) in registry.live() {
+                if instance.as_ref().is_none_or(|wanted| *wanted == id) {
+                    live.invalidate_caches().await;
+                }
+            }
+        }
+        if flag("reloadSecrets") {
+            // tern reads no secret provider: an instance waiting on one is only built again.
+            let parked = instance.iter().cloned().collect::<Vec<_>>();
+            registry.rebuild(&parked).await;
+        }
+        let mut providers = match &instance {
+            Some(id) => registry.refresh_instance(id).await,
+            None => {
+                self.note_probed_manifest(registry);
+                registry.refresh_all().await
+            }
+        };
+        if let Some(id) = &instance
+            && let Some(codex) = self.codex()
+        {
+            codex.refresh_active(id, false).await;
+            providers = registry.current();
+        }
+        if flag("refreshModels") {
+            for (id, _, live) in registry.live() {
+                if instance.as_ref().is_some_and(|wanted| *wanted != id) {
+                    continue;
+                }
+                let listed = providers.as_array().into_iter().flatten().any(|row| {
+                    row["instanceId"] == id.as_str()
+                        && row["enabled"] == true
+                        && row["installed"] == true
+                });
+                let Some(refresh) = live.refresh_models().filter(|_| listed) else {
+                    continue;
+                };
+                refresh
+                    .await
+                    .map_err(|detail| SetupError::new(&id, "refresh-models", &detail))?;
+                providers = registry.refresh_instance(&id).await;
+            }
+        }
+        if flag("omitProviders") {
+            return Ok(json!({ "providers": [] }));
+        }
+        Ok(json!({ "providers": providers }))
+    }
+
+    /// Remembers the manifest every instance is about to be checked with.
+    fn note_probed_manifest(&self, registry: &Registry) {
+        let updated_at = registry.host().manifest.current()["updatedAt"].clone();
+        *self
+            .probed_manifest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(updated_at);
+    }
+
+    /// `refreshModelCatalog`: the manifest fetched unless it is fresh, and every instance checked
+    /// again while the manifest is newer than the one they were checked with, twice at most.
+    async fn refresh_model_catalog(&self, registry: &Arc<Registry>) {
+        let updated_at =
+            registry.host().manifest.refresh(Refresh::OnDemand).await["updatedAt"].clone();
+        for _ in 0..2 {
+            let probed = self
+                .probed_manifest
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if probed.as_ref() == Some(&updated_at) {
+                return;
+            }
+            self.note_probed_manifest(registry);
+            registry.refresh_all().await;
+        }
+    }
+
+    /// `provider.consumeResetCredit`, as `ws.ts` answers it.
+    async fn consume_reset_credit(&self, started: &Started, input: &Value) -> Answer {
+        if input.get("sourceId").is_some() {
+            // tern configures no usage limit sources.
+            return Answer::Exit(Err(json!({
+                "_tag": "UsageLimitSourceError",
+                "detail": "The usage limit source is missing or disabled.",
+            })));
+        }
+        let id = input["instanceId"].as_str().unwrap_or_default();
+        let failure =
+            |detail: &str| setup_failure(SetupError::new(id, "consume-reset-credit", detail));
+        let Some(instance) = started.registry.instance(id) else {
+            return failure("Provider instance not found.");
+        };
+        if instance.snapshot().get()["enabled"] != true {
+            return failure("This provider is disabled.");
+        }
+        if let Some(codex) = codex_instance(&instance) {
+            return match codex.consume_reset_credit().await {
+                Ok(outcome) => Answer::Exit(Ok(outcome)),
+                Err(detail) => failure(&detail),
+            };
+        }
+        // Claude's credits are never read on macOS, the reference platform, so it has none to
+        // redeem (`claudeResetCredits.ts`); the Linux reading is not ported yet.
+        if instance.as_any().is::<ClaudeInstance>() {
+            return Answer::Exit(Ok(json!({ "outcome": "noCredit" })));
+        }
+        failure("This provider does not bank reset credits.")
     }
 
     /// Starts upstream's stream for a provider method.
@@ -415,34 +398,120 @@ impl Providers {
         payload: Option<Value>,
         caller: &Caller,
     ) -> Result<Subscription, Answer> {
-        let Some(bridge) = self.bridge.get() else {
-            return Err(Answer::Exit(Err(without_bridge(method, payload.as_ref()))));
+        let Some(input) = decode(method, payload) else {
+            return Err(invalid(method));
         };
-        let id = self.next_stream.fetch_add(1, Ordering::Relaxed).to_string();
+        let Some(started) = self.started() else {
+            return Err(setup_failure(SetupError::new(
+                input["instanceId"].as_str().unwrap_or("unknown"),
+                "subscribe",
+                "tern-server has not started its providers yet. Try again.",
+            )));
+        };
+        started.registry.ready().await;
+        let stream: BoxStream<'static, Result<Value, SetupError>> = match method {
+            "provider.auth.subscribe" => started
+                .auth
+                .subscribe(&input, &caller.auth_session_id)
+                .map_err(setup_failure)?,
+            "provider.install.subscribe" => started
+                .installation
+                .subscribe(&input)
+                .map_err(setup_failure)?
+                .map(Ok)
+                .boxed(),
+            _ => return Err(Answer::Defect(format!("{method} is not a provider stream"))),
+        };
         let (sender, events) = mpsc::unbounded_channel();
-        // Registered first: the bridge may send an element before it answers.
-        self.streams
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id.clone(), sender);
-        let subscription = Subscription {
+        let task = tokio::spawn(async move {
+            let mut stream = stream;
+            while let Some(item) = stream.next().await {
+                let event = match item {
+                    Ok(item) => StreamEvent::Item(item),
+                    Err(error) => {
+                        let _ = sender.send(StreamEvent::End(setup_failure(error)));
+                        return;
+                    }
+                };
+                if sender.send(event).is_err() {
+                    return;
+                }
+            }
+            let _ = sender.send(StreamEvent::End(Answer::Exit(Ok(Value::Null))));
+        });
+        Ok(Subscription {
             events,
-            id: id.clone(),
-            providers: self.clone(),
-        };
-        let mut params = caller.fields();
-        params["method"] = json!(method);
-        params["payload"] = payload.unwrap_or(Value::Null);
-        params["streamId"] = json!(id);
-        match bridge.request("rpc.subscribe", params).await {
-            Ok(_) => Ok(subscription),
-            Err(error) => Err(exit(method, Err(error))),
-        }
+            task: task.abort_handle(),
+        })
     }
 
     /// A socket closed: its client activity leases go.
     pub fn client_gone(&self, caller: &Caller) {
-        self.notify("rpc.clientGone", caller.fields());
+        if let Some(started) = self.started() {
+            started
+                .registry
+                .host()
+                .background
+                .remove_connection(&caller.auth_session_id, caller.rpc_client_id);
+        }
+    }
+
+    /// Reads an instance's usage limits again.
+    pub fn refresh_usage(&self, instance_id: &str) -> BoxFuture<'static, ()> {
+        let registry = self.registry().cloned();
+        let id = instance_id.to_owned();
+        Box::pin(async move {
+            if let Some(registry) = registry {
+                registry.refresh_usage(Some(&id)).await;
+            }
+        })
+    }
+}
+
+/// What turns ask of the registry: a usage refresh and the chat sign-out command.
+pub(crate) struct ForTurns(pub Weak<Providers>);
+
+impl super::turns::ProviderRegistry for ForTurns {
+    fn ready(&self) -> BoxFuture<'static, ()> {
+        let registry = self
+            .0
+            .upgrade()
+            .and_then(|providers| providers.started().map(|started| started.registry.clone()));
+        Box::pin(async move {
+            if let Some(registry) = registry {
+                registry.ready().await;
+            }
+        })
+    }
+
+    fn refresh_usage(&self, instance_id: &str) -> BoxFuture<'static, ()> {
+        match self.0.upgrade() {
+            Some(providers) => providers.refresh_usage(instance_id),
+            None => Box::pin(async {}),
+        }
+    }
+
+    fn try_handle_prompt_command(
+        &self,
+        command: super::turns::PromptCommand,
+    ) -> BoxFuture<'static, Result<bool, String>> {
+        let auth = self
+            .0
+            .upgrade()
+            .and_then(|providers| providers.started().map(|started| started.auth.clone()));
+        Box::pin(async move {
+            let Some(auth) = auth else {
+                return Ok(false);
+            };
+            auth.try_handle_prompt_command(
+                &command.instance_id,
+                &command.text,
+                command.has_attachments,
+                command.sent_by_person,
+            )
+            .await
+            .map_err(|error| error.detail)
+        })
     }
 }
 

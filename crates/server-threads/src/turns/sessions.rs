@@ -858,9 +858,6 @@ mod tests {
         fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
             Box::pin(async { Err(AdapterError::Closed) })
         }
-        fn try_handle_prompt_command(&self, _: Value) -> Answer {
-            Box::pin(async { Err(AdapterError::Closed) })
-        }
         fn open_session(&self, _: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
             let provider = self.clone();
             Box::pin(async move {

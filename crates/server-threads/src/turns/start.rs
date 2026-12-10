@@ -387,6 +387,10 @@ impl Turns {
                 "The provider bridge is not running.".into(),
             ));
         };
+        // A turn sent while the server starts waits for the instances its adapter launches from.
+        if let Some(providers) = self.providers() {
+            providers.ready().await;
+        }
         let thread_id = text(&context.thread, "id").to_owned();
         let instance_id = text(&context.run, "providerInstanceId").to_owned();
         // `providerMessage`: what the provider is sent, the Resume's own or the one it resends.
@@ -1709,27 +1713,33 @@ impl Turns {
             .provider_message
             .as_ref()
             .unwrap_or(&context.message);
-        let adapter = self
-            .adapter(&instance)
-            .ok_or_else(|| Failure::BeforeRunning("The provider bridge is not running.".into()))?;
-        let answer = adapter
-            .try_handle_prompt_command(json!({
-                "instanceId": instance,
-                "text": crate::composer_context::message_for_provider(message),
-                "hasAttachments": false,
-                "sentByPerson": message["createdBy"] == "user"
-                    && message.get("scheduledTaskId").is_none(),
-            }))
-            .await
-            .map_err(|error| Failure::BeforeRunning(error.to_string()))?;
-        if let Some(detail) = answer["failure"].as_str() {
+        if self.adapter(&instance).is_none() {
+            return Err(Failure::BeforeRunning(
+                "The provider bridge is not running.".into(),
+            ));
+        }
+        let handled = match self.providers() {
+            Some(providers) => {
+                providers
+                    .try_handle_prompt_command(super::PromptCommand {
+                        instance_id: instance.clone(),
+                        text: crate::composer_context::message_for_provider(message),
+                        has_attachments: false,
+                        sent_by_person: message["createdBy"] == "user"
+                            && message.get("scheduledTaskId").is_none(),
+                    })
+                    .await
+            }
+            None => Ok(false),
+        };
+        if let Err(detail) = &handled {
             return Ok(Some(settle(
                 "provider-sign-out",
                 "failed",
                 failure("Provider sign-out failed", "permission_error", detail),
             )));
         }
-        if answer["handled"] == true {
+        if handled == Ok(true) {
             return Ok(Some(settle(
                 "provider-sign-out",
                 "completed",
@@ -2069,9 +2079,6 @@ mod tests {
         }
         fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
             Box::pin(async { Ok(json!({})) })
-        }
-        fn try_handle_prompt_command(&self, _: Value) -> Answer {
-            Box::pin(async { Ok(json!({ "handled": false })) })
         }
         fn open_session(&self, _: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
             self.open_inputs.lock().unwrap().push(input.clone());

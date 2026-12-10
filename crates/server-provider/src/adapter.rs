@@ -172,10 +172,6 @@ pub trait ProviderAdapter: Send + Sync {
     /// `planSelectionTransition`: `{current, target, sessionCapabilities}` to the plan.
     fn plan_selection_transition(&self, instance_id: &str, input: Value) -> Answer;
 
-    /// `tryHandlePromptCommand` (`ProviderRegistry`'s, for the instance the input names): an
-    /// account command such as sign-out, `{handled, failure?}`.
-    fn try_handle_prompt_command(&self, input: Value) -> Answer;
-
     /// `openSession`, with `ProviderAdapterV2OpenSessionInput`.
     fn open_session(&self, instance_id: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>>;
 }

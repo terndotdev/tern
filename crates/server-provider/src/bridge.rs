@@ -88,10 +88,6 @@ impl ProviderAdapter for BridgeAdapter {
         )
     }
 
-    fn try_handle_prompt_command(&self, input: Value) -> Answer {
-        self.ask("provider.tryHandlePromptCommand", json!({ "input": input }))
-    }
-
     fn open_session(&self, instance_id: &str, mut input: Value) -> Answer<Arc<dyn SessionRuntime>> {
         let bridge = self.bridge.clone();
         let id = input["providerSessionId"]
