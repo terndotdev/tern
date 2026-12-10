@@ -29,6 +29,7 @@ pub use tern_server_assets as assets;
 pub use tern_server_auth::access;
 pub use tern_server_command_output as command_output;
 mod antigravity;
+mod codex_installation;
 mod config;
 pub use tern_server_store::db;
 pub mod devices;
@@ -366,16 +367,35 @@ impl Own {
         command: bridge::Command,
         selection: tern_server_provider::registry::RustAdapters,
     ) {
-        let options = self.bridge_options(
+        let installer = selection
+            .enabled("codex")
+            .then(|| {
+                codex_installation::NativeInstallation::new(
+                    self.base_dir(),
+                    &rust_adapters::bridge_environment(&command),
+                )
+                .map(Arc::new)
+            })
+            .flatten();
+        let mut options = self.bridge_options(
             command.clone(),
             Arc::new(Requests {
                 own: Arc::downgrade(self),
+                codex_installation: installer.clone(),
             }),
         );
+        let initialize = options.initialize;
+        let native_installation = installer.is_some();
+        options.initialize = Box::new(move || {
+            let mut value = initialize();
+            value["nativeCodexInstallation"] = json!(native_installation);
+            value
+        });
         let (bridge, mut events) = bridge::Bridge::new(options);
         // Provider notifications go to `providers`, the rest to the turns.
         let (forward, turn_events) = tokio::sync::mpsc::channel(256);
         let providers = self.providers.clone();
+        let leases = installer.clone();
         tokio::spawn(async move {
             while let Some(event) = events.recv().await {
                 match &event {
@@ -384,7 +404,12 @@ impl Own {
                     {
                         continue;
                     }
-                    bridge::Event::Exited { .. } => providers.exited(),
+                    bridge::Event::Exited { .. } => {
+                        providers.exited();
+                        if let Some(installer) = &leases {
+                            installer.bridge_exited();
+                        }
+                    }
                     bridge::Event::Notification { .. } => {}
                 }
                 if forward.send(event).await.is_err() {
@@ -397,7 +422,8 @@ impl Own {
         let (sink, adapter_events) = tokio::sync::mpsc::channel(256);
         let adapter: Arc<dyn tern_server_provider::ProviderAdapter> =
             tern_server_provider::BridgeAdapter::new(bridge.clone(), turn_events, sink.clone());
-        let adapters = rust_adapters::registry(self, &command, &bridge, adapter, sink, selection);
+        let adapters =
+            rust_adapters::registry(self, &command, &bridge, adapter, sink, selection, installer);
         self.turns
             .attach(bridge.clone(), Arc::new(adapters), adapter_events);
         self.providers.attach(bridge.clone());
@@ -436,6 +462,7 @@ impl Own {
 /// What the bridge asks own mode: the turns' questions, and the project shells upstream's
 /// `PullRequestService` reads through `ProjectService`.
 struct Requests {
+    codex_installation: Option<Arc<codex_installation::NativeInstallation>>,
     own: std::sync::Weak<Own>,
 }
 
@@ -446,6 +473,7 @@ impl bridge::Handler for Requests {
         params: Value,
     ) -> futures_util::future::BoxFuture<'static, Result<Value, bridge::RpcError>> {
         let own = self.own.clone();
+        let installer = self.codex_installation.clone();
         Box::pin(async move {
             let own = own.upgrade().ok_or_else(|| {
                 bridge::RpcError::new(bridge::RpcError::INTERNAL, "own mode stopped")
@@ -454,6 +482,11 @@ impl bridge::Handler for Requests {
             let joined = |error: tokio::task::JoinError| {
                 bridge::RpcError::new(bridge::RpcError::INTERNAL, error.to_string())
             };
+            if let Some(method) = method.strip_prefix("codex.install.")
+                && let Some(installer) = installer
+            {
+                return installer.call(method, params).await;
+            }
             match method.as_str() {
                 "projects.shells" => {
                     let ids: Option<Vec<String>> = params

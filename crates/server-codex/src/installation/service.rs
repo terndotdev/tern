@@ -25,7 +25,7 @@ pub enum Phase {
     Cancelled,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallState {
     driver: &'static str,
@@ -39,6 +39,22 @@ pub struct InstallState {
     source: Option<&'static str>,
     can_remove: bool,
     message: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallOffer {
+    pub version: String,
+    pub total_bytes: Option<u64>,
+}
+
+impl From<Release> for InstallOffer {
+    fn from(release: Release) -> Self {
+        Self {
+            total_bytes: release.archive_bytes(),
+            version: release.version().to_owned(),
+        }
+    }
 }
 
 struct Control {
@@ -128,6 +144,17 @@ impl Installer {
         })
     }
 
+    pub fn offers(&self) -> Vec<InstallOffer> {
+        let control = self.control();
+        let pinned = Release::pinned(self.layout.target);
+        let offer = self.offer(&control);
+        if offer == pinned {
+            vec![pinned.into()]
+        } else {
+            vec![offer.into(), pinned.into()]
+        }
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<InstallState> {
         self.state.subscribe()
     }
@@ -139,6 +166,22 @@ impl Installer {
     /// A start while the shared installation operation is running observes
     /// that operation. It does not replace it or start a second download.
     pub fn start(self: &Arc<Self>) -> Result<InstallState, Error> {
+        self.start_selected(None)
+    }
+
+    /// Use the descriptor approved by the provider's current compatibility policy.
+    pub fn start_approved(
+        self: &Arc<Self>,
+        version: &str,
+        verified_version: Option<&str>,
+    ) -> Result<InstallState, Error> {
+        self.start_selected(Some((version, verified_version)))
+    }
+
+    fn start_selected(
+        self: &Arc<Self>,
+        approval: Option<(&str, Option<&str>)>,
+    ) -> Result<InstallState, Error> {
         let mut control = self.control();
         if control.removing {
             return Err(Error::Removing);
@@ -146,11 +189,21 @@ impl Installer {
         if control.running {
             return Ok(self.state.borrow().clone());
         }
-        let release = self.offer(&control);
+        let mut release = self.offer(&control);
         let previous = self.active();
-        let reverify = previous
-            .as_ref()
-            .is_some_and(|active| !newer(release.version(), &active.version));
+        if let Some((version, _)) = approval
+            && release.version() != version
+        {
+            let pinned = Release::pinned(self.layout.target);
+            if pinned.version() != version {
+                return Err(Error::OfferChanged);
+            }
+            release = pinned;
+        }
+        let reverify = previous.as_ref().is_some_and(|active| {
+            approval.is_none_or(|(_, verified)| verified == Some(active.version.as_str()))
+                && !newer(release.version(), &active.version)
+        });
         let operation = format!("codex-install-{}", control.next_operation);
         control.next_operation += 1;
         control.running = true;

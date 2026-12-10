@@ -20,7 +20,7 @@ use tern_server_provider::registry::{BUILT_IN_DRIVERS, RustAdapters};
 use tern_server_provider::{EventSink, ProviderAdapter, Registry};
 
 use super::antigravity::{BridgeRegistry, RegistryAntigravity};
-use super::{Own, bridge};
+use super::{Own, bridge, codex_installation::NativeInstallation};
 
 /// The registry for `bridge`, started with `command`, whose adapter is `bridge_adapter`.
 pub(super) fn registry(
@@ -30,6 +30,7 @@ pub(super) fn registry(
     bridge_adapter: Arc<dyn ProviderAdapter>,
     sink: EventSink,
     selection: RustAdapters,
+    installer: Option<Arc<NativeInstallation>>,
 ) -> Registry {
     // The ACP adapter hands the `acpRegistry` instances it does not run (registry agents and the
     // agents upstream gives a flavor) to the bridge's until step 18p.
@@ -53,7 +54,8 @@ pub(super) fn registry(
     }
     let settings = Arc::downgrade(&own.settings);
     let environment = bridge_environment(command);
-    let (prepare_managed, release_managed) = super::managed_codex::hooks(own, bridge, &environment);
+    let (prepare_managed, release_managed) =
+        super::managed_codex::hooks(own, bridge, &environment, installer);
     let providers = Arc::downgrade(&own.providers);
     let adapter = CodexAdapter::new(
         CodexHost {
@@ -345,7 +347,7 @@ fn snapshot_catalog(providers: &Value, instance_id: &str) -> ModelCatalog {
 /// The environment the bridge runs with, which the agents it starts inherit: tern-server's with
 /// what the login shell sets, as the bridge reads it again at its start (`fixPath`), so the
 /// user's own agy in `/opt/homebrew/bin` is found when tern starts from Finder.
-fn bridge_environment(command: &bridge::Command) -> HashMap<String, String> {
+pub(super) fn bridge_environment(command: &bridge::Command) -> HashMap<String, String> {
     let mut environment: HashMap<String, String> = if command.clear_env {
         HashMap::new()
     } else {
