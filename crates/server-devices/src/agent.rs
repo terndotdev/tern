@@ -503,8 +503,8 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    #[test]
-    fn bound_launcher_has_private_credentials_and_a_stable_thread_session() {
+    #[tokio::test]
+    async fn bound_launcher_has_private_credentials_and_a_stable_thread_session() {
         let temp = tempfile::Builder::new()
             .prefix("agent's fixture")
             .tempdir()
@@ -557,15 +557,23 @@ printf '%s\n' "$0" "$@"
 "#,
         )
         .unwrap();
-        let result = std::process::Command::new("/bin/sh")
-            .arg(&target.launcher)
-            .arg("argument with spaces")
-            .output()
+        let result = Processes::new(temp.path())
+            .capture(
+                OsStr::new("/bin/sh"),
+                &[
+                    target.launcher.as_os_str(),
+                    OsStr::new("argument with spaces"),
+                ],
+                ProcessLimits {
+                    timeout: Duration::from_secs(10),
+                    max_output_bytes: 64 * 1024,
+                },
+            )
+            .await
             .unwrap();
-        let args = std::str::from_utf8(&result.stdout).unwrap();
-        assert!(result.status.success());
+        assert_eq!(result.code, 0, "{}", result.stderr);
         assert_eq!(
-            args.lines().collect::<Vec<_>>(),
+            result.stdout.lines().collect::<Vec<_>>(),
             [script.to_str().unwrap(), "argument with spaces"]
         );
     }
