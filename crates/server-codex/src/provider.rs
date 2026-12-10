@@ -8,10 +8,15 @@
 //!   the reads between checks share.
 //! - [`status`]: the row a check publishes; [`models`]: the models it lists; [`usage`]: the
 //!   login's usage limits and whether its quota is in play.
+//! - Managed instances: [`install`] picks the Codex they run, [`chatgpt`] keeps their ChatGPT
+//!   connection, and [`managed`] prepares their processes with tern's token broker.
 
+pub mod chatgpt;
 pub mod helper;
 pub mod home;
+pub mod install;
 pub mod launch;
+pub mod managed;
 pub mod models;
 pub mod probe;
 pub mod settings;

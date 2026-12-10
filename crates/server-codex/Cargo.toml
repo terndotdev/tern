@@ -24,6 +24,7 @@ serde_json.workspace = true
 semver = "1"
 tern-server-bridge.workspace = true
 tern-server-provider.workspace = true
+tern-server-store.workspace = true
 tern-server-wire.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "process", "sync", "time"] }

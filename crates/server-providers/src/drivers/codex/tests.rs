@@ -1,12 +1,14 @@
 //! The Codex driver against a fake `codex` (a shell script that answers the app-server's
-//! requests from JSON files beside it). Nothing here reads the real `~/.codex`, runs a real
-//! Codex or reaches OpenAI.
+//! requests from JSON files beside it) and a fake ChatGPT catalog on 127.0.0.1. Nothing here
+//! reads the real `~/.codex`, runs a real Codex or reaches OpenAI.
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use tern_server_codex::provider::chatgpt::{REQUIRED_SCOPE, Record, Saved, Store};
 
 use super::*;
 use crate::driver::UsageAccess;
@@ -91,9 +93,15 @@ impl Fixture {
         std::fs::write(file, result.to_string()).unwrap();
     }
 
-    fn driver(&self) -> Arc<CodexDriver> {
+    fn driver(&self, models_url: &str) -> Arc<CodexDriver> {
         CodexDriver::new(Services {
             cwd: self.root.clone(),
+            program: self.root.join("tern-server"),
+            environment_id: Arc::new(|| Ok("fixture-environment".to_owned())),
+            models_url: models_url.to_owned(),
+            renew: Arc::new(|_, _| {
+                Box::pin(async { Err(Failure::new("refresh", "no renewal in tests")) })
+            }),
         })
     }
 
@@ -117,6 +125,58 @@ impl Fixture {
     fn log(&self, name: &str) -> String {
         std::fs::read_to_string(self.bin.join(name)).unwrap_or_default()
     }
+
+    fn save(&self, instance: &str, record: Record) {
+        let store = Store::new(
+            tern_server_store::secrets::dir(&self.host.state_dir),
+            instance,
+        );
+        let saved = Saved {
+            active_client_id: Some(record.client_id.clone()),
+            sessions: vec![record],
+        };
+        tern_server_store::secrets::set(
+            &tern_server_store::secrets::dir(&self.host.state_dir),
+            store.name(),
+            &serde_json::to_vec(&saved).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+fn record(scope: &str) -> Record {
+    Record {
+        client_id: "oaiapp_fixture".into(),
+        access_token: "fixture-token".into(),
+        refresh_token: Some("fixture-refresh".into()),
+        expires_at: (jiff::Timestamp::now().as_millisecond() + 3_600_000) as f64,
+        earliest_refresh_at: None,
+        scopes: vec![scope.into()],
+        subject: "fixture-subject".into(),
+        email: Some("me@example.test".into()),
+        id_token: None,
+        issuer: None,
+    }
+}
+
+/// Answers every request with `body` once per connection, on 127.0.0.1.
+fn serve(body: Value) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buffer = [0_u8; 4096];
+            let _ = stream.read(&mut buffer);
+            let text = body.to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+                text.len()
+            );
+        }
+    });
+    format!("http://{address}/v1/models")
 }
 
 fn signed_in(fixture: &Fixture) {
@@ -153,7 +213,7 @@ async fn an_existing_check_reads_the_login_its_models_and_usage() {
         json!({ "fetched_at": "2099-01-01T00:00:00Z" }).to_string(),
     )
     .unwrap();
-    let driver = fixture.driver();
+    let driver = fixture.driver("http://127.0.0.1:1/v1/models");
     let codex = fixture.bin.join("codex").display().to_string();
     let instance = fixture
         .create(
@@ -209,7 +269,7 @@ async fn an_existing_check_reads_the_login_its_models_and_usage() {
 #[tokio::test]
 async fn an_existing_check_says_why_codex_cannot_be_used() {
     let fixture = Fixture::new();
-    let driver = fixture.driver();
+    let driver = fixture.driver("http://127.0.0.1:1/v1/models");
     let missing = fixture
         .create(
             &driver,
@@ -276,4 +336,125 @@ fn a_sessions_reading_keeps_what_it_does_not_carry() {
 
     let mut managed = json!({ "auth": { "subscriptionSharing": true } });
     assert!(!apply_account_patch(&mut managed, &patch));
+}
+
+#[tokio::test]
+async fn a_managed_check_says_what_is_missing_before_it_probes() {
+    let fixture = Fixture::new();
+    let driver = fixture.driver("http://127.0.0.1:1/v1/models");
+    // No Codex on PATH and none installed.
+    let no_codex = Fixture::new();
+    std::fs::remove_file(no_codex.bin.join("codex")).unwrap();
+    let not_installed = no_codex
+        .create(
+            &no_codex.driver("http://127.0.0.1:1"),
+            "work",
+            json!({ "setupMode": "managed" }),
+        )
+        .await;
+    let row = not_installed.snapshot().refresh().await;
+    assert_eq!(row["installed"], false);
+    assert_eq!(row["message"], "Set up Codex to get started.");
+    assert_eq!(row["setup"]["canAuthenticate"], true);
+
+    let instance = fixture
+        .create(&driver, "work", json!({ "setupMode": "managed" }))
+        .await;
+    let row = instance.snapshot().refresh().await;
+    assert_eq!(row["version"], "0.166.0");
+    assert_eq!(row["message"], "Sign in with ChatGPT to use Codex.");
+    assert_eq!(
+        row["runtimePaths"]["shadowHomePath"],
+        fixture
+            .host
+            .state_dir
+            .join("providers/codex/work/shadow")
+            .display()
+            .to_string()
+    );
+
+    fixture.save("work", record("openid"));
+    let row = instance.snapshot().refresh().await;
+    assert_eq!(
+        row["message"],
+        "Signed in with ChatGPT, but token sharing is disabled. Sign in again and enable token sharing, or use another provider."
+    );
+    assert_eq!(
+        row["auth"],
+        json!({ "status": "unauthenticated", "label": "ChatGPT", "email": "me@example.test" })
+    );
+
+    // Signed in, but the account's catalog cannot be read: the check fails plainly and keeps
+    // the sign-in.
+    fixture.save("work", record(REQUIRED_SCOPE));
+    signed_in(&fixture);
+    let row = instance.snapshot().refresh().await;
+    assert_eq!(
+        row["message"],
+        "Could not check Codex right now. Retry, or reconnect in provider settings."
+    );
+    assert_eq!(row["auth"]["status"], "authenticated");
+    assert_eq!(row["auth"]["subscriptionSharing"], true);
+    assert_eq!(row["usageLimits"]["unavailable"]["reason"], "unsupported");
+}
+
+#[tokio::test]
+async fn a_managed_check_lists_the_accounts_chatgpt_catalog() {
+    let fixture = Fixture::new();
+    signed_in(&fixture);
+    fixture.save("work", record(REQUIRED_SCOPE));
+    let url = serve(json!({ "models": [
+        { "slug": "gpt-6-astra", "display_name": "GPT-6 Astra", "visibility": "list" },
+        { "slug": "hidden", "display_name": "Hidden", "visibility": "hide" },
+    ] }));
+    let driver = fixture.driver(&url);
+    let instance = fixture
+        .create(&driver, "work", json!({ "setupMode": "managed" }))
+        .await;
+    let row = instance.snapshot().refresh().await;
+    assert_eq!(row["status"], "ready", "{row:#}");
+    assert_eq!(row["models"].as_array().unwrap().len(), 1);
+    assert_eq!(row["models"][0]["name"], "GPT-6 Astra");
+    // Subscription sharing has no service tier, and no feedback to OpenAI.
+    let descriptors = row["models"][0]["capabilities"]["optionDescriptors"]
+        .as_array()
+        .unwrap();
+    assert!(
+        descriptors
+            .iter()
+            .all(|descriptor| descriptor["id"] != "serviceTier")
+    );
+    assert!(
+        row["slashCommands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|command| command["name"] != "feedback")
+    );
+    assert_eq!(row["auth"]["profileId"], "oaiapp_fixture");
+    assert_eq!(
+        row["usageLimits"]["externalUsage"]["url"],
+        "https://chatgpt.com/#settings/Usage"
+    );
+    // The probe ran on the token-sharing provider, in the instance's own shadow home.
+    let args = fixture.log("args.log");
+    assert!(args.contains("model_provider=\"openai_token_sharing\""));
+    assert!(fixture.log("env.log").contains(&format!(
+                "CODEX_HOME={}",
+                fixture.host.state_dir.join("providers/codex/work/shadow").display()
+            )));
+
+    let codex = codex_instance(&instance).unwrap();
+    let spawn = codex.prepare_managed("codex-1").await.unwrap();
+    assert!(spawn.command.ends_with("/bin/codex"));
+    assert_eq!(spawn.args[0], "app-server");
+    assert_eq!(
+        codex.prepare_managed("codex-1").await.unwrap_err(),
+        "Invalid managed Codex lease."
+    );
+    codex.release_managed("codex-1");
+    assert_eq!(
+        codex.prepare_existing().await.unwrap_err(),
+        "This Codex instance is managed."
+    );
 }
