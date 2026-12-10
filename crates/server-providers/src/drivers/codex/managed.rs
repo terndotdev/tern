@@ -7,14 +7,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_server_codex::ManagedSpawn;
-use tern_server_codex::provider::chatgpt::{self, Failure, Record, Store};
+use tern_server_codex::provider::chatgpt::{self, Failure, Record};
 use tern_server_codex::provider::managed::{Grant, Prepared};
+use tern_server_codex::provider::oauth::ChatGptAuth;
 use tern_server_codex::provider::probe::{self, Discovery, Launch};
 use tern_server_codex::provider::settings::{HomeLayout, Mode, Settings};
 use tern_server_codex::provider::status::{self, CheckInput, Identity};
 use tern_server_codex::provider::{launch, models};
 
 use super::Shared;
+use crate::auth::AuthFlow;
+use crate::auth::flow::Stop;
 
 const PROBE_TIMEOUT_MS: u64 = 20_000;
 const SET_UP: &str = "Set up Codex to get started.";
@@ -32,7 +35,9 @@ pub(super) struct Managed {
     /// The instance's variables over the server's.
     pub(super) environment: HashMap<String, String>,
     pub(super) layout: HomeLayout,
-    pub(super) store: Store,
+    pub(super) oauth: Arc<ChatGptAuth>,
+    /// Its sign-in, which admits what runs on the connection.
+    pub(super) flow: Arc<AuthFlow>,
     pub(super) shared: Arc<Shared>,
     /// Each session process's grant, by the lease id its adapter gave.
     pub(super) leases: Mutex<Leases>,
@@ -49,6 +54,11 @@ pub(super) struct Leases {
 
 fn now() -> String {
     tern_server_wire::time::format_iso(jiff::Timestamp::now())
+}
+
+/// For work a sign-in change needs not stop: its token requests fail once the profile changed.
+fn nothing_to_stop() -> Stop {
+    Arc::new(|| Box::pin(async {}))
 }
 
 /// The usage a managed row shows: ChatGPT's own page.
@@ -107,16 +117,38 @@ impl Managed {
         auth
     }
 
-    /// Admits work on the current sign-in: refused while it changes, and stopped when it does.
-    fn admit(&self) -> Result<Box<dyn Send>, Failure> {
-        Ok(Box::new(()))
+    /// Admits work on the current sign-in (`withAccess`): refused while it changes, and stopped
+    /// with `stop` when it next does.
+    fn admit(&self, stop: Stop) -> Result<Box<dyn Send>, Failure> {
+        self.flow
+            .access(stop)
+            .map(|access| Box::new(access) as Box<dyn Send>)
+            .map_err(|error| Failure::new("session", &error.detail))
     }
 
-    /// `runtime.resolve` under the sign-in's admission.
-    async fn prepare(&self) -> Result<Prepared, Failure> {
-        let admission = self.admit()?;
+    /// What stops a session's app-server when the sign-in changes: the adapter's processes of
+    /// this instance.
+    fn session_stop(&self) -> Stop {
+        let shared = Arc::downgrade(&self.shared);
+        let id = self.id.clone();
+        Arc::new(move || {
+            let stop = shared
+                .upgrade()
+                .and_then(|shared| shared.stop_processes.get().cloned());
+            let id = id.clone();
+            Box::pin(async move {
+                if let Some(stop) = stop {
+                    stop(id).await;
+                }
+            })
+        })
+    }
+
+    /// `runtime.resolve` under the sign-in's admission, which the grant holds; `stop` is what a
+    /// sign-in change stops.
+    async fn prepare(&self, stop: Stop) -> Result<Prepared, Failure> {
+        let admission = self.admit(stop)?;
         let installs = self.shared.installs();
-        let renew = self.shared.renew();
         self.shared
             .runtime()
             .prepare(
@@ -124,7 +156,7 @@ impl Managed {
                 &self.settings,
                 &self.environment,
                 &installs,
-                Box::pin(async move { self.store.access(None, &renew).await }),
+                Box::pin(self.oauth.access(None)),
                 admission,
             )
             .await
@@ -132,13 +164,8 @@ impl Managed {
 
     /// The token the broker hands a process made for `profile_key`.
     pub(super) async fn token(&self, profile_key: &str) -> Result<String, Failure> {
-        let _admitted = self.admit()?;
-        let renew = self.shared.renew();
-        Ok(self
-            .store
-            .access(Some(profile_key), &renew)
-            .await?
-            .access_token)
+        let _admitted = self.admit(nothing_to_stop())?;
+        Ok(self.oauth.access(Some(profile_key)).await?.access_token)
     }
 
     pub(super) async fn run_check(self: Arc<Self>) -> Value {
@@ -163,7 +190,7 @@ impl Managed {
                 );
             }
         };
-        let saved = self.store.read().await.ok().flatten();
+        let saved = self.oauth.store().read().await.ok().flatten();
         let Some(saved) = saved else {
             return with(
                 base,
@@ -208,7 +235,7 @@ impl Managed {
             }
             Err(failure) => {
                 tracing::debug!(instance_id = %self.id, detail = %failure, "a managed Codex check failed");
-                let current = self.store.read().await.ok().flatten();
+                let current = self.oauth.store().read().await.ok().flatten();
                 let mut fields = json!({
                     "installed": true, "version": executable.version, "models": [],
                     "auth": Self::auth_of(current.as_ref()), "message": CHECK_FAILED,
@@ -228,7 +255,9 @@ impl Managed {
         managed_auth: &Value,
         checked_at: &str,
     ) -> Result<Value, Failure> {
-        let prepared = self.prepare().await?;
+        // A sign-in change makes the probe's token requests fail on their own: their profile
+        // no longer matches.
+        let prepared = self.prepare(nothing_to_stop()).await?;
         let revision = prepared.profile_key.clone();
         let environment = launch::probe_environment(&prepared.environment);
         let timeout = launch::probe_timeout(PROBE_TIMEOUT_MS, &environment);
@@ -260,8 +289,7 @@ impl Managed {
             },
             outcome,
         );
-        let renew = self.shared.renew();
-        let credentials = self.store.access(None, &renew).await?;
+        let credentials = self.oauth.access(None).await?;
         // Another sign-in may have replaced the profile while the probe ran: never show that
         // account's catalog under this launch's profile.
         if credentials.profile_key() != revision || saved.profile_key() != revision {
@@ -301,7 +329,7 @@ impl Managed {
                 }
             }
             this.shared.own_lease(&lease, &this.id);
-            let prepared = this.prepare().await;
+            let prepared = this.prepare(this.session_stop()).await;
             let mut leases = this.leases.lock().unwrap_or_else(PoisonError::into_inner);
             leases.pending.remove(&lease);
             let ended = leases.ended.remove(&lease);
@@ -345,7 +373,7 @@ impl Managed {
                 return Ok(row);
             }
             let failed = || format!("Failed to probe Codex skills for '{cwd}'");
-            let prepared = match this.prepare().await {
+            let prepared = match this.prepare(nothing_to_stop()).await {
                 Ok(prepared) => prepared,
                 Err(_) if row["auth"]["status"] == "unauthenticated" => return Ok(row),
                 Err(_) => return Err(failed()),
@@ -377,7 +405,7 @@ impl Managed {
     /// What a managed text generation runs with (`resolveRuntime` in the managed
     /// `CodexTextGeneration`), and the grant its process holds.
     pub(super) async fn text_runtime(&self) -> Result<Prepared, Failure> {
-        self.prepare().await
+        self.prepare(nothing_to_stop()).await
     }
 }
 
