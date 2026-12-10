@@ -15,10 +15,9 @@ const upstreamUrl = pathToFileURL(`${upstream}/`).href;
 // Bare specifiers resolve from upstream's server package, which depends on
 // every provider package the bridge loads.
 const anchor = pathToFileURL(`${upstream}/apps/server/src/bin.ts`).href;
-// Some upstream modules are stood in for by tern's (`pack.config.ts` does the same): the
-// drivers get Claude's and Codex's text generation from `textGenerationLaunch.ts`, and
-// Antigravity's driver its adapter and its sessions' runtime from `antigravityAdapter.ts` and
-// `antigravityRuntime.ts`, and Claude's driver its model routes from `claudeModelRoutes.ts`.
+// Some upstream modules are stood in for by tern's (`pack.config.ts` does the same): Claude's
+// driver gets its text generation from `textGenerationLaunch.ts` and its model routes from
+// `claudeModelRoutes.ts`, and Antigravity's driver its adapter from `antigravityAdapter.ts`.
 // Codex gets a stand-in for its session adapter. Resolved URLs name real paths.
 const real = (url) => pathToFileURL(realpathSync(fileURLToPath(url))).href;
 const ours = (file) => real(new URL(`./${file}`, import.meta.url));
@@ -29,14 +28,9 @@ const claudeDriver = theirs("provider/Drivers/ClaudeDriver.ts");
 const replacements = new Map([
   [theirs("orchestration-v2/Adapters/CodexAdapterV2.ts"), { by: ours("codexAdapter.ts") }],
   [theirs("textGeneration/ClaudeTextGeneration.ts"), { by: ours("textGenerationLaunch.ts") }],
-  [theirs("textGeneration/CodexTextGeneration.ts"), { by: ours("textGenerationLaunch.ts") }],
   [
     theirs("orchestration-v2/Adapters/AntigravityAdapterV2.ts"),
     { by: ours("antigravityAdapter.ts"), for: antigravityDriver },
-  ],
-  [
-    theirs("provider/acp/AntigravityAcpSupport.ts"),
-    { by: ours("antigravityRuntime.ts"), for: antigravityDriver },
   ],
   [
     theirs("provider/ClaudeCodeModelRoutes.ts"),

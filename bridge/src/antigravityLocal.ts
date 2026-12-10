@@ -79,7 +79,7 @@ import {
 } from "#upstream/apps/server/src/textGeneration/AntigravityTextGeneration.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
-import { registerAntigravityHooks, rustSessionAdapter } from "./antigravitySessions.ts";
+import { rustSessionAdapter } from "./antigravityAdapter.ts";
 import {
   attachAntigravityUsageLimits,
   probeAgyUsageLimits,
@@ -790,24 +790,7 @@ const createLocalAgyInstance = Effect.fn("AntigravityLocal.create")(function* ({
   const defaultModel = currentCatalog.pipe(Effect.map((catalog) => catalog?.defaultChatModel));
   const withProcess = <A, E, R>(_stop: Effect.Effect<void>, task: Effect.Effect<A, E, R>) => task;
 
-  // The sessions run in tern-server, which tells the registry what they report
-  // (`antigravitySessions.ts`).
-  yield* registerAntigravityHooks(instanceId, {
-    onSessionStarted: (started, cwd, session) => provider.onSessionStarted(started, cwd, session),
-    onSessionEvent: (event, cwd) => {
-      if (event._tag === "ConfigOptionsUpdated") {
-        return provider.onConfigOptionsUpdated(event.configOptions);
-      }
-      return event._tag === "AvailableCommandsUpdated"
-        ? provider.onAvailableCommands(event.availableCommands, cwd)
-        : Effect.void;
-    },
-    defaultModel,
-    onAuthRequired: Ref.set(localAuthRef, SIGNED_OUT).pipe(
-      Effect.andThen(initialCatalog.reset),
-      Effect.andThen(Effect.suspend(() => onAuthRequired)),
-    ),
-  });
+  // The sessions run in tern-server's registry and ACP adapter.
   const orchestrationAdapter = rustSessionAdapter(instanceId);
 
   const textGeneration = yield* makeAntigravityTextGeneration({

@@ -143,9 +143,8 @@ const askEffect = <E>(ask: AskServer, method: string, params: unknown, fail: (ca
   Effect.tryPromise({ try: () => ask(method, params), catch: fail });
 
 /**
- * Upstream's `ServerSecretStore`, kept by Rust in `userdata/secrets` (`secrets.*`), so the
- * services that read it here (Codex's managed token broker, the provider credentials) and Rust
- * share one store.
+ * Upstream's `ServerSecretStore`, kept by Rust in `userdata/secrets` (`secrets.*`), so what
+ * reads it here and Rust share one store.
  */
 const secretStoreLayer = (ask: AskServer) => {
   const failure = (name: string) => (cause: unknown) =>
@@ -183,7 +182,7 @@ const secretStoreLayer = (ask: AskServer) => {
   });
 };
 
-/** The environment id Rust keeps (`environment.id`), which Codex's token broker names itself by. */
+/** The environment id Rust keeps (`environment.id`), which upstream's driver types ask for. */
 const environmentIdentityLayer = (ask: AskServer) =>
   Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
     getEnvironmentId: Effect.promise(() => ask("environment.id", {})).pipe(

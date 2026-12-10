@@ -1,6 +1,7 @@
-// Claude's and Codex's text generation as their drivers build it, with the launch Rust runs
-// them with (`crates/server-text-generation`). `dev.mjs` and the packer hand this file to the
-// drivers in place of upstream's `ClaudeTextGeneration.ts` and `CodexTextGeneration.ts`.
+// Claude's text generation as its driver builds it, with the launch Rust runs it with
+// (`crates/server-text-generation`). `dev.mjs` and the packer hand this file to the driver in
+// place of upstream's `ClaudeTextGeneration.ts`. Codex's runs in tern-server, whose registry
+// prepares its launch.
 //
 // What depends on the instance stays here, where the driver and its model catalog live: the
 // executable, the environment, the model and effort the catalog resolves, and Claude's
@@ -9,29 +10,17 @@
 // prompt, runs the CLI and reads its answer. Unmarked requests (review guides, transcription)
 // still run upstream's code here.
 
-import {
-  type ClaudeSettings,
-  type CodexSettings,
-  DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
-  type ModelSelection,
-  type ServerProviderModel,
-  TextGenerationError,
-} from "@t3tools/contracts";
+import { type ClaudeSettings, type ModelSelection, TextGenerationError } from "@t3tools/contracts";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
-  codexModelFamily,
   getModelSelectionBooleanOptionValue,
   getModelSelectionStringOptionValue,
   getProviderOptionDescriptors,
-  readCustomModelEntries,
 } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
-import { getCodexServiceTierOptionValue } from "#upstream/apps/server/src/codexModelOptions.ts";
 import * as ServerConfig from "#upstream/apps/server/src/config.ts";
 import { readClaudeLaunchArgSettings } from "#upstream/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import {
@@ -44,25 +33,18 @@ import {
   resolveClaudeModelSlug,
   scopeClaudeModelCatalog,
 } from "#upstream/apps/server/src/provider/ClaudeModelCatalog.ts";
-import { codexAppServerEnvironment } from "#upstream/apps/server/src/provider/CodexProvider.ts";
-import {
-  codexExecLaunchArgs,
-  codexMcpListLaunchArgs,
-  resolveCodexLaunchArgs,
-} from "#upstream/apps/server/src/provider/codexLaunchArgs.ts";
 import {
   hasClaudeManagedMcpConfig,
   makeClaudeEnvironment,
 } from "#upstream/apps/server/src/provider/Drivers/ClaudeHome.ts";
 import * as UpstreamClaude from "#upstream/apps/server/src/textGeneration/ClaudeTextGeneration.ts";
-import * as UpstreamCodex from "#upstream/apps/server/src/textGeneration/CodexTextGeneration.ts";
 
 /** Marks a request whose launch Rust runs; upstream's routing passes the input on whole. */
 export const PREPARE = Symbol.for("tern/textGeneration/prepare");
 
 /** A prepared request: the driver that runs it and the instance's launch. */
 export interface Launch {
-  readonly driver: "claudeAgent" | "codex";
+  readonly driver: "claudeAgent";
   readonly launch: Record<string, unknown>;
 }
 
@@ -208,76 +190,6 @@ export const makeClaudeTextGeneration = Effect.fn("tern.makeClaudeTextGeneration
           effort: effort ?? null,
           settings: JSON.stringify(settings),
           strictMcpConfig: !managedMcpConfig,
-        },
-      };
-    }),
-  );
-});
-
-/** `makeCodexTextGeneration`, preparing what `runCodexJson` reads of the instance. */
-export const makeCodexTextGeneration = Effect.fn("tern.makeCodexTextGeneration")(function* (
-  codexConfig: CodexSettings,
-  environment?: NodeJS.ProcessEnv,
-  getModels: Effect.Effect<ReadonlyArray<ServerProviderModel>> = Effect.succeed([]),
-  resolveRuntime?: Parameters<typeof UpstreamCodex.makeCodexTextGeneration>[3],
-) {
-  const base = yield* UpstreamCodex.makeCodexTextGeneration(
-    codexConfig,
-    environment,
-    getModels,
-    resolveRuntime,
-  );
-  // A managed runtime lends its credentials only inside its own runner, so it runs here.
-  if (resolveRuntime !== undefined) return base;
-  const resolvedEnvironment = environment ?? process.env;
-  return withPrepare(base, (_operation, input) =>
-    Effect.gen(function* () {
-      const modelSelection = input.modelSelection;
-      const models = yield* getModels;
-      const requestedModel = modelSelection.model;
-      const listed = models.filter((candidate) => !candidate.isCustom);
-      // An unlisted slug is one this account can't run, e.g. gpt-6-luna on a ChatGPT login.
-      const requestedFamily = codexModelFamily(requestedModel);
-      const matchedModel =
-        models.find((candidate) => candidate.slug === requestedModel)?.slug ??
-        // Managed snapshots omit configured custom models; send those as requested.
-        readCustomModelEntries(codexConfig.customModels).find(
-          (entry) => entry.slug === requestedModel,
-        )?.slug ??
-        listed.find((candidate) => codexModelFamily(candidate.slug) === requestedFamily)?.slug;
-      const model =
-        matchedModel ??
-        listed.find((candidate) => candidate.isDefault)?.slug ??
-        listed.find((candidate) => !candidate.isLegacy)?.slug ??
-        listed[0]?.slug ??
-        requestedModel;
-      // The selection's options were chosen for the requested model and may not fit a fallback.
-      const fellBack = matchedModel === undefined && model !== requestedModel;
-      const launchArgs = resolveCodexLaunchArgs(codexConfig.launchArgs, resolvedEnvironment);
-      const reasoningEffort =
-        (fellBack
-          ? undefined
-          : getModelSelectionStringOptionValue(modelSelection, "reasoningEffort")) ??
-        DEFAULT_TEXT_GENERATION_REASONING_EFFORT;
-      const serviceTier = fellBack ? undefined : getCodexServiceTierOptionValue(modelSelection);
-      const env = {
-        ...codexAppServerEnvironment(resolvedEnvironment),
-        ...(codexConfig.homePath
-          ? {
-              CODEX_HOME: expandHomePath(codexConfig.homePath, yield* HostProcess.HomeDirectory),
-            }
-          : {}),
-      };
-      return {
-        driver: "codex" as const,
-        launch: {
-          binary: codexConfig.binaryPath || "codex",
-          env,
-          model,
-          reasoningEffort,
-          serviceTier: serviceTier ?? null,
-          mcpListLaunchArgs: codexMcpListLaunchArgs(launchArgs),
-          execLaunchArgs: codexExecLaunchArgs(launchArgs),
         },
       };
     }),
