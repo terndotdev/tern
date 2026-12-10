@@ -39,6 +39,7 @@ use tern_server_provider::selection_transition::acp_selection_transition;
 use crate::antigravity::flavor::Antigravity;
 use crate::antigravity::local::antigravity_instance;
 pub use host::{AcpHost, AttachmentPath, InstanceSettings};
+pub use instance::runs_local_agent;
 pub use mcp::SelfInvocation;
 pub(crate) use session::image_mime_type_from_bytes;
 
