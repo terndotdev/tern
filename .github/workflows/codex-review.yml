@@ -9,6 +9,13 @@ name: Codex review
 # `pull_request` would run the pull request's own copy of this file with that
 # token. A new commit is seen through CI instead: its run for a pull request
 # starts this one from `main`.
+#
+# The merge queue requires the status on each queue entry's commit as well, and
+# its `merge_group` event would run the queued code's copy of this file. CI's
+# run for the entry starts this one from `main` too, and it carries the status
+# of the entry's pull request over to the entry: success when that pull
+# request's head has a clean review, failure otherwise, so the queue never
+# waits on a status that will not come.
 on:
   workflow_run:
     workflows: [CI]
@@ -35,10 +42,11 @@ jobs:
     # Its edits while a review runs, its receipt and anyone else's comments are
     # skipped. GitHub still lists a skipped run for each, but none takes a
     # runner. CI's runs for pushes to `main` are skipped the same way.
+    # CI's runs for queue entries publish the entry's status.
     if: >-
       github.ref == 'refs/heads/main' && (
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'workflow_run' && contains(fromJSON('["pull_request","merge_group"]'), github.event.workflow_run.event)) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
       github.event.comment.user.login == 'chatgpt-codex-connector[bot]' &&
       startsWith(github.event.comment.body, '<!-- codex-pull-request-review-summary -->') &&
@@ -48,7 +56,9 @@ jobs:
     concurrency:
       # CI's payload carries the pull request's number only when its branch is
       # in this repository. A fork's pull request is grouped by its head commit.
-      group: codex-review-${{ github.event.issue.number || inputs.pull-request || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
+      # A queue entry is grouped by its own commit, so a review finishing on its
+      # pull request at the same moment never cancels the entry's status.
+      group: codex-review-${{ github.event.workflow_run.event == 'merge_group' && format('queue-{0}', github.event.workflow_run.head_sha) || github.event.issue.number || inputs.pull-request || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
       cancel-in-progress: true
     steps:
       - uses: actions/github-script@v9
@@ -58,6 +68,10 @@ jobs:
             let pullNumber = Number(context.payload.issue?.number
               ?? context.payload.inputs?.['pull-request']);
             const ciRun = context.payload.workflow_run;
+            if (ciRun?.event === 'merge_group') {
+              await publishQueueEntry(ciRun);
+              return;
+            }
             if (ciRun) {
               // CI ran for a pull request into `main`. Its payload lists only pull requests
               // from this repository, so the pull request is found by its head branch, which
@@ -183,3 +197,49 @@ jobs:
             await github.rest.repos.createCommitStatus({
               ...status, state: 'success', description, target_url: summary.html_url,
             });
+
+            // A queue entry's commit is `main` at the queue's base with every pull request
+            // queued up to this one on top. Each of those has its own entry, and each pull
+            // request needed `codex-review` on its head to join the queue, so the entry
+            // carries over the status of its own pull request's head. Anything else is a
+            // failure, never a missing status: the queue would hold the entry until its
+            // timeout and then drop it without saying why.
+            async function publishQueueEntry(run) {
+              const entry = {
+                ...repo, sha: run.head_sha, context: 'codex-review', target_url: run.html_url,
+              };
+              const publish = (state, description) => github.rest.repos.createCommitStatus({
+                ...entry, state, description: description.slice(0, 140),
+              });
+              try {
+                const match = run.head_repository?.full_name === `${repo.owner}/${repo.repo}`
+                  && /^gh-readonly-queue\/main\/pr-(\d+)-[0-9a-f]+$/.exec(run.head_branch ?? '');
+                if (!match) {
+                  await publish('failure', `Not a merge queue entry for main: ${run.head_branch}`);
+                  return;
+                }
+                const pullNumber = Number(match[1]);
+                const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number: pullNumber });
+                if (pr.state !== 'open' || pr.base.ref !== 'main') {
+                  await publish('failure', `#${pullNumber} is no longer open against main`);
+                  return;
+                }
+                // The ruleset requires the status from GitHub Actions, which publishes it
+                // with this token; a status anyone else set does not count.
+                const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
+                  ...repo, ref: pr.head.sha, per_page: 100,
+                });
+                const latest = statuses.find(status => status.context === 'codex-review'
+                  && status.creator?.login === 'github-actions[bot]');
+                const short = pr.head.sha.slice(0, 7);
+                if (latest?.state !== 'success') {
+                  await publish('failure', `#${pullNumber} has no clean Codex review of ${short}`);
+                  return;
+                }
+                await publish('success', `#${pullNumber}: ${latest.description ?? 'clean Codex review'}`
+                  .replace(/ in this commit$/, ` in ${short}`));
+              } catch (error) {
+                await publish('error', `Could not read the queued pull request: ${error.message}`);
+                throw error;
+              }
+            }
