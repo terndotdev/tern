@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde_json::json;
+
+mod credentials;
 use tern_server_codex::installation::Lease;
 use tern_server_codex::managed_home::ManagedHomes;
 use tern_server_codex::managed_token::{self, Broker, Request, Token};
@@ -33,7 +35,28 @@ pub(super) fn hooks(
         state_dir,
         installer,
         program: own.server_program(),
-        grants: Arc::default(),
+        grants: Arc::new(Grants::new(credentials::Credentials::new(
+            crate::store::secrets::dir(&own.state_dir()),
+            {
+                let bridge = bridge.clone();
+                Arc::new(move |instance, profile| {
+                    let bridge = bridge.clone();
+                    Box::pin(async move {
+                        bridge
+                            .request(
+                                "codex.renewManagedToken",
+                                json!({
+                                    "instanceId": instance,
+                                    "profileKey": profile,
+                                }),
+                            )
+                            .await
+                            .map(|_| ())
+                            .map_err(|_| managed_token::Error)
+                    })
+                })
+            },
+        ))),
         context: OnceCell::new(),
     });
     let prepare = runtime.clone();
@@ -68,32 +91,39 @@ struct Launch {
     command: String,
     version: String,
     source: String,
-    endpoint: PathBuf,
     profile_key: String,
     home_path: String,
     shadow_home_path: String,
 }
 
-#[derive(Default)]
-struct Grants(Mutex<HashMap<String, Arc<Grant>>>);
+struct Grants {
+    live: Mutex<HashMap<String, Arc<Grant>>>,
+    credentials: credentials::Credentials,
+}
 
 struct Grant {
     _installation: Option<Lease>,
     instance: String,
     profile_key: String,
-    endpoint: PathBuf,
 }
 
 impl Grants {
+    fn new(credentials: credentials::Credentials) -> Self {
+        Self {
+            live: Mutex::default(),
+            credentials,
+        }
+    }
+
     fn add(&self, lease: &str, grant: Grant) {
-        self.0
+        self.live
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(lease.to_owned(), Arc::new(grant));
     }
 
     fn remove(&self, lease: &str) {
-        self.0
+        self.live
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(lease);
@@ -101,7 +131,7 @@ impl Grants {
 
     async fn access(&self, request: Request) -> Result<Token, managed_token::Error> {
         let grant = self
-            .0
+            .live
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
@@ -111,9 +141,9 @@ impl Grants {
             })
             .cloned()
             .ok_or(managed_token::Error)?;
-        let token = managed_token::exchange(&grant.endpoint, &request).await?;
+        let token = self.credentials.access(request).await?;
         if self
-            .0
+            .live
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
@@ -171,8 +201,7 @@ impl Runtime {
 
     async fn prepare(&self, instance: &str, lease: &str) -> Result<ManagedSpawn, AdapterError> {
         let context = self.context().await?;
-        // Request the provider's grant on its existing private endpoint. The
-        // bridge response carries the binary and selector, with tokens staying in IPC.
+        // The provider authorizes the profile and prepares its executable lease.
         let value = self
             .bridge
             .request(
@@ -216,7 +245,6 @@ impl Runtime {
                 _installation: process_lease,
                 instance: instance.to_owned(),
                 profile_key: launch.profile_key,
-                endpoint: launch.endpoint,
             },
         );
         Ok(ManagedSpawn {
