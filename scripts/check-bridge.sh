@@ -68,4 +68,5 @@ if [[ "$status" -ne 0 ]]; then
 fi
 echo "the bridge type checks"
 mkdir "$stage/home"
-HOME="$stage/home" TERN_KEYCHAIN=off "$node" --test "$stage"/test/*.test.ts
+HOME="$stage/home" TERN_KEYCHAIN=off TERN_UPSTREAM_DIR="$upstream" \
+	"$node" --import "$stage/src/dev.mjs" --test "$stage"/test/*.test.ts
