@@ -8741,6 +8741,7 @@ dependencies = [
  "tempfile",
  "tern-server-bridge",
  "tern-server-provider",
+ "tern-server-store",
  "tern-server-wire",
  "thiserror 2.0.21",
  "tokio",
