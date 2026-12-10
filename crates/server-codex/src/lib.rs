@@ -12,6 +12,7 @@ pub mod installation;
 pub mod managed_home;
 pub mod managed_token;
 pub mod methods;
+pub mod provider;
 mod session;
 pub mod turns;
 

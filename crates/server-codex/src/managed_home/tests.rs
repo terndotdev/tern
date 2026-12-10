@@ -87,14 +87,21 @@ async fn rejects_shadow_aliases_and_preserves_existing_locks() {
     create_directory(&locks).unwrap();
     let lock = locks.join("live.lock");
     fs::write(&lock, b"fixture-lock").unwrap();
-    assert!(matches!(
-        homes.prepare("codex-work", "", "").await,
-        Err(Error::Conflict)
-    ));
+    // A held writer lock stays local until a later setup, rather than failing the home.
+    assert_eq!(homes.prepare("codex-work", "", "").await.unwrap(), shadow);
     assert_eq!(fs::read(&lock).unwrap(), b"fixture-lock");
+    assert!(!fs::symlink_metadata(&locks).unwrap().is_symlink());
     fs::remove_file(lock).unwrap();
+    fs::write(locks.join(".coordination.lock"), b"").unwrap();
+    fs::write(shadow.join(".sqlite-maintenance.lock"), b"").unwrap();
+    fs::write(shared.join(".sqlite-maintenance.lock"), b"").unwrap();
     assert_eq!(homes.prepare("codex-work", "", "").await.unwrap(), shadow);
     assert!(fs::symlink_metadata(locks).unwrap().is_symlink());
+    assert!(
+        fs::symlink_metadata(shadow.join(".sqlite-maintenance.lock"))
+            .unwrap()
+            .is_symlink()
+    );
 }
 
 #[tokio::test]

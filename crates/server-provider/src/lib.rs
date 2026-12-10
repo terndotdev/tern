@@ -15,7 +15,7 @@
 //!   packages: [`tool_activity`], [`t3_mcp_tools`], [`text_diff`] (jsdiff's patches),
 //!   [`tool_output`], [`grep_output`], [`media_preview`], [`mcp_tool_presentation`],
 //!   [`failure`] (a provider failure and its turn items), [`instructions`],
-//!   [`selection_transition`], [`attachment_prompt`], [`instance_environment`],
+//!   [`selection_transition`], [`attachment_prompt`], [`instance_environment`], [`cli_args`],
 //!   [`subagent_projection`] and
 //!   [`model_options`] (a model selection against its options); [`js`] reads strings as
 //!   JavaScript does, and [`semver`] compares versions as upstream does.
@@ -26,6 +26,7 @@ pub mod adapter;
 pub mod adapter_error;
 pub mod attachment_prompt;
 pub mod bridge;
+pub mod cli_args;
 pub mod error;
 pub mod event;
 pub mod failure;
