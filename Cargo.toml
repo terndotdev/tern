@@ -112,6 +112,16 @@ all = { level = "warn", priority = -1 }
 # A module lives in `<module>.rs` beside its folder, never in `<module>/mod.rs`.
 mod_module_files = "deny"
 
+# Line tables only for tern's own crates, so a backtrace still names the file
+# and line of each tern frame, and no debug info for dependencies. Full debug
+# info is most of what test binaries take to link and what CI's cache holds,
+# and local and CI builds now share one profile (docs/ci.md, "Speed").
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
