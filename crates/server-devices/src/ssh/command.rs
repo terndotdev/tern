@@ -388,3 +388,49 @@ pub(super) fn connect_error(target: &str, stderr: &str) -> Option<String> {
     }
     None
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::path::Path;
+    use std::process::Command;
+
+    /// The SDK an SSH host's commands get when no variable names one: Android Studio's folder,
+    /// then Homebrew's `android-commandlinetools`, with its tools first on `PATH`.
+    #[test]
+    fn a_remote_homebrew_sdk_is_chosen_after_android_studios() {
+        let home = tempfile::tempdir().unwrap();
+        let homebrew = home.path().join("homebrew/share/android-commandlinetools");
+        std::fs::create_dir_all(&homebrew).unwrap();
+        // The script's own prefixes are the developer's real ones.
+        let script = include_str!("environment.sh")
+            .replace(
+                "/opt/homebrew/share/android-commandlinetools",
+                &homebrew.display().to_string(),
+            )
+            .replace(
+                "/usr/local/share/android-commandlinetools",
+                &home.path().join("missing").display().to_string(),
+            );
+        let chosen = || {
+            let output = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!(
+                    "{script}printf '%s\\n%s' \"$ANDROID_HOME\" \"$PATH\""
+                ))
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let output = String::from_utf8(output.stdout).unwrap();
+            let (sdk, path) = output.split_once('\n').unwrap();
+            assert!(path.contains(&format!("{sdk}/platform-tools:{sdk}/emulator:")));
+            sdk.to_owned()
+        };
+        assert_eq!(Path::new(&chosen()), homebrew);
+        let studio = home.path().join("Library/Android/sdk");
+        std::fs::create_dir_all(&studio).unwrap();
+        assert_eq!(Path::new(&chosen()), studio);
+    }
+}

@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Mutex;
 
+use super::android::AndroidSdk;
 use crate::agent::{Cli, Endpoint, release, run_cli};
 use crate::cloud::Http;
 use crate::host::HostResult;
@@ -65,7 +66,10 @@ impl Agent {
         }
         let (node, entry) = self.cli.ensure().await?;
         let error = || super::hub_error("Could not start the local agent-device daemon.");
-        let mut processes = self.cli.environment(&self.cwd);
+        // The daemon runs adb and the emulator itself, so it gets the SDK the hub found, which
+        // may be one only tern knows of, such as Homebrew's.
+        let environment = self.cli.environment(&self.cwd);
+        let mut processes = AndroidSdk::discover(&environment).process_env(&environment);
         processes.env.extend([
             (
                 "AGENT_DEVICE_STATE_DIR".into(),
