@@ -59,6 +59,8 @@ pub(super) struct Parts<'a> {
     pub env: HashMap<String, String>,
     pub mcp_list_args: Vec<String>,
     pub exec_args: Vec<String>,
+    /// A managed run sends no service tier: subscription sharing has none.
+    pub managed: bool,
 }
 
 /// The prepared request `TextGeneration::run_prepared` takes: `{driver, modelSelection, launch}`.
@@ -74,7 +76,7 @@ pub(super) fn prepared(
         .then(|| parsed.text_option("reasoningEffort"))
         .flatten()
         .unwrap_or(DEFAULT_EFFORT);
-    let service_tier = (!fell_back)
+    let service_tier = (!fell_back && !parts.managed)
         .then(|| {
             parsed
                 .text_option("serviceTier")
@@ -95,6 +97,26 @@ pub(super) fn prepared(
             "execLaunchArgs": parts.exec_args,
         },
     })
+}
+
+/// A managed process's arguments as `codex exec` and `codex mcp list` take them: the provider's
+/// `-c` settings without `app-server` and the app-server's own unload delay.
+pub(super) fn managed_exec_args(app_server_args: &[String]) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut index = 1;
+    while index < app_server_args.len() {
+        let arg = &app_server_args[index];
+        if arg == "-c"
+            && app_server_args.get(index + 1).map(String::as_str)
+                == Some("thread_unload_delay_secs=0")
+        {
+            index += 2;
+            continue;
+        }
+        args.push(arg.clone());
+        index += 1;
+    }
+    args
 }
 
 /// The launch arguments of an existing instance, filtered for each command.
@@ -142,10 +164,25 @@ mod tests {
             env: HashMap::new(),
             mcp_list_args: Vec::new(),
             exec_args: Vec::new(),
+            managed: false,
         };
         let prepared = prepared(&selection, &models(), &[], parts);
         assert_eq!(prepared["launch"]["binary"], "codex");
         assert_eq!(prepared["launch"]["reasoningEffort"], "low");
         assert_eq!(prepared["launch"]["serviceTier"], Value::Null);
+    }
+
+    #[test]
+    fn a_managed_run_keeps_the_token_sharing_settings_only() {
+        let args: Vec<String> = [
+            "app-server",
+            "-c",
+            "thread_unload_delay_secs=0",
+            "-c",
+            "model_provider=\"x\"",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(managed_exec_args(&args), ["-c", "model_provider=\"x\""]);
     }
 }

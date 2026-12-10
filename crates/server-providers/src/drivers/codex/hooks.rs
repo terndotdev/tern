@@ -1,12 +1,12 @@
 //! What the Codex adapter asks the registry (`CodexHost`), in place of the bridge's `codex.*`
-//! methods: an existing launch, a session's usage reading, and the refusal of a Codex version
-//! that does not work with this server.
+//! methods: launches, their release, a session's usage reading, and the refusal of a Codex
+//! version that does not work with this server.
 
 use std::sync::{Arc, Weak};
 
 use serde_json::Value;
 use tern_server_bridge::RpcError;
-use tern_server_codex::{Compatibility, PrepareExisting};
+use tern_server_codex::{Compatibility, PrepareExisting, PrepareManaged, ReleaseManaged};
 use tern_server_provider::AdapterError;
 
 use super::{CodexDriver, CodexInstance, KIND, codex_instance};
@@ -20,6 +20,8 @@ pub type PublishAccount = Arc<dyn Fn(&str, Value) + Send + Sync>;
 /// What `CodexHost` takes from the registry.
 pub struct AdapterHooks {
     pub prepare_existing: PrepareExisting,
+    pub prepare_managed: PrepareManaged,
+    pub release_managed: ReleaseManaged,
     pub publish_account: PublishAccount,
 }
 
@@ -43,6 +45,8 @@ fn with_codex<T>(instance: &Arc<dyn Instance>, use_codex: impl FnOnce(&CodexInst
 /// The hooks of the Codex instances `registry` runs.
 pub fn adapter_hooks(registry: Weak<Registry>) -> AdapterHooks {
     let existing = registry.clone();
+    let managed = registry.clone();
+    let released = registry.clone();
     AdapterHooks {
         prepare_existing: Arc::new(move |id| {
             let found = instance(&existing, id);
@@ -52,6 +56,29 @@ pub fn adapter_hooks(registry: Weak<Registry>) -> AdapterHooks {
                     .await
                     .map_err(failed)
             })
+        }),
+        prepare_managed: Arc::new(move |id, lease| {
+            let found = instance(&managed, id);
+            let lease = lease.to_owned();
+            Box::pin(async move {
+                let instance = found?;
+                with_codex(&instance, |codex| codex.prepare_managed(&lease))
+                    .await
+                    .map_err(failed)
+            })
+        }),
+        // A lease names its instance only at launch; any managed instance finds its owner.
+        release_managed: Arc::new(move |lease| {
+            let Some(registry) = released.upgrade() else {
+                return;
+            };
+            let managed = registry.live().into_iter().find(|(_, entry, instance)| {
+                entry["driver"] == KIND
+                    && codex_instance(instance).is_some_and(CodexInstance::is_managed)
+            });
+            if let Some((_, _, instance)) = managed {
+                with_codex(&instance, |codex| codex.release_managed(&lease));
+            }
         }),
         publish_account: Arc::new(move |id, patch| {
             if let Ok(instance) = instance(&registry, id) {

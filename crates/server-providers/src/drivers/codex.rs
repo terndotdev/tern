@@ -1,29 +1,36 @@
-//! The Codex driver (`Drivers/CodexDriver.ts`): an instance on the user's own Codex (existing).
-//! What Codex itself is asked and how the rows read is in `tern_server_codex::provider`; this
-//! module puts it on the registry's traits.
+//! The Codex driver (`Drivers/CodexDriver.ts` and `CodexManagedProvider.ts`): an instance on
+//! the user's own Codex (existing), or on one tern installs and signs in to with ChatGPT
+//! (managed, `setupMode: "managed"`). What Codex itself is asked and how the rows read is in
+//! `tern_server_codex::provider`; this module puts it on the registry's traits.
 //!
 //! Beside the registry's own calls, an instance serves what Codex sessions and text generation
-//! ask of it, through [`CodexInstance`]: an existing launch, the usage a session reads, a
-//! folder's skills, and a text generation's launch.
+//! ask of it, through [`CodexInstance`]: an existing launch, a managed launch and its release,
+//! the usage a session reads, a folder's skills, and a text generation's launch.
 
 pub mod catalog;
 mod existing;
 mod hooks;
+mod managed;
 mod text;
 
 pub use hooks::{AdapterHooks, adapter_hooks};
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tern_server_codex::ExistingSpawn;
+use tern_server_codex::provider::chatgpt::{Failure, Renew, Store};
 use tern_server_codex::provider::helper::Helper;
+use tern_server_codex::provider::install::Installs;
 use tern_server_codex::provider::launch::{self, Existing as Resolved};
+use tern_server_codex::provider::managed::{Access, EnvironmentId, ManagedRuntime};
 use tern_server_codex::provider::settings::{HomeLayout, Settings};
 use tern_server_codex::provider::status::Identity;
+use tern_server_codex::{ExistingSpawn, ManagedSpawn, managed_token};
+use tern_server_provider::instance_environment::merge_instance_environment;
 
 use crate::driver::{CreateInput, Driver, Host, Instance, Metadata};
 use crate::snapshot::ManagedSnapshot;
@@ -35,18 +42,133 @@ const KIND: &str = "codex";
 pub struct Services {
     /// The server's working directory, where checks run.
     pub cwd: PathBuf,
+    /// tern-server, which managed Codex runs as its token command.
+    pub program: PathBuf,
+    /// This server's environment id, which the token broker's requests carry.
+    pub environment_id: EnvironmentId,
+    /// Where an account's ChatGPT catalog is read (`chatgpt::MODELS_URL`).
+    pub models_url: String,
+    /// Renews a due ChatGPT connection (`access` steps 6 to 10).
+    pub renew: Renew,
 }
 
-/// What every Codex instance shares.
+/// What every Codex instance shares: the installs, the token broker and the managed instances
+/// the broker hands tokens for.
 pub(crate) struct Shared {
     services: Services,
+    me: Weak<Shared>,
     host: OnceLock<Arc<Host>>,
+    installs: OnceLock<Arc<Installs>>,
+    runtime: OnceLock<Arc<ManagedRuntime>>,
+    managed: Mutex<HashMap<String, Weak<managed::Managed>>>,
+    /// The instance each session lease's launch belongs to.
+    lease_owners: Mutex<HashMap<String, String>>,
 }
 
 impl Shared {
-    /// Keeps the registry's host for what asks outside a create (the adapter's refusal).
+    fn host(&self) -> Arc<Host> {
+        self.host
+            .get()
+            .cloned()
+            .expect("the host is set at the first create")
+    }
+
+    fn installs(&self) -> Arc<Installs> {
+        self.installs
+            .get()
+            .cloned()
+            .expect("set at the first create")
+    }
+
+    fn runtime(&self) -> Arc<ManagedRuntime> {
+        self.runtime
+            .get()
+            .cloned()
+            .expect("set at the first create")
+    }
+
+    fn renew(&self) -> Renew {
+        self.services.renew.clone()
+    }
+
+    /// Sets up what needs the registry's host, once.
     fn init(&self, host: &Arc<Host>) {
         let _ = self.host.set(host.clone());
+        self.installs.get_or_init(|| {
+            let manifest = host.manifest.clone();
+            let supported = Arc::new(move |version: &str| {
+                manifest
+                    .compatibility(KIND, Some(version))
+                    .is_some_and(|rating| rating["status"] == "supported")
+            });
+            Arc::new(Installs::new(
+                &host.base_dir,
+                &(host.environment)(),
+                supported,
+            ))
+        });
+        self.runtime.get_or_init(|| {
+            let environment = (host.environment)();
+            let home_dir = environment
+                .get("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            let shared = self.me.clone();
+            let access: Access = Arc::new(move |instance, profile| {
+                let shared = shared.clone();
+                Box::pin(async move {
+                    let managed = shared
+                        .upgrade()
+                        .and_then(|shared| shared.managed_instance(&instance))
+                        .ok_or(managed_token::Error)?;
+                    let token = managed
+                        .token(&profile)
+                        .await
+                        .map_err(|_| managed_token::Error)?;
+                    managed_token::Token::new(token)
+                })
+            });
+            Arc::new(ManagedRuntime::new(
+                std::path::absolute(&host.state_dir).unwrap_or_else(|_| host.state_dir.clone()),
+                home_dir,
+                self.services.cwd.clone(),
+                self.services.program.clone(),
+                self.services.environment_id.clone(),
+                access,
+            ))
+        });
+    }
+
+    fn own_lease(&self, lease: &str, instance_id: &str) {
+        self.lease_owners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(lease.to_owned(), instance_id.to_owned());
+    }
+
+    fn disown_lease(&self, lease: &str) -> Option<String> {
+        self.lease_owners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(lease)
+    }
+
+    /// Ends the grant of a session's process, whichever managed instance launched it.
+    fn release_lease(&self, lease: &str) {
+        if let Some(managed) = self
+            .disown_lease(lease)
+            .and_then(|owner| self.managed_instance(&owner))
+        {
+            managed.release(lease);
+        }
+    }
+
+    fn managed_instance(&self, id: &str) -> Option<Arc<managed::Managed>> {
+        self.managed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .and_then(Weak::upgrade)
     }
 }
 
@@ -57,18 +179,33 @@ pub struct CodexDriver {
 impl CodexDriver {
     pub fn new(services: Services) -> Arc<Self> {
         Arc::new(Self {
-            shared: Arc::new(Shared {
+            shared: Arc::new_cyclic(|me| Shared {
                 services,
+                me: me.clone(),
                 host: OnceLock::new(),
+                installs: OnceLock::new(),
+                runtime: OnceLock::new(),
+                managed: Mutex::default(),
+                lease_owners: Mutex::default(),
             }),
         })
+    }
+
+    /// The installs managed instances run, once an instance was built.
+    pub fn installs(&self) -> Option<Arc<Installs>> {
+        self.shared.installs.get().cloned()
     }
 }
 
 /// A live Codex instance.
 pub struct CodexInstance {
     snapshot: Arc<ManagedSnapshot>,
-    existing: Arc<existing::Existing>,
+    kind: Kind,
+}
+
+enum Kind {
+    Existing(Arc<existing::Existing>),
+    Managed(Arc<managed::Managed>),
 }
 
 /// The Codex instance behind a registry instance, if it is one.
@@ -76,20 +213,47 @@ pub fn codex_instance(instance: &Arc<dyn Instance>) -> Option<&CodexInstance> {
     instance.as_any().downcast_ref::<CodexInstance>()
 }
 
-/// What a text generation runs: the prepared request, and what its process holds while it runs.
+/// What a text generation runs: the prepared request, and what its process holds while it runs
+/// (a managed run's token grant).
 pub struct TextLaunch {
     pub prepared: Value,
     pub guard: Option<Box<dyn Send>>,
 }
 
 impl CodexInstance {
+    pub fn is_managed(&self) -> bool {
+        matches!(self.kind, Kind::Managed(_))
+    }
+
     /// `codex.prepareExistingLaunch`: an existing instance's app-server command.
     pub fn prepare_existing(&self) -> BoxFuture<'static, Result<ExistingSpawn, String>> {
-        self.existing.launch()
+        match &self.kind {
+            Kind::Existing(existing) => existing.launch(),
+            Kind::Managed(_) => Box::pin(async { Err("This Codex instance is managed.".into()) }),
+        }
+    }
+
+    /// `codex.prepareManagedLaunch`: a managed session's app-server under `lease`, with a token
+    /// grant until [`CodexInstance::release_managed`]. The error says what to do.
+    pub fn prepare_managed(&self, lease: &str) -> BoxFuture<'static, Result<ManagedSpawn, String>> {
+        match &self.kind {
+            Kind::Managed(managed) => managed.launch(lease.to_owned()),
+            Kind::Existing(_) => {
+                Box::pin(async { Err("This Codex instance is not managed.".into()) })
+            }
+        }
+    }
+
+    /// `codex.releaseManagedRuntime`: the process under `lease`, of this instance or another
+    /// managed one, stopped.
+    pub fn release_managed(&self, lease: &str) {
+        if let Kind::Managed(managed) = &self.kind {
+            managed.shared.release_lease(lease);
+        }
     }
 
     /// The usage and sign-in a session read on its own app-server (`apply_codex_patch` in
-    /// `tern-server`): `{usageLimits?, auth?}`.
+    /// `tern-server`): `{usageLimits?, auth?}`. A managed row's usage is ChatGPT's and stays.
     pub fn account_patch(&self, patch: &Value) {
         self.snapshot.modify(|row| apply_account_patch(row, patch));
     }
@@ -107,7 +271,11 @@ impl CodexInstance {
 
     /// `snapshotForCwd`: the row with `cwd`'s skills.
     pub fn snapshot_for_cwd(&self, cwd: &str) -> BoxFuture<'static, Result<Value, String>> {
-        self.existing.skills(self.snapshot.get(), cwd.to_owned())
+        let row = self.snapshot.get();
+        match &self.kind {
+            Kind::Existing(existing) => existing.skills(row, cwd.to_owned()),
+            Kind::Managed(managed) => managed.skills(row, cwd.to_owned()),
+        }
     }
 
     /// `textGeneration.prepare` for Codex: the launch of a text generation for `selection`
@@ -120,27 +288,64 @@ impl CodexInstance {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let resolved = &self.existing.resolved;
-        let launch_args = resolved.resolved_launch_args();
-        let (mcp_list_args, exec_args) = text::existing_args(&launch_args);
-        let env = launch::process_environment(&resolved.environment, resolved.home_path.as_deref());
-        let prepared = text::prepared(
-            selection,
-            &models,
-            &resolved.settings.custom_models,
-            text::Parts {
-                binary: &resolved.binary_path,
-                env,
-                mcp_list_args,
-                exec_args,
-            },
-        );
-        Box::pin(async move {
-            Ok(TextLaunch {
-                prepared,
-                guard: None,
-            })
-        })
+        let selection = selection.clone();
+        match &self.kind {
+            Kind::Existing(existing) => {
+                let resolved = &existing.resolved;
+                let launch_args = resolved.resolved_launch_args();
+                let (mcp_list_args, exec_args) = text::existing_args(&launch_args);
+                let env = launch::process_environment(
+                    &resolved.environment,
+                    resolved.home_path.as_deref(),
+                );
+                let prepared = text::prepared(
+                    &selection,
+                    &models,
+                    &resolved.settings.custom_models,
+                    text::Parts {
+                        binary: &resolved.binary_path,
+                        env,
+                        mcp_list_args,
+                        exec_args,
+                        managed: false,
+                    },
+                );
+                Box::pin(async move {
+                    Ok(TextLaunch {
+                        prepared,
+                        guard: None,
+                    })
+                })
+            }
+            Kind::Managed(managed) => {
+                let managed = managed.clone();
+                Box::pin(async move {
+                    let runtime = managed
+                        .text_runtime()
+                        .await
+                        .map_err(|failure: Failure| failure.detail)?;
+                    let args = text::managed_exec_args(&runtime.args);
+                    let home = runtime.home.display().to_string();
+                    let env = launch::process_environment(&runtime.environment, Some(&home));
+                    let prepared = text::prepared(
+                        &selection,
+                        &models,
+                        &managed.settings.custom_models,
+                        text::Parts {
+                            binary: &runtime.command,
+                            env,
+                            mcp_list_args: args.clone(),
+                            exec_args: args,
+                            managed: true,
+                        },
+                    );
+                    Ok(TextLaunch {
+                        prepared,
+                        guard: Some(Box::new(runtime.grant)),
+                    })
+                })
+            }
+        }
     }
 }
 
@@ -198,23 +403,26 @@ impl Instance for CodexInstance {
     }
 
     fn invalidate_caches(&self) -> BoxFuture<'static, ()> {
-        let existing = self.existing.clone();
-        Box::pin(async move { existing.helper.invalidate_all().await })
+        match &self.kind {
+            Kind::Existing(existing) => {
+                let existing = existing.clone();
+                Box::pin(async move { existing.helper.invalidate_all().await })
+            }
+            Kind::Managed(_) => Box::pin(async {}),
+        }
     }
 
     fn close(&self) {
-        let existing = self.existing.clone();
-        tokio::spawn(async move { existing.helper.invalidate_all().await });
+        if let Kind::Existing(existing) = &self.kind {
+            let existing = existing.clone();
+            tokio::spawn(async move { existing.helper.invalidate_all().await });
+        }
     }
 
     fn as_any(&self) -> &dyn Any {
         self
     }
 }
-
-/// Said of a managed instance until tern can install Codex and sign in to ChatGPT itself.
-const MANAGED_UNAVAILABLE: &str =
-    "Managed Codex instances are not available in this version of tern yet.";
 
 impl Driver for CodexDriver {
     fn kind(&self) -> &'static str {
@@ -239,9 +447,6 @@ impl Driver for CodexDriver {
         Box::pin(async move {
             shared.init(&input.host);
             let settings = Settings::decode(&input.config)?;
-            if settings.managed {
-                return Err(MANAGED_UNAVAILABLE.into());
-            }
             let host = input.host.clone();
             let cwd = shared.services.cwd.clone();
             let host_environment = (host.environment)();
@@ -251,6 +456,49 @@ impl Driver for CodexDriver {
                 accent_color: input.accent_color.clone(),
                 continuation_key: layout.continuation_key.clone(),
             };
+            if settings.managed {
+                let environment = merge_instance_environment(&input.environment, &host_environment);
+                let home_dir = environment
+                    .get("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_default();
+                let layout = HomeLayout::managed(
+                    &host.state_dir,
+                    &input.instance_id,
+                    &settings,
+                    &home_dir,
+                    &cwd,
+                );
+                let store = Store::new(
+                    tern_server_store::secrets::dir(&host.state_dir),
+                    &input.instance_id,
+                );
+                let managed = Arc::new(managed::Managed {
+                    id: input.instance_id.clone(),
+                    identity: identity(&layout),
+                    enabled: input.enabled,
+                    settings,
+                    environment,
+                    layout,
+                    store,
+                    shared: shared.clone(),
+                    leases: Default::default(),
+                });
+                shared
+                    .managed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(input.instance_id.clone(), Arc::downgrade(&managed));
+                let snapshot = ManagedSnapshot::new(
+                    &input.instance_id,
+                    Arc::new(ManagedCheck(managed.clone())),
+                    host,
+                );
+                return Ok(Arc::new(CodexInstance {
+                    snapshot,
+                    kind: Kind::Managed(managed),
+                }) as Arc<dyn Instance>);
+            }
             let entry = json!({ "config": input.config, "environment": input.environment });
             let resolved = Resolved::resolve(&entry, &host_environment, &cwd)?;
             tern_server_codex::provider::home::materialize(&resolved.layout).await?;
@@ -267,8 +515,25 @@ impl Driver for CodexDriver {
                 Arc::new(existing::ExistingCheck(existing.clone())),
                 host,
             );
-            Ok(Arc::new(CodexInstance { snapshot, existing }) as Arc<dyn Instance>)
+            Ok(Arc::new(CodexInstance {
+                snapshot,
+                kind: Kind::Existing(existing),
+            }) as Arc<dyn Instance>)
         })
+    }
+}
+
+/// The checks of a managed instance: no usage of its own, and no catalog of the manifest's.
+struct ManagedCheck(Arc<managed::Managed>);
+
+impl crate::snapshot::Check for ManagedCheck {
+    fn initial(&self) -> Value {
+        self.0
+            .pending(&tern_server_wire::time::format_iso(jiff::Timestamp::now()))
+    }
+
+    fn check(&self, _defer_failure: bool) -> BoxFuture<'static, Value> {
+        Box::pin(self.0.clone().run_check())
     }
 }
 
