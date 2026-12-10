@@ -1,7 +1,7 @@
 //! The scope each RPC needs on an own-mode socket, as upstream's `RpcScopeAuthorization`
 //! middleware checks it (`auth/RpcAuthorization.ts`): the method's scope from
 //! `RPC_REQUIRED_SCOPES`, recorded in `baseline/rpc-scopes.json` by
-//! `bridge/scripts/record-own-baseline.ts`, or for the methods own mode serves whose scope
+//! `scripts/record-own-baseline.ts`, or for the methods own mode serves whose scope
 //! depends on the payload, what the payload asks for.
 //!
 //! Upstream decodes a payload before it checks the scope, so a payload that does not decode

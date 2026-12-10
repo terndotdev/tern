@@ -349,7 +349,7 @@ Stacked PRs, each from the one before (`chore/server-crates-<n>`), merged in ord
 5. **Threads and turns** (#296). `tern-server-threads`.
 6. **The areas above threads, and finish** (#297). `tern-server-projects` and `tern-server-scheduled`; `tern-server` dropped the dependencies only the moved code used; this section became the record, and `CLAUDE.md`'s Layout and `docs/server.md` name the crates.
 
-Scripts that write into the moved files (`scripts/record-store-baseline.py`, `scripts/record-terminal-tables.mjs`, `bridge/scripts/record-own-baseline.ts`, which picks each baseline's crate by its name) and `docs/server-orchestration.md`'s paths followed each move.
+Scripts that write into the moved files (`scripts/record-store-baseline.py`, `scripts/record-terminal-tables.mjs`, `scripts/record-own-baseline.ts`, which picks each baseline's crate by its name) and `docs/server-orchestration.md`'s paths followed each move.
 
 Each step ran `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo clippy -p <crate> --all-targets -- -D warnings` for each new crate alone, `cargo test --workspace --locked` (1442 tests, every `own_*` differential harness among them, none failing at any step) with a scratch `HOME` and `TERN_KEYCHAIN=off`, and `./scripts/check-layers.py`; and ran the binary as tern runs it (`--listen 127.0.0.1:0 --own <scratch> --exit-with-stdin --no-dev-session --app-session`), which printed its session and listening lines and exited 0 when its standard input closed. No step renamed the `tern-server` package or binary, which `scripts/bundle-macos.sh` builds and copies by name.
 

@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
-/// What Effect's MIME table answers, recorded by `bridge/scripts/record-own-baseline.ts`.
+/// What Effect's MIME table answers, recorded by `scripts/record-own-baseline.ts`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Recorded {

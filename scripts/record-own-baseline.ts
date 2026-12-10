@@ -32,7 +32,7 @@
 //   it fetches a newer one.
 //
 //   TERN_UPSTREAM_DIR=<installed checkout> HOME=<scratch> node \
-//     --import ./src/dev.mjs scripts/record-own-baseline.ts <scratch base dir>
+//     --import ./scripts/upstream-loader.mjs scripts/record-own-baseline.ts <scratch base dir>
 //
 // Run it again when the baseline moves, in the bump PR.
 
@@ -86,7 +86,7 @@ import { SOURCE_CONTROL_HOST_SECRET_FIELDS } from "#upstream/apps/server/src/sou
 const baseDir = process.argv[2];
 if (!baseDir) throw new Error("pass a scratch base folder");
 // Each file sits in the baseline folder of the server crate that reads it.
-const crates = NodePath.join(import.meta.dirname, "../../crates");
+const crates = NodePath.join(import.meta.dirname, "../crates");
 const homes: Record<string, string> = {
   "settings-defaults.json": "server-store/src/baseline",
   "settings-secrets.json": "server-store/src/baseline",
