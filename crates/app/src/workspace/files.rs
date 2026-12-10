@@ -54,6 +54,7 @@ impl Workspace {
         let change = self.thread_view.read(cx).folder_change_key();
         let previewing = panel.update(cx, |panel, cx| {
             panel.set_folder(folder, here, cx);
+            panel.set_browser(tern_preview_view::host::SUPPORTED);
             panel.set_root_name(name);
             panel.set_mutation(change, cx);
             panel.previewing()
@@ -269,6 +270,22 @@ impl Workspace {
             }
             FilesEvent::CopyMention(path) => {
                 menus::copy_text(&tern_composer::composer_menu::file_link(path), cx)
+            }
+            FilesEvent::OpenInBrowser(path) => {
+                let place = tern_preview::address::Place {
+                    folder: Some(std::path::Path::new(&folder)),
+                    this_mac: self.on_this_mac(),
+                };
+                let path = absolute_path(&folder, path);
+                match tern_preview::address::open_file(std::path::Path::new(&path), place) {
+                    Ok(target) => self.open_in_preview(target, window, cx),
+                    Err(error) => {
+                        self.error = tern_preview_view::text::t(cx)
+                            .address_error(&error)
+                            .map(SharedString::from);
+                        cx.notify();
+                    }
+                }
             }
             FilesEvent::AddToChat(path) => self
                 .thread_view

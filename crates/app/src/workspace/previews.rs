@@ -9,6 +9,7 @@
 //! so there a tab also counts as hidden while one is open.
 
 use tern_core::panel::PanelTab;
+use tern_preview::address::Target;
 use tern_preview::discovery::PreviewEvent;
 use tern_preview_view::panel::{PreviewPanel, PreviewPanelEvent, Surroundings};
 
@@ -47,6 +48,23 @@ impl Workspace {
         panel.update(cx, |panel, cx| panel.focus_address_bar(window, cx));
         cx.notify();
         tab
+    }
+
+    /// Opens `target`, such as an HTML file from the Files tab, in a new
+    /// browser tab.
+    pub(super) fn open_in_preview(
+        &mut self,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !tern_preview_view::host::SUPPORTED {
+            return;
+        }
+        let tab = self.open_preview(window, cx);
+        if let Some(panel) = self.preview(&tab) {
+            panel.update(cx, |panel, cx| panel.open(target, window, cx));
+        }
     }
 
     /// The browser tab `tab` names, if it is one that is open.
