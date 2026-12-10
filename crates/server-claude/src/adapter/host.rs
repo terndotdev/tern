@@ -10,6 +10,7 @@ use tern_server_provider::mcp_sessions::McpSessions;
 
 use crate::model::ModelCatalog;
 use crate::pipe::ClaudeSdk;
+use crate::usage::limits::ScopedLimitNames;
 
 /// What the server lends the Claude adapter. `tern-server` builds it from its own state, so this
 /// crate stays free of it.
@@ -41,6 +42,13 @@ pub trait ClaudeHost: Send + Sync {
     /// `onUsageLimits`: the limits a `rate_limit_event` reported (`ProviderUsageLimitsReport`),
     /// for the instance's provider snapshot.
     fn usage_limits(&self, _instance_id: &str, _report: Value) {}
+
+    /// The model-scoped weekly allowance the instance's last usage read named, so a streamed
+    /// update of that bucket targets the same row (`scopedLimitNames`, which the provider
+    /// registry records).
+    fn scoped_limit_names(&self, _instance_id: &str) -> ScopedLimitNames {
+        ScopedLimitNames::default()
+    }
 
     /// `serverConfig.attachmentsDir`.
     fn attachments_dir(&self) -> PathBuf;

@@ -13,11 +13,16 @@ use crate::adapter::shared::Shared;
 use crate::model::ModelCatalog;
 use crate::pipe::ClaudeSdk;
 use crate::pipe::fake::FakeSdk;
+use crate::usage::limits::ScopedLimitNames;
 
 struct Host {
     home: PathBuf,
     sdk: FakeSdk,
+    reports: Reports,
 }
+
+/// The usage reports a session sent its host.
+pub(super) type Reports = Arc<std::sync::Mutex<Vec<Value>>>;
 
 impl ClaudeHost for Host {
     fn instance(&self, _instance_id: &str) -> Option<Value> {
@@ -56,6 +61,16 @@ impl ClaudeHost for Host {
     fn idle_compaction(&self, _instance_id: &str) -> String {
         "onReturn".into()
     }
+
+    fn usage_limits(&self, _instance_id: &str, report: Value) {
+        self.reports.lock().unwrap().push(report);
+    }
+
+    fn scoped_limit_names(&self, _instance_id: &str) -> ScopedLimitNames {
+        ScopedLimitNames {
+            overage_included: Some("Opus 5.5".into()),
+        }
+    }
 }
 
 /// A session on a scripted SDK, with its events.
@@ -64,22 +79,25 @@ pub(super) struct Harness {
     pub sdk: FakeSdk,
     pub events: tokio::sync::mpsc::Receiver<tern_server_provider::event::SessionEvent>,
     pub home: tempfile::TempDir,
+    pub reports: Reports,
 }
 
 pub(super) fn harness() -> Harness {
     let home = tempfile::tempdir().unwrap();
     let sdk = FakeSdk::default();
-    let (session, events) = open(home.path(), sdk.clone());
+    let reports = Reports::default();
+    let (session, events) = open(home.path(), sdk.clone(), reports.clone());
     Harness {
         session,
         sdk,
         events,
         home,
+        reports,
     }
 }
 
 fn session(home: &Path) -> Arc<Session> {
-    let (session, events) = open(home, FakeSdk::default());
+    let (session, events) = open(home, FakeSdk::default(), Reports::default());
     std::mem::forget(events);
     session
 }
@@ -87,6 +105,7 @@ fn session(home: &Path) -> Arc<Session> {
 fn open(
     home: &Path,
     sdk: FakeSdk,
+    reports: Reports,
 ) -> (
     Arc<Session>,
     tokio::sync::mpsc::Receiver<tern_server_provider::event::SessionEvent>,
@@ -94,6 +113,7 @@ fn open(
     let host = Host {
         home: home.to_owned(),
         sdk,
+        reports,
     };
     let entry = json!({ "driver": "claudeAgent", "config": {} });
     let instance = instance::resolve("claudeAgent", &entry, &host.environment()).unwrap();

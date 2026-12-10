@@ -39,7 +39,13 @@ struct State {
     /// Prompts are taken but not answered yet, as when Node is slow to answer the send while
     /// Claude already replies.
     inputs_held: bool,
+    /// How probes are answered; without it a probe fails.
+    probe: Option<ProbeScript>,
+    probes: Vec<Probe>,
 }
+
+/// What a scripted probe answers.
+pub type ProbeScript = Arc<dyn Fn(&Probe) -> Result<Value, SdkError> + Send + Sync>;
 
 /// The scripted SDK. Clones share it.
 #[derive(Clone, Default)]
@@ -81,6 +87,19 @@ impl FakeSdk {
     pub fn answer_inputs(&self) {
         self.state().inputs_held = false;
         self.changed.notify_waiters();
+    }
+
+    /// Answers every probe from now on with what `script` returns for it.
+    pub fn answer_probes(
+        &self,
+        script: impl Fn(&Probe) -> Result<Value, SdkError> + Send + Sync + 'static,
+    ) {
+        self.state().probe = Some(Arc::new(script));
+    }
+
+    /// The probes asked so far.
+    pub fn probes(&self) -> Vec<Probe> {
+        self.state().probes.clone()
     }
 
     /// The history calls made so far.
@@ -272,13 +291,19 @@ impl ClaudeSdk for FakeSdk {
         Box::pin(async move { started })
     }
 
-    fn probe(&self, _: Probe) -> SdkAnswer {
-        Box::pin(async {
-            Err(SdkError::Failed {
-                method: super::method::PROBE,
-                message: "the fake SDK does not probe".into(),
-            })
-        })
+    fn probe(&self, probe: Probe) -> SdkAnswer {
+        let script = self.state().probe.clone();
+        let answer = script.map_or_else(
+            || {
+                Err(SdkError::Failed {
+                    method: super::method::PROBE,
+                    message: "the fake SDK does not probe".into(),
+                })
+            },
+            |script| script(&probe),
+        );
+        self.state().probes.push(probe);
+        Box::pin(async move { answer })
     }
 
     fn settings(&self, _: Option<String>, _: Vec<String>) -> SdkAnswer {

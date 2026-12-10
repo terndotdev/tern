@@ -309,6 +309,28 @@ async fn a_usage_limit_fails_the_turn_until_its_reset() {
 }
 
 #[tokio::test]
+async fn a_streamed_overage_bucket_takes_the_name_the_registry_read() {
+    let mut harness = harness();
+    harness
+        .session
+        .start_turn(turn_input("a1", "one"))
+        .await
+        .unwrap();
+    prompt(&harness, 0).await;
+    let query = harness.sdk.query(0);
+    query.emit(json!({
+        "type": "rate_limit_event",
+        "rate_limit_info": { "rateLimitType": "seven_day_overage_included", "utilization": 0.5 },
+    }));
+    query.emit(success("done"));
+    until_terminal(&mut harness.events).await;
+    let reports = harness.reports.lock().unwrap().clone();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0]["windows"][0]["id"], "seven_day_opus_5_5");
+    assert_eq!(reports[0]["windows"][0]["usedPercent"], 50);
+}
+
+#[tokio::test]
 async fn a_sign_out_on_the_default_home_fails_the_turn_with_its_guidance() {
     let mut harness = harness();
     harness

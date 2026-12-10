@@ -153,7 +153,9 @@ fn process_environment(
     }
     let home = environment.get("HOME").cloned().unwrap_or_default();
     let config_dir = config_dir(settings, &environment, &home);
-    if let Some(entrypoint) = settings_entrypoint(&config_dir).filter(|value| !value.is_empty()) {
+    if let Some(entrypoint) =
+        settings_env_text(&config_dir, "CLAUDE_CODE_ENTRYPOINT").filter(|value| !value.is_empty())
+    {
         environment.insert("CLAUDE_CODE_ENTRYPOINT".into(), entrypoint);
     }
     environment
@@ -200,15 +202,15 @@ fn managed_directory() -> &'static str {
     }
 }
 
-/// `readClaudeSettingsEnv(config, undefined, environment).CLAUDE_CODE_ENTRYPOINT`: the user's
-/// settings, then the managed ones, a later file's value winning. A file whose `env` has a
+/// `readClaudeSettingsEnv(config, undefined, environment)[name]`: the user's settings in
+/// `config_dir`, then the managed ones, a later file's value winning. A file whose `env` has a
 /// value of the wrong type is skipped whole, as upstream's decoder refuses it.
-fn settings_entrypoint(config_dir: &str) -> Option<String> {
+pub fn settings_env_text(config_dir: &str, name: &str) -> Option<String> {
     let files = [
         node::join(&[config_dir, "settings.json"]),
         node::join(&[managed_directory(), "managed-settings.json"]),
     ];
-    let mut entrypoint = None;
+    let mut found = None;
     for file in files {
         let Some(env) = std::fs::read_to_string(&file)
             .ok()
@@ -217,11 +219,11 @@ fn settings_entrypoint(config_dir: &str) -> Option<String> {
         else {
             continue;
         };
-        if let Some(value) = env.get("CLAUDE_CODE_ENTRYPOINT") {
-            entrypoint = value.as_str().map(str::to_owned);
+        if let Some(value) = env.get(name) {
+            found = value.as_str().map(str::to_owned);
         }
     }
-    entrypoint
+    found
 }
 
 /// A settings file's `env` as `SettingsEnv` decodes it, `None` when the decoder refuses the file.
