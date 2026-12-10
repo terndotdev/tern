@@ -33,6 +33,9 @@ pub type PrepareManaged = Arc<dyn Fn(&str, &str) -> Answer<ManagedSpawn> + Send 
 pub type ReleaseManaged = Arc<dyn Fn(String) + Send + Sync>;
 type ResolveAttachment = Arc<dyn Fn(&Value) -> Option<String> + Send + Sync>;
 type PublishAccount = Arc<dyn Fn(&str, Value) + Send + Sync>;
+/// Why a Codex version does not work with this server, when it does not: the registry rates the
+/// version the app-server reports at its handshake (`installation.compatibility`).
+pub type Compatibility = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 pub struct CodexHost {
     pub instance: Instance,
@@ -45,14 +48,14 @@ pub struct CodexHost {
     pub publish_account: PublishAccount,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct ExistingSpawn {
     pub command: String,
     pub args: Vec<String>,
     pub home: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct ManagedSpawn {
     pub command: String,
     pub args: Vec<String>,
@@ -89,6 +92,7 @@ struct Adapter {
     host: CodexHost,
     sink: EventSink,
     processes: Mutex<HashMap<String, Weak<Process>>>,
+    compatibility: std::sync::OnceLock<Compatibility>,
 }
 
 struct Process {
@@ -116,8 +120,14 @@ impl CodexAdapter {
                 host,
                 sink,
                 processes: Mutex::default(),
+                compatibility: std::sync::OnceLock::new(),
             }),
         })
+    }
+
+    /// Refuses, at its handshake, an app-server whose version `compatibility` says does not work.
+    pub fn refuse_incompatible(&self, compatibility: Compatibility) {
+        let _ = self.inner.compatibility.set(compatibility);
     }
 
     /// A restarted bridge loses its installation leases and its token listener.
@@ -287,7 +297,7 @@ impl Adapter {
             (launch.command, launch.args, launch.home, environment)
         };
         let command = spawn_command(&binary, &args, home.as_deref(), &environment, cwd, managed)?;
-        let (session, _, mut incoming) = Session::open_with_guard(
+        let (session, initialized, mut incoming) = Session::open_with_guard(
             command,
             lease.map(|lease| Box::new(lease) as Box<dyn Send>),
             Initialize {
@@ -304,6 +314,15 @@ impl Adapter {
         )
         .await
         .map_err(native_error)?;
+        if let Some(detail) = self
+            .compatibility
+            .get()
+            .zip(handshake_version(&initialized.user_agent))
+            .and_then(|(compatibility, version)| compatibility(&version))
+        {
+            // Dropping the session stops the process.
+            return Err(failure(&detail));
+        }
         let session = Arc::new(session);
         let (send, events) = broadcast::channel(512);
         let live = Arc::new(AtomicBool::new(true));
@@ -482,6 +501,13 @@ fn spawn_command(
     Ok(command)
 }
 
+/// The version in `initialize`'s `userAgent` (`codex_cli_rs/0.166.0 (...)`).
+fn handshake_version(user_agent: &str) -> Option<String> {
+    let (_, rest) = user_agent.split_once('/')?;
+    let version: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
+    (!version.is_empty()).then_some(version)
+}
+
 fn required<'a>(input: &'a Value, key: &str) -> Result<&'a str, AdapterError> {
     input[key]
         .as_str()
@@ -531,6 +557,15 @@ fn resume_error(error: Error, source: &Value) -> AdapterError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_handshake_names_codexs_version() {
+        assert_eq!(
+            handshake_version("codex_cli_rs/0.140.0 (Mac OS 15.0; arm64)").as_deref(),
+            Some("0.140.0")
+        );
+        assert_eq!(handshake_version("codex"), None);
+    }
 
     #[test]
     fn resume_errors_preserve_recovery_guards_without_echoing_native_data() {

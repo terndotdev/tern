@@ -112,6 +112,7 @@ impl QueuedRequest {
 
 pub struct Client {
     state: Arc<State>,
+    pid: Option<u32>,
     outgoing: mpsc::Sender<String>,
     shutdown: Mutex<Option<oneshot::Sender<()>>>,
 }
@@ -134,6 +135,7 @@ impl Client {
             .kill_on_drop(true)
             .spawn()
             .map_err(Error::Spawn)?;
+        let pid = child.id();
         let stdout = child.stdout.take().expect("Codex stdout is piped");
         let stdin = child.stdin.take().expect("Codex stdin is piped");
         let mut stderr = child.stderr.take().expect("Codex stderr is piped");
@@ -166,11 +168,17 @@ impl Client {
         Ok((
             Self {
                 state,
+                pid,
                 outgoing,
                 shutdown: Mutex::new(Some(shutdown)),
             },
             incoming,
         ))
+    }
+
+    /// The app-server's process id, while it was known at spawn.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     pub async fn call<R: Request>(&self, request: R) -> Result<R::Result, Error> {
