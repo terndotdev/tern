@@ -2,8 +2,10 @@
 
 use crate::antigravity::auth::{
     ANTIGRAVITY_AUTH_BROWSER_MARKER, ANTIGRAVITY_AUTH_STDOUT_PREFIX,
-    ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE, antigravity_stderr_handler, antigravity_stdout_filter,
-    is_antigravity_sign_in_required_error, parse_antigravity_authorization_url,
+    ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE, AuthorizationUrlSink, RedirectKind,
+    antigravity_login_response, antigravity_stderr_handler, antigravity_stderr_handler_to,
+    antigravity_stdout_filter, antigravity_stdout_filter_to, is_antigravity_sign_in_required_error,
+    parse_antigravity_authorization_url, parse_authorization_url,
 };
 use crate::rpc::AcpError;
 
@@ -110,4 +112,60 @@ fn sign_in_required_is_an_auth_error_no_browser_or_the_sign_in_message() {
     assert!(!is_antigravity_sign_in_required_error(
         &AcpError::process_exited()
     ));
+}
+
+const CODE_LINK: &str = "https://accounts.google.com/o/oauth2/auth?client_id=c&state=s1&response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback";
+
+#[test]
+fn a_sign_in_link_goes_to_the_sink_and_its_line_leaves_the_protocol_stream() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink: AuthorizationUrlSink = {
+        let seen = seen.clone();
+        std::sync::Arc::new(move |url: &str| {
+            seen.lock().unwrap().push(url.to_owned());
+            Ok(())
+        })
+    };
+    let filter = antigravity_stdout_filter_to(Some(sink.clone()));
+    let line = format!("{ANTIGRAVITY_AUTH_STDOUT_PREFIX}{LINK}\r\n");
+    assert_eq!((filter.line)(line.as_bytes()), Ok(false));
+    let mut handler = antigravity_stderr_handler_to(Some(sink));
+    let helper = format!(
+        "{ANTIGRAVITY_AUTH_BROWSER_MARKER}{}\n",
+        serde_json::json!(LINK)
+    );
+    assert_eq!(handler(&helper), Ok(()));
+    assert_eq!(*seen.lock().unwrap(), [LINK, LINK]);
+}
+
+#[test]
+fn a_code_sign_in_link_returns_to_the_antigravity_page_and_its_answer_must_match_it() {
+    let pending = parse_authorization_url(CODE_LINK, RedirectKind::Code).unwrap();
+    assert_eq!(pending.state, "s1");
+    assert_eq!(
+        pending.redirect_uri,
+        "https://antigravity.google/oauth-callback"
+    );
+    // Each kind has its own path and redirect.
+    assert!(parse_authorization_url(CODE_LINK, RedirectKind::Loopback).is_err());
+    assert!(parse_authorization_url(LINK, RedirectKind::Code).is_err());
+    let answer = |text: &str| antigravity_login_response(&pending, text);
+    assert_eq!(
+        answer(" 4/0Ab_c-d.e~f \n").as_deref(),
+        Some("4/0Ab_c-d.e~f")
+    );
+    let page = "https://antigravity.google/oauth-callback?state=s1&code=4%2Fabc";
+    assert_eq!(answer(page).as_deref(), Some(page));
+    for refused in [
+        "",
+        "two words",
+        "https://antigravity.google/oauth-callback?state=other&code=x",
+        "https://antigravity.google/oauth-callback?state=s1",
+        "https://antigravity.google/oauth-callback?state=s1&code=",
+        "https://antigravity.google/oauth-callback?state=s1&code=a&code=b",
+        "https://evil.example/oauth-callback?state=s1&code=x",
+        "https://user@antigravity.google/oauth-callback?state=s1&code=x",
+    ] {
+        assert_eq!(answer(refused), None, "{refused}");
+    }
 }
