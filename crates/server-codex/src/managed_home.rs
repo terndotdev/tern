@@ -141,7 +141,9 @@ fn create_directory(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn materialize(shared: &Path, effective: &Path) -> Result<(), Error> {
+/// Links `effective` to `shared`, keeping its own sign-in. Existing instances with a shadow home
+/// use it too, so a lock directory still in use is left for a later setup rather than failing.
+pub(crate) fn materialize(shared: &Path, effective: &Path) -> Result<(), Error> {
     if shared == effective {
         return Err(Error::Overlap);
     }
@@ -198,6 +200,17 @@ fn materialize(shared: &Path, effective: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+fn holds_thread_locks(directory: &Path) -> Result<bool, Error> {
+    for entry in fs::read_dir(directory)? {
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".lock") && name != ".coordination.lock" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn matches_name(name: &OsStr, list: &[&str]) -> bool {
     list.iter().any(|entry| name == *entry)
 }
@@ -220,9 +233,15 @@ fn link(name: &OsStr, shared: &Path, effective: &Path) -> Result<(), Error> {
                 return Ok(());
             }
             fs::remove_file(&destination)?;
-        } else if existing.is_dir()
-            && matches_name(name, &["mcp-oauth-locks", "thread-writer-locks"])
-        {
+        } else if existing.is_dir() && name == "thread-writer-locks" {
+            // Codex deletes a thread lock on release, so one left may still guard a live writer:
+            // keep the local directory until a later setup finds none (`CodexHomeLayout.ts`).
+            if holds_thread_locks(&destination)? {
+                tracing::warn!(path = %destination.display(), "Codex shadow home still has thread writer locks; it will share them on a later setup.");
+                return Ok(());
+            }
+            fs::remove_dir_all(&destination)?;
+        } else if existing.is_dir() && name == "mcp-oauth-locks" {
             // Empty legacy lock directories can be shared once no process holds a lock.
             if let Err(error) = fs::remove_dir(&destination) {
                 if error.kind() == io::ErrorKind::DirectoryNotEmpty {
@@ -230,6 +249,9 @@ fn link(name: &OsStr, shared: &Path, effective: &Path) -> Result<(), Error> {
                 }
                 return Err(error.into());
             }
+        } else if existing.is_file() && name == ".sqlite-maintenance.lock" {
+            // A local runtime lock guards shared state, so the shared one replaces it.
+            fs::remove_file(&destination)?;
         } else {
             return Err(Error::Conflict);
         }
