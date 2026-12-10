@@ -1,0 +1,397 @@
+//! Reading the models (`refreshModels` and `publishCatalog`): a throwaway agy session in a
+//! temporary folder proves the sign-in and lists the models, and selecting each model once tells
+//! its thinking levels. A managed refresh runs under the sign-in gate; the existing mode's first
+//! load runs once per sign-in (`makeInitialCatalogLatch`).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+use tern_server_acp::antigravity::auth::is_antigravity_sign_in_required_error;
+use tern_server_acp::antigravity::local::local_agy_environment;
+use tern_server_acp::antigravity::native::session_files::remove_session_files;
+use tern_server_acp::antigravity::setup::{NoClient, SetupLaunch, setup_runtime_options};
+use tern_server_acp::antigravity::{antigravity_model_options, antigravity_thinking_config};
+use tern_server_acp::rpc::AcpError;
+use tern_server_acp::runtime::{AcpRuntime, RuntimeEvent, StartResult};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use super::sessions::{Failure, Prepared};
+use super::{Core, lock};
+use crate::auth::flow::Stop;
+
+const REFRESH_TIMEOUT: Duration = Duration::from_secs(90);
+const TIMED_OUT: &str = "Antigravity model refresh timed out. Try again or check Google sign-in.";
+const REFRESH_FAILED: &str =
+    "Could not refresh Antigravity models. The previous model list is unchanged.";
+const PYTHON_SOCKS_REQUIRED: &str = "python-socks is required to use a SOCKS proxy";
+const LOCAL_SIGN_IN: &str = "Run `agy acp --login` in a terminal, then refresh.";
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Idle,
+    InFlight,
+    Loaded,
+}
+
+/// The existing mode's first load: once per sign-in, again after a failure or a sign-out.
+#[derive(Debug, Default)]
+pub(crate) struct Latch {
+    phase: Phase,
+    epoch: u64,
+    attempt: u64,
+}
+
+impl Latch {
+    pub(crate) fn reset(&mut self) {
+        self.phase = Phase::Idle;
+        self.epoch += 1;
+    }
+}
+
+/// A runtime the registry starts for itself, and what goes with it when it closes.
+pub(crate) struct Disposable {
+    pub runtime: AcpRuntime,
+    pub events: Option<UnboundedReceiver<RuntimeEvent>>,
+    cwd: tempfile::TempDir,
+    /// A managed profile, whose conversation of this folder is removed after.
+    profile: Option<std::path::PathBuf>,
+    session_id: Option<String>,
+    refused: Arc<std::sync::Mutex<Option<String>>>,
+    _prepared: Option<Prepared>,
+}
+
+impl Disposable {
+    /// `start`, as the throwaway's own: a refused version is told apart from other failures.
+    pub(crate) async fn start(&mut self) -> Result<StartResult, Failure> {
+        match self.runtime.start().await {
+            Ok(started) => {
+                self.session_id = Some(started.session_id.clone());
+                Ok(started)
+            }
+            Err(error) => Err(match lock(&self.refused).take() {
+                Some(detail) => Failure::Refused(detail),
+                None => Failure::Acp(error),
+            }),
+        }
+    }
+
+    /// Stops the agent, then removes its conversation and folder.
+    pub(crate) async fn close(self) {
+        self.runtime.close().await;
+        let (profile, session, cwd) = (self.profile, self.session_id, self.cwd);
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(profile) = profile {
+                remove_session_files(&profile, session.as_deref(), cwd.path());
+            }
+            drop(cwd);
+        })
+        .await;
+    }
+}
+
+/// `makeDisposableRuntime`: agy in a new temporary folder, managed or the user's own.
+pub(crate) async fn disposable(core: &Arc<Core>) -> Result<Disposable, Failure> {
+    let managed = core.managed();
+    let prefix = if managed {
+        "t3-antigravity-setup-"
+    } else {
+        "tern-agy-local-"
+    };
+    let cwd = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir()
+        .map_err(|_| {
+            Failure::setup(
+                "start",
+                if managed {
+                    "Could not create an Antigravity setup workspace."
+                } else {
+                    "Could not create a temporary workspace for agy."
+                },
+            )
+        })?;
+    let refused = Arc::new(std::sync::Mutex::new(None));
+    let settings = &core.settings;
+    let (launch, prepared) = if managed {
+        let prepared = core.prepare(&settings.environment).await?;
+        let launch = SetupLaunch {
+            command: prepared.command.clone(),
+            args: prepared.args.clone(),
+            env: prepared.env.clone(),
+            cwd: cwd.path().to_path_buf(),
+            auth_method: settings.auth.method.clone(),
+            client_version: core.shared.options.client_version.clone(),
+        };
+        (launch, Some(prepared))
+    } else {
+        let command = core
+            .local_executable()
+            .map_err(|detail| Failure::setup("resolve", detail))?;
+        let launch = SetupLaunch {
+            command: command.display().to_string(),
+            args: vec!["acp".into()],
+            env: local_agy_environment(&settings.environment),
+            cwd: cwd.path().to_path_buf(),
+            auth_method: "oauth-personal".into(),
+            client_version: core.shared.options.client_version.clone(),
+        };
+        (launch, None)
+    };
+    let mut options = setup_runtime_options(launch);
+    if let Some(prepared) = &prepared {
+        // `startCompatible`: the handshake's version, checked and remembered as a session's.
+        let (check_core, executable, refusal) = (
+            Arc::downgrade(core),
+            prepared.executable.clone(),
+            refused.clone(),
+        );
+        let attempt =
+            lock(&core.rejections).begin(&executable.path, executable.version.as_deref(), false);
+        let attempt = Arc::new(std::sync::Mutex::new(Some(attempt)));
+        options.hooks.after_initialize = Some(Arc::new(move |initialize: &Value| {
+            let version = initialize["agentInfo"]["version"]
+                .as_str()
+                .map(str::to_owned);
+            let refused = check_core.upgrade().and_then(|core| {
+                let refused = core.refusal(&executable, version.as_deref());
+                if let Some(attempt) = lock(&attempt).take() {
+                    lock(&core.rejections).finish(attempt, version.as_deref(), refused.is_some());
+                }
+                refused
+            });
+            *lock(&refusal) = refused.clone();
+            Box::pin(
+                async move { refused.map_or(Ok(()), |detail| Err(AcpError::transport(detail))) },
+            )
+        }));
+    }
+    let (runtime, events) = AcpRuntime::spawn(options, Arc::new(NoClient)).map_err(Failure::Acp)?;
+    Ok(Disposable {
+        runtime,
+        events: Some(events),
+        cwd,
+        profile: managed.then(|| settings.profile.clone()),
+        session_id: None,
+        refused,
+        _prepared: prepared,
+    })
+}
+
+/// `publishCatalog`: what the throwaway session found, then each model selected once for its
+/// thinking levels. With an `epoch`, a sign-out meanwhile stops it.
+pub(crate) async fn publish(
+    core: &Arc<Core>,
+    disposable: &mut Disposable,
+    started: &StartResult,
+    epoch: Option<u64>,
+) {
+    let current = move |core: &Core| epoch.is_none_or(|epoch| lock(&core.latch).epoch == epoch);
+    if !current(core) {
+        return;
+    }
+    core.session_started(
+        &started.initialize_result,
+        &started.session_setup_result,
+        None,
+        false,
+    );
+    core.signed_in_elsewhere();
+    let consumer = disposable.events.take().map(|mut events| {
+        let core = Arc::downgrade(core);
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                let Some(core) = core.upgrade() else { return };
+                match event {
+                    RuntimeEvent::Barrier(acknowledge) => {
+                        let _ = acknowledge.send(());
+                    }
+                    RuntimeEvent::Parsed(parsed) if current(&core) => {
+                        use tern_server_acp::model::AcpParsedSessionEvent as Parsed;
+                        match parsed {
+                            Parsed::ConfigOptionsUpdated { config_options, .. } => {
+                                core.config_options_updated(&config_options, true);
+                            }
+                            Parsed::AvailableCommandsUpdated {
+                                available_commands, ..
+                            } => core.available_commands(&available_commands, None),
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
+    });
+    let config: Vec<Value> = started.session_setup_result["configOptions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let selected = config
+        .iter()
+        .find(|option| option["id"] == "model")
+        .and_then(|model| model["currentValue"].as_str())
+        .map(str::to_owned);
+    if let Some(selected) =
+        selected.filter(|_| antigravity_thinking_config(Some(&config)).is_some())
+    {
+        let models: Vec<String> = antigravity_model_options(&config)
+            .iter()
+            .filter_map(|option| option["value"].as_str().map(str::to_owned))
+            .chain([selected])
+            .collect();
+        for model in models {
+            if !current(core) {
+                break;
+            }
+            let _ = disposable.runtime.set_model(&model).await;
+        }
+    }
+    if current(core) {
+        disposable.runtime.drain_events().await;
+    }
+    if let Some(consumer) = consumer {
+        consumer.abort();
+    }
+}
+
+/// `refreshModels`: the models read again; the error says why not, in words for the person.
+pub(crate) async fn refresh_models(core: &Arc<Core>) -> Result<(), String> {
+    if !core.managed() {
+        return refresh_local(core, None).await;
+    }
+    // Registered before the work starts, so a sign-in that begins meanwhile stops it.
+    let running: Arc<std::sync::OnceLock<tokio::task::AbortHandle>> = Arc::default();
+    let stop: Stop = {
+        let running = running.clone();
+        Arc::new(move || {
+            if let Some(work) = running.get() {
+                work.abort();
+            }
+            Box::pin(async {})
+        })
+    };
+    let _admitted = core.admit(stop)?;
+    let work = tokio::spawn({
+        let core = core.clone();
+        async move {
+            let mut disposable = disposable(&core).await?;
+            let started = disposable.start().await;
+            let result = match started {
+                Ok(started) => {
+                    publish(&core, &mut disposable, &started, None).await;
+                    Ok(())
+                }
+                Err(failure) => Err(failure),
+            };
+            disposable.close().await;
+            result
+        }
+    });
+    let _ = running.set(work.abort_handle());
+    let result = match tokio::time::timeout(REFRESH_TIMEOUT, work).await {
+        Err(_) => return Err(TIMED_OUT.into()),
+        Ok(Err(_)) => return Err(REFRESH_FAILED.into()),
+        Ok(Ok(result)) => result,
+    };
+    result.map_err(|failure| match failure {
+        Failure::Acp(error) if is_antigravity_sign_in_required_error(&error) => {
+            core.clear_account();
+            "Sign in to Antigravity in provider settings before refreshing models.".into()
+        }
+        Failure::Setup { detail, .. } | Failure::Refused(detail) => detail,
+        Failure::Acp(error) => refresh_failure_detail(&error),
+    })
+}
+
+/// `refreshFailureDetail`: fixed text, with the one cause agy reports that a person can fix.
+fn refresh_failure_detail(error: &AcpError) -> String {
+    let socks = matches!(error, AcpError::Request { data: Some(data), .. }
+        if data["details"].as_str().is_some_and(|details| details.contains(PYTHON_SOCKS_REQUIRED)));
+    if socks {
+        format!("{REFRESH_FAILED} Antigravity reported: {PYTHON_SOCKS_REQUIRED}")
+    } else {
+        REFRESH_FAILED.into()
+    }
+}
+
+/// The existing mode's `runRefreshModels`, for `epoch` or the current one.
+async fn refresh_local(core: &Arc<Core>, epoch: Option<u64>) -> Result<(), String> {
+    let run = async {
+        let epoch = epoch.unwrap_or_else(|| lock(&core.latch).epoch);
+        let auth = core.read_local_auth().await;
+        if !auth.authenticated {
+            *lock(&core.local_auth) = auth;
+            lock(&core.latch).reset();
+            core.clear_account();
+            return Ok(());
+        }
+        if lock(&core.latch).epoch != epoch {
+            return Ok(());
+        }
+        *lock(&core.local_auth) = auth;
+        let mut disposable = disposable(core).await?;
+        let started = disposable.start().await;
+        if let Err(Failure::Acp(error)) = &started
+            && is_antigravity_sign_in_required_error(error)
+        {
+            core.local_signed_out();
+        }
+        let result = match started {
+            Ok(started) if lock(&core.latch).epoch == epoch => {
+                publish(core, &mut disposable, &started, Some(epoch)).await;
+                let mut latch = lock(&core.latch);
+                if latch.epoch == epoch {
+                    latch.phase = Phase::Loaded;
+                }
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+            Err(failure) => Err(failure),
+        };
+        disposable.close().await;
+        result
+    };
+    match tokio::time::timeout(REFRESH_TIMEOUT, run).await {
+        Err(_) => Err(TIMED_OUT.into()),
+        Ok(result) => result.map_err(|failure| match failure {
+            Failure::Acp(error) if is_antigravity_sign_in_required_error(&error) => {
+                LOCAL_SIGN_IN.into()
+            }
+            Failure::Setup { detail, .. } => detail,
+            _ => REFRESH_FAILED.into(),
+        }),
+    }
+}
+
+/// `trigger`: starts the existing mode's first load, unless one runs or already loaded.
+pub(crate) fn trigger_initial(core: &Core) {
+    let Some(core) = core.me.upgrade() else {
+        return;
+    };
+    let (epoch, attempt) = {
+        let mut latch = lock(&core.latch);
+        if latch.phase != Phase::Idle {
+            return;
+        }
+        latch.attempt += 1;
+        latch.phase = Phase::InFlight;
+        (latch.epoch, latch.attempt)
+    };
+    let task = tokio::spawn({
+        let core = core.clone();
+        async move {
+            if let Err(error) = refresh_local(&core, Some(epoch)).await {
+                tracing::warn!(instance_id = %core.id, %error, "could not load the Antigravity models");
+            }
+            let mut latch = lock(&core.latch);
+            if latch.phase == Phase::InFlight && latch.epoch == epoch && latch.attempt == attempt {
+                latch.phase = Phase::Idle;
+            }
+        }
+    });
+    let mut tasks = lock(&core.tasks);
+    tasks.retain(|task| !task.is_finished());
+    tasks.push(task.abort_handle());
+}
