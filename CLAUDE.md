@@ -1,6 +1,6 @@
 # tern
 
-tern is an unofficial Rust + GPUI desktop client derived from the T3 Code source code. It targets macOS desktop only. Never use T3 Code's name, wordmark, logos or icons in the app or its assets (see the upstream TRADEMARK.md).
+tern is an unofficial Rust + GPUI desktop client derived from the T3 Code source code. It targets the macOS, Linux and Windows desktops, with macOS as the reference platform: what tern ships is built and checked there first. Where each platform stands is in `README.md` ("지원 OS"). Never use T3 Code's name, wordmark, logos or icons in the app or its assets (see the upstream TRADEMARK.md).
 
 ## Layout
 
@@ -18,6 +18,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 ## Code
 
 - Write code that is kind to the people who use it and read it, leaving no loose ends: handle every failure and edge case, tell the user plainly what went wrong and what to do next, and keep the code easy to follow. Take the extra time rather than cutting corners.
+- Keep OS-specific APIs (AppKit and WKWebView, GTK and WebKitGTK, Win32 and WebView2, Keychain, Secret Service and Credential Manager, Unix process groups and sockets) in a platform module behind `cfg(target_os = ...)`, `cfg(unix)` or `cfg(windows)`, so shared logic and the UI crates build on every platform, and give the platforms without one a fallback that says plainly what is missing.
 - Put a module in `<module>.rs` beside its folder, never in `<module>/mod.rs`. Clippy's `mod_module_files` lint enforces it.
 
 ## Porting

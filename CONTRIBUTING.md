@@ -1,6 +1,6 @@
 # Contributing
 
-tern is an unofficial macOS client derived from T3 Code. Work on it starts from an issue. An issue assigned to you is the brief for that work. If it leaves something out, or something blocks you, ask in a comment instead of guessing.
+tern is an unofficial desktop client derived from T3 Code, for macOS first and for Linux and Windows as well. Work on it starts from an issue. An issue assigned to you is the brief for that work. If it leaves something out, or something blocks you, ask in a comment instead of guessing.
 
 This page holds the rules every pull request follows, whether a person or an agent writes it. The details live in the docs it links:
 
@@ -12,7 +12,10 @@ This page holds the rules every pull request follows, whether a person or an age
 ## Setup
 
 - **Rust:** rustup picks the version from `rust-toolchain.toml`.
-- **The app:** macOS with Xcode, for the Metal shader compiler. The server crates and the harnesses also build and run on Linux, as CI does.
+- **macOS:** Xcode, for the Metal shader compiler. macOS is the reference platform: CI checks the whole workspace there, and `tern.app` is built there.
+- **Linux:** the app, the server crates and the harnesses build and run, as CI does, with the system libraries GPUI links against. `scripts/ci-gpui-packages.sh` lists them by their Debian and Ubuntu names. Desktop parity and packaging are #487 and #490.
+- **Windows:** does not build yet. The build and a `windows-latest` CI job are #489, and desktop parity is #488 and #491.
+- **Platform code:** OS-specific APIs stay behind platform modules ([CLAUDE.md](CLAUDE.md#code)).
 - **upstream:** fetch the reference checkout with `./scripts/fetch-upstream.sh`. Treat `upstream/` as read-only.
 - **Harnesses:** the differential harnesses also need, in `upstream/`, Node 26.13.1 and pnpm 12.14.0 (`pnpm install --frozen-lockfile`).
 
