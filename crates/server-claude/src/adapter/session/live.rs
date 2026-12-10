@@ -120,11 +120,11 @@ impl Session {
         let kind = message["type"].as_str().unwrap_or_default();
         let subtype = message["subtype"].as_str().unwrap_or_default();
         // The panel's limits follow what Claude reports, idle or in a turn (`onUsageLimits`). A
-        // bucket only the usage probe names stays the probe's until step 18o.
+        // model-scoped bucket takes the name the registry's last usage read gave it.
         if kind == "rate_limit_event"
             && let Some(mut report) = limits::rate_limit_event_update(
                 &message["rate_limit_info"],
-                &limits::ScopedLimitNames::default(),
+                &self.host.scoped_limit_names(&self.instance.instance_id),
             )
         {
             report["checkedAt"] = serde_json::json!(super::now());
