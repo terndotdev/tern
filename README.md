@@ -37,7 +37,7 @@ macOS를 기준으로 만들고, Linux와 Windows 데스크톱에서도 돌아�
 | OS | 상태 |
 | --- | --- |
 | macOS | 기준 플랫폼이에요. 앱, 서버, 미리보기 웹뷰, `tern.app` 번들, 키체인, 알림까지 모두 지원하고, CI가 워크스페이스 전체를 검사해요. |
-| Linux | 소스에서 빌드해 실행할 수 있고, CI가 앱과 서버를 빌드하고 테스트해요. 미리보기 웹뷰([#487](https://github.com/terndotdev/tern/issues/487)), 알림과 비밀 저장소, Ctrl 단축키, 패키징([#490](https://github.com/terndotdev/tern/issues/490))은 아직 진행 중이에요. |
+| Linux | 소스에서 빌드해 실행할 수 있고, CI가 앱과 서버를 빌드하고 테스트해요. 오른쪽 패널의 브라우저 미리보기를 사용할 수 있어요. 알림과 비밀 저장소, 앱 전반의 Ctrl 단축키, 패키징([#490](https://github.com/terndotdev/tern/issues/490))은 아직 진행 중이에요. |
 | Windows | 아직 빌드되지 않아요. 빌드와 CI([#489](https://github.com/terndotdev/tern/issues/489)), WebView2 미리보기([#488](https://github.com/terndotdev/tern/issues/488)), 알림과 자격 증명, 단축키, 설치 프로그램([#491](https://github.com/terndotdev/tern/issues/491))을 준비하고 있어요. |
 
 ## 실행
@@ -45,7 +45,7 @@ macOS를 기준으로 만들고, Linux와 Windows 데스크톱에서도 돌아�
 Rust 버전은 `rust-toolchain.toml`을 따라 rustup이 맞춰 줘요. OS마다 필요한 것이 하나씩 더 있어요.
 
 - **macOS**: Xcode(Metal 셰이더 컴파일러 포함)
-- **Linux**: GPUI가 링크하는 시스템 라이브러리. Debian과 Ubuntu 패키지 이름으로 `scripts/ci-gpui-packages.sh`의 `packages`에 적혀 있어요.
+- **Linux**: GPUI, GTK 3, WebKitGTK 4.1 개발 라이브러리. Debian과 Ubuntu 패키지 이름으로 `scripts/ci-gpui-packages.sh`의 `packages`에 적혀 있어요.
 
 클론한 뒤 서버를 먼저 빌드하고 앱을 실행해요.
 

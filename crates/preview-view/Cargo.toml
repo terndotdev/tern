@@ -23,6 +23,7 @@ tokio.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 # The example opens the tab on a fake web view where the platform has none.
 tern-preview = { workspace = true, features = ["testing"] }
 
@@ -34,6 +35,14 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSResponder", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", features = ["NSBundle", "NSError", "NSGeometry", "NSKeyValueObserving", "NSObject", "NSString", "NSURL", "NSURLRequest", "NSValue", "NSDictionary"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+image.workspace = true
+mime_guess = "2"
+rustix = { version = "1", features = ["fs"] }
+uuid.workspace = true
+webkit2gtk = { version = "2", features = ["v2_40"] }
 
 [lints]
 workspace = true

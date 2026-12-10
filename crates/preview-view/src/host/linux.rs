@@ -1,0 +1,180 @@
+//! WebKitGTK draws into a GTK offscreen window. GPUI paints its pixels in the
+//! tab and sends that rectangle's input back to GTK. The same arrangement
+//! works on X11 and Wayland, with GPUI retaining control of clipping and z-order.
+
+mod files;
+mod input;
+mod page;
+mod signals;
+
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+use std::time::Duration;
+
+use gpui_kit::{App, Task};
+use gtk::glib;
+use gtk::prelude::*;
+use tern_preview::address::Target;
+use tern_preview::failure::Failure;
+use tern_preview::find::{self, Find, Marks};
+use tern_preview::host::{Edit, Frame, HostEvent, HostEvents, WebView};
+use webkit2gtk::{SettingsExt as _, WebContextExt as _, WebViewExt};
+
+pub(crate) use page::Page;
+
+thread_local! {
+    static PUMP: RefCell<Weak<Task<()>>> = const { RefCell::new(Weak::new()) };
+}
+
+/// GTK and GPUI have separate event loops. Dispatch a bounded batch on the
+/// UI thread, once for all tabs, for as long as a tab holds the task.
+fn gtk_pump(cx: &mut App) -> Option<Rc<Task<()>>> {
+    PUMP.with(|pump| {
+        if let Some(running) = pump.borrow().upgrade() {
+            return Some(running);
+        }
+        gtk::init().ok()?;
+        let context = glib::MainContext::default();
+        let running = Rc::new(cx.spawn(async move |cx| {
+            loop {
+                for _ in 0..32 {
+                    if !context.iteration(false) {
+                        break;
+                    }
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+            }
+        }));
+        *pump.borrow_mut() = Rc::downgrade(&running);
+        Some(running)
+    })
+}
+
+pub(super) struct LinuxWebView {
+    surface: Rc<page::Surface>,
+    state: Rc<signals::State>,
+    _pump: Rc<Task<()>>,
+}
+
+impl LinuxWebView {
+    pub(super) fn open(cx: &mut App, events: HostEvents) -> Option<(Self, Page)> {
+        let pump = gtk_pump(cx)?;
+        let context = webkit2gtk::WebContext::new_ephemeral();
+        context.set_sandbox_enabled(true);
+        let files = files::Files::register(&context)?;
+        let view = webkit2gtk::WebView::with_context(&context);
+        let settings = WebViewExt::settings(&view)?;
+        settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
+        settings.set_allow_file_access_from_file_urls(false);
+        settings.set_allow_universal_access_from_file_urls(false);
+        let state = signals::State::connect(&view, &context, files, events);
+        let (damage, invalidated) = tokio::sync::mpsc::channel(1);
+        let surface = Rc::new(page::Surface::new(view, damage));
+        let page = Page::new(Rc::downgrade(&surface), invalidated);
+        let _ = state.events.send(HostEvent::Ready);
+        Some((
+            Self {
+                surface,
+                state,
+                _pump: pump,
+            },
+            page,
+        ))
+    }
+}
+
+impl WebView for LinuxWebView {
+    fn set_frame(&mut self, frame: Frame) {
+        self.surface.resize(frame);
+    }
+
+    fn set_visible(&mut self, visible: bool) {
+        self.surface.show(visible);
+    }
+
+    fn set_dark(&mut self, dark: bool) {
+        if let Some(settings) = gtk::Settings::default() {
+            settings.set_gtk_application_prefer_dark_theme(dark);
+        }
+    }
+
+    fn load(&mut self, target: &Target) {
+        let uri = match target {
+            Target::Web(url)
+                if url::Url::parse(url)
+                    .is_ok_and(|url| matches!(url.scheme(), "http" | "https")) =>
+            {
+                Some(url.clone())
+            }
+            Target::File { path, root } => self.state.files.grant(path, root),
+            _ => None,
+        };
+        if let Some(uri) = uri {
+            self.surface.view.load_uri(&uri);
+        } else {
+            let _ = self.state.events.send(HostEvent::Failed {
+                url: target.address(),
+                failure: match target {
+                    Target::File { .. } => Failure::FileMissing,
+                    Target::Web(_) => Failure::Other("Invalid browser address.".into()),
+                },
+            });
+        }
+    }
+
+    fn go_back(&mut self) {
+        self.surface.view.go_back();
+    }
+
+    fn go_forward(&mut self) {
+        self.surface.view.go_forward();
+    }
+
+    fn reload(&mut self) {
+        self.surface.view.reload();
+    }
+
+    fn stop(&mut self) {
+        self.surface.view.stop_loading();
+    }
+
+    fn find(&mut self, find: &Find, marks: &Marks) {
+        let ticket = self.state.next_find();
+        let state = Rc::downgrade(&self.state);
+        self.surface.view.evaluate_javascript(
+            &find::script(find, marks),
+            Some("tern-preview-find"),
+            None,
+            gtk::gio::Cancellable::NONE,
+            move |value| {
+                if let Some(state) = state.upgrade()
+                    && state.find_ticket.get() == ticket
+                {
+                    let found = value.ok().and_then(|value| find::parse(&value.to_string()));
+                    let _ = state.events.send(HostEvent::Found(found));
+                }
+            },
+        );
+    }
+
+    fn focus(&mut self) {
+        self.surface.focus(true);
+    }
+
+    fn blur(&mut self) {
+        self.surface.focus(false);
+    }
+
+    fn edit(&mut self, edit: Edit) {
+        self.surface.view.execute_editing_command(match edit {
+            Edit::Undo => "Undo",
+            Edit::Redo => "Redo",
+            Edit::Cut => "Cut",
+            Edit::Copy => "Copy",
+            Edit::Paste => "Paste",
+            Edit::SelectAll => "SelectAll",
+        });
+    }
+}

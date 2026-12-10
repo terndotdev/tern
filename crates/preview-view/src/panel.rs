@@ -24,6 +24,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use tern_backend::Backend;
 use tern_l10n::Locale;
@@ -65,13 +66,25 @@ gpui_kit::actions!(
 /// field's are not, so the keyboard settings leave them, and they come
 /// ahead of the window's own, such as Cmd-Z for undoing a thread action.
 pub fn init(cx: &mut App) {
+    let [undo, redo, cut, copy, paste, select_all] = if cfg!(target_os = "linux") {
+        [
+            "ctrl-z",
+            "ctrl-shift-z",
+            "ctrl-x",
+            "ctrl-c",
+            "ctrl-v",
+            "ctrl-a",
+        ]
+    } else {
+        ["cmd-z", "cmd-shift-z", "cmd-x", "cmd-c", "cmd-v", "cmd-a"]
+    };
     cx.bind_keys([
-        KeyBinding::new("cmd-z", PageUndo, Some(PAGE_CONTEXT)),
-        KeyBinding::new("cmd-shift-z", PageRedo, Some(PAGE_CONTEXT)),
-        KeyBinding::new("cmd-x", PageCut, Some(PAGE_CONTEXT)),
-        KeyBinding::new("cmd-c", PageCopy, Some(PAGE_CONTEXT)),
-        KeyBinding::new("cmd-v", PagePaste, Some(PAGE_CONTEXT)),
-        KeyBinding::new("cmd-a", PageSelectAll, Some(PAGE_CONTEXT)),
+        KeyBinding::new(undo, PageUndo, Some(PAGE_CONTEXT)),
+        KeyBinding::new(redo, PageRedo, Some(PAGE_CONTEXT)),
+        KeyBinding::new(cut, PageCut, Some(PAGE_CONTEXT)),
+        KeyBinding::new(copy, PageCopy, Some(PAGE_CONTEXT)),
+        KeyBinding::new(paste, PagePaste, Some(PAGE_CONTEXT)),
+        KeyBinding::new(select_all, PageSelectAll, Some(PAGE_CONTEXT)),
     ]);
 }
 
@@ -122,6 +135,8 @@ pub struct PreviewPanel {
     details_open: bool,
     /// The page, where the window holds it.
     page: Option<NativeView>,
+    #[cfg(target_os = "linux")]
+    raster: Option<(crate::host::linux::Page, FocusHandle, Task<()>)>,
     /// The tab shows, with nothing of tern's over it.
     shown: bool,
     dark: Option<bool>,
@@ -141,7 +156,24 @@ impl PreviewPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         let host = crate::host::open(window, cx, sender);
-        Self::with_view(host.web_view, host.page, receiver, window, cx)
+        let panel = Self::with_view(host.web_view, host.page, receiver, window, cx);
+        #[cfg(target_os = "linux")]
+        let panel = {
+            let mut panel = panel;
+            if let Some(mut raster) = host.raster {
+                let (damage, subscriptions) = raster.attach(window, cx);
+                let focus = cx.focus_handle();
+                panel._subscriptions.extend(subscriptions);
+                panel
+                    ._subscriptions
+                    .push(cx.on_blur(&focus, window, |this, _, _| {
+                        this.session.borrow_mut().blur()
+                    }));
+                panel.raster = Some((raster, focus, damage));
+            }
+            panel
+        };
+        panel
     }
 
     /// A blank tab over `view`, such as a fake one, which reports to the
@@ -192,6 +224,8 @@ impl PreviewPanel {
             stop_error: None,
             details_open: false,
             page,
+            #[cfg(target_os = "linux")]
+            raster: None,
             shown: false,
             dark: None,
             locale,
@@ -293,14 +327,24 @@ impl PreviewPanel {
             .update(cx, |input, cx| input.set_value(shown, window, cx));
         if self.address.focus_handle(cx).is_focused(window) {
             // The keys go to the page, as a browser's do after Enter.
-            match &self.page {
-                Some(page) => window.focus(&page.focus_handle(cx), cx),
-                None => window.focus(&self.focus, cx),
-            }
+            self.focus_page(window, cx);
         }
         self.sync_watch();
         cx.emit(PreviewPanelEvent::Renamed);
         cx.notify();
+    }
+
+    fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if let Some((_, focus, _)) = &self.raster {
+            window.focus(focus, cx);
+            self.session.borrow_mut().focus();
+            return;
+        }
+        match &self.page {
+            Some(page) => window.focus(&page.focus_handle(cx), cx),
+            None => window.focus(&self.focus, cx),
+        }
     }
 
     fn receive(&mut self, event: HostEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -396,7 +440,7 @@ impl PreviewPanel {
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let marks = self.marks(cx);
         self.session.borrow_mut().close_find(&marks);
-        window.focus(&self.focus, cx);
+        self.focus_page(window, cx);
         cx.notify();
     }
 
@@ -421,7 +465,12 @@ impl PreviewPanel {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
-        if modifiers.platform && !modifiers.alt && !modifiers.control && !modifiers.shift {
+        let primary_only = if cfg!(target_os = "linux") {
+            modifiers.control && !modifiers.platform
+        } else {
+            modifiers.platform && !modifiers.control
+        };
+        if primary_only && !modifiers.alt && !modifiers.shift {
             match keystroke.key.as_str() {
                 "f" => self.open_find(window, cx),
                 "l" => self.focus_address_bar(window, cx),
@@ -534,6 +583,10 @@ impl PreviewPanel {
             return self.render_unreachable(&url, &failure, cx);
         }
         drop(session);
+        #[cfg(target_os = "linux")]
+        if let Some((page, focus, _)) = &self.raster {
+            return page.element(self.session.clone(), focus.clone());
+        }
         surface::surface(self.session.clone(), self.page.clone())
     }
 }
@@ -569,7 +622,16 @@ impl Render for PreviewPanel {
             .track_focus(&self.focus)
             .size_full()
             .bg(cx.theme().background)
-            .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
+            .when(cfg!(target_os = "linux"), |panel| {
+                panel.capture_key_down(
+                    cx.listener(|this, event, window, cx| this.key_down(event, window, cx)),
+                )
+            })
+            .when(!cfg!(target_os = "linux"), |panel| {
+                panel.on_key_down(
+                    cx.listener(|this, event, window, cx| this.key_down(event, window, cx)),
+                )
+            })
             .on_action(cx.listener(|this, _: &PageUndo, _, _| this.edit(Edit::Undo)))
             .on_action(cx.listener(|this, _: &PageRedo, _, _| this.edit(Edit::Redo)))
             .on_action(cx.listener(|this, _: &PageCut, _, _| this.edit(Edit::Cut)))
@@ -608,3 +670,6 @@ fn listed(
 ) -> Vec<DiscoveredLocalServer> {
     listing::ordered(servers, thread)
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests;
