@@ -1,0 +1,170 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use serde_json::json;
+
+use super::*;
+use crate::testing::{FakeDriver, host, ready};
+use crate::{CreateInput, Driver};
+
+async fn instance(driver: &FakeDriver, dir: &std::path::Path) -> Arc<dyn crate::Instance> {
+    driver
+        .create(CreateInput {
+            instance_id: "fake".into(),
+            display_name: None,
+            accent_color: None,
+            environment: Value::Null,
+            enabled: true,
+            usage_access: Default::default(),
+            config: json!({}),
+            host: host(dir, &json!({})),
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_periodic_failure_over_a_ready_snapshot_waits_for_a_recheck() {
+    let dir = tempfile::tempdir().unwrap();
+    let driver = FakeDriver::new("fake", |id, count| {
+        let mut snapshot = ready("fake", id, &format!("t{count}"));
+        if count == 2 {
+            snapshot["status"] = json!("error");
+        }
+        snapshot
+    });
+    let instance = instance(&driver, dir.path()).await;
+    let snapshot = instance.snapshot();
+    assert_eq!(snapshot.apply(true, false).await["status"], "ready");
+    // The periodic check fails: the ready snapshot stays, and a recheck is due.
+    assert_eq!(snapshot.apply(true, true).await["checkedAt"], "t1");
+    assert!(snapshot.recheck_pending.load(Ordering::SeqCst));
+    // A failure seen without deferral shows.
+    let mut failing = FakeDriver::new("fake", |id, _| {
+        let mut snapshot = ready("fake", id, "t");
+        snapshot["status"] = json!("error");
+        snapshot
+    });
+    failing.checks = driver.checks.clone();
+    let failing = instance_of(&failing, dir.path()).await;
+    assert_eq!(
+        failing.snapshot().apply(true, true).await["status"],
+        "error"
+    );
+}
+
+async fn instance_of(driver: &FakeDriver, dir: &std::path::Path) -> Arc<dyn crate::Instance> {
+    instance(driver, dir).await
+}
+
+#[test]
+fn a_check_without_limits_keeps_the_ones_a_session_pushed_while_it_ran() {
+    let before = json!({ "checkedAt": "2026-12-10T00:00:00.000Z", "windows": [] });
+    let pushed = json!({ "checkedAt": "2026-12-10T00:01:00.000Z", "windows": [
+        { "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 40 }] });
+    let mut current = ready("fake", "fake", "t0");
+    current["usageLimits"] = pushed.clone();
+    current["auth"]["label"] = json!("Claude Max");
+    let state = State {
+        snapshot: current,
+        usage_label: Some(Some("Claude Max".into())),
+        checked: true,
+    };
+    let (checked, label) = after_check(&state, ready("fake", "fake", "t1"), Some(&before));
+    assert_eq!(checked["usageLimits"], pushed);
+    assert_eq!(checked["auth"]["label"], "Claude Max");
+    assert_eq!(label, Some(Some("Claude Max".into())));
+    // Limits pushed before the check began go with a check that read none.
+    let (checked, label) = after_check(&state, ready("fake", "fake", "t1"), Some(&pushed));
+    assert!(checked.get("usageLimits").is_none());
+    assert_eq!(label, None);
+}
+
+#[test]
+fn a_session_report_merges_and_names_the_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = Arc::new(Plain);
+    let snapshot = ManagedSnapshot::new("fake", check, host(dir.path(), &json!({})));
+    snapshot.apply_usage_limits(&Report {
+        windows: vec![
+            json!({ "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 40 }),
+        ],
+        checked_at: "2026-12-10T00:00:00.000Z".into(),
+        auth_label: Some("Claude Max".into()),
+        complete: false,
+    });
+    let pushed = snapshot.get();
+    assert_eq!(pushed["usageLimits"]["windows"][0]["usedPercent"], 40);
+    assert_eq!(
+        pushed["usageLimits"]["unavailable"],
+        json!({ "reason": "probeFailed" })
+    );
+    assert_eq!(pushed["auth"]["label"], "Claude Max");
+}
+
+struct Plain;
+
+impl Check for Plain {
+    fn initial(&self) -> Value {
+        ready("fake", "fake", "t0")
+    }
+    fn check(&self, _: bool) -> BoxFuture<'static, Value> {
+        Box::pin(async { ready("fake", "fake", "t1") })
+    }
+}
+
+#[tokio::test]
+async fn a_usage_read_of_another_account_takes_its_limits_and_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let driver = FakeDriver::new("fake", |id, _| {
+        let mut snapshot = ready("fake", id, "t1");
+        snapshot["auth"]["email"] = json!("a@example.com");
+        snapshot["usageLimits"] = json!({ "checkedAt": "2026-12-10T00:00:00.000Z", "windows": [] });
+        snapshot
+    })
+    .with_usage(|_, _| UsageProbe {
+        limits: Some(
+            json!({ "checkedAt": "2026-12-10T01:00:00.000Z", "windows": [
+            { "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 5 }] }),
+        ),
+        email: Some("b@example.com".into()),
+        ..UsageProbe::default()
+    });
+    let instance = instance(&driver, dir.path()).await;
+    let snapshot = instance.snapshot();
+    snapshot.apply(true, false).await;
+    snapshot.refresh_usage().await;
+    let after = snapshot.get();
+    assert_eq!(after["auth"]["email"], "b@example.com");
+    assert_eq!(after["usageLimits"]["windows"][0]["usedPercent"], 5);
+}
+
+#[tokio::test(start_paused = true)]
+async fn limits_are_read_again_once_a_window_resets() {
+    let dir = tempfile::tempdir().unwrap();
+    let reset = tern_server_wire::time::format_iso(
+        jiff::Timestamp::now() + std::time::Duration::from_secs(3600),
+    );
+    let driver = FakeDriver::new("fake", move |id, _| {
+        let mut snapshot = ready("fake", id, "t1");
+        snapshot["usageLimits"] = json!({ "checkedAt": "2026-12-10T00:00:00.000Z", "windows": [
+            { "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 100, "resetsAt": reset }] });
+        snapshot
+    })
+    .with_usage(|_, count| UsageProbe {
+        limits: Some(json!({ "checkedAt": format!("2026-12-10T0{count}:00:00.000Z"), "windows": [
+            { "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 0 }] })),
+        ..UsageProbe::default()
+    });
+    let instance = instance(&driver, dir.path()).await;
+    let snapshot = instance.snapshot();
+    let mut changes = snapshot.subscribe();
+    snapshot.start();
+    loop {
+        changes.changed().await.unwrap();
+        if changes.borrow_and_update()["usageLimits"]["windows"][0]["usedPercent"] == 0 {
+            break;
+        }
+    }
+    snapshot.close();
+}

@@ -8888,10 +8888,15 @@ dependencies = [
 name = "tern-server-providers"
 version = "0.0.0"
 dependencies = [
+ "futures-util",
  "jiff",
+ "serde",
  "serde_json",
  "tempfile",
+ "tern-server-provider",
+ "tern-server-store",
  "tern-server-wire",
+ "tokio",
  "tracing",
 ]
 

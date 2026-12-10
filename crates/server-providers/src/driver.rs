@@ -1,0 +1,126 @@
+//! What the registry needs of a driver (`ProviderDriver` and `ProviderInstance` in
+//! `provider-core/src/server/driver.rs`), and what it gives one (`ProviderHost`).
+
+use std::any::Any;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use futures_util::future::BoxFuture;
+use serde_json::Value;
+use tern_server_store::settings::Settings;
+
+use crate::background::{self, Background};
+use crate::snapshot::ManagedSnapshot;
+
+/// How a driver is named and how many instances it allows.
+#[derive(Clone, Copy, Debug)]
+pub struct Metadata {
+    /// The name a snapshot carries when the instance has none of its own.
+    pub display_name: &'static str,
+    /// A snapshot without a name of its own leaves `displayName` out (the ACP agents).
+    pub snapshot_omits_display_name: bool,
+    /// Whether a default instance, named after the driver, is listed without settings.
+    pub has_default_instance: bool,
+    /// The `enabled` an instance has when neither it nor its config says.
+    pub enabled_by_default: bool,
+}
+
+/// One kind of provider.
+pub trait Driver: Send + Sync + 'static {
+    fn kind(&self) -> &'static str;
+    fn metadata(&self) -> Metadata;
+    /// Why an entry of this driver cannot run in tern, when it cannot (`blockedReason`).
+    fn blocked(&self, _entry: &Value) -> Option<String> {
+        None
+    }
+    /// Checks the instance's `config`; `Err` holds why it does not read as this driver's.
+    fn check_config(&self, _config: &Value) -> Result<(), String> {
+        Ok(())
+    }
+    /// Builds a live instance. `Err` holds why it could not be built.
+    fn create(&self, input: CreateInput) -> BoxFuture<'static, Result<Arc<dyn Instance>, String>>;
+}
+
+/// What an instance is built from.
+pub struct CreateInput {
+    pub instance_id: String,
+    pub display_name: Option<String>,
+    pub accent_color: Option<String>,
+    /// The instance's variables, `{name, value, sensitive?}` with literal values.
+    pub environment: Value,
+    pub enabled: bool,
+    /// Whether the user lets tern read the provider's usage files and sign-in, read live.
+    pub usage_access: UsageAccess,
+    /// The instance's `config`, with saved credentials filled in.
+    pub config: Value,
+    pub host: Arc<Host>,
+}
+
+/// The `usageAccess` of an instance, which changes without rebuilding it.
+#[derive(Clone, Default)]
+pub struct UsageAccess(Arc<AtomicBool>);
+
+impl UsageAccess {
+    pub fn new(allowed: bool) -> Self {
+        Self(Arc::new(AtomicBool::new(allowed)))
+    }
+
+    pub fn allowed(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set(&self, allowed: bool) {
+        self.0.store(allowed, Ordering::SeqCst);
+    }
+}
+
+/// A live provider instance.
+pub trait Instance: Send + Sync + 'static {
+    /// Its status, models and usage limits on their schedule.
+    fn snapshot(&self) -> &Arc<ManagedSnapshot>;
+    /// Reads the provider's models again (`refreshModels`), when it lists them itself.
+    fn refresh_models(&self) -> Option<BoxFuture<'static, Result<(), String>>> {
+        None
+    }
+    /// Forgets what the driver keeps between checks (`invalidateCaches`).
+    fn invalidate_caches(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+    /// Stops what the instance runs; called once it leaves the registry.
+    fn close(&self) {}
+    /// The instance as its driver's own type, for what only that driver serves.
+    fn as_any(&self) -> &dyn Any;
+}
+
+/// What drivers run on (`ProviderHost`).
+pub struct Host {
+    /// The server's folder; provider status files are in its `caches`.
+    pub base_dir: PathBuf,
+    /// `<base>/userdata`, where probes run and the model manifest is kept.
+    pub state_dir: PathBuf,
+    pub settings: Arc<Settings>,
+    pub background: Arc<Background>,
+    /// The environment provider CLIs start with: the server's, with what the login shell sets.
+    pub environment: Arc<dyn Fn() -> HashMap<String, String> + Send + Sync>,
+    /// The version tern-server reports as upstream's, for compatibility ranges.
+    pub server_version: String,
+}
+
+impl Host {
+    /// The settings as providers read them: credentials filled in.
+    pub fn settings(&self) -> Value {
+        self.settings.for_bridge(&self.settings.current())
+    }
+
+    /// The background activity settings now.
+    pub fn background_settings(&self) -> background::Resolved {
+        background::resolve(&self.settings.current())
+    }
+
+    /// Where provider status files are kept.
+    pub fn status_cache_dir(&self) -> PathBuf {
+        self.base_dir.join("caches")
+    }
+}
