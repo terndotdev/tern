@@ -109,12 +109,12 @@ fn js_prefix(value: &str, max: usize) -> &str {
 }
 
 /// `boundedText`: trimmed, then cut to `max`.
-fn bounded_text(value: Option<&str>, max: usize) -> String {
+pub(crate) fn bounded_text(value: Option<&str>, max: usize) -> String {
     js_prefix(js_trim(value.unwrap_or_default()), max).to_owned()
 }
 
 /// `boundedOpaqueValue`: a value the wire carries unchanged, or nothing.
-fn bounded_opaque_value(value: &str, max: usize) -> Option<&str> {
+pub(crate) fn bounded_opaque_value(value: &str, max: usize) -> Option<&str> {
     (!value.is_empty() && value == js_trim(value) && utf16_len(value) <= max).then_some(value)
 }
 

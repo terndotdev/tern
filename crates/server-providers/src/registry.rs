@@ -113,6 +113,8 @@ pub struct Registry {
     list: watch::Sender<Value>,
     /// Bumped whenever the live instances change, for streams that follow one instance.
     instance_changes: watch::Sender<u64>,
+    /// Whether [`Registry::start`] has built the instances the settings asked for then.
+    started: watch::Sender<bool>,
     /// Rows to save, in the order they changed.
     saves: mpsc::UnboundedSender<Value>,
     refresh: refresh::Passes,
@@ -143,6 +145,7 @@ impl Registry {
             instances: Mutex::new(Instances::default()),
             list: watch::channel(json!([])).0,
             instance_changes: watch::channel(0).0,
+            started: watch::channel(false).0,
             saves,
             refresh: refresh::Passes::default(),
             rating: std::sync::atomic::AtomicBool::new(false),
@@ -160,9 +163,18 @@ impl Registry {
             // Subscribed before the first read, so no change falls between.
             let changes = self.host.settings.subscribe();
             self.reconcile(&self.host.settings(), true, &[]).await;
+            self.started.send_replace(true);
             let watcher = tokio::spawn(follow_settings(self.me.clone(), changes));
             lock(&self.tasks).push(watcher.abort_handle());
         })
+    }
+
+    /// Waits until [`Registry::start`] has built the instances, as upstream's registry has them
+    /// before the server answers; a turn or a sign-in that came earlier would find none.
+    pub async fn ready(&self) {
+        let mut started = self.started.subscribe();
+        // The sender lives as long as `self`, so the wait ends only when the start does.
+        let _ = started.wait_for(|started| *started).await;
     }
 
     /// Stops every instance and what the registry runs.

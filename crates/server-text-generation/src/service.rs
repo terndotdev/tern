@@ -1,21 +1,24 @@
 //! The service tern's callers use. The bridge routes each request as upstream's
 //! `TextGeneration` does (the text generators, the fallback when the chosen provider cannot
-//! run, the installation gate) and answers it for every provider but Claude and Codex, whose
-//! launch it prepares for Rust to run instead.
+//! run, the installation gate) and answers it for every provider but Claude and Codex. It
+//! prepares Claude's launch for Rust to run, and leaves Codex's to Rust's provider registry,
+//! which alone holds managed Codex's ChatGPT sign-in ([`PrepareCodex`]).
 //!
 //! - **Rust's callers** ([`TextGeneration::generate`]) ask the bridge `textGeneration.prepare
-//!   {operation, input}`, which answers `{exit: "success", value}`, `{exit: "failure", error}`
-//!   or `{exit: "prepared", prepared}`, and run a prepared one here.
+//!   {operation, input}`, which answers `{exit: "success", value}`, `{exit: "failure", error}`,
+//!   `{exit: "prepared", prepared}` with Claude's launch, or `{exit: "rust", modelSelection,
+//!   linkedContext?}` for a Codex instance, and run a prepared one here.
 //! - **The bridge's callers** (the Git actions and the branch rename it still runs) prepare in
 //!   the bridge and ask Rust `textGeneration.run {operation, input, prepared}`
 //!   ([`TextGeneration::run_prepared`]).
 //!
 //! A prepared request is `{driver, modelSelection, linkedContext?, launch}`: the driver that
 //! runs it (`claudeAgent` or `codex`), the selection routing chose, a title's linked pull
-//! request or issue, and the instance's launch.
+//! request or issue, and the instance's launch. A Codex request comes without `launch`, which
+//! the registry prepares here.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -29,6 +32,19 @@ pub trait Bridge: Send + Sync {
     fn prepare(&self, params: Value) -> BoxFuture<'_, Result<Value, String>>;
 }
 
+/// A Codex launch the provider registry prepared, and what its process holds while it runs (a
+/// managed instance's token grant).
+pub struct PreparedLaunch {
+    /// `{driver, modelSelection, launch}`.
+    pub prepared: Value,
+    pub guard: Option<Box<dyn Send>>,
+}
+
+/// Prepares a Codex text generation for a model selection (`{instanceId, model, options?}`).
+/// `Err` says what went wrong, in words for the person.
+pub type PrepareCodex =
+    Arc<dyn Fn(&Value) -> BoxFuture<'static, Result<PreparedLaunch, String>> + Send + Sync>;
+
 /// Why a generation gave no result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -41,6 +57,7 @@ pub enum Error {
 /// Text generation, shared by every caller so what it learns about models holds for all.
 pub struct TextGeneration {
     runners: Runners,
+    codex: OnceLock<PrepareCodex>,
 }
 
 impl TextGeneration {
@@ -51,7 +68,13 @@ impl TextGeneration {
                 attachments_dir: attachments_dir.into(),
                 text_only: Mutex::new(HashSet::new()),
             },
+            codex: OnceLock::new(),
         }
+    }
+
+    /// Prepares Codex's requests with `prepare` from now on.
+    pub fn prepare_codex_with(&self, prepare: PrepareCodex) {
+        let _ = self.codex.set(prepare);
     }
 
     /// Runs `operation` for `input`, its upstream input type as JSON with `modelSelection` and
@@ -74,6 +97,16 @@ impl TextGeneration {
                 .run_prepared(operation, &input, &answer["prepared"])
                 .await
                 .map_err(Error::Generation),
+            Some("rust") => {
+                let mut prepared =
+                    json!({ "driver": "codex", "modelSelection": answer["modelSelection"] });
+                if answer["linkedContext"].is_string() {
+                    prepared["linkedContext"] = answer["linkedContext"].clone();
+                }
+                self.run_prepared(operation, &input, &prepared)
+                    .await
+                    .map_err(Error::Generation)
+            }
             _ => Err(Error::Other(format!(
                 "an answer tern cannot read: {answer}"
             ))),
@@ -88,6 +121,9 @@ impl TextGeneration {
         input: &Value,
         prepared: &Value,
     ) -> Result<Value, TextGenerationError> {
+        // Held until the run ends: a managed Codex run reads its token through it.
+        let (prepared, _guard) = self.complete(operation, prepared).await?;
+        let prepared = &prepared;
         let mut input = input.clone();
         if let Some(context) = prepared.get("linkedContext").filter(|c| c.is_string()) {
             input["linkedContext"] = context.clone();
@@ -113,6 +149,31 @@ impl TextGeneration {
             operation.error(format!("{label} returned invalid structured output."))
         })?;
         operation.finish(&input, &decoded)
+    }
+}
+
+impl TextGeneration {
+    /// `prepared` with its launch: a Codex request the bridge routed is prepared by the
+    /// provider registry here.
+    async fn complete(
+        &self,
+        operation: Operation,
+        prepared: &Value,
+    ) -> Result<(Value, Option<Box<dyn Send>>), TextGenerationError> {
+        if prepared["driver"] != "codex" || !prepared["launch"].is_null() {
+            return Ok((prepared.clone(), None));
+        }
+        let Some(prepare) = self.codex.get() else {
+            return Err(operation.error("Codex text generation is not available in this server."));
+        };
+        let launch = prepare(&prepared["modelSelection"])
+            .await
+            .map_err(|detail| operation.error(detail))?;
+        let mut completed = launch.prepared;
+        if prepared["linkedContext"].is_string() {
+            completed["linkedContext"] = prepared["linkedContext"].clone();
+        }
+        Ok((completed, launch.guard))
     }
 }
 

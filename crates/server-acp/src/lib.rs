@@ -12,6 +12,7 @@
 //! - [`mcp_bridge`]: how an agent reaches the thread's MCP server, as `tern-server` subcommands.
 //! - [`runtime`]: one agent process and its root session.
 //! - [`model`]: what the agent's notifications and requests mean.
+//! - [`probe`]: a check of a local agent, for its provider row.
 //! - [`policy`]: what the client lets an agent do on its own.
 //! - [`elicitation`]: an agent's form questions.
 //! - [`session_config`]: the session's options as the composer offers them.
@@ -24,6 +25,7 @@ pub mod handshake;
 pub mod mcp_bridge;
 pub mod model;
 pub mod policy;
+pub mod probe;
 pub mod rpc;
 pub mod runtime;
 pub mod session_config;
