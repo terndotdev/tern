@@ -13,7 +13,7 @@
 //!   signs in, and `/login` and `/logout` go to Claude Code like any command.
 
 mod account;
-mod models;
+pub(crate) mod models;
 mod probe;
 mod status;
 mod usage;
