@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-bridge"
-description = "tern-server's provider bridge client: the Node process that hosts upstream's provider adapters, and the protocol it speaks"
+description = "tern-server's JSON-RPC codec, peer and Node process handling, which the Claude SDK pipe, Codex's app-server client and the ACP client use"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -268,9 +268,7 @@ impl NodePipe {
     /// runtime, which forwards what the program reports.
     pub fn spawn(command: Command) -> Self {
         let router = Arc::new(Router::default());
-        let mut options = Options::new(command, router.clone());
-        options.protocol_version = PROTOCOL_VERSION;
-        options.baseline = None;
+        let mut options = Options::new(command, router.clone(), PROTOCOL_VERSION);
         options.startup_timeout = STARTUP_TIMEOUT;
         let (bridge, mut events) = Bridge::new(options);
         let forwarding = Arc::downgrade(&router);
