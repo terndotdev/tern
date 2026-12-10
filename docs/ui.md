@@ -164,6 +164,7 @@ Upstream's desktop sizes (its `sm:` sizes), from `components/ui/button.tsx` and 
 - **Focused:** gpui-component's focus ring in `ring`. Keep a few pixels of room around a control so the ring is not clipped.
 - **Disabled:** 50% opacity, no hover.
 - **Shown on hover:** a message's actions (copy, fork, rewind) and its time, and a step's chevron, keep their room and only appear while the pointer is on the row, so the row does not change height.
+- **Banners in a panel:** a note that comes and goes in a right panel tab, such as where a screenshot was saved, why an action failed or that a device is starting, is a `tern_ui::banner::Banner` in a `banner::layer()` over the top of the part it is about, never a row in its column, so the screen, list or picture under it does not move. Each banner is an opaque card on `popover` with the tone's color at 8% over it, a `border` (the tone's color at 35% for a warning or a failure), `shadow_md` and `look::RADIUS_LG`, and it takes the clicks on it. A banner the panel does not take away on its own, such as a failure, has a dismiss button, so none covers the panel for good; a saved screenshot's note also goes on its own after a few seconds. What stays as long as its cause, such as a host's setup warning or that a diff was cut short, stays in the column.
 
 ### Conversation
 

@@ -22,6 +22,7 @@ use tern_protocol::device::{
     DeviceAction, DeviceAppearance, DeviceColorFilter, DeviceOrientation, DevicePermission,
     DevicePlatform, DeviceTextSize, DeviceToggle, LiquidGlass, PermissionDecision,
 };
+use tern_ui::banner::{self, Banner, Tone};
 use tern_ui::look::{Lucide, Spinner};
 
 use super::DevicePanel;
@@ -701,19 +702,17 @@ impl DevicePanel {
             .overflow_y_scroll()
             .flex()
             .flex_col();
-        if let Some(error) = self.settings_error.clone() {
-            body = body.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .bg(theme.danger.opacity(0.1))
-                    .text_xs()
-                    .text_color(theme.danger)
-                    .child(error),
-            );
-        } else if self.detail.is_none() {
+        // Why a setting failed lies over the top of the sections, so they
+        // stay where they are when it comes and goes.
+        let error = self.settings_error.clone().map(|error| {
+            banner::layer().child(
+                Banner::new("device-tools-error", Tone::Danger, error).on_dismiss(
+                    t.dismiss,
+                    cx.listener(|this, _, _, cx| this.dismiss_settings_error(cx)),
+                ),
+            )
+        });
+        if self.settings_error.is_none() && self.detail.is_none() {
             body = body.child(
                 h_flex()
                     .items_center()
@@ -1163,7 +1162,16 @@ impl DevicePanel {
                 .bg(theme.background)
                 .border_color(theme.border)
                 .child(header)
-                .child(body),
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(body)
+                        .children(error),
+                ),
         )
     }
 

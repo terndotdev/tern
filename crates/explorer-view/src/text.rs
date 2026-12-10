@@ -30,6 +30,7 @@ pub struct Text {
     pub no_matching_files: &'static str,
     pub more_matches: &'static str,
     pub retry: fn(&str) -> String,
+    pub dismiss: &'static str,
     pub folder_empty: &'static str,
     /// A folder's row while it is first listed.
     pub loading: &'static str,
@@ -67,6 +68,7 @@ static EN: Text = Text {
     no_matching_files: "No matching files.",
     more_matches: "More matches available. Refine your search.",
     retry: |error| format!("{error} Click to retry."),
+    dismiss: "Dismiss",
     folder_empty: "This folder is empty.",
     loading: "Loading…",
     no_folder: "No folder to show",
@@ -101,6 +103,7 @@ static KO: Text = Text {
     no_matching_files: "일치하는 파일이 없어요.",
     more_matches: "일치하는 파일이 더 있어요. 검색어를 더 구체적으로 입력하세요.",
     retry: |error| format!("{error} 클릭하면 다시 시도해요."),
+    dismiss: "닫기",
     folder_empty: "이 폴더는 비어 있어요.",
     loading: "불러오는 중…",
     no_folder: "보여 줄 폴더가 없어요",

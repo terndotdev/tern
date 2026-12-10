@@ -36,6 +36,7 @@ use tern_protocol::device::{
 
 use crate::place::{Float, OpenWindow, Place};
 use crate::prefs::{self, Prefs};
+use tern_ui::banner::{self, Banner, Tone};
 use tern_ui::look::Lucide;
 
 /// The width the picture takes before the panel has been measured.
@@ -152,7 +153,7 @@ pub struct DevicePanel {
     _prefs: Subscription,
 }
 
-/// A line over the screen.
+/// A banner over the top of the screen.
 #[derive(Clone)]
 enum Note {
     Error(SharedString),
@@ -824,6 +825,16 @@ impl DevicePanel {
         crate::device_list::error_text(error, &self.name, crate::text::t(cx).devices).into()
     }
 
+    /// Puts away why a setting failed. When the settings were never read,
+    /// it reads them again, so the tools do not wait on a read that ended.
+    fn dismiss_settings_error(&mut self, cx: &mut Context<Self>) {
+        self.settings_error = None;
+        if self.detail.is_none() {
+            self.read_settings(cx);
+        }
+        cx.notify();
+    }
+
     /// Reads the device's settings from its host, which only a host that
     /// runs commands, this Mac or one over SSH, offers.
     fn read_settings(&mut self, cx: &mut Context<Self>) {
@@ -1331,30 +1342,34 @@ impl DevicePanel {
         }
     }
 
-    /// The line over the screen: why a setting or a screenshot failed, or
-    /// where the screenshot was saved. The tools say why a setting failed
-    /// while they show.
-    fn render_note(&self, cx: &App) -> Option<Div> {
-        let theme = cx.theme();
+    /// The banner over the top of the screen: why a setting or a screenshot
+    /// failed, or where the screenshot was saved. It lies over the screen
+    /// rather than pushing it down; the note of a saved screenshot goes on
+    /// its own, and a failure stays until it is put away. The tools say why a
+    /// setting failed while they show.
+    fn render_note(&self, cx: &mut Context<Self>) -> Option<Banner> {
         let note = self.note.clone().or_else(|| {
             self.settings_error
                 .clone()
                 .filter(|_| self.tools.is_none())
                 .map(Note::Error)
         })?;
-        let (text, color) = match note {
-            Note::Error(text) => (text, theme.danger),
-            Note::Saved(text) => (text, theme.muted_foreground),
+        let banner = match note {
+            Note::Error(text) => Banner::new("device-note", Tone::Danger, text),
+            Note::Saved(text) => Banner::new("device-note", Tone::Info, text).icon(Lucide::Camera),
         };
-        Some(
-            div()
-                .flex_none()
-                .px_3()
-                .py_2()
-                .text_xs()
-                .text_color(color)
-                .child(text),
-        )
+        Some(banner.on_dismiss(
+            crate::text::t(cx).dismiss,
+            cx.listener(|this, _, _, cx| {
+                // The note shows first, so putting it away shows a setting's
+                // failure under it, if one is waiting.
+                if this.note.take().is_some() {
+                    cx.notify();
+                } else {
+                    this.dismiss_settings_error(cx);
+                }
+            }),
+        ))
     }
 }
 
@@ -1415,44 +1430,51 @@ impl Render for DevicePanel {
                 .shadow_lg()
                 .occlude()
         });
-        let device = v_flex().flex_1().min_w_0().h_full().children(note).child(
-            div()
-                .id("device-area")
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                // Measures the space so the picture fits it.
-                .child(place.measure(panel))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(RAIL_GAP))
-                        .child(picture)
-                        .child(rail),
-                )
-                .children(status)
-                .context_menu(move |menu, _, cx| {
-                    let t = crate::text::t(cx);
-                    menu.item(
-                        PopupMenuItem::new(t.show_device_frame)
-                            .checked(framed)
-                            .on_click(move |_, _, cx| prefs::set_device_frame(!framed, cx)),
+        let device = v_flex()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(
+                div()
+                    .id("device-area")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    // Measures the space so the picture fits it.
+                    .child(place.measure(panel))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(RAIL_GAP))
+                            .child(picture)
+                            .child(rail),
                     )
-                    // Says Xcode's frame is missing, and offers to
-                    // point tern at it.
-                    .when(xcode_missing, |menu| {
-                        menu.separator()
-                            .item(PopupMenuItem::new(t.device_frame_missing).disabled(true))
-                            .item(
-                                PopupMenuItem::new(t.choose_xcode)
-                                    .on_click(|_, _, cx| crate::xcode::choose(cx)),
-                            )
-                    })
-                }),
-        );
+                    .children(status)
+                    .context_menu(move |menu, _, cx| {
+                        let t = crate::text::t(cx);
+                        menu.item(
+                            PopupMenuItem::new(t.show_device_frame)
+                                .checked(framed)
+                                .on_click(move |_, _, cx| prefs::set_device_frame(!framed, cx)),
+                        )
+                        // Says Xcode's frame is missing, and offers to
+                        // point tern at it.
+                        .when(xcode_missing, |menu| {
+                            menu.separator()
+                                .item(PopupMenuItem::new(t.device_frame_missing).disabled(true))
+                                .item(
+                                    PopupMenuItem::new(t.choose_xcode)
+                                        .on_click(|_, _, cx| crate::xcode::choose(cx)),
+                                )
+                        })
+                    }),
+            )
+            // Over the top of the screen, so the screen stays where it is.
+            .children(note.map(|note| banner::layer().child(note)));
         div()
             .relative()
             .size_full()

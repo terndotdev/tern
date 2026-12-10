@@ -26,6 +26,7 @@ use tern_docker::cli::{Docker, Event, Events, Status as CliStatus, Target};
 
 use crate::prefs;
 use crate::text::{Text, t};
+use tern_ui::banner::{self, Banner, Tone as BannerTone};
 use tern_ui::look::{self, Spinner};
 
 /// Where Docker's own page says how to install Docker Desktop on a Mac.
@@ -361,7 +362,6 @@ impl DockerPanel {
 
     fn render_list(&self, now: Timestamp, cx: &mut Context<Self>) -> AnyElement {
         let t = t(cx);
-        let theme = cx.theme().clone();
         if self.containers.is_empty() {
             return self.render_note(
                 t.docker_no_containers,
@@ -387,27 +387,6 @@ impl DockerPanel {
             .overflow_y_scroll()
             .p_2()
             .gap_0p5()
-            .when_some(self.error.clone(), |this, error| {
-                this.child(
-                    h_flex()
-                        .mb_1()
-                        .p_2()
-                        .gap_2()
-                        .items_start()
-                        .rounded_md()
-                        .bg(theme.danger.opacity(0.1))
-                        .text_xs()
-                        .text_color(theme.danger)
-                        .child(div().flex_1().min_w_0().child(error))
-                        .child(
-                            look::row_icon_button("docker-dismiss-error", IconName::Close, t.close)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.error = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
             .children(rows)
             .into_any_element()
     }
@@ -774,9 +753,29 @@ impl Render for DockerPanel {
         }
         let list = self.render_list(Timestamp::now(), cx);
         let log = self.render_log(cx);
+        // Why an action failed lies over the top of the list, so the
+        // containers stay where they are when it comes and goes.
+        let error = self.error.clone().map(|error| {
+            banner::layer().child(
+                Banner::new("docker-error", BannerTone::Danger, error).on_dismiss(
+                    t(cx).close,
+                    cx.listener(|this, _, _, cx| {
+                        this.error = None;
+                        cx.notify();
+                    }),
+                ),
+            )
+        });
         v_flex()
             .size_full()
-            .child(v_flex().flex_1().min_h_0().child(list))
+            .child(
+                v_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list)
+                    .children(error),
+            )
             .children(log)
     }
 }
