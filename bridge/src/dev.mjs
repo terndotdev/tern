@@ -18,12 +18,13 @@ const anchor = pathToFileURL(`${upstream}/apps/server/src/bin.ts`).href;
 // Some upstream modules are stood in for by tern's (`pack.config.ts` does the same): the
 // drivers get Claude's and Codex's text generation from `textGenerationLaunch.ts`, and
 // Antigravity's driver its adapter and its sessions' runtime from `antigravityAdapter.ts` and
-// `antigravityRuntime.ts`. Codex gets a stand-in for its session adapter.
+// `antigravityRuntime.ts`, and Claude's driver its model routes from `claudeModelRoutes.ts`.
 // Codex gets a stand-in for its session adapter. Resolved URLs name real paths.
 const real = (url) => pathToFileURL(realpathSync(fileURLToPath(url))).href;
 const ours = (file) => real(new URL(`./${file}`, import.meta.url));
 const theirs = (file) => real(new URL(`apps/server/src/${file}`, upstreamUrl));
 const antigravityDriver = theirs("provider/Drivers/AntigravityDriver.ts");
+const claudeDriver = theirs("provider/Drivers/ClaudeDriver.ts");
 // The upstream module, its stand-in, and the only module it stands in for (all when unset).
 const replacements = new Map([
   [theirs("orchestration-v2/Adapters/CodexAdapterV2.ts"), { by: ours("codexAdapter.ts") }],
@@ -36,6 +37,10 @@ const replacements = new Map([
   [
     theirs("provider/acp/AntigravityAcpSupport.ts"),
     { by: ours("antigravityRuntime.ts"), for: antigravityDriver },
+  ],
+  [
+    theirs("provider/ClaudeCodeModelRoutes.ts"),
+    { by: ours("claudeModelRoutes.ts"), for: claudeDriver },
   ],
 ]);
 

@@ -26,10 +26,12 @@ const anchor = NodePath.join(upstream, "apps/server/src/bin.ts");
 // Some upstream modules are stood in for by tern's (`src/dev.mjs` does the same): the drivers
 // get Claude's and Codex's text generation from `textGenerationLaunch.ts`, and Antigravity's
 // driver its adapter and its sessions' runtime from `antigravityAdapter.ts` and
-// `antigravityRuntime.ts`. Codex gets a stand-in for its session adapter.
+// `antigravityRuntime.ts`, and Claude's driver its model routes from `claudeModelRoutes.ts`.
+// Codex gets a stand-in for its session adapter.
 const ours = (file: string) => NodePath.join(source, file);
 const theirs = (file: string) => NodePath.join(upstream, "apps/server/src", file);
 const antigravityDriver = theirs("provider/Drivers/AntigravityDriver.ts");
+const claudeDriver = theirs("provider/Drivers/ClaudeDriver.ts");
 // The upstream module, its stand-in, and the only module it stands in for (all when unset).
 const replacements = new Map<string, { readonly by: string; readonly for?: string }>([
   [theirs("orchestration-v2/Adapters/CodexAdapterV2.ts"), { by: ours("codexAdapter.ts") }],
@@ -42,6 +44,10 @@ const replacements = new Map<string, { readonly by: string; readonly for?: strin
   [
     theirs("provider/acp/AntigravityAcpSupport.ts"),
     { by: ours("antigravityRuntime.ts"), for: antigravityDriver },
+  ],
+  [
+    theirs("provider/ClaudeCodeModelRoutes.ts"),
+    { by: ours("claudeModelRoutes.ts"), for: claudeDriver },
   ],
 ]);
 const replaced = (path: string, importer: string | undefined) => {
