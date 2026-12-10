@@ -38,6 +38,18 @@ fn instance(registry: &Weak<Registry>, id: &str) -> Result<Arc<dyn Instance>, Ad
         .ok_or_else(|| failed("No Codex instance matches the request.".into()))
 }
 
+/// [`instance`] once the registry has built its instances, for a launch that comes right after
+/// the server starts.
+async fn started_instance(
+    registry: &Weak<Registry>,
+    id: &str,
+) -> Result<Arc<dyn Instance>, AdapterError> {
+    if let Some(started) = registry.upgrade() {
+        started.ready().await;
+    }
+    instance(registry, id)
+}
+
 fn with_codex<T>(instance: &Arc<dyn Instance>, use_codex: impl FnOnce(&CodexInstance) -> T) -> T {
     use_codex(codex_instance(instance).expect("checked to be a Codex instance"))
 }
@@ -49,19 +61,18 @@ pub fn adapter_hooks(registry: Weak<Registry>) -> AdapterHooks {
     let released = registry.clone();
     AdapterHooks {
         prepare_existing: Arc::new(move |id| {
-            let found = instance(&existing, id);
+            let (registry, id) = (existing.clone(), id.to_owned());
             Box::pin(async move {
-                let instance = found?;
+                let instance = started_instance(&registry, &id).await?;
                 with_codex(&instance, CodexInstance::prepare_existing)
                     .await
                     .map_err(failed)
             })
         }),
         prepare_managed: Arc::new(move |id, lease| {
-            let found = instance(&managed, id);
-            let lease = lease.to_owned();
+            let (registry, id, lease) = (managed.clone(), id.to_owned(), lease.to_owned());
             Box::pin(async move {
-                let instance = found?;
+                let instance = started_instance(&registry, &id).await?;
                 with_codex(&instance, |codex| codex.prepare_managed(&lease))
                     .await
                     .map_err(failed)
