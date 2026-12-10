@@ -61,6 +61,7 @@ import * as SettingsService from "#upstream/apps/server/src/serverSettings.ts";
 import * as PortScanner from "#upstream/apps/server/src/preview/PortScanner.ts";
 
 import { AntigravityDriverWithLocalCli } from "./antigravityLocal.ts";
+import { nativeCodexInstallationLayer } from "./codexInstallation.ts";
 
 /** What `initialize` carries besides the protocol version and baseline. */
 export interface HostInput {
@@ -82,6 +83,7 @@ export interface HostInput {
   readonly legacySubagentThreadIds?: ReadonlyArray<string>;
   /** The environment providers start in; the bridge's own when absent. */
   readonly environment?: Record<string, string>;
+  readonly nativeCodexInstallation?: boolean;
 }
 
 /** Asks Rust; see `Bridge to server requests` in the protocol. */
@@ -306,7 +308,9 @@ export const makeHostLayer = (input: HostInput, feed: SettingsFeed, ask: AskServ
     PortScanner.layerTest,
     ProviderInstallationGate.layer,
     AntigravityInstallation.AntigravityInstallation.layer,
-    CodexInstallation.CodexInstallation.layer,
+    input.nativeCodexInstallation
+      ? nativeCodexInstallationLayer(input.paths.baseDir, ask)
+      : CodexInstallation.CodexInstallation.layer,
     CodexManagedTokenBroker.layer,
   );
   const openCode = OpenCodeRuntime.layer.pipe(

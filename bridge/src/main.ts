@@ -501,7 +501,8 @@ const main = async () => {
           );
           feed = settingsFeed;
           const current = Effect.runSync(Ref.get(settingsFeed.current));
-          const ask = (askMethod: string, askParams: unknown) => peer.request(askMethod, askParams);
+          const ask = (askMethod: string, askParams: unknown, askSignal?: AbortSignal) =>
+            peer.request(askMethod, askParams, askSignal);
           const layer = Providers.makeProvidersLayer(ask).pipe(
             Layer.provideMerge(makeHostLayer(input, settingsFeed, ask, current)),
           );

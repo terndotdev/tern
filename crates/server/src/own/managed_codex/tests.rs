@@ -23,6 +23,7 @@ async fn renewal_requires_a_live_launch_grant() {
     grants.add(
         "codex-1",
         Grant {
+            _installation: None,
             instance: "codex".into(),
             profile_key: "1".repeat(64),
             endpoint: authorized.endpoint().to_owned(),
@@ -75,6 +76,7 @@ async fn renewal_discards_a_token_after_the_grant_is_released() {
     grants.add(
         "codex-1",
         Grant {
+            _installation: None,
             instance: "codex".into(),
             profile_key: "1".repeat(64),
             endpoint: authorized.endpoint().to_owned(),

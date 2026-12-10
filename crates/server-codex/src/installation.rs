@@ -7,7 +7,7 @@ mod release;
 mod service;
 
 pub use local::LocalCodex;
-pub use service::{InstallState, Installer, Lease, Phase};
+pub use service::{InstallOffer, InstallState, Installer, Lease, Phase};
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -47,6 +47,8 @@ pub enum Error {
     Download,
     #[error("Codex installation was cancelled.")]
     Cancelled,
+    #[error("The Codex installation offer changed. Try again.")]
+    OfferChanged,
     #[error("Codex is not installed in tern. Install it to continue.")]
     NotInstalled,
     #[error("Stop Codex sessions and sign-in flows before removing its managed runtime.")]

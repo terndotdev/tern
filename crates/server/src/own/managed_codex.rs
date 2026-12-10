@@ -7,20 +7,22 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde_json::json;
+use tern_server_codex::installation::Lease;
 use tern_server_codex::managed_home::ManagedHomes;
 use tern_server_codex::managed_token::{self, Broker, Request, Token};
 use tern_server_codex::{ManagedSpawn, PrepareManaged, ReleaseManaged};
 use tern_server_provider::AdapterError;
 use tokio::sync::OnceCell;
 
-use super::{Own, bridge, environment};
+use super::{Own, bridge, codex_installation::NativeInstallation, environment};
 
 pub(super) fn hooks(
     own: &Arc<Own>,
     bridge: &Arc<bridge::Bridge>,
     environment: &HashMap<String, String>,
+    installer: Option<Arc<NativeInstallation>>,
 ) -> (PrepareManaged, ReleaseManaged) {
-    let state_dir = own.state_dir();
+    let state_dir = std::path::absolute(own.state_dir()).unwrap_or_else(|_| own.state_dir());
     let home = environment
         .get("HOME")
         .map(PathBuf::from)
@@ -29,6 +31,7 @@ pub(super) fn hooks(
         bridge: bridge.clone(),
         homes: ManagedHomes::new(state_dir.clone(), home, own.cwd.clone()),
         state_dir,
+        installer,
         program: own.server_program(),
         grants: Arc::default(),
         context: OnceCell::new(),
@@ -48,6 +51,7 @@ struct Runtime {
     bridge: Arc<bridge::Bridge>,
     homes: ManagedHomes,
     state_dir: PathBuf,
+    installer: Option<Arc<NativeInstallation>>,
     program: PathBuf,
     grants: Arc<Grants>,
     context: OnceCell<Context>,
@@ -62,6 +66,8 @@ struct Context {
 #[serde(rename_all = "camelCase")]
 struct Launch {
     command: String,
+    version: String,
+    source: String,
     endpoint: PathBuf,
     profile_key: String,
     home_path: String,
@@ -72,6 +78,7 @@ struct Launch {
 struct Grants(Mutex<HashMap<String, Arc<Grant>>>);
 
 struct Grant {
+    _installation: Option<Lease>,
     instance: String,
     profile_key: String,
     endpoint: PathBuf,
@@ -174,6 +181,15 @@ impl Runtime {
             )
             .await?;
         let launch: Launch = serde_json::from_value(value).map_err(|_| failure())?;
+        let process_lease = match &self.installer {
+            Some(installer) if launch.source == "managed" => Some(
+                installer
+                    .lease(&launch.command, &launch.version)
+                    .await
+                    .map_err(AdapterError::Failed)?,
+            ),
+            _ => None,
+        };
         let request = Request::new(
             instance.to_owned(),
             context.environment_id.clone(),
@@ -197,6 +213,7 @@ impl Runtime {
         self.grants.add(
             lease,
             Grant {
+                _installation: process_lease,
                 instance: instance.to_owned(),
                 profile_key: launch.profile_key,
                 endpoint: launch.endpoint,

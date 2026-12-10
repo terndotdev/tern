@@ -51,6 +51,8 @@ const prepare = (input: unknown, native: boolean) =>
           const profileKey = yield* auth.profileKey(yield* auth.access);
           return {
             command: executable.executablePath,
+            version: executable.version,
+            source: executable.source,
             endpoint,
             profileKey,
             homePath: decoded.homePath,
