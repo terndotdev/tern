@@ -30,23 +30,39 @@ UPSTREAM_REF   포팅 기준점인 opficdev/t3code 커밋 SHA
 upstream/      기준점 커밋의 체크아웃 (gitignore, scripts/fetch-upstream.sh로 받음)
 ```
 
+## 지원 OS
+
+macOS를 기준으로 만들고, Linux와 Windows 데스크톱에서도 돌아가는 것을 목표로 해요.
+
+| OS | 상태 |
+| --- | --- |
+| macOS | 기준 플랫폼이에요. 앱, 서버, `tern.app` 번들, 키체인, 알림까지 모두 지원하고, CI가 워크스페이스 전체를 검사해요. |
+| Linux | 소스에서 빌드해 실행할 수 있고, CI가 앱과 서버를 빌드하고 테스트해요. 미리보기 웹뷰([#487](https://github.com/terndotdev/tern/issues/487)), 알림과 비밀 저장소, Ctrl 단축키, 패키징([#490](https://github.com/terndotdev/tern/issues/490))은 아직 진행 중이에요. |
+| Windows | 아직 빌드되지 않아요. 빌드와 CI([#489](https://github.com/terndotdev/tern/issues/489)), WebView2 미리보기([#488](https://github.com/terndotdev/tern/issues/488)), 알림과 자격 증명, 단축키, 설치 프로그램([#491](https://github.com/terndotdev/tern/issues/491))을 준비하고 있어요. |
+
 ## 실행
 
-macOS와 Xcode(Metal 셰이더 컴파일러 포함)가 필요해요. Rust 버전은 `rust-toolchain.toml`을 따라 rustup이 맞춰 줘요.
+Rust 버전은 `rust-toolchain.toml`을 따라 rustup이 맞춰 줘요. OS마다 필요한 것이 하나씩 더 있어요.
+
+- **macOS**: Xcode(Metal 셰이더 컴파일러 포함)
+- **Linux**: GPUI가 링크하는 시스템 라이브러리. Debian과 Ubuntu 패키지 이름으로 `scripts/ci-gpui-packages.sh`의 `packages`에 적혀 있어요.
+
+클론한 뒤 서버를 먼저 빌드하고 앱을 실행해요.
 
 ```sh
 git clone https://github.com/terndotdev/tern.git
 cd tern
+cargo build -p tern-server
 cargo run -p tern
 ```
 
-아직 tern이 서버를 직접 띄우지 않아서, 실행 중인 서버 주소와 토큰을 환경 변수로 넘겨야 스레드 목록이 보여요.
+tern은 빌드된 `tern-server`를 이 컴퓨터의 서버로 직접 띄우고, 자기 폴더에 따로 데이터를 저장해요. 에이전트는 Node로 도는 공급자 브리지가 실행해요. 소스에서 실행할 때 에이전트를 돌리려면 `./scripts/fetch-upstream.sh`로 받은 `upstream/`에 [CONTRIBUTING.md](CONTRIBUTING.md#setup)의 Harnesses 항목대로 의존성을 설치하고, 그 경로를 `TERN_UPSTREAM_DIR`로 넘겨 주세요. 자세한 내용은 `docs/server.md`와 `docs/server-orchestration.md`의 "Provider bridge"에 있어요.
+
+다른 컴퓨터의 서버는 앱의 연결 화면에서 페어링 링크나 주소와 코드로 추가해요. 개발 중에 서버 하나만 붙이려면 `TERN_SERVER`와 `TERN_TOKEN`으로 주소와 토큰을 넘길 수 있어요.
 
 ```sh
 TERN_SERVER=ws://127.0.0.1:3773 TERN_TOKEN=<토큰> cargo run -p tern
 ```
-
-빌드에는 upstream 코드가 필요 없어요. 포팅할 때 참고하려면 `./scripts/fetch-upstream.sh`로 받아 주세요.
 
 ## upstream 기준점
 
