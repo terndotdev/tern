@@ -3,9 +3,10 @@
 //!
 //! - `node_pipe` drives the adapter's Node program (`bridge/src/claude`) through
 //!   `tern-server-claude`'s pipe.
-//! - `differential` runs a turn through upstream and through own mode with the instance kept on
-//!   the bridge's Claude adapter (`config.adapter: "bridge"`), and `differential_rust` on Claude's
-//!   Rust adapter, the default, and compares what each projected.
+//! - `differential_rust` runs a turn through upstream and through own mode on Claude's Rust
+//!   adapter and compares what each projected; `differential` does the same with own mode's
+//!   instance still carrying `config.adapter: "bridge"`, the setting that once kept it on the
+//!   bridge's adapter, which own mode now ignores.
 //!
 //! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> TERN_HARNESS_DIR=<empty dir> \
 //!   cargo test -p tern-server --test own_claude -- --ignored --nocapture
@@ -162,8 +163,9 @@ const TABLES: &[&str] = &[
 ];
 
 /// One side's server folder, with the fake Claude Code as its Claude instance's binary.
-/// `adapter` is own mode's for the instance, `None` for upstream, which reads no such setting.
-fn setup(scratch: &Path, side: &str, node: &Path, adapter: Option<Adapter>) -> PathBuf {
+/// `leftover` gives own mode's instance the setting that once kept it on the bridge's adapter;
+/// upstream reads no such setting.
+fn setup(scratch: &Path, side: &str, node: &Path, leftover: bool) -> PathBuf {
     let base = scratch.join(side);
     let userdata = base.join("userdata");
     let claude_home = base.join("claude-home");
@@ -176,7 +178,7 @@ fn setup(scratch: &Path, side: &str, node: &Path, adapter: Option<Adapter>) -> P
     fs::write(&binary, format!("#!/bin/sh\nexec {args} \"$@\"\n")).unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
     let mut config = json!({ "binaryPath": binary, "homePath": claude_home });
-    if adapter == Some(Adapter::Bridge) {
+    if leftover {
         config["adapter"] = json!("bridge");
     }
     let settings = json!({
@@ -231,25 +233,18 @@ async fn run(address: &str, db: &Path, workspace: &Path, base: &Path) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
 async fn differential() {
-    compare(Adapter::Bridge).await;
+    compare(true).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
 async fn differential_rust() {
-    compare(Adapter::Rust).await;
+    compare(false).await;
 }
 
-/// Which of own mode's Claude adapters runs the instance.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Adapter {
-    /// The bridge's, which the instance's `config.adapter` keeps it on.
-    Bridge,
-    /// Claude's Rust adapter, the default.
-    Rust,
-}
-
-async fn compare(adapter: Adapter) {
+/// Compares a turn on upstream with one on own mode's Rust adapter, whose instance has the
+/// leftover `config.adapter` setting when `leftover`.
+async fn compare(leftover: bool) {
     let checkout = PathBuf::from(std::env::var_os("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
     let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
     let scratch = scratch_dir();
@@ -257,7 +252,7 @@ async fn compare(adapter: Adapter) {
     fs::create_dir(&workspace).unwrap();
     let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
 
-    let upstream_base = setup(&scratch, "upstream", &node, None);
+    let upstream_base = setup(&scratch, "upstream", &node, false);
     let upstream = start_upstream_with(
         &checkout,
         &node,
@@ -274,7 +269,7 @@ async fn compare(adapter: Adapter) {
     );
     run(&upstream_address, &upstream_db, &workspace, &upstream_base).await;
 
-    let own_base = setup(&scratch, "own", &node, Some(adapter));
+    let own_base = setup(&scratch, "own", &node, leftover);
     let bridge_home = scratch.join("bridge-home");
     fs::create_dir(&bridge_home).unwrap();
     let (own, own_address) = start_own_with(&own_base, scratch_tools(&bridge_home)).await;

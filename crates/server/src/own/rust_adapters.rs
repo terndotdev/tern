@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use serde_json::Value;
-use tern_server_acp::adapter::{AcpAdapter, AcpHost, Drivers, SelfInvocation};
+use tern_server_acp::adapter::{AcpAdapter, AcpHost, SelfInvocation};
 use tern_server_claude::adapter::{ClaudeAdapter, ClaudeHost};
 use tern_server_claude::model::ModelCatalog;
 use tern_server_claude::model::catalog::{CatalogModel, CatalogModelInfo};
@@ -32,21 +32,10 @@ pub(super) fn registry(
     bridge_adapter: Arc<dyn ProviderAdapter>,
     sink: EventSink,
 ) -> Registry {
-    // The ACP adapter hands the `acpRegistry` instances it does not run (registry agents and the
-    // agents upstream gives a flavor) to the bridge's until step 18p.
-    let acp: Arc<dyn ProviderAdapter> = AcpAdapter::new(
-        acp_host(own, command, started),
-        bridge_adapter.clone(),
-        sink.clone(),
-        ACP_DRIVERS,
-    );
-    // Claude's adapter hands an instance set to stay on the bridge's adapter
-    // (`config.adapter: "bridge"`) to it, until a real run holds.
-    let claude: Arc<dyn ProviderAdapter> = ClaudeAdapter::new(
-        claude_host(own, command, started),
-        bridge_adapter.clone(),
-        sink.clone(),
-    );
+    let acp: Arc<dyn ProviderAdapter> =
+        AcpAdapter::new(acp_host(own, command, started), sink.clone());
+    let claude: Arc<dyn ProviderAdapter> =
+        ClaudeAdapter::new(claude_host(own, command, started), sink.clone());
     let settings = Arc::downgrade(&own.settings);
     let attachments_dir = own.assets.attachments_dir().to_owned();
     let hooks = adapter_hooks(Arc::downgrade(&started.registry));
@@ -105,12 +94,6 @@ fn routes(
         .route(tern_server_claude::adapter::instance::DRIVER, claude)
         .route("codex", codex)
 }
-
-/// What the Rust ACP adapter runs: the generic path of `acpRegistry` and Antigravity.
-const ACP_DRIVERS: Drivers = Drivers {
-    acp_registry: true,
-    antigravity: true,
-};
 
 /// The registry rows the ACP adapter takes.
 const ACP_ROWS: [&str; 2] = ["acpRegistry", "antigravity"];

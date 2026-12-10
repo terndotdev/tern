@@ -19,10 +19,10 @@ pub trait ClaudeHost: Send + Sync {
     /// when a session opens.
     fn instance(&self, instance_id: &str) -> Option<Value>;
 
-    /// The environment the server's agents start from (the bridge's, until step 18p).
+    /// The environment the server's agents start from (tern-server's, with what the login shell sets).
     fn environment(&self) -> HashMap<String, String>;
 
-    /// The Claude agent SDK, run by `bridge/src/claude`.
+    /// The Claude agent SDK, run by the Node program `bridge/src/claude`.
     fn sdk(&self) -> Arc<dyn ClaudeSdk>;
 
     /// The threads' MCP sessions.

@@ -74,23 +74,16 @@ pub struct Instance {
     pub custom_home: bool,
 }
 
-/// The instance setting that keeps an instance on the bridge's Claude adapter:
-/// `providerInstances.<id>.config.adapter` set to `"bridge"`.
-pub const BRIDGE_SETTING: &str = "adapter";
-/// [`BRIDGE_SETTING`]'s value for the bridge's adapter.
-pub const BRIDGE_VALUE: &str = "bridge";
-
 /// The instance `entry` (a `providerInstances` value, secrets materialized) as the adapter runs
-/// it, or `None` when it is not Claude's or stays on the bridge's adapter. `host` is the
-/// environment the server's agents start from.
+/// it, or `None` when it is not Claude's. `host` is the environment the server's agents start
+/// from.
 pub fn resolve(
     instance_id: &str,
     entry: &Value,
     host: &HashMap<String, String>,
 ) -> Option<Instance> {
     let config = &entry["config"];
-    // Until a real run holds on this adapter, an instance can stay on the bridge's.
-    if entry["driver"] != DRIVER || config[BRIDGE_SETTING] == BRIDGE_VALUE {
+    if entry["driver"] != DRIVER {
         return None;
     }
     let text = |key: &str| config[key].as_str().unwrap_or_default().to_owned();
@@ -282,9 +275,9 @@ mod tests {
         assert!(env.get("ELECTRON_RUN_AS_NODE").is_none());
 
         assert!(resolve("codex", &json!({ "driver": "codex" }), &host(home)).is_none());
-        // An instance set to stay on the bridge's adapter is not this adapter's.
+        // A leftover setting that kept an instance on the bridge's adapter is ignored.
         let bridged = json!({ "driver": "claudeAgent", "config": { "adapter": "bridge" } });
-        assert!(resolve("claude-old", &bridged, &host(home)).is_none());
+        assert!(resolve("claude-old", &bridged, &host(home)).is_some());
     }
 
     #[test]

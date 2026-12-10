@@ -10,8 +10,7 @@
 //!   own settings files and the thread's runtime policy.
 //! - [`usage`]: token usage and the usage limits sessions stream.
 //!
-//! `tern-server` routes Claude's instances to it; an instance whose settings say
-//! `config.adapter: "bridge"` stays on the bridge's adapter until a real run holds.
+//! `tern-server` routes every Claude instance to it.
 
 pub mod adapter;
 pub mod model;
