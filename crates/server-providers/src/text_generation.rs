@@ -132,16 +132,4 @@ impl Router for TextRouter {
     ) -> BoxFuture<'a, Result<Routed, Error>> {
         Box::pin(self.route_inner(operation, input))
     }
-
-    fn prepare<'a>(
-        &'a self,
-        operation: Operation,
-        selection: &'a Value,
-    ) -> BoxFuture<'a, Result<Routed, Error>> {
-        Box::pin(async move {
-            let registry = self.registry().await?;
-            self.launch(&registry, operation, &Value::Null, selection.clone())
-                .await
-        })
-    }
 }

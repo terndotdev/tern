@@ -63,7 +63,7 @@ pub(super) struct Parts<'a> {
     pub managed: bool,
 }
 
-/// The prepared request `TextGeneration::run_prepared` takes: `{driver, modelSelection, launch}`.
+/// The prepared launch tern-server-text-generation runs: `{driver, modelSelection, launch}`.
 pub(super) fn prepared(
     selection: &Value,
     models: &[Value],

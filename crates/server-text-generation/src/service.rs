@@ -4,14 +4,11 @@
 //! and Codex), or a runner the router brings (Antigravity), which takes the prompt and answers
 //! the model's raw text.
 //!
-//! - **tern's callers** ([`TextGeneration::generate`]): the thread titles, a launch's branch
-//!   name, and the Git actions' commit messages and pull request text.
-//! - **The bridge's callers** ask `textGeneration.run {operation, input, prepared}` with a
-//!   request it prepared ([`TextGeneration::run_prepared`]), until the bridge's host goes.
+//! Its callers ([`TextGeneration::generate`]) are the thread titles, a launch's branch name, and
+//! the Git actions' commit messages and pull request text.
 //!
-//! A prepared launch is `{driver, modelSelection, linkedContext?, launch}`: the driver that runs
-//! it (`claudeAgent` or `codex`), the selection routing chose, a title's linked pull request or
-//! issue, and the instance's launch.
+//! A prepared launch is `{driver, modelSelection, launch}`: the driver that runs it
+//! (`claudeAgent` or `codex`), the selection routing chose, and the instance's launch.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -31,14 +28,6 @@ pub trait Router: Send + Sync {
         &'a self,
         operation: Operation,
         input: &'a Value,
-    ) -> BoxFuture<'a, Result<Routed, Error>>;
-
-    /// Prepares the instance `selection` names as it is, with no routing: a request the bridge
-    /// routed already.
-    fn prepare<'a>(
-        &'a self,
-        operation: Operation,
-        selection: &'a Value,
     ) -> BoxFuture<'a, Result<Routed, Error>>;
 }
 
@@ -154,37 +143,6 @@ impl TextGeneration {
         })
     }
 
-    /// Runs `operation` for `input` with a launch the bridge prepared: the prompt, the CLI,
-    /// and its answer decoded and cleaned. A Codex request comes without its launch, which the
-    /// router prepares.
-    pub async fn run_prepared(
-        &self,
-        operation: Operation,
-        input: &Value,
-        prepared: &Value,
-    ) -> Result<Value, TextGenerationError> {
-        let routed = if prepared["driver"] == "codex" && prepared["launch"].is_null() {
-            let router = self
-                .router()
-                .map_err(|_| operation.error("Codex text generation is not available yet."))?;
-            match router.prepare(operation, &prepared["modelSelection"]).await {
-                Ok(routed) => routed,
-                Err(Error::Generation(error)) => return Err(error),
-                Err(Error::Other(_)) => return Err(operation.error("Text generation failed.")),
-            }
-        } else {
-            Routed::Launch(PreparedLaunch {
-                prepared: prepared.clone(),
-                guard: None,
-            })
-        };
-        let mut input = input.clone();
-        if let Some(context) = prepared.get("linkedContext").filter(|c| c.is_string()) {
-            input["linkedContext"] = context.clone();
-        }
-        self.run_routed(operation, &input, routed).await
-    }
-
     /// Runs a routed request: its prompt, the run, and the answer decoded and cleaned.
     async fn run_routed(
         &self,
@@ -267,12 +225,4 @@ pub fn extract_json_object(raw: &str) -> &str {
         }
     }
     &trimmed[start..]
-}
-
-/// `textGeneration.run`'s answer: `{exit: "success", value}` or `{exit: "failure", error}`.
-pub fn run_answer(result: Result<Value, TextGenerationError>) -> Value {
-    match result {
-        Ok(value) => json!({ "exit": "success", "value": value }),
-        Err(error) => json!({ "exit": "failure", "error": error.encode() }),
-    }
 }
