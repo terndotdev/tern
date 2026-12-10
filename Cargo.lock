@@ -7975,6 +7975,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-preview"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tern-backend",
+ "tern-core",
+ "tern-protocol",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "tern-protocol"
 version = "0.0.0"
 dependencies = [
