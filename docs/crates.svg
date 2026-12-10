@@ -41,6 +41,8 @@
 <path d="M809.0,214 L809.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-git-view → tern-git</title></path>
 <path d="M1559.0,214 L1559.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-notifications-view → tern-notifications</title></path>
 <path d="M1409.0,394 C1409.0,444.0 509.0,444.0 509.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-preview → tern-backend</title></path>
+<path d="M1409.0,214 C1409.0,354.0 509.0,354.0 509.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-preview-view → tern-backend</title></path>
+<path d="M1409.0,214 L1409.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-preview-view → tern-preview</title></path>
 <path d="M359.0,360 C359.0,332.0 359.0,332.0 359.0,304" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-providers → tern-providers-interface</title></path>
 <path d="M359.0,214 C359.0,354.0 509.0,354.0 509.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-providers-view → tern-backend</title></path>
 <path d="M305.0,214 C275.0,254 275.0,320 305.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-providers-view → tern-providers</title></path>
@@ -154,6 +156,8 @@
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1559.0" y="194.5">tern-notifications-</tspan><tspan x="1559.0" y="207.5">view</tspan></text>
 <rect x="1343.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1409.0" y="381.0">tern-preview</tspan></text>
+<rect x="1343.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1409.0" y="201.0">tern-preview-view</tspan></text>
 <rect x="443.0" y="628" width="132" height="34" rx="6" fill="#ffffff" stroke="#b07a2a" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="509.0" y="649.0">tern-protocol</tspan></text>
 <rect x="293.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
