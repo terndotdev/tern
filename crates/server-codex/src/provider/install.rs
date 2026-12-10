@@ -1,14 +1,76 @@
 //! Which Codex a managed instance runs (`resolve` and `acquire` of `CodexInstallation`, as the
 //! bridge's `codexInstallation.ts` put them over Rust's installer): a supported Codex on `PATH`
-//! first, else tern's own install when the manifest supports its version.
+//! first, else tern's own install when the manifest supports its version. [`view`] is the
+//! installation's state as the registry shows it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
-use crate::installation::{Executable, Installer, Lease, LocalCodex, Target};
+use crate::installation::{Executable, InstallOffer, Installer, Lease, LocalCodex, Target};
+
+/// Whether an operation is under way, which the state shows as it is.
+pub fn running(state: &Value) -> bool {
+    matches!(
+        state["phase"].as_str(),
+        Some("downloading" | "extracting" | "verifying")
+    )
+}
+
+/// `localState`: a supported Codex on `PATH` shown as the installed one.
+pub fn local_state(mut state: Value, executable: &Executable) -> Value {
+    state["operationId"] = Value::Null;
+    state["phase"] = json!("succeeded");
+    state["downloadedBytes"] = json!(0);
+    state["totalBytes"] = Value::Null;
+    state["version"] = json!(executable.version);
+    state["installedVersion"] = json!(executable.version);
+    state["executablePath"] = json!(executable.path);
+    state["source"] = json!("local");
+    state["message"] = Value::Null;
+    state
+}
+
+fn newer(left: &str, right: &str) -> bool {
+    match (semver::Version::parse(left), semver::Version::parse(right)) {
+        (Ok(left), Ok(right)) => left > right,
+        _ => false,
+    }
+}
+
+/// `stateFor`: the installer's `state` with the version the person would get. A running
+/// operation shows as it is; a supported local Codex as installed; tern's install as current
+/// while no supported offer is newer; otherwise the first supported offer, or none.
+pub fn view(
+    mut state: Value,
+    offers: &[InstallOffer],
+    local: Option<&Executable>,
+    supported: &dyn Fn(&str) -> bool,
+) -> Value {
+    if running(&state) {
+        return state;
+    }
+    if let Some(local) = local {
+        return local_state(state, local);
+    }
+    let offer = offers.iter().find(|offer| supported(&offer.version));
+    if let Some(installed) = state["installedVersion"]
+        .as_str()
+        .filter(|installed| supported(installed))
+        .map(str::to_owned)
+        && offer.is_none_or(|offer| !newer(&offer.version, &installed))
+    {
+        state["version"] = json!(installed);
+        state["totalBytes"] = Value::Null;
+        return state;
+    }
+    state["version"] = json!(offer.map(|offer| offer.version.clone()));
+    state["totalBytes"] = json!(offer.and_then(|offer| offer.total_bytes));
+    state
+}
 
 /// Whether this server supports Codex at a version, by the model manifest now.
 pub type Supported = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -77,6 +139,11 @@ impl Installs {
         )
     }
 
+    /// tern's installer, when it was loaded already.
+    pub fn loaded(&self) -> Option<&Arc<Installer>> {
+        self.installer.get()
+    }
+
     pub fn supported(&self, version: &str) -> bool {
         (self.supported)(version)
     }
@@ -132,5 +199,55 @@ impl Installs {
             source,
             lease: Some(lease),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offer(version: &str) -> InstallOffer {
+        InstallOffer {
+            version: version.into(),
+            total_bytes: Some(10),
+        }
+    }
+
+    #[test]
+    fn the_state_offers_the_newest_version_this_server_supports() {
+        let idle = json!({ "phase": "idle", "installedVersion": "0.166.0", "version": "0.170.0",
+                           "totalBytes": 10, "source": "managed" });
+        let up_to_0_166 = |version: &str| version <= "0.166.0";
+        let shown = view(
+            idle.clone(),
+            &[offer("0.170.0"), offer("0.166.0")],
+            None,
+            &up_to_0_166,
+        );
+        assert_eq!(shown["version"], "0.166.0");
+        assert_eq!(shown["totalBytes"], Value::Null);
+
+        let any = |_: &str| true;
+        let shown = view(idle.clone(), &[offer("0.170.0")], None, &any);
+        assert_eq!(shown["version"], "0.170.0");
+        assert_eq!(shown["totalBytes"], 10);
+
+        let none = |_: &str| false;
+        assert_eq!(
+            view(idle.clone(), &[offer("0.170.0")], None, &none)["version"],
+            Value::Null
+        );
+
+        let local = Executable {
+            path: "/usr/local/bin/codex".into(),
+            version: "0.168.0".into(),
+        };
+        let shown = view(idle, &[], Some(&local), &any);
+        assert_eq!(shown["source"], "local");
+        assert_eq!(shown["installedVersion"], "0.168.0");
+        assert_eq!(shown["phase"], "succeeded");
+
+        let running = json!({ "phase": "downloading", "version": "0.170.0" });
+        assert_eq!(view(running.clone(), &[], Some(&local), &any), running);
     }
 }
