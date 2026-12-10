@@ -7,8 +7,9 @@
 //! - [`routing`]: the fallback when the chosen instance cannot run.
 //! - [`claude`]: a Claude instance's launch.
 //!
-//! Codex's launch comes from its driver (`CodexInstance::text_generation`). Every run holds the
-//! instance's installation gate, so an update of its runtime waits for it.
+//! Codex's launch comes from its driver (`CodexInstance::text_generation`), and Antigravity's
+//! run from its own (`AntigravityInstance::text_runner`). Every run holds the instance's
+//! installation gate, so an update of its runtime waits for it.
 
 mod claude;
 mod routing;
@@ -20,6 +21,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tern_server_text_generation::{Error, Operation, PreparedLaunch, Routed, Router};
 
+use crate::drivers::antigravity::antigravity_instance;
 use crate::drivers::claude::claude_instance;
 use crate::drivers::codex::codex_instance;
 use crate::install::gate::Gate;
@@ -110,6 +112,13 @@ impl TextRouter {
                 prepared: launch.prepared,
                 guard: Some(Box::new((work, launch.guard))),
             }));
+        }
+        if let Some(antigravity) = antigravity_instance(&instance) {
+            let runner = antigravity.text_runner(selection.clone(), Some(Box::new(work)));
+            return Ok(Routed::Runner {
+                model_selection: selection,
+                runner,
+            });
         }
         Err(operation.error(routing::NO_PROVIDER).into())
     }

@@ -11,6 +11,10 @@ publish.workspace = true
 layer = "server"
 tier = "feature"
 
+[features]
+# A scripted agent on in-memory pipes, for other crates' tests.
+testing = []
+
 [dependencies]
 base64.workspace = true
 bytes.workspace = true
