@@ -8891,12 +8891,15 @@ dependencies = [
 name = "tern-server-providers"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
  "futures-util",
  "jiff",
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
+ "tern-server-acp",
  "tern-server-bridge",
  "tern-server-codex",
  "tern-server-provider",
