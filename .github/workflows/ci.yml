@@ -28,7 +28,8 @@ concurrency:
 jobs:
   # Which jobs the change needs, from the paths it touches
   # (scripts/ci-changes.py): a pull request's against its base, and a queue
-  # entry's against the queue's base. A push to main runs every job.
+  # entry's against the queue's base. A push to main runs every job but
+  # macos.
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -116,38 +117,16 @@ jobs:
       - run: cargo nextest run --workspace --exclude 'tern-server*' --locked --no-fail-fast
       - run: cargo test --workspace --exclude 'tern-server*' --doc --locked
 
-  # The whole workspace on macOS, which is all tern ships for: clippy
-  # compiles every cfg(target_os = "macos") block, and the crates that have
-  # such code run their tests here too, beside it.
-  macos-clippy:
+  # The whole workspace on macOS, which is all tern ships for, in one job
+  # (macos.yml): clippy compiles every cfg(target_os = "macos") block, then
+  # the crates that have such code run their tests. GitHub's macOS runners are
+  # scarce, so it takes one runner instead of two, and a push to main skips it:
+  # the merge queue already checked the same tree. macos.yml runs on main by
+  # itself once a day to save its cache.
+  macos:
     needs: changes
-    if: needs.changes.outputs.macos == 'true'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-  macos-test:
-    needs: changes
-    if: needs.changes.outputs.macos == 'true'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - run: >-
-          cargo nextest run --locked --no-fail-fast
-          -p tern -p tern-connections -p tern-devices -p tern-devices-view
-          -p tern-notifications-view -p tern-ui -p tern-server-files
-        env:
-          TERN_KEYCHAIN: "off"
+    if: needs.changes.outputs.macos == 'true' && github.event_name != 'push'
+    uses: ./.github/workflows/macos.yml
 
   # Against upstream at UPSTREAM_REF, installed with its own Node and pnpm:
   # the bridge type checks and packs with every module it names, and
@@ -266,7 +245,7 @@ jobs:
   # The one required status: every job the change needs passed, and the
   # ones it does not need were skipped.
   check:
-    needs: [changes, lint, server, client-clippy, client-test, macos-clippy, macos-test, upstream, harnesses]
+    needs: [changes, lint, server, client-clippy, client-test, macos, upstream, harnesses]
     if: always()
     runs-on: ubuntu-latest
     steps:

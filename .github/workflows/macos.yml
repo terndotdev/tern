@@ -1,0 +1,42 @@
+name: macOS
+
+# tern's checks on macOS, which is all tern ships for: the whole workspace
+# passes clippy with -D warnings, which compiles every
+# cfg(target_os = "macos") block, and the crates that have such code pass
+# their tests (docs/ci.md).
+#
+# CI (ci.yml) calls it for pull requests and merge queue entries. A push to
+# main does not run it, because the queue already checked the same tree, so
+# it runs on main by itself once a day, and by hand after a change to it, to
+# save the Rust cache that pull requests and queue entries restore.
+
+on:
+  workflow_call:
+  schedule:
+    - cron: "17 19 * * *"
+  workflow_dispatch:
+
+jobs:
+  # One job, not one for clippy and one for the tests: GitHub's macOS runners
+  # are scarce, and a run that waits for two of them fails when either never
+  # comes.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Only main saves, as in ci.yml. The shared key keeps the cache the
+      # same whether CI calls this workflow or it runs on its own.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: >-
+          cargo nextest run --locked --no-fail-fast
+          -p tern -p tern-connections -p tern-devices -p tern-devices-view
+          -p tern-notifications-view -p tern-ui -p tern-server-files
+        env:
+          TERN_KEYCHAIN: "off"

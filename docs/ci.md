@@ -2,7 +2,7 @@
 
 CI is tern's last line of defense. Whatever can break what a user installs is caught by CI, not by the person who installs a build, and not by a thread remembering to run something locally. A kind of break CI cannot catch is written down below, with who checks it instead.
 
-`.github/workflows/ci.yml` runs on pull requests targeting `main`, on each entry of `main`'s merge queue (`merge_group`), and on every push to `main`. Upper pull requests in a stack whose base is still a lower branch skip CI until they target `main`. `.github/workflows/release-bundle.yml` runs on `v*` release tags.
+`.github/workflows/ci.yml` runs on pull requests targeting `main`, on each entry of `main`'s merge queue (`merge_group`), and on every push to `main`. It calls `.github/workflows/macos.yml` for its macOS checks, which also runs on `main` by itself once a day. Upper pull requests in a stack whose base is still a lower branch skip CI until they target `main`. `.github/workflows/release-bundle.yml` runs on `v*` release tags.
 
 ## The required check
 
@@ -48,8 +48,7 @@ Each job says what it guarantees once it passes.
 - **lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), crates depend on lower layers only (`scripts/check-layers.py`, [crates](crates.md)), and every differential harness belongs to one named CI group matching `ci.yml` (`scripts/harness-groups.py --check`), and the scripts' own tests pass (`scripts/test_*.py`, with `unittest`). Nothing compiles.
 - **server**: `tern-server` and its `tern-server-*` crates pass clippy with `-D warnings` and every test on Linux (`cargo nextest`, then the doc tests). They do not use GPUI, so this job needs no system libraries.
 - **client-clippy** and **client-test**: the other crates do the same on Linux, as two jobs side by side, with the system libraries GPUI's Linux backend links against (`scripts/ci-gpui-packages.sh`, which installs them while the cache restores).
-- **macos-clippy**: the whole workspace passes clippy with `-D warnings` on macOS, which compiles every `cfg(target_os = "macos")` block.
-- **macos-test**: the crates that have such code (`tern`, `tern-connections`, `tern-devices`, `tern-devices-view`, `tern-notifications-view`, `tern-ui`, `tern-server-files`) pass their tests on macOS, with `TERN_KEYCHAIN=off`.
+- **macos** (`.github/workflows/macos.yml`, which `ci.yml` calls): the whole workspace passes clippy with `-D warnings` on macOS, which compiles every `cfg(target_os = "macos")` block, and then the crates that have such code (`tern`, `tern-connections`, `tern-devices`, `tern-devices-view`, `tern-notifications-view`, `tern-ui`, `tern-server-files`) pass their tests on macOS, with `TERN_KEYCHAIN=off`. It does not run on pushes to `main` ([When jobs run](#when-jobs-run)).
 - **upstream**, against upstream at `UPSTREAM_REF` installed with Node 26.13.1 and pnpm 12.14.0:
 	- the provider bridge type checks with upstream's checker and compiler options (`scripts/check-bridge.sh`);
 	- the bridge packs, and every module its chunks name beside themselves is in the pack (`scripts/bundle-bridge.sh`, which runs `bridge/scripts/check-pack.mjs`);
@@ -62,13 +61,13 @@ All Rust jobs build with `--locked`, and clippy runs with `-D warnings`.
 
 ## When jobs run
 
-A push to `main` runs every job in `ci.yml`. A pull request runs the jobs its paths need, from its merge commit's difference with its base, and a merge queue entry the jobs its commit's paths need from the queue's base (`scripts/ci-changes.py --event`):
+A push to `main` runs every job in `ci.yml` but **macos**: the merge queue already ran it on the same tree, since each entry's commit is what lands on `main`, and GitHub's macOS runners are the ones CI waits for. A pull request runs the jobs its paths need, from its merge commit's difference with its base, and a merge queue entry the jobs its commit's paths need from the queue's base (`scripts/ci-changes.py --event`):
 
 | The change touches | Jobs |
 | --- | --- |
 | `docs/`, Markdown files, `LICENSE`, `scripts/bundle-macos.sh` | none; `check` passes at once |
-| `crates/server`, `crates/server-*` | lint, server, macos-clippy, macos-test, upstream, harnesses |
-| any other crate | lint, client-clippy, client-test, macos-clippy, macos-test |
+| `crates/server`, `crates/server-*` | lint, server, macos, upstream, harnesses |
+| any other crate | lint, client-clippy, client-test, macos |
 | `bridge/`, `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/fetch-upstream.sh`, `scripts/run-harnesses.sh`, `scripts/smoke-server.mjs`, `UPSTREAM_REF` | upstream, harnesses |
 | `scripts/harness-groups.py` | lint, upstream, harnesses |
 | `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/layers-allowed.txt`, `scripts/test_*.py` | lint |
@@ -125,10 +124,11 @@ Locally, `./scripts/run-harnesses.sh --list-groups` shows the groups and estimat
 
 A pull request's CI is the wall clock from its push to `check` passing. Jobs that do not depend on each other run on their own runners, so a change waits for its slowest job, not for the sum. A change to tern-server waits about two and a half minutes, for the harnesses: a harness runner restores Rust's cache (about 15 s) and upstream (about 35 s, while its tests build), then runs its share, which the longest harnesses (about 75 s each) set; the other jobs are done within two minutes.
 
-- Rust jobs restore a cache only `main` saves (`Swatinem/rust-cache`): each is hundreds of megabytes and the repository keeps 10 GB, so caches pull requests saved would push `main`'s out.
+- Rust jobs restore a cache only `main` saves (`Swatinem/rust-cache`): each is hundreds of megabytes and the repository keeps 10 GB, so caches pull requests saved would push `main`'s out. Pushes to `main` do not run **macos**, so `macos.yml` saves its cache from its daily run on `main`; after a change to it, or to the dependencies, run it on `main` by hand (**Run workflow**) so pull requests restore a fresh cache.
 - The upstream checkout, installed, is cached by `UPSTREAM_REF` and saved by `main` too.
 - Tests run with `cargo nextest`, which runs test binaries side by side.
-- Clippy and the tests of the client and of macOS run as separate jobs, and the harnesses across ten named domain groups, so no job waits for another's build. Each harness runner builds only the test targets of its group, while it restores upstream, and runs its group longest first, two at a time. `scripts/harness-groups.py` holds the group assignments and CI durations (`TAKES`); update it when a harness is added or grows so no group becomes a bottleneck.
+- Clippy and the tests of the client run as separate jobs, and the harnesses across ten named domain groups, so no job waits for another's build. Each harness runner builds only the test targets of its group, while it restores upstream, and runs its group longest first, two at a time. `scripts/harness-groups.py` holds the group assignments and CI durations (`TAKES`); update it when a harness is added or grows so no group becomes a bottleneck.
+- macOS runs clippy and its tests in one job. GitHub's macOS runners are scarce: when they run short, a job waits about 15 minutes and is cancelled without starting ("The job was not acquired by Runner of type hosted even after multiple attempts"), and a run that needs two of them fails when either never comes. One job also keeps the merge queue's five entries within the five macOS jobs GitHub's Free plan runs at once for the organization, where two each would leave half of them waiting.
 - The toolchain installs with the minimal profile (`rust-toolchain.toml`).
 - Debug info is set in `Cargo.toml`, not by CI: `[profile.dev]` keeps line tables for tern's own crates, so a panic still names the file and line of tern's frames, and `[profile.dev.package."*"]` drops debug info for dependencies. Full debug info was most of what test binaries took to link and what the cache took to restore. CI and local builds use the same profile, so do not set `CARGO_PROFILE_DEV_DEBUG` or other profile variables in a workflow or by hand: a different profile rebuilds the whole graph.
 
