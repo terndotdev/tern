@@ -156,10 +156,6 @@ impl ProviderAdapter for AcpAdapter {
         Box::pin(async move { Ok(acp_selection_transition(&input)) })
     }
 
-    fn try_handle_prompt_command(&self, input: Value) -> Answer {
-        self.bridge.try_handle_prompt_command(input)
-    }
-
     fn open_session(&self, instance_id: &str, mut input: Value) -> Answer<Arc<dyn SessionRuntime>> {
         let Some((instance, flavor)) = self.resolve(instance_id) else {
             return self.bridge.open_session(instance_id, input);

@@ -162,6 +162,32 @@ pub type CommandSender = Box<dyn Fn(Value) -> BoxFuture<'static, ()> + Send + Sy
 /// Takes a continuation a provider offered (`continuation.offer`).
 pub type ContinuationHandler = Box<dyn Fn(&Value, Option<OfferGuard>) + Send + Sync>;
 
+/// A message that may be a provider's account command, such as Antigravity's `/logout`.
+pub struct PromptCommand {
+    pub instance_id: String,
+    pub text: String,
+    pub has_attachments: bool,
+    /// A scheduled task or an agent may not sign a person out.
+    pub sent_by_person: bool,
+}
+
+/// What turns ask of the provider registry, which `tern-server` runs (`tern-server-providers`).
+pub trait ProviderRegistry: Send + Sync {
+    /// Ends once the registry has built the instances the settings name, which a turn's
+    /// adapter reads its launch from.
+    fn ready(&self) -> BoxFuture<'static, ()>;
+
+    /// Reads the instance's usage limits again, as upstream does once a turn failed on them.
+    fn refresh_usage(&self, instance_id: &str) -> BoxFuture<'static, ()>;
+
+    /// `tryHandlePromptCommand`: whether the message was the instance's sign-out command, which
+    /// then ran. `Err` says, in words for the person, why it could not.
+    fn try_handle_prompt_command(
+        &self,
+        command: PromptCommand,
+    ) -> BoxFuture<'static, Result<bool, String>>;
+}
+
 /// What runs turns: the adapters, the sessions they hold and the commit batcher.
 pub struct Turns {
     db: Arc<Database>,
@@ -177,6 +203,8 @@ pub struct Turns {
     device_service: OnceLock<Arc<tern_server_devices::DeviceService>>,
     /// Which adapter runs each provider instance.
     adapters: OnceLock<Arc<Registry>>,
+    /// The provider registry, for usage limits and account commands.
+    providers: OnceLock<Arc<dyn ProviderRegistry>>,
     /// The live sessions, by session id.
     sessions: tokio::sync::Mutex<HashMap<String, Arc<Session>>>,
     /// Releases that must finish before their session ids can be reused.
@@ -220,6 +248,7 @@ impl Turns {
             terminals: OnceLock::new(),
             device_service: OnceLock::new(),
             adapters: OnceLock::new(),
+            providers: OnceLock::new(),
             sessions: tokio::sync::Mutex::default(),
             closing_sessions: Mutex::default(),
             routes: Arc::default(),
@@ -230,6 +259,15 @@ impl Turns {
             suggestions: tokio::sync::watch::Sender::new(Vec::new()),
             mcp: crate::mcp::Mcp::new(),
         })
+    }
+
+    /// Hands the provider registry over, which `tern-server` runs.
+    pub fn attach_providers(&self, providers: Arc<dyn ProviderRegistry>) {
+        let _ = self.providers.set(providers);
+    }
+
+    pub(crate) fn providers(&self) -> Option<&Arc<dyn ProviderRegistry>> {
+        self.providers.get()
     }
 
     /// Hands the effects runner over, which `Threads` provides.

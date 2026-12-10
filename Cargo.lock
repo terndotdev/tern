@@ -8582,6 +8582,7 @@ dependencies = [
  "tern-server-projection",
  "tern-server-projects",
  "tern-server-provider",
+ "tern-server-providers",
  "tern-server-scheduled",
  "tern-server-store",
  "tern-server-terminals",

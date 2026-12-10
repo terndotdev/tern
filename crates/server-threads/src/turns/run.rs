@@ -310,16 +310,10 @@ async fn consume(
         }
         // Once the terminal is stored, as upstream's `ProviderEventIngestor` does, so the limits
         // show without waiting for the next provider check.
-        if std::mem::take(&mut lock(&state).refresh_usage) {
-            let (turns, instance) = (turns.clone(), run.instance_id.clone());
-            tokio::spawn(async move {
-                turns
-                    .notify_running_bridge(
-                        "providers.refreshUsage",
-                        json!({ "instanceId": instance }),
-                    )
-                    .await;
-            });
+        if std::mem::take(&mut lock(&state).refresh_usage)
+            && let Some(providers) = turns.providers()
+        {
+            tokio::spawn(providers.refresh_usage(&run.instance_id));
         }
         if let Some(attempt) = started_attempt {
             turns.deliver_parked_steers(&run.thread_id, &attempt);

@@ -1,39 +1,41 @@
 //! Routes ACP, Antigravity, Claude and Codex to their Rust adapters and the remaining drivers
-//! to the bridge.
+//! to the bridge. The adapters ask the provider registry (`providers`) for what it keeps: Claude's
+//! model catalog and usage, Codex's launches and account, Antigravity's managed spawns.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Weak};
 
-use futures_util::future::BoxFuture;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tern_server_acp::adapter::{AcpAdapter, AcpHost, Drivers, SelfInvocation};
 use tern_server_claude::adapter::{ClaudeAdapter, ClaudeHost};
 use tern_server_claude::model::ModelCatalog;
 use tern_server_claude::model::catalog::{CatalogModel, CatalogModelInfo};
 use tern_server_claude::pipe::ClaudeSdk;
-use tern_server_claude::pipe::node::NodePipe;
+use tern_server_claude::usage::limits::ScopedLimitNames;
 use tern_server_codex::{CodexAdapter, CodexHost};
 use tern_server_provider::mcp_sessions::{McpSessionConfig, McpSessions};
 use tern_server_provider::registry::BUILT_IN_DRIVERS;
 use tern_server_provider::{EventSink, ProviderAdapter, Registry};
+use tern_server_providers::drivers::claude::ClaudeInstance;
+use tern_server_providers::drivers::codex::adapter_hooks;
 
-use super::antigravity::{BridgeRegistry, RegistryAntigravity};
-use super::{Own, bridge, codex_installation::NativeInstallation};
+use super::providers::Started;
+use super::{Own, bridge};
 
-/// The registry for `bridge`, started with `command`, whose adapter is `bridge_adapter`.
+/// The adapters for the bridge started with `command`, whose adapter is `bridge_adapter`, on the
+/// provider registry `started`.
 pub(super) fn registry(
     own: &Arc<Own>,
     command: &bridge::Command,
-    bridge: &Arc<bridge::Bridge>,
+    started: &Started,
     bridge_adapter: Arc<dyn ProviderAdapter>,
     sink: EventSink,
-    installer: Option<Arc<NativeInstallation>>,
 ) -> Registry {
     // The ACP adapter hands the `acpRegistry` instances it does not run (registry agents and the
     // agents upstream gives a flavor) to the bridge's until step 18p.
     let acp: Arc<dyn ProviderAdapter> = AcpAdapter::new(
-        acp_host(own, command, bridge),
+        acp_host(own, command, started),
         bridge_adapter.clone(),
         sink.clone(),
         ACP_DRIVERS,
@@ -41,16 +43,13 @@ pub(super) fn registry(
     // Claude's adapter hands an instance set to stay on the bridge's adapter
     // (`config.adapter: "bridge"`) to it, until a real run holds.
     let claude: Arc<dyn ProviderAdapter> = ClaudeAdapter::new(
-        claude_host(own, command, bridge),
+        claude_host(own, command, started),
         bridge_adapter.clone(),
         sink.clone(),
     );
     let settings = Arc::downgrade(&own.settings);
-    let environment = bridge_environment(command);
-    let (prepare_managed, release_managed) =
-        super::managed_codex::hooks(own, bridge, &environment, installer);
-    let providers = Arc::downgrade(&own.providers);
     let attachments_dir = own.assets.attachments_dir().to_owned();
+    let hooks = adapter_hooks(Arc::downgrade(&started.registry));
     let adapter = CodexAdapter::new(
         CodexHost {
             instance: Arc::new(move |instance| {
@@ -59,39 +58,31 @@ pub(super) fn registry(
                     .get(instance)
                     .cloned()
             }),
-            environment,
+            environment: bridge_environment(command),
             version: crate::store::baseline::SERVER_VERSION.to_owned(),
-            prepare_existing: {
-                let bridge = bridge.clone();
-                Arc::new(move |instance| {
-                    let bridge = bridge.clone();
-                    let params = json!({ "instanceId": instance });
-                    Box::pin(async move {
-                        let launch = bridge
-                            .request("codex.prepareExistingLaunch", params)
-                            .await?;
-                        serde_json::from_value(launch).map_err(|_| {
-                            tern_server_provider::AdapterError::Failed(bridge::RpcError::new(
-                                bridge::RpcError::FAILED,
-                                "Codex returned an invalid launch configuration.",
-                            ))
-                        })
-                    })
-                })
-            },
+            prepare_existing: hooks.prepare_existing,
             resolve_attachment: Arc::new(move |attachment| {
                 super::assets::names::resolve(&attachments_dir, attachment)
             }),
-            prepare_managed,
-            release_managed,
-            publish_account: Arc::new(move |instance, patch| {
-                if let Some(providers) = providers.upgrade() {
-                    providers.update_codex_account(instance, patch);
-                }
-            }),
+            prepare_managed: hooks.prepare_managed,
+            release_managed: hooks.release_managed,
+            publish_account: hooks.publish_account,
         },
         sink,
     );
+    adapter.refuse_incompatible(started.codex.refusal());
+    // A managed instance's sign-in change stops its app-servers, which ran on the old sign-in.
+    let stopping = Arc::downgrade(&adapter);
+    started
+        .codex
+        .stop_managed_processes_with(Arc::new(move |instance| {
+            let adapter = stopping.upgrade();
+            Box::pin(async move {
+                if let Some(adapter) = adapter {
+                    adapter.stop_managed_instance(&instance).await;
+                }
+            })
+        }));
     own.providers.attach_codex(&adapter);
     routes(bridge_adapter, acp, claude, adapter)
 }
@@ -124,7 +115,7 @@ const ACP_DRIVERS: Drivers = Drivers {
 /// The registry rows the ACP adapter takes.
 const ACP_ROWS: [&str; 2] = ["acpRegistry", "antigravity"];
 
-fn acp_host(own: &Arc<Own>, command: &bridge::Command, bridge: &Arc<bridge::Bridge>) -> AcpHost {
+fn acp_host(own: &Arc<Own>, command: &bridge::Command, started: &Started) -> AcpHost {
     let settings = Arc::downgrade(&own.settings);
     let attachments_dir = own.assets.attachments_dir().to_owned();
     AcpHost {
@@ -150,61 +141,52 @@ fn acp_host(own: &Arc<Own>, command: &bridge::Command, bridge: &Arc<bridge::Brid
         }),
         attachments_dir: own.assets.attachments_dir().into(),
         server_version: crate::store::baseline::SERVER_VERSION.to_owned(),
-        antigravity: Arc::new(RegistryAntigravity::new(
-            Arc::new(BridgeRegistry(bridge.clone())),
-            own.antigravity_leases.clone(),
-            {
-                let providers = Arc::downgrade(&own.providers);
-                Arc::new(move || {
-                    providers
-                        .upgrade()
-                        .map_or(Value::Null, |providers| providers.current())
-                })
-            },
-        )),
+        antigravity: started.antigravity.sessions(),
     }
 }
 
 /// What the Claude adapter is lent: its SDK runs in the bridge's program, as its own
-/// `claude-adapter` process.
+/// `claude-adapter` process, which the registry's Claude checks share.
 fn claude_host(
     own: &Arc<Own>,
     command: &bridge::Command,
-    bridge: &Arc<bridge::Bridge>,
+    started: &Started,
 ) -> Arc<dyn ClaudeHost> {
     Arc::new(OwnClaude {
-        bridge: bridge.clone(),
-        catalogs: Arc::default(),
+        registry: Arc::downgrade(&started.registry),
         settings: Arc::downgrade(&own.settings),
-        providers: Arc::downgrade(&own.providers),
         mcp: Arc::new(ThreadMcp {
             mcp: Arc::downgrade(&own.turns.mcp),
         }),
         environment: bridge_environment(command),
-        sdk: Arc::new(NodePipe::spawn(command.clone().arg("claude-adapter"))),
+        sdk: started.claude.clone(),
         attachments_dir: own.assets.attachments_dir().into(),
     })
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// [`ClaudeHost`] on the server's state.
+/// [`ClaudeHost`] on the server's state and the provider registry.
 struct OwnClaude {
-    /// The bridge, whose provider registry keeps the model catalog and the usage limits until
-    /// step 18o.
-    bridge: Arc<bridge::Bridge>,
-    /// Each instance's catalog as last read from the bridge.
-    catalogs: Arc<Mutex<HashMap<String, ModelCatalog>>>,
+    registry: Weak<tern_server_providers::Registry>,
     settings: Weak<super::Settings>,
-    providers: Weak<super::providers::Providers>,
     mcp: Arc<ThreadMcp>,
     environment: HashMap<String, String>,
-    sdk: Arc<NodePipe>,
+    sdk: Arc<dyn ClaudeSdk>,
     attachments_dir: PathBuf,
+}
+
+impl OwnClaude {
+    /// `read` of the live Claude instance `instance_id`.
+    fn claude<T>(&self, instance_id: &str, read: impl FnOnce(&ClaudeInstance) -> T) -> Option<T> {
+        let instance = self.registry.upgrade()?.instance(instance_id)?;
+        instance.as_any().downcast_ref::<ClaudeInstance>().map(read)
+    }
+
+    /// The providers the registry lists now.
+    fn providers(&self) -> Value {
+        self.registry
+            .upgrade()
+            .map_or(Value::Null, |registry| registry.current())
+    }
 }
 
 impl ClaudeHost for OwnClaude {
@@ -229,54 +211,20 @@ impl ClaudeHost for OwnClaude {
         self.mcp.clone()
     }
 
-    /// The catalog last read from the bridge, else the models the provider snapshot lists for
-    /// the instance, which say nothing of how Claude Code runs them.
+    /// The instance's catalog, from the manifest now and its custom models; for an instance the
+    /// registry does not run, the models its row lists.
     fn model_catalog(&self, instance_id: &str) -> ModelCatalog {
-        if let Some(catalog) = lock(&self.catalogs).get(instance_id) {
-            return catalog.clone();
-        }
-        let providers = self
-            .providers
-            .upgrade()
-            .map_or(Value::Null, |providers| providers.current());
-        snapshot_catalog(&providers, instance_id)
-    }
-
-    fn reload_model_catalog(&self, instance_id: &str) -> BoxFuture<'static, ()> {
-        let bridge = self.bridge.clone();
-        let catalogs = self.catalogs.clone();
-        let instance_id = instance_id.to_owned();
-        let custom_models = self.instance(&instance_id).map_or(Value::Null, |instance| {
-            instance["config"]["customModels"].clone()
-        });
-        Box::pin(async move {
-            let params = json!({ "instanceId": instance_id, "customModels": custom_models });
-            let catalog = match bridge.request("claude.modelCatalog", params).await {
-                Ok(answer) => serde_json::from_value::<ModelCatalog>(answer)
-                    .map_err(|error| format!("an odd catalog ({error})")),
-                Err(error) => Err(error.to_string()),
-            };
-            match catalog {
-                Ok(catalog) => {
-                    lock(&catalogs).insert(instance_id, catalog);
-                }
-                Err(error) => tracing::warn!(
-                    instance_id,
-                    error,
-                    "the provider bridge did not give Claude's model catalog; the last one stays"
-                ),
-            }
-        })
+        self.claude(instance_id, ClaudeInstance::model_catalog)
+            .unwrap_or_else(|| snapshot_catalog(&self.providers(), instance_id))
     }
 
     fn usage_limits(&self, instance_id: &str, report: Value) {
-        let bridge = self.bridge.clone();
-        let params = json!({ "instanceId": instance_id, "update": report });
-        tokio::spawn(async move {
-            if let Some(client) = bridge.running().await {
-                let _ = client.notify("claude.usageLimits", params);
-            }
-        });
+        self.claude(instance_id, |claude| claude.apply_usage_limits(&report));
+    }
+
+    fn scoped_limit_names(&self, instance_id: &str) -> ScopedLimitNames {
+        self.claude(instance_id, ClaudeInstance::scoped_limit_names)
+            .unwrap_or_default()
     }
 
     fn attachments_dir(&self) -> PathBuf {
@@ -288,11 +236,7 @@ impl ClaudeHost for OwnClaude {
     }
 
     fn skills(&self, instance_id: &str, cwd: Option<&str>) -> Vec<Value> {
-        let providers = self
-            .providers
-            .upgrade()
-            .map_or(Value::Null, |providers| providers.current());
-        snapshot_skills(&providers, instance_id, cwd)
+        snapshot_skills(&self.providers(), instance_id, cwd)
     }
 
     fn idle_compaction(&self, instance_id: &str) -> String {
@@ -417,9 +361,6 @@ mod tests {
             Box::pin(async { Ok(Value::Null) })
         }
         fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
-            Box::pin(async { Ok(Value::Null) })
-        }
-        fn try_handle_prompt_command(&self, _: Value) -> Answer {
             Box::pin(async { Ok(Value::Null) })
         }
         fn open_session(&self, _: &str, _: Value) -> Answer<Arc<dyn SessionRuntime>> {

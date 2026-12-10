@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use nix::sys::signal::SigSet;
 use tern_server::own;
+use tern_server_acp::antigravity::profile::{BROWSER_HELPER_SUBCOMMAND, run_browser_helper};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -35,7 +36,8 @@ says otherwise (such as 2m, 1h or 30d).
 
 `tern-server acp-mcp-bridge` and `tern-server acp-mcp-call <tool> <arguments-json | ->` are what
 an ACP agent runs to reach its thread's MCP server, with T3_ACP_MCP_ENDPOINT and
-T3_ACP_MCP_AUTHORIZATION set.
+T3_ACP_MCP_AUTHORIZATION set. `tern-server antigravity-browser-helper <url>` is what a managed
+Antigravity agent runs in place of a browser while it signs in.
 
 Once it listens, it prints `tern-server listening on http://<address:port>` to standard output.
 
@@ -266,6 +268,11 @@ fn main() -> ExitCode {
         .filter(|command| matches!(command.as_str(), "acp-mcp-bridge" | "acp-mcp-call"))
     {
         return acp_mcp(command, &args[1..]);
+    }
+    if args.first().map(String::as_str) == Some(BROWSER_HELPER_SUBCOMMAND) {
+        // What a managed Antigravity agent runs in place of a browser while it signs in.
+        let url = args.get(1).map_or("", String::as_str);
+        return ExitCode::from(u8::try_from(run_browser_helper(url)).unwrap_or(1));
     }
     let args = match parse(args.into_iter()) {
         Ok(args) => args,
@@ -536,9 +543,11 @@ async fn run_own(
         return ExitCode::FAILURE;
     };
     tracing::info!(%listen, base_dir = %dir.display(), "serving the base folder itself");
-    // Turns, and everything else upstream's code runs, go through the provider bridge.
-    if let Some(bridge) = bridge {
-        own.attach_bridge(bridge);
+    // The provider registry runs here either way; turns, and everything else upstream's code
+    // runs, go through the provider bridge.
+    match bridge {
+        Some(bridge) => own.attach_bridge(bridge),
+        None => own.start_providers(),
     }
     if let Err(error) = own
         .source_control

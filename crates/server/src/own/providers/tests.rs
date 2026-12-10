@@ -1,31 +1,80 @@
 use super::*;
 
 #[test]
-fn codex_quota_survives_initial_and_older_registry_snapshots() {
+fn a_payload_reads_as_upstream_decodes_it() {
+    let start = decode(
+        "provider.auth.start",
+        Some(json!({ "instanceId": "  codex_work " })),
+    )
+    .unwrap();
+    assert_eq!(start["instanceId"], "codex_work");
+    let respond = decode(
+        "provider.auth.respond",
+        Some(
+            json!({ "instanceId": "agy", "flowId": " f1 ", "interactionId": "i1", "response": {} }),
+        ),
+    )
+    .unwrap();
+    assert_eq!(respond["flowId"], "f1");
+    // A sign-in names its instance; an id is a letter then letters, digits, `_` or `-`.
+    for (method, payload) in [
+        ("provider.auth.logout", json!({})),
+        ("provider.auth.logout", json!({ "instanceId": "1codex" })),
+        ("provider.auth.logout", json!({ "instanceId": "co dex" })),
+        ("provider.install.cancel", json!({ "instanceId": "codex" })),
+        (
+            "provider.auth.respond",
+            json!({ "instanceId": "agy", "flowId": "f", "interactionId": "i" }),
+        ),
+        ("server.refreshProviders", json!({ "limitsOnly": "yes" })),
+        ("server.refreshProviders", json!([])),
+    ] {
+        assert!(
+            decode(method, Some(payload.clone())).is_none(),
+            "{method} {payload}"
+        );
+    }
+    assert!(decode("server.refreshProviders", None).is_none());
+    // A refresh names no instance, and a hub's credit no instance either.
+    assert!(decode("server.refreshProviders", Some(json!({}))).is_some());
+    assert!(
+        decode(
+            "provider.consumeResetCredit",
+            Some(json!({ "sourceId": "hub", "accountId": "a", "creditId": "c" })),
+        )
+        .is_some()
+    );
+}
+
+#[tokio::test]
+async fn before_the_registry_starts_the_list_is_empty_and_setup_says_so() {
     let providers = Providers::new();
-    assert!(providers.codex.set(Weak::new()).is_ok());
-    let instance = "fixture-codex";
-    let usage = |time: &str, percent: u32| {
-        json!({
-            "checkedAt": time,
-            "windows": [{"usedPercent": percent}],
-        })
+    let caller = Caller {
+        auth_session_id: "session".into(),
+        rpc_client_id: 1,
     };
-    let latest = usage("2026-01-02T00:00:00Z", 38);
-    let older = usage("2026-01-01T00:00:00Z", 34);
-    providers.update_codex_account(instance, json!({"usageLimits": latest}));
-    let snapshot = |email: &str| {
-        json!([{
-            "instanceId": instance,
-            "driver": "codex",
-            "auth": {"status": "authenticated", "type": "chatgpt", "email": email},
-            "usageLimits": older,
-        }])
+    let refreshed = providers
+        .call("server.refreshProviders", Some(json!({})), &caller)
+        .await;
+    assert!(matches!(refreshed, Answer::Exit(Ok(answer)) if answer == json!({ "providers": [] })));
+    let install = providers
+        .call(
+            "provider.install.start",
+            Some(json!({ "instanceId": "codex" })),
+            &caller,
+        )
+        .await;
+    let Answer::Exit(Err(error)) = install else {
+        panic!("an install before the start fails");
     };
-    providers.publish_list(snapshot("one@example.test"));
-    assert_eq!(providers.current()[0]["usageLimits"], latest);
-    providers.publish_list(snapshot("one@example.test"));
-    assert_eq!(providers.current()[0]["usageLimits"], latest);
-    providers.publish_list(snapshot("two@example.test"));
-    assert_eq!(providers.current()[0]["usageLimits"], older);
+    assert_eq!(error["_tag"], "ProviderSetupError");
+    assert_eq!(error["instanceId"], "codex");
+    assert_eq!(error["operation"], "start");
+    assert!(matches!(
+        providers
+            .call("provider.auth.logout", Some(json!({})), &caller)
+            .await,
+        Answer::Defect(_)
+    ));
+    assert_eq!(providers.current(), json!([]));
 }

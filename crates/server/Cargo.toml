@@ -43,6 +43,7 @@ tern-server-agent-tools.workspace = true
 tern-server-projection.workspace = true
 tern-server-projects.workspace = true
 tern-server-provider.workspace = true
+tern-server-providers.workspace = true
 tern-server-scheduled.workspace = true
 tern-server-devices.workspace = true
 tern-server-store.workspace = true
