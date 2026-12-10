@@ -17,6 +17,7 @@ testing = []
 
 [dependencies]
 base64.workspace = true
+flate2 = "1"
 futures-util.workspace = true
 jiff.workspace = true
 notify = "=9.0.0-rc.4"
@@ -24,6 +25,7 @@ regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
+tar = "0.4"
 tempfile = "3"
 tern-server-acp.workspace = true
 tern-server-bridge.workspace = true
@@ -37,6 +39,9 @@ tracing.workspace = true
 ureq.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -14,7 +14,7 @@
 //! - [`settings`]: the instance's settings and the folders they give.
 //! - [`status`]: the status between checks, as sessions and checks change it.
 //! - [`probe`]: what a check reads without a session, and the versions this server refuses.
-//! - [`installation`]: the executable a managed instance runs.
+//! - [`installation`]: the executable a managed instance runs, and [`installer`] installs.
 //! - [`keychain`]: the user's sign-in in the macOS login Keychain.
 //! - [`catalog`]: the model list a throwaway session reads.
 //! - [`sessions`]: the spawn and version check the ACP adapter asks for, under leases.
@@ -23,6 +23,7 @@
 
 pub(crate) mod catalog;
 pub(crate) mod installation;
+pub(crate) mod installer;
 mod keychain;
 pub(crate) mod limits;
 pub(crate) mod probe;
@@ -46,8 +47,10 @@ use tern_server_acp::antigravity::profile::BrowserHelper;
 
 use crate::auth::{AuthFlow, Binding};
 use crate::driver::{CreateInput, Driver, Host, Instance, Metadata};
+use crate::install::Installer;
 use crate::snapshot::{Check, ManagedSnapshot, UsageProbe};
 use installation::Installation;
+use installer::release::Releases;
 use probe::{LocalAuth, Rejections, Update};
 use settings::{Mode, Settings};
 use status::{Probe, Status};
@@ -112,6 +115,26 @@ impl AntigravityDriver {
         Arc::new(sessions::Sessions {
             shared: self.shared.clone(),
         })
+    }
+
+    /// The managed runtime's installer, from Google's releases. It reads the installation's
+    /// state at once, so build it once per server.
+    pub fn installer(&self, host: Arc<Host>) -> Arc<dyn Installer> {
+        let validate = installer::acp_validator(
+            host.clone(),
+            self.shared.options.browser_helper.clone(),
+            self.shared.options.client_version.clone(),
+        );
+        self.installer_with(host, Releases::default(), validate)
+    }
+
+    pub(crate) fn installer_with(
+        &self,
+        host: Arc<Host>,
+        releases: Releases,
+        validate: installer::Validate,
+    ) -> Arc<installer::ManagedInstaller> {
+        installer::ManagedInstaller::new(self.shared.installation.clone(), host, releases, validate)
     }
 }
 

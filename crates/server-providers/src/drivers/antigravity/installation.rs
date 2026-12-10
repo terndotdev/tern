@@ -18,7 +18,7 @@ use tern_server_acp::antigravity::local::resolve_command_path;
 use crate::manifest::Manifest;
 
 const RECORD_MAX_BYTES: u64 = 8 * 1024;
-const RELEASE_RECORD: &str = ".install-complete.json";
+pub(crate) const RELEASE_RECORD: &str = ".install-complete.json";
 
 /// A failed installation step (`AntigravityInstallationError`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub(crate) struct Executable {
 }
 
 /// Node's names for this platform and processor.
-fn platform() -> (&'static str, &'static str) {
+pub(crate) fn platform() -> (&'static str, &'static str) {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
         "windows" => "win32",
@@ -108,7 +108,7 @@ fn runnable(_info: &std::fs::Metadata) -> bool {
 pub(crate) struct Installation {
     pub managed: PathBuf,
     pub executable_name: &'static str,
-    supported: bool,
+    pub supported: bool,
     manifest: Arc<Manifest>,
     /// Sessions on each managed release.
     leases: Mutex<HashMap<PathBuf, usize>>,
@@ -167,6 +167,14 @@ impl Installation {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Whether a session holds release `directory`, or any release when none is named.
+    pub(crate) fn leased(&self, directory: Option<&Path>) -> bool {
+        let leases = self.lock_leases();
+        directory.map_or(!leases.is_empty(), |directory| {
+            leases.contains_key(directory)
+        })
+    }
+
     pub(crate) fn versions(&self) -> PathBuf {
         self.managed.join("versions")
     }
@@ -187,7 +195,7 @@ impl Installation {
         })
     }
 
-    fn symlinked_root(&self) -> bool {
+    pub(crate) fn symlinked_root(&self) -> bool {
         is_symlink(&self.managed) || is_symlink(&self.versions())
     }
 
@@ -364,7 +372,7 @@ impl Installation {
     }
 
     /// `resolveUnlocked`.
-    fn resolve_unlocked(
+    pub(crate) fn resolve_unlocked(
         &self,
         binary_path: &str,
         environment: &HashMap<String, String>,
