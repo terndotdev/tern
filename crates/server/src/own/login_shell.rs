@@ -17,7 +17,17 @@ use std::time::{Duration, Instant};
 
 /// What the login shell is asked for (`LOGIN_SHELL_ENV_NAMES`, without upstream's feature flags).
 /// `__MISE_DIFF` is mise's record of the PATH entries it added, which must travel with the PATH.
-const NAMES: [&str; 4] = ["PATH", "__MISE_DIFF", "FNM_MULTISHELL_PATH", "JAVA_HOME"];
+/// The Android SDK's folder is tern's own addition: devices find the SDK by it.
+const NAMES: [&str; 6] = [
+    "PATH",
+    "__MISE_DIFF",
+    "FNM_MULTISHELL_PATH",
+    "JAVA_HOME",
+    "ANDROID_HOME",
+    "ANDROID_SDK_ROOT",
+];
+/// What the login shell sets only where tern-server started without it, or with it empty.
+const UNLESS_SET: [&str; 3] = ["JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT"];
 /// `LOGIN_SHELL_TIMEOUT`, as `readEnvironmentFromLoginShell` waits.
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// How long `launchctl getenv PATH` may take (`readPathFromLaunchctl`).
@@ -49,6 +59,11 @@ pub fn process_environment() -> HashMap<String, String> {
         .get()
         .cloned()
         .unwrap_or_else(|| std::env::vars().collect())
+}
+
+/// What [`hydrate`] read, to lay over tern-server's own environment; nothing before then.
+pub fn hydrated() -> HashMap<String, String> {
+    HYDRATED.get().cloned().unwrap_or_default()
 }
 
 /// `hydratePosixHome`: `HOME` from the user's account when it is unset.
@@ -102,7 +117,7 @@ fn hydrate_path(
 }
 
 /// `applyLoginShellEnvironment`: the shell's `PATH` entries first, then the ones tern-server
-/// started with that it lacks; mise's record with it; fnm's folder; `JAVA_HOME` when unset.
+/// started with that it lacks; mise's record with it; fnm's folder; [`UNLESS_SET`] when unset.
 fn apply(
     environment: &mut HashMap<String, String>,
     shell: &HashMap<String, String>,
@@ -126,10 +141,12 @@ fn apply(
     {
         environment.insert("FNM_MULTISHELL_PATH".into(), multishell.clone());
     }
-    if !environment.contains_key("JAVA_HOME")
-        && let Some(java) = shell.get("JAVA_HOME")
-    {
-        environment.insert("JAVA_HOME".into(), java.clone());
+    for name in UNLESS_SET {
+        if environment.get(name).is_none_or(String::is_empty)
+            && let Some(value) = shell.get(name)
+        {
+            environment.insert(name.into(), value.clone());
+        }
     }
 }
 
@@ -391,6 +408,30 @@ mod tests {
         assert_eq!(env["__MISE_DIFF"], "diff");
     }
 
+    /// tern started from Finder has none of the variables a shell profile exports, so the
+    /// Android SDK the user named there comes from the login shell, unless tern already has one.
+    #[test]
+    fn the_android_sdk_the_shell_names_is_taken_unless_tern_has_one() {
+        let shell = HashMap::from([
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+            ("ANDROID_HOME".to_owned(), "/shell/sdk".to_owned()),
+            ("ANDROID_SDK_ROOT".to_owned(), "/shell/old-sdk".to_owned()),
+            ("JAVA_HOME".to_owned(), "/shell/jbr".to_owned()),
+        ]);
+        let mut env = environment("/usr/bin:/bin");
+        hydrate_path(&mut env, |_, _| Ok(shell.clone()), || None);
+        assert_eq!(env["ANDROID_HOME"], "/shell/sdk");
+        assert_eq!(env["ANDROID_SDK_ROOT"], "/shell/old-sdk");
+        assert_eq!(env["JAVA_HOME"], "/shell/jbr");
+
+        let mut env = environment("/usr/bin:/bin");
+        env.insert("ANDROID_HOME".into(), "/own/sdk".into());
+        env.insert("ANDROID_SDK_ROOT".into(), String::new());
+        hydrate_path(&mut env, |_, _| Ok(shell.clone()), || None);
+        assert_eq!(env["ANDROID_HOME"], "/own/sdk");
+        assert_eq!(env["ANDROID_SDK_ROOT"], "/shell/old-sdk");
+    }
+
     #[test]
     fn a_shell_that_cannot_be_read_leaves_the_path_or_takes_launchds() {
         let mut env = environment("/usr/bin:/bin");
@@ -459,12 +500,16 @@ mod tests {
     fn a_real_login_shell_is_read() {
         // A scratch home, so the developer's own profile never runs.
         let home = tempfile::tempdir().unwrap();
+        let sdk = home.path().join("sdk").display().to_string();
         let env = HashMap::from([
             ("HOME".to_owned(), home.path().display().to_string()),
             ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+            ("ANDROID_HOME".to_owned(), sdk.clone()),
         ]);
         let read = read_login_shell("/bin/sh", &env).expect("sh answers");
         assert!(read.get("PATH").is_some_and(|path| path.contains("/bin")));
+        assert_eq!(read.get("ANDROID_HOME"), Some(&sdk));
+        assert!(!read.contains_key("ANDROID_SDK_ROOT"));
     }
 
     #[test]
