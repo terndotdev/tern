@@ -16,6 +16,10 @@ name: Codex review
 # of the entry's pull request over to the entry: success when that pull
 # request's head has a clean review, failure otherwise, so the queue never
 # waits on a status that will not come.
+#
+# Codex does not review a draft, so a draft gets no pending status of its own:
+# it would hold the draft's required checks until it is marked ready. It still
+# gets success when a clean review covers its head.
 on:
   workflow_run:
     workflows: [CI]
@@ -91,7 +95,6 @@ jobs:
               throw new Error('A valid pull request number is required');
             }
 
-            // A draft gets its status too, so it holds once the draft is marked ready.
             const pullRequest = { ...repo, pull_number: pullNumber };
             const { data: pr } = await github.rest.pulls.get(pullRequest);
             if (pr.state !== 'open' || pr.base.ref !== 'main') return;
@@ -101,9 +104,28 @@ jobs:
               ...repo, sha: head, context: 'codex-review',
               target_url: `${pr.html_url}#issuecomment-new`,
             };
-            await github.rest.repos.createCommitStatus({
-              ...status, state: 'pending', description: 'Waiting for a clean Codex review of this commit',
-            });
+            // Codex does not review a draft, so a pending status would never clear while it
+            // stays a draft, and a required check that stays pending holds everything that
+            // waits for the checks to pass, such as a pull request watch (#500, #501). A draft
+            // gets success when a clean review covers its head, as after a rebase that changes
+            // nothing, and pending only in place of a status its head already has, such as a
+            // clean one whose summary was deleted. Marking it ready asks Codex for a review,
+            // and until that review's summary publishes the status, `main` holds the merge
+            // with `codex-review` expected.
+            let holdHead = !pr.draft;
+            if (pr.draft) {
+              const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
+                ...repo, ref: head, per_page: 100,
+              });
+              holdHead = statuses.some(existing => existing.context === 'codex-review'
+                && existing.creator?.login === 'github-actions[bot]');
+              if (!holdHead) core.info(`#${pullNumber} is a draft, so ${head.slice(0, 7)} gets no pending status`);
+            }
+            if (holdHead) {
+              await github.rest.repos.createCommitStatus({
+                ...status, state: 'pending', description: 'Waiting for a clean Codex review of this commit',
+              });
+            }
 
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...repo, issue_number: pullNumber, per_page: 100,
