@@ -1,0 +1,221 @@
+//! The browser tab's text, in English and Korean: its controls, the find
+//! bar, the local servers, and why a page did not load. The English is
+//! upstream's preview panel's. `docs/l10n.md` governs how it reads.
+
+use gpui_kit::App;
+use tern_l10n::Locale;
+use tern_preview::address::AddressError;
+use tern_preview::discovery::StopFailure;
+use tern_preview::failure::Failure;
+use tern_protocol::preview::StopLocalServerError;
+
+/// The browser tab's text in the language the window shows.
+pub fn t(cx: &App) -> &'static Text {
+    tern_ui::text::pick(cx, &EN, &KO)
+}
+
+/// The browser tab's text in `locale`.
+pub fn text(locale: Locale) -> &'static Text {
+    tern_l10n::pick(locale, &EN, &KO)
+}
+
+pub struct Text {
+    /// The tab with nothing loaded, and the launcher's row.
+    pub browser: &'static str,
+    pub back: &'static str,
+    pub forward: &'static str,
+    pub refresh: &'static str,
+    pub stop: &'static str,
+    pub address: &'static str,
+    pub open_in_browser: &'static str,
+    pub find_in_page: &'static str,
+    pub previous_match: &'static str,
+    pub next_match: &'static str,
+    pub close_find: &'static str,
+    pub no_preview: &'static str,
+    pub no_preview_hint: &'static str,
+    pub local_servers: &'static str,
+    pub local_servers_hint: &'static str,
+    /// A server whose process has no name.
+    pub listening: &'static str,
+    pub stop_server: &'static str,
+    pub unreachable: &'static str,
+    pub details: &'static str,
+    pub hide_details: &'static str,
+    pub try_heading: &'static str,
+    pub try_connection: &'static str,
+    pub try_dev_server: &'static str,
+    pub try_proxy: &'static str,
+    pub reload: &'static str,
+    pub unavailable: &'static str,
+    pub unavailable_hint: &'static str,
+    refused: &'static str,
+    host_not_found: &'static str,
+    timed_out: &'static str,
+    offline: &'static str,
+    connection_lost: &'static str,
+    certificate: &'static str,
+    too_many_redirects: &'static str,
+    file_missing: &'static str,
+    page_crashed: &'static str,
+    stop_not_found: &'static str,
+    stop_shared_group: &'static str,
+    stop_unsupported: &'static str,
+    stop_signal_failed: &'static str,
+    stop_failed: &'static str,
+    address_unsupported: &'static str,
+    address_files_elsewhere: &'static str,
+    address_missing: &'static str,
+    address_folder: &'static str,
+}
+
+impl Text {
+    /// Why a page did not load, as a sentence after its host.
+    pub fn failure(&self, failure: &Failure) -> String {
+        match failure {
+            Failure::Refused => self.refused.into(),
+            Failure::HostNotFound => self.host_not_found.into(),
+            Failure::TimedOut => self.timed_out.into(),
+            Failure::Offline => self.offline.into(),
+            Failure::ConnectionLost => self.connection_lost.into(),
+            Failure::Certificate => self.certificate.into(),
+            Failure::TooManyRedirects => self.too_many_redirects.into(),
+            Failure::FileMissing => self.file_missing.into(),
+            Failure::Crashed => self.page_crashed.into(),
+            Failure::Other(description) => description.clone(),
+        }
+    }
+
+    /// Why a server did not stop. The server's own words name the app it
+    /// runs in, so tern says it in its own.
+    pub fn stop_failure(&self, failure: &StopFailure) -> String {
+        match failure {
+            StopFailure::Refused(StopLocalServerError::NotFound) => self.stop_not_found.into(),
+            StopFailure::Refused(StopLocalServerError::SharedGroup) => {
+                self.stop_shared_group.into()
+            }
+            StopFailure::Refused(StopLocalServerError::Unsupported) => self.stop_unsupported.into(),
+            StopFailure::Refused(StopLocalServerError::SignalFailed) => {
+                self.stop_signal_failed.into()
+            }
+            StopFailure::Failed(reason) => format!("{} {reason}", self.stop_failed),
+        }
+    }
+
+    /// Why the address bar opened nothing, or nothing to say for an empty
+    /// bar.
+    pub fn address_error(&self, error: &AddressError) -> Option<String> {
+        Some(match error {
+            AddressError::Empty => return None,
+            AddressError::Unsupported(scheme) if scheme.is_empty() => {
+                self.address_unsupported.replace(" ({scheme}:)", "")
+            }
+            AddressError::Unsupported(scheme) => {
+                self.address_unsupported.replace("{scheme}", scheme)
+            }
+            AddressError::FilesElsewhere => self.address_files_elsewhere.into(),
+            AddressError::Missing(path) => self
+                .address_missing
+                .replace("{path}", &path.to_string_lossy()),
+            AddressError::Folder(path) => self
+                .address_folder
+                .replace("{path}", &path.to_string_lossy()),
+        })
+    }
+}
+
+static EN: Text = Text {
+    browser: "Browser",
+    back: "Back",
+    forward: "Forward",
+    refresh: "Refresh",
+    stop: "Stop",
+    address: "Search or enter URL",
+    open_in_browser: "Open in system browser",
+    find_in_page: "Find in page",
+    previous_match: "Previous match",
+    next_match: "Next match",
+    close_find: "Close find",
+    no_preview: "No preview yet",
+    no_preview_hint: "Type a URL above, or run a dev script. Local servers this thread starts will show up here automatically.",
+    local_servers: "Local servers",
+    local_servers_hint: "Select a live local server to open it in this browser tab.",
+    listening: "Listening",
+    stop_server: "Stop server",
+    unreachable: "This site can’t be reached",
+    details: "Details",
+    hide_details: "Hide details",
+    try_heading: "Try:",
+    try_connection: "Checking your connection",
+    try_dev_server: "Confirming the dev server is running",
+    try_proxy: "Checking the proxy and the firewall",
+    reload: "Reload",
+    unavailable: "Preview isn’t available here yet",
+    unavailable_hint: "This platform has no web view tern can show in the panel.",
+    refused: "Connection refused",
+    host_not_found: "DNS address could not be found",
+    timed_out: "Connection timed out",
+    offline: "No internet connection",
+    connection_lost: "Connection was reset",
+    certificate: "Certificate is not trusted",
+    too_many_redirects: "Too many redirects",
+    file_missing: "File not found",
+    page_crashed: "The page stopped responding",
+    stop_not_found: "This server is no longer running.",
+    stop_shared_group: "This server shares a process group with tern, an agent, or a terminal shell, so it can’t be stopped on its own.",
+    stop_unsupported: "Stopping servers is not supported on this server’s platform.",
+    stop_signal_failed: "The server’s processes could not be signaled.",
+    stop_failed: "The server could not be stopped.",
+    address_unsupported: "A preview opens only web pages and files ({scheme}:).",
+    address_files_elsewhere: "Files open only when the server runs on this Mac.",
+    address_missing: "{path} doesn’t exist, or tern can’t read it.",
+    address_folder: "{path} is a folder. Enter a file in it.",
+};
+
+static KO: Text = Text {
+    browser: "브라우저",
+    back: "뒤로",
+    forward: "앞으로",
+    refresh: "새로고침",
+    stop: "중지",
+    address: "검색어 또는 URL 입력",
+    open_in_browser: "기본 브라우저에서 열기",
+    find_in_page: "페이지에서 찾기",
+    previous_match: "이전 결과",
+    next_match: "다음 결과",
+    close_find: "찾기 닫기",
+    no_preview: "아직 미리보기가 없어요",
+    no_preview_hint: "위에 URL을 입력하거나 개발 스크립트를 실행하세요. 이 스레드가 시작한 로컬 서버가 여기에 자동으로 나타나요.",
+    local_servers: "로컬 서버",
+    local_servers_hint: "실행 중인 로컬 서버를 선택하면 이 브라우저 탭에서 열려요.",
+    listening: "대기 중",
+    stop_server: "서버 중지",
+    unreachable: "사이트에 연결할 수 없어요",
+    details: "자세히",
+    hide_details: "간단히",
+    try_heading: "확인해 보세요:",
+    try_connection: "인터넷 연결",
+    try_dev_server: "개발 서버가 실행 중인지",
+    try_proxy: "프록시와 방화벽 설정",
+    reload: "새로고침",
+    unavailable: "여기서는 아직 미리보기를 쓸 수 없어요",
+    unavailable_hint: "이 플랫폼에는 패널에 띄울 수 있는 웹 뷰가 없어요.",
+    refused: "연결이 거부됐어요",
+    host_not_found: "DNS 주소를 찾을 수 없어요",
+    timed_out: "연결 시간이 초과됐어요",
+    offline: "인터넷에 연결되어 있지 않아요",
+    connection_lost: "연결이 끊어졌어요",
+    certificate: "인증서를 신뢰할 수 없어요",
+    too_many_redirects: "리디렉션이 너무 많아요",
+    file_missing: "파일을 찾을 수 없어요",
+    page_crashed: "페이지가 응답하지 않아요",
+    stop_not_found: "이 서버는 이미 종료됐어요.",
+    stop_shared_group: "이 서버는 tern, 에이전트 또는 터미널 셸과 프로세스 그룹을 함께 써서 따로 중지할 수 없어요.",
+    stop_unsupported: "이 서버의 플랫폼에서는 서버를 중지할 수 없어요.",
+    stop_signal_failed: "서버 프로세스에 신호를 보내지 못했어요.",
+    stop_failed: "서버를 중지하지 못했어요.",
+    address_unsupported: "미리보기는 웹 페이지와 파일만 열 수 있어요 ({scheme}:).",
+    address_files_elsewhere: "파일은 서버가 이 Mac에서 실행될 때만 열 수 있어요.",
+    address_missing: "{path} 파일이 없거나 tern이 읽을 수 없어요.",
+    address_folder: "{path} 경로는 폴더예요. 폴더 안의 파일을 입력하세요.",
+};

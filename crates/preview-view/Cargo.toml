@@ -1,0 +1,39 @@
+[package]
+name = "tern-preview-view"
+description = "The browser preview tab: its address bar, find bar, local servers and the platform's web view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md.
+[package.metadata.tern]
+layer = "feature"
+feature = "preview"
+part = "view"
+
+[dependencies]
+gpui-kit.workspace = true
+tern-backend.workspace = true
+tern-l10n.workspace = true
+tern-preview.workspace = true
+tern-protocol.workspace = true
+tern-ui.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+# The example opens the tab on a fake web view where the platform has none.
+tern-preview = { workspace = true, features = ["testing"] }
+
+# The page is a WKWebView in the window's view, driven through AppKit and
+# WebKit.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", features = ["NSBundle", "NSError", "NSGeometry", "NSKeyValueObserving", "NSObject", "NSString", "NSURL", "NSURLRequest", "NSValue", "NSDictionary"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures"] }
+
+[lints]
+workspace = true
