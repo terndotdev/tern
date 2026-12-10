@@ -499,7 +499,7 @@ impl bridge::Handler for Requests {
                     Ok(json!({ "id": id }))
                 }
                 // A Git action or branch rename the bridge prepared for Claude, or routed to
-                // Codex, whose launch the registry prepares.
+                // Codex, whose launch the router prepares.
                 "textGeneration.run" => {
                     let operation = params["operation"].as_str().unwrap_or_default();
                     let Some(operation) = text_generation::Operation::from_name(operation) else {

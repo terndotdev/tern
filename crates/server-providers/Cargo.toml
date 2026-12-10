@@ -33,6 +33,7 @@ tern-server-claude.workspace = true
 tern-server-codex.workspace = true
 tern-server-provider.workspace = true
 tern-server-store.workspace = true
+tern-server-text-generation.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "process", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true

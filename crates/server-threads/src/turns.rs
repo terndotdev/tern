@@ -230,13 +230,6 @@ pub struct Turns {
 /// updated threads keep one.
 const MAX_PROMPT_SUGGESTIONS: usize = 256;
 
-/// Text generation asks the bridge to route each request and prepare Claude's and Codex's.
-impl tern_server_text_generation::Bridge for Turns {
-    fn prepare(&self, params: Value) -> futures_util::future::BoxFuture<'_, Result<Value, String>> {
-        Box::pin(self.ask_bridge("textGeneration.prepare", params))
-    }
-}
-
 impl Turns {
     pub fn new(db: Arc<Database>, settings: Arc<Settings>, viewers: Arc<Viewers>) -> Arc<Self> {
         Arc::new(Self {
@@ -612,17 +605,6 @@ impl Turns {
     ) -> Result<Value, AdapterError> {
         let adapter = self.adapter(instance_id).ok_or_else(not_attached)?;
         adapter.plan_selection_transition(instance_id, input).await
-    }
-
-    /// One request to the bridge, which starts it if it is not running.
-    pub(crate) async fn ask_bridge(&self, method: &str, params: Value) -> Result<Value, String> {
-        let bridge = self
-            .bridge()
-            .ok_or_else(|| "the provider bridge is not attached".to_owned())?;
-        bridge
-            .request(method, params)
-            .await
-            .map_err(|error| error.to_string())
     }
 
     /// A notification to the bridge only while it runs.

@@ -180,7 +180,7 @@ impl GitActions {
         }
         let generated = writer
             .text
-            .generate(writer.bridge, Operation::PrContent, input)
+            .generate(Operation::PrContent, input)
             .await
             .map_err(|error| match error {
                 TextError::Generation(error) => Failure {

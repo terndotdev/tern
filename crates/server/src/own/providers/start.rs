@@ -6,7 +6,6 @@ use std::sync::{Arc, Weak};
 
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
-use serde_json::Value;
 use tern_server_acp::antigravity::local::resolve_command_path;
 use tern_server_acp::antigravity::profile::BrowserHelper;
 use tern_server_claude::pipe::{
@@ -20,11 +19,11 @@ use tern_server_providers::background::Background;
 use tern_server_providers::drivers::acp_registry::AcpRegistryDriver;
 use tern_server_providers::drivers::antigravity::{self, AntigravityDriver};
 use tern_server_providers::drivers::claude::ClaudeDriver;
-use tern_server_providers::drivers::codex::{CodexDriver, Services, codex_instance};
+use tern_server_providers::drivers::codex::{CodexDriver, Services};
 use tern_server_providers::install::{Installation, Installer, Resolve};
 use tern_server_providers::manifest::{Manifest, compatibility::SERVER_VERSION, fetch_published};
+use tern_server_providers::text_generation::TextRouter;
 use tern_server_providers::{Driver, Host, Registry};
-use tern_server_text_generation::PreparedLaunch;
 
 use super::{ForTurns, Providers};
 use crate::own::{Own, environment, turns};
@@ -125,6 +124,7 @@ impl Providers {
             registry.clone(),
             Arc::new(ThreadSessions(Arc::downgrade(&own.turns))),
         );
+        let router = TextRouter::new(Arc::downgrade(&registry), installation.gate.clone());
         let started = Started {
             registry: registry.clone(),
             auth,
@@ -140,9 +140,7 @@ impl Providers {
         self.follow(&registry);
         own.turns
             .attach_providers(Arc::new(ForTurns(Arc::downgrade(self))));
-        own.threads
-            .text_generation()
-            .prepare_codex_with(prepare_codex(Arc::downgrade(&registry)));
+        own.threads.text_generation().route_with(router);
         tokio::spawn(async move { registry.start().await });
     }
 
@@ -202,35 +200,6 @@ fn refresh_on_installed_version(
             }
         }
     });
-}
-
-/// A Codex text generation prepared on the instance the selection names, as its driver prepares
-/// one: managed Codex's ChatGPT sign-in stays with the registry, which alone renews its token.
-fn prepare_codex(registry: Weak<Registry>) -> tern_server_text_generation::PrepareCodex {
-    Arc::new(move |selection: &Value| {
-        let id = selection["instanceId"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        let (registry, selection) = (registry.clone(), selection.clone());
-        Box::pin(async move {
-            let instance = match registry.upgrade() {
-                Some(registry) => {
-                    registry.ready().await;
-                    registry.instance(&id)
-                }
-                None => None,
-            };
-            let Some(codex) = instance.as_ref().and_then(codex_instance) else {
-                return Err(format!("No provider instance registered for id '{id}'."));
-            };
-            let launch = codex.text_generation(&selection).await?;
-            Ok(PreparedLaunch {
-                prepared: launch.prepared,
-                guard: launch.guard,
-            })
-        })
-    })
 }
 
 /// The sessions own mode runs, which a sign-in change stops (`stopSessions`): every live session

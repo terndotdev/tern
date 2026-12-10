@@ -123,6 +123,11 @@ struct Shared {
     snapshot: OnceLock<Weak<ManagedSnapshot>>,
 }
 
+/// The live Claude instance `instance` is, when it is one.
+pub fn claude_instance(instance: &Arc<dyn Instance>) -> Option<&ClaudeInstance> {
+    instance.as_any().downcast_ref::<ClaudeInstance>()
+}
+
 /// A live Claude instance.
 pub struct ClaudeInstance {
     shared: Arc<Shared>,
@@ -194,6 +199,11 @@ impl ClaudeInstance {
         models::resolve(&self.shared.host.manifest)
             .scoped(&self.shared.custom_models)
             .adapter()
+    }
+
+    /// The instance's settings and the environment Claude Code runs with.
+    pub fn settings(&self) -> &Settings {
+        &self.shared.settings
     }
 
     /// `onUsageLimits`: limits a session reported (`ProviderUsageLimitsReport`), merged into the

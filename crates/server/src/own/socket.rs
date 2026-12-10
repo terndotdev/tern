@@ -827,7 +827,6 @@ async fn stream_git_action(
         };
         let writer = tern_server_vcs::GitActionWriter {
             text: own.threads.text_generation(),
-            bridge: own.turns.as_ref(),
             settings: &settings,
             project_id: project.as_deref(),
             pull_context: &pull_context,

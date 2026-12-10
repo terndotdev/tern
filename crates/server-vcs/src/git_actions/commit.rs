@@ -141,7 +141,7 @@ impl GitActions {
         }
         let generated = writer
             .text
-            .generate(writer.bridge, Operation::CommitMessage, input)
+            .generate(Operation::CommitMessage, input)
             .await
             .map_err(|error| match error {
                 TextError::Generation(error) => Failure {

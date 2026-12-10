@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use crate::Operation;
 use crate::context::{format_thread_title_context, is_attachment_only_bootstrap_prompt};
-use crate::service::{Bridge, Error, TextGeneration};
+use crate::service::{Error, TextGeneration};
 use crate::utf16::{self, js_trim};
 
 const MAX_FAILURE_MESSAGE_LENGTH: usize = 300;
@@ -31,12 +31,7 @@ pub enum TitleOutcome {
 impl TextGeneration {
     /// Generates the title `request` asks for with the settings as they are, retrying an
     /// initial title twice, two and four seconds apart, unless the provider refused it.
-    pub async fn thread_title(
-        &self,
-        bridge: &dyn Bridge,
-        settings: &Value,
-        request: &Value,
-    ) -> TitleOutcome {
+    pub async fn thread_title(&self, settings: &Value, request: &Value) -> TitleOutcome {
         let retries = if request["kind"]["type"] == "initial" {
             2
         } else {
@@ -44,7 +39,7 @@ impl TextGeneration {
         };
         let mut attempt = 0;
         loop {
-            match self.title_once(bridge, settings, request).await {
+            match self.title_once(settings, request).await {
                 Ok(outcome) => return outcome,
                 Err(error) if attempt < retries && retryable(&error) => {
                     tokio::time::sleep(Duration::from_secs(2 << attempt)).await;
@@ -58,12 +53,7 @@ impl TextGeneration {
         }
     }
 
-    async fn title_once(
-        &self,
-        bridge: &dyn Bridge,
-        settings: &Value,
-        request: &Value,
-    ) -> Result<TitleOutcome, Error> {
+    async fn title_once(&self, settings: &Value, request: &Value) -> Result<TitleOutcome, Error> {
         let regenerate = request["kind"]["type"] != "initial";
         let messages = request["messages"]
             .as_array()
@@ -140,7 +130,7 @@ impl TextGeneration {
         input.insert("modelSelection".into(), selection);
         input.insert("projectId".into(), json!(project_id));
         let result = self
-            .generate(bridge, Operation::ThreadTitle, Value::Object(input))
+            .generate(Operation::ThreadTitle, Value::Object(input))
             .await?;
         let title = result["title"].as_str().unwrap_or_default();
         let current = request["threadTitle"].as_str().unwrap_or_default();

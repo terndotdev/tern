@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-text-generation"
-description = "tern-server's text generation: thread titles, branch names, commit messages and pull request text, with Claude and Codex run in Rust and other providers through the bridge"
+description = "tern-server's text generation: thread titles, branch names, commit messages and pull request text, with their prompts and the runners of Claude and Codex"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

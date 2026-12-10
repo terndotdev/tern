@@ -8911,6 +8911,7 @@ dependencies = [
  "tern-server-codex",
  "tern-server-provider",
  "tern-server-store",
+ "tern-server-text-generation",
  "tern-server-wire",
  "tokio",
  "tracing",

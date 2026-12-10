@@ -903,8 +903,7 @@ impl Threads {
 
     /// `generateBranchNameFor`: a name for the branch generated in `cwd` from the first message,
     /// in at most 20 seconds, with the project's naming settings, and whether it is to be used
-    /// exactly (the `custom` naming mode). The bridge chooses the model, the source control
-    /// writer's.
+    /// exactly (the `custom` naming mode), with the source control writer's model.
     async fn branch_name(
         &self,
         project_id: &str,
@@ -926,9 +925,7 @@ impl Threads {
             "attachments": attachments,
             "projectId": project_id,
         });
-        let generation =
-            self.text_generation
-                .generate(self.turns.as_ref(), Operation::BranchName, input);
+        let generation = self.text_generation.generate(Operation::BranchName, input);
         let generated = match tokio::time::timeout(BRANCH_NAME_TIMEOUT, generation).await {
             Ok(generated) => generated,
             Err(_) => Err(GenerationError::Generation(

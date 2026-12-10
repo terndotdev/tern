@@ -1,7 +1,7 @@
 //! The CLIs that generate text in Rust: Claude (`claude -p`) and Codex (`codex exec`), as
 //! upstream's `ClaudeTextGeneration.ts` and `CodexTextGeneration.ts` run them. What depends on
 //! the provider instance (its executable, environment, model, effort and settings) is in the
-//! launch the bridge prepared, where the driver and its model catalog still live.
+//! launch the provider registry prepared, where the driver and its model catalog live.
 
 mod claude;
 mod codex;
