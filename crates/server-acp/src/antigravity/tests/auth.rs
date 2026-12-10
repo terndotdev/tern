@@ -3,9 +3,10 @@
 use crate::antigravity::auth::{
     ANTIGRAVITY_AUTH_BROWSER_MARKER, ANTIGRAVITY_AUTH_STDOUT_PREFIX,
     ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE, AuthorizationUrlSink, RedirectKind,
-    antigravity_login_response, antigravity_stderr_handler, antigravity_stderr_handler_to,
-    antigravity_stdout_filter, antigravity_stdout_filter_to, is_antigravity_sign_in_required_error,
-    parse_antigravity_authorization_url, parse_authorization_url,
+    antigravity_callback_url, antigravity_login_response, antigravity_stderr_handler,
+    antigravity_stderr_handler_to, antigravity_stdout_filter, antigravity_stdout_filter_to,
+    is_antigravity_sign_in_required_error, parse_antigravity_authorization_url,
+    parse_authorization_url,
 };
 use crate::rpc::AcpError;
 
@@ -168,4 +169,62 @@ fn a_code_sign_in_link_returns_to_the_antigravity_page_and_its_answer_must_match
     ] {
         assert_eq!(answer(refused), None, "{refused}");
     }
+}
+
+#[test]
+fn a_pasted_redirect_answers_only_its_own_loopback_sign_in() {
+    let pending = parse_authorization_url(LINK, RedirectKind::Loopback).unwrap();
+    let redirect =
+        "http://127.0.0.1:49152/?state=abc&code=4%2Fabc&iss=https%3A%2F%2Faccounts.google.com";
+    assert_eq!(
+        antigravity_callback_url(&pending, redirect)
+            .unwrap()
+            .as_str(),
+        redirect
+    );
+    assert!(
+        antigravity_callback_url(
+            &pending,
+            "http://127.0.0.1:49152/?state=abc&error=access_denied"
+        )
+        .is_ok()
+    );
+    let not_ours = "This redirect URL does not belong to the current sign-in.";
+    for (pasted, why) in [
+        (
+            "4/0Ab_c-d",
+            "Paste the complete redirect URL from the Google sign-in page.",
+        ),
+        ("http://127.0.0.1:49153/?state=abc&code=x", not_ours),
+        ("http://localhost:49152/?state=abc&code=x", not_ours),
+        ("http://127.0.0.1:49152/other?state=abc&code=x", not_ours),
+        ("http://127.0.0.1:49152/?state=other&code=x", not_ours),
+        ("http://127.0.0.1:49152/?state=abc&code=x#later", not_ours),
+        (
+            "http://127.0.0.1:49152/?state=abc",
+            "The redirect URL must contain one Google sign-in response.",
+        ),
+        (
+            "http://127.0.0.1:49152/?state=abc&code=x&error=y",
+            "The redirect URL must contain one Google sign-in response.",
+        ),
+        (
+            "http://127.0.0.1:49152/?state=abc&code=x&iss=https%3A%2F%2Fevil.test",
+            "The redirect URL is not a Google sign-in response.",
+        ),
+    ] {
+        assert_eq!(
+            antigravity_callback_url(&pending, pasted).unwrap_err(),
+            why,
+            "{pasted}"
+        );
+    }
+    let long = format!(
+        "http://127.0.0.1:49152/?state=abc&code={}",
+        "x".repeat(16_384)
+    );
+    assert_eq!(
+        antigravity_callback_url(&pending, &long).unwrap_err(),
+        "The sign-in response URL is too long."
+    );
 }

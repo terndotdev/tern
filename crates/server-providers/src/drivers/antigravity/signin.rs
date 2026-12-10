@@ -14,8 +14,8 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_server_acp::antigravity::auth::{
-    AuthorizationUrl, AuthorizationUrlSink, RedirectKind, antigravity_login_response,
-    parse_authorization_url,
+    AuthorizationUrl, AuthorizationUrlSink, RedirectKind, antigravity_callback_url,
+    antigravity_login_response, parse_authorization_url,
 };
 use tern_server_acp::rpc::AcpError;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -24,7 +24,7 @@ use tokio::sync::oneshot;
 use super::catalog::{disposable, publish};
 use super::sessions::Failure;
 use super::{Core, lock};
-use crate::auth::flow::{FlowTexts, Respond};
+use crate::auth::flow::{Complete, FlowTexts, Respond};
 use crate::auth::{Authenticator, FlowContext, SetupError};
 
 const NO_RESPONSE_HINT: Duration = Duration::from_secs(30);
@@ -38,6 +38,8 @@ const UNREACHABLE: &str = "Antigravity could not reach Google. Check this machin
 const EXPIRED: &str = "Google sign-in expired. Start sign-in again.";
 const LOGOUT_FAILED: &str = "Antigravity sign-out failed. Try again.";
 const CODE_LINK_PREFIX: &str = "https://accounts.google.com/";
+const FORWARD_TIMEOUT: Duration = Duration::from_secs(10);
+const FORWARDING_FAILED: &str = "Could not deliver the sign-in response. Start sign-in again.";
 
 /// The registry's side of a managed instance's sign-in.
 pub(crate) struct SignIn {
@@ -102,9 +104,18 @@ impl Authenticator for SignIn {
                 instance_id: core.id.clone(),
                 state: Mutex::default(),
             });
+            let (undelivered, failed) = oneshot::channel();
+            lock(&run.state).undelivered = Some(undelivered);
             let deadline = run.flow.expires_at - jiff::Timestamp::now().as_millisecond();
             let deadline = Duration::from_millis(u64::try_from(deadline).unwrap_or(0));
-            match tokio::time::timeout(deadline, sign_in(&core, &run)).await {
+            // A pasted redirect agy never received leaves nothing to wait for.
+            let signing_in = async {
+                tokio::select! {
+                    signed_in = sign_in(&core, &run) => signed_in,
+                    Ok(()) = failed => Err(Failure::setup("complete", FORWARDING_FAILED)),
+                }
+            };
+            match tokio::time::timeout(deadline, signing_in).await {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(failure)) => Err(run.error(failure, uses_browser)),
                 Err(_) => {
@@ -162,6 +173,8 @@ struct RunState {
     /// The code sign-in's stdin, until the person's answer goes to it.
     submit: Option<oneshot::Sender<String>>,
     sent: bool,
+    /// Fails the sign-in when a pasted redirect could not reach agy.
+    undelivered: Option<oneshot::Sender<()>>,
 }
 
 impl Default for RunState {
@@ -172,6 +185,7 @@ impl Default for RunState {
             pending: None,
             submit: None,
             sent: false,
+            undelivered: None,
         }
     }
 }
@@ -208,13 +222,13 @@ impl Run {
         let id = self.flow.flow_id.clone();
         let link = parsed.authorization_url.as_str();
         match kind {
-            RedirectKind::Loopback => self.flow.wait(
+            RedirectKind::Loopback => self.flow.wait_for_redirect(
                 json!({
                     "type": "browser", "id": id, "url": link,
                     "requiresConsent": false, "acceptsCallback": true,
                 }),
                 Some(link),
-                None,
+                self.redirect_answer(),
                 "Open the Google sign-in link. If you are remote, paste the redirect URL here.",
             ),
             RedirectKind::Code => self.flow.wait(
@@ -269,6 +283,46 @@ impl Run {
         })
     }
 
+    /// `complete`: the redirect the person pasted from a browser that could not reach agy's own
+    /// callback, checked and delivered to it once.
+    fn redirect_answer(self: &Arc<Self>) -> Complete {
+        let run = Arc::downgrade(self);
+        Arc::new(move |url: String| {
+            let run = run.clone();
+            Box::pin(async move {
+                let Some(run) = run.upgrade() else {
+                    return Ok(());
+                };
+                let refuse = |detail: &str| SetupError::new(&run.instance_id, "complete", detail);
+                let callback = {
+                    let mut state = lock(&run.state);
+                    if state.sent {
+                        return Err(refuse(
+                            "The sign-in response was already sent. Wait for Google to finish.",
+                        ));
+                    }
+                    let Some(pending) = &state.pending else {
+                        return Err(refuse(
+                            "Wait for the Google sign-in link before you send a redirect URL.",
+                        ));
+                    };
+                    let callback = antigravity_callback_url(pending, &url).map_err(refuse)?;
+                    state.sent = true;
+                    callback
+                };
+                run.flow
+                    .verifying_with("Waiting for Google to finish sign-in.");
+                if deliver(&callback).await {
+                    return Ok(());
+                }
+                if let Some(undelivered) = lock(&run.state).undelivered.take() {
+                    let _ = undelivered.send(());
+                }
+                Err(refuse(FORWARDING_FAILED))
+            })
+        })
+    }
+
     fn sink(self: &Arc<Self>) -> AuthorizationUrlSink {
         let run = Arc::downgrade(self);
         Arc::new(move |url: &str| match run.upgrade() {
@@ -292,6 +346,35 @@ impl Run {
             .abort_handle(),
         )
     }
+}
+
+/// `forwardAntigravityCallback`: the pasted redirect, sent to agy's callback on this computer as
+/// the browser would have; whether agy took it.
+async fn deliver(callback: &url::Url) -> bool {
+    let request = async {
+        let port = callback.port()?;
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .ok()?;
+        let target = match callback.query() {
+            Some(query) => format!("{}?{query}", callback.path()),
+            None => callback.path().to_owned(),
+        };
+        let request =
+            format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.ok()?;
+        let mut response = BufReader::new(stream);
+        let mut status = String::new();
+        response.read_line(&mut status).await.ok()?;
+        let code: u16 = status.split_whitespace().nth(1)?.parse().ok()?;
+        // As upstream, the answer counts once it has ended.
+        let _ = response.read_to_end(&mut Vec::new()).await;
+        Some((200..300).contains(&code))
+    };
+    matches!(
+        tokio::time::timeout(FORWARD_TIMEOUT, request).await,
+        Ok(Some(true))
+    )
 }
 
 struct AbortOnDrop(tokio::task::AbortHandle);

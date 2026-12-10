@@ -60,3 +60,41 @@ fn a_failed_sign_in_reads_as_its_cause_and_never_as_agys_own_text() {
         "Antigravity could not authenticate with the configured credentials."
     );
 }
+
+/// A stand-in for agy's callback that answers `status`, and the request line it got.
+async fn callback(status: &'static str) -> (u16, tokio::task::JoinHandle<String>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let served = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = tokio::io::BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).await.unwrap();
+        let answer = format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        stream.get_mut().write_all(answer.as_bytes()).await.unwrap();
+        line
+    });
+    (port, served)
+}
+
+#[tokio::test]
+async fn a_pasted_redirect_reaches_agys_callback_as_the_browser_would_send_it() {
+    let (port, served) = callback("200 OK").await;
+    let redirect =
+        url::Url::parse(&format!("http://127.0.0.1:{port}/?state=abc&code=4%2Fabc")).unwrap();
+    assert!(deliver(&redirect).await);
+    assert_eq!(
+        served.await.unwrap(),
+        "GET /?state=abc&code=4%2Fabc HTTP/1.1\r\n"
+    );
+    // agy refusing it, or nothing listening, fails the delivery.
+    let (port, _) = callback("500 Internal Server Error").await;
+    let refused = url::Url::parse(&format!("http://127.0.0.1:{port}/?state=abc&code=x")).unwrap();
+    assert!(!deliver(&refused).await);
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = gone.local_addr().unwrap().port();
+    drop(gone);
+    let nobody = url::Url::parse(&format!("http://127.0.0.1:{port}/?state=abc&code=x")).unwrap();
+    assert!(!deliver(&nobody).await);
+}

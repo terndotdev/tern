@@ -188,6 +188,59 @@ pub fn antigravity_login_response(pending: &AuthorizationUrl, response: &str) ->
     answers.then(|| value.to_owned())
 }
 
+/// `validateAntigravityCallbackUrl`: the redirect the person pasted, when it answers `pending`'s
+/// loopback sign-in; else why not, in words for the person.
+pub fn antigravity_callback_url(
+    pending: &AuthorizationUrl,
+    value: &str,
+) -> Result<url::Url, &'static str> {
+    const NOT_OURS: &str = "This redirect URL does not belong to the current sign-in.";
+    if js_length(value) > 16_384 {
+        return Err("The sign-in response URL is too long.");
+    }
+    let callback = url::Url::parse(value)
+        .map_err(|_| "Paste the complete redirect URL from the Google sign-in page.")?;
+    let expected = url::Url::parse(&pending.redirect_uri).map_err(|_| NOT_OURS)?;
+    if callback.scheme() != "http"
+        || callback.host_str() != Some("127.0.0.1")
+        || callback.origin() != expected.origin()
+        || callback.path() != expected.path()
+        || !callback.username().is_empty()
+        || callback
+            .password()
+            .is_some_and(|password| !password.is_empty())
+        || callback.fragment().is_some_and(|hash| !hash.is_empty())
+    {
+        return Err(NOT_OURS);
+    }
+    let all = |name: &str| -> Vec<String> {
+        callback
+            .query_pairs()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.into_owned())
+            .collect()
+    };
+    let states = all("state");
+    if states.len() != 1 || states[0] != pending.state {
+        return Err(NOT_OURS);
+    }
+    let (codes, errors) = (all("code"), all("error"));
+    let answered = (codes.len() == 1 && !codes[0].is_empty() && errors.is_empty())
+        || (errors.len() == 1 && !errors[0].is_empty() && codes.is_empty());
+    if !answered {
+        return Err("The redirect URL must contain one Google sign-in response.");
+    }
+    let issuers = all("iss");
+    if issuers.len() > 1
+        || issuers
+            .first()
+            .is_some_and(|issuer| issuer != "https://accounts.google.com")
+    {
+        return Err("The redirect URL is not a Google sign-in response.");
+    }
+    Ok(callback)
+}
+
 /// `isAntigravitySignInRequiredError`: an error that means the agent has no sign-in.
 pub fn is_antigravity_sign_in_required_error(error: &AcpError) -> bool {
     match error {
