@@ -27,6 +27,7 @@ Third-party crates tern patches sit outside them too. They live on branches of t
 6. **Each feature has fakes and, where it can run alone, an example.** Fakes sit behind a `testing` cargo feature of the crate they fake. A view crate that can run alone has `examples/` that open its view on fakes or on a scratch server, such as `cargo run -p tern-git-view --example changes`.
 7. **The app only composes.** It holds no feature logic or feature view. The views that read the workspace's state are the exception until the workspace hands each feature its state (see What stays).
 8. **No cycles and no sibling implementation edges.** `scripts/check-layers.py` enforces the layer order and rules 1, 4 and 5 in CI.
+9. **`serde_json` has one feature set.** The root `[workspace.dependencies]` turns on `float_roundtrip`, `preserve_order` and `raw_value` for every crate, client and server alike, and a crate takes it with `serde_json.workspace = true` and no `features`. Cargo unifies features per build, so a crate that asked for its own would give the crates beside it a different `serde_json::Map` depending on the command: GPUI turns on `preserve_order` for the app, but `cargo test -p tern-protocol` alone used to sort keys. With one set, objects keep the order they came in everywhere, as upstream's JavaScript does, and switching between `-p` and `--workspace` builds does not compile `serde_json` and everything above it again.
 
 ## A feature's parts in Rust
 

@@ -19,7 +19,7 @@ jiff.workspace = true
 regex = "1"
 ring = "0.17"
 serde.workspace = true
-serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+serde_json.workspace = true
 
 [lints]
 workspace = true

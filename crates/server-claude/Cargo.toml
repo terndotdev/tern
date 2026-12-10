@@ -22,7 +22,7 @@ jiff.workspace = true
 regex = "1"
 serde.workspace = true
 sha2 = "0.11"
-serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+serde_json.workspace = true
 tern-server-bridge.workspace = true
 tern-server-files.workspace = true
 tern-server-provider.workspace = true

@@ -14,7 +14,7 @@ tier = "core"
 [dependencies]
 futures-util.workspace = true
 serde.workspace = true
-serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread"] }
 tracing.workspace = true
 

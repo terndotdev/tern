@@ -18,7 +18,7 @@ notify = "=9.0.0-rc.4"
 # The database; bundled SQLite has FTS5, which message search uses.
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde.workspace = true
-serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+serde_json.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
