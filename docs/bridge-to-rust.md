@@ -199,7 +199,7 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 
 	18k-13 (2026-12-08): the adapter's turns: `startTurn`, `followPrompt`, `finalizeTurn`, the text streams, the thread operations (`ensureThread`, `resumeThread`, `readThreadSnapshot`, `interruptTurn`, `steerTurn`, close), the session as the server holds it, and `AcpAdapter`, which runs a local `acpRegistry` instance and hands the rest to the bridge.
 
-	18k-14 (2026-12-08): the adapter's runtime requests (permissions, elicitations, agent terminals, answers), tool calls, plans and session updates, and the opt-in: `RustAdapters` in `tern-server-provider` reads `TERN_RUST_ADAPTERS` when `attach_bridge` builds the registry, and `rust_adapters::registry` in `tern-server` routes `acpRegistry` to the Rust adapter when it names `acp`. `scripts/run-harnesses.sh` passes it through; the Replay harnesses pass with and without it (Replay is a local `acpRegistry` instance, so with `acp` its turns run on the Rust adapter). How another driver plugs in is in `docs/server-orchestration.md` ("Adding a driver's Rust adapter").
+	18k-14 (2026-12-08): the adapter's runtime requests (permissions, elicitations, agent terminals, answers), tool calls, plans and session updates, and the opt-in: `RustAdapters` in `tern-server-provider` reads `TERN_RUST_ADAPTERS` when `attach_bridge` builds the registry, and `rust_adapters::registry` in `tern-server` routes `acpRegistry` to the Rust adapter when it names `acp`. `scripts/run-harnesses.sh` passes it through; the Replay harnesses pass with and without it (Replay is a local `acpRegistry` instance, so with `acp` its turns run on the Rust adapter).
 
 	18k-15 (2026-12-08): a new agent for the session (`startReplacementAcpRuntime`: the running agent keeps its callbacks until the new one has started, the new one's session updates wait until it is committed, and a new agent that fails or ends first leaves the running one), and with it `rollbackThread` (a new session, retried once), `ensureThread`'s `forceNewNativeThread` and `forkThread` (`session/fork` from the session head).
 
@@ -235,12 +235,14 @@ The planned slices, from the line counts above (a Rust port has come to about tw
 	- rollback, fork, compaction and usage limits;
 	- the registry row switches.
 
-	Only the app-server methods the adapter calls are typed, by hand with `serde`, not the 56,590-line generated schema. The driver's status, usage reader, installation (1,062), managed token broker and Codex text generation come with it.
+	Only the app-server methods the adapter calls are typed, by hand with `serde`, not the 56,590-line generated schema. The driver's status, usage reader, installation (1,062), managed token broker come with it. Text generation is covered by 18e.
 	18l-5 adds command output, file changes and tool items to the Codex turn projection. `TERN_RUST_ADAPTERS=codex` selects the Rust session path, with one app-server per active instance. The differential harness exercises the bridge and Rust paths against the same fake app-server.
 
 	18l-6 and 18l-7 route command and file approvals, questions and supported MCP approval forms through the shared runtime request table. They add active steering, interrupts, thread snapshots, native forks, rollback at durable turn boundaries and compaction. The fake Codex controls replay exercises these through own mode.
 
-	18l-8 connects account and rate limit reads on the active Rust app-server and merges its usage notifications into the provider snapshot. Rust also starts managed Codex sessions with a leased executable and the profile-bound renewal command. The provider bridge still owns the verified installer, sign-in, and private token broker. Their replacement and the Rust-only default remain open.
+	18l-8 connects account and rate limit reads on the active Rust app-server and merges its usage notifications into the provider snapshot. Rust also starts managed Codex sessions with a leased executable and the profile-bound renewal command. At that point the provider bridge still owned the verified installer, sign-in and private token broker. Their replacement and the Rust-only default remained open at that point.
+
+	18l-9 (2026-12-10): **Done**, protocol 27. The Rust adapter takes the `codex` row for existing and managed installations. The bridge substitutes a session stand-in in both source and packed builds and drops the legacy managed session launch. The last `TERN_RUST_ADAPTERS` opt-in is gone. `own_codex` compares the default Rust session path with upstream on the same fake app-server. Its comparison accounts for the stored session id and the upstream wake on completion of an outliving command, which the Rust adapter does not emit yet. The provider registry still hosts setup and credential renewal for Rust sessions, standalone status and skill probes, and managed text generation.
 
 13. **18m. The other providers: none.** The user dropped Cursor, Muse, Pi and OpenCode. They keep running on upstream's adapters until 18p removes them with the rest of upstream, and nothing is ported for them.
 14. **18n. The Claude adapter.** A new `bridge/` program that tern writes on the SDK, with the protocol above, and `tern-server-claude` for the mapping, in these parts, each one or more PRs as the table above splits them:
@@ -314,7 +316,7 @@ Each recording ends with one verdict:
 - **Unsupported.** A scratch server cannot start the instance with a stand-in executable, as a managed Antigravity instance behind its sign-in and installation may not. The report says why.
 - **Harness error.** The harness itself failed, apart from either server.
 
-Frames and tables are compared whole. Every difference that is allowed lives in one list of placeholders, each with its reason, and a PR that changes that list says so in its title. The list starts with what the harnesses already replace (times, random ids, the workspace root) and with `own_codex`'s session id: today's bridge opens a Codex session per thread where upstream shares one app-server per instance, a difference that goes when 18l switches.
+Frames and tables are compared whole. Every difference that is allowed lives in one list of placeholders, each with its reason, and a PR that changes that list says so in its title. The list starts with what the harnesses already replace (times, random ids, the workspace root) and with `own_codex`'s session id: own mode records a session per thread where upstream records one per instance, even though both share the app-server process.
 
 ### What is recorded
 
@@ -329,7 +331,7 @@ A replay plays the threads that shared processes together.
 
 Frames use upstream's `CodexAppServerReplayTranscript` shape (`expect_outbound`, `emit_inbound` with `afterMs`, `runtime_exit`), which `fixtures/fake-codex.mjs` already plays, with `protocol` naming `codex.app-server`, `claude.stream-json` or `acp`, a format version, and the provider's version and `UPSTREAM_REF` in `metadata`. The workspace root and the provider's home become `$WORKSPACE` and `$CODEX_HOME` (or the provider's own), so a recording replays in any scratch folder.
 
-**How frames are copied.** Where Rust holds the process's pipes (ACP agents, and Codex after 18l), the transport copies each frame in process. Where Node starts the process (Codex until 18l, and the Claude CLI under the SDK for good), `tern-server record -- <executable> <args>...`, a mode of the same binary, stands in as the executable the bridge is given. Both write through the same recording code. The stand-in:
+**How frames are copied.** Where Rust holds the process's pipes (ACP agents and Codex), the transport copies each frame in process. Where Node starts the process (the Claude CLI under the SDK), `tern-server record -- <executable> <args>...`, a mode of the same binary, stands in as the executable the bridge is given. Both write through the same recording code. The stand-in:
 
 - passes stdin, stdout and stderr on before it copies them, into a bounded queue that a writer drains; when the queue is full, it stops recording that process instead of slowing it;
 - forwards the signals it can catch, and when the provider dies of a signal, dies of the same one, so the adapter reads the same exit;
