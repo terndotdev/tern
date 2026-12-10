@@ -385,6 +385,7 @@ fn main() {
             cx.on_action(|_: &NewScheduledTask, cx| cx.defer(|cx| open_scheduled_tasks(true, cx)));
             prefs::install(prefs::load(), cx);
             tern_terminal_view::terminal_view::init(cx);
+            tern_preview_view::panel::init(cx);
             thread_view::init(cx);
             workspace::model_picker::init(cx);
             workspace::install_scheduled(cx);

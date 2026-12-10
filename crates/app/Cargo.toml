@@ -50,6 +50,8 @@ tern-git.workspace = true
 tern-git-view.workspace = true
 tern-notifications.workspace = true
 tern-notifications-view.workspace = true
+tern-preview.workspace = true
+tern-preview-view.workspace = true
 tern-protocol.workspace = true
 tern-providers.workspace = true
 tern-providers-interface.workspace = true
@@ -69,6 +71,7 @@ tern-terminal-view.workspace = true
 tern-l10n.workspace = true
 tokio.workspace = true
 ureq.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

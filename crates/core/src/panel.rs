@@ -66,6 +66,9 @@ pub enum PanelTab {
     File(String),
     /// A window of another Mac app, mirrored and driven from the panel.
     MacApp,
+    /// A browser tab, by the number the window gave it as it opened. The
+    /// panel keeps as many as the user opens, as upstream's does.
+    Preview(u64),
 }
 
 /// The order of the panel's tools and which of them the user hid.

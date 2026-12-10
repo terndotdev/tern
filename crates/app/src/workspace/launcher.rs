@@ -237,6 +237,7 @@ impl Render for Launcher {
 /// tab shows.
 fn icon(surface: Surface) -> Lucide {
     match surface {
+        Surface::Browser => Lucide::Globe,
         Surface::Tool(ToolTab::Explorer) => Lucide::Files,
         Surface::Tool(ToolTab::Search) => Lucide::Search,
         Surface::Tool(ToolTab::Changes) => Lucide::FileDiff,
@@ -253,6 +254,7 @@ fn icon(surface: Surface) -> Lucide {
 fn label(surface: Surface, cx: &App) -> &'static str {
     let t = t(cx);
     match surface {
+        Surface::Browser => tern_preview_view::text::t(cx).browser,
         Surface::Tool(ToolTab::Explorer) => t.surface_files,
         Surface::Tool(ToolTab::Search) => tern_search_view::text::t(cx).search,
         Surface::Tool(ToolTab::Changes) => t.surface_diff,
