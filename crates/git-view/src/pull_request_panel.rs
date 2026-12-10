@@ -219,7 +219,6 @@ impl PullRequestPanel {
     fn render_actions(&self, shown: &Shown, cx: &mut Context<Self>) -> impl IntoElement {
         let t = t(cx);
         let (url, link) = (shown.link.url.clone(), shown.link.url.clone());
-        let number = format!("#{}", shown.link.number);
         h_flex()
             .gap_2()
             .flex_wrap()
@@ -239,20 +238,6 @@ impl PullRequestPanel {
                     .label(t.copy_link)
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(link.clone()))
-                    }),
-            )
-            .child(
-                Button::new("copy-pull-request-number")
-                    .small()
-                    .outline()
-                    .label(number.clone())
-                    .tooltip_with_action(
-                        t.copy_pull_request_number,
-                        &crate::CopyPullRequestNumber,
-                        None,
-                    )
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(number.clone()))
                     }),
             )
     }

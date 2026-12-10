@@ -530,6 +530,18 @@ impl Render for ChangesPanel {
     }
 }
 
+fn format_line_count(count: u64) -> String {
+    let digits = count.to_string();
+    let mut formatted = String::with_capacity(digits.len() + (digits.len() - 1) / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            formatted.push(',');
+        }
+        formatted.push(digit);
+    }
+    formatted
+}
+
 /// Lines added and removed, in the theme's colors for each.
 pub fn counts(additions: u64, deletions: u64, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
@@ -538,12 +550,12 @@ pub fn counts(additions: u64, deletions: u64, cx: &App) -> impl IntoElement + us
         .child(
             div()
                 .text_color(theme.success)
-                .child(format!("+{additions}")),
+                .child(format!("+{}", format_line_count(additions))),
         )
         .child(
             div()
                 .text_color(theme.danger)
-                .child(format!("−{deletions}")),
+                .child(format!("−{}", format_line_count(deletions))),
         )
 }
 
@@ -653,4 +665,24 @@ fn line_row(patch: &Patch, line: &Line, digits: usize, cx: &App) -> AnyElement {
         .child(div().flex_none().w(px(12.)).text_color(color).child(sign))
         .child(div().pr_3().text_color(color).child(text))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_line_count;
+
+    #[test]
+    fn line_counts_group_digits_by_thousands() {
+        for (count, expected) in [
+            (0, "0"),
+            (346, "346"),
+            (999, "999"),
+            (1_000, "1,000"),
+            (10_095, "10,095"),
+            (1_000_001, "1,000,001"),
+            (u64::MAX, "18,446,744,073,709,551,615"),
+        ] {
+            assert_eq!(format_line_count(count), expected, "count: {count}");
+        }
+    }
 }
