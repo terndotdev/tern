@@ -359,6 +359,8 @@ impl Session {
                     turn.app_context_offered = Some(attachments::app_context_digests(&app_context));
                 }
             }
+            // Before any frame Claude sends back, as upstream's scope close records it.
+            hold.record(&state);
             control
         };
 

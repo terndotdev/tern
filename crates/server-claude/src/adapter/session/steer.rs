@@ -222,6 +222,8 @@ impl Session {
                 turn.app_context_offered = Some(offered);
             }
             hold.delivered(&mut state);
+            // Before any frame Claude sends back, as upstream's scope close records it.
+            hold.record(&state);
             control
         };
         if let Err(error) = control.input(built.message).await {

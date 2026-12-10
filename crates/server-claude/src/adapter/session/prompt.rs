@@ -387,6 +387,9 @@ pub(crate) struct Hold<'a> {
     native_thread_id: String,
     reserved: Used,
     delivered: bool,
+    /// The provider thread already carries the budget as it stands, so dropping the hold sends
+    /// nothing more.
+    recorded: bool,
 }
 
 impl<'a> Hold<'a> {
@@ -396,7 +399,17 @@ impl<'a> Hold<'a> {
             native_thread_id: native_thread_id.to_owned(),
             reserved,
             delivered: false,
+            recorded: false,
         }
+    }
+
+    /// Records the budget on the provider thread under the lock that hands the prompt over.
+    /// Upstream records it as `sendTurn`'s scope closes, before Node reads anything Claude
+    /// answers; recording it here, before the send, keeps it ahead of the frames the reader
+    /// handles while the send is still being answered.
+    pub(crate) fn record(&mut self, state: &super::State) {
+        self.session.persist_budget(state, &self.native_thread_id);
+        self.recorded = true;
     }
 
     /// What it reserved, for a steer Claude may drop unread.
@@ -419,18 +432,21 @@ impl<'a> Hold<'a> {
 }
 
 impl Hold<'_> {
-    /// Claude did not take the prompt after all: what it counted leaves the history again.
+    /// Claude did not take the prompt after all: what it counted leaves the history again, and
+    /// the thread is recorded again once the hold is dropped.
     pub(crate) fn taken_back(&mut self, state: &mut super::State) {
         if self.delivered
             && let Some(budget) = state.attachment_budgets.get_mut(&self.native_thread_id)
         {
             budget.refund(self.reserved);
         }
+        self.recorded = false;
     }
 }
 
 impl Drop for Hold<'_> {
     fn drop(&mut self) {
+        let released = !self.delivered && self.reserved != Used::default();
         if !self.delivered
             && let Some(budget) = self
                 .session
@@ -440,8 +456,10 @@ impl Drop for Hold<'_> {
         {
             budget.release(self.reserved);
         }
-        self.session
-            .persist_attachment_budget(&self.native_thread_id);
+        if !self.recorded || released {
+            self.session
+                .persist_attachment_budget(&self.native_thread_id);
+        }
     }
 }
 
