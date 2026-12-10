@@ -36,7 +36,7 @@ macOS를 기준으로 만들고, Linux와 Windows 데스크톱에서도 돌아�
 
 | OS | 상태 |
 | --- | --- |
-| macOS | 기준 플랫폼이에요. 앱, 서버, `tern.app` 번들, 키체인, 알림까지 모두 지원하고, CI가 워크스페이스 전체를 검사해요. |
+| macOS | 기준 플랫폼이에요. 앱, 서버, 미리보기 웹뷰, `tern.app` 번들, 키체인, 알림까지 모두 지원하고, CI가 워크스페이스 전체를 검사해요. |
 | Linux | 소스에서 빌드해 실행할 수 있고, CI가 앱과 서버를 빌드하고 테스트해요. 미리보기 웹뷰([#487](https://github.com/terndotdev/tern/issues/487)), 알림과 비밀 저장소, Ctrl 단축키, 패키징([#490](https://github.com/terndotdev/tern/issues/490))은 아직 진행 중이에요. |
 | Windows | 아직 빌드되지 않아요. 빌드와 CI([#489](https://github.com/terndotdev/tern/issues/489)), WebView2 미리보기([#488](https://github.com/terndotdev/tern/issues/488)), 알림과 자격 증명, 단축키, 설치 프로그램([#491](https://github.com/terndotdev/tern/issues/491))을 준비하고 있어요. |
 
