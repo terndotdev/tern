@@ -64,6 +64,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-terminal` | Feature, logic | The thread's terminals, the emulator, and the terminal streams and calls (`server.rs`). Fakes behind `testing`. |
 | `tern-terminal-view` | Feature, view | A terminal's screen, the drawer's height and edge, the terminal commands and key context, and the terminal text. Example `terminal`. |
 | `tern-preview` | Feature, logic | The browser tab's logic, GPUI-free: what the address bar opens (`address`), which pages a tab may load (`navigation`), why a page did not load, the find bar's script, the local servers and their calls (`discovery`, `servers`), and the tab's `Session` over the platform's web view, whose boundary (`host`: `WebView`, `HostEvent`) every platform implements. A fake web view behind `testing`. |
+| `tern-preview-view` | Feature, view | The browser tab: its top row, find bar, local servers and the page that did not load, the platform's web view (`host`: macOS's `WKWebView` in `host/mac.rs`, which the window holds as a GPUI `NativeView`, and a stand-in elsewhere), the page's editing keys, and the browser text. Example `browser`. |
 | `tern-git` | Feature, logic | The Git logic and the `git` CLI runner the stashes use. A thread's recorded changes behind `testing`. |
 | `tern-git-view` | Feature, view | The Changes and Pull Request tabs, the Git action and stash dialogs, checking a pull request out, and the Git text. Example `changes`. |
 | `tern-docker` | Feature, logic | The Docker logic and the `docker` CLI runner (`cli.rs`). A fake runtime with recorded containers behind `testing`. |
@@ -146,6 +147,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-terminal` | `tern-backend` |
 | | `tern-terminal-view` | `tern-terminal`, `tern-backend` |
 | | `tern-preview` | `tern-backend` |
+| | `tern-preview-view` | `tern-preview`, `tern-backend` |
 | | `tern-devices` | `tern-backend` |
 | | `tern-devices-view` | `tern-devices`, `tern-backend` |
 | | `tern-connections` | |
@@ -187,7 +189,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-server-bridge` | |
 | | `tern-server-provider` | `tern-server-bridge` |
 
-Not every feature crate uses `tern-core`: `tern-composer-view`, `tern-devices-view`, `tern-terminal-view`, `tern-notifications-view`, `tern-work-board-view` and the interfaces do without it.
+Not every feature crate uses `tern-core`: `tern-composer-view`, `tern-devices-view`, `tern-terminal-view`, `tern-preview-view`, `tern-notifications-view`, `tern-work-board-view` and the interfaces do without it.
 
 ## What stays, and why
 

@@ -1,0 +1,610 @@
+//! A browser tab in the panel beside the conversation, as upstream's
+//! `PreviewPanel` and `PreviewView`: the address bar and its controls
+//! (`chrome`), the find bar (`find_bar`), the page, the local servers an
+//! empty tab offers (`servers`), and the page that says why a load failed
+//! (`unreachable`).
+//!
+//! The page is the platform's web view, drawn where the tab paints
+//! [`surface`]. On macOS the window draws it beneath tern's own content, so
+//! menus and dialogs show over it. A web view that sits over the window
+//! instead would cover them, so there the workspace tells the tab when
+//! something is open over it ([`PreviewPanel::set_shown`]) and the page
+//! hides until it closes.
+
+mod chrome;
+mod find_bar;
+mod servers;
+mod surface;
+mod unreachable;
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::*;
+use gpui_kit::*;
+use tern_backend::Backend;
+use tern_l10n::Locale;
+use tern_preview::address::{self, Place, Target};
+use tern_preview::find::{MAX_QUERY, Marks};
+use tern_preview::host::{Edit, HostEvent};
+use tern_preview::session::{Readiness, Session};
+use tern_preview::{discovery, servers as listing};
+use tern_protocol::ids::ThreadId;
+use tern_protocol::preview::DiscoveredLocalServer;
+use tern_ui::look::{self, Lucide};
+use tern_ui::text;
+
+use crate::text::t;
+
+/// The key context of a browser tab, which keeps Cmd-F, Cmd-L, Cmd-R and
+/// Cmd-[ and Cmd-] for its page.
+pub const CONTEXT: &str = "PreviewPanel";
+
+/// The key context of the page while it has the keys.
+pub const PAGE_CONTEXT: &str = "PreviewPage";
+
+gpui_kit::actions!(
+    preview,
+    [
+        /// Undoes the typing in the page's field.
+        PageUndo,
+        /// Redoes what Undo took back in the page.
+        PageRedo,
+        PageCut,
+        PageCopy,
+        PagePaste,
+        PageSelectAll,
+    ]
+);
+
+/// Binds the editing keys the page left, which a browser then runs in the
+/// page as its Edit menu would. They are not tern's commands, as a text
+/// field's are not, so the keyboard settings leave them, and they come
+/// ahead of the window's own, such as Cmd-Z for undoing a thread action.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-z", PageUndo, Some(PAGE_CONTEXT)),
+        KeyBinding::new("cmd-shift-z", PageRedo, Some(PAGE_CONTEXT)),
+        KeyBinding::new("cmd-x", PageCut, Some(PAGE_CONTEXT)),
+        KeyBinding::new("cmd-c", PageCopy, Some(PAGE_CONTEXT)),
+        KeyBinding::new("cmd-v", PagePaste, Some(PAGE_CONTEXT)),
+        KeyBinding::new("cmd-a", PageSelectAll, Some(PAGE_CONTEXT)),
+    ]);
+}
+
+/// Where the tab is: what it may open and whose local servers it lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Surroundings {
+    /// The server the window works on, by its origin, so the tab follows
+    /// its local servers.
+    pub server: Option<String>,
+    /// That server's host, when it runs on another machine, which reaches
+    /// that machine's loopback servers.
+    pub server_host: Option<String>,
+    /// The server runs on this Mac, so files open.
+    pub this_mac: bool,
+    /// The thread's folder, whose files an HTML file in it may read.
+    pub folder: Option<PathBuf>,
+    /// The thread on screen, whose servers come first.
+    pub thread: Option<ThreadId>,
+}
+
+/// What the tab tells the workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviewPanelEvent {
+    /// The page's title or address changed, which names the tab.
+    Renamed,
+}
+
+impl EventEmitter<PreviewPanelEvent> for PreviewPanel {}
+
+pub struct PreviewPanel {
+    session: Rc<RefCell<Session>>,
+    focus: FocusHandle,
+    address: Entity<InputState>,
+    address_focused: bool,
+    /// Why what was typed opened nothing.
+    address_error: Option<String>,
+    find_input: Entity<InputState>,
+    surroundings: Surroundings,
+    backend: Option<Backend>,
+    /// The backend the tab follows the local servers on, while it shows
+    /// them.
+    watching: Option<Backend>,
+    servers: Vec<DiscoveredLocalServer>,
+    /// Servers a stop was sent to, by pid and port.
+    stopping: HashSet<(u32, u16)>,
+    stop_error: Option<String>,
+    /// The failure page shows what to check.
+    details_open: bool,
+    /// The page, where the window holds it.
+    page: Option<NativeView>,
+    /// The tab shows, with nothing of tern's over it.
+    shown: bool,
+    dark: Option<bool>,
+    locale: Locale,
+    _events: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Focusable for PreviewPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl PreviewPanel {
+    /// A blank tab over the platform's web view.
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let host = crate::host::open(window, cx, sender);
+        Self::with_view(host.web_view, host.page, receiver, window, cx)
+    }
+
+    /// A blank tab over `view`, such as a fake one, which reports to the
+    /// channel `receiver` reads. `page` shows it, where the window holds it.
+    pub fn with_view(
+        view: Box<dyn tern_preview::host::WebView>,
+        page: Option<NativeView>,
+        mut receiver: tokio::sync::mpsc::UnboundedReceiver<HostEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let locale = text::locale(cx);
+        let strings = crate::text::text(locale);
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder(strings.address));
+        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder(strings.find_in_page));
+        let focus = cx.focus_handle();
+        let subscriptions = vec![
+            cx.subscribe_in(&address, window, Self::address_event),
+            cx.subscribe_in(&find_input, window, Self::find_event),
+            // The panel holds the focus while the page has the keys. A click
+            // on anything of tern's moves only tern's focus, so the page
+            // gives the keys back with it, or they would still go to it.
+            cx.on_blur(&focus, window, |this, _, _| {
+                this.session.borrow_mut().blur()
+            }),
+        ];
+        let events = cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = receiver.recv().await {
+                let applied =
+                    this.update_in(cx, |this, window, cx| this.receive(event, window, cx));
+                if applied.is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            session: Rc::new(RefCell::new(Session::new(view))),
+            focus,
+            address,
+            address_focused: false,
+            address_error: None,
+            find_input,
+            surroundings: Surroundings::default(),
+            backend: None,
+            watching: None,
+            servers: Vec::new(),
+            stopping: HashSet::new(),
+            stop_error: None,
+            details_open: false,
+            page,
+            shown: false,
+            dark: None,
+            locale,
+            _events: events,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// What the tab is called: the page's title, else its host or file,
+    /// else "Browser".
+    pub fn title(&self, cx: &App) -> SharedString {
+        self.session
+            .borrow()
+            .title()
+            .map_or_else(|| t(cx).browser.into(), SharedString::from)
+    }
+
+    /// Tells the tab where it is, and the backend of the server the window
+    /// works on.
+    pub fn set_surroundings(
+        &mut self,
+        surroundings: Surroundings,
+        backend: Option<Backend>,
+        cx: &mut Context<Self>,
+    ) {
+        if surroundings == self.surroundings {
+            return;
+        }
+        if surroundings.server != self.surroundings.server {
+            // The old server's list goes with it.
+            if let Some(old) = self.watching.take() {
+                discovery::unwatch(&old);
+            }
+            self.servers.clear();
+            self.stopping.clear();
+            self.stop_error = None;
+            self.backend = backend;
+        }
+        self.surroundings = surroundings;
+        self.sync_watch();
+        cx.notify();
+    }
+
+    /// Whether the tab shows with nothing of tern's over it. The page hides
+    /// while it does not.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if shown == self.shown {
+            return;
+        }
+        self.shown = shown;
+        self.session.borrow_mut().set_shown(shown);
+        self.sync_watch();
+        cx.notify();
+    }
+
+    /// The local servers listening on `server`'s machine now.
+    pub fn set_servers(
+        &mut self,
+        server: &str,
+        servers: Vec<DiscoveredLocalServer>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.surroundings.server.as_deref() != Some(server) {
+            return;
+        }
+        self.stopping.retain(|(pid, port)| {
+            servers
+                .iter()
+                .any(|s| s.pid == Some(*pid) && s.port == *port)
+        });
+        self.servers = servers;
+        cx.notify();
+    }
+
+    /// Opens what `input` names, as if typed in the address bar.
+    pub fn open_address(&mut self, input: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let place = Place {
+            folder: self.surroundings.folder.as_deref(),
+            this_mac: self.surroundings.this_mac,
+        };
+        match address::resolve(input, place) {
+            Ok(target) => {
+                self.open(target, window, cx);
+            }
+            Err(error) => {
+                self.address_error = t(cx).address_error(&error);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Loads `target`, as from a local server's card or a file's menu.
+    pub fn open(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.address_error = None;
+        self.details_open = false;
+        let shown = target.address();
+        self.session.borrow_mut().load(target);
+        self.address
+            .update(cx, |input, cx| input.set_value(shown, window, cx));
+        if self.address.focus_handle(cx).is_focused(window) {
+            // The keys go to the page, as a browser's do after Enter.
+            match &self.page {
+                Some(page) => window.focus(&page.focus_handle(cx), cx),
+                None => window.focus(&self.focus, cx),
+            }
+        }
+        self.sync_watch();
+        cx.emit(PreviewPanelEvent::Renamed);
+        cx.notify();
+    }
+
+    fn receive(&mut self, event: HostEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event == HostEvent::Focused {
+            // The page has the keyboard; the tab takes the window's focus so
+            // its shortcuts and Cmd-F reach it.
+            window.focus(&self.focus, cx);
+            return;
+        }
+        let renamed = matches!(event, HostEvent::Navigation(_) | HostEvent::Failed { .. });
+        let elsewhere = self.session.borrow_mut().apply(event, &self.marks(cx));
+        if let Some(url) = elsewhere {
+            cx.open_url(&url);
+        }
+        if renamed && !self.address_focused {
+            let shown = self.session.borrow().address();
+            self.address
+                .update(cx, |input, cx| input.set_value(shown, window, cx));
+        }
+        if renamed {
+            cx.emit(PreviewPanelEvent::Renamed);
+        }
+        cx.notify();
+    }
+
+    fn address_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Focus => {
+                self.address_focused = true;
+                input.update(cx, |input, cx| input.select_all(window, cx));
+            }
+            InputEvent::Blur => {
+                self.address_focused = false;
+                let shown = self.session.borrow().address();
+                input.update(cx, |input, cx| input.set_value(shown, window, cx));
+            }
+            InputEvent::PressEnter { .. } => {
+                let typed = input.read(cx).value().to_string();
+                self.open_address(&typed, window, cx);
+            }
+            InputEvent::Change => {
+                if self.address_error.take().is_some() {
+                    cx.notify();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn find_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let marks = self.marks(cx);
+        match event {
+            InputEvent::Change => {
+                let query: String = input.read(cx).value().chars().take(MAX_QUERY).collect();
+                self.session.borrow_mut().search(&query, &marks);
+            }
+            InputEvent::PressEnter { shift, .. } => {
+                self.session.borrow_mut().step(!shift, &marks);
+            }
+            InputEvent::Focus | InputEvent::Blur => return,
+        }
+        cx.notify();
+    }
+
+    /// Opens the find bar with its query selected, as Cmd-F does.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.borrow().is_blank() {
+            return;
+        }
+        let mut session = self.session.borrow_mut();
+        session.open_find();
+        session.blur();
+        drop(session);
+        let focus = self.find_input.focus_handle(cx);
+        window.focus(&focus, cx);
+        self.find_input
+            .update(cx, |input, cx| input.select_all(window, cx));
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let marks = self.marks(cx);
+        self.session.borrow_mut().close_find(&marks);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Gives the address bar the keys, its address selected, as Cmd-L does.
+    pub fn focus_address_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.session.borrow_mut().blur();
+        let focus = self.address.focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn edit(&mut self, edit: Edit) {
+        self.session.borrow_mut().edit(edit);
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.details_open = false;
+        self.session.borrow_mut().reload();
+        cx.notify();
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        if modifiers.platform && !modifiers.alt && !modifiers.control && !modifiers.shift {
+            match keystroke.key.as_str() {
+                "f" => self.open_find(window, cx),
+                "l" => self.focus_address_bar(window, cx),
+                "r" => self.reload(cx),
+                "[" => self.session.borrow_mut().go_back(),
+                "]" => self.session.borrow_mut().go_forward(),
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if !modifiers.modified() && keystroke.key == "escape" && self.session.borrow().find().open {
+            cx.stop_propagation();
+            self.close_find(window, cx);
+        }
+    }
+
+    /// Follows the local servers while the tab shows them: shown and
+    /// blank, on the server the window works on.
+    fn sync_watch(&mut self) {
+        let wanted = self.shown && self.session.borrow().is_blank();
+        match (wanted, self.watching.is_some(), &self.backend) {
+            (true, false, Some(backend)) => {
+                discovery::watch(backend);
+                self.watching = Some(backend.clone());
+            }
+            (false, true, _) => {
+                if let Some(old) = self.watching.take() {
+                    discovery::unwatch(&old);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn stop_server(&mut self, server: &DiscoveredLocalServer, cx: &mut Context<Self>) {
+        let (Some(pid), Some(backend)) = (server.pid, self.backend.clone()) else {
+            return;
+        };
+        let port = server.port;
+        if !self.stopping.insert((pid, port)) {
+            return;
+        }
+        self.stop_error = None;
+        let answer = discovery::stop(&backend, pid, port);
+        cx.spawn(async move |this, cx| {
+            let result = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(failure)) => {
+                        this.stopping.remove(&(pid, port));
+                        this.stop_error = Some(t(cx).stop_failure(&failure));
+                    }
+                    // The backend went away with the server.
+                    Err(_) => {
+                        this.stopping.remove(&(pid, port));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The colors find marks matches with, from the theme.
+    fn marks(&self, cx: &App) -> Marks {
+        let colors = look::find_match(cx);
+        Marks {
+            all: css(colors.fill),
+            current: css(colors.active_fill),
+        }
+    }
+
+    fn relocalize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = text::locale(cx);
+        if locale == self.locale {
+            return;
+        }
+        self.locale = locale;
+        let strings = crate::text::text(locale);
+        self.address.update(cx, |input, cx| {
+            input.set_placeholder(strings.address, window, cx)
+        });
+        self.find_input.update(cx, |input, cx| {
+            input.set_placeholder(strings.find_in_page, window, cx)
+        });
+    }
+
+    fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = t(cx);
+        let session = self.session.borrow();
+        if session.readiness() == Readiness::Unavailable {
+            return look::empty_state(
+                Lucide::Globe,
+                t.unavailable,
+                Some(t.unavailable_hint.into()),
+                cx,
+            )
+            .into_any_element();
+        }
+        if session.is_blank() {
+            drop(session);
+            return self.render_servers(cx);
+        }
+        if let Some((url, failure)) = session.failure() {
+            let (url, failure) = (url.to_owned(), failure.clone());
+            drop(session);
+            return self.render_unreachable(&url, &failure, cx);
+        }
+        drop(session);
+        surface::surface(self.session.clone(), self.page.clone())
+    }
+}
+
+impl Drop for PreviewPanel {
+    fn drop(&mut self) {
+        if let Some(backend) = self.watching.take() {
+            discovery::unwatch(&backend);
+        }
+    }
+}
+
+impl Render for PreviewPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.relocalize(window, cx);
+        let dark = cx.theme().mode.is_dark();
+        if self.dark != Some(dark) {
+            self.dark = Some(dark);
+            self.session.borrow_mut().set_dark(dark);
+            // What shows where the page has not caught up with a resize yet.
+            if let Some(page) = &self.page {
+                page.set_background(cx.theme().background, cx);
+            }
+        }
+        let find_open = self.session.borrow().find().open;
+        let chrome = self.render_chrome(window, cx);
+        let find_bar = find_open.then(|| self.render_find_bar(cx)).flatten();
+        let floating_find_bar = find_open.then(|| self.floating_find_bar(cx)).flatten();
+        let body = self.render_body(cx);
+        v_flex()
+            .id("preview-panel")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(cx.theme().background)
+            .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
+            .on_action(cx.listener(|this, _: &PageUndo, _, _| this.edit(Edit::Undo)))
+            .on_action(cx.listener(|this, _: &PageRedo, _, _| this.edit(Edit::Redo)))
+            .on_action(cx.listener(|this, _: &PageCut, _, _| this.edit(Edit::Cut)))
+            .on_action(cx.listener(|this, _: &PageCopy, _, _| this.edit(Edit::Copy)))
+            .on_action(cx.listener(|this, _: &PagePaste, _, _| this.edit(Edit::Paste)))
+            .on_action(cx.listener(|this, _: &PageSelectAll, _, _| this.edit(Edit::SelectAll)))
+            .child(chrome)
+            .children(find_bar)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .children(floating_find_bar),
+            )
+    }
+}
+
+/// `color` as CSS writes it.
+fn css(color: Hsla) -> String {
+    let rgba = Rgba::from(color);
+    format!(
+        "rgba({}, {}, {}, {:.3})",
+        (rgba.r * 255.).round(),
+        (rgba.g * 255.).round(),
+        (rgba.b * 255.).round(),
+        rgba.a
+    )
+}
+
+/// The servers the tab lists, in order, for the thread on screen.
+fn listed(
+    servers: &[DiscoveredLocalServer],
+    thread: Option<&ThreadId>,
+) -> Vec<DiscoveredLocalServer> {
+    listing::ordered(servers, thread)
+}
