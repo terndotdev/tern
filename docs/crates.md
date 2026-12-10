@@ -230,6 +230,49 @@ It also fails when more than one server crate is the app tier.
 
 A dev-dependency may also use another feature's logic crate for its `testing` fakes. An edge that breaks a rule would be listed in `scripts/layers-allowed.txt` (`from -> to`), and the check fails on a listed edge that no longer breaks one, so the list only shrinks. Each stage deleted the lines it fixed, and the file has been empty since stage 12. Keep it so: a new edge that breaks a rule is a design question, not a line to add.
 
+## Generics and dyn
+
+A generic is compiled in the crate that uses it, once for each set of types it is used with. A public generic in a lower crate is therefore compiled again in every crate above it that calls it, and an edit to its body re-runs code generation up to `crates/server` and `crates/app`. Code behind `dyn` is compiled once, in its own crate, so an edit to it rebuilds only that crate and relinks the ones above. So:
+
+- **Traits that cross a crate boundary are object-safe and used as `dyn`**, or are an enum when the set of kinds is closed. Generics over such traits stay inside one crate. The server's provider traits work this way: `ProviderAdapter`, `SessionRuntime` and `McpSessions` in `tern-server-provider`, and `Handler` in `tern-server-bridge`, are held as `Arc<dyn …>` and return boxed futures.
+- **A public generic function is a thin wrapper around a non-generic one.** The generic part only converts its arguments; the work happens in a private function that is compiled once:
+
+	```rust
+	pub fn open<P: AsRef<Path>>(path: P) -> Result<Store> {
+		open_inner(path.as_ref())
+	}
+
+	fn open_inner(path: &Path) -> Result<Store> {
+		// The real work, compiled once in this crate.
+	}
+	```
+
+	The same goes for a method that takes a closure, such as a transaction that runs `impl FnOnce(&Transaction) -> T`: keep what comes before and after the closure (locks, pools, commit) in non-generic functions, so only the call of the closure is compiled per caller. `impl Into<String>` and similar arguments that are converted on the first line are already thin.
+- **Async traits at a boundary return `Pin<Box<dyn Future<Output = T> + Send + '_>>`** (`futures_util::future::BoxFuture`), not `impl Future` or `async fn`, so they stay object-safe and their state machines are compiled in the crate that implements them. A plain `pub async fn` is not compiled once either: its state machine, and those of the private async functions it awaits, are compiled in each crate that awaits or spawns it, even when none has type parameters, so a large one is compiled again in `tern-server`. A large async function that a lower crate exposes, or that one layer hands to the next, is a thin wrapper that boxes it there:
+
+	```rust
+	pub fn run(&self, input: Input) -> BoxFuture<'_, Result<Output, Error>> {
+		Box::pin(self.run_inner(input))
+	}
+
+	async fn run_inner(&self, input: Input) -> Result<Output, Error> {
+		// The state machine is compiled once, in this crate.
+	}
+	```
+- **Generic inside a crate is fine.** Private generics, generics whose every caller is in the same crate, and small helpers such as `pick<T>` cost nothing across a boundary. The rule is about public items that other crates instantiate.
+
+### Checking it with `llvm-lines`
+
+`scripts/llvm-lines.sh` runs [`cargo llvm-lines`](https://github.com/dtolnay/cargo-llvm-lines) on the composition roots (`tern`, `tern-server`) and the largest crates, and prints the functions that produce the most LLVM IR in each, with how many copies of each were compiled, and then the share of the lines by the crate that defines each function. Another tern crate's share is code that crate hands up, its public generics and the async functions others await, and is compiled again whenever that crate changes. A lower crate's function that shows up near the top of a crate above it, or a large share for a lower tern crate, is the one to turn into a thin wrapper or `dyn`. Run it by hand before and after a big refactor and compare; CI does not run it. Install the tool once with `cargo install cargo-llvm-lines --locked`; the script says so when it is missing. `scripts/llvm-lines.sh tern-server-store` (or `<package>:lib`, `<package>:bin=<name>`) looks at other crates, `-n <count>` prints more or fewer functions, and `-s copies` sorts by copies, which brings generics that many callers instantiate to the top. Rust names symbols with the v0 scheme, which keeps each copy's type arguments in its name, so `cargo llvm-lines` alone lists every copy on a line of its own; the script drops the type arguments and crate hashes and adds the copies of each function together.
+
+### First pass (2026-12-10)
+
+`main` at 4fac74f5, dev profile. The full report is on #467.
+
+- **Provider traits** already follow the rule: `ProviderAdapter`, `SessionRuntime`, `McpSessions` and `ContinuationGuard` in `tern-server-provider`, `Handler` in `tern-server-bridge`, and `Providers` in `tern-server-threads` are used as `dyn`, and the futures they return are boxed.
+- **Public generics in hub crates** that other crates instantiate: `tern-core`'s `Connection::call` and `subscribe`, called mostly from `tern-backend`; `tern-backend`'s `Backend::call` and `subscribe`, called from the features and the app; `tern-server-store`'s `Database::snapshot`, `read` and `write` (199 calls in other server crates) and `Source::view`, which takes a closure and so is not object-safe; `tern-server-projection`'s `shell::stream::run` with its `Feed`, `Commits` and `Link` traits, which return `impl Future`; and `Transport::serve` in `tern-server-mcp`, `GitActions::run_stacked`, `open_pull` and `run_commit` in `tern-server-vcs`, and `LocalCodex::resolve` in `tern-server-codex`, which take the caller's progress or call closures.
+- **What the report shows.** In `tern-server`'s library (852,870 lines of IR), 15.5% is code from other tern server crates, nearly all of it the state machines of their non-generic `async fn`s: `tern-server-vcs` 38,264 lines (`GitActions`, `Stage::preview`, `Reads::resolve_pr`), `tern-server-devices` 23,975, `tern-server-agent-tools` 21,443 (`AgentTools::launch`, `device`, `pull_request`, `watch`), `tern-server-threads` 10,028 (`Threads::send`, `wait`), `tern-server-codex` 9,587 and `tern-server-store` 9,293 (`Settings::update`). `tern-server-threads` likewise compiles `tern-server-vcs`'s (4.3% of its lines). The generics above are small next to that: `shell::stream::run` 2,950 lines, the three `GitActions` methods 5,446, `Transport::serve` 1,663, `LocalCodex::resolve` 1,128 and `Database`'s three 3,431. Tokio's task harness is 198,168 lines (23%), compiled once for each type of future the server spawns. In the app (1,186,956 lines), other tern crates are 4.5%, mostly `tern-protocol`'s `Deserialize` impls compiled for `serde_json` and the views that are generic over the workspace; GPUI's `update_entity` and `listener` and `async_task` are most of the rest, once per closure and future the app hands them.
+
 ## The server's crates
 
 `tern-server` was one crate of about 76,000 lines in about 150 files. Threads that edited its modules at once met in rebase conflicts (a combined merge of 15d with 10j panicked), and every change, however small, rebuilt and re-checked the whole crate. On 2026-12-05 it was split into fourteen crates, as the app had been, in six stacked PRs that each moved code without changing behavior (#292 to #297, planned in #291).
