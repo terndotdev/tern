@@ -423,10 +423,16 @@ impl TargetFiles {
         ];
         let mut bound = args.clone();
         if let Some(id) = &binding.agent_device_id {
+            // agent-device names a simulator by its UDID and an Android device by its serial,
+            // and refuses a bound session whose device is named the other way.
+            let selector = match self.platform {
+                crate::DevicePlatform::Ios => "--udid",
+                crate::DevicePlatform::Android => "--serial",
+            };
             bound.extend([
                 "--platform".into(),
                 super::cloud::platform_name(self.platform).into(),
-                "--udid".into(),
+                selector.into(),
                 id.into(),
             ]);
         }
@@ -531,7 +537,9 @@ mod tests {
         );
         let script = target.launcher.with_file_name("agent-device-launcher.mjs");
         let source = std::fs::read_to_string(&script).unwrap();
-        assert!(source.contains("emulator-5554"));
+        assert!(
+            bound_args(&source).ends_with(r#""--platform","android","--serial","emulator-5554"]"#)
+        );
         assert!(!source.contains("fake-private-token"));
         assert_eq!(
             std::fs::metadata(&target.launcher)
@@ -560,5 +568,53 @@ printf '%s\n' "$0" "$@"
             args.lines().collect::<Vec<_>>(),
             [script.to_str().unwrap(), "argument with spaces"]
         );
+    }
+
+    /// The launcher's own `const bound = [...]` line, apart from the flags the script refuses.
+    fn bound_args(source: &str) -> &str {
+        source
+            .lines()
+            .find_map(|line| line.strip_prefix("const bound = "))
+            .unwrap()
+            .trim_end_matches(';')
+    }
+
+    /// agent-device refused every command on an Android launcher that named its emulator with
+    /// `--udid`, the simulator flag.
+    #[test]
+    fn a_launcher_names_its_device_the_way_its_platform_does() {
+        let temp = tempfile::tempdir().unwrap();
+        for (platform, id, expected) in [
+            (
+                crate::DevicePlatform::Android,
+                "emulator-5554",
+                r#""--platform","android","--serial","emulator-5554"]"#,
+            ),
+            (
+                crate::DevicePlatform::Ios,
+                "SIM-1",
+                r#""--platform","ios","--udid","SIM-1"]"#,
+            ),
+        ] {
+            let claim = Session {
+                thread_id: "thread".into(),
+                host_id: "local".into(),
+                device_id: id.into(),
+                platform,
+                opened_at: String::new(),
+            };
+            let endpoint =
+                Endpoint::new("http://127.0.0.1:5000", "fake-private-token", false).unwrap();
+            let target = TargetFiles::new(temp.path(), &claim)
+                .write(
+                    Path::new("/bin/sh"),
+                    Path::new("/fake/agent-device.mjs"),
+                    Binding::host(endpoint, id.into()),
+                )
+                .unwrap();
+            let script = target.launcher.with_file_name("agent-device-launcher.mjs");
+            let source = std::fs::read_to_string(script).unwrap();
+            assert!(bound_args(&source).ends_with(expected), "{source}");
+        }
     }
 }
