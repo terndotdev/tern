@@ -15,16 +15,20 @@
 //! - [`status`]: the status between checks, as sessions and checks change it.
 //! - [`probe`]: what a check reads without a session, and the versions this server refuses.
 //! - [`installation`]: the executable a managed instance runs.
+//! - [`keychain`]: the user's sign-in in the macOS login Keychain.
 //! - [`catalog`]: the model list a throwaway session reads.
 //! - [`sessions`]: the spawn and version check the ACP adapter asks for, under leases.
+//! - [`signin`]: a managed instance's sign-in and sign-out.
 //! - [`usage`], [`limits`]: usage limits through `agy usage --json`.
 
 pub(crate) mod catalog;
 pub(crate) mod installation;
+mod keychain;
 pub(crate) mod limits;
 pub(crate) mod probe;
 pub(crate) mod sessions;
 pub(crate) mod settings;
+pub(crate) mod signin;
 pub(crate) mod status;
 pub(crate) mod usage;
 
@@ -40,13 +44,16 @@ use tern_server_acp::antigravity::host::AntigravityHost;
 use tern_server_acp::antigravity::native::runtime_temp::retire_runtime_temp_dirs;
 use tern_server_acp::antigravity::profile::BrowserHelper;
 
-use crate::auth::AuthFlow;
+use crate::auth::{AuthFlow, Binding};
 use crate::driver::{CreateInput, Driver, Host, Instance, Metadata};
 use crate::snapshot::{Check, ManagedSnapshot, UsageProbe};
 use installation::Installation;
-use probe::{KeychainReader, LocalAuth, Rejections, Update};
+use probe::{LocalAuth, Rejections, Update};
 use settings::{Mode, Settings};
 use status::{Probe, Status};
+
+pub use keychain::login_keychain;
+pub use probe::KeychainReader;
 
 pub const DRIVER: &str = "antigravity";
 const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
@@ -177,9 +184,31 @@ impl Driver for AntigravityDriver {
                 input.host.clone(),
             );
             let _ = core.snapshot.set(Arc::downgrade(&snapshot));
+            // Only a managed profile signs in here; the user's own agy signs in in a terminal.
+            let auth = managed.then(|| {
+                let auth = &core.settings.auth;
+                let sign_in = signin::SignIn {
+                    core: Arc::downgrade(&core),
+                    method: auth.method.clone(),
+                    label: auth.label(),
+                    uses_browser: auth.uses_browser(),
+                };
+                let binding = Binding {
+                    owner: "provider".into(),
+                    key: format!("{DRIVER}:instance:{}", input.instance_id),
+                };
+                AuthFlow::new(&input.instance_id, binding, Arc::new(sign_in))
+            });
+            if let Some(auth) = &auth {
+                let _ = core.auth.set(Arc::downgrade(auth));
+            }
             lock(&shared.cores).insert(input.instance_id.clone(), Arc::downgrade(&core));
             limits::follow(&core, &snapshot);
-            Ok(Arc::new(AntigravityInstance { core, snapshot }) as Arc<dyn Instance>)
+            Ok(Arc::new(AntigravityInstance {
+                core,
+                snapshot,
+                auth,
+            }) as Arc<dyn Instance>)
         })
     }
 }
@@ -221,7 +250,11 @@ impl Core {
 
     /// `onSignedInElsewhere`: a session proved a sign-in, so a failed or cancelled sign-in no
     /// longer shows.
-    pub(crate) fn signed_in_elsewhere(&self) {}
+    pub(crate) fn signed_in_elsewhere(&self) {
+        if let Some(flow) = self.auth_flow() {
+            flow.signed_in_elsewhere();
+        }
+    }
 
     /// The profile agy keeps this instance's sessions in.
     pub(crate) fn profile_directory(&self) -> &Path {
@@ -584,6 +617,7 @@ impl Check for CoreCheck {
 pub struct AntigravityInstance {
     core: Arc<Core>,
     snapshot: Arc<ManagedSnapshot>,
+    auth: Option<Arc<AuthFlow>>,
 }
 
 impl AntigravityInstance {
@@ -616,7 +650,14 @@ impl Instance for AntigravityInstance {
         ))
     }
 
+    fn auth(&self) -> Option<Arc<AuthFlow>> {
+        self.auth.clone()
+    }
+
     fn close(&self) {
+        if let Some(auth) = &self.auth {
+            auth.close();
+        }
         for task in lock(&self.core.tasks).drain(..) {
             task.abort();
         }

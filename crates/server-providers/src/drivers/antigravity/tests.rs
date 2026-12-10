@@ -5,20 +5,35 @@ use serde_json::json;
 use tern_server_acp::antigravity::profile::BrowserHelper;
 
 use super::*;
+use crate::auth::flow::StopSessions;
 use crate::driver::UsageAccess;
 
-/// A stand-in for the user's `agy`: its version, its usage, and an ACP agent with two models.
+/// A stand-in for `agy`: its version, its usage, the code sign-in of `acp --login`, and an ACP
+/// agent with two models that needs the sign-in and can forget it.
 const FAKE_AGY: &str = r#"#!/usr/bin/env python3
-import json, sys
-if sys.argv[1:] == ["--version"]:
+import json, os, sys
+args = sys.argv[1:]
+home = os.environ.get("GEMINI_HOME") or os.path.join(os.environ["HOME"], ".gemini")
+token = os.path.join(home, "antigravity-cli", "antigravity-oauth-token")
+if args == ["--version"]:
     print("1.5.12 (fake)")
     sys.exit(0)
-if sys.argv[1:] == ["usage", "--json"]:
+if args == ["usage", "--json"]:
     print(json.dumps({"groups": [{"name": "Gemini Models", "buckets": [
         {"id": "gemini_5h", "window": "5 hours", "remaining_fraction": 0.5}]}]}))
     sys.exit(0)
-if sys.argv[1:] != ["acp"]:
+if args[:1] != ["acp"]:
     sys.exit(2)
+if "--login" in args:
+    print("Open this link to sign in:", flush=True)
+    print("https://accounts.google.com/o/oauth2/auth?client_id=x&redirect_uri="
+          "https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=s1", flush=True)
+    if sys.stdin.readline().strip() != "4/the-code":
+        sys.exit(1)
+    os.makedirs(os.path.dirname(token), exist_ok=True)
+    with open(token, "w") as file:
+        file.write(json.dumps({"token": {"refresh_token": "r"}, "id_token_email": "me@example.com"}))
+    sys.exit(0)
 model = "flash"
 def config():
     return [{"id": "model", "name": "Model", "category": "model", "type": "select",
@@ -31,9 +46,16 @@ for line in sys.stdin:
         continue
     method = message["method"]
     result = {}
+    if method in ("authenticate", "session/new") and not os.path.exists(token):
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": message["id"],
+            "error": {"code": -32000, "message": "Authentication required"}}) + "\n")
+        sys.stdout.flush()
+        continue
     if method == "initialize":
         result = {"protocolVersion": 1, "agentInfo": {"name": "agy", "version": "1.5.12"},
-                  "agentCapabilities": {"loadSession": True}}
+                  "agentCapabilities": {"loadSession": True, "auth": {"logout": True}}}
+    elif method == "logout":
+        os.remove(token)
     elif method == "session/new":
         result = {"sessionId": "6f1c2a52-8a1e-4d7a-9c2b-1d2e3f4a5b6c", "configOptions": config(),
                   "modes": {"currentModeId": "default",
@@ -45,24 +67,72 @@ for line in sys.stdin:
     sys.stdout.flush()
 "#;
 
+/// What tern-server's browser helper prints, which the profile's preflight checks.
+const FAKE_HELPER: &str = "#!/bin/sh\nprintf '__T3_ANTIGRAVITY_AUTH_URL__\"%s\"\\n' \"$1\" >&2\n";
+
 fn write_executable(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn driver(host: &Host) -> Arc<AntigravityDriver> {
-    AntigravityDriver::new(
-        host,
-        Options {
-            browser_helper: BrowserHelper {
-                program: "/bin/true".into(),
-                args: Vec::new(),
+/// A scratch folder with a fake `agy` and browser helper, and a host on it.
+struct Fixture {
+    dir: tempfile::TempDir,
+    host: Arc<Host>,
+    driver: Arc<AntigravityDriver>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let host = crate::testing::host(dir.path(), &json!({}));
+        write_executable(&dir.path().join("bin/agy"), FAKE_AGY);
+        let helper = dir.path().join("helper/browser");
+        write_executable(&helper, FAKE_HELPER);
+        let driver = AntigravityDriver::new(
+            &host,
+            Options {
+                browser_helper: BrowserHelper {
+                    program: helper,
+                    args: Vec::new(),
+                },
+                keychain: None,
+                client_version: "0.1.13".into(),
             },
-            keychain: None,
-            client_version: "0.1.13".into(),
-        },
-    )
+        );
+        Self { dir, host, driver }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    fn agy(&self) -> PathBuf {
+        self.dir.path().join("bin/agy")
+    }
+
+    async fn instance(&self, config: Value) -> Arc<dyn Instance> {
+        let path = format!("{}:/usr/bin:/bin", self.dir.path().join("bin").display());
+        let variable = |name: &str, value: &str| json!({ "name": name, "value": value });
+        self.driver
+            .create(CreateInput {
+                instance_id: "antigravity".into(),
+                display_name: None,
+                accent_color: None,
+                environment: json!([
+                    variable("PATH", &path),
+                    variable("HOME", &self.home().display().to_string()),
+                    variable("TERN_KEYCHAIN", "off"),
+                ]),
+                enabled: true,
+                usage_access: UsageAccess::new(true),
+                config,
+                host: self.host.clone(),
+            })
+            .await
+            .unwrap()
+    }
 }
 
 async fn until(snapshot: &ManagedSnapshot, ready: impl Fn(&Value) -> bool) -> Value {
@@ -80,46 +150,47 @@ async fn until(snapshot: &ManagedSnapshot, ready: impl Fn(&Value) -> bool) -> Va
     .unwrap_or_else(|_| panic!("the snapshot never got there: {}", snapshot.get()))
 }
 
+async fn until_phase(flow: &AuthFlow, phase: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let current = flow.current();
+            if current["phase"] == phase {
+                return current;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the sign-in never got to {phase}: {}", flow.current()))
+}
+
+fn model_slugs(snapshot: &Value) -> Vec<String> {
+    snapshot["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|model| model["slug"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
 #[tokio::test]
 async fn an_instance_without_settings_runs_the_users_agy_and_lists_its_models_and_limits() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = crate::testing::host(dir.path(), &json!({}));
-    let bin = dir.path().join("bin");
-    write_executable(&bin.join("agy"), FAKE_AGY);
-    let home = dir.path().join("home");
-    let token = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
+    let fixture = Fixture::new();
+    let token = fixture
+        .home()
+        .join(".gemini/antigravity-cli/antigravity-oauth-token");
     std::fs::create_dir_all(token.parent().unwrap()).unwrap();
     std::fs::write(
         &token,
         r#"{"token":{"refresh_token":"r"},"id_token_email":"me@example.com"}"#,
     )
     .unwrap();
-    let path = format!("{}:/usr/bin:/bin", bin.display());
-    let variable = |name: &str, value: &str| json!({ "name": name, "value": value });
-    let instance = driver(&host)
-        .create(CreateInput {
-            instance_id: "antigravity".into(),
-            display_name: None,
-            accent_color: None,
-            environment: json!([
-                variable("PATH", &path),
-                variable("HOME", &home.display().to_string()),
-                variable("TERN_KEYCHAIN", "off"),
-            ]),
-            enabled: true,
-            usage_access: UsageAccess::new(true),
-            config: json!({ "setupMode": "existing" }),
-            host: host.clone(),
-        })
-        .await
-        .unwrap();
+    let instance = fixture.instance(json!({ "setupMode": "existing" })).await;
+    assert!(instance.auth().is_none(), "the user signs in in a terminal");
     let snapshot = instance.snapshot().clone();
     snapshot.start();
     let loaded = until(&snapshot, |current| {
-        current["models"]
-            .as_array()
-            .is_some_and(|models| !models.is_empty())
-            && current["usageLimits"]["windows"].is_array()
+        !model_slugs(current).is_empty() && current["usageLimits"]["windows"].is_array()
     })
     .await;
     assert_eq!(loaded["status"], "ready");
@@ -127,13 +198,7 @@ async fn an_instance_without_settings_runs_the_users_agy_and_lists_its_models_an
     assert_eq!(loaded["auth"]["status"], "authenticated");
     assert_eq!(loaded["auth"]["email"], "me@example.com");
     assert_eq!(loaded["setup"]["canAuthenticate"], false);
-    let slugs: Vec<_> = loaded["models"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|model| model["slug"].as_str().unwrap_or_default().to_owned())
-        .collect();
-    assert!(slugs.contains(&"flash".to_owned()) && slugs.contains(&"pro".to_owned()));
+    assert_eq!(model_slugs(&loaded), ["flash", "pro"]);
     assert_eq!(loaded["usageLimits"]["windows"][0]["usedPercent"], 50);
     // Signing out in a terminal shows at the next check.
     std::fs::remove_file(&token).unwrap();
@@ -161,41 +226,28 @@ fn running(pid: &str) -> bool {
 
 #[tokio::test]
 async fn a_throwaway_agent_whose_work_is_dropped_is_still_stopped() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = crate::testing::host(dir.path(), &json!({}));
-    let bin = dir.path().join("bin");
+    let fixture = Fixture::new();
+    let bin = fixture.agy().parent().unwrap().to_owned();
     write_executable(&bin.join("agy-acp"), FAKE_AGY);
     // The agent writes its process id, then becomes the fake agy.
     write_executable(
-        &bin.join("agy"),
+        &fixture.agy(),
         "#!/bin/sh\necho $$ > \"$HOME/agy.pid\"\nexec \"$(dirname \"$0\")/agy-acp\" \"$@\"\n",
     );
-    let home = dir.path().join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let path = format!("{}:/usr/bin:/bin", bin.display());
-    let variable = |name: &str, value: &str| json!({ "name": name, "value": value });
-    let driver = driver(&host);
-    let instance = driver
-        .create(CreateInput {
-            instance_id: "antigravity".into(),
-            display_name: None,
-            accent_color: None,
-            environment: json!([
-                variable("PATH", &path),
-                variable("HOME", &home.display().to_string()),
-                variable("TERN_KEYCHAIN", "off"),
-            ]),
-            enabled: true,
-            usage_access: UsageAccess::new(true),
-            config: json!({ "setupMode": "existing" }),
-            host: host.clone(),
-        })
-        .await
-        .unwrap();
-    let core = driver.shared.core("antigravity").unwrap();
-    let mut disposable = catalog::disposable(&core).await.unwrap();
+    let token = fixture
+        .home()
+        .join(".gemini/antigravity-cli/antigravity-oauth-token");
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    std::fs::write(
+        &token,
+        r#"{"token":{"refresh_token":"r"},"id_token_email":"me@example.com"}"#,
+    )
+    .unwrap();
+    let instance = fixture.instance(json!({ "setupMode": "existing" })).await;
+    let core = fixture.driver.shared.core("antigravity").unwrap();
+    let mut disposable = catalog::disposable(&core, None).await.unwrap();
     disposable.start().await.unwrap();
-    let pid = std::fs::read_to_string(home.join("agy.pid")).unwrap();
+    let pid = std::fs::read_to_string(fixture.home().join("agy.pid")).unwrap();
     let pid = pid.trim();
     assert!(running(pid));
     // Work that timed out or was stopped drops its runtime without closing it.
@@ -208,4 +260,60 @@ async fn a_throwaway_agent_whose_work_is_dropped_is_still_stopped() {
     .await
     .expect("the dropped agent kept running");
     instance.close();
+}
+
+#[tokio::test]
+async fn a_managed_google_sign_in_takes_the_pasted_code_and_a_sign_out_forgets_it() {
+    let fixture = Fixture::new();
+    let agy = fixture.agy().display().to_string();
+    let instance = fixture.instance(json!({ "binaryPath": agy })).await;
+    let snapshot = instance.snapshot().clone();
+    let flow = instance.auth().expect("a managed profile signs in here");
+    let no_sessions = || -> StopSessions { Box::pin(async { Ok(()) }) };
+    let started = flow.start("me", no_sessions(), None).await.unwrap();
+    assert_eq!(started["message"], "Starting Google sign-in.");
+    let waiting = until_phase(&flow, "waiting").await;
+    let id = waiting["flowId"].as_str().unwrap().to_owned();
+    assert_eq!(waiting["interaction"]["type"], "credentials");
+    assert!(
+        waiting["authorizationUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://accounts.google.com/o/oauth2/auth?")
+    );
+    assert_eq!(
+        waiting["message"],
+        "Open the Google sign-in link, then paste the code from the Antigravity page here."
+    );
+    let answer = |code: &str| {
+        json!({ "flowId": id, "interactionId": id,
+                "response": { "type": "credentials", "values": { "code": code } } })
+    };
+    let refused = flow.respond("me", &answer("not a code")).await.unwrap_err();
+    assert_eq!(
+        refused.detail,
+        "Paste the code from the Antigravity page, or that page's full URL."
+    );
+    flow.respond("me", &answer(" 4/the-code ")).await.unwrap();
+    let done = until_phase(&flow, "succeeded").await;
+    assert_eq!(done["message"], "Signed in with Google.");
+    let signed_in = snapshot.get();
+    assert_eq!(signed_in["auth"]["status"], "authenticated");
+    assert_eq!(model_slugs(&signed_in), ["flash", "pro"]);
+    let profile = instance
+        .as_any()
+        .downcast_ref::<AntigravityInstance>()
+        .unwrap()
+        .profile_directory();
+    let token = profile.join("antigravity-cli/antigravity-oauth-token");
+    assert!(token.exists());
+    let signed_out = flow.logout(no_sessions()).await.unwrap();
+    assert_eq!(signed_out["phase"], "idle");
+    assert_eq!(signed_out["message"], "Signed out of Google.");
+    assert!(!token.exists());
+    let after = snapshot.get();
+    assert_eq!(after["auth"]["status"], "unauthenticated");
+    assert_eq!(after["models"], json!([]));
+    instance.close();
+    snapshot.close();
 }
