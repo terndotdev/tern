@@ -36,6 +36,9 @@ struct State {
     start_failures: Vec<SdkError>,
     history: Vec<(HistoryCall, HistoryTarget)>,
     history_answers: Vec<Result<Value, SdkError>>,
+    /// Prompts are taken but not answered yet, as when Node is slow to answer the send while
+    /// Claude already replies.
+    inputs_held: bool,
 }
 
 /// The scripted SDK. Clones share it.
@@ -67,6 +70,17 @@ impl FakeSdk {
     /// Answers the next history call with `answer`.
     pub fn answer_history(&self, answer: Result<Value, SdkError>) {
         self.state().history_answers.push(answer);
+    }
+
+    /// Takes prompts from now on without answering them until [`Self::answer_inputs`].
+    pub fn hold_inputs(&self) {
+        self.state().inputs_held = true;
+    }
+
+    /// Answers the prompts held so far and every later one at once.
+    pub fn answer_inputs(&self) {
+        self.state().inputs_held = false;
+        self.changed.notify_waiters();
     }
 
     /// The history calls made so far.
@@ -195,7 +209,16 @@ impl FakeControl {
 impl QueryControl for FakeControl {
     fn input(&self, message: Value) -> SdkAnswer<()> {
         let recorded = self.record(Sent::Input(message));
-        Box::pin(async move { recorded })
+        let sdk = self.sdk.clone();
+        Box::pin(async move {
+            loop {
+                let changed = sdk.changed.notified();
+                if !sdk.state().inputs_held {
+                    return recorded;
+                }
+                changed.await;
+            }
+        })
     }
 
     fn control(&self, control: Control) -> SdkAnswer {
