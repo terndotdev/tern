@@ -13,17 +13,13 @@ const LEFTOVERS_WARNING: &str = "Could not remove leftover Antigravity runtime t
 
 /// The retired runtimes the sweep found, to delete later.
 #[derive(Debug, Default)]
-pub(crate) struct RetiredRuntimes {
+pub struct RetiredRuntimes {
     paths: Vec<PathBuf>,
 }
 
 impl RetiredRuntimes {
     /// Deletes them, warning for any that stays.
-    #[allow(
-        dead_code,
-        reason = "Antigravity's driver deletes retired runtimes off its startup"
-    )]
-    pub(crate) fn remove(self) {
+    pub fn remove(self) {
         for path in self.paths {
             if remove_force(&path).is_err() {
                 tracing::warn!("{LEFTOVERS_WARNING}");
@@ -61,11 +57,7 @@ fn make_temp_dir(parent: &Path, prefix: &str) -> io::Result<PathBuf> {
 /// `retireAntigravityRuntimeTempDirs`: moves the runtime temp folder aside as
 /// `<name>.old-*/runtime` and returns every retired runtime beside it, this one and older ones,
 /// to delete later. A folder that cannot be moved, such as on a full disk, is deleted at once.
-#[allow(
-    dead_code,
-    reason = "Antigravity's driver sweeps its runtime before a session starts"
-)]
-pub(crate) fn retire_runtime_temp_dirs(temp_directory: &Path) -> RetiredRuntimes {
+pub fn retire_runtime_temp_dirs(temp_directory: &Path) -> RetiredRuntimes {
     retire_with(temp_directory, make_temp_dir)
 }
 

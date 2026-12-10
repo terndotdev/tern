@@ -16,11 +16,15 @@ tier = "feature"
 testing = []
 
 [dependencies]
+base64.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
 regex = "1"
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11"
+tempfile = "3"
+tern-server-acp.workspace = true
 tern-server-bridge.workspace = true
 tern-server-codex.workspace = true
 tern-server-provider.workspace = true
