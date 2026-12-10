@@ -24,6 +24,7 @@ use tern_explorer::remembered::Remembered;
 use tern_explorer::tree::{self, FileTree, Key, Listing, Row, RowKind, Step, Ticket};
 use tern_l10n::Locale;
 use tern_protocol::project::{ListEntriesResult, SearchEntriesInput, SearchEntriesResult};
+use tern_ui::banner::{self, Banner, Tone};
 use tern_ui::look::{self, Lucide};
 use tern_ui::text;
 
@@ -90,6 +91,9 @@ pub struct FilesPanel {
     mutation: Option<String>,
     /// Whether the pointer is over the rows, which shows the indent guides.
     hovered: bool,
+    /// The failure the user put away, which stays away until another
+    /// comes or they try again.
+    error_hidden: Option<String>,
     /// Where the tab is, once a file opened in it or the crumbs moved it.
     location: Option<Location>,
     /// What the first crumb says: the project's name.
@@ -131,6 +135,7 @@ impl FilesPanel {
             browser: false,
             mutation: None,
             hovered: false,
+            error_hidden: None,
             location: None,
             root_name: String::new(),
             explorer_open: true,
@@ -531,8 +536,9 @@ impl FilesPanel {
             .children(expand)
     }
 
-    /// The lines under the header: what went wrong, that the search has
-    /// more, that files are loading, or that nothing matched.
+    /// The lines under the header: that the search has more, that files are
+    /// loading, or that nothing matched. What went wrong lies over them, in
+    /// [`Self::render_error`].
     fn render_status(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (theme, t) = (cx.theme(), t(cx));
         let Some(tree) = &self.tree else {
@@ -541,20 +547,6 @@ impl FilesPanel {
         let line =
             |text: String, color: Hsla| div().px_3().py_1().text_xs().text_color(color).child(text);
         let mut lines = Vec::new();
-        if let Some(error) = tree.error().or(tree.search_error()) {
-            lines.push(
-                div()
-                    .id("files-error")
-                    .p_4()
-                    .text_xs()
-                    .line_height(relative(1.625))
-                    .text_color(theme.danger)
-                    .cursor_pointer()
-                    .child((t.retry)(error))
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
-                    .into_any_element(),
-            );
-        }
         if tree.search_truncated() {
             lines.push(line(t.more_matches.into(), theme.muted_foreground).into_any_element());
         }
@@ -572,6 +564,34 @@ impl FilesPanel {
             lines.push(line(t.folder_empty.into(), theme.muted_foreground).into_any_element());
         }
         lines
+    }
+
+    /// Why a folder or the search could not be read, over the top of the
+    /// rows, so they stay where they are when it comes and goes. Clicking
+    /// it tries again.
+    fn render_error(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let tree = self.tree.as_ref()?;
+        let error = tree.error().or(tree.search_error())?.to_owned();
+        if self.error_hidden.as_deref() == Some(error.as_str()) {
+            return None;
+        }
+        let t = t(cx);
+        Some(
+            banner::layer().child(
+                Banner::new("files-error", Tone::Danger, (t.retry)(&error))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.error_hidden = None;
+                        this.refresh(cx);
+                    }))
+                    .on_dismiss(
+                        t.dismiss,
+                        cx.listener(move |this, _, _, cx| {
+                            this.error_hidden = Some(error.clone());
+                            cx.notify();
+                        }),
+                    ),
+            ),
+        )
     }
 
     fn render_rows(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -853,21 +873,27 @@ impl Render for FilesPanel {
         }
         let no_matches =
             self.tree.as_ref().is_some_and(FileTree::searching) && self.rows.is_empty();
-        root.child(self.render_header(cx))
-            .children(self.render_status(cx))
-            .when(!no_matches, |this| {
-                this.child(
-                    div()
-                        .id("files-rows-area")
-                        .flex_1()
-                        .min_h_0()
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            this.hovered = *hovered;
-                            cx.notify();
-                        }))
-                        .child(self.render_rows(cx)),
-                )
-            })
+        root.child(self.render_header(cx)).child(
+            v_flex()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .children(self.render_status(cx))
+                .when(!no_matches, |this| {
+                    this.child(
+                        div()
+                            .id("files-rows-area")
+                            .flex_1()
+                            .min_h_0()
+                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                this.hovered = *hovered;
+                                cx.notify();
+                            }))
+                            .child(self.render_rows(cx)),
+                    )
+                })
+                .children(self.render_error(cx)),
+        )
     }
 }
 
