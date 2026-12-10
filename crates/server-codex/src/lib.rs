@@ -4,7 +4,8 @@
 mod account;
 mod adapter;
 pub use adapter::{
-    CodexAdapter, CodexHost, ExistingSpawn, ManagedSpawn, PrepareManaged, ReleaseManaged,
+    CodexAdapter, CodexHost, Compatibility, ExistingSpawn, ManagedSpawn, PrepareExisting,
+    PrepareManaged, ReleaseManaged,
 };
 mod client;
 pub mod installation;

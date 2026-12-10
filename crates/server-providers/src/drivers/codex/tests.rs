@@ -1,0 +1,279 @@
+//! The Codex driver against a fake `codex` (a shell script that answers the app-server's
+//! requests from JSON files beside it). Nothing here reads the real `~/.codex`, runs a real
+//! Codex or reaches OpenAI.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::driver::UsageAccess;
+
+const FAKE_CODEX: &str = r#"#!/bin/sh
+dir="$(dirname "$0")"
+case "$1" in
+  --version) echo "codex-cli 0.166.0"; exit 0 ;;
+  app-server)
+    if [ "$2" = "--help" ]; then exit 0; fi
+    printf '%s\n' "$@" > "$dir/args.log"
+    env > "$dir/env.log"
+    while IFS= read -r line; do
+      id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+      [ -z "$id" ] && continue
+      method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+      file="$dir/$(printf '%s' "$method" | tr '/' '_').json"
+      if [ "$method" = initialize ]; then
+        printf '{"id":%s,"result":{"userAgent":"codex_cli_rs/0.166.0 (fake)","codexHome":"%s"}}\n' "$id" "$CODEX_HOME"
+      elif [ -f "$file" ]; then
+        printf '{"id":%s,"result":%s}\n' "$id" "$(cat "$file")"
+      else
+        printf '{"id":%s,"error":{"code":-32601,"message":"no %s"}}\n' "$id" "$method"
+      fi
+    done
+    exit 0 ;;
+esac
+exit 1
+"#;
+
+struct Fixture {
+    _scratch: tempfile::TempDir,
+    root: PathBuf,
+    /// The folder of the fake `codex`, and of the answers it reads.
+    bin: PathBuf,
+    host: Arc<Host>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(scratch.path()).unwrap();
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let codex = bin.join("codex");
+        std::fs::write(&codex, FAKE_CODEX).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let base = crate::testing::host(&root.join("base"), &json!({}));
+        let environment = HashMap::from([
+            (
+                "PATH".to_owned(),
+                format!("{}:/usr/bin:/bin", bin.display()),
+            ),
+            ("HOME".to_owned(), home.display().to_string()),
+        ]);
+        let host = Arc::new(Host {
+            base_dir: base.base_dir.clone(),
+            state_dir: base.state_dir.clone(),
+            settings: base.settings.clone(),
+            background: base.background.clone(),
+            environment: Arc::new(move || environment.clone()),
+            server_version: "0.1.13".into(),
+            manifest: base.manifest.clone(),
+        });
+        Self {
+            _scratch: scratch,
+            root,
+            bin,
+            host,
+        }
+    }
+
+    /// What the fake answers `method` with.
+    fn answer(&self, method: &str, result: Value) {
+        let file = self.bin.join(format!("{}.json", method.replace('/', "_")));
+        std::fs::write(file, result.to_string()).unwrap();
+    }
+
+    fn driver(&self) -> Arc<CodexDriver> {
+        CodexDriver::new(Services {
+            cwd: self.root.clone(),
+        })
+    }
+
+    async fn create(&self, driver: &CodexDriver, id: &str, config: Value) -> Arc<dyn Instance> {
+        let input = CreateInput {
+            instance_id: id.into(),
+            display_name: None,
+            accent_color: None,
+            environment: json!([]),
+            enabled: true,
+            usage_access: UsageAccess::new(false),
+            config,
+            host: self.host.clone(),
+        };
+        match driver.create(input).await {
+            Ok(instance) => instance,
+            Err(error) => panic!("the instance was not built: {error}"),
+        }
+    }
+
+    fn log(&self, name: &str) -> String {
+        std::fs::read_to_string(self.bin.join(name)).unwrap_or_default()
+    }
+}
+
+fn signed_in(fixture: &Fixture) {
+    fixture.answer(
+        "account/read",
+        json!({ "account": { "type": "chatgpt", "email": "me@example.test", "planType": "plus" },
+                "requiresOpenaiAuth": true }),
+    );
+    fixture.answer(
+        "model/list",
+        json!({ "data": [{ "model": "gpt-6-astra", "displayName": "gpt-6-astra",
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{ "reasoningEffort": "medium" }],
+            "serviceTiers": [{ "id": "priority", "name": "Fast", "description": "" }] }] }),
+    );
+    fixture.answer("skills/list", json!({ "data": [] }));
+    fixture.answer("config/read", json!({ "config": {} }));
+    fixture.answer(
+        "account/rateLimits/read",
+        json!({ "rateLimits": { "planType": "pro", "primary": { "usedPercent": 12 } },
+                "accountId": "ws-1" }),
+    );
+}
+
+#[tokio::test]
+async fn an_existing_check_reads_the_login_its_models_and_usage() {
+    let fixture = Fixture::new();
+    signed_in(&fixture);
+    let home = fixture.root.join("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    // A catalog Codex refreshed after the probe started, so the check does not wait for one.
+    std::fs::write(
+        home.join("models_cache.json"),
+        json!({ "fetched_at": "2099-01-01T00:00:00Z" }).to_string(),
+    )
+    .unwrap();
+    let driver = fixture.driver();
+    let codex = fixture.bin.join("codex").display().to_string();
+    let instance = fixture
+        .create(
+            &driver,
+            "codex",
+            json!({ "binaryPath": codex, "homePath": home.display().to_string() }),
+        )
+        .await;
+    let pending = instance.snapshot().get();
+    assert_eq!(
+        pending["message"],
+        "Codex provider status has not been checked in this session yet."
+    );
+    let row = instance.snapshot().refresh().await;
+    assert_eq!(row["status"], "ready", "{row:#}");
+    assert_eq!(row["version"], "0.166.0");
+    assert_eq!(row["instanceId"], "codex");
+    assert_eq!(
+        row["continuation"]["groupKey"],
+        format!("codex:home:{}", home.display())
+    );
+    assert_eq!(
+        row["auth"],
+        json!({ "status": "authenticated", "type": "chatgpt",
+                "label": "ChatGPT Pro 200 Subscription", "email": "me@example.test",
+                "workspaceId": "ws-1" })
+    );
+    assert_eq!(row["models"][0]["isDefault"], true);
+    assert_eq!(row["usageLimits"]["windows"][0]["usedPercent"], 12);
+    let environment = fixture.log("env.log");
+    assert!(environment.contains("CODEX_INTERNAL_ORIGINATOR_OVERRIDE=tern"));
+    assert!(environment.contains("MISE_OFFLINE=1"));
+    assert!(environment.contains(&format!("CODEX_HOME={}", home.display())));
+    assert_eq!(
+        fixture.log("args.log"),
+        "app-server\n-c\nthread_unload_delay_secs=0\n"
+    );
+
+    // A usage read between checks takes the new reading on the warm app-server.
+    fixture.answer(
+        "account/rateLimits/read",
+        json!({ "rateLimits": { "planType": "pro", "primary": { "usedPercent": 40 } },
+                "accountId": "ws-1" }),
+    );
+    instance.snapshot().refresh_usage().await;
+    assert_eq!(
+        instance.snapshot().get()["usageLimits"]["windows"][0]["usedPercent"],
+        40
+    );
+    instance.close();
+}
+
+#[tokio::test]
+async fn an_existing_check_says_why_codex_cannot_be_used() {
+    let fixture = Fixture::new();
+    let driver = fixture.driver();
+    let missing = fixture
+        .create(
+            &driver,
+            "codex",
+            json!({ "binaryPath": fixture.root.join("nowhere").display().to_string() }),
+        )
+        .await;
+    let row = missing.snapshot().refresh().await;
+    assert_eq!(row["installed"], false);
+    assert!(
+        row["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("Make sure the configured executable exists and can be run.")
+    );
+
+    fixture.answer(
+        "account/read",
+        json!({ "account": null, "requiresOpenaiAuth": true }),
+    );
+    let home = fixture.root.join("signed-out");
+    let codex = fixture.bin.join("codex").display().to_string();
+    let signed_out = fixture
+        .create(
+            &driver,
+            "work",
+            json!({ "binaryPath": codex, "homePath": home.display().to_string() }),
+        )
+        .await;
+    let row = signed_out.snapshot().refresh().await;
+    assert_eq!(row["status"], "error");
+    assert_eq!(row["auth"], json!({ "status": "unauthenticated" }));
+    assert_eq!(
+        row["message"],
+        format!(
+            "Codex CLI is not authenticated. Run `codex login` with CODEX_HOME set to \"{}\" and try again.",
+            home.display()
+        )
+    );
+}
+
+#[test]
+fn a_sessions_reading_keeps_what_it_does_not_carry() {
+    let mut row = json!({
+        "auth": { "status": "authenticated", "type": "chatgpt", "email": "me@example.test",
+                  "label": "ChatGPT Plus Subscription", "workspaceId": "ws-1" },
+        "usageLimits": { "checkedAt": "a", "windows": [], "resetCredits": { "availableCount": 1 } },
+    });
+    let patch = json!({
+        "auth": { "status": "authenticated", "type": "chatgpt", "email": "me@example.test" },
+        "usageLimits": { "checkedAt": "b", "windows": [{ "id": "primary" }] },
+    });
+    assert!(apply_account_patch(&mut row, &patch));
+    assert_eq!(row["auth"]["label"], "ChatGPT Plus Subscription");
+    assert_eq!(row["usageLimits"]["resetCredits"]["availableCount"], 1);
+    assert!(!apply_account_patch(
+        &mut row,
+        &json!({ "auth": patch["auth"].clone() })
+    ));
+
+    let other = json!({ "auth": { "status": "authenticated", "type": "apiKey" } });
+    assert!(apply_account_patch(&mut row, &other));
+    assert_eq!(row["auth"], other["auth"]);
+
+    let mut managed = json!({ "auth": { "subscriptionSharing": true } });
+    assert!(!apply_account_patch(&mut managed, &patch));
+}
