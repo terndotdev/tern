@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use tern_server_acp::antigravity::auth::is_antigravity_sign_in_required_error;
+use tern_server_acp::antigravity::auth::{
+    AuthorizationUrlSink, is_antigravity_sign_in_required_error,
+};
 use tern_server_acp::antigravity::local::local_agy_environment;
 use tern_server_acp::antigravity::native::session_files::remove_session_files;
 use tern_server_acp::antigravity::setup::{NoClient, SetupLaunch, setup_runtime_options};
@@ -129,8 +131,12 @@ impl Drop for Disposable {
     }
 }
 
-/// `makeDisposableRuntime`: agy in a new temporary folder, managed or the user's own.
-pub(crate) async fn disposable(core: &Arc<Core>) -> Result<Disposable, Failure> {
+/// `makeDisposableRuntime`: agy in a new temporary folder, managed or the user's own. A sign-in
+/// gives a `sink` for the link agy prints.
+pub(crate) async fn disposable(
+    core: &Arc<Core>,
+    sink: Option<AuthorizationUrlSink>,
+) -> Result<Disposable, Failure> {
     let managed = core.managed();
     let prefix = if managed {
         "t3-antigravity-setup-"
@@ -177,7 +183,7 @@ pub(crate) async fn disposable(core: &Arc<Core>) -> Result<Disposable, Failure> 
         };
         (launch, None)
     };
-    let mut options = setup_runtime_options(launch);
+    let mut options = setup_runtime_options(launch, sink);
     if let Some(prepared) = &prepared {
         // `startCompatible`: the handshake's version, checked and remembered as a session's.
         let (check_core, executable, refusal) = (
@@ -316,7 +322,7 @@ pub(crate) async fn refresh_models(core: &Arc<Core>) -> Result<(), String> {
     let mut work = tokio::spawn({
         let core = core.clone();
         async move {
-            let mut disposable = disposable(&core).await?;
+            let mut disposable = disposable(&core, None).await?;
             let started = disposable.start().await;
             let result = match started {
                 Ok(started) => {
@@ -375,7 +381,7 @@ async fn refresh_local(core: &Arc<Core>, epoch: Option<u64>) -> Result<(), Strin
             return Ok(());
         }
         *lock(&core.local_auth) = auth;
-        let mut disposable = disposable(core).await?;
+        let mut disposable = disposable(core, None).await?;
         let started = disposable.start().await;
         if let Err(Failure::Acp(error)) = &started
             && is_antigravity_sign_in_required_error(error)

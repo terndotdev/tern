@@ -40,8 +40,44 @@ pub struct Binding {
     pub key: String,
 }
 
+/// What a flow says where a provider words it its own way.
+#[derive(Clone, Copy, Debug)]
+pub struct FlowTexts {
+    /// A new flow's first message.
+    pub starting: &'static str,
+    /// A start while another flow or a sign-out runs.
+    pub busy: &'static str,
+    pub succeeded: &'static str,
+    pub cancelled: &'static str,
+    /// An answer or a cancel for a flow past its time.
+    pub expired: &'static str,
+    /// A sign-out while another sign-out or a removal runs.
+    pub stopping: &'static str,
+    pub logout_failed: &'static str,
+}
+
+impl Default for FlowTexts {
+    fn default() -> Self {
+        Self {
+            starting: "Starting sign-in.",
+            busy: "Provider setup is already in progress.",
+            succeeded: "Sign-in complete.",
+            cancelled: "Sign-in cancelled.",
+            expired: NOT_ACTIVE,
+            stopping: "Provider setup is already stopping.",
+            logout_failed: "Could not sign out. Try again.",
+        }
+    }
+}
+
+const NOT_ACTIVE: &str = "This sign-in is no longer active in this client.";
+
 /// A driver's side of the sign-in.
 pub trait Authenticator: Send + Sync + 'static {
+    /// What the flow says, where the provider words it its own way.
+    fn texts(&self) -> FlowTexts {
+        FlowTexts::default()
+    }
     /// The sign-in methods the provider offers now (`ProviderAuthMethod[]`).
     fn methods(&self) -> BoxFuture<'static, Result<Vec<Value>, SetupError>>;
     /// The method a start without one uses, before the first listed.
@@ -136,15 +172,66 @@ impl FlowContext {
     /// Shows `interaction` (`ProviderAuthInteraction`) to the flow's owner; `respond` takes the
     /// answer to it.
     pub fn set_interaction(&self, interaction: Value, respond: Option<Respond>) {
-        self.show(interaction, respond, None);
+        let url = match interaction["type"].as_str() {
+            Some("browser" | "deviceCode") => interaction["url"].as_str().map(str::to_owned),
+            _ => None,
+        };
+        self.wait(
+            interaction,
+            url.as_deref(),
+            respond,
+            "Complete sign-in to continue.",
+        );
     }
 
     /// Shows a browser `interaction` that accepts a pasted redirect, which `complete` takes.
     pub fn set_browser_interaction(&self, interaction: Value, complete: Complete) {
-        self.show(interaction, None, Some(complete));
+        let url = interaction["url"].as_str().map(str::to_owned);
+        self.wait_for_redirect(
+            interaction,
+            url.as_deref(),
+            complete,
+            "Complete sign-in to continue.",
+        );
     }
 
-    fn show(&self, interaction: Value, respond: Option<Respond>, complete: Option<Complete>) {
+    /// Shows `interaction` with the page to sign in on and the provider's own `message`.
+    pub fn wait(
+        &self,
+        interaction: Value,
+        authorization_url: Option<&str>,
+        respond: Option<Respond>,
+        message: &str,
+    ) {
+        self.show(interaction, authorization_url, respond, None, message);
+    }
+
+    /// [`FlowContext::wait`] on a browser `interaction` that accepts a pasted redirect, which
+    /// `complete` takes.
+    pub fn wait_for_redirect(
+        &self,
+        interaction: Value,
+        authorization_url: Option<&str>,
+        complete: Complete,
+        message: &str,
+    ) {
+        self.show(
+            interaction,
+            authorization_url,
+            None,
+            Some(complete),
+            message,
+        );
+    }
+
+    fn show(
+        &self,
+        interaction: Value,
+        authorization_url: Option<&str>,
+        respond: Option<Respond>,
+        complete: Option<Complete>,
+        message: &str,
+    ) {
         let Some(flow) = self.flow.upgrade() else {
             return;
         };
@@ -158,24 +245,35 @@ impl FlowContext {
         };
         active.respond = respond;
         active.complete = complete;
-        let url = match interaction["type"].as_str() {
-            Some("browser" | "deviceCode") => interaction["url"].clone(),
-            _ => Value::Null,
-        };
         drop(inner);
         flow.publish_flow(
             &self.flow_id,
             json!({
                 "phase": "waiting",
                 "interaction": interaction,
-                "authorizationUrl": url,
-                "message": "Complete sign-in to continue.",
+                "authorizationUrl": authorization_url,
+                "message": message,
             }),
         );
     }
 
+    /// Replaces the message of a flow that has not shown anything to do yet.
+    pub fn starting_hint(&self, message: &str) {
+        let Some(flow) = self.flow.upgrade() else {
+            return;
+        };
+        if flow.current()["phase"] == "starting" {
+            flow.publish_flow(&self.flow_id, json!({ "message": message }));
+        }
+    }
+
     /// Says the sign-in is being checked; the person has nothing more to do.
     pub fn verifying(&self) {
+        self.verifying_with("Checking provider sign-in.");
+    }
+
+    /// [`Self::verifying`] in the provider's own words.
+    pub fn verifying_with(&self, message: &str) {
         let Some(flow) = self.flow.upgrade() else {
             return;
         };
@@ -193,7 +291,7 @@ impl FlowContext {
                 "phase": "verifying",
                 "interaction": null,
                 "authorizationUrl": null,
-                "message": "Checking provider sign-in.",
+                "message": message,
             }),
         );
     }
@@ -375,7 +473,7 @@ impl AuthFlow {
                     return Ok(self.current());
                 }
                 if inner.operation != Operation::Idle {
-                    return Err(self.error("start", "Provider setup is already in progress."));
+                    return Err(self.error("start", self.authenticator.texts().busy));
                 }
             }
             let id = uuid_v4();
@@ -384,7 +482,7 @@ impl AuthFlow {
             state["phase"] = json!("starting");
             state["flowId"] = json!(id);
             state["expiresAt"] = json!(iso(expires_at));
-            state["message"] = json!("Starting sign-in.");
+            state["message"] = json!(self.authenticator.texts().starting);
             {
                 let mut inner = lock(&self.inner);
                 inner.operation = Operation::Auth;
@@ -420,17 +518,33 @@ impl AuthFlow {
     /// The active flow of `owner` with `id`, unexpired.
     fn require_flow(&self, owner: &str, id: &str, operation: &str) -> Result<(), SetupError> {
         let inner = lock(&self.inner);
-        let live = inner.operation == Operation::Auth
-            && inner.active.as_ref().is_some_and(|active| {
-                active.owner == owner && active.id == id && now_millis() < active.expires_at
-            });
-        if live {
-            Ok(())
-        } else {
-            Err(self.error(
-                operation,
-                "This sign-in is no longer active in this client.",
-            ))
+        let active = inner
+            .active
+            .as_ref()
+            .filter(|_| inner.operation == Operation::Auth)
+            .filter(|active| active.owner == owner && active.id == id);
+        match active {
+            None => Err(self.error(operation, NOT_ACTIVE)),
+            Some(active) if now_millis() >= active.expires_at => {
+                Err(self.error(operation, self.authenticator.texts().expired))
+            }
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// `onSignedInElsewhere`: a sign-in proved outside a flow, so the failed or cancelled flow
+    /// shown last no longer describes it.
+    pub fn signed_in_elsewhere(&self) {
+        let idle = {
+            let inner = lock(&self.inner);
+            inner.operation == Operation::Idle && inner.active.is_none()
+        };
+        let ended = matches!(
+            self.current()["phase"].as_str(),
+            Some("failed" | "cancelled")
+        );
+        if idle && ended {
+            self.set_state(None, self.empty());
         }
     }
 
@@ -538,7 +652,7 @@ impl AuthFlow {
                         "interaction": null,
                         "authorizationUrl": null,
                         "expiresAt": null,
-                        "message": "Sign-in cancelled.",
+                        "message": self.authenticator.texts().cancelled,
                     }),
                 );
                 let mut inner = lock(&self.inner);
@@ -560,7 +674,7 @@ impl AuthFlow {
                 let _locked = self.lock.lock().await;
                 let mut inner = lock(&self.inner);
                 if !matches!(inner.operation, Operation::Idle | Operation::Auth) {
-                    return Err(self.error("logout", "Provider setup is already stopping."));
+                    return Err(self.error("logout", self.authenticator.texts().stopping));
                 }
                 inner.operation = Operation::Stopping;
                 inner.active.take()
@@ -587,7 +701,7 @@ impl AuthFlow {
                 }
                 Err(_) => {
                     state["phase"] = json!("failed");
-                    state["message"] = json!("Could not sign out. Try again.");
+                    state["message"] = json!(self.authenticator.texts().logout_failed);
                 }
             }
             let _locked = self.lock.lock().await;
@@ -703,7 +817,7 @@ impl AuthFlow {
             self.refresh_methods().await;
         }
         let message = match &result {
-            Ok(()) => "Sign-in complete.".to_owned(),
+            Ok(()) => self.authenticator.texts().succeeded.to_owned(),
             Err(error) => error.detail.clone(),
         };
         self.publish_flow(

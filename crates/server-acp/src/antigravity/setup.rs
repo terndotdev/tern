@@ -10,7 +10,9 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use super::auth::{antigravity_stderr_handler, antigravity_stdout_filter};
+use super::auth::{
+    AuthorizationUrlSink, antigravity_stderr_handler_to, antigravity_stdout_filter_to,
+};
 use super::{
     antigravity_runtime_options, antigravity_session_meta, antigravity_session_mode,
     normalize_antigravity_session_update,
@@ -32,8 +34,9 @@ pub struct SetupLaunch {
     pub client_version: String,
 }
 
-/// The options of a setup runtime: a sign-in link agy prints fails it as "sign in first".
-pub fn setup_runtime_options(launch: SetupLaunch) -> Options {
+/// The options of a setup runtime: a sign-in link agy prints goes to `sink`, or without one
+/// fails the runtime as "sign in first".
+pub fn setup_runtime_options(launch: SetupLaunch, sink: Option<AuthorizationUrlSink>) -> Options {
     let antigravity = antigravity_runtime_options(
         Some(&launch.auth_method),
         false,
@@ -59,8 +62,10 @@ pub fn setup_runtime_options(launch: SetupLaunch) -> Options {
     options.hooks.session_meta = Some(Arc::new(|initialize: &Value| {
         antigravity_session_meta(initialize, None)
     }));
-    options.hooks.stdout = Some(antigravity_stdout_filter());
-    options.hooks.on_stderr = Some(Arc::new(antigravity_stderr_handler));
+    options.hooks.stdout = Some(antigravity_stdout_filter_to(sink.clone()));
+    options.hooks.on_stderr = Some(Arc::new(move || {
+        antigravity_stderr_handler_to(sink.clone())
+    }));
     options.hooks.transform_session_update = Some(Arc::new(normalize_antigravity_session_update));
     options.hooks.session_mode = Some(Arc::new(antigravity_session_mode));
     options
