@@ -21,7 +21,7 @@ notify = "=9.0.0-rc.4"
 rayon = "1"
 regex = "1"
 rustix = { version = "1", features = ["fs", "process"] }
-serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+serde_json.workspace = true
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true

@@ -18,7 +18,7 @@ futures-util.workspace = true
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 percent-encoding = "2"
 regex = "1"
-serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+serde_json.workspace = true
 tempfile = "3"
 tern-server-assets.workspace = true
 tern-server-store.workspace = true

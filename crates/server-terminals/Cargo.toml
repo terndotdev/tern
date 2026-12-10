@@ -24,7 +24,7 @@ regex = "1"
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 rustls-pki-types = "1"
 serde.workspace = true
-serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+serde_json.workspace = true
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tempfile = "3"
 tern-server-store.workspace = true

@@ -19,7 +19,7 @@ icu_normalizer = { version = "2.4", default-features = false, features = ["compi
 jiff.workspace = true
 regex = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
-serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+serde_json.workspace = true
 tern-server-assets.workspace = true
 tern-server-bridge.workspace = true
 tern-server-mcp.workspace = true
