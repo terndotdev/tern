@@ -441,7 +441,7 @@ Upstream also folds `command_output.delta` events into live tails held in memory
 
 ### Terminals in own mode
 
-`terminal.{open,attach,observe,write,resize,clear,close}`, `subscribeTerminalMetadata`, `subscribeDiscoveredLocalServers`, `preview.stopLocalServer`, and project setup/settle scripts (`workspace.runScript`) run in Rust (`tern-server-terminals`, wired in `crates/server/src/own/socket.rs`, `own/mod.rs`, and `crates/server-threads/src/turns/mod.rs`), moved from the bridge in step 18d:
+`terminal.{open,attach,observe,write,resize,clear,close}`, `subscribeTerminalMetadata`, `subscribeDiscoveredLocalServers`, `preview.stopLocalServer`, and project setup/settle scripts (`workspace.runScript`) run in Rust (`tern-server-terminals`, wired in `crates/server/src/own/socket.rs`, `own.rs`, and `crates/server-threads/src/turns.rs`), moved from the bridge in step 18d:
 
 - **PTYs and history.** `TerminalManager` (`crates/server-terminals/src/manager.rs`) manages sessions on `portable-pty`, viewer ownership and shared grid resizing, split writes, output streaming with byte-windowed backpressure (`socket.rs`), 1s subprocess polling via `sysinfo`, and sanitized persisted logs under `userdata/logs/terminals`.
 - **Port discovery.** `PortDiscovery` (`crates/server-terminals/src/ports.rs`) discovers local listeners via `lsof` / `/proc`, maps terminal and `T3CODE_THREAD_ID` agent ownership, probes configured URLs, and stops isolated server process groups on `preview.stopLocalServer`.
