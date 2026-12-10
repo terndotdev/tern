@@ -7,6 +7,7 @@
 //! - [`registry`]: the instances the settings ask for and the list of their snapshots.
 //! - [`snapshot`]: one instance's snapshot, its checks and usage limits on their schedule.
 //! - [`driver`]: what the registry needs of a driver, and what it gives one.
+//! - [`drivers`]: the drivers themselves.
 //! - [`manifest`]: the models each driver offers and the provider versions that work.
 //! - [`list`]: how a snapshot replaces its row, and the status cache.
 //! - [`usage_limits`]: usage limits as upstream builds and merges them.
@@ -20,6 +21,7 @@
 pub mod auth;
 pub mod background;
 pub mod driver;
+pub mod drivers;
 pub mod install;
 pub mod instances;
 pub mod list;
