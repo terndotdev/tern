@@ -1,0 +1,29 @@
+[package]
+name = "tern-preview"
+description = "Preview: the browser tab's address bar, navigation rules, page state, find in page and the local servers it offers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md.
+[package.metadata.tern]
+layer = "feature"
+feature = "preview"
+part = "logic"
+
+[features]
+# A web view that records what it is told, for other crates' tests and examples.
+testing = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tern-backend.workspace = true
+tern-core.workspace = true
+tern-protocol.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

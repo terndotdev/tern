@@ -63,6 +63,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-devices-view` | Feature, view | The device tab, its setup, the device's screen, controls rail and tools, the Xcode setting, the Mac app tab with its picker, build log and rail, the pop-out window, and the device text. Example `device_list`. |
 | `tern-terminal` | Feature, logic | The thread's terminals, the emulator, and the terminal streams and calls (`server.rs`). Fakes behind `testing`. |
 | `tern-terminal-view` | Feature, view | A terminal's screen, the drawer's height and edge, the terminal commands and key context, and the terminal text. Example `terminal`. |
+| `tern-preview` | Feature, logic | The browser tab's logic, GPUI-free: what the address bar opens (`address`), which pages a tab may load (`navigation`), why a page did not load, the find bar's script, the local servers and their calls (`discovery`, `servers`), and the tab's `Session` over the platform's web view, whose boundary (`host`: `WebView`, `HostEvent`) every platform implements. A fake web view behind `testing`. |
 | `tern-git` | Feature, logic | The Git logic and the `git` CLI runner the stashes use. A thread's recorded changes behind `testing`. |
 | `tern-git-view` | Feature, view | The Changes and Pull Request tabs, the Git action and stash dialogs, checking a pull request out, and the Git text. Example `changes`. |
 | `tern-docker` | Feature, logic | The Docker logic and the `docker` CLI runner (`cli.rs`). A fake runtime with recorded containers behind `testing`. |
@@ -144,6 +145,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-docker-view` | `tern-docker`, `tern-command-output` |
 | | `tern-terminal` | `tern-backend` |
 | | `tern-terminal-view` | `tern-terminal`, `tern-backend` |
+| | `tern-preview` | `tern-backend` |
 | | `tern-devices` | `tern-backend` |
 | | `tern-devices-view` | `tern-devices`, `tern-backend` |
 | | `tern-connections` | |

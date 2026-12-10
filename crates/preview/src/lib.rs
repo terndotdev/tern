@@ -1,0 +1,22 @@
+//! The browser preview, as upstream's preview panel
+//! (`apps/web/src/components/preview`): a web page in a tab of the panel
+//! beside the conversation, for a local dev server, an HTML file the agent
+//! made, a diagram, a chart or a prototype.
+//!
+//! This crate is the part every platform shares: what the address bar
+//! opens (`address`), which navigations a page may make (`navigation`), a
+//! tab's state over its web view (`session`), find in page (`find`), why a
+//! load failed (`failure`), the local servers the tab offers (`servers`,
+//! `discovery`), and the boundary each platform's web view plugs into
+//! (`host`).
+
+pub mod address;
+pub mod discovery;
+pub mod failure;
+pub mod find;
+pub mod host;
+pub mod navigation;
+pub mod servers;
+pub mod session;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;

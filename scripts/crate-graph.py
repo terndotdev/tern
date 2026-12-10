@@ -34,6 +34,7 @@ FEATURE_ORDER = [
     "docker",
     "terminal",
     "devices",
+    "preview",
     "servers",
     "notifications",
     "search",

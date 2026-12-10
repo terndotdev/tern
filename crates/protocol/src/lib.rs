@@ -13,6 +13,7 @@ pub mod filesystem;
 pub mod git;
 pub mod ids;
 pub mod mcp;
+pub mod preview;
 pub mod project;
 pub mod provider_setup;
 pub mod pull_request;
