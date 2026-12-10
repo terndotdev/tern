@@ -1,9 +1,18 @@
 name: Codex review
 
+# Publishes the `codex-review` status that `main` requires (docs/ci.md). Every
+# trigger runs this file from `main` with a token that can write statuses, so
+# the job reads the pull request only through the API. Never check out or run
+# code from the pull request.
+#
+# GitHub blocks `pull_request_target` in public repositories by default, and
+# `pull_request` would run the pull request's own copy of this file with that
+# token. A new commit is seen through CI instead: its run for a pull request
+# starts this one from `main`.
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_run:
+    workflows: [CI]
+    types: [requested]
   issue_comment:
     types: [created, edited, deleted]
   workflow_dispatch:
@@ -14,37 +23,64 @@ on:
         type: number
 
 permissions:
+  contents: read
   pull-requests: read
   statuses: write
 
 jobs:
   publish:
     name: Publish review status
-    # Read only through the API. Never check out or run code from the PR.
+    # A comment runs the job only when it can change the verdict: Codex's
+    # summary reaching a finished code review, or the summary being deleted.
+    # Its edits while a review runs, its receipt and anyone else's comments are
+    # skipped. GitHub still lists a skipped run for each, but none takes a
+    # runner. CI's runs for pushes to `main` are skipped the same way.
     if: >-
-      github.ref == 'refs/heads/main' &&
-      (github.event_name != 'issue_comment' ||
-      (github.event.issue.pull_request &&
-      github.event.comment.user.login == 'chatgpt-codex-connector[bot]'))
+      github.ref == 'refs/heads/main' && (
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      github.event.comment.user.login == 'chatgpt-codex-connector[bot]' &&
+      startsWith(github.event.comment.body, '<!-- codex-pull-request-review-summary -->') &&
+      (github.event.action == 'deleted' || contains(github.event.comment.body, '"status":"completed"'))))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     concurrency:
-      group: codex-review-${{ github.event.pull_request.number || github.event.issue.number || inputs.pull-request }}
+      # CI's payload carries the pull request's number only when its branch is
+      # in this repository. A fork's pull request is grouped by its head commit.
+      group: codex-review-${{ github.event.issue.number || inputs.pull-request || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
       cancel-in-progress: true
     steps:
       - uses: actions/github-script@v9
         with:
           script: |
             const repo = context.repo;
-            const pullNumber = Number(context.payload.pull_request?.number
-              ?? context.payload.issue?.number ?? context.payload.inputs?.['pull-request']);
+            let pullNumber = Number(context.payload.issue?.number
+              ?? context.payload.inputs?.['pull-request']);
+            const ciRun = context.payload.workflow_run;
+            if (ciRun) {
+              // CI ran for a pull request into `main`. Its payload lists only pull requests
+              // from this repository, so the pull request is found by its head branch, which
+              // covers a fork's too. None is open when it closed or moved to another base.
+              if (!ciRun.head_repository) return;
+              const { data: pulls } = await github.rest.pulls.list({
+                ...repo, state: 'open', base: 'main',
+                head: `${ciRun.head_repository.owner.login}:${ciRun.head_branch}`,
+              });
+              if (pulls.length === 0) {
+                core.info(`No open pull request into main has ${ciRun.head_branch} as its head`);
+                return;
+              }
+              pullNumber = pulls[0].number;
+            }
             if (!Number.isSafeInteger(pullNumber) || pullNumber < 1) {
               throw new Error('A valid pull request number is required');
             }
 
+            // A draft gets its status too, so it holds once the draft is marked ready.
             const pullRequest = { ...repo, pull_number: pullNumber };
             const { data: pr } = await github.rest.pulls.get(pullRequest);
-            if (pr.state !== 'open' || pr.draft || pr.base.ref !== 'main') return;
+            if (pr.state !== 'open' || pr.base.ref !== 'main') return;
 
             const head = pr.head.sha;
             const status = {
@@ -142,7 +178,7 @@ jobs:
             }
 
             const { data: current } = await github.rest.pulls.get(pullRequest);
-            if (current.state !== 'open' || current.draft || current.base.ref !== 'main'
+            if (current.state !== 'open' || current.base.ref !== 'main'
                 || current.head.sha !== head) return;
             await github.rest.repos.createCommitStatus({
               ...status, state: 'success', description, target_url: summary.html_url,
