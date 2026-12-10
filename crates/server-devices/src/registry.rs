@@ -91,9 +91,8 @@ impl Config {
 }
 
 impl Registry {
-    pub fn new(base: &Path, cwd: &Path) -> Self {
+    pub fn new(base: &Path, processes: Processes) -> Self {
         let base = std::path::absolute(base).unwrap_or_else(|_| base.to_owned());
-        let processes = Processes::new(cwd);
         Self {
             cli: Cli::new(&base, processes.clone()),
             shutdown: tokio::sync::watch::channel(false).0,
@@ -101,12 +100,6 @@ impl Registry {
             processes,
             hosts: RwLock::default(),
         }
-    }
-
-    #[cfg(all(test, target_os = "linux"))]
-    pub(crate) fn fake_processes(mut self, processes: Processes) -> Self {
-        self.processes = processes;
-        self
     }
 
     pub fn entries(&self) -> Vec<HostEntry> {

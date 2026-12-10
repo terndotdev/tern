@@ -57,11 +57,7 @@ pub(crate) struct LocalHost {
 }
 
 impl LocalHost {
-    pub(super) fn new(base: &Path, cwd: &Path) -> Self {
-        Self::with_processes(base, Processes::new(cwd))
-    }
-
-    fn with_processes(base: &Path, processes: Processes) -> Self {
+    pub(super) fn with_processes(base: &Path, processes: Processes) -> Self {
         Self {
             agent: agent::Agent::new(base, processes.clone()),
             hub: Hub::new(base, processes),

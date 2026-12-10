@@ -163,12 +163,15 @@ impl Own {
         cwd: impl Into<PathBuf>,
         tools: identity::Tools,
     ) -> Result<Arc<Self>, OpenError> {
-        Self::open_with_device_service(
-            base_dir,
-            cwd,
-            tools,
-            tern_server_devices::DeviceService::local,
-        )
+        Self::open_with_device_service(base_dir, cwd, tools, |settings, base, cwd| {
+            // Devices find node, adb and the Android SDK where the user's shell does.
+            tern_server_devices::DeviceService::local_with_environment(
+                settings,
+                base,
+                cwd,
+                login_shell::hydrated(),
+            )
+        })
     }
 
     /// Build own mode with a supplied device service, including its settings store.

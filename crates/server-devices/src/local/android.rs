@@ -21,8 +21,24 @@ pub(super) struct AndroidSdk {
     pub emulator: bool,
 }
 
+/// Where Homebrew's `android-commandlinetools` keeps the SDK its `sdkmanager` installs
+/// Platform-Tools and the emulator into: Apple silicon's prefix, then Intel's.
+#[cfg(target_os = "macos")]
+const HOMEBREW_SDKS: &[&str] = &[
+    "/opt/homebrew/share/android-commandlinetools",
+    "/usr/local/share/android-commandlinetools",
+];
+#[cfg(not(target_os = "macos"))]
+const HOMEBREW_SDKS: &[&str] = &[];
+
 impl AndroidSdk {
     pub fn discover(processes: &Processes) -> Self {
+        Self::discover_among(processes, HOMEBREW_SDKS.iter().map(PathBuf::from))
+    }
+
+    /// [`discover`](Self::discover), with `installed` as the package managers' SDKs, looked at
+    /// after `ANDROID_HOME`, `ANDROID_SDK_ROOT` and Android Studio's folders but before `PATH`.
+    fn discover_among(processes: &Processes, installed: impl IntoIterator<Item = PathBuf>) -> Self {
         let configured: Vec<_> = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
             .into_iter()
             .filter_map(|name| processes.get(name))
@@ -49,6 +65,7 @@ impl AndroidSdk {
             .iter()
             .cloned()
             .chain(defaults.into_iter().flatten())
+            .chain(installed)
         {
             let sdk = Self::at(root);
             if sdk.adb || sdk.emulator {
@@ -106,6 +123,12 @@ impl AndroidSdk {
             processes
                 .env
                 .insert("ANDROID_HOME".into(), root.as_os_str().to_owned());
+            // The deprecated name, when set, names the same SDK, so every tool agrees on one.
+            if base.get("ANDROID_SDK_ROOT").is_some() {
+                processes
+                    .env
+                    .insert("ANDROID_SDK_ROOT".into(), root.as_os_str().to_owned());
+            }
             let prefix = [root.join("platform-tools"), root.join("emulator")];
             let original = base.get("PATH").into_iter().flat_map(std::env::split_paths);
             if let Ok(path) = std::env::join_paths(prefix.into_iter().chain(original)) {
@@ -592,3 +615,6 @@ async fn permission(
 fn unsupported(operation: &str) -> Value {
     json!({ "_tag": "DeviceActionUnavailableError", "operation": operation, "platform": "android", "reason": "unsupported" })
 }
+
+#[cfg(all(test, unix))]
+mod tests;

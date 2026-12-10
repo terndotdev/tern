@@ -388,3 +388,60 @@ pub(super) fn connect_error(target: &str, stderr: &str) -> Option<String> {
     }
     None
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::ffi::OsStr;
+    use std::path::Path;
+    use std::time::Duration;
+
+    use crate::hub::ProcessLimits;
+    use crate::process::Processes;
+
+    /// The SDK an SSH host's commands get when no variable names one: Android Studio's folder,
+    /// then Homebrew's `android-commandlinetools`, with its tools first on `PATH`.
+    #[tokio::test]
+    async fn a_remote_homebrew_sdk_is_chosen_after_android_studios() {
+        let home = tempfile::tempdir().unwrap();
+        let homebrew = home.path().join("homebrew/share/android-commandlinetools");
+        std::fs::create_dir_all(&homebrew).unwrap();
+        // The script's own prefixes are the developer's real ones.
+        let script = include_str!("environment.sh")
+            .replace(
+                "/opt/homebrew/share/android-commandlinetools",
+                &homebrew.display().to_string(),
+            )
+            .replace(
+                "/usr/local/share/android-commandlinetools",
+                &home.path().join("missing").display().to_string(),
+            );
+        let command = format!("{script}printf '%s\\n%s' \"$ANDROID_HOME\" \"$PATH\"");
+        let mut processes = Processes::new(home.path());
+        processes.env.clear();
+        processes
+            .env
+            .insert("HOME".into(), home.path().as_os_str().to_owned());
+        processes.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let chosen = async || {
+            let output = processes
+                .capture(
+                    OsStr::new("/bin/sh"),
+                    &[OsStr::new("-c"), OsStr::new(&command)],
+                    ProcessLimits {
+                        timeout: Duration::from_secs(10),
+                        max_output_bytes: 64 * 1024,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(output.code, 0, "{}", output.stderr);
+            let (sdk, path) = output.stdout.split_once('\n').unwrap();
+            assert!(path.contains(&format!("{sdk}/platform-tools:{sdk}/emulator:")));
+            sdk.to_owned()
+        };
+        assert_eq!(Path::new(&chosen().await), homebrew);
+        let studio = home.path().join("Library/Android/sdk");
+        std::fs::create_dir_all(&studio).unwrap();
+        assert_eq!(Path::new(&chosen().await), studio);
+    }
+}

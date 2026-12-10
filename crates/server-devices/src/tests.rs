@@ -360,3 +360,35 @@ async fn saved_device_flags_apply_to_the_live_subscription() {
     .unwrap();
     watcher.abort();
 }
+
+/// Own mode hands the device service what the user's login shell set, such as the
+/// `ANDROID_HOME` a profile exports, over tern-server's own environment.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_local_host_looks_for_the_sdk_the_given_environment_names() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = tempfile::tempdir().unwrap();
+    // An SDK with only the emulator, which the reason then names.
+    let sdk = scratch.path().join("shell sdk");
+    let emulator = sdk.join("emulator/emulator");
+    std::fs::create_dir_all(emulator.parent().unwrap()).unwrap();
+    std::fs::write(&emulator, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&emulator, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let settings = Settings::open(scratch.path().join("settings.json"));
+    let service = DeviceService::local_with_environment(
+        settings,
+        scratch.path(),
+        scratch.path(),
+        [("ANDROID_HOME".to_owned(), sdk.display().to_string())],
+    );
+    let android = service.hosts[0]
+        .0
+        .platforms
+        .iter()
+        .find(|platform| platform.platform == DevicePlatform::Android)
+        .unwrap();
+    assert!(!android.available);
+    let reason = android.reason.as_deref().unwrap();
+    assert!(reason.contains(&sdk.display().to_string()), "{reason}");
+}

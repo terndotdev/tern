@@ -13,3 +13,14 @@ tern works with tools and SDKs installed outside it, such as the Docker CLI, Xco
 4. **Say when it is missing.** Wherever the tool is used, a "not found" state says what is missing and offers "Choose path…", which opens the same picker and saves the same setting. It never fails silently.
 
 The lookup order is logic. Test it in `crates/core`, or the feature's GPUI-free crate, without touching the real tools.
+
+## The Android SDK
+
+Device support finds the SDK in this order and takes the first folder that holds `platform-tools/adb` or `emulator/emulator`:
+
+1. `ANDROID_HOME`, then `ANDROID_SDK_ROOT`. When tern starts from Finder, tern-server takes both from the user's login shell where it started without them (`crates/server/src/own/login_shell.rs`), so a profile that exports them is enough.
+2. Android Studio's folders: `~/Library/Android/sdk`, `~/Android/Sdk`, and `%LOCALAPPDATA%\Android\Sdk`.
+3. On macOS, Homebrew's `android-commandlinetools`: `/opt/homebrew/share/android-commandlinetools`, then `/usr/local/share/android-commandlinetools`.
+4. The SDK that holds an `adb` on `PATH`, after symlinks.
+
+The hub, `adb`, the emulator and the local `agent-device` daemon then run with `ANDROID_HOME` set to that folder and its `platform-tools` and `emulator` first on `PATH` (`crates/server-devices/src/local/android.rs`). An SSH host takes the same variables and folders, without `PATH`, in `crates/server-devices/src/ssh/environment.sh`.

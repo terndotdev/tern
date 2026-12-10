@@ -47,11 +47,32 @@ pub struct DeviceService {
 
 impl DeviceService {
     pub fn local(settings: Arc<Settings>, base: &Path, cwd: &Path) -> Self {
+        Self::local_with_environment(settings, base, cwd, std::iter::empty())
+    }
+
+    /// [`local`](Self::local), whose tools run with `environment` over tern-server's own: what
+    /// the user's login shell sets, such as `PATH` and `ANDROID_HOME`, when tern started from
+    /// Finder without them.
+    pub fn local_with_environment(
+        settings: Arc<Settings>,
+        base: &Path,
+        cwd: &Path,
+        environment: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        let mut processes = process::Processes::new(cwd);
+        processes.env.extend(
+            environment
+                .into_iter()
+                .map(|(name, value)| (name.into(), value.into())),
+        );
         let mut devices = Self::new(
             settings,
-            [Arc::new(local::LocalHost::new(base, cwd)) as Arc<dyn DeviceHost>],
+            [
+                Arc::new(local::LocalHost::with_processes(base, processes.clone()))
+                    as Arc<dyn DeviceHost>,
+            ],
         );
-        let registry = registry::Registry::new(base, cwd);
+        let registry = registry::Registry::new(base, processes);
         agent::prune_launchers(&registry.state_dir);
         devices.registry = Some(registry);
         devices
