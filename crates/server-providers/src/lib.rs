@@ -2,6 +2,8 @@
 //! status, models and usage limits on their refresh schedule, ported from upstream's
 //! `ProviderRegistry`, `ProviderInstanceRegistry` and `makeManagedServerProvider`.
 //!
+//! - [`auth`]: signing in to an instance, one change at a time.
+//! - [`install`]: the managed runtimes tern installs for a driver.
 //! - [`registry`]: the instances the settings ask for and the list of their snapshots.
 //! - [`snapshot`]: one instance's snapshot, its checks and usage limits on their schedule.
 //! - [`driver`]: what the registry needs of a driver, and what it gives one.
@@ -14,8 +16,10 @@
 //! The registry is dormant until step 18o's switch: `tern-server` still answers from the
 //! provider bridge.
 
+pub mod auth;
 pub mod background;
 pub mod driver;
+pub mod install;
 pub mod instances;
 pub mod list;
 pub mod order;

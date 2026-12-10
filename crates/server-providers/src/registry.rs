@@ -209,7 +209,16 @@ impl Registry {
         &self.host
     }
 
-    fn default_instances(&self) -> Vec<&'static str> {
+    /// The registered driver of `kind`.
+    pub fn driver(&self, kind: &str) -> Option<Arc<dyn Driver>> {
+        self.drivers
+            .iter()
+            .find(|driver| driver.kind() == kind)
+            .cloned()
+    }
+
+    /// The drivers whose default instance is listed without settings.
+    pub fn default_instances(&self) -> Vec<&'static str> {
         self.drivers
             .iter()
             .filter(|driver| driver.metadata().has_default_instance)
@@ -524,6 +533,9 @@ fn upsert_row(providers: &mut Vec<Value>, row: Value, replace: bool) -> Value {
 fn close(live: &Live) {
     live.follow.abort();
     live.instance.snapshot().close();
+    if let Some(auth) = live.instance.auth() {
+        auth.close();
+    }
     live.instance.close();
 }
 
