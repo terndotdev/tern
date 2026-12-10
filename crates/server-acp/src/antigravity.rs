@@ -20,6 +20,8 @@
 //! - [`native`]: what agy keeps on disk: session steps, children's transcripts and inboxes.
 //! - [`auth`]: the sign-in link agy prints, which fails a session's start as "sign in first".
 //! - [`local`]: the instance's settings, and the existing mode's `agy acp`.
+//! - [`profile`]: a managed instance's private profile, environment and browser helper.
+//! - [`setup`]: the runtimes the provider registry starts for itself.
 //! - [`host`]: what the flavor asks of the provider registry and tells it.
 //! - `flavor`: the adapter's Antigravity flavor, every hook on the helpers above.
 
@@ -31,9 +33,11 @@ pub mod host;
 pub mod local;
 pub mod native;
 pub mod payload;
+pub mod profile;
 pub mod prompt;
 pub mod requests;
 pub mod session_update;
+pub mod setup;
 pub mod subagents;
 pub mod support;
 pub mod swarm;

@@ -111,7 +111,10 @@ pub fn local_agy_environment(base: &HashMap<String, String>) -> HashMap<String, 
 /// first executable match on `PATH` (or `Path`, `path`). An empty component of a PATH that is not
 /// empty is the working directory. Upstream caches misses for 30 seconds; each runtime here looks
 /// again.
-fn resolve_command_path(command: &str, environment: &HashMap<String, String>) -> Option<PathBuf> {
+pub fn resolve_command_path(
+    command: &str,
+    environment: &HashMap<String, String>,
+) -> Option<PathBuf> {
     if command.contains('/') {
         let path = PathBuf::from(command);
         return is_executable_file(&path).then_some(path);

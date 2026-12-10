@@ -14,6 +14,7 @@
 //! - [`activity`]: children still at work, a pending reply and the model a session ran.
 //! - [`turn_outcome`]: a failure a clean stop hid, from the session's own log.
 //! - [`runtime_temp`]: the sweep of a session's runtime temp folder.
+//! - [`session_files`]: the conversation a throwaway runtime left, removed after it.
 //!
 //! Upstream reads every record under `antigravity-acp`, the app data folder of the agy it starts
 //! itself. tern also runs the user's own agy, which keeps its app data in `antigravity-cli` (its
@@ -27,6 +28,7 @@ pub mod paths;
 pub mod proto;
 pub mod records;
 pub mod runtime_temp;
+pub mod session_files;
 pub mod transcript;
 pub mod turn_outcome;
 
