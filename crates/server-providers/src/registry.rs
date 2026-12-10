@@ -19,6 +19,7 @@ use tokio::sync::{mpsc, watch};
 use crate::driver::{CreateInput, Driver, Host, Instance, UsageAccess};
 use crate::instances::config;
 use crate::list::{cache, merge};
+use crate::manifest::compatibility;
 use crate::order::order_providers;
 
 mod refresh;
@@ -115,6 +116,8 @@ pub struct Registry {
     /// Rows to save, in the order they changed.
     saves: mpsc::UnboundedSender<Value>,
     refresh: refresh::Passes,
+    /// Whether a manifest fetch for the compatibility ratings runs.
+    rating: std::sync::atomic::AtomicBool,
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
 }
 
@@ -142,6 +145,7 @@ impl Registry {
             instance_changes: watch::channel(0).0,
             saves,
             refresh: refresh::Passes::default(),
+            rating: std::sync::atomic::AtomicBool::new(false),
             tasks: Mutex::new(Vec::new()),
         });
         let writer = tokio::spawn(save_rows(host.status_cache_dir(), writes));
@@ -470,19 +474,27 @@ impl Registry {
             for row in unavailable {
                 upsert_row(&mut providers, row, true);
             }
+            let mut touched = Vec::new();
             for (row, save) in rows {
                 let merged = upsert_row(&mut providers, row, false);
                 if save {
-                    saved.push(merged);
+                    touched.push(merged["instanceId"].clone());
                 }
             }
             order_providers(&mut providers);
+            self.rate(&mut providers);
+            saved = providers
+                .iter()
+                .filter(|row| touched.contains(&row["instanceId"]))
+                .cloned()
+                .collect();
             *list = Value::Array(providers);
             *list != before
         });
         for row in saved {
             let _ = self.saves.send(row);
         }
+        self.refresh_ratings();
     }
 
     /// A row a live instance published, merged into the list and saved when it changed.
@@ -495,18 +507,59 @@ impl Registry {
                 .iter()
                 .find(|known| known["instanceId"] == id)
                 .cloned();
-            let merged = upsert_row(&mut providers, row, false);
-            if previous.as_ref() == Some(&merged) {
+            upsert_row(&mut providers, row, false);
+            order_providers(&mut providers);
+            self.rate(&mut providers);
+            let merged = providers
+                .iter()
+                .find(|known| known["instanceId"] == id)
+                .cloned();
+            if previous == merged {
                 return false;
             }
-            order_providers(&mut providers);
             *list = Value::Array(providers);
-            saved = Some(merged);
+            saved = merged;
             true
         });
         if let Some(row) = saved {
             let _ = self.saves.send(row);
         }
+        self.refresh_ratings();
+    }
+
+    /// `classifyCompatibility`: each row rated against the manifest now.
+    fn rate(&self, providers: &mut [Value]) {
+        let manifest = self.host.manifest.current();
+        let bundled = crate::manifest::bundled();
+        for row in providers.iter_mut() {
+            *row = compatibility::apply(row, &manifest["compatibility"], &bundled["compatibility"]);
+        }
+    }
+
+    /// `refreshCompatibility`: fetches a newer manifest if the hour is up, then rates the list
+    /// again; one at a time.
+    pub(crate) fn refresh_ratings(&self) {
+        use std::sync::atomic::Ordering;
+        if self.rating.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let registry = self.me.clone();
+        let manifest = self.host.manifest.clone();
+        tokio::spawn(async move {
+            manifest.refresh(crate::manifest::Refresh::Hourly).await;
+            let Some(registry) = registry.upgrade() else {
+                return;
+            };
+            registry.list.send_if_modified(|list| {
+                let mut providers: Vec<Value> = list.as_array().cloned().unwrap_or_default();
+                registry.rate(&mut providers);
+                let rated = Value::Array(providers);
+                let changed = *list != rated;
+                *list = rated;
+                changed
+            });
+            registry.rating.store(false, Ordering::SeqCst);
+        });
     }
 }
 

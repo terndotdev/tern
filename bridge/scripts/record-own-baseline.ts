@@ -27,6 +27,9 @@
 //   check upstream applies to every settings value it hands out: each fallback
 //   driver's default model, the drivers disabled with no config, and the
 //   default instances enabled when settings do not list them.
+// - model-manifest.json: the model manifest upstream ships
+//   (`provider/model-manifest.json`), which the registry starts from before
+//   it fetches a newer one.
 //
 //   TERN_UPSTREAM_DIR=<installed checkout> HOME=<scratch> node \
 //     --import ./src/dev.mjs scripts/record-own-baseline.ts <scratch base dir>
@@ -73,6 +76,7 @@ import * as Schema from "effect/Schema";
 import { RPC_REQUIRED_SCOPES } from "#upstream/apps/server/src/auth/RpcAuthorization.ts";
 import * as ServerConfig from "#upstream/apps/server/src/config.ts";
 import { SAFE_IMAGE_FILE_EXTENSIONS } from "#upstream/apps/server/src/imageMime.ts";
+import bundledModelManifest from "#upstream/apps/server/src/provider/model-manifest.json" with { type: "json" };
 import * as Keybindings from "#upstream/apps/server/src/keybindings.ts";
 import * as Settings from "#upstream/apps/server/src/serverSettings.ts";
 import { BUILT_IN_DRIVERS } from "#upstream/apps/server/src/provider/builtInDrivers.ts";
@@ -90,6 +94,7 @@ const homes: Record<string, string> = {
   "image-extensions.json": "server-assets/src/baseline",
   "rpc-scopes.json": "server-auth/src/baseline",
   "tools-list.json": "server-agent-tools/fixtures",
+  "model-manifest.json": "server-providers/src/baseline",
 };
 const outFor = (name: string) => NodePath.join(crates, homes[name] ?? "server/src/own/baseline");
 
@@ -147,6 +152,8 @@ for (const scope of AuthEnvironmentScope.literals) {
   refusals[scope] = authScopeRequiredResponse(scope).requiredScope;
 }
 write("rpc-scopes.json", { methods, requiredScopeOf: refusals });
+
+write("model-manifest.json", bundledModelManifest);
 
 // The groups and fields of `providerSecretFields` and the others in `settingsSecrets.ts`.
 write("settings-secrets.json", {

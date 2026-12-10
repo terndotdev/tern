@@ -61,6 +61,11 @@ fn parse(value: &str) -> Option<Parsed> {
     })
 }
 
+/// `parseSemver(text) !== null`: whether `text` reads as a version.
+pub fn is_version(text: &str) -> bool {
+    parse(text).is_some()
+}
+
 fn compare_identifier(left: &str, right: &str) -> Ordering {
     match (is_number(left), is_number(right)) {
         (true, true) => {
@@ -118,6 +123,117 @@ pub fn compare(left: &str, right: &str) -> Ordering {
     Ordering::Equal
 }
 
+/// A version as a range compares it: `X[.Y[.Z]]` with missing parts as 0, a prerelease or build
+/// accepted and ignored.
+fn release_of(text: &str) -> Option<(u64, u64, u64)> {
+    let text = text.trim();
+    let text = text.strip_prefix('v').unwrap_or(text);
+    let end = text.find(['-', '+']).unwrap_or(text.len());
+    let (main, rest) = text.split_at(end);
+    let valid_rest = rest.is_empty() || {
+        let (prerelease, build) = match rest.find('+') {
+            Some(plus) => (&rest[..plus], Some(&rest[plus + 1..])),
+            None => (rest, None),
+        };
+        let prerelease_ok = prerelease.is_empty()
+            || (prerelease.len() > 1
+                && prerelease[1..]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-'));
+        let build_ok = build.is_none_or(|build| {
+            build.split('.').all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            })
+        });
+        prerelease_ok && build_ok
+    };
+    if !valid_rest {
+        return None;
+    }
+    let parts: Vec<&str> = main.split('.').collect();
+    if parts.is_empty() || parts.len() > 3 || !parts.iter().all(|part| is_number(part)) {
+        return None;
+    }
+    let number = |index: usize| parts.get(index).map_or(Some(0), |part| part.parse().ok());
+    Some((number(0)?, number(1)?, number(2)?))
+}
+
+/// One comparator of a range: its operator, and its target with which parts were written.
+fn comparator(text: &str) -> Option<(&str, (u64, u64, u64), usize)> {
+    let operator = ["^", ">=", "<=", ">", "<", "="]
+        .into_iter()
+        .find(|operator| text.starts_with(operator))
+        .unwrap_or("");
+    let target = text[operator.len()..].trim_start();
+    let target = target.strip_prefix('v').unwrap_or(target);
+    let parts: Vec<&str> = target.split('.').collect();
+    if parts.is_empty() || parts.len() > 3 || !parts.iter().all(|part| is_number(part)) {
+        return None;
+    }
+    let number = |index: usize| parts.get(index).map_or(Some(0), |part| part.parse().ok());
+    let operator = if operator.is_empty() { "=" } else { operator };
+    Some((operator, (number(0)?, number(1)?, number(2)?), parts.len()))
+}
+
+/// `satisfiesSemverRange`: whether `version` is in `range`, groups joined by `||` and the
+/// comparators of a group (`^ >= > <= < =`) all holding. Versions compare on `X.Y.Z` only.
+pub fn satisfies(version: &str, range: &str) -> bool {
+    let Some(version) = release_of(version) else {
+        return false;
+    };
+    range.split("||").any(|group| {
+        // An operator written apart from its version belongs to it.
+        let mut comparators: Vec<String> = Vec::new();
+        let mut pending: Option<String> = None;
+        for token in group.split_whitespace() {
+            let joined = match pending.take() {
+                Some(operator) if token.starts_with(|c: char| c == 'v' || c.is_ascii_digit()) => {
+                    format!("{operator}{token}")
+                }
+                Some(operator) => {
+                    comparators.push(operator);
+                    token.to_owned()
+                }
+                None => token.to_owned(),
+            };
+            if matches!(joined.as_str(), "^" | ">=" | ">" | "<=" | "<" | "=") {
+                pending = Some(joined);
+            } else {
+                comparators.push(joined);
+            }
+        }
+        comparators.extend(pending);
+        !comparators.is_empty()
+            && comparators.iter().all(|text| {
+                let Some((operator, target, written)) = comparator(text) else {
+                    return false;
+                };
+                let compared = version.cmp(&target);
+                match operator {
+                    "^" => {
+                        if compared == Ordering::Less {
+                            false
+                        } else if target.0 > 0 || written < 2 {
+                            version.0 == target.0
+                        } else if target.1 > 0 || written < 3 {
+                            version.0 == 0 && version.1 == target.1
+                        } else {
+                            version.0 == 0 && version.1 == 0 && version.2 == target.2
+                        }
+                    }
+                    ">=" => compared != Ordering::Less,
+                    ">" => compared == Ordering::Greater,
+                    "<=" => compared != Ordering::Greater,
+                    "<" => compared == Ordering::Less,
+                    _ => compared == Ordering::Equal,
+                }
+            })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,5 +246,22 @@ mod tests {
         assert_eq!(compare("2.1.0-beta.2", "2.1.0"), Ordering::Less);
         assert_eq!(compare("2.1.0-beta.10", "2.1.0-beta.9"), Ordering::Greater);
         assert_eq!(compare("2.1.0-1", "2.1.0-alpha"), Ordering::Less);
+    }
+
+    #[test]
+    fn ranges_hold_when_every_comparator_of_a_group_does() {
+        assert!(satisfies("0.1.13", ">=0.0.44"));
+        assert!(satisfies("1.5.12", ">=1.5.0 <2"));
+        assert!(!satisfies("2.0.0", ">=1.5.0 <2"));
+        assert!(satisfies("0.149.3", ">= 0.149.0 < 0.156.0"));
+        assert!(satisfies("1.2.0-beta.1+build", "<1.2.1"));
+        assert!(satisfies("3.0.0", "<1 || >=3"));
+        assert!(satisfies("1.9.0", "^1.2"));
+        assert!(!satisfies("2.0.0", "^1.2"));
+        assert!(satisfies("0.2.9", "^0.2.3"));
+        assert!(!satisfies("0.3.0", "^0.2.3"));
+        assert!(!satisfies("0.0.4", "^0.0.3"));
+        assert!(!satisfies("abc", ">=0"));
+        assert!(!satisfies("1.0.0", ""));
     }
 }

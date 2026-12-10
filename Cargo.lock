@@ -8890,6 +8890,7 @@ version = "0.0.0"
 dependencies = [
  "futures-util",
  "jiff",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
@@ -8898,6 +8899,7 @@ dependencies = [
  "tern-server-wire",
  "tokio",
  "tracing",
+ "ureq",
  "uuid",
 ]
 

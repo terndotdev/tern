@@ -13,6 +13,7 @@ use tern_server_store::settings::Settings;
 
 use crate::auth::AuthFlow;
 use crate::background::{self, Background};
+use crate::manifest::Manifest;
 use crate::snapshot::ManagedSnapshot;
 
 /// How a driver is named and how many instances it allows.
@@ -111,6 +112,8 @@ pub struct Host {
     pub environment: Arc<dyn Fn() -> HashMap<String, String> + Send + Sync>,
     /// The version tern-server reports as upstream's, for compatibility ranges.
     pub server_version: String,
+    /// The models each driver offers and the provider versions that work.
+    pub manifest: Arc<Manifest>,
 }
 
 impl Host {

@@ -122,3 +122,23 @@ async fn a_refresh_checks_every_instance_and_answers_the_list_after() {
     );
     registry.close();
 }
+
+#[tokio::test]
+async fn each_row_is_rated_against_the_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let driver = FakeDriver::new("codex", |id, _| {
+        let mut row = ready("codex", id, "t");
+        row["version"] = json!("0.140.0");
+        row
+    });
+    let registry = Registry::new(host(dir.path(), &json!({})), vec![Arc::new(driver)]);
+    registry.start().await;
+    let list = until(&registry, |list| {
+        row(list, "codex").is_some_and(|row| row["checkedAt"] == "t")
+    })
+    .await;
+    let advisory = &row(&list, "codex").unwrap()["compatibilityAdvisory"];
+    assert_eq!(advisory["status"], "broken");
+    assert_eq!(advisory["recommendedRange"], ">=0.159.0");
+    registry.close();
+}
