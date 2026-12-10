@@ -496,3 +496,73 @@ async fn a_sign_in_change_stops_the_managed_app_servers() {
         "Sign in with ChatGPT to use managed Codex."
     );
 }
+
+#[tokio::test]
+async fn a_login_outside_tern_and_a_redeemed_reset_show_on_the_row() {
+    let fixture = Fixture::new();
+    signed_in(&fixture);
+    let home = fixture.root.join("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("models_cache.json"),
+        json!({ "fetched_at": "2099-01-01T00:00:00Z" }).to_string(),
+    )
+    .unwrap();
+    let driver = fixture.driver("http://127.0.0.1:1/v1/models");
+    let codex = fixture.bin.join("codex").display().to_string();
+    let instance = fixture
+        .create(
+            &driver,
+            "codex",
+            json!({ "binaryPath": codex, "homePath": home.display().to_string() }),
+        )
+        .await;
+    assert_eq!(instance.snapshot().refresh().await["status"], "ready");
+
+    fixture.answer(
+        "account/rateLimitResetCredit/consume",
+        json!({ "outcome": "noCredit" }),
+    );
+    let codex_instance = codex_instance(&instance).unwrap();
+    assert_eq!(
+        codex_instance.consume_reset_credit().await.unwrap(),
+        json!({ "outcome": "noCredit" })
+    );
+
+    // `codex logout` in a terminal rewrites auth.json: the row follows.
+    fixture.answer(
+        "account/read",
+        json!({ "account": null, "requiresOpenaiAuth": true }),
+    );
+    std::fs::write(home.join("auth.json"), "{}").unwrap();
+    let mut signed_out = false;
+    for _ in 0..100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if instance.snapshot().get()["auth"]["status"] == "unauthenticated" {
+            signed_out = true;
+            break;
+        }
+    }
+    assert!(signed_out, "{:#}", instance.snapshot().get());
+    instance.close();
+}
+
+#[tokio::test]
+async fn managed_installation_belongs_to_managed_instances() {
+    let fixture = Fixture::new();
+    let driver = fixture.driver("http://127.0.0.1:1/v1/models");
+    let installer = driver.installer(&fixture.host);
+    assert_eq!(
+        installer.admit(&json!({})).unwrap_err(),
+        "Choose managed setup to install Codex in tern."
+    );
+    assert!(installer.admit(&json!({ "setupMode": "managed" })).is_ok());
+    assert!(!installer.custom_executable(&json!({ "binaryPath": " codex " })));
+    assert!(installer.custom_executable(&json!({ "binaryPath": "/opt/codex" })));
+    // A supported Codex on PATH is adopted instead of downloading one.
+    let started = installer.start().await.unwrap();
+    assert_eq!(started["source"], "local");
+    assert_eq!(started["phase"], "succeeded");
+    assert_eq!(started["installedVersion"], "0.166.0");
+    assert_eq!(installer.state()["source"], "local");
+}
