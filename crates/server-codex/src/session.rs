@@ -145,10 +145,31 @@ impl Session {
     }
 
     pub async fn start_thread(&self, cwd: String) -> Result<Thread, Error> {
-        Ok(self.client.call(ThreadStart { cwd }).await?.thread)
+        self.start_thread_with(ThreadStart {
+            cwd,
+            model: None,
+            config: None,
+        })
+        .await
+    }
+
+    pub(crate) async fn start_thread_with(&self, start: ThreadStart) -> Result<Thread, Error> {
+        Ok(self.client.call(start).await?.thread)
     }
 
     pub async fn resume_thread(&self, thread_id: &str, cwd: String) -> Result<Thread, Error> {
+        self.resume_thread_with(ThreadResume {
+            thread_id: thread_id.to_owned(),
+            cwd,
+            exclude_turns: true,
+            model: None,
+            config: None,
+        })
+        .await
+    }
+
+    pub(crate) async fn resume_thread_with(&self, resume: ThreadResume) -> Result<Thread, Error> {
+        let thread_id = &resume.thread_id;
         let lifecycle = self.lifecycle.lock_for(thread_id);
         let _guard = lifecycle.lock().await;
         if let Some(closing) = self.closing.pending(thread_id) {
@@ -156,29 +177,24 @@ impl Session {
             // still race the resume.
             let _ = wait_for_close(closing).await?;
         }
-        let resume = || ThreadResume {
-            thread_id: thread_id.to_owned(),
-            cwd: cwd.clone(),
-            exclude_turns: true,
-        };
-        let resumed = match self.client.call(resume()).await {
+        let resumed = match self.client.call(resume.clone()).await {
             Err(Error::Rpc(error)) if archived(&error.message) => {
                 self.client
                     .request("thread/unarchive", json!({ "threadId": thread_id }))
                     .await?;
-                self.client.call(resume()).await?
+                self.client.call(resume.clone()).await?
             }
             Err(Error::Rpc(error)) if error.message.contains(" is closing") => {
                 if let Some(closing) = self.closing.pending(thread_id) {
                     let _ = wait_for_close(closing).await?;
-                    self.client.call(resume()).await?
+                    self.client.call(resume.clone()).await?
                 } else {
                     return Err(Error::Rpc(error));
                 }
             }
             result => result?,
         };
-        if resumed.thread.id != thread_id {
+        if resumed.thread.id != *thread_id {
             return Err(Error::ThreadMismatch);
         }
         Ok(resumed.thread)

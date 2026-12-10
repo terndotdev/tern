@@ -10,13 +10,14 @@ use tokio::task::AbortHandle;
 
 use crate::Event;
 use crate::methods::{
-    CollaborationMode, CollaborationSettings, CompactStart, InteractionMode, NativeTurn, TurnStart,
-    UserInput,
+    CollaborationMode, CollaborationSettings, CompactStart, InteractionMode, NativeTurn,
+    ThreadResume, ThreadStart, TurnStart, UserInput,
 };
 use crate::turns::{Turn, TurnContext};
 
 use super::history;
 use super::requests::{self, Requests, invalid};
+use super::thread_config::ThreadConfig;
 use super::{NAME, Process, failure, native_error, required, unsupported};
 
 struct State {
@@ -32,6 +33,7 @@ struct RuntimeState {
     instance: String,
     cwd: String,
     process: Arc<Process>,
+    thread_config: ThreadConfig,
     state: Mutex<State>,
 }
 
@@ -49,6 +51,7 @@ impl Runtime {
         process: Arc<Process>,
         opened: Opened,
         sink: EventSink,
+        thread_config: ThreadConfig,
     ) -> Arc<Self> {
         let mut events = process.events.resubscribe();
         let shared = Arc::new(RuntimeState {
@@ -56,6 +59,7 @@ impl Runtime {
             instance,
             cwd,
             process,
+            thread_config,
             state: Mutex::new(State {
                 native_thread: None,
                 turn: None,
@@ -160,7 +164,13 @@ impl SessionRuntime for Runtime {
                     history::read(&runtime.process.session, &input).await
                 }
                 Operation::RollbackThread => {
-                    history::rollback(&runtime.process.session, &input, &runtime.cwd).await
+                    history::rollback(
+                        &runtime.process.session,
+                        &input,
+                        &runtime.cwd,
+                        &runtime.thread_config,
+                    )
+                    .await
                 }
                 Operation::ForkThread => {
                     if state.native_thread.is_some() {
@@ -173,6 +183,8 @@ impl SessionRuntime for Runtime {
                         &input,
                         &runtime.id,
                         &runtime.instance,
+                        &runtime.cwd,
+                        &runtime.thread_config,
                     )
                     .await?;
                     runtime.process.claim(id.clone(), &runtime.id);
@@ -386,11 +398,29 @@ impl RuntimeState {
         } else {
             &input["existingProviderThread"]
         };
+        let app_thread = required(input, "threadId")?;
+        let session = &self.process.session;
+        let model = input["modelSelection"]["model"].as_str().map(str::to_owned);
+        let config = Some(
+            self.thread_config
+                .for_thread(session, app_thread, &cwd)
+                .await,
+        );
         let thread = if op == Operation::ResumeThread {
             let native = required(&source["nativeThreadRef"], "nativeId")?;
-            self.process.session.resume_thread(native, cwd).await
+            session
+                .resume_thread_with(ThreadResume {
+                    thread_id: native.to_owned(),
+                    cwd,
+                    exclude_turns: true,
+                    model,
+                    config,
+                })
+                .await
         } else {
-            self.process.session.start_thread(cwd).await
+            session
+                .start_thread_with(ThreadStart { cwd, model, config })
+                .await
         }
         .map_err(native_error)?;
         self.process.claim(thread.id.clone(), &self.id);
@@ -416,7 +446,7 @@ impl RuntimeState {
         }
         result.insert("driver".into(), json!(NAME));
         result.insert("providerInstanceId".into(), json!(self.instance));
-        result.insert("appThreadId".into(), json!(required(input, "threadId")?));
+        result.insert("appThreadId".into(), json!(app_thread));
         result.insert("providerSessionId".into(), json!(self.id));
         result.insert(
             "nativeThreadRef".into(),
