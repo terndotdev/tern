@@ -147,6 +147,22 @@ impl CodexAdapter {
         });
     }
 
+    /// A managed instance's sign-in changed: its app-server, which ran on the old ChatGPT
+    /// connection, stops with its sessions.
+    pub async fn stop_managed_instance(&self, instance: &str) {
+        use std::sync::atomic::Ordering;
+        let mut processes = self.inner.processes.lock().await;
+        let stopped = processes
+            .get(instance)
+            .and_then(Weak::upgrade)
+            .filter(|process| process.managed);
+        if let Some(process) = stopped {
+            process.live.store(false, Ordering::Release);
+            process.session.client().stop();
+            processes.remove(instance);
+        }
+    }
+
     /// Read the account and quota from a native process already in use. The managed
     /// subscription broker has an external usage page and no Codex account quota.
     pub async fn refresh_active(&self, instance: &str, limits_only: bool) -> bool {
