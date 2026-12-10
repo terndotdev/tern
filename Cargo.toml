@@ -72,6 +72,7 @@ tern-server-agent-tools = { path = "crates/server-agent-tools" }
 tern-server-projection = { path = "crates/server-projection" }
 tern-server-projects = { path = "crates/server-projects" }
 tern-server-provider = { path = "crates/server-provider" }
+tern-server-providers = { path = "crates/server-providers" }
 tern-server-scheduled = { path = "crates/server-scheduled" }
 tern-server-store = { path = "crates/server-store" }
 tern-server-terminals = { path = "crates/server-terminals" }
