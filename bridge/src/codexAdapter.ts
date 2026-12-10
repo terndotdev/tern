@@ -1,6 +1,7 @@
-// The upstream Codex drivers still build provider status, sign-in and text
-// generation. Their session adapter is a stand-in because tern-server runs
-// every Codex session itself.
+// Upstream's Codex driver is still loaded with the built-in drivers, though the
+// bridge builds no Codex instance: tern-server runs Codex's sessions, sign-in and
+// text generation. Its session adapter is a stand-in, so the upstream one is
+// never loaded.
 import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

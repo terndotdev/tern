@@ -23,10 +23,9 @@ const { isExternalCliDependency, shouldBundleCliDependency } = await import(
 // Bare imports resolve as they would inside upstream's server package, as
 // `src/dev.mjs` does when the bridge runs from source.
 const anchor = NodePath.join(upstream, "apps/server/src/bin.ts");
-// Some upstream modules are stood in for by tern's (`src/dev.mjs` does the same): the drivers
-// get Claude's and Codex's text generation from `textGenerationLaunch.ts`, and Antigravity's
-// driver its adapter and its sessions' runtime from `antigravityAdapter.ts` and
-// `antigravityRuntime.ts`, and Claude's driver its model routes from `claudeModelRoutes.ts`.
+// Some upstream modules are stood in for by tern's (`src/dev.mjs` does the same): Claude's
+// driver gets its text generation from `textGenerationLaunch.ts` and its model routes from
+// `claudeModelRoutes.ts`, and Antigravity's driver its adapter from `antigravityAdapter.ts`.
 // Codex gets a stand-in for its session adapter.
 const ours = (file: string) => NodePath.join(source, file);
 const theirs = (file: string) => NodePath.join(upstream, "apps/server/src", file);
@@ -36,14 +35,9 @@ const claudeDriver = theirs("provider/Drivers/ClaudeDriver.ts");
 const replacements = new Map<string, { readonly by: string; readonly for?: string }>([
   [theirs("orchestration-v2/Adapters/CodexAdapterV2.ts"), { by: ours("codexAdapter.ts") }],
   [theirs("textGeneration/ClaudeTextGeneration.ts"), { by: ours("textGenerationLaunch.ts") }],
-  [theirs("textGeneration/CodexTextGeneration.ts"), { by: ours("textGenerationLaunch.ts") }],
   [
     theirs("orchestration-v2/Adapters/AntigravityAdapterV2.ts"),
     { by: ours("antigravityAdapter.ts"), for: antigravityDriver },
-  ],
-  [
-    theirs("provider/acp/AntigravityAcpSupport.ts"),
-    { by: ours("antigravityRuntime.ts"), for: antigravityDriver },
   ],
   [
     theirs("provider/ClaudeCodeModelRoutes.ts"),
