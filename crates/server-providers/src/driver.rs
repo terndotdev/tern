@@ -11,6 +11,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tern_server_store::settings::Settings;
 
+use crate::auth::AuthFlow;
 use crate::background::{self, Background};
 use crate::snapshot::ManagedSnapshot;
 
@@ -87,6 +88,10 @@ pub trait Instance: Send + Sync + 'static {
     /// Forgets what the driver keeps between checks (`invalidateCaches`).
     fn invalidate_caches(&self) -> BoxFuture<'static, ()> {
         Box::pin(async {})
+    }
+    /// Its sign-in, when tern can sign in to the provider.
+    fn auth(&self) -> Option<Arc<AuthFlow>> {
+        None
     }
     /// Stops what the instance runs; called once it leaves the registry.
     fn close(&self) {}

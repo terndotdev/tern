@@ -8898,6 +8898,7 @@ dependencies = [
  "tern-server-wire",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

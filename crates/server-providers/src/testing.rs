@@ -11,6 +11,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_server_store::settings::Settings;
 
+use crate::auth::{AuthFlow, Authenticator, Binding};
 use crate::background::Background;
 use crate::driver::{CreateInput, Driver, Host, Instance, Metadata};
 use crate::snapshot::{Check, ManagedSnapshot, UsageProbe};
@@ -19,6 +20,9 @@ use crate::snapshot::{Check, ManagedSnapshot, UsageProbe};
 pub type Script = Arc<dyn Fn(&str, usize) -> Value + Send + Sync>;
 /// What a scripted usage read answers.
 pub type UsageScript = Arc<dyn Fn(&str, usize) -> UsageProbe + Send + Sync>;
+
+/// How a scripted driver checks an instance's config.
+pub type ConfigCheck = Arc<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
 
 /// A driver whose checks answer what its script says.
 pub struct FakeDriver {
@@ -29,6 +33,12 @@ pub struct FakeDriver {
     /// How many instances it built, and the checks each ran.
     pub created: Arc<AtomicUsize>,
     pub checks: Arc<Mutex<HashMap<String, usize>>>,
+    /// How many times an instance read its models again.
+    pub model_refreshes: Arc<AtomicUsize>,
+    /// The sign-in each instance gets, under the binding key.
+    pub auth: Option<(String, Arc<dyn Authenticator>)>,
+    /// The config an instance must have, when the driver checks it.
+    pub config: Option<ConfigCheck>,
 }
 
 impl FakeDriver {
@@ -48,7 +58,17 @@ impl FakeDriver {
             usage: None,
             created: Arc::default(),
             checks: Arc::default(),
+            model_refreshes: Arc::default(),
+            auth: None,
+            config: None,
         }
+    }
+
+    /// Gives each instance a sign-in by `authenticator`, which instances with the same
+    /// `binding_key` share.
+    pub fn with_auth(mut self, binding_key: &str, authenticator: Arc<dyn Authenticator>) -> Self {
+        self.auth = Some((binding_key.to_owned(), authenticator));
+        self
     }
 
     pub fn with_usage(
@@ -124,11 +144,22 @@ impl Check for FakeCheck {
 
 struct FakeInstance {
     snapshot: Arc<ManagedSnapshot>,
+    auth: Option<Arc<AuthFlow>>,
+    models: Arc<AtomicUsize>,
 }
 
 impl Instance for FakeInstance {
     fn snapshot(&self) -> &Arc<ManagedSnapshot> {
         &self.snapshot
+    }
+
+    fn auth(&self) -> Option<Arc<AuthFlow>> {
+        self.auth.clone()
+    }
+
+    fn refresh_models(&self) -> Option<BoxFuture<'static, Result<(), String>>> {
+        self.models.fetch_add(1, Ordering::SeqCst);
+        Some(Box::pin(async { Ok(()) }))
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -145,6 +176,10 @@ impl Driver for FakeDriver {
         self.metadata
     }
 
+    fn check_config(&self, config: &Value) -> Result<(), String> {
+        self.config.as_ref().map_or(Ok(()), |check| check(config))
+    }
+
     fn create(&self, input: CreateInput) -> BoxFuture<'static, Result<Arc<dyn Instance>, String>> {
         self.created.fetch_add(1, Ordering::SeqCst);
         let check = Arc::new(FakeCheck {
@@ -156,8 +191,22 @@ impl Driver for FakeDriver {
             checks: self.checks.clone(),
             reads: AtomicUsize::new(0),
         });
+        let auth = self.auth.as_ref().map(|(key, authenticator)| {
+            let binding = Binding {
+                owner: "provider".into(),
+                key: key.clone(),
+            };
+            AuthFlow::new(&input.instance_id, binding, authenticator.clone())
+        });
+        let models = self.model_refreshes.clone();
         let snapshot = ManagedSnapshot::new(&input.instance_id, check, input.host);
-        Box::pin(async move { Ok(Arc::new(FakeInstance { snapshot }) as Arc<dyn Instance>) })
+        Box::pin(async move {
+            Ok(Arc::new(FakeInstance {
+                snapshot,
+                auth,
+                models,
+            }) as Arc<dyn Instance>)
+        })
     }
 }
 
