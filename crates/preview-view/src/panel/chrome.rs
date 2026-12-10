@@ -1,0 +1,135 @@
+//! The tab's top row, as upstream's `PreviewChromeRow`: back, forward and
+//! refresh (stop while loading), the address bar with "Open in system
+//! browser" at its end, and the load's progress along its bottom edge.
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{self, Input};
+use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use tern_ui::look;
+
+use super::PreviewPanel;
+use crate::text::t;
+
+impl PreviewPanel {
+    pub(super) fn render_chrome(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = t(cx);
+        let session = self.session.borrow();
+        let navigation = session.navigation().clone();
+        let blank = session.is_blank();
+        let address = session.address();
+        drop(session);
+        let back = Button::new("preview-back")
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::ArrowLeft).size_3p5())
+            .disabled(!navigation.can_go_back)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.session.borrow_mut().go_back();
+                cx.notify();
+            }))
+            .tooltip(t.back);
+        let forward = Button::new("preview-forward")
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::ArrowRight).size_3p5())
+            .disabled(!navigation.can_go_forward)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.session.borrow_mut().go_forward();
+                cx.notify();
+            }))
+            .tooltip(t.forward);
+        let loading = navigation.loading;
+        let refresh = Button::new("preview-refresh")
+            .ghost()
+            .small()
+            .icon(
+                Icon::new(if loading {
+                    IconName::Close
+                } else {
+                    IconName::RotateCw
+                })
+                .size_3p5(),
+            )
+            .disabled(blank)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if loading {
+                    this.session.borrow_mut().stop();
+                } else {
+                    this.reload(cx);
+                }
+                cx.notify();
+            }))
+            .tooltip(if loading { t.stop } else { t.refresh });
+        let open_in_browser = (!self.address_focused && !address.is_empty()).then(|| {
+            Button::new("preview-open-in-browser")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::ExternalLink).size_3())
+                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&address)))
+                .tooltip(t.open_in_browser)
+        });
+        let theme = cx.theme();
+        let progress = loading.then(|| {
+            let fraction = navigation.progress.clamp(0.05, 1.) as f32;
+            div()
+                .absolute()
+                .left_0()
+                .bottom_0()
+                .h(px(2.))
+                .w(relative(fraction))
+                .rounded_r_full()
+                .bg(theme.primary)
+        });
+        let error = self.address_error.clone().map(|error| {
+            div()
+                .px_3()
+                .py_1()
+                .text_xs()
+                .text_color(theme.danger)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(error)
+        });
+        v_flex()
+            .flex_none()
+            .child(
+                look::panel_header(cx)
+                    .relative()
+                    .px_2()
+                    .gap_0p5()
+                    .child(back)
+                    .child(forward)
+                    .child(refresh)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .ml_1()
+                            .h_7()
+                            .pr_1()
+                            .items_center()
+                            .rounded(theme.radius)
+                            .hover(|row| row.bg(theme.muted.opacity(0.6)))
+                            .when(self.address_focused, |row| row.bg(theme.muted.opacity(0.6)))
+                            .capture_action(cx.listener(|this, _: &input::Escape, window, cx| {
+                                cx.stop_propagation();
+                                this.address_error = None;
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&self.address).appearance(false).small()),
+                            )
+                            .children(open_in_browser),
+                    )
+                    .children(progress),
+            )
+            .children(error)
+            .into_any_element()
+    }
+}

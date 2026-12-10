@@ -3,4 +3,5 @@
 //! offers, over the platform's web view (`host`).
 
 pub mod host;
+pub mod panel;
 pub mod text;
