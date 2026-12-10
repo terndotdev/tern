@@ -98,7 +98,7 @@ The `own_*` differential harnesses compare tern's server with a scratch upstream
 
 - **New harnesses:** add each one to a group in `scripts/harness-groups.py`.
 - **Waiting:** wait on conditions, such as a row, a frame or a file, never on fixed sleeps. CI runs the groups in parallel.
-- **macOS code:** CI compiles and tests `cfg(target_os = "macos")` code on macOS. If you work on Linux, check CI's `macos-clippy` and `macos-test` results.
+- **macOS code:** CI compiles and tests `cfg(target_os = "macos")` code on macOS. If you work on Linux, check CI's `macos` result.
 
 ## Code
 
