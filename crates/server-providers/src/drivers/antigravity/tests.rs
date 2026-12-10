@@ -149,3 +149,63 @@ async fn an_instance_without_settings_runs_the_users_agy_and_lists_its_models_an
     instance.close();
     snapshot.close();
 }
+
+/// Whether process `pid` still runs.
+fn running(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[tokio::test]
+async fn a_throwaway_agent_whose_work_is_dropped_is_still_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = crate::testing::host(dir.path(), &json!({}));
+    let bin = dir.path().join("bin");
+    write_executable(&bin.join("agy-acp"), FAKE_AGY);
+    // The agent writes its process id, then becomes the fake agy.
+    write_executable(
+        &bin.join("agy"),
+        "#!/bin/sh\necho $$ > \"$HOME/agy.pid\"\nexec \"$(dirname \"$0\")/agy-acp\" \"$@\"\n",
+    );
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let variable = |name: &str, value: &str| json!({ "name": name, "value": value });
+    let driver = driver(&host);
+    let instance = driver
+        .create(CreateInput {
+            instance_id: "antigravity".into(),
+            display_name: None,
+            accent_color: None,
+            environment: json!([
+                variable("PATH", &path),
+                variable("HOME", &home.display().to_string()),
+                variable("TERN_KEYCHAIN", "off"),
+            ]),
+            enabled: true,
+            usage_access: UsageAccess::new(true),
+            config: json!({ "setupMode": "existing" }),
+            host: host.clone(),
+        })
+        .await
+        .unwrap();
+    let core = driver.shared.core("antigravity").unwrap();
+    let mut disposable = catalog::disposable(&core).await.unwrap();
+    disposable.start().await.unwrap();
+    let pid = std::fs::read_to_string(home.join("agy.pid")).unwrap();
+    let pid = pid.trim();
+    assert!(running(pid));
+    // Work that timed out or was stopped drops its runtime without closing it.
+    drop(disposable);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while running(pid) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the dropped agent kept running");
+    instance.close();
+}

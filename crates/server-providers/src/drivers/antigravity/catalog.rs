@@ -50,16 +50,46 @@ impl Latch {
     }
 }
 
-/// A runtime the registry starts for itself, and what goes with it when it closes.
+/// A runtime the registry starts for itself, and what goes with it when it closes. One dropped
+/// without [`Disposable::close`] (work that timed out or was stopped) is closed in the
+/// background, so its agent never outlives it.
 pub(crate) struct Disposable {
     pub runtime: AcpRuntime,
     pub events: Option<UnboundedReceiver<RuntimeEvent>>,
+    refused: Arc<std::sync::Mutex<Option<String>>>,
+    /// Taken by whichever closes it first: [`Disposable::close`] or the drop.
+    leftovers: Option<Leftovers>,
+}
+
+/// What closing a [`Disposable`] stops and removes.
+struct Leftovers {
     cwd: tempfile::TempDir,
     /// A managed profile, whose conversation of this folder is removed after.
     profile: Option<std::path::PathBuf>,
     session_id: Option<String>,
-    refused: Arc<std::sync::Mutex<Option<String>>>,
-    _prepared: Option<Prepared>,
+    /// The installation lease, released only once the agent is stopped.
+    prepared: Option<Prepared>,
+}
+
+impl Leftovers {
+    /// Stops the agent, then removes its conversation and folder.
+    async fn close(self, runtime: AcpRuntime) {
+        runtime.close().await;
+        let Leftovers {
+            cwd,
+            profile,
+            session_id,
+            prepared,
+        } = self;
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(profile) = profile {
+                remove_session_files(&profile, session_id.as_deref(), cwd.path());
+            }
+            drop(cwd);
+        })
+        .await;
+        drop(prepared);
+    }
 }
 
 impl Disposable {
@@ -67,7 +97,9 @@ impl Disposable {
     pub(crate) async fn start(&mut self) -> Result<StartResult, Failure> {
         match self.runtime.start().await {
             Ok(started) => {
-                self.session_id = Some(started.session_id.clone());
+                if let Some(leftovers) = &mut self.leftovers {
+                    leftovers.session_id = Some(started.session_id.clone());
+                }
                 Ok(started)
             }
             Err(error) => Err(match lock(&self.refused).take() {
@@ -78,16 +110,22 @@ impl Disposable {
     }
 
     /// Stops the agent, then removes its conversation and folder.
-    pub(crate) async fn close(self) {
-        self.runtime.close().await;
-        let (profile, session, cwd) = (self.profile, self.session_id, self.cwd);
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Some(profile) = profile {
-                remove_session_files(&profile, session.as_deref(), cwd.path());
-            }
-            drop(cwd);
-        })
-        .await;
+    pub(crate) async fn close(mut self) {
+        if let Some(leftovers) = self.leftovers.take() {
+            leftovers.close(self.runtime.clone()).await;
+        }
+    }
+}
+
+impl Drop for Disposable {
+    fn drop(&mut self) {
+        let Some(leftovers) = self.leftovers.take() else {
+            return;
+        };
+        // Without a runtime (the server stopping), the agent's process is killed as it drops.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(leftovers.close(self.runtime.clone()));
+        }
     }
 }
 
@@ -171,11 +209,13 @@ pub(crate) async fn disposable(core: &Arc<Core>) -> Result<Disposable, Failure> 
     Ok(Disposable {
         runtime,
         events: Some(events),
-        cwd,
-        profile: managed.then(|| settings.profile.clone()),
-        session_id: None,
         refused,
-        _prepared: prepared,
+        leftovers: Some(Leftovers {
+            cwd,
+            profile: managed.then(|| settings.profile.clone()),
+            session_id: None,
+            prepared,
+        }),
     })
 }
 
@@ -273,7 +313,7 @@ pub(crate) async fn refresh_models(core: &Arc<Core>) -> Result<(), String> {
         })
     };
     let _admitted = core.admit(stop)?;
-    let work = tokio::spawn({
+    let mut work = tokio::spawn({
         let core = core.clone();
         async move {
             let mut disposable = disposable(&core).await?;
@@ -290,8 +330,12 @@ pub(crate) async fn refresh_models(core: &Arc<Core>) -> Result<(), String> {
         }
     });
     let _ = running.set(work.abort_handle());
-    let result = match tokio::time::timeout(REFRESH_TIMEOUT, work).await {
-        Err(_) => return Err(TIMED_OUT.into()),
+    let result = match tokio::time::timeout(REFRESH_TIMEOUT, &mut work).await {
+        Err(_) => {
+            // The work stops where it waits, and its runtime is closed as it drops.
+            work.abort();
+            return Err(TIMED_OUT.into());
+        }
         Ok(Err(_)) => return Err(REFRESH_FAILED.into()),
         Ok(Ok(result)) => result,
     };
