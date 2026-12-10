@@ -19,6 +19,28 @@ This page holds the rules every pull request follows, whether a person or an age
 - **upstream:** fetch the reference checkout with `./scripts/fetch-upstream.sh`. Treat `upstream/` as read-only.
 - **Harnesses:** the differential harnesses also need, in `upstream/`, Node 26.13.1 and pnpm 12.14.0 (`pnpm install --frozen-lockfile`).
 
+## Build machine
+
+On macOS, a few system settings cost more build and test time than most code changes. They are settings of the machine, not of the repository, so each person sets them once on each machine that runs builds or agents. Each one trades something away, so read what it does before you turn it on.
+
+- **Developer Tools exemption.** macOS checks every newly linked executable the first time it runs (syspolicyd and XProtect). Each rebuilt test binary is new, and a workspace test run starts more than a hundred of them. Without the exemption, the first launch of a small fresh binary takes about 0.2 to 0.3 s instead of 3 ms, and larger binaries take longer.
+	- Run `spctl developer-mode enable-terminal`. It adds Terminal to System Settings > Privacy & Security > Developer Tools.
+	- In that pane, turn on the terminal you build in and add the app that starts the agents, then quit and reopen them. The exemption covers every process those apps start.
+	- Exempt only apps you trust: whatever they run skips these checks.
+	- To check, build a fresh binary and time its first and second runs. With the exemption, both take a few milliseconds:
+
+	```sh
+	dir=$(mktemp -d) && printf 'fn main() {}\n' > "$dir/m.rs" && rustc "$dir/m.rs" -o "$dir/m"
+	time "$dir/m"; time "$dir/m"
+	```
+
+- **Spotlight and Time Machine.** Target folders take tens of gigabytes and change on every build, and neither index nor backup has any use for them.
+	- Spotlight: on a volume that holds only build output, `sudo mdutil -i off <volume>`. Anywhere else, add the target folder under System Settings > Spotlight > Search Privacy. `mdutil -s <volume>` shows whether a volume is indexed.
+	- Time Machine: `tmutil addexclusion <folder>`. The exclusion stays with the folder when it moves, and `tmutil isexcluded <folder>` shows it.
+	- Keep every target folder under one excluded parent (`CARGO_TARGET_DIR=<parent>/<worktree>`), so new worktrees are covered without another step.
+- **rust-analyzer in agent worktrees.** Each rust-analyzer instance that checks the whole workspace takes several gigabytes of memory and competes with the agent's own builds for the target folder lock. In a worktree an agent works in, turn it off, or set `rust-analyzer.check.workspace` to `false` and `rust-analyzer.cargo.targetDir` to `true` (or a folder of its own), so it checks only the open crate and builds into its own folder.
+- **Target folder on an external drive.** An external drive frees the internal SSD, but a slow drive or a USB link can make linking slower. Measure before choosing: with a warm build in each place, add a public function to a leaf file, then time `cargo build -p tern-server` and `cargo test -p <that crate> --no-run`, twice each, and revert the edit. Use the edit-loop baseline script (#453) once it lands. Keep the place with the shorter edit loop, and give each worktree its own target folder wherever it is, since two builds sharing one folder wait on each other.
+
 ## Pull requests
 
 ### Size and stacks
