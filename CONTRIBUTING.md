@@ -53,7 +53,7 @@ Split commits into logical steps, refactors first. Each commit builds and passes
 6. Comment `@codex review` once.
 7. Repeat until the review is clean.
 
-Merging needs `check` and `codex-review`. `main` merges by squash only.
+Merging needs `check` and `codex-review`. `main` merges by squash only, through the merge queue: `gh pr merge --auto --squash --delete-branch` queues the pull request once both pass, and it merges after CI passes again on top of the pull requests ahead of it ([Git](docs/git.md#merging)).
 
 - A finding that matches upstream's behavior may stay while the port must match upstream. Answer it, resolve it, and mark the code `matches upstream on purpose`, saying when to revisit it.
 - Security and data-loss bugs are fixed even when upstream has them.

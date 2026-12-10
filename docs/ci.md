@@ -2,11 +2,24 @@
 
 CI is tern's last line of defense. Whatever can break what a user installs is caught by CI, not by the person who installs a build, and not by a thread remembering to run something locally. A kind of break CI cannot catch is written down below, with who checks it instead.
 
-`.github/workflows/ci.yml` runs on pull requests targeting `main` and on every push to `main`. Upper pull requests in a stack whose base is still a lower branch skip CI until they target `main`. `.github/workflows/release-bundle.yml` runs on `v*` release tags.
+`.github/workflows/ci.yml` runs on pull requests targeting `main`, on each entry of `main`'s merge queue (`merge_group`), and on every push to `main`. Upper pull requests in a stack whose base is still a lower branch skip CI until they target `main`. `.github/workflows/release-bundle.yml` runs on `v*` release tags.
 
 ## The required check
 
 `main` requires the CI status `check`. It needs every other job in `ci.yml`, and it passes when each job the change needs passed and each job it does not need was skipped. A job that failed or was cancelled fails it. CI jobs can be added, split or renamed without changing how the ruleset refers to `check`.
+
+## The merge queue
+
+Two pull requests that pass CI on their own can break `main` together. `main` takes pull requests through GitHub's merge queue, which tests each one on top of the ones ahead of it before it merges:
+
+- A pull request joins the queue once `check` and `codex-review` pass on its head. `gh pr merge --auto` turns on auto-merge, which adds it when they pass; on a pull request whose checks already passed, `gh pr merge` adds it at once.
+- For each entry, the queue writes a temporary commit on `gh-readonly-queue/main/pr-<number>-<sha>`: `main` at the queue's base with every pull request ahead of it and this one squashed on top, as each will land. CI runs on that commit with the `merge_group` event. Its jobs are the ones the commit needs from the queue's base ([When jobs run](#when-jobs-run)), so they cover every pull request in the entry, not only the last.
+- `main` requires `check` and `codex-review` on the entry's commit too. CI gives it `check`; `codex-review` carries the pull request's own status over ([Codex review status](#codex-review-status)).
+- When both pass, the pull request merges by squash with its title as the commit title, and its branch is deleted. When one fails, the pull request leaves the queue and the entries behind it are rebuilt without it. A status that never arrives fails the entry after 60 minutes.
+- A new push to a queued pull request takes it out of the queue; turn auto-merge on again if it is off.
+- Each entry has a ref of its own, named by its pull request and base, so CI's `concurrency` group, which cancels a ref's older run, never cancels one entry for another.
+
+The queue's settings live in the `main` ruleset: squash merges, every entry must pass before it merges (`ALLGREEN`), up to five entries built and merged at a time, and no wait for a fuller group. Nobody bypasses it, so `gh pr merge --admin` does not merge around it either.
 
 ## Codex review status
 
@@ -16,6 +29,7 @@ The workflow runs from `main` on three triggers, and it reads the pull request o
 
 - **CI starting for a pull request** (`workflow_run`, when `ci.yml` is requested). Each push, opening and reopening of a pull request into `main` starts CI, and this sets the new head's status to pending, or to success when an earlier clean review carries over. GitHub blocks `pull_request_target` in public repositories by default, so every run on that trigger ended in `startup_failure`. `pull_request` would run the pull request's own copy of the workflow with a token that can write the status. CI's runs for pushes to `main` show up as skipped runs.
 - **Codex's summary comment** (`issue_comment`). The job runs when the summary records a finished code review, or when the summary is deleted, which turns a clean status back to pending. GitHub starts a run for every comment on every pull request and only then reads the job's condition, so the summary's edits while a review runs, Codex's receipt comment, `@codex review` and other comments still each list a skipped run. A skipped run takes no runner; only a finished review, a deleted summary and CI starting run the job.
+- **CI starting for a merge queue entry** (`workflow_run`, when `ci.yml` is requested for a `merge_group`). The queue requires `codex-review` on the entry's commit as well, and `merge_group` would run the queued code's copy of the workflow, so the entry is seen through CI too. The run finds the entry's pull request from its `gh-readonly-queue/main/pr-<number>-<sha>` branch and copies that pull request's own `codex-review` status from GitHub Actions to the entry's commit: success when its head has a clean review, which it needed to join the queue. Each pull request ahead in the entry has an entry of its own that carries its review. Anything else, such as a pull request no longer open against `main`, sets failure, and a run that cannot read the pull request sets error, so the queue never waits for a status that will not come. A queue entry's runs share a concurrency group of their own, so a review finishing on its pull request at the same moment does not cancel them.
 - **Run workflow** (`workflow_dispatch`) with a pull request number, to publish the status again by hand.
 
 A draft gets its status as well, so a clean review holds once it is marked ready. A fork's pull request is found by its head branch, because CI's payload names only pull requests from this repository.
@@ -27,7 +41,7 @@ Enable automatic code review for the repository in Codex settings with the trigg
 Each job says what it guarantees once it passes.
 
 - **changes** decides which jobs the change needs, from the paths it touches (`scripts/ci-changes.py`; see [When jobs run](#when-jobs-run)).
-- **lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), crates depend on lower layers only (`scripts/check-layers.py`, [crates](crates.md)), and every differential harness belongs to one named CI group matching `ci.yml` (`scripts/harness-groups.py --check`). Nothing compiles.
+- **lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), crates depend on lower layers only (`scripts/check-layers.py`, [crates](crates.md)), and every differential harness belongs to one named CI group matching `ci.yml` (`scripts/harness-groups.py --check`), and the scripts' own tests pass (`scripts/test_*.py`, with `unittest`). Nothing compiles.
 - **server**: `tern-server` and its `tern-server-*` crates pass clippy with `-D warnings` and every test on Linux (`cargo nextest`, then the doc tests). They do not use GPUI, so this job needs no system libraries.
 - **client-clippy** and **client-test**: the other crates do the same on Linux, as two jobs side by side, with the system libraries GPUI's Linux backend links against (`scripts/ci-gpui-packages.sh`, which installs them while the cache restores).
 - **macos-clippy**: the whole workspace passes clippy with `-D warnings` on macOS, which compiles every `cfg(target_os = "macos")` block.
@@ -44,7 +58,7 @@ All Rust jobs build with `--locked`, and clippy runs with `-D warnings`.
 
 ## When jobs run
 
-A push to `main` runs every job in `ci.yml`. A pull request runs the jobs its paths need (`scripts/ci-changes.py`):
+A push to `main` runs every job in `ci.yml`. A pull request runs the jobs its paths need, from its merge commit's difference with its base, and a merge queue entry the jobs its commit's paths need from the queue's base (`scripts/ci-changes.py --event`):
 
 | The change touches | Jobs |
 | --- | --- |
@@ -53,6 +67,7 @@ A push to `main` runs every job in `ci.yml`. A pull request runs the jobs its pa
 | any other crate | lint, client-clippy, client-test, macos-clippy, macos-test |
 | `bridge/`, `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/fetch-upstream.sh`, `scripts/run-harnesses.sh`, `scripts/smoke-server.mjs`, `UPSTREAM_REF` | upstream, harnesses |
 | `scripts/harness-groups.py` | lint, upstream, harnesses |
+| `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/layers-allowed.txt`, `scripts/test_*.py` | lint |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-gpui-packages.sh` | every job |
 | anything else | every job |
 
