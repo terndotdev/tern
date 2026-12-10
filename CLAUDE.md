@@ -18,6 +18,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 ## Code
 
 - Write code that is kind to the people who use it and read it, leaving no loose ends: handle every failure and edge case, tell the user plainly what went wrong and what to do next, and keep the code easy to follow. Take the extra time rather than cutting corners.
+- Put a module in `<module>.rs` beside its folder, never in `<module>/mod.rs`. Clippy's `mod_module_files` lint enforces it.
 
 ## Porting
 

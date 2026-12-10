@@ -105,6 +105,8 @@ unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+# A module lives in `<module>.rs` beside its folder, never in `<module>/mod.rs`.
+mod_module_files = "deny"
 
 [profile.release]
 lto = "thin"
