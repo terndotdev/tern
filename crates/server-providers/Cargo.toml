@@ -19,6 +19,7 @@ testing = []
 base64.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
+notify = "=9.0.0-rc.4"
 regex = "1"
 serde.workspace = true
 serde_json.workspace = true

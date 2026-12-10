@@ -11,7 +11,9 @@ mod auth;
 pub mod catalog;
 mod existing;
 mod hooks;
+mod install;
 mod managed;
+mod reset;
 mod text;
 
 pub use hooks::{AdapterHooks, adapter_hooks};
@@ -212,6 +214,8 @@ impl CodexDriver {
 pub struct CodexInstance {
     snapshot: Arc<ManagedSnapshot>,
     kind: Kind,
+    /// Follows `codex login` and `codex logout` while the instance lives.
+    _login_watcher: Option<notify::RecommendedWatcher>,
 }
 
 enum Kind {
@@ -278,6 +282,17 @@ impl CodexInstance {
             auth_label: None,
             complete: false,
         });
+    }
+
+    /// `provider.consumeResetCredit`: redeems a banked usage reset and checks the row until it
+    /// shows the new limits; `{outcome}`, or what went wrong. Managed rows bank none.
+    pub fn consume_reset_credit(&self) -> BoxFuture<'static, Result<Value, String>> {
+        match &self.kind {
+            Kind::Existing(existing) => existing.consume_reset_credit(self.snapshot.clone()),
+            Kind::Managed(_) => {
+                Box::pin(async { Err("This provider does not bank reset credits.".to_owned()) })
+            }
+        }
     }
 
     /// `snapshotForCwd`: the row with `cwd`'s skills.
@@ -530,6 +545,7 @@ impl Driver for CodexDriver {
                 return Ok(Arc::new(CodexInstance {
                     snapshot,
                     kind: Kind::Managed(managed),
+                    _login_watcher: None,
                 }) as Arc<dyn Instance>);
             }
             let entry = json!({ "config": input.config, "environment": input.environment });
@@ -548,9 +564,11 @@ impl Driver for CodexDriver {
                 Arc::new(existing::ExistingCheck(existing.clone())),
                 host,
             );
+            let login_watcher = existing.watch_login(&snapshot);
             Ok(Arc::new(CodexInstance {
                 snapshot,
                 kind: Kind::Existing(existing),
+                _login_watcher: login_watcher,
             }) as Arc<dyn Instance>)
         })
     }
