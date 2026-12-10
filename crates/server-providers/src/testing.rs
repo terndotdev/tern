@@ -14,6 +14,7 @@ use tern_server_store::settings::Settings;
 use crate::auth::{AuthFlow, Authenticator, Binding};
 use crate::background::Background;
 use crate::driver::{CreateInput, Driver, Host, Instance, Metadata};
+use crate::manifest::Manifest;
 use crate::snapshot::{Check, ManagedSnapshot, UsageProbe};
 
 /// What a scripted check answers: the instance and the number of the check, from 1.
@@ -222,5 +223,10 @@ pub fn host(dir: &Path, settings: &Value) -> Arc<Host> {
         background: Arc::new(Background::default()),
         environment: Arc::new(HashMap::new),
         server_version: "0.1.13".into(),
+        manifest: Manifest::new(
+            state,
+            Arc::new(|| Box::pin(async { None })),
+            Arc::new(|| false),
+        ),
     })
 }
