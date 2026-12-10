@@ -8901,6 +8901,7 @@ dependencies = [
  "tempfile",
  "tern-server-acp",
  "tern-server-bridge",
+ "tern-server-claude",
  "tern-server-codex",
  "tern-server-provider",
  "tern-server-store",
@@ -8908,6 +8909,7 @@ dependencies = [
  "tokio",
  "tracing",
  "ureq",
+ "url",
  "uuid",
 ]
 
