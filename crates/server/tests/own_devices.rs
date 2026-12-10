@@ -99,7 +99,39 @@ fn comparable(value: &Value, roots: &[&Path]) -> Value {
     if let Some(object) = value.as_object_mut() {
         object.remove("traceId");
     }
+    if homebrew_android_sdk() {
+        mask_android(&mut value);
+    }
     value
+}
+
+/// Whether this Mac has the SDK Homebrew's `android-commandlinetools` installs. tern finds it and
+/// upstream does not look there, so the two servers' Android availability differs by design.
+fn homebrew_android_sdk() -> bool {
+    cfg!(target_os = "macos")
+        && ["/opt/homebrew", "/usr/local"].iter().any(|prefix| {
+            let sdk = Path::new(prefix).join("share/android-commandlinetools");
+            sdk.join("platform-tools/adb").exists() || sdk.join("emulator/emulator").exists()
+        })
+}
+
+/// Every host's Android availability, replaced with one placeholder.
+fn mask_android(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            if let Some(Value::Array(platforms)) = object.get_mut("platforms") {
+                for platform in platforms
+                    .iter_mut()
+                    .filter(|platform| platform["platform"] == "android")
+                {
+                    *platform = json!({ "platform": "android", "homebrewSdk": true });
+                }
+            }
+            object.values_mut().for_each(mask_android);
+        }
+        Value::Array(items) => items.iter_mut().for_each(mask_android),
+        _ => {}
+    }
 }
 
 async fn http(port: u16, method: &str, path: &str, token: Option<&str>) -> (u16, Value) {
