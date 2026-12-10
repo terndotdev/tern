@@ -52,7 +52,7 @@ Each job says what it guarantees once it passes.
 - **upstream**, against upstream at `UPSTREAM_REF` installed with Node 26.13.1 and pnpm 12.14.0:
 	- the provider bridge type checks with upstream's checker and compiler options (`scripts/check-bridge.sh`);
 	- the bridge packs, and every module its chunks name beside themselves is in the pack (`scripts/bundle-bridge.sh`, which runs `bridge/scripts/check-pack.mjs`);
-	- `tern-server --own` starts on a scratch base folder with the packed bridge, takes the app's session, and the bridge's provider registry answers `server.refreshProviders` (`scripts/smoke-server.mjs`).
+	- `tern-server --own` starts on a scratch base folder with the packed bridge, takes the app's session, the bridge starts and passes the handshake, and the provider registry answers `server.refreshProviders` (`scripts/smoke-server.mjs`).
 - **harnesses**: the differential harnesses in `crates/server/tests` (the `#[ignore]` tests that start a scratch upstream server) find no difference between own mode and upstream (`scripts/run-harnesses.sh`). They run across ten named domain groups on Linux runners (`scripts/harness-groups.py`), two tests at a time on each; each runner builds only the test targets of its group, in the background while it restores upstream. See [Harnesses](#harnesses).
 - **bundle** (`.github/workflows/release-bundle.yml`, on `v*` release tags only): `scripts/bundle-macos.sh` builds `tern.app` in release, as it ships, and the `tern-server` and bridge inside it start and answer (`scripts/smoke-server.mjs`).
 - **check**: the required status above.

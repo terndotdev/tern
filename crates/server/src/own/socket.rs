@@ -575,6 +575,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         | "provider.consumeResetCredit"
         | "provider.auth.start"
         | "provider.auth.respond"
+        | "provider.auth.complete"
         | "provider.auth.cancel"
         | "provider.auth.removeMethod"
         | "provider.auth.logout"

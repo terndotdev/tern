@@ -118,6 +118,7 @@ fn decode(method: &str, payload: Option<Value>) -> Option<Value> {
     };
     let required: &[&str] = match method {
         "provider.auth.respond" => &["flowId", "interactionId"],
+        "provider.auth.complete" => &["flowId", "callbackUrl"],
         "provider.auth.cancel" => &["flowId"],
         "provider.auth.removeMethod" => &["methodId"],
         "provider.install.cancel" => &["operationId"],
@@ -127,13 +128,24 @@ fn decode(method: &str, payload: Option<Value>) -> Option<Value> {
         let text = text_field(input.get(*key)?)?;
         input.insert((*key).into(), json!(text));
     }
-    if method == "provider.auth.respond" && !input.contains_key("response") {
+    if method == "provider.auth.respond" && !input.get("response").is_some_and(auth_response) {
+        return None;
+    }
+    // `callbackUrl: TrimmedNonEmptyString.check(Schema.isMaxLength(16_384))`.
+    if method == "provider.auth.complete"
+        && input["callbackUrl"]
+            .as_str()
+            .is_some_and(|url| url.encode_utf16().count() > 16_384)
+    {
         return None;
     }
     let takes_instance = method.starts_with("provider.auth.")
         || method.starts_with("provider.install.")
         || (method == "provider.consumeResetCredit" && !input.contains_key("sourceId"));
     match input.get("instanceId") {
+        Some(Value::Null) if method == "server.refreshProviders" => {
+            input.shift_remove("instanceId");
+        }
         Some(id) => {
             let id = instance_id(id)?;
             input.insert("instanceId".into(), json!(id));
@@ -150,13 +162,46 @@ fn decode(method: &str, payload: Option<Value>) -> Option<Value> {
             "reloadSecrets",
             "workspaceSnapshotsOnDemand",
             "omitProviders",
+            "usageLimitsCommand",
+            "providerCatalogsOnDemand",
+            "machineCatalog",
         ]
         .iter()
-        .any(|key| input.get(*key).is_some_and(|flag| !flag.is_boolean()))
+        // A null reads as a flag left out, as upstream's wire decodes an absent optional.
+        .any(|key| {
+            input
+                .get(*key)
+                .is_some_and(|flag| !flag.is_boolean() && !flag.is_null())
+        })
     {
         return None;
     }
     Some(Value::Object(input))
+}
+
+/// `ProviderAuthResponse`: the person's answer in a browser, what they typed in a terminal, or
+/// the credentials they entered.
+fn auth_response(response: &Value) -> bool {
+    let utf16_at_most = |value: &Value, limit: usize| {
+        value
+            .as_str()
+            .is_some_and(|text| text.encode_utf16().count() <= limit)
+    };
+    let between = |value: &Value, max: u64| value.as_u64().is_some_and(|n| (1..=max).contains(&n));
+    match response["type"].as_str() {
+        Some("browser") => matches!(response["action"].as_str(), Some("accept" | "decline")),
+        Some("terminal") => {
+            utf16_at_most(&response["data"], 4_096)
+                && response.get("binary").is_none_or(Value::is_boolean)
+                && response
+                    .get("size")
+                    .is_none_or(|size| between(&size["cols"], 500) && between(&size["rows"], 200))
+        }
+        Some("credentials") => response["values"].as_object().is_some_and(|values| {
+            values.len() <= 16 && values.values().all(|value| utf16_at_most(value, 16_384))
+        }),
+        _ => false,
+    }
 }
 
 impl Providers {
@@ -230,6 +275,7 @@ impl Providers {
             "provider.consumeResetCredit" => self.consume_reset_credit(started, &input).await,
             "provider.auth.start" => answered(started.auth.start(&input, owner).await),
             "provider.auth.respond" => answered(started.auth.respond(&input, owner).await),
+            "provider.auth.complete" => answered(started.auth.complete(&input, owner).await),
             "provider.auth.cancel" => answered(started.auth.cancel(&input, owner).await),
             "provider.auth.removeMethod" => answered(started.auth.remove_method(&input).await),
             "provider.auth.logout" => answered(started.auth.logout(&input).await),

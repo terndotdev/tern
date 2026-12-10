@@ -15,8 +15,7 @@
 //! - [`instances`]: which instances the settings ask for.
 //! - [`order`]: the order names and providers are listed in.
 //!
-//! The registry is dormant until step 18o's switch: `tern-server` still answers from the
-//! provider bridge.
+//! `tern-server` runs it in own mode (`own/providers.rs`); the provider bridge keeps no registry.
 
 pub mod auth;
 pub mod background;

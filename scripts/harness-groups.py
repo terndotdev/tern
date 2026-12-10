@@ -53,6 +53,7 @@ GROUPS = {
         "own_limit_stop::differential",
         "own_requests::differential",
         "own_usage_limits::differential",
+        "own_providers::differential",
     ),
     "threads & forks": (
         "own_forks::differential",
