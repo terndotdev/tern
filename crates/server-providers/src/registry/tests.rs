@@ -1,0 +1,124 @@
+use std::sync::atomic::Ordering;
+
+use serde_json::json;
+
+use super::*;
+use crate::testing::{FakeDriver, host, ready};
+
+async fn until(registry: &Registry, test: impl Fn(&Value) -> bool) -> Value {
+    let mut changes = registry.changes();
+    loop {
+        let current = changes.borrow_and_update().clone();
+        if test(&current) {
+            return current;
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(10), changes.changed())
+            .await
+            .expect("the list changed in time")
+            .unwrap();
+    }
+}
+
+fn row<'a>(list: &'a Value, id: &str) -> Option<&'a Value> {
+    list.as_array()?.iter().find(|row| row["instanceId"] == id)
+}
+
+#[tokio::test]
+async fn the_last_status_stands_in_until_the_first_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cached = ready("fake", "fake", "before");
+    cached["status"] = json!("ready");
+    cache::write(&dir.path().join("caches"), &cached);
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let released = std::sync::Mutex::new(Some(released));
+    let driver = FakeDriver::new("fake", move |id, _| {
+        if let Some(released) = released.lock().unwrap().take() {
+            let _ = futures_util::FutureExt::now_or_never(released);
+        }
+        ready("fake", id, "after")
+    });
+    drop(release);
+    let registry = Registry::new(host(dir.path(), &json!({})), vec![Arc::new(driver)]);
+    registry.start().await;
+    let list = until(&registry, |list| row(list, "fake").is_some()).await;
+    let first = row(&list, "fake").unwrap()["checkedAt"].clone();
+    assert!(first == "before" || first == "after");
+    until(&registry, |list| {
+        row(list, "fake").is_some_and(|row| row["checkedAt"] == "after")
+    })
+    .await;
+    registry.close();
+}
+
+#[tokio::test]
+async fn an_instance_of_a_driver_tern_does_not_run_is_listed_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings =
+        json!({ "providerInstances": { "cursor": { "driver": "cursor", "enabled": true } } });
+    let driver = FakeDriver::new("fake", |id, _| ready("fake", id, "t"));
+    let registry = Registry::new(host(dir.path(), &settings), vec![Arc::new(driver)]);
+    registry.start().await;
+    let list = until(&registry, |list| row(list, "cursor").is_some()).await;
+    let cursor = row(&list, "cursor").unwrap();
+    assert_eq!(cursor["availability"], "unavailable");
+    assert_eq!(
+        cursor["message"],
+        "Driver 'cursor' is not registered in this build."
+    );
+    registry.close();
+}
+
+#[tokio::test]
+async fn a_rename_keeps_the_instance_and_a_new_config_builds_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings =
+        json!({ "providerInstances": { "fake": { "driver": "fake", "displayName": "One" } } });
+    let host = host(dir.path(), &settings);
+    let driver = Arc::new(FakeDriver::new("fake", |id, count| {
+        ready("fake", id, &format!("t{count}"))
+    }));
+    let registry = Registry::new(host.clone(), vec![driver.clone()]);
+    registry.start().await;
+    until(&registry, |list| {
+        row(list, "fake").is_some_and(|row| row["status"] == "ready")
+    })
+    .await;
+    let renamed =
+        json!({ "providerInstances": { "fake": { "driver": "fake", "displayName": "Two" } } });
+    registry.reconcile(&renamed, false, &[]).await;
+    let list = until(&registry, |list| {
+        row(list, "fake").is_some_and(|row| row["displayName"] == "Two")
+    })
+    .await;
+    assert_eq!(row(&list, "fake").unwrap()["status"], "ready");
+    assert_eq!(driver.created.load(Ordering::SeqCst), 1);
+    let reconfigured = json!({ "providerInstances": { "fake": { "driver": "fake", "config": { "binaryPath": "/x" } } } });
+    registry.reconcile(&reconfigured, false, &[]).await;
+    assert_eq!(driver.created.load(Ordering::SeqCst), 2);
+    registry.close();
+}
+
+#[tokio::test]
+async fn a_refresh_checks_every_instance_and_answers_the_list_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = json!({ "providerInstances": { "work": { "driver": "fake" } } });
+    let driver = Arc::new(FakeDriver::new("fake", |id, count| {
+        ready("fake", id, &format!("t{count}"))
+    }));
+    let registry = Registry::new(host(dir.path(), &settings), vec![driver.clone()]);
+    registry.start().await;
+    until(&registry, |list| {
+        ["work", "fake"]
+            .iter()
+            .all(|id| row(list, id).is_some_and(|row| row["status"] == "ready"))
+    })
+    .await;
+    let before = driver.checks_of("work");
+    let list = registry.refresh_all().await;
+    assert_eq!(driver.checks_of("work"), before + 1);
+    assert_eq!(
+        row(&list, "work").unwrap()["checkedAt"],
+        format!("t{}", before + 1)
+    );
+    registry.close();
+}

@@ -1,0 +1,177 @@
+//! A scripted driver and a host on a scratch folder, for tests of the registry and of what is
+//! built on it.
+
+use std::any::Any;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
+use tern_server_store::settings::Settings;
+
+use crate::background::Background;
+use crate::driver::{CreateInput, Driver, Host, Instance, Metadata};
+use crate::snapshot::{Check, ManagedSnapshot, UsageProbe};
+
+/// What a scripted check answers: the instance and the number of the check, from 1.
+pub type Script = Arc<dyn Fn(&str, usize) -> Value + Send + Sync>;
+/// What a scripted usage read answers.
+pub type UsageScript = Arc<dyn Fn(&str, usize) -> UsageProbe + Send + Sync>;
+
+/// A driver whose checks answer what its script says.
+pub struct FakeDriver {
+    pub kind: &'static str,
+    pub metadata: Metadata,
+    pub script: Script,
+    pub usage: Option<UsageScript>,
+    /// How many instances it built, and the checks each ran.
+    pub created: Arc<AtomicUsize>,
+    pub checks: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+impl FakeDriver {
+    pub fn new(
+        kind: &'static str,
+        script: impl Fn(&str, usize) -> Value + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            kind,
+            metadata: Metadata {
+                display_name: "Fake",
+                snapshot_omits_display_name: false,
+                has_default_instance: true,
+                enabled_by_default: true,
+            },
+            script: Arc::new(script),
+            usage: None,
+            created: Arc::default(),
+            checks: Arc::default(),
+        }
+    }
+
+    pub fn with_usage(
+        mut self,
+        usage: impl Fn(&str, usize) -> UsageProbe + Send + Sync + 'static,
+    ) -> Self {
+        self.usage = Some(Arc::new(usage));
+        self
+    }
+
+    /// How many checks instance `id` ran.
+    pub fn checks_of(&self, id: &str) -> usize {
+        self.checks.lock().unwrap().get(id).copied().unwrap_or(0)
+    }
+}
+
+/// A ready snapshot of `driver`'s instance `id`.
+pub fn ready(driver: &str, id: &str, checked_at: &str) -> Value {
+    json!({
+        "displayName": "Fake",
+        "enabled": true, "installed": true, "version": "1.0.0", "status": "ready",
+        "auth": { "status": "authenticated" }, "checkedAt": checked_at,
+        "models": [], "slashCommands": [], "skills": [],
+        "instanceId": id, "driver": driver,
+    })
+}
+
+struct FakeCheck {
+    id: String,
+    driver: &'static str,
+    enabled: bool,
+    script: Script,
+    usage: Option<UsageScript>,
+    checks: Arc<Mutex<HashMap<String, usize>>>,
+    reads: AtomicUsize,
+}
+
+impl Check for FakeCheck {
+    fn initial(&self) -> Value {
+        let mut placeholder = ready(self.driver, &self.id, "1970-01-01T00:00:00.000Z");
+        placeholder["installed"] = json!(false);
+        placeholder["status"] = json!(if self.enabled { "warning" } else { "disabled" });
+        placeholder["enabled"] = json!(self.enabled);
+        placeholder["auth"] = json!({ "status": "unknown" });
+        placeholder
+    }
+
+    fn check(&self, _defer_failure: bool) -> BoxFuture<'static, Value> {
+        let count = {
+            let mut checks = self.checks.lock().unwrap();
+            let count = checks.entry(self.id.clone()).or_default();
+            *count += 1;
+            *count
+        };
+        let answer = (self.script)(&self.id, count);
+        Box::pin(async move { answer })
+    }
+
+    fn checks_usage(&self) -> bool {
+        self.usage.is_some()
+    }
+
+    fn check_usage(&self) -> BoxFuture<'static, UsageProbe> {
+        let count = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        let answer = self
+            .usage
+            .as_ref()
+            .map(|usage| usage(&self.id, count))
+            .unwrap_or_default();
+        Box::pin(async move { answer })
+    }
+}
+
+struct FakeInstance {
+    snapshot: Arc<ManagedSnapshot>,
+}
+
+impl Instance for FakeInstance {
+    fn snapshot(&self) -> &Arc<ManagedSnapshot> {
+        &self.snapshot
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl Driver for FakeDriver {
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    fn metadata(&self) -> Metadata {
+        self.metadata
+    }
+
+    fn create(&self, input: CreateInput) -> BoxFuture<'static, Result<Arc<dyn Instance>, String>> {
+        self.created.fetch_add(1, Ordering::SeqCst);
+        let check = Arc::new(FakeCheck {
+            id: input.instance_id.clone(),
+            driver: self.kind,
+            enabled: input.enabled,
+            script: self.script.clone(),
+            usage: self.usage.clone(),
+            checks: self.checks.clone(),
+            reads: AtomicUsize::new(0),
+        });
+        let snapshot = ManagedSnapshot::new(&input.instance_id, check, input.host);
+        Box::pin(async move { Ok(Arc::new(FakeInstance { snapshot }) as Arc<dyn Instance>) })
+    }
+}
+
+/// A host on `dir`, with `settings` written as the settings file.
+pub fn host(dir: &Path, settings: &Value) -> Arc<Host> {
+    let state = dir.join("userdata");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("settings.json"), settings.to_string()).unwrap();
+    Arc::new(Host {
+        base_dir: dir.to_owned(),
+        state_dir: state.clone(),
+        settings: Settings::open(state.join("settings.json")),
+        background: Arc::new(Background::default()),
+        environment: Arc::new(HashMap::new),
+        server_version: "0.1.13".into(),
+    })
+}

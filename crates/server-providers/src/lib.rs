@@ -2,19 +2,29 @@
 //! status, models and usage limits on their refresh schedule, ported from upstream's
 //! `ProviderRegistry`, `ProviderInstanceRegistry` and `makeManagedServerProvider`.
 //!
-//! This first part holds the rules the registry follows:
-//!
-//! - [`usage_limits`]: usage limits as upstream builds and merges them.
+//! - [`registry`]: the instances the settings ask for and the list of their snapshots.
+//! - [`snapshot`]: one instance's snapshot, its checks and usage limits on their schedule.
+//! - [`driver`]: what the registry needs of a driver, and what it gives one.
 //! - [`list`]: how a snapshot replaces its row, and the status cache.
-//! - [`instances`]: which instances the settings ask for.
+//! - [`usage_limits`]: usage limits as upstream builds and merges them.
 //! - [`background`]: when background checks run, from the clients' activity leases.
+//! - [`instances`]: which instances the settings ask for.
 //! - [`order`]: the order names and providers are listed in.
 //!
-//! Nothing uses the crate until step 18o's switch: `tern-server` still answers from the
+//! The registry is dormant until step 18o's switch: `tern-server` still answers from the
 //! provider bridge.
 
 pub mod background;
+pub mod driver;
 pub mod instances;
 pub mod list;
 pub mod order;
+pub mod registry;
+pub mod snapshot;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod usage_limits;
+
+pub use driver::{CreateInput, Driver, Host, Instance, Metadata};
+pub use registry::Registry;
+pub use snapshot::{Check, ManagedSnapshot, UsageProbe};

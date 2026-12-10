@@ -1,0 +1,513 @@
+//! One instance's snapshot on its schedule (`makeManagedServerProvider` in
+//! `provider-core/src/server/managedProvider.ts`): the placeholder until the first check, the
+//! checks themselves, usage limits that sessions push or a usage read brings, and when each runs.
+//!
+//! - **Checks.** The first runs when the instance starts. A periodic one runs every provider
+//!   health interval while a client asks for provider status (`background`); one that fails
+//!   over a ready snapshot is held back and checked again after 30 seconds before it shows. A
+//!   signed-out instance is checked again on any settings change.
+//! - **Usage.** A push merges window by window ([`ManagedSnapshot::apply_usage_limits`]); a
+//!   usage read ([`ManagedSnapshot::refresh_usage`]) runs one at a time, with at most one
+//!   waiting behind it.
+//! - **Resets** (tern's own, `docs/server.md` step 7). When a window's reset time passes, the
+//!   instance reads its limits again by itself, so a reading never stays on a spent window.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
+
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
+use tokio::sync::{Notify, watch};
+
+use crate::driver::Host;
+use crate::usage_limits::{self, Report};
+
+mod usage;
+
+/// How soon a periodic check that failed over a ready snapshot is checked again.
+const FAILED_CHECK_RECHECK: Duration = Duration::from_secs(30);
+/// What the interval loop sleeps while periodic checks are off.
+const IDLE_INTERVAL: Duration = Duration::from_secs(60);
+/// How long after a window's reset its limits are read again, so the provider has rolled over.
+pub const AFTER_RESET: Duration = Duration::from_secs(2);
+
+/// What a driver checks, in place of `makeManagedServerProvider`'s inputs.
+pub trait Check: Send + Sync + 'static {
+    /// The snapshot before the first check (`initialSnapshot`).
+    fn initial(&self) -> Value;
+    /// A full check (`checkProvider`). `defer_failure` is true for a periodic check whose
+    /// failure over a ready snapshot would be held back for a recheck.
+    fn check(&self, defer_failure: bool) -> BoxFuture<'static, Value>;
+    /// Whether the driver reads usage limits on their own (`checkUsageLimits`).
+    fn checks_usage(&self) -> bool {
+        false
+    }
+    /// Reads the usage limits alone; called only when [`Check::checks_usage`].
+    fn check_usage(&self) -> BoxFuture<'static, UsageProbe> {
+        Box::pin(async { UsageProbe::default() })
+    }
+    /// Forgets cached usage before a full check stands in for a usage read.
+    fn invalidate_usage_cache(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// What a usage read found: the limits, and the account it read them for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsageProbe {
+    pub limits: Option<Value>,
+    pub email: Option<String>,
+    pub workspace_id: Option<String>,
+    pub label: Option<String>,
+}
+
+/// The label a usage report set: none yet, or a label or its removal.
+type UsageLabel = Option<Option<String>>;
+
+struct State {
+    snapshot: Value,
+    usage_label: UsageLabel,
+    checked: bool,
+}
+
+pub struct ManagedSnapshot {
+    check: Arc<dyn Check>,
+    host: Arc<Host>,
+    instance_id: String,
+    state: Mutex<State>,
+    /// One check at a time.
+    refresh: tokio::sync::Mutex<()>,
+    /// One usage read at a time.
+    usage: tokio::sync::Mutex<()>,
+    /// The usage read waiting for the one that runs, by its claim.
+    usage_queued: Mutex<Option<u64>>,
+    next_claim: AtomicU64,
+    recheck_pending: AtomicBool,
+    interval_changed: Notify,
+    changes: watch::Sender<Value>,
+    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(crate) fn auth_text<'a>(snapshot: &'a Value, key: &str) -> Option<&'a str> {
+    snapshot["auth"][key].as_str()
+}
+
+/// Two known values that differ, as upstream's `differs`.
+pub(crate) fn differs(left: Option<&str>, right: Option<&str>) -> bool {
+    matches!((left, right), (Some(left), Some(right)) if left != right)
+}
+
+pub(crate) fn lowercase(value: Option<&str>) -> Option<String> {
+    value.map(str::to_lowercase)
+}
+
+impl ManagedSnapshot {
+    /// The instance's snapshot, at its placeholder until [`ManagedSnapshot::start`] checks it.
+    pub fn new(instance_id: &str, check: Arc<dyn Check>, host: Arc<Host>) -> Arc<Self> {
+        let initial = check.initial();
+        Arc::new(Self {
+            check,
+            host,
+            instance_id: instance_id.to_owned(),
+            state: Mutex::new(State {
+                snapshot: initial.clone(),
+                usage_label: None,
+                checked: false,
+            }),
+            refresh: tokio::sync::Mutex::new(()),
+            usage: tokio::sync::Mutex::new(()),
+            usage_queued: Mutex::new(None),
+            next_claim: AtomicU64::new(0),
+            recheck_pending: AtomicBool::new(false),
+            interval_changed: Notify::new(),
+            changes: watch::channel(initial).0,
+            tasks: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Starts the first check, the periodic checks, the settings watch and the reset timer.
+    pub fn start(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let first = tokio::spawn({
+            let weak = weak.clone();
+            async move {
+                if let Some(snapshot) = weak.upgrade() {
+                    let _refreshing = snapshot.refresh.lock().await;
+                    snapshot.apply(true, false).await;
+                }
+            }
+        });
+        let interval = tokio::spawn(interval_loop(weak.clone()));
+        let settings = tokio::spawn(settings_loop(weak.clone(), self.host.settings.subscribe()));
+        let resets = tokio::spawn(reset_loop(weak, self.changes.subscribe()));
+        lock(&self.tasks).extend([
+            first.abort_handle(),
+            interval.abort_handle(),
+            settings.abort_handle(),
+            resets.abort_handle(),
+        ]);
+    }
+
+    /// Stops the instance's schedule.
+    pub fn close(&self) {
+        for task in lock(&self.tasks).drain(..) {
+            task.abort();
+        }
+    }
+
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+
+    /// The snapshot now.
+    pub fn get(&self) -> Value {
+        lock(&self.state).snapshot.clone()
+    }
+
+    /// Whether the snapshot is still the placeholder from before the first check.
+    pub fn awaiting_first_check(&self) -> bool {
+        !lock(&self.state).checked
+    }
+
+    /// Each snapshot it publishes, from now on.
+    pub fn subscribe(&self) -> watch::Receiver<Value> {
+        self.changes.subscribe()
+    }
+
+    fn publish(&self, snapshot: Value) {
+        self.changes.send_replace(snapshot);
+    }
+
+    /// A full check now, after any running one (`refresh`).
+    pub fn refresh(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let _refreshing = self.refresh.lock().await;
+            self.apply(true, false).await
+        })
+    }
+
+    /// Changes the snapshot in place, as a driver learns something between checks; publishes
+    /// when `change` says it changed something.
+    pub fn modify(&self, change: impl FnOnce(&mut Value) -> bool) {
+        let mut state = lock(&self.state);
+        if change(&mut state.snapshot) {
+            let snapshot = state.snapshot.clone();
+            drop(state);
+            self.publish(snapshot);
+        }
+    }
+
+    /// `applySnapshot`: checks when `force`, or when the instance is enabled and signed out
+    /// (nothing else would notice a sign-in); otherwise answers the snapshot as it is.
+    async fn apply(&self, force: bool, defer_failure: bool) -> Value {
+        let current = self.get();
+        let signed_out =
+            current["enabled"] == true && auth_text(&current, "status") == Some("unauthenticated");
+        if !force && !signed_out {
+            return current;
+        }
+        let usage_before = usage_limits::limits_of(&current).cloned();
+        let probed = self.check.check(defer_failure).await;
+        // One failed periodic check over a ready provider is often passing; check again first.
+        if defer_failure
+            && probed["status"] == "error"
+            && auth_text(&probed, "status") != Some("unauthenticated")
+        {
+            let now = self.get();
+            if now["enabled"] == true && now["status"] == "ready" {
+                self.recheck_pending.store(true, Ordering::SeqCst);
+                return now;
+            }
+        }
+        let next = {
+            let mut state = lock(&self.state);
+            let next = after_check(&state, probed, usage_before.as_ref());
+            state.usage_label = next.1;
+            state.snapshot = next.0.clone();
+            state.checked = true;
+            next.0
+        };
+        self.publish(next.clone());
+        next
+    }
+
+    /// `applyUsageLimits`: a session's report merged into the snapshot, published when it
+    /// changes anything.
+    pub fn apply_usage_limits(&self, report: &Report) {
+        let mut state = lock(&self.state);
+        let complete = report.complete && !report.windows.is_empty();
+        let previous = usage_limits::limits_of(&state.snapshot).cloned();
+        let limits = if complete {
+            Some(usage_limits::make_usage_limits(
+                &report.checked_at,
+                report.windows.clone(),
+            ))
+        } else {
+            usage_limits::apply_update(previous.as_ref(), &report.windows, &report.checked_at)
+        };
+        let label = (!report.windows.is_empty())
+            .then(|| report.auth_label.clone())
+            .flatten();
+        let current_label = auth_text(&state.snapshot, "label").map(str::to_owned);
+        let relabel = (label.is_some() || (complete && state.usage_label.is_some()))
+            && label != current_label;
+        if limits.is_none() && !relabel {
+            return;
+        }
+        let mut snapshot = state.snapshot.clone();
+        if relabel {
+            set_auth_text(&mut snapshot, "label", label.as_deref());
+        }
+        if let Some(limits) = limits {
+            usage_limits::set_limits(&mut snapshot, Some(limits));
+        }
+        state.usage_label = match label {
+            Some(label) => Some(Some(label)),
+            None if complete => Some(None),
+            None => state.usage_label.take(),
+        };
+        state.snapshot = snapshot.clone();
+        drop(state);
+        self.publish(snapshot);
+    }
+
+    /// `canRefreshUsage`.
+    fn can_refresh_usage(&self, snapshot: &Value) -> bool {
+        if snapshot["enabled"] != true {
+            return false;
+        }
+        if self.check.checks_usage() {
+            return snapshot["installed"] == true
+                && auth_text(snapshot, "status") != Some("unauthenticated");
+        }
+        usage_limits::limits_of(snapshot)
+            .is_some_and(|limits| limits["unavailable"]["reason"] != "unsupported")
+    }
+
+    /// Reads the usage limits again (`refreshUsage`): the driver's usage read, or a full check
+    /// for a driver without one. A read already waiting behind a running one stands for this.
+    pub fn refresh_usage(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if !self.can_refresh_usage(&self.get()) {
+                return;
+            }
+            let claim = self.next_claim.fetch_add(1, Ordering::Relaxed);
+            {
+                let mut queued = lock(&self.usage_queued);
+                if queued.is_some() {
+                    return;
+                }
+                *queued = Some(claim);
+            }
+            // Released once this read starts, or if it is dropped while it waits.
+            let mut claimed = Claim {
+                queued: &self.usage_queued,
+                claim: Some(claim),
+            };
+            if self.check.checks_usage() {
+                let _reading = self.usage.lock().await;
+                claimed.release();
+                self.apply_usage_probe().await;
+            } else {
+                let _refreshing = self.refresh.lock().await;
+                claimed.release();
+                self.check.invalidate_usage_cache().await;
+                self.apply(true, false).await;
+            }
+        })
+    }
+
+    /// Whether a client asks for this instance's status in the background.
+    fn wanted(&self) -> bool {
+        let settings = self.host.background_settings();
+        self.host
+            .background
+            .wants_provider_status(&self.instance_id, &settings)
+    }
+}
+
+/// A queued usage read's place, given up once it starts or is dropped.
+struct Claim<'a> {
+    queued: &'a Mutex<Option<u64>>,
+    claim: Option<u64>,
+}
+
+impl Claim<'_> {
+    fn release(&mut self) {
+        if let Some(claim) = self.claim.take() {
+            let mut queued = lock(self.queued);
+            if *queued == Some(claim) {
+                *queued = None;
+            }
+        }
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// Sets or removes one of the snapshot's `auth` fields.
+pub(crate) fn set_auth_text(snapshot: &mut Value, key: &str, value: Option<&str>) {
+    if !snapshot["auth"].is_object() {
+        snapshot["auth"] = json!({});
+    }
+    let Some(auth) = snapshot["auth"].as_object_mut() else {
+        return;
+    };
+    match value {
+        Some(value) => {
+            auth.insert(key.into(), json!(value));
+        }
+        None => {
+            auth.shift_remove(key);
+        }
+    }
+}
+
+/// The snapshot a check leaves, and the usage label that survives it.
+///
+/// A check that found another account takes its own limits. One that found none keeps the ones a
+/// session pushed while it ran; otherwise a failed read keeps the last good one
+/// (`resolveUsageLimitsAfterProbe`). The label a usage report set survives only with the
+/// reading it came with.
+fn after_check(
+    state: &State,
+    mut probed: Value,
+    usage_before: Option<&Value>,
+) -> (Value, UsageLabel) {
+    let current = &state.snapshot;
+    let switched = differs(
+        lowercase(auth_text(&probed, "email")).as_deref(),
+        lowercase(auth_text(current, "email")).as_deref(),
+    ) || auth_text(&probed, "workspaceId")
+        .is_some_and(|workspace| Some(workspace) != auth_text(current, "workspaceId"));
+    let published = usage_limits::limits_of(current).cloned();
+    let probed_limits = usage_limits::limits_of(&probed).cloned();
+    let (limits, from_probe) = if switched {
+        (probed_limits.clone(), true)
+    } else if probed_limits.is_none() && published.as_ref() != usage_before {
+        (published.clone(), false)
+    } else {
+        let resolved =
+            usage_limits::resolve_after_probe(published.as_ref(), probed_limits.as_ref());
+        let from_probe = resolved == probed_limits;
+        (resolved, from_probe)
+    };
+    let same_reading = limits.as_ref().map(|limits| &limits["checkedAt"])
+        == published.as_ref().map(|limits| &limits["checkedAt"]);
+    let usage_label = if !switched && same_reading {
+        state.usage_label.clone()
+    } else {
+        None
+    };
+    if let Some(label) = &usage_label {
+        set_auth_text(&mut probed, "label", label.as_deref());
+    }
+    if !from_probe
+        && auth_text(&probed, "workspaceId").is_none()
+        && let Some(workspace) = auth_text(current, "workspaceId")
+    {
+        let workspace = workspace.to_owned();
+        set_auth_text(&mut probed, "workspaceId", Some(&workspace));
+    }
+    usage_limits::set_limits(&mut probed, limits);
+    (probed, usage_label)
+}
+
+/// Checks the instance every provider health interval while a client asks for its status; a
+/// failure held back is checked again after 30 seconds.
+async fn interval_loop(snapshot: Weak<ManagedSnapshot>) {
+    loop {
+        let Some(this) = snapshot.upgrade() else {
+            return;
+        };
+        let interval = this.host.background_settings().provider_health_interval;
+        let pending = this.recheck_pending.load(Ordering::SeqCst);
+        let wait = if pending && !interval.is_zero() {
+            FAILED_CHECK_RECHECK
+        } else {
+            interval
+        };
+        // Held while it sleeps: closing the instance aborts this loop.
+        let elapsed = tokio::select! {
+            () = tokio::time::sleep(if wait.is_zero() { IDLE_INTERVAL } else { wait }) => true,
+            () = this.interval_changed.notified() => false,
+        };
+        if !elapsed || wait.is_zero() || this.get()["enabled"] != true || !this.wanted() {
+            continue;
+        }
+        this.recheck_pending.store(false, Ordering::SeqCst);
+        let _refreshing = this.refresh.lock().await;
+        if this.get()["enabled"] == true {
+            this.apply(true, !pending).await;
+        }
+    }
+}
+
+/// On each settings change: a signed-out instance is checked again, and a new provider health
+/// interval restarts the wait.
+async fn settings_loop(
+    snapshot: Weak<ManagedSnapshot>,
+    mut changes: tokio::sync::broadcast::Receiver<Value>,
+) {
+    let mut interval = snapshot
+        .upgrade()
+        .map(|this| this.host.background_settings().provider_health_interval);
+    loop {
+        match changes.recv().await {
+            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+        }
+        let Some(this) = snapshot.upgrade() else {
+            return;
+        };
+        let next = this.host.background_settings().provider_health_interval;
+        if Some(next) != interval {
+            interval = Some(next);
+            this.interval_changed.notify_waiters();
+        }
+        let _refreshing = this.refresh.lock().await;
+        this.apply(false, false).await;
+    }
+}
+
+/// Reads the limits again shortly after the soonest window resets, whether or not a client
+/// asks, so a reading never stays on a spent window (`docs/server.md` step 7).
+async fn reset_loop(snapshot: Weak<ManagedSnapshot>, mut changes: watch::Receiver<Value>) {
+    loop {
+        let reset = {
+            let current = changes.borrow_and_update();
+            let now = jiff::Timestamp::now().as_millisecond();
+            usage_limits::limits_of(&current)
+                .and_then(|limits| usage_limits::next_reset(limits, now))
+        };
+        let due = reset.map(|reset| {
+            let now = jiff::Timestamp::now().as_millisecond();
+            Duration::from_millis(u64::try_from(reset - now).unwrap_or(0)) + AFTER_RESET
+        });
+        tokio::select! {
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            () = tokio::time::sleep(due.unwrap_or(Duration::from_secs(86_400))), if due.is_some() => {
+                let Some(this) = snapshot.upgrade() else { return };
+                this.refresh_usage().await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

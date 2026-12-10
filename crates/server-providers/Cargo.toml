@@ -11,14 +11,24 @@ publish.workspace = true
 layer = "server"
 tier = "feature"
 
+[features]
+# `testing`, a scripted driver other crates' tests register.
+testing = []
+
 [dependencies]
+futures-util.workspace = true
 jiff.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+tern-server-provider.workspace = true
+tern-server-store.workspace = true
 tern-server-wire.workspace = true
+tokio = { workspace = true, features = ["fs", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 
 [lints]
 workspace = true
