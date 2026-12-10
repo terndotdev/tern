@@ -18,6 +18,7 @@ use crate::{Error, Event, Session};
 
 mod capabilities;
 mod history;
+mod mcp_sign_in;
 mod requests;
 mod runtime;
 mod thread_config;
@@ -86,6 +87,7 @@ struct Process {
     live: Arc<std::sync::atomic::AtomicBool>,
     managed: bool,
     usage: std::sync::Mutex<AccountLimits>,
+    mcp_sign_ins: mcp_sign_in::SignIns,
     owners: std::sync::Mutex<HashMap<String, String>>,
 }
 
@@ -288,6 +290,7 @@ impl Adapter {
             live: live.clone(),
             managed,
             usage: Default::default(),
+            mcp_sign_ins: Default::default(),
             owners: std::sync::Mutex::default(),
         });
         let weak = Arc::downgrade(&process);
@@ -301,6 +304,12 @@ impl Adapter {
                     && let Some(owner) = weak.upgrade()
                 {
                     owner.publish_usage(&name, &publish, params, None);
+                }
+                if let Event::Notification { method, params } = &event
+                    && method == "mcpServer/oauthLogin/completed"
+                    && let Some(owner) = weak.upgrade()
+                {
+                    owner.mcp_sign_ins.completed(params);
                 }
                 if let Event::Request { id, params, .. } = &event {
                     let thread = params["threadId"]

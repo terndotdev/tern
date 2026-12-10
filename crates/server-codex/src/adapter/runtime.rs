@@ -16,6 +16,7 @@ use crate::methods::{
 use crate::turns::{Turn, TurnContext};
 
 use super::history;
+use super::mcp_sign_in::Notices;
 use super::requests::{self, Requests, invalid};
 use super::thread_config::ThreadConfig;
 use super::{NAME, Process, failure, native_error, required, unsupported};
@@ -26,6 +27,7 @@ struct State {
     compacting: Option<(TurnContext, oneshot::Sender<()>)>,
     closed: bool,
     requests: Requests,
+    mcp_notices: Notices,
 }
 
 struct RuntimeState {
@@ -66,6 +68,7 @@ impl Runtime {
                 compacting: None,
                 closed: false,
                 requests: Requests::new(),
+                mcp_notices: Notices::default(),
             }),
         });
         let state = Arc::downgrade(&shared);
@@ -107,6 +110,7 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        self.shared.process.mcp_sign_ins.close(&self.shared.id);
         self.shared.process.release(&self.shared.id);
         self.reader.abort();
     }
@@ -137,6 +141,7 @@ impl SessionRuntime for Runtime {
                 | Operation::RespondToRuntimeRequest
                 | Operation::StartTurn
                 | Operation::UnloadThread
+                | Operation::McpSignIn
         )
     }
 
@@ -208,6 +213,21 @@ impl SessionRuntime for Runtime {
                     }
                     Ok(Value::Null)
                 }
+                Operation::McpSignIn => {
+                    let native = required(&input["providerThread"]["nativeThreadRef"], "nativeId")?;
+                    if state.native_thread.as_deref() != Some(native)
+                        || runtime.process.owners().get(native) != Some(&runtime.id)
+                    {
+                        return Err(tern_server_provider::adapter_error::session_stopped(NAME)
+                            .into_adapter_error());
+                    }
+                    drop(state);
+                    runtime
+                        .process
+                        .mcp_sign_ins
+                        .run(&runtime.process.session, &runtime.id, native, &input)
+                        .await
+                }
                 Operation::StartTurn => runtime.start(&mut state, &input).await,
                 Operation::UnloadThread => runtime.unload(&mut state).await.map(|()| Value::Null),
                 _ => Err(unsupported(&format!(
@@ -246,6 +266,7 @@ impl RuntimeState {
             turn,
             compacting,
             requests,
+            mcp_notices,
             ..
         } = &mut *state;
         match event {
@@ -254,6 +275,14 @@ impl RuntimeState {
                     params["threadId"] == id && self.process.owners().get(id) == Some(&self.id)
                 }) =>
             {
+                let now = jiff::Timestamp::now();
+                if method == "mcpServer/startupStatus/updated" {
+                    mcp_notices.update(params);
+                    return turn
+                        .as_mut()
+                        .filter(|turn| turn.owns_request(None))
+                        .map_or_else(Vec::new, |turn| mcp_notices.emit(turn, now));
+                }
                 if compacting.is_some()
                     && matches!(method.as_str(), "turn/started" | "turn/completed")
                     && let Ok(native) = serde_json::from_value::<NativeTurn>(params["turn"].clone())
@@ -269,13 +298,16 @@ impl RuntimeState {
                     return Vec::new();
                 };
                 let was_active = turn.owns_request(None);
-                let events = turn.handle(
+                let mut events = turn.handle(
                     Event::Notification {
                         method: method.clone(),
                         params: params.clone(),
                     },
-                    jiff::Timestamp::now(),
+                    now,
                 );
+                if turn.owns_request(None) {
+                    events.extend(mcp_notices.emit(turn, now));
+                }
                 if was_active && !turn.owns_request(None) {
                     requests.cancel(&self.process.session).await;
                 }
@@ -457,6 +489,7 @@ impl RuntimeState {
     }
 
     async fn unload(&self, state: &mut State) -> Result<(), AdapterError> {
+        self.process.mcp_sign_ins.close(&self.id);
         state.requests.cancel(&self.process.session).await;
         if let Some(native) = &state.native_thread {
             self.process
@@ -468,6 +501,7 @@ impl RuntimeState {
         state.turn = None;
         state.compacting = None;
         state.native_thread = None;
+        state.mcp_notices = Notices::default();
         self.process.release(&self.id);
         Ok(())
     }
