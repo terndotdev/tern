@@ -864,7 +864,7 @@ async fn stream_git_action(
     tokio::join!(run, stream_events(socket, id, &mut events, acks));
 }
 
-/// A provider stream the bridge runs (`provider.auth.subscribe`, `provider.install.subscribe`):
+/// A provider stream the registry runs (`provider.auth.subscribe`, `provider.install.subscribe`):
 /// its elements, one chunk per ack with what queued meanwhile, then its end.
 async fn stream_provider(
     socket: &Arc<Socket>,
@@ -894,7 +894,7 @@ async fn stream_events(
     loop {
         let Some(first) = events.recv().await else {
             return socket
-                .finish_defect(id, "the provider bridge stopped the stream")
+                .finish_defect(id, "the provider registry stopped the stream")
                 .await;
         };
         let mut items = Vec::new();

@@ -382,11 +382,9 @@ impl Turns {
 
     /// Starts the run's turn; whether its events are ingested, which settles it.
     async fn start_run(self: &Arc<Self>, context: Context) -> Result<bool, Failure> {
-        let Some(_bridge) = self.bridge().cloned() else {
-            return Err(Failure::BeforeRunning(
-                "The provider bridge is not running.".into(),
-            ));
-        };
+        if !self.adapters_attached() {
+            return Err(Failure::BeforeRunning(super::NOT_ATTACHED.into()));
+        }
         // A turn sent while the server starts waits for the instances its adapter launches from.
         if let Some(providers) = self.providers() {
             providers.ready().await;
@@ -1166,9 +1164,9 @@ impl Turns {
         );
         let adapter = self
             .adapter(instance_id)
-            .ok_or_else(|| "The provider bridge is not running.".to_owned())?;
-        // The bridge's provider adapter receives its MCP config with the open, while Rust
-        // adapters read the native session from the same registry that issued its token.
+            .ok_or_else(|| super::NOT_ATTACHED.to_owned())?;
+        // The adapter receives the thread's MCP tools with the open, and reads the native
+        // session from the same registry that issued its token.
         let facts = self.mcp_facts(&thread_id).await;
         let prepared = facts.as_ref().and_then(|(project, _, subagent)| {
             self.mcp.prepare(&crate::mcp::Prepare {
@@ -1467,7 +1465,7 @@ fn described(error: &AdapterError) -> Option<Value> {
 /// Whether a failed `ResumeThread` should recover in a fresh native session instead of failing the
 /// turn. Another process owning the native thread (`ProviderAdapterThreadInUseError`), an
 /// unresponsive provider whose outcome is unknown (`outcomeUnknown`), a cancelled call, or a lost
-/// bridge must not replace the session or mark the native thread broken.
+/// adapter must not replace the session or mark the native thread broken.
 fn should_recover_resume_failure(error: &AdapterError) -> bool {
     let AdapterError::Failed(failure) = error else {
         return false;
@@ -1714,9 +1712,7 @@ impl Turns {
             .as_ref()
             .unwrap_or(&context.message);
         if self.adapter(&instance).is_none() {
-            return Err(Failure::BeforeRunning(
-                "The provider bridge is not running.".into(),
-            ));
+            return Err(Failure::BeforeRunning(super::NOT_ATTACHED.into()));
         }
         let handled = match self.providers() {
             Some(providers) => {
@@ -1939,7 +1935,7 @@ fn measured_usage(
 mod tests {
     use std::sync::Mutex;
 
-    use tern_server_bridge::{Bridge, Command, NoRequests, Options, RpcError};
+    use tern_server_bridge::RpcError;
     use tern_server_provider::{Answer, Opened, ProviderAdapter, Registry, SessionRuntime};
 
     use super::*;
@@ -2130,10 +2126,6 @@ mod tests {
         let settings = Settings::open(dir.path().join("settings.json"));
         let viewers = Arc::new(Viewers::default());
         let turns = Turns::new(db.clone(), settings, viewers);
-        let (bridge, _bridge_events) = Bridge::new(Options::new(
-            Command::new("/usr/bin/true"),
-            Arc::new(NoRequests),
-        ));
         let open_inputs = Arc::new(Mutex::new(Vec::new()));
         let calls = Arc::new(Mutex::new(Vec::new()));
         let adapter: Arc<dyn ProviderAdapter> = Arc::new(FakeAdapter {
@@ -2144,7 +2136,7 @@ mod tests {
         });
         let registry = Arc::new(Registry::new().route("antigravity", adapter));
         let (_tx, rx) = tokio::sync::mpsc::channel(1);
-        turns.attach(bridge, registry, rx);
+        turns.attach(registry, rx);
 
         let at = "2026-12-06T00:00:00.000Z";
         let thread = json!({

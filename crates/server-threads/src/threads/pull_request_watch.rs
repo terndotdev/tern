@@ -316,7 +316,7 @@ impl PullRequestWatches {
         {
             Some(answer) => answer,
             None => Err(ReadFailure {
-                message: "the provider bridge is not running".to_owned(),
+                message: "tern-server has not started its GitHub client".to_owned(),
                 ..ReadFailure::default()
             }),
         }

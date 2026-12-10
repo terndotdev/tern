@@ -145,9 +145,9 @@ impl Turns {
         let instance = target["instanceId"].as_str().unwrap_or_default();
         if context.current["instanceId"] != target["instanceId"] {
             use super::intake::Providers;
-            // `providerAdapters.get`: the bridge's registry is upstream's.
-            if self.bridge().is_none() {
-                return Err("the provider bridge is not running".to_owned());
+            // `providerAdapters.get`.
+            if !self.adapters_attached() {
+                return Err(super::NOT_ATTACHED.to_owned());
             }
             if let Err(error) = self.capabilities(instance).await
                 && error.to_string().contains("no provider instance")
@@ -205,8 +205,8 @@ impl Turns {
                 // No session record left to switch in place; the next session starts with it.
                 None => json!({ "type": "apply_on_next_turn" }),
                 Some(capabilities) => {
-                    if self.bridge().is_none() {
-                        return Err("the provider bridge is not running".to_owned());
+                    if !self.adapters_attached() {
+                        return Err(super::NOT_ATTACHED.to_owned());
                     }
                     self.plan_selection_transition(
                         instance,

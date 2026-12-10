@@ -2,7 +2,7 @@
 //! `settingsUpdated` item for each settings change.
 //!
 //! The snapshot holds the fields upstream's `ServerConfig` requires, with
-//! what own mode knows. Providers are the ones the bridge's registry reported
+//! what own mode knows. Providers are the ones the provider registry reported
 //! last (`providers`), and a `providerStatuses` item follows each change of
 //! them, as upstream's does; the keybindings are upstream's defaults, since
 //! own mode does not read `keybindings.json` yet; and no capability flag is

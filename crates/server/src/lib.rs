@@ -1,6 +1,8 @@
 //! tern's server: the Rust port of upstream's server. It serves its own base
-//! folder and database (`own`), with the provider bridge (`bridge`) hosting
-//! upstream's provider adapters behind the adapter seam (`provider`).
+//! folder and database (`own`), with the provider adapters behind the adapter
+//! seam (`provider`). `bridge` is the JSON-RPC codec, peer and Node process
+//! handling that the Claude SDK pipe, Codex's app-server client and the ACP
+//! client use.
 //! `docs/server.md` has the plan.
 
 pub mod orchestration;

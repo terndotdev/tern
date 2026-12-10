@@ -1,8 +1,8 @@
 //! The environment the user's login shell sets, read once as own mode starts: upstream's server
-//! runs `fixPath` (`apps/server/src/os-jank.ts`) at start, and the bridge runs it again, so the
-//! agents either starts find the CLIs the user's shell finds even when tern starts from Finder,
-//! whose `PATH` is only `/usr/bin:/bin:/usr/sbin:/sbin`. The Rust adapters start agents too, and
-//! they take this environment instead of tern-server's own ([`process_environment`]).
+//! runs `fixPath` (`apps/server/src/os-jank.ts`) at start, so the agents it starts find the CLIs
+//! the user's shell finds even when tern starts from Finder, whose `PATH` is only
+//! `/usr/bin:/bin:/usr/sbin:/sbin`. The Rust adapters take this environment for the agents they
+//! start instead of tern-server's own ([`process_environment`]).
 //!
 //! Own mode cannot change its own environment (`std::env::set_var` is unsafe), so the result is
 //! kept here and merged where an agent's environment is made.

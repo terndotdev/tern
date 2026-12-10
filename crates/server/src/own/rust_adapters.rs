@@ -287,10 +287,10 @@ fn snapshot_catalog(providers: &Value, instance_id: &str) -> ModelCatalog {
     ModelCatalog { models }
 }
 
-/// The environment the bridge runs with, which the agents it starts inherit: tern-server's with
-/// what the login shell sets, as the bridge reads it again at its start (`fixPath`), so the
-/// user's own agy in `/opt/homebrew/bin` is found when tern starts from Finder.
-pub(super) fn bridge_environment(command: &bridge::Command) -> HashMap<String, String> {
+/// The environment agents start in: tern-server's with what the login shell sets (`fixPath`),
+/// so the user's own agy in `/opt/homebrew/bin` is found when tern starts from Finder, and with
+/// what the Node program's `command` sets over it, as a test's scratch `HOME`.
+pub(super) fn agent_environment(command: &bridge::Command) -> HashMap<String, String> {
     let mut environment: HashMap<String, String> = if command.clear_env {
         HashMap::new()
     } else {
