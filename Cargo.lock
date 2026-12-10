@@ -8897,6 +8897,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tern-server-bridge",
+ "tern-server-codex",
  "tern-server-provider",
  "tern-server-store",
  "tern-server-wire",
