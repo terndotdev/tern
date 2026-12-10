@@ -19,7 +19,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tern_server::own;
 
 use harness::replay::*;
 use harness::*;
@@ -278,13 +277,13 @@ async fn reads(address: &str, port: u16, token: &str) -> Vec<(String, Value)> {
 
 /// The bridge own mode runs: from source, with the scratch home and only Node and the system
 /// tools on its path, as the scratch upstream runs its providers.
-fn bridge_command(node: &Path, checkout: &Path, scratch: &Path) -> tern_server::bridge::Command {
+fn bridge_command(node: &Path, scratch: &Path) -> tern_server::bridge::Command {
     let home = scratch.join("bridge-home");
     let tmp = scratch.join("bridge-tmp");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&tmp).unwrap();
     let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
-    let mut command = own::source_bridge(node, checkout)
+    let mut command = source_bridge(node)
         .env("HOME", &home)
         .env("PATH", path)
         .env("TMPDIR", &tmp);
@@ -339,7 +338,7 @@ async fn differential() {
     )
     .unwrap();
     let (own, own_address) = start_own(&own_base).await;
-    own.attach_bridge(bridge_command(&node, &checkout, &scratch));
+    own.attach_bridge(bridge_command(&node, &scratch));
 
     let upstream_replies = script(&upstream_address, &upstream_db).await;
     let own_replies = script(&own_address, own.db.path()).await;

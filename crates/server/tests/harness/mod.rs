@@ -625,6 +625,15 @@ pub fn start_upstream_with(
     upstream
 }
 
+/// The Claude adapter run from source with `node`, as own mode runs it in development. Fails
+/// saying what to run when its packages are not installed in `bridge/`.
+pub fn source_bridge(node: &Path) -> tern_server::bridge::Command {
+    if let Some(missing) = own::source_bridge_missing() {
+        panic!("{missing}");
+    }
+    own::source_bridge(node)
+}
+
 pub fn scratch_dir() -> PathBuf {
     let dir = PathBuf::from(
         std::env::var("TERN_HARNESS_DIR").expect("TERN_HARNESS_DIR names a scratch folder"),

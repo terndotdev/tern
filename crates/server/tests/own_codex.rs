@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tern_server::own;
 
 use harness::*;
 
@@ -267,7 +266,7 @@ async fn compare() {
     let bridge_home = scratch.join("bridge-home");
     fs::create_dir(&bridge_home).unwrap();
     let (own, own_address) = start_own_with(&own_replay.base, scratch_tools(&bridge_home)).await;
-    let mut command = own::source_bridge(&node, &checkout)
+    let mut command = source_bridge(&node)
         .env("HOME", &bridge_home)
         .env("PATH", path)
         .env("TMPDIR", &scratch)

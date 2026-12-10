@@ -42,7 +42,7 @@ use hyper_util::rt::TokioExecutor;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tern_server::bridge;
-use tern_server::own::{self, Own};
+use tern_server::own::Own;
 
 use harness::replay::*;
 use harness::*;
@@ -427,13 +427,13 @@ async fn tool_script(port: u16, token: &str, address: &str, db: &Path) -> Vec<Va
     replies
 }
 
-fn bridge_command(node: &Path, checkout: &Path, scratch: &Path) -> bridge::Command {
+fn bridge_command(node: &Path, scratch: &Path) -> bridge::Command {
     let home = scratch.join("bridge-home");
     let tmp = scratch.join("bridge-tmp");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&tmp).unwrap();
     let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
-    let mut command = own::source_bridge(node, checkout)
+    let mut command = source_bridge(node)
         .env("HOME", &home)
         .env("PATH", path)
         .env("TMPDIR", &tmp);
@@ -553,7 +553,7 @@ async fn differential() {
     )
     .unwrap();
     let (own, own_address): (Arc<Own>, String) = start_own(&own_base).await;
-    own.attach_bridge(bridge_command(&node, &checkout, &scratch));
+    own.attach_bridge(bridge_command(&node, &scratch));
 
     let mut upstream_replies = socket_launches(&upstream_address, &upstream_db).await;
     upstream_replies

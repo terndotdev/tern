@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tern_server::bridge;
-use tern_server::own::{self, Own};
+use tern_server::own::Own;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use harness::*;
@@ -502,13 +502,13 @@ fn agent_command(scratch: &Path, node: &Path, side: &str, log: &Path) -> PathBuf
 
 /// The bridge own mode runs: from source, with its own home and only Node and the system tools
 /// on its path, as the scratch upstream runs its providers.
-fn bridge_command(node: &Path, checkout: &Path, scratch: &Path) -> bridge::Command {
+fn bridge_command(node: &Path, scratch: &Path) -> bridge::Command {
     let home = scratch.join("bridge-home");
     let tmp = scratch.join("bridge-tmp");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&tmp).unwrap();
     let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
-    let mut command = own::source_bridge(node, checkout)
+    let mut command = source_bridge(node)
         .env("HOME", &home)
         .env("PATH", path)
         .env("TMPDIR", &tmp);
@@ -565,7 +565,7 @@ async fn servers(
     );
     std::fs::write(own_base.join("userdata/settings.json"), own_settings).unwrap();
     let (own, own_address) = start_own(&own_base).await;
-    own.attach_bridge(bridge_command(node, checkout, scratch));
+    own.attach_bridge(bridge_command(node, scratch));
     let own_port: u16 = own_address
         .split(':')
         .nth(2)

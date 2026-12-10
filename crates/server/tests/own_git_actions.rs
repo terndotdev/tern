@@ -21,7 +21,6 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tern_server::own;
 
 use harness::*;
 
@@ -560,9 +559,7 @@ async fn differential() {
     }
     let tmp = scratch.join("own-tmp");
     std::fs::create_dir_all(&tmp).unwrap();
-    let mut command = own::source_bridge(&node, &checkout)
-        .env("HOME", &home)
-        .env("TMPDIR", &tmp);
+    let mut command = source_bridge(&node).env("HOME", &home).env("TMPDIR", &tmp);
     for (name, value) in &own_forge.env {
         command = command.env(name, value);
     }

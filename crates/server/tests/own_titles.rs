@@ -412,7 +412,7 @@ async fn differential() {
     let (own, own_address) = start_own_with(&own_base, scratch_tools(&own_home)).await;
     let tmp = scratch.join("own-tmp");
     std::fs::create_dir_all(&tmp).unwrap();
-    let mut command = own::source_bridge(&node, &checkout)
+    let mut command = source_bridge(&node)
         .env("HOME", &own_home)
         .env("PATH", &path)
         .env("TMPDIR", &tmp);

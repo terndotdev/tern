@@ -26,7 +26,7 @@ use regex::Regex;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 use tern_server::bridge;
-use tern_server::own::{self, Own};
+use tern_server::own::Own;
 
 use harness::replay::*;
 use harness::*;
@@ -46,12 +46,12 @@ fn tool_path(node: &Path) -> String {
     format!("{}:/usr/bin:/bin", node.parent().unwrap().display())
 }
 
-fn bridge_command(node: &Path, checkout: &Path, scratch: &Path) -> bridge::Command {
+fn bridge_command(node: &Path, scratch: &Path) -> bridge::Command {
     let home = scratch.join("bridge-home");
     let tmp = scratch.join("bridge-tmp");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&tmp).unwrap();
-    let mut command = own::source_bridge(node, checkout)
+    let mut command = source_bridge(node)
         .env("HOME", &home)
         .env("PATH", tool_path(node))
         .env("TMPDIR", &tmp)
@@ -381,7 +381,7 @@ async fn differential() {
     std::fs::create_dir_all(&home).unwrap();
     let (own, own_address): (Arc<Own>, String) =
         start_own_with(&own_base, scratch_tools(&home)).await;
-    own.attach_bridge(bridge_command(&node, &checkout, &scratch));
+    own.attach_bridge(bridge_command(&node, &scratch));
     let started = Instant::now();
     let own_replies = script(&own_address, own.db.path()).await;
     eprintln!(

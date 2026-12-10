@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tern_server::bridge;
-use tern_server::own::{self, Own};
+use tern_server::own::Own;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use harness::replay::*;
@@ -53,13 +53,13 @@ fn turn_settings(node: &Path, checkout: &Path) -> Value {
     settings
 }
 
-fn bridge_command(node: &Path, checkout: &Path, scratch: &Path) -> bridge::Command {
+fn bridge_command(node: &Path, scratch: &Path) -> bridge::Command {
     let home = scratch.join("bridge-home");
     let tmp = scratch.join("bridge-tmp");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&tmp).unwrap();
     let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
-    let mut command = own::source_bridge(node, checkout)
+    let mut command = source_bridge(node)
         .env("HOME", &home)
         .env("PATH", path)
         .env("TMPDIR", &tmp);
@@ -853,7 +853,7 @@ async fn servers(
     )
     .unwrap();
     let (own, own_address) = start_own(&own_base).await;
-    own.attach_bridge(bridge_command(node, checkout, scratch));
+    own.attach_bridge(bridge_command(node, scratch));
     let own_port: u16 = own_address
         .split(':')
         .nth(2)

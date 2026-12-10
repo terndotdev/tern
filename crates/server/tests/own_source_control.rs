@@ -23,7 +23,6 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tern_server::own;
 
 use harness::*;
 
@@ -389,7 +388,7 @@ async fn differential() {
     let home = scratch.join("own-home");
     std::fs::create_dir_all(&home).unwrap();
     let (own, own_address) = start_own_with(&scratch.join("own"), scratch_tools(&home)).await;
-    let mut command = own::source_bridge(&node, &checkout)
+    let mut command = source_bridge(&node)
         .env("HOME", &home)
         .env("TMPDIR", scratch.join("own"));
     for (name, value) in &env {
