@@ -1,0 +1,201 @@
+//! Maps WebKit's UI-thread signals to the shared browser state.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gtk::gio;
+use gtk::prelude::*;
+use tern_preview::failure::Failure;
+use tern_preview::host::{HostEvent, HostEvents, Navigation};
+use tern_preview::navigation::{Decision, decide};
+use webkit2gtk::{
+    DownloadExt as _, LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt as _,
+    NetworkError, PermissionRequestExt as _, PolicyDecision, PolicyDecisionExt as _,
+    PolicyDecisionType, PolicyError, ResponsePolicyDecision, ResponsePolicyDecisionExt as _,
+    URIRequestExt as _, WebContext, WebContextExt as _, WebView, WebViewExt as _,
+};
+
+use super::files::Files;
+
+pub(super) struct State {
+    pub events: HostEvents,
+    pub files: Rc<Files>,
+    pub find_ticket: Cell<u64>,
+    navigation: RefCell<Navigation>,
+}
+
+impl State {
+    pub(super) fn connect(
+        view: &WebView,
+        context: &WebContext,
+        files: Rc<Files>,
+        events: HostEvents,
+    ) -> Rc<Self> {
+        let state = Rc::new(Self {
+            files,
+            events,
+            find_ticket: Cell::default(),
+            navigation: RefCell::default(),
+        });
+        let policy = state.clone();
+        view.connect_decide_policy(move |view, decision, kind| policy.policy(view, decision, kind));
+
+        let load = state.clone();
+        view.connect_load_changed(move |view, change| {
+            if change == LoadEvent::Started {
+                load.next_find();
+            }
+            load.report(view);
+        });
+        let observed = ["uri", "title", "is-loading", "estimated-load-progress"];
+        for property in observed {
+            let observed = state.clone();
+            view.connect_notify_local(Some(property), move |view, _| observed.report(view));
+        }
+        let load_failed = state.clone();
+        view.connect_load_failed(move |_, _, uri, error| {
+            if error.matches(NetworkError::Cancelled)
+                || error.matches(PolicyError::FrameLoadInterruptedByPolicyChange)
+                || error.matches(gio::IOErrorEnum::Cancelled)
+            {
+                return true;
+            }
+            let failure = if Files::is_scheme(uri) {
+                Failure::FileMissing
+            } else {
+                network_failure(error)
+            };
+            load_failed.failed(uri, failure);
+            true
+        });
+        let tls_failed = state.clone();
+        view.connect_load_failed_with_tls_errors(move |_, uri, _, _| {
+            tls_failed.failed(uri, Failure::Certificate);
+            true
+        });
+        let crashed = state.clone();
+        view.connect_web_process_terminated(move |view, _| {
+            crashed.failed(view.uri().as_deref().unwrap_or_default(), Failure::Crashed);
+        });
+        // The preview has no UI to grant native resources or save downloads.
+        view.connect_permission_request(|_, request| {
+            request.deny();
+            true
+        });
+        context.connect_download_started(|_, download| download.cancel());
+        view.connect_context_menu(|_, _, _, _| true);
+        state
+    }
+
+    pub(super) fn next_find(&self) -> u64 {
+        let ticket = self.find_ticket.get().wrapping_add(1);
+        self.find_ticket.set(ticket);
+        ticket
+    }
+
+    fn address(&self, uri: &str) -> String {
+        self.files.address(uri).unwrap_or_else(|| uri.to_owned())
+    }
+
+    fn report(&self, view: &WebView) {
+        let snapshot = Navigation {
+            url: view.uri().map(|uri| self.address(&uri)),
+            title: view.title().map(Into::into).unwrap_or_default(),
+            loading: view.is_loading(),
+            progress: view.estimated_load_progress(),
+            can_go_back: view.can_go_back(),
+            can_go_forward: view.can_go_forward(),
+        };
+        let mut navigation = self.navigation.borrow_mut();
+        if *navigation != snapshot {
+            *navigation = snapshot.clone();
+            let _ = self.events.send(HostEvent::Navigation(snapshot));
+        }
+    }
+
+    fn failed(&self, uri: &str, failure: Failure) {
+        let _ = self.events.send(HostEvent::Failed {
+            url: self.address(uri),
+            failure,
+        });
+    }
+
+    fn decision(&self, uri: &str, main_frame: bool) -> Decision {
+        if Files::is_scheme(uri) {
+            return if self.files.address(uri).is_some() {
+                Decision::Allow
+            } else {
+                Decision::Block
+            };
+        }
+        // Direct file URLs are always denied. The private scheme handles both
+        // document and subresource file access under the granted directory.
+        decide(uri, None, main_frame)
+    }
+
+    fn policy(&self, view: &WebView, decision: &PolicyDecision, kind: PolicyDecisionType) -> bool {
+        if let Some(response) = decision.downcast_ref::<ResponsePolicyDecision>() {
+            let allow = response.is_mime_type_supported()
+                && response
+                    .request()
+                    .and_then(|request| request.uri())
+                    .is_some_and(|uri| {
+                        self.decision(&uri, response.is_main_frame_main_resource())
+                            == Decision::Allow
+                    });
+            if allow {
+                decision.use_();
+            } else {
+                decision.ignore();
+            }
+            return true;
+        }
+
+        let Some(action) = decision
+            .downcast_ref::<NavigationPolicyDecision>()
+            .and_then(|navigation| navigation.navigation_action())
+        else {
+            decision.ignore();
+            return true;
+        };
+        let Some(uri) = action.request().and_then(|request| request.uri()) else {
+            decision.ignore();
+            return true;
+        };
+        let new_window = kind == PolicyDecisionType::NewWindowAction;
+        // WebKitGTK does not report the destination frame on navigation
+        // actions. Gate external apps on user input and check the actual
+        // main frame on the response before accepting its content.
+        let visible_action = new_window || action.is_user_gesture();
+        match self.decision(&uri, visible_action) {
+            Decision::Allow if new_window => {
+                decision.ignore();
+                view.load_uri(&uri);
+            }
+            Decision::Allow => decision.use_(),
+            Decision::OpenElsewhere => {
+                let _ = self.events.send(HostEvent::OpenElsewhere(uri.into()));
+                decision.ignore();
+            }
+            Decision::Block => decision.ignore(),
+        }
+        true
+    }
+}
+
+fn network_failure(error: &gtk::glib::Error) -> Failure {
+    use gio::IOErrorEnum as Io;
+    if error.matches(Io::ConnectionRefused) {
+        Failure::Refused
+    } else if error.matches(Io::HostNotFound) {
+        Failure::HostNotFound
+    } else if error.matches(Io::TimedOut) {
+        Failure::TimedOut
+    } else if error.matches(Io::NetworkUnreachable) {
+        Failure::Offline
+    } else if error.matches(Io::BrokenPipe) {
+        Failure::ConnectionLost
+    } else {
+        Failure::Other(error.message().to_owned())
+    }
+}

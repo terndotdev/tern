@@ -4,9 +4,8 @@
 //! servers, is the same on every platform.
 //!
 //! A platform plugs in one [`WebView`] and nothing else. On macOS it is
-//! `WKWebView` (`tern-preview-view`'s `host/mac.rs`). Linux (#487) and
-//! Windows (`WebView2`, #488) add theirs beside it, in `tern-preview-view`'s
-//! `host.rs`, and every other platform gets its stand-in, which reports
+//! `WKWebView` (`tern-preview-view`'s `host/mac.rs`). Linux uses WebKitGTK
+//! (`host/linux.rs`). Other platforms get a stand-in that reports
 //! [`HostEvent::Unavailable`].
 //!
 //! A web view may take a while to come up, as `WebView2`'s controller
@@ -93,7 +92,7 @@ pub enum HostEvent {
     /// A page did not load. A load that another replaced is no failure.
     Failed { url: String, failure: Failure },
     /// The page asked for a link only another app opens, such as
-    /// `mailto:`, which the tab hands to macOS.
+    /// `mailto:`, which the tab hands to the desktop.
     OpenElsewhere(String),
     /// What a find answered. A page that could not run it answers nothing.
     Found(Option<Found>),

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Installs the system libraries GPUI's Linux backend links against, for CI's
+# Installs the system libraries the Linux desktop client links against, for CI's
 # Linux runners: `start` installs them in the background, so the install
 # overlaps the cache restore that follows it, and `wait` waits for it and
-# fails as the install failed. A library GPUI comes to need goes in the list.
+# fails as the install failed. Add new desktop library dependencies to the list.
 #
 # usage: scripts/ci-gpui-packages.sh start|wait
 set -euo pipefail
 
 packages=(pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev
-	libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libvulkan-dev)
+	libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libgtk-3-dev libwebkit2gtk-4.1-dev)
 state="${RUNNER_TEMP:-/tmp}/gpui-packages"
 
 case "${1:-}" in
