@@ -126,6 +126,37 @@ impl Turn {
         }
     }
 
+    pub(crate) fn mcp_startup_notice(
+        &mut self,
+        server: &str,
+        sign_in: bool,
+        now: Timestamp,
+    ) -> ProviderEvent {
+        let now = format!("{now:.3}");
+        let id = format!("mcp-startup-failed:{}:{server}", self.provider_turn_id);
+        let item = self.item(&id, &now);
+        item.complete = true;
+        let item = item.clone();
+        let title = format!("MCP server {server} failed to start");
+        let mut row = self.turn_item(&id, &id, "system_notice", &item, &now);
+        row["nodeId"] = json!(self.context.root_node_id);
+        row["nativeItemRef"]["strength"] = json!("weak");
+        row["title"] = json!(title);
+        row["message"] = json!(if sign_in {
+            format!("The {server} MCP server needs you to sign in.")
+        } else {
+            format!("{title}.")
+        });
+        if sign_in {
+            row["mcpSignIn"] = json!({ "server": server });
+        }
+        ProviderEvent::TurnItemUpdated {
+            driver: DRIVER.into(),
+            turn_item: map(row),
+            session_scoped: None,
+        }
+    }
+
     fn compaction_item(&mut self, row: &Value, done: bool, now: &str) -> Vec<ProviderEvent> {
         let Some(id) = row["id"].as_str() else {
             return Vec::new();
