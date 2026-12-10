@@ -22,6 +22,17 @@ use tern_work_board_view::board::{self, Board};
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
+/// Header actions handle their own clicks without activating the row around them.
+fn header_actions() -> Stateful<Div> {
+    h_flex()
+        .id("header-actions")
+        .flex_none()
+        .on_click(|_, _, cx| cx.stop_propagation())
+}
+
 /// One row of the sidebar's list, apart from how it draws, so a list that
 /// did not change keeps its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -840,25 +851,27 @@ impl Workspace {
             .child(dot(color))
             .child(div().flex_1().min_w_0().truncate().child(name))
             .child(
-                Button::new(SharedString::from(format!("server-menu-{}", key.origin())))
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Ellipsis)
-                    .dropdown_menu(move |menu, _, cx| {
-                        let (key, name, workspace) =
-                            (menu_key.clone(), menu_name.clone(), workspace.clone());
-                        menu.item(PopupMenuItem::new(t(cx).remove_server).on_click(
-                            move |_, window, cx| {
-                                remove_server_dialog(
-                                    key.clone(),
-                                    name.clone(),
-                                    workspace.clone(),
-                                    window,
-                                    cx,
-                                )
-                            },
-                        ))
-                    }),
+                header_actions().child(
+                    Button::new(SharedString::from(format!("server-menu-{}", key.origin())))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Ellipsis)
+                        .dropdown_menu(move |menu, _, cx| {
+                            let (key, name, workspace) =
+                                (menu_key.clone(), menu_name.clone(), workspace.clone());
+                            menu.item(PopupMenuItem::new(t(cx).remove_server).on_click(
+                                move |_, window, cx| {
+                                    remove_server_dialog(
+                                        key.clone(),
+                                        name.clone(),
+                                        workspace.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                },
+                            ))
+                        }),
+                ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.servers.is_active(&switch) {
@@ -975,8 +988,7 @@ impl Workspace {
                     .child(group.title.clone()),
             )
             .child(
-                h_flex()
-                    .flex_none()
+                header_actions()
                     .invisible()
                     .group_hover(hover, |this| this.visible())
                     .when_some(target.clone().filter(|_| active), |this, target| {

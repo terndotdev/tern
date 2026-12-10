@@ -1,0 +1,81 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{Root, h_flex};
+use gpui_kit::{
+    AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, TestAppContext, Window, div, point, px,
+};
+
+use super::header_actions;
+
+#[derive(Default)]
+struct Clicks {
+    header: Cell<usize>,
+    new_thread: Cell<usize>,
+    menu: Cell<usize>,
+}
+
+struct Header(Rc<Clicks>);
+
+impl Render for Header {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let header = self.0.clone();
+        let new_thread = self.0.clone();
+        let menu = self.0.clone();
+        h_flex()
+            .id("header")
+            .child(div().w(px(80.)).child("Project"))
+            .child(
+                header_actions()
+                    .child(
+                        div().debug_selector(|| "new-thread".into()).child(
+                            Button::new("new-thread").ghost().label("+").on_click(
+                                move |_, _, _| {
+                                    new_thread.new_thread.set(new_thread.new_thread.get() + 1)
+                                },
+                            ),
+                        ),
+                    )
+                    .child(
+                        div().debug_selector(|| "menu".into()).child(
+                            Button::new("menu").ghost().label("…").dropdown_menu(
+                                move |popup, _, _| {
+                                    menu.menu.set(menu.menu.get() + 1);
+                                    popup.item(PopupMenuItem::new("Action"))
+                                },
+                            ),
+                        ),
+                    ),
+            )
+            .on_click(move |_, _, _| header.header.set(header.header.get() + 1))
+    }
+}
+
+#[gpui_kit::test]
+fn sidebar_header_actions_do_not_activate_the_header(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::component::init);
+    let clicks = Rc::new(Clicks::default());
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        tern_ui::theme::install(cx);
+        let header = cx.new(|_| Header(clicks.clone()));
+        Root::new(header, window, cx)
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    cx.simulate_click(point(px(20.), px(10.)), Default::default());
+    assert_eq!(clicks.header.get(), 1);
+
+    let new_thread = cx.debug_bounds("new-thread").unwrap().center();
+    cx.simulate_click(new_thread, Default::default());
+    assert_eq!(clicks.new_thread.get(), 1);
+    assert_eq!(clicks.header.get(), 1);
+
+    let menu = cx.debug_bounds("menu").unwrap().center();
+    cx.simulate_click(menu, Default::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(clicks.menu.get(), 1);
+    assert_eq!(clicks.header.get(), 1);
+}
