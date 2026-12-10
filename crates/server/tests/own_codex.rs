@@ -133,6 +133,17 @@ fn tool_transcript(scratch: &Path) -> PathBuf {
     let mut transcript: Value =
         serde_json::from_str(include_str!("fixtures/codex-turn-replay.json")).unwrap();
     let entries = transcript["entries"].as_array_mut().unwrap();
+    let start = entries
+        .iter_mut()
+        .find(|entry| {
+            entry["type"] == "expect_outbound" && entry["frame"]["method"] == "thread/start"
+        })
+        .unwrap();
+    start["frame"]["params"]["config"] = json!({
+        "shell_environment_policy.set.T3CODE_THREAD_ID": THREAD,
+        "tools.update_plan.enabled": true,
+        "mcp_optional_startup_grace_ms": 10_000,
+    });
     let answer = entries
         .iter()
         .position(|entry| entry["frame"]["params"]["item"]["type"] == "agentMessage")
@@ -209,6 +220,23 @@ async fn differential_rust() {
     compare(RustAdapters::parse("codex")).await;
 }
 
+fn capabilities(db: &Path) -> Value {
+    let connection =
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let session: String = connection
+        .query_row(
+            "SELECT payload_json FROM orchestration_v2_projection_provider_sessions WHERE provider_instance_id = ?1",
+            [INSTANCE],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let session: Value = serde_json::from_str(&session).unwrap();
+    let capabilities = session["capabilities"].clone();
+    assert!(capabilities.is_object(), "{capabilities}");
+    capabilities
+}
+
 async fn compare(adapters: RustAdapters) {
     let checkout = PathBuf::from(std::env::var_os("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
     let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
@@ -254,6 +282,7 @@ async fn compare(adapters: RustAdapters) {
         .run(&own_address, own.db.path(), &workspace)
         .await;
 
+    assert_eq!(capabilities(&upstream_db), capabilities(own.db.path()));
     let mut upstream_rows = comparable_rows(&upstream_db, &scratch, false);
     assert!(
         upstream_rows
@@ -354,6 +383,8 @@ async fn rust_client() {
     let thread = client
         .call(ThreadStart {
             cwd: workspace.to_string_lossy().into_owned(),
+            model: None,
+            config: None,
         })
         .await
         .unwrap()

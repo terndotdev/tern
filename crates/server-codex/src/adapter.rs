@@ -16,9 +16,11 @@ use tokio::sync::{Mutex, broadcast};
 use crate::methods::{Capabilities, ClientInfo, Initialize};
 use crate::{Error, Event, Session};
 
+mod capabilities;
 mod history;
 mod requests;
 mod runtime;
+mod thread_config;
 
 const NAME: &str = "codex";
 
@@ -68,7 +70,6 @@ impl Drop for ManagedLease {
 
 pub struct CodexAdapter {
     inner: Arc<Adapter>,
-    bridge: Arc<dyn ProviderAdapter>,
 }
 
 struct Adapter {
@@ -95,14 +96,13 @@ struct AccountLimits {
 }
 
 impl CodexAdapter {
-    pub fn new(host: CodexHost, sink: EventSink, bridge: Arc<dyn ProviderAdapter>) -> Arc<Self> {
+    pub fn new(host: CodexHost, sink: EventSink) -> Arc<Self> {
         Arc::new(Self {
             inner: Arc::new(Adapter {
                 host,
                 sink,
                 processes: Mutex::default(),
             }),
-            bridge,
         })
     }
 
@@ -178,28 +178,28 @@ impl ProviderAdapter for CodexAdapter {
         NAME
     }
 
-    fn capabilities(&self, instance_id: &str) -> Answer {
-        self.bridge.capabilities(instance_id)
+    fn capabilities(&self, _: &str) -> Answer {
+        Box::pin(async { Ok(capabilities::provider_capabilities()) })
     }
 
-    fn plan_selection_transition(&self, instance_id: &str, input: Value) -> Answer {
-        self.bridge.plan_selection_transition(instance_id, input)
+    fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
+        Box::pin(async {
+            Ok(tern_server_provider::selection_transition::turn_scoped_selection_transition())
+        })
     }
 
-    fn try_handle_prompt_command(&self, input: Value) -> Answer {
-        self.bridge.try_handle_prompt_command(input)
+    fn try_handle_prompt_command(&self, _: Value) -> Answer {
+        // Codex does not implement a provider sign-out command in chat.
+        Box::pin(async { Ok(json!({ "handled": false })) })
     }
 
-    fn open_session(&self, instance_id: &str, mut input: Value) -> Answer<Arc<dyn SessionRuntime>> {
-        if let Some(fields) = input.as_object_mut() {
-            fields.shift_remove("mcpSession");
-        }
+    fn open_session(&self, instance_id: &str, input: Value) -> Answer<Arc<dyn SessionRuntime>> {
         let inner = self.inner.clone();
         let instance = instance_id.to_owned();
-        let capabilities = self.capabilities(instance_id);
         Box::pin(async move {
-            let capabilities = capabilities.await?;
-            inner.open(instance, input, capabilities).await
+            inner
+                .open(instance, input, capabilities::provider_capabilities())
+                .await
         })
     }
 }
@@ -208,9 +208,10 @@ impl Adapter {
     async fn open(
         &self,
         instance: String,
-        input: Value,
+        mut input: Value,
         capabilities: Value,
     ) -> Result<Arc<dyn SessionRuntime>, AdapterError> {
+        let thread_config = thread_config::ThreadConfig::from_session(&mut input);
         let id = required(&input, "providerSessionId")?.to_owned();
         let cwd = required(&input["runtimePolicy"], "cwd")?;
         let process = self.process(&instance, cwd).await?;
@@ -232,6 +233,7 @@ impl Adapter {
             process,
             opened,
             self.sink.clone(),
+            thread_config,
         ))
     }
 

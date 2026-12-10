@@ -54,6 +54,7 @@ pub struct Providers {
     codex: OnceLock<Weak<tern_server_codex::CodexAdapter>>,
     /// The providers the registry reported last, encoded as the wire carries them.
     list: watch::Sender<Option<Value>>,
+    pending_codex_accounts: Mutex<HashMap<String, serde_json::Map<String, Value>>>,
     streams: Mutex<HashMap<String, mpsc::UnboundedSender<StreamEvent>>>,
     next_stream: AtomicU64,
     /// The running bridge reported its providers, so one that exits is started again to read
@@ -124,6 +125,60 @@ fn exit(method: &str, answer: Result<Value, BridgeError>) -> Answer {
     }
 }
 
+fn codex_row_mut<'a>(list: &'a mut Value, instance: &str) -> Option<&'a mut Value> {
+    list.as_array_mut()?
+        .iter_mut()
+        .find(|provider| provider["instanceId"] == instance && provider["driver"] == "codex")
+}
+
+fn apply_codex_patch(provider: &mut Value, patch: &Value) -> bool {
+    if provider["auth"]["subscriptionSharing"] == true {
+        return false;
+    }
+    let mut changed = false;
+    if let Some(limits) = patch
+        .get("usageLimits")
+        .filter(|limits| *limits != &provider["usageLimits"])
+    {
+        // A direct refresh supplies reset credits; a notification does not.
+        let mut next = limits.clone();
+        if next.get("resetCredits").is_none()
+            && let Some(credits) = provider["usageLimits"].get("resetCredits")
+        {
+            next["resetCredits"] = credits.clone();
+        }
+        provider["usageLimits"] = next;
+        changed = true;
+    }
+    if let Some(auth) = patch.get("auth") {
+        let mut next = auth.clone();
+        if provider["auth"]["status"] == next["status"]
+            && provider["auth"]["type"] == next["type"]
+            && provider["auth"]["email"] == next["email"]
+        {
+            if let Some(label) = provider["auth"].get("label") {
+                next["label"] = label.clone();
+            }
+            for key in [
+                "canLogout",
+                "action",
+                "profileId",
+                "workspaceId",
+                "endpoint",
+            ] {
+                if let Some(value) = provider["auth"].get(key) {
+                    next[key] = value.clone();
+                }
+            }
+        }
+        if provider["auth"] != next {
+            provider["auth"] = next;
+            changed = true;
+        }
+    }
+    changed
+}
+
 impl Providers {
     pub fn new() -> Arc<Self> {
         Arc::default()
@@ -134,64 +189,75 @@ impl Providers {
     }
 
     pub fn update_codex_account(&self, instance: &str, patch: Value) {
+        let mut pending = self
+            .pending_codex_accounts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.list.send_if_modified(|list| {
-            let provider = list
-                .as_mut()
-                .and_then(Value::as_array_mut)
-                .and_then(|providers| {
-                    providers.iter_mut().find(|provider| {
-                        provider["instanceId"] == instance && provider["driver"] == "codex"
-                    })
-                });
-            let Some(provider) = provider else {
-                return false;
-            };
-            if provider["auth"]["subscriptionSharing"] == true {
-                return false;
+            if let Some(provider) = list.as_mut().and_then(|list| codex_row_mut(list, instance)) {
+                return apply_codex_patch(provider, &patch);
             }
-            let mut changed = false;
-            if let Some(limits) = patch
-                .get("usageLimits")
-                .filter(|limits| *limits != &provider["usageLimits"])
-            {
-                // A direct refresh supplies reset credits; a notification does not.
-                let mut next = limits.clone();
-                if next.get("resetCredits").is_none()
-                    && let Some(credits) = provider["usageLimits"].get("resetCredits")
-                {
-                    next["resetCredits"] = credits.clone();
-                }
-                provider["usageLimits"] = next;
-                changed = true;
+            if let Value::Object(patch) = patch {
+                pending
+                    .entry(instance.to_owned())
+                    .or_default()
+                    .extend(patch);
             }
-            if let Some(auth) = patch.get("auth") {
-                let mut next = auth.clone();
-                if provider["auth"]["status"] == next["status"]
-                    && provider["auth"]["type"] == next["type"]
-                    && provider["auth"]["email"] == next["email"]
-                {
-                    if let Some(label) = provider["auth"].get("label") {
-                        next["label"] = label.clone();
-                    }
-                    for key in [
-                        "canLogout",
-                        "action",
-                        "profileId",
-                        "workspaceId",
-                        "endpoint",
-                    ] {
-                        if let Some(value) = provider["auth"].get(key) {
-                            next[key] = value.clone();
-                        }
-                    }
-                }
-                if provider["auth"] != next {
-                    provider["auth"] = next;
-                    changed = true;
-                }
-            }
-            changed
+            false
         });
+    }
+
+    fn publish_list(&self, mut list: Value) {
+        let mut pending = self
+            .pending_codex_accounts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = self.list.borrow().clone();
+        if self.codex.get().is_some()
+            && let Some(previous) = previous.as_ref().and_then(Value::as_array)
+        {
+            for old in previous
+                .iter()
+                .filter(|provider| provider["driver"] == "codex")
+            {
+                let Some(instance) = old["instanceId"].as_str() else {
+                    continue;
+                };
+                let Some(next) = codex_row_mut(&mut list, instance) else {
+                    continue;
+                };
+                let auth_unchanged = [
+                    "status",
+                    "type",
+                    "email",
+                    "profileId",
+                    "workspaceId",
+                    "subscriptionSharing",
+                ]
+                .iter()
+                .all(|key| old["auth"][key] == next["auth"][key]);
+                let checked_at = |limits: &Value| {
+                    limits["checkedAt"]
+                        .as_str()?
+                        .parse::<jiff::Timestamp>()
+                        .ok()
+                };
+                if auth_unchanged
+                    && next["auth"]["subscriptionSharing"] != true
+                    && checked_at(&old["usageLimits"]) > checked_at(&next["usageLimits"])
+                {
+                    next["usageLimits"] = old["usageLimits"].clone();
+                }
+            }
+        }
+        pending.retain(|instance, patch| {
+            let Some(provider) = codex_row_mut(&mut list, instance) else {
+                return true;
+            };
+            apply_codex_patch(provider, &Value::Object(std::mem::take(patch)));
+            false
+        });
+        self.list.send_replace(Some(list));
     }
 
     /// Asks `bridge` from now on, and reads its providers once it runs.
@@ -213,7 +279,7 @@ impl Providers {
                 Ok(list) => {
                     if let Some(providers) = providers.upgrade() {
                         providers.reported.store(true, Ordering::SeqCst);
-                        providers.list.send_replace(Some(list));
+                        providers.publish_list(list);
                     }
                 }
                 Err(error) => tracing::warn!(%error, "could not read the providers"),
@@ -241,7 +307,7 @@ impl Providers {
     pub fn route(&self, method: &str, params: &Value) -> bool {
         match method {
             "providers.changed" => {
-                self.list.send_replace(Some(params["providers"].clone()));
+                self.publish_list(params["providers"].clone());
             }
             "rpc.item" | "rpc.end" => {
                 let Some(id) = params["streamId"].as_str() else {
@@ -485,3 +551,6 @@ pub async fn mcp_sign_in(
         Err(_) => stopped(),
     }
 }
+
+#[cfg(test)]
+mod tests;

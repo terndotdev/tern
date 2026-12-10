@@ -74,7 +74,6 @@ pub(super) fn registry(
             }),
         },
         sink,
-        bridge_adapter,
     );
     own.providers.attach_codex(&adapter);
     registry.route("codex", adapter)

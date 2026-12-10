@@ -4,7 +4,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tern_server_provider::{AdapterError, ids};
 
+use super::thread_config::ThreadConfig;
 use super::{NAME, failure, native_error, required};
+use crate::methods::ThreadResume;
 use crate::{Error, Session};
 
 pub(super) async fn read(app: &Session, input: &Value) -> Result<Value, AdapterError> {
@@ -20,6 +22,7 @@ pub(super) async fn rollback(
     app: &Session,
     input: &Value,
     cwd: &str,
+    thread_config: &ThreadConfig,
 ) -> Result<Value, AdapterError> {
     let provider = &input["providerThread"];
     let id = required(&provider["nativeThreadRef"], "nativeId")?;
@@ -57,9 +60,20 @@ pub(super) async fn rollback(
 
     let metadata = paginated_thread(app, id).await?;
     if metadata["status"]["type"] == "notLoaded" {
-        app.resume_thread(id, cwd.to_owned())
-            .await
-            .map_err(native_error)?;
+        let config = provider["appThreadId"].as_str();
+        let config = match config {
+            Some(thread) => Some(thread_config.for_thread(app, thread, cwd).await),
+            None => None,
+        };
+        app.resume_thread_with(ThreadResume {
+            thread_id: id.to_owned(),
+            cwd: cwd.to_owned(),
+            exclude_turns: true,
+            model: None,
+            config,
+        })
+        .await
+        .map_err(native_error)?;
     }
     let boundary = match head["nativeId"].as_str() {
         Some(kept) => RevertBoundary::After(kept),
@@ -75,6 +89,8 @@ pub(super) async fn fork(
     input: &Value,
     session_id: &str,
     instance: &str,
+    session_cwd: &str,
+    thread_config: &ThreadConfig,
 ) -> Result<(String, Value), AdapterError> {
     let source = &input["sourceProviderThread"];
     let native = required(&source["nativeThreadRef"], "nativeId")?;
@@ -97,7 +113,11 @@ pub(super) async fn fork(
     } else {
         (None, 0)
     };
-    let mut params = json!({"threadId": native, "excludeTurns": true});
+    let cwd = input["runtimePolicy"]["cwd"]
+        .as_str()
+        .unwrap_or(session_cwd);
+    let config = thread_config.for_thread(app, target, cwd).await;
+    let mut params = json!({"threadId": native, "excludeTurns": true, "config": config});
     if let Some(last) = last {
         params["lastTurnId"] = json!(last);
     }
