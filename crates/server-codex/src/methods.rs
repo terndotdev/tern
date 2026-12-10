@@ -173,6 +173,7 @@ pub struct CollaborationSettings {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum UserInput {
     Text { text: String },
+    Image { url: String },
 }
 
 #[derive(Debug, Deserialize)]

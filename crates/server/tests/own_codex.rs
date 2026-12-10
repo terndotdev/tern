@@ -15,7 +15,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server::own;
-use tern_server_provider::registry::RustAdapters;
 
 use harness::*;
 
@@ -70,7 +69,12 @@ impl Replay {
                 INSTANCE: {
                     "displayName": "Codex (replay)",
                     "driver": "codex",
-                    "config": { "binaryPath": binary, "homePath": home },
+                    "config": {
+                        "binaryPath": binary,
+                        "homePath": home,
+                        "launchArgs": "-c 'fixture.label=two words'",
+                    },
+                    "environment": [{ "name": "CODEX_REPLAY_FIXTURE", "value": "instance-env" }],
                 },
             },
         });
@@ -132,6 +136,7 @@ impl Replay {
 fn tool_transcript(scratch: &Path) -> PathBuf {
     let mut transcript: Value =
         serde_json::from_str(include_str!("fixtures/codex-turn-replay.json")).unwrap();
+    transcript["metadata"]["verifyInstanceLaunch"] = json!(true);
     let entries = transcript["entries"].as_array_mut().unwrap();
     let start = entries
         .iter_mut()
@@ -185,10 +190,8 @@ fn tool_transcript(scratch: &Path) -> PathBuf {
     path
 }
 
-/// The current bridge orchestration opens a per-thread session. Upstream's
-/// Codex driver shares one app-server per instance. Compare the projected
-/// native thread, turns and items while keeping that existing difference
-/// explicit. With a native Codex adapter the session IDs must also match.
+/// Own mode records a per-thread session while upstream records an instance-wide
+/// session. Both adapters share the app-server process per provider instance.
 fn comparable_rows(
     db: &Path,
     scratch: &Path,
@@ -211,13 +214,7 @@ fn comparable_rows(
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
 async fn differential() {
-    compare(RustAdapters::default()).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
-async fn differential_rust() {
-    compare(RustAdapters::parse("codex")).await;
+    compare().await;
 }
 
 fn capabilities(db: &Path) -> Value {
@@ -237,7 +234,7 @@ fn capabilities(db: &Path) -> Value {
     capabilities
 }
 
-async fn compare(adapters: RustAdapters) {
+async fn compare() {
     let checkout = PathBuf::from(std::env::var_os("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
     let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
     let scratch = scratch_dir();
@@ -276,8 +273,7 @@ async fn compare(adapters: RustAdapters) {
         .env("TMPDIR", &scratch)
         .env("npm_config_offline", "true");
     command.clear_env = true;
-    let native = adapters.enabled("codex");
-    own.attach_bridge_with_adapters(command, adapters);
+    own.attach_bridge(command);
     own_replay
         .run(&own_address, own.db.path(), &workspace)
         .await;
@@ -304,27 +300,25 @@ async fn compare(adapters: RustAdapters) {
             "upstream did not project {kind}: {upstream_rows:#?}"
         );
     }
-    if native {
-        // The bridge offers a follow-up wake when an outliving command finishes.
-        // The opt-in adapter projects tool items but does not offer those wakes yet.
-        let rows = upstream_rows
-            .get_mut("orchestration_v2_projection_turn_items")
-            .unwrap();
-        for raw in rows {
-            let mut row: Value = serde_json::from_str(raw).unwrap();
-            if row["type"] != "command_execution" {
-                continue;
-            }
-            let payload = row["payload_json"].as_str().unwrap();
-            let mut payload: Value = serde_json::from_str(payload).unwrap();
-            if payload["completionWake"] == "always" {
-                payload
-                    .as_object_mut()
-                    .unwrap()
-                    .shift_remove("completionWake");
-                row["payload_json"] = json!(payload.to_string());
-                *raw = row.to_string();
-            }
+    // Upstream offers a follow-up wake when an outliving command finishes.
+    // The native adapter projects tool items but does not offer those wakes yet.
+    let rows = upstream_rows
+        .get_mut("orchestration_v2_projection_turn_items")
+        .unwrap();
+    for raw in rows {
+        let mut row: Value = serde_json::from_str(raw).unwrap();
+        if row["type"] != "command_execution" {
+            continue;
+        }
+        let payload = row["payload_json"].as_str().unwrap();
+        let mut payload: Value = serde_json::from_str(payload).unwrap();
+        if payload["completionWake"] == "always" {
+            payload
+                .as_object_mut()
+                .unwrap()
+                .shift_remove("completionWake");
+            row["payload_json"] = json!(payload.to_string());
+            *raw = row.to_string();
         }
     }
     let own_rows = comparable_rows(own.db.path(), &scratch, true);

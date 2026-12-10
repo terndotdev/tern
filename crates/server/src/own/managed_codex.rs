@@ -1,4 +1,4 @@
-//! Prepare an opt-in Rust Codex process with the private token helper. The
+//! Prepare a Rust Codex process with the private token helper. The
 //! existing provider registry retains the setup, authorization and install lease.
 
 use std::collections::HashMap;

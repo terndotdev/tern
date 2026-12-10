@@ -11,6 +11,7 @@ layer = "server"
 tier = "feature"
 
 [dependencies]
+base64.workspace = true
 flate2 = "1"
 ring = "0.17"
 tar = "0.4"

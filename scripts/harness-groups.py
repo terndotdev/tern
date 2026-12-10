@@ -32,7 +32,6 @@ GROUPS = {
     "turns & sessions": (
         "own_turns::differential",
         "own_codex::differential",
-        "own_codex::differential_rust",
         "own_codex::rust_client",
         "own_codex::rust_controls",
         "own_codex::rust_sessions",

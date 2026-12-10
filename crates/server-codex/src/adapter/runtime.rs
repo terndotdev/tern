@@ -11,15 +11,17 @@ use tokio::task::AbortHandle;
 use crate::Event;
 use crate::methods::{
     CollaborationMode, CollaborationSettings, CompactStart, InteractionMode, NativeTurn,
-    ThreadResume, ThreadStart, TurnStart, UserInput,
+    ThreadResume, ThreadStart, TurnStart,
 };
 use crate::turns::{Turn, TurnContext};
 
-use super::history;
 use super::mcp_sign_in::Notices;
 use super::requests::{self, Requests, invalid};
 use super::thread_config::ThreadConfig;
-use super::{NAME, Process, failure, native_error, required, unsupported};
+use super::{
+    NAME, Process, ResolveAttachment, failure, native_error, required, resume_error, unsupported,
+};
+use super::{history, prompt};
 
 struct State {
     native_thread: Option<String>,
@@ -35,8 +37,13 @@ struct RuntimeState {
     instance: String,
     cwd: String,
     process: Arc<Process>,
-    thread_config: ThreadConfig,
+    inputs: Inputs,
     state: Mutex<State>,
+}
+
+pub(super) struct Inputs {
+    pub thread_config: ThreadConfig,
+    pub resolve_attachment: ResolveAttachment,
 }
 
 pub(super) struct Runtime {
@@ -53,7 +60,7 @@ impl Runtime {
         process: Arc<Process>,
         opened: Opened,
         sink: EventSink,
-        thread_config: ThreadConfig,
+        inputs: Inputs,
     ) -> Arc<Self> {
         let mut events = process.events.resubscribe();
         let shared = Arc::new(RuntimeState {
@@ -61,7 +68,7 @@ impl Runtime {
             instance,
             cwd,
             process,
-            thread_config,
+            inputs,
             state: Mutex::new(State {
                 native_thread: None,
                 turn: None,
@@ -173,7 +180,7 @@ impl SessionRuntime for Runtime {
                         &runtime.process.session,
                         &input,
                         &runtime.cwd,
-                        &runtime.thread_config,
+                        &runtime.inputs.thread_config,
                     )
                     .await
                 }
@@ -189,7 +196,7 @@ impl SessionRuntime for Runtime {
                         &runtime.id,
                         &runtime.instance,
                         &runtime.cwd,
-                        &runtime.thread_config,
+                        &runtime.inputs.thread_config,
                     )
                     .await?;
                     runtime.process.claim(id.clone(), &runtime.id);
@@ -386,22 +393,12 @@ impl RuntimeState {
         };
         let client = self.process.session.client();
         if op == Operation::SteerTurn {
-            let message = &input["message"];
-            if message["attachments"]
-                .as_array()
-                .is_some_and(|files| !files.is_empty())
-            {
-                return Err(unsupported(
-                    "Steering with attachments is not available on the opt-in Rust Codex adapter.",
-                ));
-            }
+            let prompt = prompt::build(&input["message"], &self.inputs.resolve_attachment).await?;
             client
                 .call(crate::methods::TurnSteer {
                     thread_id: native.to_owned(),
                     expected_turn_id: turn.to_owned(),
-                    input: vec![UserInput::Text {
-                        text: message["text"].as_str().unwrap_or_default().to_owned(),
-                    }],
+                    input: prompt,
                 })
                 .await
                 .map_err(native_error)?;
@@ -434,7 +431,8 @@ impl RuntimeState {
         let session = &self.process.session;
         let model = input["modelSelection"]["model"].as_str().map(str::to_owned);
         let config = Some(
-            self.thread_config
+            self.inputs
+                .thread_config
                 .for_thread(session, app_thread, &cwd)
                 .await,
         );
@@ -449,12 +447,13 @@ impl RuntimeState {
                     config,
                 })
                 .await
+                .map_err(|error| resume_error(error, source))?
         } else {
             session
                 .start_thread_with(ThreadStart { cwd, model, config })
                 .await
-        }
-        .map_err(native_error)?;
+                .map_err(native_error)?
+        };
         self.process.claim(thread.id.clone(), &self.id);
         state.native_thread = Some(thread.id.clone());
         let mut result = source.as_object().cloned().unwrap_or_default();
@@ -571,15 +570,7 @@ impl RuntimeState {
             ),
             _ => return Err(failure("Unsupported Codex runtime mode.")),
         };
-        let message = &input["message"];
-        if message["attachments"]
-            .as_array()
-            .is_some_and(|files| !files.is_empty())
-        {
-            return Err(unsupported(
-                "Attachments are not available on the opt-in Rust Codex adapter yet.",
-            ));
-        }
+        let prompt = prompt::build(&input["message"], &self.inputs.resolve_attachment).await?;
         let selection = &input["modelSelection"];
         let effort = selection["options"]
             .as_array()
@@ -598,9 +589,7 @@ impl RuntimeState {
             .session
             .start_turn(TurnStart {
                 thread_id: native,
-                input: vec![UserInput::Text {
-                    text: message["text"].as_str().unwrap_or_default().to_owned(),
-                }],
+                input: prompt,
                 cwd: required(policy, "cwd")?.to_owned(),
                 model: model.clone(),
                 approval_policy,

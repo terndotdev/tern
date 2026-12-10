@@ -1,6 +1,5 @@
-//! The provider registry the turns run on: the bridge's adapter for every driver, the Rust ACP
-//! adapter for `acpRegistry` and `antigravity` (step 18k), Claude's (step 18n), and the Rust
-//! adapters `TERN_RUST_ADAPTERS` names in place of the bridge's for their driver's row: `codex`.
+//! Routes ACP, Antigravity, Claude and Codex to their Rust adapters and the remaining drivers
+//! to the bridge.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,7 +15,7 @@ use tern_server_claude::pipe::ClaudeSdk;
 use tern_server_claude::pipe::node::NodePipe;
 use tern_server_codex::{CodexAdapter, CodexHost};
 use tern_server_provider::mcp_sessions::{McpSessionConfig, McpSessions};
-use tern_server_provider::registry::{BUILT_IN_DRIVERS, RustAdapters};
+use tern_server_provider::registry::BUILT_IN_DRIVERS;
 use tern_server_provider::{EventSink, ProviderAdapter, Registry};
 
 use super::antigravity::{BridgeRegistry, RegistryAntigravity};
@@ -29,7 +28,6 @@ pub(super) fn registry(
     bridge: &Arc<bridge::Bridge>,
     bridge_adapter: Arc<dyn ProviderAdapter>,
     sink: EventSink,
-    selection: RustAdapters,
     installer: Option<Arc<NativeInstallation>>,
 ) -> Registry {
     // The ACP adapter hands the `acpRegistry` instances it does not run (registry agents and the
@@ -47,16 +45,12 @@ pub(super) fn registry(
         bridge_adapter.clone(),
         sink.clone(),
     );
-    let registry = routes(bridge_adapter.clone(), acp)
-        .route(tern_server_claude::adapter::instance::DRIVER, claude);
-    if !selection.enabled("codex") {
-        return registry;
-    }
     let settings = Arc::downgrade(&own.settings);
     let environment = bridge_environment(command);
     let (prepare_managed, release_managed) =
         super::managed_codex::hooks(own, bridge, &environment, installer);
     let providers = Arc::downgrade(&own.providers);
+    let attachments_dir = own.assets.attachments_dir().to_owned();
     let adapter = CodexAdapter::new(
         CodexHost {
             instance: Arc::new(move |instance| {
@@ -67,6 +61,27 @@ pub(super) fn registry(
             }),
             environment,
             version: crate::store::baseline::SERVER_VERSION.to_owned(),
+            prepare_existing: {
+                let bridge = bridge.clone();
+                Arc::new(move |instance| {
+                    let bridge = bridge.clone();
+                    let params = json!({ "instanceId": instance });
+                    Box::pin(async move {
+                        let launch = bridge
+                            .request("codex.prepareExistingLaunch", params)
+                            .await?;
+                        serde_json::from_value(launch).map_err(|_| {
+                            tern_server_provider::AdapterError::Failed(bridge::RpcError::new(
+                                bridge::RpcError::FAILED,
+                                "Codex returned an invalid launch configuration.",
+                            ))
+                        })
+                    })
+                })
+            },
+            resolve_attachment: Arc::new(move |attachment| {
+                super::assets::names::resolve(&attachments_dir, attachment)
+            }),
             prepare_managed,
             release_managed,
             publish_account: Arc::new(move |instance, patch| {
@@ -78,11 +93,16 @@ pub(super) fn registry(
         sink,
     );
     own.providers.attach_codex(&adapter);
-    registry.route("codex", adapter)
+    routes(bridge_adapter, acp, claude, adapter)
 }
 
-/// The bridge's adapter for every built-in driver, but the rows the ACP adapter takes.
-fn routes(bridge_adapter: Arc<dyn ProviderAdapter>, acp: Arc<dyn ProviderAdapter>) -> Registry {
+/// The bridge supplies the fallback for drivers without their own Rust adapter.
+fn routes(
+    bridge_adapter: Arc<dyn ProviderAdapter>,
+    acp: Arc<dyn ProviderAdapter>,
+    claude: Arc<dyn ProviderAdapter>,
+    codex: Arc<dyn ProviderAdapter>,
+) -> Registry {
     let registry = BUILT_IN_DRIVERS
         .into_iter()
         .fold(Registry::new(bridge_adapter.clone()), |registry, driver| {
@@ -91,6 +111,8 @@ fn routes(bridge_adapter: Arc<dyn ProviderAdapter>, acp: Arc<dyn ProviderAdapter
     ACP_ROWS
         .into_iter()
         .fold(registry, |registry, row| registry.route(row, acp.clone()))
+        .route(tern_server_claude::adapter::instance::DRIVER, claude)
+        .route("codex", codex)
 }
 
 /// What the Rust ACP adapter runs: the generic path of `acpRegistry` and Antigravity.
@@ -406,13 +428,19 @@ mod tests {
     }
 
     #[test]
-    fn acp_registry_and_antigravity_run_on_the_acp_adapter_and_the_rest_on_the_bridge() {
-        let registry = routes(Arc::new(Named("bridge")), Arc::new(Named("acp")));
+    fn routes_the_native_adapters_by_default() {
+        let registry = routes(
+            Arc::new(Named("bridge")),
+            Arc::new(Named("acp")),
+            Arc::new(Named("claude")),
+            Arc::new(Named("codex")),
+        );
         let row = |driver| registry.adapter(Some(driver)).name();
         assert_eq!(row("acpRegistry"), "acp");
         assert_eq!(row("antigravity"), "acp");
-        assert_eq!(row("claudeAgent"), "bridge");
-        assert_eq!(row("codex"), "bridge");
+        assert_eq!(row("claudeAgent"), "claude");
+        assert_eq!(row("codex"), "codex");
+        assert_eq!(row("cursor"), "bridge");
     }
 
     #[test]

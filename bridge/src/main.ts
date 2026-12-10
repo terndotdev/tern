@@ -66,7 +66,7 @@ import * as Providers from "./providers.ts";
 import { makeSourceControlRuntime, sourceControlMethods } from "./sourceControl.ts";
 import * as ProviderMcp from "./providerMcp.ts";
 import * as Antigravity from "./antigravitySessions.ts";
-import { prepareManagedRuntime, releaseManagedRuntime, renewManagedToken } from "./codexRuntime.ts";
+import { prepareExistingLaunch, prepareManagedLaunch, releaseManagedRuntime, renewManagedToken } from "./codexRuntime.ts";
 import { ErrorCode, Peer, PROTOCOL_VERSION, RpcError } from "./protocol.ts";
 
 const log = (message: string) => process.stderr.write(`${message}\n`);
@@ -323,18 +323,6 @@ const TURN_STARTS = new Set(["turn.start", "turn.resume", "thread.compact"]);
 const encodeEvent = Schema.encodeUnknownEffect(Schema.toCodecJson(ProviderAdapterV2Event));
 const encodeAdapterError = Schema.encodeUnknownSync(Schema.toCodecJson(ProviderAdapterV2Error));
 
-const OUTCOME_UNKNOWN_TAGS = new Set(["CodexAppServerUnresponsiveError"]);
-
-const outcomeUnknown = (error: unknown, seen = new Set<unknown>()): boolean => {
-  if (typeof error !== "object" || error === null || seen.has(error)) return false;
-  seen.add(error);
-  const candidate = error as { readonly _tag?: unknown; readonly cause?: unknown };
-  return (
-    (typeof candidate._tag === "string" && OUTCOME_UNKNOWN_TAGS.has(candidate._tag)) ||
-    outcomeUnknown(candidate.cause, seen)
-  );
-};
-
 /** A failure as JSON-RPC: adapter errors carry their encoded form as `data`. */
 const toRpcError = (cause: Cause.Cause<unknown>): RpcError => {
   const failure = Cause.findErrorOption(cause);
@@ -346,10 +334,6 @@ const toRpcError = (cause: Cause.Cause<unknown>): RpcError => {
       data = encodeAdapterError(error);
     } catch {
       data = { _tag: error._tag, message: error.message };
-    }
-    // `Schema.Defect()` flattens nested error causes, so preserve outcome uncertainty explicitly.
-    if (outcomeUnknown(error) && typeof data === "object" && data !== null && !Array.isArray(data)) {
-      data = { ...(data as Record<string, unknown>), outcomeUnknown: true };
     }
     return new RpcError(ErrorCode.failed, error.message ?? String(error._tag), data);
   }
@@ -656,10 +640,10 @@ const main = async () => {
             }),
             signal,
           );
-        case "codex.prepareManagedRuntime":
-          return run(prepareManagedRuntime(fields), signal);
+        case "codex.prepareExistingLaunch":
+          return run(prepareExistingLaunch(fields), signal);
         case "codex.prepareManagedLaunch":
-          return run(prepareManagedRuntime(fields, true), signal);
+          return run(prepareManagedLaunch(fields), signal);
         case "codex.renewManagedToken":
           return run(renewManagedToken(fields), signal);
         case "antigravity.prepareSpawn":

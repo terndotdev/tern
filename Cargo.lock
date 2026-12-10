@@ -8306,6 +8306,7 @@ dependencies = [
 name = "tern-server-codex"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
  "flate2",
  "jiff",
  "ring",

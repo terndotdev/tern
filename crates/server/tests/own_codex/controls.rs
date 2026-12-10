@@ -113,7 +113,7 @@ pub(super) async fn run() {
         .env("TMPDIR", &scratch)
         .env("npm_config_offline", "true");
     command.clear_env = true;
-    own.attach_bridge_with_adapters(command, RustAdapters::parse("codex"));
+    own.attach_bridge(command);
 
     let mut socket = open(&address).await;
     let project = json!({"type": "project.create", "commandId": "s-p-main", "projectId": "p-main",
