@@ -23,6 +23,7 @@ use tern_protocol::ids::ThreadId;
 use crate::text::{DeviceStrings, t};
 use tern_backend::Backend;
 use tern_devices::server::{self as device_server, DeviceCall, DeviceCallError};
+use tern_ui::banner::{self, Banner, Tone};
 use tern_ui::look::{self, Lucide};
 
 /// What the list asks of the workspace.
@@ -55,6 +56,9 @@ pub struct DeviceList {
     dismissed: HashMap<String, String>,
     /// The hosts whose warning shows its details.
     detailed: HashSet<String>,
+    /// The devices starting when the user put their banner away, which
+    /// stays away until another starts.
+    booting_hidden: Option<String>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -78,6 +82,7 @@ impl DeviceList {
             retrying: HashSet::new(),
             dismissed: HashMap::new(),
             detailed: HashSet::new(),
+            booting_hidden: None,
             _tasks: Vec::new(),
         }
     }
@@ -287,51 +292,21 @@ impl DeviceList {
             .into_any_element()
     }
 
-    /// A failure the user can put away.
+    /// A failure the user can put away, over the top of the list.
     fn render_notice(
         &self,
         id: &'static str,
         text: SharedString,
         dismiss: impl Fn(&mut Self) + 'static,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        h_flex()
-            .items_start()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.danger.opacity(0.05))
-            .text_xs()
-            .text_color(theme.danger)
-            .child(
-                Icon::new(Lucide::CircleAlert)
-                    .size_3p5()
-                    .flex_none()
-                    .mt(px(2.)),
-            )
-            // Long diagnostics scroll, as upstream's notice does.
-            .child(
-                div()
-                    .id(ElementId::Name(format!("{id}-text").into()))
-                    .flex_1()
-                    .min_w_0()
-                    .max_h(px(128.))
-                    .overflow_y_scroll()
-                    .whitespace_normal()
-                    .child(text),
-            )
-            .child(
-                look::row_icon_button(id, IconName::Close, t(cx).dismiss).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        dismiss(this);
-                        cx.notify();
-                    },
-                )),
-            )
-            .into_any_element()
+    ) -> Banner {
+        Banner::new(id, Tone::Danger, text).on_dismiss(
+            t(cx).dismiss,
+            cx.listener(move |this, _, _, cx| {
+                dismiss(this);
+                cx.notify();
+            }),
+        )
     }
 
     fn render_row(&self, device: &DeviceSummary, cx: &mut Context<Self>) -> AnyElement {
@@ -564,6 +539,10 @@ impl Render for DeviceList {
             }
             top.push(self.render_diagnostic(&diagnostic, cx));
         }
+        // What comes and goes lies over the top of the list, so the list
+        // stays where it is: the devices starting, and why an open or a stop
+        // failed.
+        let mut notes: Vec<Banner> = Vec::new();
         let booting: Vec<&str> = self
             .state
             .booting_devices
@@ -571,18 +550,22 @@ impl Render for DeviceList {
             .filter(|device| Some(&device.thread_id) == thread.as_ref())
             .map(|device| device.name.as_str())
             .collect();
-        if !booting.is_empty() {
-            let theme = cx.theme();
-            top.push(
-                div()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .px_3()
-                    .py_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child((strings.starting_named)(&booting.join(", ")))
-                    .into_any_element(),
+        let booting = booting.join(", ");
+        if !booting.is_empty() && self.booting_hidden.as_ref() != Some(&booting) {
+            notes.push(
+                Banner::new(
+                    "devices-starting",
+                    Tone::Info,
+                    (strings.starting_named)(&booting),
+                )
+                .icon(Lucide::LoaderCircle)
+                .on_dismiss(
+                    t(cx).dismiss,
+                    cx.listener(move |this, _, _, cx| {
+                        this.booting_hidden = Some(booting.clone());
+                        cx.notify();
+                    }),
+                ),
             );
         }
         if let Some((_, error)) = self
@@ -590,7 +573,7 @@ impl Render for DeviceList {
             .as_ref()
             .filter(|(failed, _)| Some(failed) == thread.as_ref())
         {
-            top.push(self.render_notice(
+            notes.push(self.render_notice(
                 "dismiss-open-error",
                 error.clone(),
                 |this| this.error = None,
@@ -598,7 +581,7 @@ impl Render for DeviceList {
             ));
         }
         if let Some(error) = self.stop_error.clone() {
-            top.push(self.render_notice(
+            notes.push(self.render_notice(
                 "dismiss-stop-error",
                 error,
                 |this| this.stop_error = None,
@@ -616,7 +599,14 @@ impl Render for DeviceList {
             .size_full()
             .bg(theme.background)
             .children((!top.is_empty()).then(|| v_flex().flex_none().children(top)))
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .children((!notes.is_empty()).then(|| banner::layer().children(notes))),
+            )
             .into_any_element()
     }
 }

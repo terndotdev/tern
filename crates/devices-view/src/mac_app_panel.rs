@@ -31,6 +31,7 @@ use tern_devices::mac_app::permissions::{self as access, Gate, Permission, Permi
 use tern_devices::mac_app::windows::{self, AppGroup, AppWindow, Lost};
 use tern_devices::mac_app::zoom::{self, Zoom};
 use tern_devices::mac_app::{Picture, capture_size, key_code, key_press};
+use tern_ui::banner::{self, Banner, Tone};
 use tern_ui::look::Lucide;
 
 use crate::mac_app::{self, Button as MouseKind, Capture, Modifiers, Mouse, RunningApp, Target};
@@ -76,8 +77,11 @@ pub struct MacAppPanel {
     mirror: Option<Mirror>,
     /// What the tab says with no window mirrored.
     status: Option<Status>,
-    /// A line over the picture.
+    /// A banner over the top of the picture.
     note: Option<Note>,
+    /// Whether the user put away the banner that clicks and keys need
+    /// Accessibility, for the window mirrored now.
+    access_note_hidden: bool,
     /// Text an input method is composing, shown until it is sent.
     marked: Option<String>,
     /// The button held down on the picture.
@@ -185,6 +189,7 @@ impl MacAppPanel {
             mirror: None,
             status: None,
             note: None,
+            access_note_hidden: false,
             marked: None,
             pressed: None,
             place: Place::default(),
@@ -317,6 +322,7 @@ impl MacAppPanel {
         });
         self.status = None;
         self.note = None;
+        self.access_note_hidden = false;
         if changed_app {
             self.read_appearance(cx);
         }
@@ -1008,59 +1014,53 @@ impl MacAppPanel {
             .into_any_element()
     }
 
-    /// The line over the picture: where a screenshot went or why it failed,
-    /// or that clicks and keys need Accessibility.
-    fn render_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme();
-        let strings = crate::text::t(cx).mac_app;
+    /// The banner over the top of the mirrored window: why a screenshot or
+    /// the mirror failed, where a screenshot was saved, or that clicks and
+    /// keys need Accessibility. It lies over the picture rather than pushing
+    /// it down; the note of a saved screenshot goes on its own, and the rest
+    /// stay until they are put away.
+    fn render_note(&self, cx: &mut Context<Self>) -> Option<Banner> {
+        let t = crate::text::t(cx);
+        let strings = t.mac_app;
         if let Some(note) = &self.note {
-            let (text, color) = match note.clone() {
-                Note::Error(text) => (text, theme.danger),
-                Note::Saved(text) => (text, theme.muted_foreground),
+            let banner = match note.clone() {
+                Note::Error(text) => Banner::new("mac-app-note", Tone::Danger, text),
+                Note::Saved(text) => {
+                    Banner::new("mac-app-note", Tone::Info, text).icon(Lucide::Camera)
+                }
             };
-            return Some(
-                div()
-                    .flex_none()
-                    .px_3()
-                    .py_2()
-                    .text_xs()
-                    .text_color(color)
-                    .child(text)
-                    .into_any_element(),
-            );
+            return Some(banner.on_dismiss(
+                t.dismiss,
+                cx.listener(|this, _, _, cx| {
+                    this.note = None;
+                    cx.notify();
+                }),
+            ));
         }
-        if self.gate() != (Gate::Open { input: false }) {
+        if self.access_note_hidden || self.gate() != (Gate::Open { input: false }) {
             return None;
         }
         Some(
-            h_flex()
-                .flex_none()
-                .gap_2()
-                .px_3()
-                .py_1p5()
-                .border_b_1()
-                .border_color(theme.border)
-                .child(
-                    Icon::new(Lucide::ShieldAlert)
-                        .size_3p5()
-                        .text_color(theme.warning),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(strings.accessibility_note),
-                )
-                .child(
-                    Button::new("mac-app-accessibility")
-                        .outline()
-                        .xsmall()
-                        .label(strings.open_settings)
-                        .on_click(|_, _, _| mac_app::ask_for(Permission::Accessibility)),
-                )
-                .into_any_element(),
+            Banner::new(
+                "mac-app-accessibility-note",
+                Tone::Warning,
+                strings.accessibility_note,
+            )
+            .icon(Lucide::ShieldAlert)
+            .action(
+                Button::new("mac-app-accessibility")
+                    .outline()
+                    .xsmall()
+                    .label(strings.open_settings)
+                    .on_click(|_, _, _| mac_app::ask_for(Permission::Accessibility)),
+            )
+            .on_dismiss(
+                t.dismiss,
+                cx.listener(|this, _, _, cx| {
+                    this.access_note_hidden = true;
+                    cx.notify();
+                }),
+            ),
         )
     }
 
@@ -1379,7 +1379,6 @@ impl Render for MacAppPanel {
         };
         self.take_input(v_flex().id("mac-app-panel").size_full(), &place, cx)
             .bg(theme_background)
-            .children(note)
             .child(
                 div()
                     .relative()
@@ -1387,7 +1386,9 @@ impl Render for MacAppPanel {
                     .min_h_0()
                     // Measures the space so the picture fits it.
                     .child(place.measure(panel))
-                    .child(body),
+                    .child(body)
+                    // Over the top of the picture, so it stays where it is.
+                    .children(note.map(|note| banner::layer().child(note))),
             )
     }
 }
