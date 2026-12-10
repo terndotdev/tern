@@ -1,7 +1,10 @@
-use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::atomic::AtomicUsize;
 
-use super::probe::Capabilities;
-use super::{models, status, usage};
+use tern_server_claude::pipe::fake::FakeSdk;
+use tern_server_claude::pipe::{Probe as SdkProbe, SdkError};
+
+use super::*;
 
 #[test]
 fn a_usage_read_lists_windows_spend_and_the_overage_bucket() {
@@ -179,4 +182,345 @@ fn models_follow_the_cli_version_its_reports_and_its_effort_caps() {
             "Ultrathink"
         ]
     );
+}
+
+/// A host on a scratch folder whose agents start with a scratch `HOME`.
+struct Scratch {
+    dir: tempfile::TempDir,
+    host: Arc<Host>,
+    sdk: FakeSdk,
+}
+
+fn scratch() -> Scratch {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let base = Arc::into_inner(crate::testing::host(dir.path(), &json!({}))).unwrap();
+    let home = home.display().to_string();
+    let host = Arc::new(Host {
+        environment: Arc::new(move || {
+            HashMap::from([
+                ("HOME".to_owned(), home.clone()),
+                ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+            ])
+        }),
+        ..base
+    });
+    Scratch {
+        dir,
+        host,
+        sdk: FakeSdk::new(),
+    }
+}
+
+impl Scratch {
+    /// A `claude` that runs `body` as a shell script.
+    fn cli(&self, body: &str) -> String {
+        let path = self.dir.path().join("claude");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path.display().to_string()
+    }
+
+    fn released(&self) -> String {
+        self.cli("echo '2.1.281 (Claude Code)'")
+    }
+
+    async fn instance(&self, config: Value) -> Arc<dyn Instance> {
+        let input = CreateInput {
+            instance_id: "claudeAgent".into(),
+            display_name: None,
+            accent_color: None,
+            environment: json!([]),
+            enabled: config["enabled"] != false,
+            usage_access: UsageAccess::new(false),
+            config,
+            host: self.host.clone(),
+        };
+        let driver = ClaudeDriver::new(Arc::new(self.sdk.clone()));
+        driver.create(input).await.unwrap()
+    }
+}
+
+fn answer(account: Value, used: f64) -> Value {
+    json!({
+        "init": { "commands": [], "models": [{ "value": "default", "displayName": "Default" }], "account": account },
+        "usage": { "ok": { "rate_limits_available": true, "rate_limits": {
+            "five_hour": { "utilization": used, "resets_at": "2099-01-01T00:00:00Z" },
+        } } },
+        "settings": { "ok": { "effective": {} } },
+    })
+}
+
+fn slugs(models: &Value) -> Vec<&str> {
+    models
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| model["slug"].as_str().unwrap())
+        .collect()
+}
+
+fn used(snapshot: &Value) -> Option<f64> {
+    snapshot["usageLimits"]["windows"][0]["usedPercent"].as_f64()
+}
+
+#[tokio::test]
+async fn a_check_says_why_the_cli_does_not_run() {
+    let scratch = scratch();
+    let missing = scratch.dir.path().join("nowhere/claude");
+    let snapshot = scratch
+        .instance(json!({ "binaryPath": missing }))
+        .await
+        .snapshot()
+        .refresh()
+        .await;
+    assert_eq!(snapshot["status"], "error");
+    assert_eq!(snapshot["installed"], false);
+    assert_eq!(
+        snapshot["message"],
+        "Claude Agent CLI (`claude`) was not found on PATH."
+    );
+
+    let failing = scratch.cli("echo 'v9.9.9'; exit 3");
+    let snapshot = scratch
+        .instance(json!({ "binaryPath": failing }))
+        .await
+        .snapshot()
+        .refresh()
+        .await;
+    assert_eq!(
+        (&snapshot["installed"], &snapshot["version"]),
+        (&json!(true), &Value::Null)
+    );
+    assert_eq!(
+        snapshot["message"],
+        "Claude Agent CLI is installed but failed to run."
+    );
+
+    let off = scratch.instance(json!({ "enabled": false })).await;
+    assert_eq!(off.snapshot().get()["status"], "disabled");
+    let snapshot = off.snapshot().refresh().await;
+    assert_eq!(snapshot["message"], "Claude is disabled in tern settings.");
+    assert!(scratch.sdk.probes().is_empty());
+}
+
+#[tokio::test]
+async fn a_ready_check_gates_models_by_version_and_reads_the_limits() {
+    let scratch = scratch();
+    scratch.sdk.answer_probes(|_| Ok(answer(json!({}), 42.0)));
+    let config = json!({
+        "binaryPath": scratch.released(),
+        "customModels": ["my-model", { "slug": "claude-opus-5-5", "name": "Opus Mine" }],
+    });
+    let snapshot = scratch.instance(config).await.snapshot().refresh().await;
+    assert_eq!(snapshot["status"], "ready");
+    assert_eq!(snapshot["version"], "2.1.281");
+    assert_eq!(snapshot["auth"], json!({ "status": "authenticated" }));
+    let listed = slugs(&snapshot["models"]);
+    assert!(listed.contains(&"claude-opus-5-5") && listed.contains(&"my-model"));
+    assert!(!listed.contains(&"claude-sonnet-5-5"));
+    assert_eq!(snapshot["models"][0]["name"], "Opus Mine");
+    assert_eq!(
+        slugs(&snapshot["updateRequiredModels"]),
+        ["claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-5-5"]
+    );
+    assert_eq!(
+        snapshot["message"],
+        "Claude Code v2.1.281 is too old for Claude Sonnet 5.5. Upgrade to v2.1.284 or newer to access it."
+    );
+    assert_eq!(snapshot["modelsIncomplete"], true);
+    assert_eq!(snapshot["slashCommands"], json!([probe::compact()]));
+    assert_eq!(used(&snapshot), Some(42.0));
+    assert_eq!(
+        snapshot["continuation"]["groupKey"]
+            .as_str()
+            .map(|key| key.starts_with("claude:home:")),
+        Some(true)
+    );
+
+    let probes: Vec<SdkProbe> = scratch.sdk.probes();
+    assert_eq!(probes.len(), 1);
+    assert!(probes[0].usage && probes[0].settings);
+    let state = scratch.host.state_dir.display().to_string();
+    assert_eq!(probes[0].options["cwd"], json!(state));
+    assert_eq!(probes[0].options["env"]["MISE_OFFLINE"], "1");
+}
+
+#[tokio::test]
+async fn a_signed_out_or_failed_probe_says_what_to_do() {
+    let scratch = scratch();
+    let account = Arc::new(Mutex::new(Some(json!({ "tokenSource": "none" }))));
+    let script = account.clone();
+    scratch
+        .sdk
+        .answer_probes(move |_| match lock(&script).clone() {
+            Some(account) => Ok(answer(account, 0.0)),
+            None => Err(SdkError::Closed),
+        });
+    let binary = scratch.released();
+    let snapshot = scratch
+        .instance(json!({ "binaryPath": binary }))
+        .await
+        .snapshot()
+        .refresh()
+        .await;
+    assert_eq!(
+        (&snapshot["status"], &snapshot["auth"]["status"]),
+        (&json!("error"), &json!("unauthenticated"))
+    );
+    assert_eq!(
+        snapshot["message"],
+        "Claude Code is not authenticated. Run `claude auth login` and try again."
+    );
+    assert!(snapshot.get("usageLimits").is_none());
+
+    let home = scratch.dir.path().join("work-claude").display().to_string();
+    let instance = scratch
+        .instance(json!({ "binaryPath": binary, "homePath": home }))
+        .await;
+    let snapshot = instance.snapshot().refresh().await;
+    let state = scratch.host.state_dir.display();
+    assert_eq!(
+        snapshot["message"],
+        format!(
+            "Claude could not authenticate. For subscription login, run `claude auth login` on this environment's machine from \"{state}\", with CLAUDE_CONFIG_DIR set to \"{home}\", then start a new thread. For API-key authentication, check this instance's configured credentials."
+        )
+    );
+
+    // A failed probe stands in the last answer once; the next failure shows.
+    *lock(&account) = None;
+    let snapshot = instance.snapshot().refresh().await;
+    assert_eq!(snapshot["auth"]["status"], "unauthenticated");
+    let snapshot = instance.snapshot().refresh().await;
+    assert_eq!(snapshot["status"], "warning");
+    assert_eq!(
+        snapshot["message"],
+        "Claude Agent CLI failed while checking account status."
+    );
+}
+
+fn sign_in(home: &Path, account: &str) {
+    let config = json!({ "numStartups": 3, "oauthAccount": { "accountUuid": account, "organizationUuid": "org" } });
+    std::fs::write(home.join(".claude.json"), config.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn limits_read_for_the_account_before_a_sign_in_change_are_never_shown() {
+    let scratch = scratch();
+    let home = scratch.dir.path().join("claude-home");
+    std::fs::create_dir_all(&home).unwrap();
+    sign_in(&home, "a");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (script_calls, script_home) = (calls.clone(), home.clone());
+    // Claude answers for the account signed in when the probe starts; the second and fourth
+    // probes see the user switch accounts while they run.
+    scratch.sdk.answer_probes(move |_| {
+        let call = script_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let used = match call {
+            1 => 10.0,
+            2 | 4 => {
+                sign_in(&script_home, if call == 2 { "b" } else { "c" });
+                33.0
+            }
+            _ => 70.0 + call as f64,
+        };
+        Ok(answer(json!({}), used))
+    });
+    let config =
+        json!({ "binaryPath": scratch.released(), "homePath": home.display().to_string() });
+    let instance = scratch.instance(config).await;
+    let snapshot = instance.snapshot();
+    assert_eq!(used(&snapshot.refresh().await), Some(10.0));
+
+    // A full check probes again rather than show what it read for the old account.
+    instance.invalidate_caches().await;
+    assert_eq!(used(&snapshot.refresh().await), Some(73.0));
+
+    // A usage read drops its answer and the limits shown, and the check it queues reads the
+    // new account's.
+    snapshot.refresh_usage().await;
+    assert_eq!(used(&snapshot.get()), None);
+    let fresh = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut changes = snapshot.subscribe();
+        loop {
+            if let Some(used) = used(&changes.borrow_and_update()) {
+                return used;
+            }
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fresh, 75.0);
+}
+
+#[test]
+fn the_sign_in_watch_counts_only_account_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    sign_in(dir.path(), "a");
+    let path = account::config_path(Some(&dir.path().display().to_string()), "/none");
+    let watch = SignInWatch::new(path.clone());
+    std::fs::write(
+        &path,
+        json!({ "numStartups": 30, "oauthAccount": { "accountUuid": "a", "organizationUuid": "org" } })
+            .to_string(),
+    )
+    .unwrap();
+    assert!(!watch.look());
+    // The CLI writes the file in place; a half-written one keeps what was seen.
+    std::fs::write(&path, "{ \"oauthAccount\": ").unwrap();
+    assert!(!watch.look());
+    sign_in(dir.path(), "b");
+    assert!(watch.look());
+    assert_eq!(watch.generation(), 1);
+    std::fs::write(&path, "{}").unwrap();
+    assert!(watch.look());
+    std::fs::remove_file(&path).unwrap();
+    assert!(!watch.look());
+    assert_eq!(watch.generation(), 2);
+}
+
+#[tokio::test]
+async fn the_adapter_reads_the_scoped_catalog_and_the_bucket_names_a_check_recorded() {
+    let scratch = scratch();
+    scratch.sdk.answer_probes(|_| {
+        let mut answer = answer(json!({ "subscriptionType": "max" }), 5.0);
+        answer["usage"]["ok"]["rate_limits"]["model_scoped"] =
+            json!([{ "display_name": "Opus 5.5", "utilization": 1 }]);
+        Ok(answer)
+    });
+    let config = json!({
+        "binaryPath": scratch.released(),
+        "customModels": [{ "slug": "opus", "name": "Mine", "capabilities": { "optionDescriptors": [] } }],
+    });
+    let instance = scratch.instance(config).await;
+    instance.snapshot().refresh().await;
+    let claude = instance.as_any().downcast_ref::<ClaudeInstance>().unwrap();
+    assert_eq!(
+        claude.scoped_limit_names().overage_included.as_deref(),
+        Some("Opus 5.5")
+    );
+    let catalog = claude.model_catalog();
+    assert_eq!(catalog.model(Some("opus")).unwrap().model.slug, "opus");
+    assert!(
+        catalog
+            .model(Some("claude-opus-5-5"))
+            .unwrap()
+            .runtime
+            .effort_map
+            .is_some()
+    );
+
+    claude.apply_usage_limits(&json!({
+        "windows": [{ "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 60 }],
+        "checkedAt": "2099-01-01T00:00:00.000Z",
+    }));
+    let windows = instance.snapshot().get()["usageLimits"]["windows"].clone();
+    assert_eq!(windows[0]["usedPercent"], 60);
+    assert_eq!(windows[0]["windowDurationMins"], 300);
 }
