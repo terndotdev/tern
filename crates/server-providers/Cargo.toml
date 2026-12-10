@@ -26,13 +26,15 @@ sha2 = "0.11"
 tempfile = "3"
 tern-server-acp.workspace = true
 tern-server-bridge.workspace = true
+tern-server-claude.workspace = true
 tern-server-codex.workspace = true
 tern-server-provider.workspace = true
 tern-server-store.workspace = true
 tern-server-wire.workspace = true
-tokio = { workspace = true, features = ["fs", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "process", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 ureq.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
