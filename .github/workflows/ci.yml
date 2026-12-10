@@ -8,9 +8,15 @@ name: CI
 on:
   pull_request:
     branches: [main]
+  # The merge queue tests each pull request on top of the ones ahead of it
+  # before it merges, on a temporary `gh-readonly-queue/main/...` branch.
+  merge_group:
   push:
     branches: [main]
 
+# A new push to a pull request or to `main` cancels its older run. Each queue
+# entry has a ref of its own, named by its pull request and base, so entries
+# never cancel each other.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -22,7 +28,8 @@ env:
 
 jobs:
   # Which jobs the change needs, from the paths it touches
-  # (scripts/ci-changes.py). A push to main runs every job.
+  # (scripts/ci-changes.py): a pull request's against its base, and a queue
+  # entry's against the queue's base. A push to main runs every job.
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -36,18 +43,11 @@ jobs:
         with:
           fetch-depth: 2
       - id: jobs
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            # A pull request's checkout is its merge commit, whose first
-            # parent is the base it merges into.
-            git diff --name-only HEAD^1 HEAD | tee changed.txt
-            ./scripts/ci-changes.py < changed.txt | tee -a "$GITHUB_OUTPUT"
-          else
-            ./scripts/ci-changes.py --all | tee -a "$GITHUB_OUTPUT"
-          fi
+        run: ./scripts/ci-changes.py --event | tee -a "$GITHUB_OUTPUT"
 
   # Formatting, colors from the theme only (docs/ui.md), crate layers
-  # (docs/crates.md) and harness group coverage (docs/ci.md). Nothing compiles.
+  # (docs/crates.md), harness group coverage (docs/ci.md) and the scripts' own
+  # tests. Nothing compiles.
   lint:
     needs: changes
     if: needs.changes.outputs.lint == 'true'
@@ -58,6 +58,7 @@ jobs:
       - run: ./scripts/check-colors.sh
       - run: ./scripts/check-layers.py
       - run: ./scripts/harness-groups.py --check
+      - run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
   # tern-server and its areas on Linux: clippy with -D warnings and every
   # test. No GPUI, so no system libraries.
