@@ -326,6 +326,7 @@ export class Queries {
         signalProcessGroup(entry.pid, "SIGKILL");
       }
       await Promise.race([entry.exited, delay(KILL_WAIT_MS)]);
+      // Node gained `Symbol.asyncDispose` in 18.18 and 20.5; the SDK defines it when missing.
       await entry.query[Symbol.asyncDispose]();
       return;
     }

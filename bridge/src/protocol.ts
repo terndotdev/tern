@@ -1,10 +1,8 @@
 // JSON-RPC 2.0, one message per line, on stdin and stdout, with requests in
-// both directions. The Rust side is `crates/server-bridge`; keep the two
-// in step and bump PROTOCOL_VERSION in both with any change to a method.
+// both directions: the framing the Claude adapter speaks with tern-server
+// (`crates/server-bridge`). Its methods are in `claude/protocol.ts`.
 
 import * as Readline from "node:readline";
-
-export const PROTOCOL_VERSION = 28;
 
 export const ErrorCode = {
   methodNotFound: -32601,
@@ -13,8 +11,6 @@ export const ErrorCode = {
   cancelled: -32800,
   /** The method ran and failed; `data` holds the failure. */
   failed: -32000,
-  /** The session runtime has no such operation. */
-  unsupported: -32001,
 } as const;
 
 export const CANCEL = "$/cancelRequest";
