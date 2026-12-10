@@ -78,13 +78,22 @@ class MergeGroup(unittest.TestCase):
             os.chdir(cwd)
         self.assertEqual(sorted(paths), ["crates/server-vcs/src/lib.rs", "docs/ci.md"])
         self.assertEqual(
-            ci_changes.jobs_for_paths(paths), {"lint", "server", "macos", "upstream"}
+            ci_changes.jobs_for_paths(paths),
+            {"lint", "server", "macos", "bridge", "harnesses"},
         )
 
 
 class Rules(unittest.TestCase):
     def test_the_scripts_tests_run_in_lint(self):
         self.assertEqual(ci_changes.jobs_for("scripts/test_ci_changes.py"), {"lint"})
+
+    def test_the_claude_adapter_runs_its_checks_and_the_harnesses(self):
+        self.assertEqual(ci_changes.jobs_for("bridge/src/claude/main.ts"), {"bridge", "harnesses"})
+        self.assertEqual(ci_changes.jobs_for("scripts/bundle-bridge.sh"), {"bridge"})
+
+    def test_upstream_matters_only_to_the_harnesses(self):
+        self.assertEqual(ci_changes.jobs_for("UPSTREAM_REF"), {"harnesses"})
+        self.assertEqual(ci_changes.jobs_for("scripts/fetch-upstream.sh"), {"harnesses"})
 
 
 if __name__ == "__main__":
