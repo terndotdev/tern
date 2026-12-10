@@ -8,7 +8,6 @@ import * as Scope from "effect/Scope";
 
 import { makeCodexChatGptAuth } from "#upstream/apps/server/src/provider/CodexChatGptAuth.ts";
 import * as CodexInstallation from "#upstream/apps/server/src/provider/CodexInstallation.ts";
-import * as CodexManagedTokenBroker from "#upstream/apps/server/src/provider/CodexManagedTokenBroker.ts";
 import { makeCodexManagedRuntime } from "#upstream/apps/server/src/provider/CodexManagedRuntime.ts";
 import { codexAppServerArgs } from "#upstream/apps/server/src/provider/codexLaunchArgs.ts";
 import { deriveProviderInstanceConfigMap } from "#upstream/apps/server/src/provider/ProviderInstanceRegistryHydration.ts";
@@ -25,7 +24,7 @@ export const releaseManagedRuntime = (leaseId: unknown) =>
     return scope === undefined ? Effect.void : Scope.close(scope, Exit.void);
   });
 
-const prepare = (input: unknown, native: boolean) =>
+const managedInstance = (input: unknown) =>
   Effect.gen(function* () {
     const instanceId = yield* Schema.decodeUnknownEffect(ProviderInstanceId)(input);
     const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -40,20 +39,39 @@ const prepare = (input: unknown, native: boolean) =>
       return yield* Effect.fail(new RpcError(ErrorCode.invalidParams, "This Codex instance is not managed."));
     }
 
+    return { instanceId, auth: instance.auth, config: decoded };
+  });
+
+export const renewManagedToken = (fields: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    if (typeof fields.profileKey !== "string" || !/^[a-f0-9]{64}$/u.test(fields.profileKey)) {
+      return yield* Effect.fail(new RpcError(ErrorCode.invalidParams, "Invalid managed Codex profile."));
+    }
+    const { instanceId, auth } = yield* managedInstance(fields.instanceId);
+    const profile = yield* makeCodexChatGptAuth({ instanceId, expectedProfileKey: fields.profileKey });
+    // The provider's session lock owns rotation and persistence. The reply
+    // contains no credentials; Rust reads the newly persisted record.
+    yield* auth.withAccess!(profile.access);
+    return null;
+  }).pipe(Effect.mapError(() => new RpcError(
+    ErrorCode.failed,
+    "Could not renew the managed ChatGPT connection. Reconnect in tern.",
+  )));
+
+const prepare = (input: unknown, native: boolean) =>
+  Effect.gen(function* () {
+    const { instanceId, auth: controller, config: decoded } = yield* managedInstance(input);
     if (native) {
-      const broker = yield* CodexManagedTokenBroker.CodexManagedTokenBroker;
       const installation = yield* CodexInstallation.CodexInstallation;
       const auth = yield* makeCodexChatGptAuth({ instanceId });
-      return yield* instance.auth.withAccess(
+      return yield* controller.withAccess!(
         Effect.gen(function* () {
-          const endpoint = yield* broker.endpoint;
           const executable = yield* installation.acquire();
           const profileKey = yield* auth.profileKey(yield* auth.access);
           return {
             command: executable.executablePath,
             version: executable.version,
             source: executable.source,
-            endpoint,
             profileKey,
             homePath: decoded.homePath,
             shadowHomePath: decoded.shadowHomePath,
@@ -68,7 +86,7 @@ const prepare = (input: unknown, native: boolean) =>
       environment: {},
       config: decoded,
     });
-    const effective = yield* instance.auth.withAccess(runtime.resolve);
+    const effective = yield* controller.withAccess!(runtime.resolve);
     return {
       command: effective.config.binaryPath,
       args: codexAppServerArgs(effective.config.launchArgs),

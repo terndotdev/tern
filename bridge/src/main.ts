@@ -66,7 +66,7 @@ import * as Providers from "./providers.ts";
 import { makeSourceControlRuntime, sourceControlMethods } from "./sourceControl.ts";
 import * as ProviderMcp from "./providerMcp.ts";
 import * as Antigravity from "./antigravitySessions.ts";
-import { prepareManagedRuntime, releaseManagedRuntime } from "./codexRuntime.ts";
+import { prepareManagedRuntime, releaseManagedRuntime, renewManagedToken } from "./codexRuntime.ts";
 import { ErrorCode, Peer, PROTOCOL_VERSION, RpcError } from "./protocol.ts";
 
 const log = (message: string) => process.stderr.write(`${message}\n`);
@@ -660,6 +660,8 @@ const main = async () => {
           return run(prepareManagedRuntime(fields), signal);
         case "codex.prepareManagedLaunch":
           return run(prepareManagedRuntime(fields, true), signal);
+        case "codex.renewManagedToken":
+          return run(renewManagedToken(fields), signal);
         case "antigravity.prepareSpawn":
           return run(
             Antigravity.prepareSpawn(fields, (leaseId) =>
