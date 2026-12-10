@@ -37,6 +37,14 @@ fn a_payload_reads_as_upstream_decodes_it() {
             json!({ "instanceId": "agy", "flowId": "f", "interactionId": "i",
                     "response": { "type": "terminal", "data": "y", "size": { "cols": 0, "rows": 24 } } }),
         ),
+        (
+            "provider.auth.complete",
+            json!({ "instanceId": "codex", "flowId": "f", "callbackUrl": "  " }),
+        ),
+        (
+            "provider.auth.complete",
+            json!({ "instanceId": "codex", "flowId": "f", "callbackUrl": "x".repeat(16_385) }),
+        ),
         ("server.refreshProviders", json!({ "limitsOnly": "yes" })),
         ("server.refreshProviders", json!([])),
     ] {

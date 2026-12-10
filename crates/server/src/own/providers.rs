@@ -118,6 +118,7 @@ fn decode(method: &str, payload: Option<Value>) -> Option<Value> {
     };
     let required: &[&str] = match method {
         "provider.auth.respond" => &["flowId", "interactionId"],
+        "provider.auth.complete" => &["flowId", "callbackUrl"],
         "provider.auth.cancel" => &["flowId"],
         "provider.auth.removeMethod" => &["methodId"],
         "provider.install.cancel" => &["operationId"],
@@ -128,6 +129,14 @@ fn decode(method: &str, payload: Option<Value>) -> Option<Value> {
         input.insert((*key).into(), json!(text));
     }
     if method == "provider.auth.respond" && !input.get("response").is_some_and(auth_response) {
+        return None;
+    }
+    // `callbackUrl: TrimmedNonEmptyString.check(Schema.isMaxLength(16_384))`.
+    if method == "provider.auth.complete"
+        && input["callbackUrl"]
+            .as_str()
+            .is_some_and(|url| url.encode_utf16().count() > 16_384)
+    {
         return None;
     }
     let takes_instance = method.starts_with("provider.auth.")
@@ -266,6 +275,7 @@ impl Providers {
             "provider.consumeResetCredit" => self.consume_reset_credit(started, &input).await,
             "provider.auth.start" => answered(started.auth.start(&input, owner).await),
             "provider.auth.respond" => answered(started.auth.respond(&input, owner).await),
+            "provider.auth.complete" => answered(started.auth.complete(&input, owner).await),
             "provider.auth.cancel" => answered(started.auth.cancel(&input, owner).await),
             "provider.auth.removeMethod" => answered(started.auth.remove_method(&input).await),
             "provider.auth.logout" => answered(started.auth.logout(&input).await),

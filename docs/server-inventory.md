@@ -27,9 +27,9 @@ When a PR moves a method, it changes the row's class to Rust. When tern starts c
 | Class | Methods | tern calls |
 | :-- | --: | --: |
 | Rust | 14 | 10 |
-| Cutover | 52 | 52 |
+| Cutover | 53 | 52 |
 | Stateless | 0 | 0 |
-| Not ported | 196 | 0 |
+| Not ported | 195 | 0 |
 | **Total** | **262** | **62** |
 
 - tern calls 62 methods. Ten are in Rust already; the other four Rust methods (`server.probe`, `server.getHostResources`, `filesystem.getMetadata`, `projects.listIgnoredFiles`) serve upstream's web client, which the done checklist in `docs/server.md` uses.
@@ -225,25 +225,25 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 
 | Method | Kind | Scope | Callers | State it reads and writes | Class | PR |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
-| `provider.auth.cancel` | unary | `providers:manage` | tern (backend), web | In-memory sign-in flows per session; writes provider credentials and settings | Cutover | 15 (own mode: 15a, through the bridge) |
-| `provider.auth.logout` | unary | `providers:manage` | tern (backend), web | In-memory sign-in flows per session; writes provider credentials and settings | Cutover | 15 (own mode: 15a, through the bridge) |
-| `provider.auth.removeMethod` | unary | `providers:manage` | tern (backend), web | In-memory sign-in flows per session; writes provider credentials and settings | Cutover | 15 (own mode: 15a, through the bridge) |
-| `provider.auth.respond` | unary | `providers:manage` | tern (backend), web | In-memory sign-in flows per session; writes provider credentials and settings | Cutover | 15 (own mode: 15a, through the bridge) |
-| `provider.auth.start` | unary | `providers:manage` | tern (backend), web | In-memory sign-in flows per session; writes provider credentials and settings | Cutover | 15 (own mode: 15a, through the bridge) |
-| `provider.auth.subscribe` | stream | `providers:manage` | tern (backend), web | In-memory sign-in flows per session; writes provider credentials and settings | Cutover | 15 (own mode: 15a, through the bridge) |
-| `provider.consumeResetCredit` | unary | `providers:manage` | tern (backend), web | Reads a provider instance and its credential; spends a usage limit reset | Cutover | 15 (own mode: 15a, through the bridge) |
-| `provider.install.cancel` | unary | `providers:manage` | tern (backend), web | Installs or removes a provider CLI; in-memory progress; writes settings | Cutover | 15 (own mode: 15a, through the bridge) |
-| `provider.install.remove` | unary | `providers:manage` | tern (backend), web | Installs or removes a provider CLI; in-memory progress; writes settings | Cutover | 15 (own mode: 15a, through the bridge) |
-| `provider.install.start` | unary | `providers:manage` | tern (backend), web | Installs or removes a provider CLI; in-memory progress; writes settings | Cutover | 15 (own mode: 15a, through the bridge) |
-| `provider.install.subscribe` | stream | `orchestration:read` | tern (backend), web | Installs or removes a provider CLI; in-memory progress; writes settings | Cutover | 15 (own mode: 15a, through the bridge) |
+| `provider.auth.cancel` | unary | `providers:manage` | tern (backend), web | In-memory sign-in flows per session; writes provider credentials and settings | Cutover | 15, 18o (own mode: the Rust registry) |
+| `provider.auth.complete` | unary | `providers:manage` | web | Completes a sign-in flow with a redirect URL pasted from another computer | Cutover | 18o (own mode: the Rust registry) |
+| `provider.auth.logout` | unary | `providers:manage` | tern (backend), web | In-memory sign-in flows per session; writes provider credentials and settings | Cutover | 15, 18o (own mode: the Rust registry) |
+| `provider.auth.removeMethod` | unary | `providers:manage` | tern (backend), web | In-memory sign-in flows per session; writes provider credentials and settings | Cutover | 15, 18o (own mode: the Rust registry) |
+| `provider.auth.respond` | unary | `providers:manage` | tern (backend), web | In-memory sign-in flows per session; writes provider credentials and settings | Cutover | 15, 18o (own mode: the Rust registry) |
+| `provider.auth.start` | unary | `providers:manage` | tern (backend), web | In-memory sign-in flows per session; writes provider credentials and settings | Cutover | 15, 18o (own mode: the Rust registry) |
+| `provider.auth.subscribe` | stream | `providers:manage` | tern (backend), web | In-memory sign-in flows per session; writes provider credentials and settings | Cutover | 15, 18o (own mode: the Rust registry) |
+| `provider.consumeResetCredit` | unary | `providers:manage` | tern (backend), web | Reads a provider instance and its credential; spends a usage limit reset | Cutover | 15, 18o (own mode: the Rust registry) |
+| `provider.install.cancel` | unary | `providers:manage` | tern (backend), web | Installs or removes a provider CLI; in-memory progress; writes settings | Cutover | 15, 18o (own mode: the Rust registry) |
+| `provider.install.remove` | unary | `providers:manage` | tern (backend), web | Installs or removes a provider CLI; in-memory progress; writes settings | Cutover | 15, 18o (own mode: the Rust registry) |
+| `provider.install.start` | unary | `providers:manage` | tern (backend), web | Installs or removes a provider CLI; in-memory progress; writes settings | Cutover | 15, 18o (own mode: the Rust registry) |
+| `provider.install.subscribe` | stream | `orchestration:read` | tern (backend), web | Installs or removes a provider CLI; in-memory progress; writes settings | Cutover | 15, 18o (own mode: the Rust registry) |
 | `provider.mcpSignIn.complete` | unary | `providers:manage` | tern (backend), web | Completes an MCP server sign-in | Cutover | 15 (own mode: 15a, the session's provider through the bridge) |
 | `provider.mcpSignIn.start` | unary | `providers:manage` | tern (backend), web | Starts an MCP server sign-in through the provider; stores its credential | Cutover | 15 (own mode: 15a, the session's provider through the bridge) |
-| `server.refreshProviders` | unary | `orchestration:read` | tern (backend), web | Refreshes the provider registry, models and usage limits | Cutover | 15 (own mode: 15a, through the bridge) |
+| `server.refreshProviders` | unary | `orchestration:read` | tern (backend), web | Refreshes the provider registry, models and usage limits | Cutover | 15, 18o (own mode: the Rust registry) |
 | `mcpApps.callTool` | unary | `orchestration:operate` | web | A provider session's MCP apps | Not ported | — |
 | `mcpApps.readResource` | unary | `orchestration:read` | web | A provider session's MCP apps | Not ported | — |
 | `mcpApps.toolInfo` | unary | `orchestration:read` | web | A provider session's MCP apps | Not ported | — |
 | `mcpApps.updateModelContext` | unary | `orchestration:operate` | web | A provider session's MCP apps | Not ported | — |
-| `provider.auth.complete` | unary | `providers:manage` | web | Completes a sign-in flow | Not ported | — |
 | `provider.chatgpt.handoff.subscribe` | stream | `providers:manage` | web | Reads a ChatGPT handoff flow | Not ported | — |
 | `provider.chatgpt.import-profile` | unary | `providers:manage` | web | Writes a ChatGPT profile | Not ported | — |
 | `provider.chatgpt.reconnect-profile` | unary | `providers:manage` | web | Writes a ChatGPT profile | Not ported | — |
