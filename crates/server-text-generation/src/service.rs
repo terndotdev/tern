@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
+use crate::links::{LinkResolver, thread_title_links};
 use crate::run::{Request, Runners};
 use crate::{Operation, TextGenerationError};
 
@@ -91,6 +92,7 @@ impl From<TextGenerationError> for Error {
 pub struct TextGeneration {
     runners: Runners,
     router: OnceLock<Arc<dyn Router>>,
+    links: OnceLock<Arc<dyn LinkResolver>>,
 }
 
 impl TextGeneration {
@@ -102,12 +104,19 @@ impl TextGeneration {
                 text_only: Mutex::new(HashSet::new()),
             },
             router: OnceLock::new(),
+            links: OnceLock::new(),
         }
     }
 
     /// Routes requests with `router` from now on. Only the first counts.
     pub fn route_with(&self, router: Arc<dyn Router>) {
         let _ = self.router.set(router);
+    }
+
+    /// Reads the links of a title's first message with `links` from now on. Only the first
+    /// counts.
+    pub fn read_links_with(&self, links: Arc<dyn LinkResolver>) {
+        let _ = self.links.set(links);
     }
 
     fn router(&self) -> Result<&Arc<dyn Router>, Error> {
@@ -125,6 +134,20 @@ impl TextGeneration {
     ) -> BoxFuture<'_, Result<Value, Error>> {
         Box::pin(async move {
             let routed = self.router()?.route(operation, &input).await?;
+            let mut input = input;
+            // As upstream, a title's links are read once routing chose who writes it.
+            if operation == Operation::ThreadTitle
+                && input.get("linkedContext").is_none_or(Value::is_null)
+                && let Some(links) = self.links.get()
+                && let Some(context) = thread_title_links(
+                    links.as_ref(),
+                    input["message"].as_str().unwrap_or_default(),
+                    input["cwd"].as_str().unwrap_or_default(),
+                )
+                .await
+            {
+                input["linkedContext"] = json!(context);
+            }
             self.run_routed(operation, &input, routed)
                 .await
                 .map_err(Error::Generation)

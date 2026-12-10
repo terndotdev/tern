@@ -3,10 +3,11 @@
 //!
 //! Upstream's prompts, sanitizing and title context are here, and so are its Claude
 //! (`claude -p`) and Codex (`codex exec`) runners with their arguments, input, timeouts and
-//! output parsing. The provider registry routes each
+//! output parsing, and a title's linked context (`links`). The provider registry routes each
 //! request through [`Router`] and prepares what runs it (`service`).
 
 mod context;
+mod links;
 mod operation;
 mod prompts;
 mod run;
@@ -16,6 +17,7 @@ mod title;
 mod utf16;
 
 pub use context::{format_thread_title_context, is_attachment_only_bootstrap_prompt};
+pub use links::{LinkResolver, LinkSubject, thread_title_links};
 pub use operation::{Operation, TextGenerationError};
 pub use prompts::{Output, Prompt};
 pub use sanitize::{feature_branch_name, fold_latin_diacritics, generated_branch_name};

@@ -1,6 +1,7 @@
 //! Native GitHub reads and writes. The bridge resolves hosted secret references.
 
 pub mod github;
+mod links;
 mod materialize;
 mod process;
 pub(crate) mod pull_write;

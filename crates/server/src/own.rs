@@ -213,6 +213,10 @@ impl Own {
             Arc::new(worktrees),
         );
         let source_control = source_control::SourceControl::new();
+        // A title's links are read with the GitHub client.
+        threads
+            .text_generation()
+            .read_links_with(source_control.clone());
         let refine: identity::Refine = {
             let source_control = source_control.clone();
             Arc::new(move |identity: &Value| source_control.refine_identity(identity))

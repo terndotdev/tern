@@ -22,7 +22,7 @@ use tower_service::Service;
 use super::{Error, Response};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type Transport = HttpsConnector<HttpConnector>;
@@ -139,6 +139,7 @@ impl Http {
         method: Method,
         authorization: HeaderValue,
         body: Option<Value>,
+        max_bytes: usize,
     ) -> Result<Response, Error> {
         let use_proxy = self.matcher.intercept(&uri).is_some();
         let mut request = Request::builder()
@@ -164,7 +165,7 @@ impl Http {
             }
             .map_err(|_| Error::Transport)?;
             let (parts, body) = response.into_parts();
-            let bytes = Limited::new(body, MAX_RESPONSE_BYTES)
+            let bytes = Limited::new(body, max_bytes)
                 .collect()
                 .await
                 .map_err(|error| {
