@@ -588,7 +588,7 @@ impl Turns {
                     .contains(&instance_id)
                     .then_some(instance_id)
             });
-        Some(adapters.adapter(driver).clone())
+        Some(adapters.adapter(driver))
     }
 
     /// `getCapabilities` of the instance's adapter.

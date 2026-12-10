@@ -381,13 +381,10 @@ impl Own {
                 own: Arc::downgrade(self),
             }),
         );
-        let (bridge, turn_events) = bridge::Bridge::new(options);
-        // Every instance's adapter is the bridge's, but for the drivers that run on a Rust
-        // adapter (`rust_adapters`).
+        let (bridge, _events) = bridge::Bridge::new(options);
         let (sink, adapter_events) = tokio::sync::mpsc::channel(256);
-        let adapter: Arc<dyn tern_server_provider::ProviderAdapter> =
-            tern_server_provider::BridgeAdapter::new(bridge.clone(), turn_events, sink.clone());
-        let adapters = rust_adapters::registry(self, &command, started, adapter, sink);
+        let environment = rust_adapters::bridge_environment(&command);
+        let adapters = rust_adapters::registry(self, &environment, started, sink);
         self.turns
             .attach(bridge.clone(), Arc::new(adapters), adapter_events);
         self.follow_settings(bridge.clone());

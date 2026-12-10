@@ -1,41 +1,25 @@
 //! Which adapter runs each provider instance: an instance reaches the adapter of its driver.
-//! `tern-server` composes the rows; every one points at the bridge until a driver's Rust adapter
-//! takes its row (`docs/bridge-to-rust.md`).
+//! `tern-server` composes the rows, one for each driver tern runs; an instance of any other
+//! driver reaches an adapter whose every operation says tern does not run it ([`Unsupported`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::adapter::ProviderAdapter;
+use serde_json::Value;
 
-/// Upstream's built-in drivers (`BUILT_IN_DRIVERS` in `provider/builtInDrivers.ts`).
-pub const BUILT_IN_DRIVERS: [&str; 11] = [
-    "codex",
-    "claudeAgent",
-    "cursor",
-    "grok",
-    "fx",
-    "opencode",
-    "antigravity",
-    "kiro",
-    "pi",
-    "muse",
-    "acpRegistry",
-];
+use crate::adapter::{Answer, ProviderAdapter, SessionRuntime};
+use crate::error::AdapterError;
 
 /// The instance-to-adapter registry.
+#[derive(Default)]
 pub struct Registry {
     rows: HashMap<String, Arc<dyn ProviderAdapter>>,
-    /// The adapter of a driver with no row of its own.
-    fallback: Arc<dyn ProviderAdapter>,
 }
 
 impl Registry {
-    /// A registry whose every driver reaches `fallback`.
-    pub fn new(fallback: Arc<dyn ProviderAdapter>) -> Self {
-        Self {
-            rows: HashMap::new(),
-            fallback,
-        }
+    /// A registry with no rows.
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Routes the driver's instances to `adapter`.
@@ -44,31 +28,72 @@ impl Registry {
         self
     }
 
-    /// The adapter of an instance of `driver`, or of an instance whose driver is not known.
-    pub fn adapter(&self, driver: Option<&str>) -> &Arc<dyn ProviderAdapter> {
-        driver
-            .and_then(|driver| self.rows.get(driver))
-            .unwrap_or(&self.fallback)
+    /// Whether an adapter runs the instances of `driver`.
+    pub fn runs(&self, driver: &str) -> bool {
+        self.rows.contains_key(driver)
     }
 
-    /// Every adapter the registry holds, once each.
-    pub fn adapters(&self) -> Vec<Arc<dyn ProviderAdapter>> {
-        let mut adapters: Vec<Arc<dyn ProviderAdapter>> = vec![self.fallback.clone()];
-        for adapter in self.rows.values() {
-            if !adapters.iter().any(|known| Arc::ptr_eq(known, adapter)) {
-                adapters.push(adapter.clone());
-            }
+    /// The adapter of an instance of `driver`; for a driver tern does not run, or an instance
+    /// whose driver is not known, one that refuses everything.
+    pub fn adapter(&self, driver: Option<&str>) -> Arc<dyn ProviderAdapter> {
+        match driver.and_then(|driver| self.rows.get(driver)) {
+            Some(adapter) => adapter.clone(),
+            None => Arc::new(Unsupported(driver.map(str::to_owned))),
         }
-        adapters
+    }
+}
+
+/// The adapter of a driver tern does not run, such as one upstream has and tern dropped: every
+/// operation fails with that.
+pub struct Unsupported(Option<String>);
+
+/// [`Unsupported`]'s [`ProviderAdapter::name`].
+pub const UNSUPPORTED: &str = "unsupported";
+
+impl Unsupported {
+    /// What every operation fails with.
+    pub fn error(&self) -> AdapterError {
+        AdapterError::Unavailable(unsupported(self.0.as_deref()))
+    }
+}
+
+/// What a person reads when a thread's provider is one tern does not run: `driver`, or an
+/// instance the settings give no driver.
+pub fn unsupported(driver: Option<&str>) -> String {
+    match driver {
+        Some(driver) => format!(
+            "tern does not run the {driver} provider. Choose another provider for this thread."
+        ),
+        None => {
+            "The settings do not say which provider runs this thread's instance. Choose another provider for this thread.".to_owned()
+        }
+    }
+}
+
+impl ProviderAdapter for Unsupported {
+    fn name(&self) -> &'static str {
+        UNSUPPORTED
+    }
+
+    fn capabilities(&self, _: &str) -> Answer {
+        let error = self.error();
+        Box::pin(async { Err(error) })
+    }
+
+    fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
+        let error = self.error();
+        Box::pin(async { Err(error) })
+    }
+
+    fn open_session(&self, _: &str, _: Value) -> Answer<Arc<dyn SessionRuntime>> {
+        let error = self.error();
+        Box::pin(async { Err(error) })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
-
     use super::*;
-    use crate::adapter::{Answer, SessionRuntime};
 
     struct Named(&'static str);
 
@@ -83,20 +108,25 @@ mod tests {
             Box::pin(async { Ok(Value::Null) })
         }
         fn open_session(&self, _: &str, _: Value) -> Answer<Arc<dyn SessionRuntime>> {
-            Box::pin(async { Err(crate::AdapterError::Closed) })
+            Box::pin(async { Err(AdapterError::Closed) })
         }
     }
 
-    #[test]
-    fn a_driver_with_its_own_row_leaves_the_fallback() {
-        let bridge: Arc<dyn ProviderAdapter> = Arc::new(Named("bridge"));
-        let registry = Registry::new(bridge.clone())
-            .route("claudeAgent", bridge.clone())
-            .route("codex", Arc::new(Named("codex")));
+    #[tokio::test]
+    async fn a_driver_without_a_row_is_refused_with_its_name() {
+        let registry = Registry::new().route("codex", Arc::new(Named("codex")));
         assert_eq!(registry.adapter(Some("codex")).name(), "codex");
-        assert_eq!(registry.adapter(Some("claudeAgent")).name(), "bridge");
-        assert_eq!(registry.adapter(Some("custom")).name(), "bridge");
-        assert_eq!(registry.adapter(None).name(), "bridge");
-        assert_eq!(registry.adapters().len(), 2);
+        assert!(registry.runs("codex"));
+        assert!(!registry.runs("cursor"));
+        let cursor = registry.adapter(Some("cursor"));
+        assert_eq!(cursor.name(), UNSUPPORTED);
+        let Err(error) = cursor.open_session("cursor", Value::Null).await else {
+            panic!("a dropped driver's session opened");
+        };
+        assert_eq!(
+            error.to_string(),
+            "tern does not run the cursor provider. Choose another provider for this thread."
+        );
+        assert!(registry.adapter(None).capabilities("x").await.is_err());
     }
 }

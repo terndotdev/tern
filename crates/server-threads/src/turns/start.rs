@@ -2142,7 +2142,7 @@ mod tests {
             open_inputs: open_inputs.clone(),
             calls: calls.clone(),
         });
-        let registry = Arc::new(Registry::new(adapter));
+        let registry = Arc::new(Registry::new().route("antigravity", adapter));
         let (_tx, rx) = tokio::sync::mpsc::channel(1);
         turns.attach(bridge, registry, rx);
 
