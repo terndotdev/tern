@@ -71,6 +71,9 @@ impl Example {
             FilesEvent::Folder => self.asked = None,
             FilesEvent::CopyMention(path) => self.asked = Some(format!("Copy a mention of {path}")),
             FilesEvent::AddToChat(path) => self.asked = Some(format!("Add {path} to the chat")),
+            FilesEvent::OpenInBrowser(path) => {
+                self.asked = Some(format!("Open {path} in a browser tab"))
+            }
         }
         cx.notify();
     }

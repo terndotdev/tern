@@ -101,6 +101,7 @@ mod mini_player;
 pub mod model_picker;
 mod open_files;
 mod palette;
+mod previews;
 mod project_search;
 mod providers;
 mod pull_requests;
@@ -280,6 +281,14 @@ pub struct Workspace {
     )>,
     /// The Docker engine's containers, while their tab is open.
     docker: Option<Entity<tern_docker_view::docker_panel::DockerPanel>>,
+    /// The browser tabs, by the number each took as it opened.
+    previews: Vec<(
+        u64,
+        Entity<tern_preview_view::panel::PreviewPanel>,
+        Subscription,
+    )>,
+    /// The number the last browser tab took.
+    next_preview: u64,
     /// The search of the thread's files, while its tab is open.
     project_search: Option<(Entity<SearchPanel>, Subscription)>,
     /// The tree of the thread's files, while its tab is open.
@@ -558,6 +567,8 @@ impl Workspace {
             #[cfg(target_os = "macos")]
             mac_app: None,
             docker: None,
+            previews: Vec::new(),
+            next_preview: 0,
             project_search: None,
             files_tab: None,
             files_preview: None,
@@ -745,6 +756,7 @@ impl Workspace {
             Backend::start(endpoint, route, self.presence.presence.subscribe());
         tern_devices::server::follow_state(&backend);
         tern_terminal::server::follow(&backend);
+        tern_preview::discovery::follow(&backend);
         let from = key.clone();
         let follow = cx.spawn(async move |this, cx| {
             // The events that wait together are applied in one update, and
@@ -917,6 +929,7 @@ impl Workspace {
         let kept_by_panel = window.context_stack().iter().any(|context| {
             context.contains(tern_terminal_view::CONTEXT)
                 || context.contains(tern_explorer_view::panel::CONTEXT)
+                || context.contains(tern_preview_view::panel::CONTEXT)
         });
         if kept_by_panel {
             cx.propagate();
@@ -1251,6 +1264,10 @@ impl Render for Workspace {
             Some(_) => None,
             None => self.render_terminal_drawer(window, cx),
         };
+        // A browser tab's page shows only while the panel is laid out.
+        let panel_on_screen =
+            right_panel.is_some() && self.settings.is_none() && self.archive.is_none();
+        self.sync_previews(panel_on_screen, window, cx);
         let title_bar = self.render_title_bar(right_panel.is_some(), window, cx);
         let sidebar = (self.settings.is_none() && !self.sidebar_hidden)
             .then(|| self.render_sidebar(window, cx));

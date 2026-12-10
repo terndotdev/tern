@@ -7686,6 +7686,8 @@ dependencies = [
  "tern-l10n",
  "tern-notifications",
  "tern-notifications-view",
+ "tern-preview",
+ "tern-preview-view",
  "tern-protocol",
  "tern-providers",
  "tern-providers-interface",
@@ -7704,6 +7706,7 @@ dependencies = [
  "tern-work-board-view",
  "tokio",
  "ureq",
+ "url",
 ]
 
 [[package]]

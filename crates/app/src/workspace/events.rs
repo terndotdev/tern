@@ -158,6 +158,13 @@ impl Workspace {
                     }
                     Err(event) => event,
                 };
+                let event = match event.downcast::<tern_preview::discovery::PreviewEvent>() {
+                    Ok(event) => {
+                        self.receive_preview(from, *event, cx);
+                        return;
+                    }
+                    Err(event) => event,
+                };
                 if let Ok(event) = event.downcast::<TerminalEvent>() {
                     match *event {
                         // A terminal keeps running while its server or thread is not on screen.

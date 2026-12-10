@@ -61,6 +61,9 @@ pub enum FilesEvent {
     CopyMention(String),
     /// Put a mention of the file at this path in the composer.
     AddToChat(String),
+    /// Open the HTML or PDF file at this path from the folder in a browser
+    /// tab, as upstream's "Open in browser".
+    OpenInBrowser(String),
     /// The crumbs went to a folder, which the tree shows in place of the
     /// file.
     Folder,
@@ -80,6 +83,8 @@ pub struct FilesPanel {
     /// Whether the folder is on this Mac, so Finder and its apps can open
     /// what it holds.
     on_this_mac: bool,
+    /// The panel can show a page in a browser tab.
+    browser: bool,
     /// The last change the thread's agent made to its folder, as upstream's
     /// `deriveWorkspaceMutationId` names it; a new one reads the tree again.
     mutation: Option<String>,
@@ -123,6 +128,7 @@ impl FilesPanel {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             on_this_mac: false,
+            browser: false,
             mutation: None,
             hovered: false,
             location: None,
@@ -138,6 +144,12 @@ impl FilesPanel {
     /// The folder the tree shows, if any.
     pub fn folder(&self) -> Option<&str> {
         self.tree.as_ref().map(FileTree::root)
+    }
+
+    /// Whether the panel can show a page in a browser tab, which offers
+    /// HTML and PDF files there.
+    pub fn set_browser(&mut self, browser: bool) {
+        self.browser = browser;
     }
 
     /// Shows the tree of `folder`, or nothing, and whether it is on this
@@ -571,6 +583,7 @@ impl FilesPanel {
         let panel = cx.weak_entity();
         let guides = self.hovered;
         let on_this_mac = self.on_this_mac;
+        let browser = self.browser && on_this_mac;
         let root = self.folder().unwrap_or_default().to_owned();
         uniform_list("files-rows", rows.len(), move |range, _, cx| {
             range
@@ -580,7 +593,9 @@ impl FilesPanel {
                     render_row(at, row, selected, guides, &panel, cx)
                         .context_menu({
                             let (panel, row, root) = (panel.clone(), row.clone(), root.clone());
-                            move |menu, _, cx| row_menu(menu, &panel, &row, &root, on_this_mac, cx)
+                            move |menu, _, cx| {
+                                row_menu(menu, &panel, &row, &root, on_this_mac, browser, cx)
+                            }
                         })
                         .into_any_element()
                 })
@@ -923,6 +938,14 @@ fn render_row(
         })
 }
 
+/// A file a browser tab shows, as upstream's `isBrowserPreviewFile`.
+fn is_page(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    [".html", ".htm", ".pdf"]
+        .iter()
+        .any(|extension| name.ends_with(extension))
+}
+
 /// The menu of a row: upstream's items with Orca's, for what the row is and
 /// where the folder is.
 fn row_menu(
@@ -931,6 +954,7 @@ fn row_menu(
     row: &Row,
     root: &str,
     on_this_mac: bool,
+    browser: bool,
     cx: &App,
 ) -> PopupMenu {
     let t = t(cx);
@@ -972,6 +996,13 @@ fn row_menu(
             )
         }
     };
+    let menu = menu.when(browser && is_page(&row.path) && !row.is_folder(), |menu| {
+        menu.item(
+            PopupMenuItem::new(t.open_in_browser)
+                .icon(Lucide::Globe)
+                .on_click(emit(FilesEvent::OpenInBrowser(row.path.clone()))),
+        )
+    });
     let menu = match &here {
         Some(absolute) => {
             let (open, reveal) = (absolute.clone(), absolute.clone());

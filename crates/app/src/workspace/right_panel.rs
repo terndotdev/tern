@@ -25,7 +25,7 @@ impl Workspace {
         match self.panel_tabs.active()? {
             PanelTab::File(path) => self.files.get(path),
             PanelTab::Tool(ToolTab::Explorer) => self.files_preview.as_ref(),
-            PanelTab::Tool(_) | PanelTab::MacApp => None,
+            PanelTab::Tool(_) | PanelTab::MacApp | PanelTab::Preview(_) => None,
         }
     }
 
@@ -94,6 +94,8 @@ impl Workspace {
             PanelTab::File(path) => {
                 self.files.remove(path);
             }
+            // Dropping the tab takes its page off the window and frees it.
+            PanelTab::Preview(id) => self.drop_preview(*id),
             PanelTab::Tool(ToolTab::Device) => self.let_go_of_devices(),
             #[cfg(target_os = "macos")]
             PanelTab::MacApp => self.mac_app = None,
@@ -306,6 +308,7 @@ impl Workspace {
                 self.mac_app.as_ref()?.clone().into_any_element()
             }
             PanelTab::Tool(ToolTab::Docker) => self.docker.clone()?.into_any_element(),
+            PanelTab::Preview(_) => self.preview(&active)?.into_any_element(),
             PanelTab::Tool(ToolTab::Search) => {
                 self.project_search.as_ref()?.0.clone().into_any_element()
             }
@@ -374,6 +377,7 @@ impl Workspace {
             pull_request: self.thread_pull_request().is_some(),
             this_mac: self.on_this_mac(),
             mac_apps: cfg!(target_os = "macos"),
+            browser: tern_preview_view::host::SUPPORTED,
         }
     }
 
@@ -462,6 +466,10 @@ impl Workspace {
             window.focus(&self.focus_handle, cx);
         }
         let tool = match surface {
+            Surface::Browser => {
+                self.open_preview(window, cx);
+                return;
+            }
             Surface::Tool(tool) => tool,
             Surface::MacApp => {
                 #[cfg(target_os = "macos")]
@@ -513,6 +521,13 @@ impl Workspace {
             PanelTab::MacApp => (
                 Icon::new(tern_ui::look::Lucide::AppWindowMac),
                 tern_devices_view::text::t(cx).mac_app.tab.into(),
+            ),
+            PanelTab::Preview(_) => (
+                Icon::new(tern_ui::look::Lucide::Globe),
+                self.preview(tab).map_or_else(
+                    || tern_preview_view::text::t(cx).browser.into(),
+                    |panel| panel.read(cx).title(cx),
+                ),
             ),
             PanelTab::Tool(ToolTab::Changes) => {
                 (IconName::FileText.into(), git_text(cx).changes.into())

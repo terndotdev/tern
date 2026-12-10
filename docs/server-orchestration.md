@@ -137,7 +137,7 @@ What it leaves out, each with the PR that brings it. Each is refused with an ans
 - **Archiving a thread with queued or preparing runs** (PR 10o) cancels them, with the workspace preparation still running for one and their attempts and nodes, before the session is detached, as upstream's `thread.archive` does. A turn still running when the archive detaches its session ends as a stream that closed, where upstream ends it through its failed start (the provider turn `failed:<attempt>`, before the questions it asked are cancelled); the turn's outcome is the same, its rows differ (PR 16, with the session lifecycle).
 - **Deleting a thread with work in flight** (PR 10p) cancels its runs that have not ended, their attempts and nodes under way, and the questions nobody answered ("The thread was deleted."), as upstream's `planThreadDeletion` does. A run the delete cancelled stays cancelled when its stream then closes.
 - **Threads with work in flight**: settling one with open questions or automatic queued runs (PR 16; background work is settled as upstream settles it, see [Background work in own mode](#background-work-in-own-mode)); delegated cohorts (the delegation tools, not ported); side chats to cascade to (PR 13); waiting link requests and guest shares (PR 13 and not ported).
-- **The thread's other effects**: closing previews (not ported; tern hosts no browser). Terminals close since 11a and device sessions since 13b.
+- **The thread's other effects**: closing previews (not ported: tern's browser tabs live in the app, and own mode keeps no preview sessions to close). Terminals close since 11a and device sessions since 13b.
 
 Sessions and files these commands let go of (9a-3) are under [Turns in own mode](#letting-go-of-sessions).
 
