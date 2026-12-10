@@ -8885,6 +8885,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-server-providers"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "serde_json",
+ "tempfile",
+ "tern-server-wire",
+ "tracing",
+]
+
+[[package]]
 name = "tern-server-scheduled"
 version = "0.0.0"
 dependencies = [

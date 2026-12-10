@@ -1,0 +1,24 @@
+[package]
+name = "tern-server-providers"
+description = "tern-server's provider registry: each provider instance's status, models and usage limits on their refresh schedule, sign-in, installation and the client activity that gates background checks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer and tier; see docs/crates.md.
+[package.metadata.tern]
+layer = "server"
+tier = "feature"
+
+[dependencies]
+jiff.workspace = true
+serde_json.workspace = true
+tern-server-wire.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
