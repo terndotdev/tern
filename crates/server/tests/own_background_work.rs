@@ -56,10 +56,10 @@ fn agent_command(scratch: &Path, node: &Path, side: &str, log: &Path) -> PathBuf
     std::fs::write(
         &command,
         format!(
-            "#!/bin/sh\nFAKE_CLAUDE_LOG='{log}' FAKE_CLAUDE_BACKGROUND_GATE='{log}' exec '{}' '{}' \"$@\"\n",
+            "#!/bin/sh\nFAKE_CLAUDE_LOG='{}' exec '{}' '{}' \"$@\"\n",
+            log.display(),
             node.display(),
-            Path::new(AGENT).display(),
-            log = log.display(),
+            Path::new(AGENT).display()
         ),
     )
     .unwrap();
@@ -161,21 +161,6 @@ async fn until(db: &Path, what: &str, query: &str, thread: &str) {
     }
 }
 
-/// Wait for the initialized thread before the fake CLI sends its first background tool call.
-async fn release_background(db: &Path, log: &Path, name: &str) {
-    until(
-        db,
-        "did not store the initialized Claude thread",
-        "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_threads
-          WHERE thread_id = ?1 AND json_extract(payload_json, '$.status') = 'active'
-          AND json_extract(payload_json, '$.nativeThreadRef.nativeId') NOT LIKE 'pending:%'
-          AND json_type(payload_json, '$.nativeMetadata.claudeAttachmentBudget') = 'object')",
-        &format!("t-{name}"),
-    )
-    .await;
-    std::fs::write(log.with_extension(format!("jsonl.{name}.ready")), "").unwrap();
-}
-
 /// Waits until the thread has `runs` runs, none under way, and its effects ran.
 async fn quiet(db: &Path, thread: &str, runs: usize) {
     until(
@@ -246,7 +231,6 @@ async fn script(
         message("t-wake", 0, "Run it in the background. BG-WAKE"),
     )
     .await;
-    release_background(db, log, "wake").await;
     quiet(db, "t-wake", 2).await;
     let started = Instant::now();
     while !records(log).iter().any(|record| record["event"] == "tool") {
@@ -275,7 +259,6 @@ async fn script(
         message("t-hold", 0, "Build in the background. BG-HOLD"),
     )
     .await;
-    release_background(db, log, "hold").await;
     quiet(db, "t-hold", 1).await;
     until(
         db,
@@ -301,7 +284,6 @@ async fn script(
         message("t-timer", 0, "Wait an hour, then check. BG-TIMER"),
     )
     .await;
-    release_background(db, log, "timer").await;
     quiet(db, "t-timer", 1).await;
     until(
         db,

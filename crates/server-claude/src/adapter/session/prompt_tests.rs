@@ -45,6 +45,52 @@ async fn an_image_goes_to_claude_and_the_thread_records_what_it_keeps() {
 }
 
 #[tokio::test]
+async fn the_budget_is_recorded_before_anything_claude_answers() {
+    let mut harness = harness();
+    // Node has not answered the send yet when Claude's reply comes in.
+    harness.sdk.hold_inputs();
+    let session = harness.session.clone();
+    let sending = tokio::spawn(async move { session.start_turn(turn_input("a1", "hi")).await });
+    harness.sdk.wait_started(1).await;
+    prompt(&harness, 0).await;
+    harness.sdk.query(0).emit(success("Hello."));
+    let events = until_terminal(&mut harness.events).await;
+
+    let recorded = events
+        .iter()
+        .position(|event| {
+            event["type"] == "provider_thread.updated"
+                && event["providerThread"]["nativeMetadata"]["claudeAttachmentBudget"].is_object()
+        })
+        .expect("the budget is recorded before the turn ends");
+    let answered = events
+        .iter()
+        .position(|event| {
+            event["type"] == "provider_turn.updated" && event["providerTurn"]["status"] != "running"
+        })
+        .expect("the reply ends the provider turn");
+    assert!(
+        recorded < answered,
+        "recorded at {recorded}, answered at {answered}"
+    );
+    assert_eq!(
+        events[recorded]["providerThread"]["status"], "active",
+        "recorded while the turn runs"
+    );
+
+    // Once the send is answered, the budget is not recorded again over what the turn left.
+    harness.sdk.answer_inputs();
+    sending.await.unwrap().unwrap();
+    while let Ok(Some(event)) =
+        tokio::time::timeout(std::time::Duration::from_millis(200), harness.events.recv()).await
+    {
+        if let tern_server_provider::event::SessionEvent::Event { event, .. } = event {
+            assert_ne!(event["type"], "provider_thread.updated", "{event}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn app_notes_go_once_until_they_change() {
     let mut harness = harness();
     let mut first = turn_input("a1", "hi");
