@@ -91,15 +91,13 @@ pub fn parse_version(text: &str) -> Option<Version> {
     Some((major, minor, patch))
 }
 
-/// Whether the bridge runs on `version`: the versions upstream's server
-/// package takes (`engines`: `^22.16 || ^23.11 || >=24.10`).
+/// The oldest Node the bridge runs on: the Claude Agent SDK's floor
+/// (`engines`: `>=18.14.0`), which tern's Claude adapter keeps (`bridge/`).
+const BRIDGE_FLOOR: Version = (18, 14, 0);
+
+/// Whether the bridge runs on `version`.
 pub fn runs_bridge(version: Version) -> bool {
-    match version {
-        (22, minor, _) => minor >= 16,
-        (23, minor, _) => minor >= 11,
-        (24, minor, _) => minor >= 10,
-        (major, _, _) => major > 24,
-    }
+    version >= BRIDGE_FLOOR
 }
 
 /// The Node to run: the `chosen` path when it can run, else the first found.
@@ -241,15 +239,14 @@ mod tests {
     }
 
     #[test]
-    fn the_bridge_runs_on_the_versions_upstream_takes() {
+    fn the_bridge_runs_on_the_versions_the_claude_sdk_takes() {
         assert_eq!(parse_version("v26.13.1\n"), Some((26, 13, 1)));
         assert_eq!(parse_version("22.16.0-nightly"), Some((22, 16, 0)));
         assert_eq!(parse_version("latest"), None);
         assert!(runs_bridge((26, 13, 1)));
-        assert!(runs_bridge((24, 10, 0)));
-        assert!(!runs_bridge((24, 9, 0)));
-        assert!(runs_bridge((22, 16, 0)));
-        assert!(!runs_bridge((22, 15, 9)));
-        assert!(!runs_bridge((20, 19, 0)));
+        assert!(runs_bridge((20, 0, 0)));
+        assert!(runs_bridge((18, 14, 0)));
+        assert!(!runs_bridge((18, 13, 9)));
+        assert!(!runs_bridge((16, 20, 2)));
     }
 }
