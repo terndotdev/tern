@@ -1,7 +1,7 @@
 // Starts tern-server as tern.app starts it, on a scratch base folder with the packed provider
-// bridge, and checks that it answers: a client with the app's session connects, and the
-// bridge's provider registry answers `server.refreshProviders` with its providers. CI runs it
-// on the bundle it built (docs/ci.md).
+// bridge, and checks that it answers: the bridge starts and passes the handshake, a client with
+// the app's session connects, and the provider registry answers `server.refreshProviders` with
+// its providers. CI runs it on the bundle it built (docs/ci.md).
 //
 // The server runs with `HOME`, `TMPDIR` and the base folder inside the scratch folder and a
 // `PATH` of only Node and the system tools, whose shell profiles set the same `PATH`, since the
@@ -45,6 +45,13 @@ const child = spawn(
 );
 child.stderr.pipe(log);
 child.on("exit", (code, signal) => fail(`tern-server exited (${code ?? signal})`));
+// tern-server starts the bridge as it starts, and logs whether the handshake held.
+const bridgeStarted = new Promise((resolve) => {
+  readline.createInterface({ input: child.stderr }).on("line", (line) => {
+    if (line.includes("the bridge started")) resolve();
+    if (line.includes("the provider bridge did not start")) fail("the bridge did not start");
+  });
+});
 
 function fail(message) {
   console.error(`smoke: ${message}; the server's log:`);
@@ -92,7 +99,9 @@ async function check(address) {
   }
   answered = true;
   const names = providers.map((provider) => provider.driver ?? provider.instanceId).join(", ");
-  console.log(`smoke: the bridge answered in ${Date.now() - started} ms with ${providers.length} providers (${names})`);
+  console.log(`smoke: the server answered in ${Date.now() - started} ms with ${providers.length} providers (${names})`);
+  await bridgeStarted;
+  console.log("smoke: the bridge started");
   socket.close();
   clearTimeout(deadline);
   child.removeAllListeners("exit");
