@@ -115,6 +115,12 @@ pub(crate) fn generic_local_instance(
     })
 }
 
+/// Whether the Rust adapter runs `entry`, an `acpRegistry` entry of the settings: a local
+/// agent at an absolute path to a plain ACP command.
+pub fn runs_local_agent(entry: &Value) -> bool {
+    generic_local_instance(entry, &HashMap::new()).is_some()
+}
+
 /// `readCustomModelEntries(...).map((entry) => entry.slug)`.
 fn custom_model_slugs(value: &Value) -> Vec<String> {
     let mut slugs: Vec<String> = Vec::new();

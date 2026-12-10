@@ -8893,13 +8893,16 @@ name = "tern-server-providers"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "flate2",
  "futures-util",
  "jiff",
  "notify 9.0.0-rc.4",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "tar",
  "tempfile",
  "tern-server-acp",
  "tern-server-bridge",
