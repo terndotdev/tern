@@ -11,7 +11,8 @@ fn a_payload_reads_as_upstream_decodes_it() {
     let respond = decode(
         "provider.auth.respond",
         Some(
-            json!({ "instanceId": "agy", "flowId": " f1 ", "interactionId": "i1", "response": {} }),
+            json!({ "instanceId": "agy", "flowId": " f1 ", "interactionId": "i1",
+                    "response": { "type": "credentials", "values": { "apiKey": "k" } } }),
         ),
     )
     .unwrap();
@@ -26,6 +27,16 @@ fn a_payload_reads_as_upstream_decodes_it() {
             "provider.auth.respond",
             json!({ "instanceId": "agy", "flowId": "f", "interactionId": "i" }),
         ),
+        (
+            "provider.auth.respond",
+            json!({ "instanceId": "agy", "flowId": "f", "interactionId": "i",
+                    "response": { "type": "browser", "action": "maybe" } }),
+        ),
+        (
+            "provider.auth.respond",
+            json!({ "instanceId": "agy", "flowId": "f", "interactionId": "i",
+                    "response": { "type": "terminal", "data": "y", "size": { "cols": 0, "rows": 24 } } }),
+        ),
         ("server.refreshProviders", json!({ "limitsOnly": "yes" })),
         ("server.refreshProviders", json!([])),
     ] {
@@ -37,6 +48,13 @@ fn a_payload_reads_as_upstream_decodes_it() {
     assert!(decode("server.refreshProviders", None).is_none());
     // A refresh names no instance, and a hub's credit no instance either.
     assert!(decode("server.refreshProviders", Some(json!({}))).is_some());
+    assert!(
+        decode(
+            "server.refreshProviders",
+            Some(json!({ "omitProviders": null }))
+        )
+        .is_some()
+    );
     assert!(
         decode(
             "provider.consumeResetCredit",
