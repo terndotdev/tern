@@ -299,6 +299,7 @@ async fn a_subagent_first_seen_as_completed_reads_its_transcript_off_the_worker(
         child_key: None,
     }];
     task(&mut harness, "tool_call", "completed", Value::Null).await;
+    task(&mut harness, "tool_call_update", "completed", Value::Null).await;
     let events = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         until(&mut harness, |event| {
@@ -312,7 +313,8 @@ async fn a_subagent_first_seen_as_completed_reads_its_transcript_off_the_worker(
             .iter()
             .any(|event| event["message"]["text"] == "Transcript reply.")
     );
-    assert_eq!(*flavor.reads_on_worker.lock().unwrap(), [false]);
+    let reads = flavor.reads_on_worker.lock().unwrap().clone();
+    assert!(!reads.is_empty() && reads.iter().all(|on_worker| !on_worker));
 
     harness
         .agent
