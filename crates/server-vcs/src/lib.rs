@@ -200,6 +200,20 @@ impl Vcs {
             })
     }
 
+    /// List the open issues of a project's GitHub repository for the work
+    /// board.
+    pub async fn work_board_issues(&self, payload: Option<Value>) -> Answer {
+        self.source_control
+            .github_work_board_issues(self.db.clone(), payload)
+            .await
+            .unwrap_or_else(|| {
+                Answer::Exit(Err(json!({
+                    "_tag": "WorkBoardIssuesError", "reason": "failed",
+                    "message": "GitHub reads are unavailable.",
+                })))
+            })
+    }
+
     /// Resolve a pull request number or URL from a local Git repository.
     pub async fn resolve_pull_request(&self, payload: Option<Value>) -> Answer {
         let cwd = payload

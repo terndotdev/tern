@@ -145,17 +145,7 @@ impl Reads {
         host: Option<&str>,
         must_verify: bool,
     ) -> Result<Repository, Value> {
-        let db = db.clone();
-        let project = project.to_owned();
-        let cwd = tokio::task::spawn_blocking(move || {
-            db.read(|transaction| {
-                transaction.query_row(
-                    "SELECT workspace_root FROM projection_projects WHERE project_id = ?1 AND deleted_at IS NULL",
-                    [&project], |row| row.get::<_, String>(0),
-                ).optional()
-            })
-        }).await.ok().and_then(Result::ok).flatten();
-        let Some(cwd) = cwd else {
+        let Some(cwd) = project_root(db, project).await else {
             return Err(if must_verify {
                 routing_error()
             } else {
@@ -329,6 +319,28 @@ fn provider_error(name: &str, detail: &str) -> Value {
         "message": format!("github failed in getChangeRequestChecks: {detail}"),
         "cause": {"name": name, "message": detail},
     })
+}
+
+/// The folder of `project`, or `None` for a project the server does not
+/// know or deleted.
+pub(super) async fn project_root(db: &Arc<Database>, project: &str) -> Option<String> {
+    let db = db.clone();
+    let project = project.to_owned();
+    tokio::task::spawn_blocking(move || {
+        db.read(|transaction| {
+            transaction
+                .query_row(
+                    "SELECT workspace_root FROM projection_projects WHERE project_id = ?1 AND deleted_at IS NULL",
+                    [&project],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+        })
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten()
 }
 
 #[cfg(test)]

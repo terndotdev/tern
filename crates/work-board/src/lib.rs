@@ -3,6 +3,7 @@
 //! the coordinating thread writes to a file (`queue`). It knows nothing
 //! about the UI.
 
+pub mod issues;
 pub mod queue;
 #[cfg(any(test, feature = "testing", debug_assertions))]
 pub mod testing;

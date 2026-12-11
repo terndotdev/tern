@@ -34,13 +34,24 @@ static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
 });
 
 /// The first scope `tag` needs with `payload` that `held` lacks. `None` when the session holds
-/// them all, or the method is not in upstream's group, which answers it as an unknown tag.
+/// them all, or the method is neither in upstream's group nor tern's own, which answers it as an
+/// unknown tag.
 pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<String> {
     payload
         .and_then(|payload| required(tag, payload))
-        .or_else(|| RECORDED.methods.get(tag).map(|scope| vec![scope.clone()]))?
+        .or_else(|| RECORDED.methods.get(tag).map(|scope| vec![scope.clone()]))
+        .or_else(|| own(tag).map(|scope| vec![scope.to_owned()]))?
         .into_iter()
         .find(|scope| !held.contains(scope))
+}
+
+/// The scope of a method tern serves that upstream has not: the work board's
+/// issues read as a pull request reference does.
+fn own(tag: &str) -> Option<&'static str> {
+    match tag {
+        "workBoard.issues" => Some(ORCHESTRATION_READ),
+        _ => None,
+    }
 }
 
 /// Whether the scope `tag` needs depends on its payload, which the check then reads.

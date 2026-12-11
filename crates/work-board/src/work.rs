@@ -89,7 +89,7 @@ pub struct PullRequestMark {
 }
 
 impl PullRequestMark {
-    fn of(link: &ThreadPullRequestLink) -> Self {
+    pub(crate) fn of(link: &ThreadPullRequestLink) -> Self {
         Self {
             number: link.number,
             url: link.url.clone(),
