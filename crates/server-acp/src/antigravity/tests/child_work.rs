@@ -96,6 +96,22 @@ fn roles(children: &[NativeChildWork]) -> Vec<&str> {
 }
 
 #[test]
+fn an_omitted_log_uri_uses_the_proven_childs_profile_transcript() {
+    let profile = make_profile(AppDataDir::Managed, |_| auto_approved(""), None);
+    let children = read(profile.path(), &format!("{ROOT}:1"), None, &[]);
+    assert_eq!(children.len(), 1);
+    assert_eq!(
+        step_texts(&children[0]).last().unwrap(),
+        "marker 4242 found"
+    );
+
+    let profile = make_profile(AppDataDir::Managed, |_| auto_approved("invalid-uri"), None);
+    let children = read(profile.path(), &format!("{ROOT}:1"), None, &[]);
+    assert_eq!(children.len(), 1);
+    assert!(children[0].steps.is_none());
+}
+
+#[test]
 fn follows_an_auto_approved_call_id_through_its_planner_step_to_the_record() {
     // agy keeps its app data in `antigravity-acp` when tern starts it and in `antigravity-cli`
     // when the user's own agy runs; both read the same way.

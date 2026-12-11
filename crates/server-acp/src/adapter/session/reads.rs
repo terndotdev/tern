@@ -1,9 +1,7 @@
 //! The flavor's disk reads a change needs, made before the change takes the session's lock.
 //! Upstream reads them where the change needs them, in the same fiber; here the lock is a std
 //! mutex held on an async worker, so a change that may need a read has it read on the blocking
-//! pool first. What the change did not use is dropped with the guard. A change no caller read
-//! ahead for still reads in place, off the async worker but under the lock
-//! ([`blocking_in_place`]).
+//! pool first. What the change did not use is dropped with the guard.
 
 use std::collections::HashMap;
 
@@ -11,17 +9,6 @@ use serde_json::Value;
 
 use super::Session;
 use super::subagents::SubagentKey;
-
-/// Runs a blocking read where it is needed: off the async worker when the runtime has others
-/// to move its tasks to, in place otherwise.
-pub(crate) fn blocking_in_place<T>(read: impl FnOnce() -> T) -> T {
-    match tokio::runtime::Handle::try_current() {
-        Ok(runtime) if runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(read)
-        }
-        _ => read(),
-    }
-}
 
 /// The reads made for one change; those it did not use are dropped with it. It takes the
 /// session's lock to drop them, so it must outlive any guard of the lock.
@@ -83,6 +70,9 @@ impl Session {
     /// read.
     pub(crate) async fn read_update(&self, notification: &Value) -> Reads<'_> {
         let mut reads = self.reads();
+        if crate::model::session_update_is_replay(notification) {
+            return reads;
+        }
         reads.transcripts = self.read_update_transcripts(notification).await;
         reads.files = self
             .read_tool_call_files(self.flavor.tool_call_files(notification))
@@ -167,8 +157,7 @@ impl Session {
         read
     }
 
-    /// `executedModel` for the turn ending on `session_id`: the read made off the lock for it,
-    /// or one made here.
+    /// `executedModel` for the turn ending on `session_id`, if it was read off the lock.
     pub(crate) fn executed_model(
         &self,
         state: &mut super::state::State,
@@ -179,7 +168,7 @@ impl Session {
         }
         match state.executed_model.take() {
             Some((read, model)) if read == session_id => model,
-            _ => blocking_in_place(|| self.flavor.executed_model(session_id)),
+            _ => None,
         }
     }
 }

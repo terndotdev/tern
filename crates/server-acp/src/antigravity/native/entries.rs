@@ -14,7 +14,7 @@ use crate::antigravity::payload::sanitize_antigravity_tool_payload;
 use crate::antigravity::swarm::js_spread;
 use crate::antigravity::text::bound_antigravity_tool_text;
 use crate::model::js::js_trim;
-use crate::model::{AcpToolCallState, AcpToolCallStatus, OutputIdentity};
+use crate::model::{AcpToolCallState, AcpToolCallStatus};
 
 const REASONING_TEXT_CAP: usize = 16_000;
 const ASSISTANT_TEXT_CAP: usize = 32_000;
@@ -215,7 +215,6 @@ fn tool_call_state(
     let mut state = AcpToolCallState {
         tool_call_id,
         status: Some(status),
-        output_identity: OutputIdentity::fresh(),
         ..AcpToolCallState::default()
     };
 

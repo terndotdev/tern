@@ -190,15 +190,18 @@ pub(crate) fn runtime_incompatibility(
     {
         return Some(refused);
     }
-    if !antigravity_serves_t3_code(version) {
-        let release = OPEN_MODEL_ACCESS_RELEASE
-            .map(|part| part.to_string())
-            .join(".");
-        return Some(format!(
+    let release = OPEN_MODEL_ACCESS_RELEASE
+        .map(|part| part.to_string())
+        .join(".");
+    match antigravity_serves_t3_code(version) {
+        Some(true) => None,
+        Some(false) => Some(format!(
             "Antigravity {version} only serves allowlisted editors, not tern. {action} to {release} or newer, then retry."
-        ));
+        )),
+        None => Some(format!(
+            "Could not verify the Antigravity version. {action} to {release} or newer, then retry."
+        )),
     }
-    None
 }
 
 /// An executable file as it was when a version was read off it.

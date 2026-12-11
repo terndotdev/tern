@@ -577,24 +577,16 @@ pub(crate) trait PromptOutcomeCheck: Send + Sync {
 pub(crate) enum ToolCallFiles<'a> {
     /// Only the call's status and subagent are used, which no file changes: nothing is read.
     Unread,
-    /// The files read off the lock before the update ([`Flavor::tool_call_files`]); one not
-    /// read then is read in place.
+    /// The files read off the lock before the update ([`Flavor::tool_call_files`]).
     Read(&'a HashMap<String, Option<String>>),
 }
 
 impl ToolCallFiles<'_> {
-    /// The file at `path`, as `read` reads it.
-    pub(crate) fn read(
-        &self,
-        path: &str,
-        read: impl FnOnce(&str) -> Option<String>,
-    ) -> Option<String> {
+    /// The pre-edit contents at `path`, if captured before projection.
+    pub(crate) fn read(&self, path: &str) -> Option<String> {
         match self {
             Self::Unread => None,
-            Self::Read(files) => match files.get(path) {
-                Some(file) => file.clone(),
-                None => crate::adapter::session::blocking_in_place(|| read(path)),
-            },
+            Self::Read(files) => files.get(path).cloned().flatten(),
         }
     }
 }

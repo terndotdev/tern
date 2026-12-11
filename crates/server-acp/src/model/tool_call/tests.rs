@@ -123,7 +123,7 @@ fn keeps_the_latest_snapshot_when_equal_length_updates_are_coalesced() {
 }
 
 #[test]
-fn reads_output_as_unchanged_only_when_the_update_carried_none() {
+fn coalesces_equal_normalized_output_even_when_repeated_on_the_wire() {
     let content = json!([{ "type": "content", "content": { "type": "text", "text": "same" } }]);
     let update = |content: Option<&Value>| {
         let mut update =
@@ -137,14 +137,15 @@ fn reads_output_as_unchanged_only_when_the_update_carried_none() {
         make_tool_call_state(ToolCallInput::of_update(update), None).expect("tool call")
     };
     let first = merge_tool_call_state(None, &make(&update(Some(&content))));
-    // The same content sent again is new output to upstream, which compares by reference.
     let resent = merge_tool_call_state(Some(&first), &make(&update(Some(&content))));
-    assert!(!first.same_content(&resent));
-    // An update without content keeps the very content it had.
+    let repeated = decide(Some(&first), &resent, Some(0), 9);
+    assert!(!repeated.emit);
+    assert_eq!(repeated.skipped_since_emit, 9);
     let bare = merge_tool_call_state(Some(&resent), &make(&update(None)));
-    assert!(resent.same_content(&bare));
-    assert!(resent.same_raw_output(&bare));
     assert!(!decide(Some(&resent), &bare, Some(0), 0).emit);
+
+    let changed = merge_tool_call_state(Some(&bare), &make(&update(Some(&json!([])))));
+    assert!(decide(Some(&bare), &changed, Some(0), 9).emit);
 }
 
 #[test]

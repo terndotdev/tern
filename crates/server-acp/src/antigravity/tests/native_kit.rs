@@ -69,10 +69,11 @@ pub(super) fn invoke_step(
         invoke.extend(field(9, &spec));
     }
     for (id, log_uri) in children {
-        invoke.extend(field(
-            10,
-            &[field(1, id.as_bytes()), field(2, log_uri.as_bytes())].concat(),
-        ));
+        let mut child = field(1, id.as_bytes());
+        if !log_uri.is_empty() {
+            child.extend(field(2, log_uri.as_bytes()));
+        }
+        invoke.extend(field(10, &child));
     }
     [
         [varint(8), varint(127)].concat(),

@@ -110,9 +110,7 @@ impl Session {
         result: Option<String>,
     ) {
         if status.is_terminal() {
-            self.stop_transcript_followers(state, key);
-            self.drain_transcript(state, key, true);
-            self.start_trailing_transcript_drain(state, key, status);
+            self.finish_transcript(state, key, status);
         }
         self.flush_subagent_assistant(state, key);
         self.mutate_carryover_status(state, key, status, result);

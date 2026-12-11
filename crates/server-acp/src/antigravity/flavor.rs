@@ -441,9 +441,7 @@ impl Flavor for Antigravity {
         tool_call: AcpToolCallState,
         files: ToolCallFiles<'_>,
     ) -> AcpToolCallState {
-        normalize_antigravity_tool_call_with(tool_call, &|path| {
-            files.read(path, read_antigravity_pre_edit_file)
-        })
+        normalize_antigravity_tool_call_with(tool_call, &|path| files.read(path))
     }
 
     fn tool_call_files(&self, notification: &Value) -> Vec<String> {

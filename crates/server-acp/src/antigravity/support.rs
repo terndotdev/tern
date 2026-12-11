@@ -29,7 +29,8 @@ pub const OPEN_MODEL_ACCESS_RELEASE: [f64; 3] = [1.0, 5.0, 1.0];
 const PROMPT_STEERING_RELEASE: [f64; 3] = [1.0, 5.0, 0.0];
 
 static VERSION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:v|agy_acp_server_)?([0-9]+)\.([0-9]+)\.([0-9]+)").expect("valid regex")
+    Regex::new(r"^(?:v|agy_acp_server_)?([0-9]+)\.([0-9]+)\.([0-9]+)(?:$|[+\-\s_(])")
+        .expect("valid regex")
 });
 
 /// `parseAntigravityVersion`. Parts are JavaScript numbers, so a long one rounds as upstream's
@@ -37,7 +38,8 @@ static VERSION: LazyLock<Regex> = LazyLock::new(|| {
 fn parse_version(version: Option<&str>) -> Option<[f64; 3]> {
     let captures = VERSION.captures(js_trim(version.unwrap_or("")))?;
     let part = |index: usize| captures[index].parse::<f64>().unwrap_or(f64::INFINITY);
-    Some([part(1), part(2), part(3)])
+    let parts = [part(1), part(2), part(3)];
+    parts.iter().all(|part| part.is_finite()).then_some(parts)
 }
 
 fn at_least(version: [f64; 3], release: [f64; 3]) -> bool {
@@ -56,10 +58,10 @@ pub fn antigravity_steers_with_prompt(initialize: &Value) -> bool {
         .is_some_and(|version| at_least(version, PROMPT_STEERING_RELEASE))
 }
 
-/// `antigravityServesT3Code`: whether a runtime that reported its version serves tern, not only
-/// allowlisted editors. A version it cannot read is taken to.
-pub fn antigravity_serves_t3_code(version: &str) -> bool {
-    parse_version(Some(version)).is_none_or(|version| at_least(version, OPEN_MODEL_ACCESS_RELEASE))
+/// Whether the reported version opened model access to all clients. An unrecognized report
+/// gives no evidence either way.
+pub fn antigravity_serves_t3_code(version: &str) -> Option<bool> {
+    parse_version(Some(version)).map(|version| at_least(version, OPEN_MODEL_ACCESS_RELEASE))
 }
 
 /// `antigravityAppendsSystemPrompt`: whether the agent takes text appended to its system prompt.

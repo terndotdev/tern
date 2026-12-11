@@ -16,6 +16,7 @@ pub(crate) struct Budget {
     pub nodes: i64,
     pub text: i64,
     pub images: usize,
+    pub exhausted_text: bool,
 }
 
 impl Budget {
@@ -25,6 +26,7 @@ impl Budget {
             nodes: 512,
             text: 64_000,
             images: MAX_TOOL_OUTPUT_IMAGES,
+            exhausted_text: false,
         }
     }
 
@@ -34,6 +36,7 @@ impl Budget {
             nodes: 512,
             text: 32_000,
             images: MAX_TOOL_OUTPUT_IMAGES,
+            exhausted_text: false,
         }
     }
 }
@@ -114,10 +117,15 @@ pub(crate) fn sanitize_tool_value(
             let data_image = text
                 .get(..11)
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"));
-            if data_image || budget.text <= 0 {
+            if data_image {
+                return None;
+            }
+            if budget.text <= 0 {
+                budget.exhausted_text |= !text.is_empty();
                 return None;
             }
             let limit = TOOL_TEXT_LIMIT.min(usize::try_from(budget.text).unwrap_or(0));
+            budget.exhausted_text |= limit < TOOL_TEXT_LIMIT && utf16_len(text) > limit;
             let text = match field {
                 Some(field) if COMMAND_LINE_FIELDS.contains(&field) => {
                     bound_command_line(text, limit)

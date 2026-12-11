@@ -116,8 +116,7 @@ pub fn decode_invoke_record(payload: &[u8]) -> Option<InvokeRecord> {
         for result in messages(invoke, INVOKE_RESULTS)? {
             children.push(InvokeChild {
                 conversation_id: text(Some(result), 1)?.unwrap_or_default(),
-                // A record without a log URI names `""`, which no transcript read accepts.
-                log_uri: Some(text(Some(result), 2)?.unwrap_or_default()),
+                log_uri: text(Some(result), 2)?,
             });
         }
         if !children

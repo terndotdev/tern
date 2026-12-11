@@ -4,6 +4,69 @@ use serde_json::{Value, json};
 
 use super::parse_tool_update;
 use crate::antigravity::{normalize_antigravity_session_update, normalize_antigravity_tool_call};
+use crate::model::merge_tool_call_state;
+
+#[test]
+fn keeps_array_inputs_and_distinguishes_clear_content_from_omitted_content() {
+    let tool_call = |update: Value| {
+        parse_tool_update(normalize_antigravity_session_update(json!({
+            "sessionId": "s1", "update": update,
+        })))
+        .0
+    };
+    let input = json!(["first", {"key": "second"}]);
+    let started = tool_call(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "t1",
+        "rawInput": input,
+        "content": [{ "type": "content", "content": { "type": "text", "text": "Draft" } }],
+    }));
+    let unchanged = merge_tool_call_state(
+        Some(&started),
+        &tool_call(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t1", "rawInput": {},
+        })),
+    );
+    assert_eq!(unchanged.data["rawInput"], input);
+    assert_eq!(unchanged.data["content"], started.data["content"]);
+    let cleared = merge_tool_call_state(
+        Some(&unchanged),
+        &tool_call(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": null,
+        })),
+    );
+    assert!(cleared.data.get("content").is_none());
+    assert_eq!(cleared.data["rawInput"], input);
+}
+
+#[test]
+fn marks_text_omitted_by_the_shared_content_budget() {
+    let entry = |text: String| {
+        json!({
+            "type": "content", "content": { "type": "text", "text": text }
+        })
+    };
+    let normal = entry("a".repeat(8_000));
+    // Each entry also spends budget on the "content" and "text" type strings.
+    let exact = entry("b".repeat(32_000 - 3 * 8_000 - 4 * ("content".len() + "text".len())));
+    let notice = entry("[Additional tool output truncated]".to_owned());
+    for (last, expected) in [
+        (None, None),
+        (Some(entry("dropped".to_owned())), Some(&notice)),
+    ] {
+        let content: Vec<_> = std::iter::repeat_n(normal.clone(), 3)
+            .chain([exact.clone()])
+            .chain(last)
+            .collect();
+        let normalized = normalize_antigravity_session_update(json!({
+            "sessionId": "s1",
+            "update": { "sessionUpdate": "tool_call", "toolCallId": "t1", "content": content },
+        }));
+        let kept = normalized["update"]["content"].as_array().unwrap();
+        assert!(kept[..3].iter().all(|entry| entry == &normal));
+        assert!(kept[3] == exact);
+        assert_eq!(kept.get(4), expected);
+    }
+}
 
 fn normalized_raw_input(update: Value, normalize_first: bool) -> Value {
     let notification = json!({ "sessionId": "session-1", "update": update });
