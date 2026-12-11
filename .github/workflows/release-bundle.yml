@@ -2,7 +2,7 @@ name: Release bundle
 
 # Builds tern.app as scripts/bundle-macos.sh ships it, in release, and verifies
 # that its bundled tern-server and Claude adapter start and answer. Runs only
-# on release tags (v0.YYYYMMDD.N) rather than on PRs or main pushes (docs/ci.md).
+# on release tags (v1.YYYYMMDD.N) rather than on PRs or main pushes (docs/ci.md).
 
 on:
   push:

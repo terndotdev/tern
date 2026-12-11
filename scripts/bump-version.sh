@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# Sets the workspace version to 0.<YYYYMMDD>.<n> using today's local date.
+# Sets the workspace version to 1.<YYYYMMDD>.<n> using today's date in Korea
+# (KST), the time zone releases are dated and planned in (CLAUDE.md).
 # n starts at 0 each day and counts up for later releases on the same day.
 set -euo pipefail
 
+major=1
 root="$(cd "$(dirname "$0")/.." && pwd)"
-today="$(date +%Y%m%d)"
+today="$(TZ=Asia/Seoul date +%Y%m%d)"
 current="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)"
-IFS=. read -r _ day n <<< "$current"
+IFS=. read -r current_major day n <<< "$current"
 
-if [[ "$day" == "$today" ]]; then
-	next="0.$today.$((n + 1))"
+if [[ "$current_major" == "$major" && "$day" == "$today" ]]; then
+	next="$major.$today.$((n + 1))"
 else
-	next="0.$today.0"
+	next="$major.$today.0"
 fi
 
 sed -i '' "s/^version = \"$current\"$/version = \"$next\"/" "$root/Cargo.toml"
