@@ -20,7 +20,7 @@ tern-l10n.workspace = true
 tern-ui.workspace = true
 
 [dev-dependencies]
-# The example shows the board on fake threads and a fake queue.
+# The example shows the board on fake threads and fake issues.
 jiff.workspace = true
 tern-work-board = { workspace = true, features = ["testing"] }
 

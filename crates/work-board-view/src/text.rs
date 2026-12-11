@@ -18,9 +18,28 @@ pub fn text(locale: Locale) -> &'static Text {
 pub struct Text {
     pub title: &'static str,
     pub threads: &'static str,
-    pub queue: &'static str,
-    /// The heading over queued items with no slot, among others that have one.
-    pub no_slot: &'static str,
+    pub issues: &'static str,
+    /// The heading over the issues with no milestone.
+    pub no_milestone: &'static str,
+    pub all: &'static str,
+    pub mine: &'static str,
+    pub refresh: &'static str,
+    pub settle: &'static str,
+    pub settle_done: &'static str,
+    pub open_pull_request: &'static str,
+    pub start_thread: &'static str,
+    pub open_on_github: &'static str,
+    pub no_issues: &'static str,
+    pub no_issues_mine: &'static str,
+    pub truncated: &'static str,
+    pub signed_out: &'static str,
+    pub not_found: &'static str,
+    pub rate_limited: &'static str,
+    pub read_failed: &'static str,
+    pub assignees: &'static str,
+    /// What a new thread started from an issue's row holds in its composer:
+    /// the issue's number, title and link.
+    pub resolve_prompt: fn(u64, &str, &str) -> String,
     pub needs_input: &'static str,
     pub failed: &'static str,
     pub usage_limit: &'static str,
@@ -35,12 +54,6 @@ pub struct Text {
     pub no_checks: &'static str,
     pub merged: &'static str,
     pub closed: &'static str,
-    pub queue_unreadable: &'static str,
-    pub queue_newer: fn(u64) -> String,
-    pub kind_server: &'static str,
-    pub kind_ui: &'static str,
-    pub kind_bug: &'static str,
-    pub kind_docs: &'static str,
 }
 
 impl Text {
@@ -57,25 +70,32 @@ impl Text {
             WorkState::Done => self.done,
         }
     }
-
-    /// A queued item's kind as the board shows it: the kinds tern knows in
-    /// the window's language, others as written.
-    pub fn kind<'a>(&self, kind: &'a str) -> &'a str {
-        match kind.to_ascii_lowercase().as_str() {
-            "server" => self.kind_server,
-            "ui" => self.kind_ui,
-            "bug" => self.kind_bug,
-            "docs" => self.kind_docs,
-            _ => kind,
-        }
-    }
 }
 
 static EN: Text = Text {
     title: "Work board",
     threads: "Threads",
-    queue: "Queue",
-    no_slot: "Other",
+    issues: "Issues",
+    no_milestone: "No milestone",
+    all: "All",
+    mine: "Mine",
+    refresh: "Refresh",
+    settle: "Settle",
+    settle_done: "Settle done",
+    open_pull_request: "Open pull request",
+    start_thread: "Start thread",
+    open_on_github: "Open on GitHub",
+    no_issues: "No open issues.",
+    no_issues_mine: "No open issues assigned to you.",
+    truncated: "Showing the 500 oldest open issues.",
+    signed_out: "Sign in to GitHub to see issues: run gh auth login.",
+    not_found: "GitHub can't find this repository, or this account can't see it.",
+    rate_limited: "GitHub's rate limit is spent. The board tries again in five minutes.",
+    read_failed: "Couldn't read issues.",
+    assignees: "Assignees",
+    resolve_prompt: |number, title, url| {
+        format!("Resolve GitHub issue #{number}: {title}\n\n{url}")
+    },
     needs_input: "Needs input",
     failed: "Failed",
     usage_limit: "Usage limit hit",
@@ -90,19 +110,32 @@ static EN: Text = Text {
     no_checks: "No checks",
     merged: "Merged",
     closed: "Closed",
-    queue_unreadable: "Can't read queue.json.",
-    queue_newer: |version| format!("queue.json is version {version}. Update tern to read it."),
-    kind_server: "Server",
-    kind_ui: "UI",
-    kind_bug: "Bug",
-    kind_docs: "Docs",
 };
 
 static KO: Text = Text {
     title: "작업 현황",
     threads: "스레드",
-    queue: "대기열",
-    no_slot: "기타",
+    issues: "이슈",
+    no_milestone: "마일스톤 없음",
+    all: "전체",
+    mine: "내 이슈",
+    refresh: "새로고침",
+    settle: "완료로 표시",
+    settle_done: "완료 정리",
+    open_pull_request: "PR 열기",
+    start_thread: "스레드 시작",
+    open_on_github: "GitHub에서 열기",
+    no_issues: "열린 이슈가 없어요.",
+    no_issues_mine: "나에게 할당된 열린 이슈가 없어요.",
+    truncated: "가장 오래된 열린 이슈 500개만 보여요.",
+    signed_out: "이슈를 보려면 GitHub에 로그인하세요. gh auth login을 실행하면 돼요.",
+    not_found: "GitHub에서 이 저장소를 찾을 수 없거나, 이 계정으로는 볼 수 없어요.",
+    rate_limited: "GitHub 요청 한도를 다 썼어요. 5분 뒤에 다시 읽어요.",
+    read_failed: "이슈를 읽지 못했어요.",
+    assignees: "담당자",
+    resolve_prompt: |number, title, url| {
+        format!("GitHub 이슈 #{number}을 해결해 주세요: {title}\n\n{url}")
+    },
     needs_input: "입력 필요",
     failed: "실패",
     usage_limit: "한도 도달",
@@ -117,12 +150,4 @@ static KO: Text = Text {
     no_checks: "체크 없음",
     merged: "병합됨",
     closed: "닫힘",
-    queue_unreadable: "queue.json을 읽을 수 없어요.",
-    queue_newer: |version| {
-        format!("queue.json이 버전 {version}이에요. tern을 업데이트하면 읽을 수 있어요.")
-    },
-    kind_server: "서버",
-    kind_ui: "UI",
-    kind_bug: "버그",
-    kind_docs: "문서",
 };
