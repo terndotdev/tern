@@ -274,9 +274,16 @@ impl Workspace {
                 }
                 return;
             }
-            Event::FileRead { path, line, result } => match result {
+            Event::FileRead {
+                cwd,
+                path,
+                line,
+                result,
+            } => match result {
                 Ok(file) => {
-                    let panel = FilePanel::new(path.clone(), line, file.contents, file.truncated);
+                    let panel =
+                        FilePanel::new(path.clone(), line, file.contents.clone(), file.truncated);
+                    let panel = self.editable_file(panel, &cwd, &path, &file, cx);
                     self.open_file(path, panel, cx);
                 }
                 Err(error) => self.file_read_failed(path, line, error, cx),

@@ -92,6 +92,7 @@ mod devices;
 mod dialogs;
 mod docker;
 mod events;
+mod file_saves;
 mod files;
 mod find;
 mod git;
@@ -281,6 +282,9 @@ pub struct Workspace {
     _launcher_events: [Subscription; 2],
     /// The files open in the panel, by the path the server read them at.
     files: std::collections::HashMap<String, FilePanel>,
+    /// The edits of files on their way to the server, by file.
+    file_saves:
+        std::collections::HashMap<tern_conversation::file_save::SaveTarget, file_saves::FileSave>,
     /// The terminal drawer's height.
     terminal_height: DrawerHeight,
     /// Set when the terminal on screen ended, so the next frame gives focus
@@ -586,6 +590,7 @@ impl Workspace {
             add_menu_open: false,
             _launcher_events: launcher_events,
             files: Default::default(),
+            file_saves: Default::default(),
             terminal_height: Default::default(),
             refocus_after_terminal: None,
             changes: None,
@@ -1416,6 +1421,14 @@ impl Render for Workspace {
                 cx.listener(|this, _: &file_panel::ToggleFilePreview, _, cx| {
                     this.toggle_file_preview(cx)
                 }),
+            )
+            .on_action(
+                cx.listener(|this, _: &file_panel::ToggleWordWrap, window, cx| {
+                    this.toggle_word_wrap(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &file_panel::SaveFileCopy, _, cx| this.save_file_copy(cx)),
             )
             .on_action(cx.listener(|this, _: &AddServer, window, cx| add_server(this, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
