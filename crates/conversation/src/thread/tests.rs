@@ -81,6 +81,99 @@ fn following_the_events_reaches_the_servers_next_snapshot() {
     assert!(thread.synchronized);
 }
 
+fn provider_turn_update(
+    thread: &mut Thread,
+    id: &str,
+    status: &str,
+    usage: Option<serde_json::Value>,
+) {
+    use serde_json::json;
+
+    let projection = projection(thread);
+    let mut payload = json!({
+        "id": id,
+        "providerThreadId": projection.thread.active_provider_thread_id,
+        "status": status,
+    });
+    if let Some(usage) = usage {
+        payload["tokenUsage"] = usage;
+    }
+    let item = serde_json::from_value(json!({
+        "kind": "event",
+        "sequence": thread.sequence + 1,
+        "event": {
+            "threadId": projection.thread.id,
+            "type": "provider-turn.updated",
+            "payload": payload,
+        },
+    }))
+    .unwrap();
+    assert!(thread.apply(item));
+}
+
+#[test]
+fn context_usage_survives_turn_completion_without_a_new_report() {
+    use serde_json::json;
+
+    let mut thread = recorded_thread();
+    provider_turn_update(
+        &mut thread,
+        "reporting-turn",
+        "running",
+        Some(json!({
+            "usedTokens": 50_000,
+            "maxTokens": 200_000,
+            "updatedAt": "2026-12-11T00:00:00Z",
+        })),
+    );
+    provider_turn_update(&mut thread, "reporting-turn", "completed", None);
+    assert_eq!(
+        projection(&thread).provider_turns.last().unwrap().status,
+        "completed"
+    );
+    assert_eq!(thread.context_usage().unwrap().used, 50_000);
+
+    provider_turn_update(&mut thread, "different-turn", "running", None);
+    assert!(
+        projection(&thread)
+            .provider_turns
+            .last()
+            .unwrap()
+            .token_usage
+            .is_none()
+    );
+}
+
+#[test]
+fn context_usage_accepts_an_explicit_replacement_and_reset() {
+    use serde_json::{Value, json};
+
+    let mut thread = recorded_thread();
+    thread.projection.as_mut().unwrap().provider_turns.clear();
+    for tokens in [50_000, 60_000] {
+        provider_turn_update(
+            &mut thread,
+            "reporting-turn",
+            "running",
+            Some(json!({
+                "usedTokens": tokens,
+                "maxTokens": 200_000,
+                "updatedAt": "2026-12-11T00:00:00Z",
+            })),
+        );
+        assert_eq!(thread.context_usage().unwrap().used, tokens);
+    }
+
+    provider_turn_update(
+        &mut thread,
+        "reporting-turn",
+        "completed",
+        Some(Value::Null),
+    );
+    provider_turn_update(&mut thread, "reporting-turn", "completed", None);
+    assert!(thread.context_usage().is_none());
+}
+
 /// The thread as the second recorded snapshot holds it: the provider
 /// waits for approval to change files.
 fn waiting_thread() -> Thread {

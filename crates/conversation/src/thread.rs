@@ -335,8 +335,19 @@ fn apply_change(projection: &mut ThreadProjection, change: ThreadChange) -> bool
             );
             true
         }
-        ThreadChange::ProviderTurn(turn) => {
-            upsert(&mut projection.provider_turns, turn, |turn| &turn.id);
+        ThreadChange::ProviderTurn {
+            mut turn,
+            usage_omitted,
+        } => {
+            let turns = &mut projection.provider_turns;
+            if let Some(previous) = turns.iter_mut().find(|previous| previous.id == turn.id) {
+                if usage_omitted {
+                    turn.token_usage = previous.token_usage.take();
+                }
+                *previous = turn;
+            } else {
+                turns.push(turn);
+            }
             true
         }
         ThreadChange::Subagent(agent) => {
