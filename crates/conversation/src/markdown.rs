@@ -1,8 +1,56 @@
 //! An answer's Markdown as the text it reads as, for copying without the
 //! markup, and the images it shows on lines of their own.
 
+use std::ops::Range;
+
 use markdown::mdast::Node;
 use markdown::{ParseOptions, to_mdast};
+use tern_protocol::thread_links;
+
+/// Inline thread links in a user message. The rest of that message stays
+/// literal text, including URLs in code and links to other schemes.
+pub(crate) fn thread_links(source: &str) -> Vec<ThreadReference> {
+    if !source.as_bytes().iter().enumerate().any(|(at, byte)| {
+        byte.eq_ignore_ascii_case(&b't')
+            && thread_links::scheme_len(&source.as_bytes()[at..]).is_some()
+    }) {
+        return Vec::new();
+    }
+    let Ok(root) = to_mdast(source, &ParseOptions::gfm()) else {
+        return Vec::new();
+    };
+    let mut ranges = Vec::new();
+    collect_thread_links(&root, &mut ranges);
+    ranges
+}
+
+pub(crate) struct ThreadReference {
+    pub range: Range<usize>,
+    pub href: String,
+    pub label: String,
+}
+
+fn collect_thread_links(node: &Node, links: &mut Vec<ThreadReference>) {
+    if let Node::Link(link) = node {
+        if thread_links::parse(&link.url).is_some()
+            && let Some(position) = &link.position
+        {
+            let mut label = String::new();
+            inline(&link.children, &mut label);
+            links.push(ThreadReference {
+                range: position.start.offset..position.end.offset,
+                href: link.url.clone(),
+                label,
+            });
+        }
+        return;
+    }
+    if let Some(children) = node.children() {
+        for child in children {
+            collect_thread_links(child, links);
+        }
+    }
+}
 
 /// `source` without its Markdown markup: blocks a blank line apart, list
 /// items one a line under their marker, a table's cells a tab apart, and

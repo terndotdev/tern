@@ -62,8 +62,7 @@ enum MessageChip {
     Mention { name: SharedString },
 }
 
-/// `text` with its chips, or `None` when no link in it is one, which shows
-/// as plain text.
+/// `text` with its chips and thread links, or `None` when it shows as plain text.
 pub(super) fn chip_text(
     text: &str,
     context: &[ContextRecord],
@@ -71,7 +70,7 @@ pub(super) fn chip_text(
     locale: Locale,
 ) -> Option<ChipText> {
     let parts = message_context::parts(text, context, attachments);
-    if !message_context::has_chips(&parts) {
+    if !message_context::has_inline_elements(&parts) {
         return None;
     }
     let mut source = String::with_capacity(text.len());
@@ -79,6 +78,9 @@ pub(super) fn chip_text(
     let last = parts.len() - 1;
     for (index, part) in parts.into_iter().enumerate() {
         match part {
+            Part::ThreadLink { href, label } => {
+                source.push_str(&message_context::thread_markdown(&href, &label))
+            }
             Part::Text(words) => {
                 // Markdown has no break to give a line break at either end.
                 let mut words = words.as_str();
@@ -257,5 +259,12 @@ pub(super) fn chip_text_view(
     .selectable(false)
     .style(style)
     .plugin(MessageChips::new(id.clone(), looks, clickable, on_click))
+    .on_link_click(|href, event, window, cx| {
+        if menus::is_right_click(event) {
+            menus::note_link(href, cx);
+        } else {
+            crate::workspace::open_link(href, window, cx);
+        }
+    })
     .into_any_element()
 }

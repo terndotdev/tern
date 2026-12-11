@@ -23,7 +23,6 @@ use tern_connections_view::presence::Watcher;
 use tern_connections_view::text::t as servers_text;
 use tern_conversation::file_links::LinkItem;
 use tern_conversation::file_links::{self, OpenWith};
-use tern_conversation::thread_links::{self, ThreadLink};
 use tern_conversation_view::text::t as conversation_text;
 use tern_core::outgoing::Outgoing;
 use tern_core::shell::Shelves;
@@ -41,6 +40,7 @@ use tern_protocol::server::{OptionDescriptor, OptionKind};
 use tern_protocol::server::{ServerConfig, ServerSettings, SettingsPatch};
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::shell::{ArchivedShellSnapshot, ModelSelection};
+use tern_protocol::thread_links::{self, ThreadLink};
 use tern_providers::models::{self, ModelChoice, OptionValue};
 use tern_providers::usage_limits;
 use tern_providers_interface::modes;
@@ -1229,8 +1229,13 @@ impl Workspace {
     /// tern, a web page in the browser, a file where the user chose to open
     /// files.
     pub fn open_link(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(link) = thread_links::parse(href) {
-            self.open_thread_link(link, window, cx);
+        if thread_links::scheme_len(href.trim_start().as_bytes()).is_some() {
+            if let Some(link) = thread_links::parse(href) {
+                self.open_thread_link(link, window, cx);
+            } else {
+                self.error = Some(conversation_text(cx).thread_link_not_found.into());
+                cx.notify();
+            }
             return;
         }
         let folder = self.thread_folder();
@@ -1732,10 +1737,12 @@ pub fn act_on_link(href: &str, item: LinkItem, window: &mut Window, cx: &mut App
     });
 }
 
-/// Opens a link clicked in the conversation.
+/// Opens a link clicked in the conversation or composer.
 pub fn open_link(href: &str, window: &mut Window, cx: &mut App) {
     let Some(Links(workspace)) = cx.try_global::<Links>() else {
-        cx.open_url(href);
+        if thread_links::scheme_len(href.trim_start().as_bytes()).is_none() {
+            cx.open_url(href);
+        }
         return;
     };
     let workspace = workspace.clone();

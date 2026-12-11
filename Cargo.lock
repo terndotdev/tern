@@ -8672,6 +8672,7 @@ dependencies = [
  "base64 0.23.1",
  "jiff",
  "serde_json",
+ "tern-protocol",
  "tern-server-devices",
  "tern-server-mcp",
  "tern-server-projection",

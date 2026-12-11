@@ -25,6 +25,8 @@ pub mod shell;
 pub mod source_control;
 pub mod terminal;
 pub mod thread;
+pub mod thread_links;
+pub mod uri;
 pub mod usage_limits;
 pub mod vcs;
 pub mod work_board;

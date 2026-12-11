@@ -1,37 +1,20 @@
 //! Agent reads, messages and waits for local threads.
 use serde_json::{Value, json};
+use tern_protocol::ids::ThreadId;
+use tern_protocol::thread_links::ThreadLink;
 use tern_server_projection::reads;
 use tern_server_wire::uri::encode_uri_component;
 
 use super::{AgentTools, ToolResult, answer, check_limit, text};
 
 impl AgentTools<'_> {
-    /// A Markdown link to a thread that tern opens when the user clicks it:
-    /// `tern-thread://v1/<thread>` on this server, or
-    /// `tern-thread://v2/<environment>/<thread>` when the server names its
-    /// machine, as `tern_conversation::thread_links` reads them.
+    /// A Markdown link tern opens on this server or its named environment.
     pub(crate) fn link(&self, thread_id: &str, title: &str) -> String {
-        let label = title.replace(['[', ']', '\\', '\r', '\n'], " ");
-        let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
-        let id = if thread_id.chars().any(|char| {
-            char.is_whitespace() || char.is_control() || matches!(char, '<' | '>' | '\\')
-        }) {
-            encode_uri_component(thread_id)
-        } else {
-            thread_id.to_owned()
-        };
-        let href = if self.environment_id.is_empty() {
-            format!("tern-thread://v1/{id}")
-        } else {
-            format!("tern-thread://v2/{}/{id}", self.environment_id)
-        };
-        if label.is_empty() {
-            format!("<{href}>")
-        } else if href.contains(['(', ')']) {
-            format!("[{label}](<{href}>)")
-        } else {
-            format!("[{label}]({href})")
+        ThreadLink {
+            environment: Some(self.environment_id.to_owned()),
+            thread: ThreadId(thread_id.to_owned()),
         }
+        .markdown(title)
     }
 
     pub(crate) async fn list_threads(&self, input: &Value) -> ToolResult {

@@ -3,7 +3,6 @@
 //! the menu of a project's header.
 
 use tern_conversation::file_links::{self as links, LinkItem};
-use tern_conversation::thread_links;
 use tern_core::menus;
 use tern_notifications_view::mutes;
 use tern_sidebar::menus::{self as thread_menus, ReadMark};
@@ -16,6 +15,7 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct ThreadExtras {
     pub id: ThreadId,
+    pub environment: Option<String>,
     /// The thread among every server's, which its mute is kept by.
     pub scoped: Option<ServerThread>,
     pub title: SharedString,
@@ -35,6 +35,7 @@ impl Workspace {
             .flatten();
         ThreadExtras {
             id: thread.id.clone(),
+            environment: self.environment().map(str::to_owned),
             scoped: self
                 .servers
                 .active_key()
@@ -243,7 +244,15 @@ pub(super) fn thread_extra_items(
             let copy = |label: &'static str, text: SharedString| {
                 PopupMenuItem::new(label).on_click(move |_, _, cx| copy_text(&text, cx))
             };
+            let link = ThreadLink {
+                environment: extras.environment.clone(),
+                thread: extras.id.clone(),
+            };
             menu.item(copy(t.copy_title, extras.title.clone()))
+                .item(copy(
+                    t.copy_thread_link,
+                    link.markdown(&extras.title).into(),
+                ))
                 .item(copy(t.copy_thread_id, extras.id.0.clone().into()))
                 .when_some(extras.session.clone(), |menu, session| {
                     menu.item(copy(t.copy_session_id, session))
@@ -405,8 +414,11 @@ impl Workspace {
     /// What a link's menu offers: the file it names, opened here or on the
     /// server, or the web page.
     pub fn link_menu(&self, href: &str) -> Vec<LinkItem> {
-        if thread_links::parse(href).is_some() {
-            return vec![LinkItem::OpenThread, LinkItem::CopyLink];
+        if thread_links::scheme_len(href.trim_start().as_bytes()).is_some() {
+            return match thread_links::parse(href) {
+                Some(_) => vec![LinkItem::OpenThread, LinkItem::CopyLink],
+                None => vec![LinkItem::CopyLink],
+            };
         }
         let folder = self.thread_folder();
         let file = file_links::parse(href, folder.as_deref());
@@ -423,9 +435,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(link) = thread_links::parse(href) {
+        if thread_links::scheme_len(href.trim_start().as_bytes()).is_some() {
             match item {
-                LinkItem::OpenThread => self.open_thread_link(link, window, cx),
+                LinkItem::OpenThread => self.open_link(href, window, cx),
                 LinkItem::CopyLink => copy_text(href, cx),
                 _ => {}
             }

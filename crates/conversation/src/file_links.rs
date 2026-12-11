@@ -7,6 +7,7 @@
 //! client meets.
 
 use tern_core::menus::relative_path;
+use tern_protocol::uri::decode;
 
 /// A file a link names, with the line it points at, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,23 +138,6 @@ fn split_position<'a>(path: &'a str, hash: &str) -> (&'a str, Option<u32>) {
         })
         .filter(|line| *line > 0);
     (path, from_hash)
-}
-
-/// Undoes percent-encoding. `None` when it leaves something that is not text.
-pub(crate) fn decode(text: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(text.len());
-    let mut input = text.bytes();
-    while let Some(byte) = input.next() {
-        if byte == b'%' {
-            let high = input.next()?;
-            let low = input.next()?;
-            let hex = |b: u8| (b as char).to_digit(16);
-            bytes.push((hex(high)? * 16 + hex(low)?) as u8);
-        } else {
-            bytes.push(byte);
-        }
-    }
-    String::from_utf8(bytes).ok()
 }
 
 /// An item of the menu of a link in the conversation.
