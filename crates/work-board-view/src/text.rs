@@ -54,6 +54,21 @@ pub struct Text {
     pub no_checks: &'static str,
     pub merged: &'static str,
     pub closed: &'static str,
+    /// The wide board's counts and buttons.
+    pub running: &'static str,
+    pub needs_you: &'static str,
+    pub open_pull_requests: &'static str,
+    pub milestones: &'static str,
+    /// How many of a milestone's issues are closed, of all of them.
+    pub closed_of: fn(u64, u64) -> String,
+    pub assigned_to_me: &'static str,
+    pub assigned_to_others: &'static str,
+    pub unassigned: &'static str,
+    pub float: &'static str,
+    pub open_in_window: &'static str,
+    pub back_to_panel: &'static str,
+    pub close: &'static str,
+    pub nothing_yet: &'static str,
 }
 
 impl Text {
@@ -110,6 +125,19 @@ static EN: Text = Text {
     no_checks: "No checks",
     merged: "Merged",
     closed: "Closed",
+    running: "Running",
+    needs_you: "Needs you",
+    open_pull_requests: "Open PRs",
+    milestones: "Milestones",
+    closed_of: |closed, total| format!("{closed} of {total} closed"),
+    assigned_to_me: "Me",
+    assigned_to_others: "Others",
+    unassigned: "Unassigned",
+    float: "Float Over Chat",
+    open_in_window: "Open in Separate Window",
+    back_to_panel: "Open in Right Panel",
+    close: "Close",
+    nothing_yet: "No threads have run in this project, and it has no open issues to show.",
 };
 
 static KO: Text = Text {
@@ -150,4 +178,17 @@ static KO: Text = Text {
     no_checks: "체크 없음",
     merged: "병합됨",
     closed: "닫힘",
+    running: "실행 중",
+    needs_you: "확인 필요",
+    open_pull_requests: "열린 PR",
+    milestones: "마일스톤",
+    closed_of: |closed, total| format!("{total}개 중 {closed}개 닫힘"),
+    assigned_to_me: "나",
+    assigned_to_others: "다른 사람",
+    unassigned: "담당자 없음",
+    float: "대화 위에 띄우기",
+    open_in_window: "별도 창으로 열기",
+    back_to_panel: "오른쪽 패널에서 열기",
+    close: "닫기",
+    nothing_yet: "이 프로젝트에서 실행한 스레드도, 보여 줄 열린 이슈도 없어요.",
 };
