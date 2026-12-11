@@ -8692,6 +8692,7 @@ dependencies = [
  "tern-server-vcs",
  "tern-server-wire",
  "tokio",
+ "tracing",
  "url",
  "uuid",
 ]
