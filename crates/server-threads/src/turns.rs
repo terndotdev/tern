@@ -38,6 +38,7 @@ mod run;
 pub mod schemas;
 pub mod selection;
 mod sessions;
+mod side_chat;
 mod start;
 pub mod steer;
 pub(crate) mod stores;
@@ -459,6 +460,7 @@ impl Turns {
                 }];
                 let writers = [write::Writer {
                     command_id: None,
+                    event_command_id: None,
                     provider_session_id: Some(&session.id),
                 }];
                 let mut batch = batch::Batch::default();
@@ -502,6 +504,7 @@ impl Turns {
                 let writers = vec![
                     write::Writer {
                         command_id: None,
+                        event_command_id: None,
                         provider_session_id: Some(&session.id),
                     };
                     events.len()

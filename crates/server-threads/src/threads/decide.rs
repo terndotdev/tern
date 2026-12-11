@@ -5,11 +5,11 @@
 //!
 //! A decision reads the projection in the command's transaction and returns the events and
 //! effects to commit, or why upstream refuses the command, word for word. Where upstream would
-//! change state own mode does not hold yet (runs it would cancel, side chats it would cascade
-//! to, files an agent tool rendered), the command is not applied and nothing is written; each
-//! such case names the PR that brings it. Provider sessions a command detaches get a
-//! `provider-session.detached` event and a `provider-session.detach` effect, which releases
-//! the bridge's session (`turns`).
+//! change state own mode does not hold yet (files an agent tool rendered, delegated cohorts),
+//! the command is not applied and nothing is written; each such case names the PR that brings
+//! it. Provider sessions a command detaches get a `provider-session.detached` event and a
+//! `provider-session.detach` effect, which releases the bridge's session (`turns`). A delete,
+//! archive or unarchive takes the thread's side chats with it (`Cascade`).
 
 use rusqlite::Transaction;
 use serde_json::{Map, Value, json};
@@ -58,6 +58,18 @@ pub struct Plan {
     pub effects: Vec<Effect>,
     /// `cancelUnsettledEffects`: the effect types to cancel and why.
     pub cancel_unsettled: Option<(&'static [&'static str], String)>,
+    /// What the command does to the side chats it takes with it, after its own events.
+    pub cascade: Vec<Cascade>,
+}
+
+/// A side chat a delete, archive or unarchive of its parent takes with it: the plan of the
+/// command upstream derives for it (`<command id>:side-chat:<thread id>`), whose events and
+/// effects that command and thread name. The receipt stays the parent command's.
+#[derive(Debug)]
+pub struct Cascade {
+    pub command_id: String,
+    pub thread_id: String,
+    pub plan: Plan,
 }
 
 impl Event {
@@ -276,18 +288,66 @@ pub fn decide(
             now,
         ),
         Kind::Delete { only_if_unused } => delete(transaction, command, *only_if_unused, now),
-        Kind::Archive | Kind::Unarchive => {
-            let plan = mutate(transaction, command, now)?;
-            if plan.is_ok() && records::live_side_chats(transaction, &command.thread_id)? {
-                return Ok(Err(not_applied(
-                    "archiving a thread with side chats",
-                    "PR 13, with side chats",
-                )));
-            }
-            Ok(plan)
-        }
+        Kind::Archive | Kind::Unarchive => archive(transaction, command, now),
         _ => mutate(transaction, command, now),
     }
+}
+
+/// The command upstream derives for a side chat its parent's command takes with it.
+fn for_side_chat(command: &Command, side_chat: &str) -> Command {
+    Command {
+        command_id: format!("{}:side-chat:{side_chat}", command.command_id),
+        thread_id: side_chat.to_owned(),
+        kind: command.kind.clone(),
+    }
+}
+
+/// The `thread.archive` and `thread.unarchive` case of `dispatchOnce`: side chats live inside
+/// their parent, so they follow it. Unarchive restores only the side chats this parent's archive
+/// took, not ones archived before it, and archive leaves a side chat still waiting on delegated
+/// tasks active.
+fn archive(
+    transaction: &Transaction<'_>,
+    command: &Command,
+    now: i64,
+) -> rusqlite::Result<Decided> {
+    let side_chats = records::live_side_chats(transaction, &command.thread_id)?;
+    let archived_at = |thread_id: &str| -> rusqlite::Result<Option<i64>> {
+        Ok(thread::read(transaction, thread_id)?
+            .and_then(Result::ok)
+            .and_then(|thread| thread.millis("archivedAt")))
+    };
+    let parent_archived_at = archived_at(&command.thread_id)?;
+    let mut plan = match mutate(transaction, command, now)? {
+        Ok(plan) => plan,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let archiving = matches!(command.kind, Kind::Archive);
+    for side_chat in side_chats {
+        let side_chat_archived_at = archived_at(&side_chat)?;
+        let follows = if archiving {
+            side_chat_archived_at.is_none()
+        } else {
+            side_chat_archived_at
+                .zip(parent_archived_at)
+                .is_some_and(|(side_chat, parent)| side_chat >= parent)
+        };
+        if !follows
+            || (archiving && records::read(transaction, &side_chat)?.running_delegated_tasks)
+        {
+            continue;
+        }
+        let derived = for_side_chat(command, &side_chat);
+        match mutate(transaction, &derived, now)? {
+            Ok(side_chat_plan) => plan.cascade.push(Cascade {
+                command_id: derived.command_id,
+                thread_id: derived.thread_id,
+                plan: side_chat_plan,
+            }),
+            Err(refusal) => return Ok(Err(refusal)),
+        }
+    }
+    Ok(Ok(plan))
 }
 
 /// `dispatchThreadVisit`.
@@ -1201,22 +1261,40 @@ fn delete(
             return Ok(Ok(Plan::default()));
         }
     }
-    if records::live_side_chats(transaction, &command.thread_id)? {
-        return Ok(Err(not_applied(
-            "deleting a thread with side chats",
-            "PR 13, with side chats",
-        )));
-    }
-    match plan_deletion(transaction, &thread, &work, &command.command_id, now)? {
-        Ok(mut plan) => {
-            plan.cancel_unsettled = Some((
-                &["provider-runtime.continue", "thread-title.generate"],
-                "Thread deleted.".to_owned(),
-            ));
-            Ok(Ok(plan))
+    let side_chats = records::live_side_chats(transaction, &command.thread_id)?;
+    let mut plan = match plan_deletion(transaction, &thread, &work, &command.command_id, now)? {
+        Ok(plan) => plan,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    // Side chats live inside their parent, so deleting it takes them too.
+    for side_chat in side_chats {
+        let derived = for_side_chat(command, &side_chat);
+        let side_chat_thread = match load(transaction, &side_chat)? {
+            Ok(thread) => thread,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let side_chat_work = records::read(transaction, &side_chat)?;
+        match plan_deletion(
+            transaction,
+            &side_chat_thread,
+            &side_chat_work,
+            &derived.command_id,
+            now,
+        )? {
+            Ok(side_chat_plan) => plan.cascade.push(Cascade {
+                command_id: derived.command_id,
+                thread_id: derived.thread_id,
+                plan: side_chat_plan,
+            }),
+            Err(refusal) => return Ok(Err(refusal)),
         }
-        Err(refusal) => Ok(Err(refusal)),
     }
+    // A continuation would hold off the purge, and a late title would bring text back.
+    plan.cancel_unsettled = Some((
+        &["provider-runtime.continue", "thread-title.generate"],
+        "Thread deleted.".to_owned(),
+    ));
+    Ok(Ok(plan))
 }
 
 /// `planThreadDeletion` for a thread with no work in flight; the project delete runs it too.
@@ -1293,6 +1371,6 @@ pub fn plan_deletion(
     Ok(Ok(Plan {
         events,
         effects,
-        cancel_unsettled: None,
+        ..Plan::default()
     }))
 }

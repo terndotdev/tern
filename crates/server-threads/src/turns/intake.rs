@@ -1282,13 +1282,14 @@ pub fn message(
             "a message to a deleted or archived thread",
         )));
     }
-    // A fork of a run takes messages; side chats and child threads do not yet.
+    // A fork of a run takes messages, and so does a side chat; child threads do not yet.
     let lineage = thread.get("lineage").cloned().unwrap_or(Value::Null);
+    let side_chat = lineage["relationshipToParent"] == "fork" && lineage["sideChat"] == true;
     let run_fork = lineage["relationshipToParent"] == "fork"
-        && lineage["sideChat"] != true
-        && thread
-            .get("forkedFrom")
-            .is_some_and(|forked| forked["type"] == "run");
+        && (side_chat
+            || thread
+                .get("forkedFrom")
+                .is_some_and(|forked| forked["type"] == "run"));
     if thread
         .text("historyOrigin")
         .is_some_and(|origin| origin != "v1_import")
@@ -1298,9 +1299,7 @@ pub fn message(
         )));
     }
     if !run_fork && (!lineage["relationshipToParent"].is_null() || thread.has("forkedFrom")) {
-        return Ok(Err(not_applied(
-            "a message to a child thread or a side chat (PR 13)",
-        )));
+        return Ok(Err(not_applied("a message to a child thread (PR 13)")));
     }
     let text = message.text.as_str();
     let maintenance = super::commands::is_maintenance(text, &message.attachments);
@@ -1739,8 +1738,23 @@ pub fn message(
     } else {
         None
     };
+    // A side chat opened during its parent's first turn has no source run: the digest of the
+    // parent's history is its whole context.
+    let without_source = side_chat
+        && pending_fork
+            .as_ref()
+            .is_some_and(|transfer| transfer["sourcePoint"]["runId"].is_null());
+    if let Some(transfer) = pending_fork.as_ref().filter(|_| without_source)
+        && transfer["sourceProviderInstanceId"].is_null()
+    {
+        return Ok(Err(Refusal::Dispatch(format!(
+            "Pending fork transfer {} has no source provider.",
+            transfer["id"].as_str().unwrap_or_default()
+        ))));
+    }
     let fork = match &pending_fork {
         None => None,
+        Some(_) if without_source => None,
         Some(transfer) => {
             let source = match super::fork::source(transaction, transfer)? {
                 Ok(source) => source,
@@ -1765,7 +1779,7 @@ pub fn message(
         }
     };
     // `switching` or a fork: the path that hands context over.
-    let handing_over = switching || fork.is_some();
+    let handing_over = switching || fork.is_some() || without_source;
     let target = match switch
         .as_ref()
         .and_then(|(switch, _)| switch.target.as_ref())
@@ -1864,6 +1878,27 @@ pub fn message(
                 .filter(|(_, _, prepared)| !prepared.native)
                 .map(|(_, _, prepared)| prepared.handoff.clone())
         });
+    // A side chat's first message also carries what its parent did since the fork point.
+    let side_chat_handoff = match pending_fork.as_ref().filter(|_| side_chat) {
+        Some(transfer) => Some(super::side_chat::prepare(
+            transaction,
+            super::side_chat::Prepare {
+                thread_id,
+                transfer,
+                target_run_id: &run_id,
+                to_provider_thread_id: &provider_thread_id,
+                to_provider_instance_id: &instance,
+                created_at: &now,
+            },
+        )?),
+        None => None,
+    };
+    // `portableForkContext`: what the fork transfer resolves to.
+    let fork_context = fork
+        .as_ref()
+        .filter(|(_, _, prepared)| !prepared.native)
+        .map(|(_, _, prepared)| &prepared.handoff)
+        .or(side_chat_handoff.as_ref().filter(|_| without_source));
     if handing_over {
         let status = if provider_thread["status"] == "error" {
             "error"
@@ -1878,10 +1913,22 @@ pub fn message(
             provider_thread.insert("firstRunOrdinal".into(), json!(ordinal));
         }
         provider_thread.insert("lastRunOrdinal".into(), json!(ordinal));
-        if let Some(handoff) = &handoff
-            && let Some(Value::Array(ids)) = provider_thread.get_mut("handoffIds")
-        {
-            ids.push(handoff["id"].clone());
+        if let Some(Value::Array(ids)) = provider_thread.get_mut("handoffIds") {
+            // The fork's, the side chat's, then a provider switch's.
+            let fork_handoff = fork
+                .as_ref()
+                .filter(|(_, _, prepared)| !prepared.native)
+                .map(|(_, _, prepared)| &prepared.handoff);
+            let switch_handoff = switch
+                .as_ref()
+                .and_then(|(_, prepared)| prepared.as_ref())
+                .map(|prepared| &prepared.handoff);
+            for handoff in [fork_handoff, side_chat_handoff.as_ref(), switch_handoff]
+                .into_iter()
+                .flatten()
+            {
+                ids.push(handoff["id"].clone());
+            }
         }
         provider_thread.insert("updatedAt".into(), json!(now));
     }
@@ -1909,8 +1956,14 @@ pub fn message(
         ..Event::default()
     };
     // The fork transfer resolves to the handoff before the provider thread takes it.
+    let resolving = match (&fork, pending_fork.as_ref().filter(|_| without_source)) {
+        (Some((transfer, _, prepared)), _) => Some((*transfer, prepared.native)),
+        (None, Some(transfer)) => Some((transfer, false)),
+        (None, None) => None,
+    };
+    let fork_context_id = fork_context.map_or(Value::Null, |handoff| handoff["id"].clone());
     let fork_transfer = |status: &str| {
-        fork.as_ref().and_then(|(transfer, _, prepared)| {
+        resolving.and_then(|(transfer, native)| {
             let mut changes = vec![
                 ("targetProviderInstanceId", json!(instance)),
                 ("targetRunId", json!(run_id)),
@@ -1919,7 +1972,7 @@ pub fn message(
                     "resolution",
                     json!({
                         "strategy": "portable_context",
-                        "contextHandoffId": prepared.handoff["id"],
+                        "contextHandoffId": fork_context_id,
                     }),
                 ),
                 ("error", Value::Null),
@@ -1928,7 +1981,7 @@ pub fn message(
             if status == "consumed" {
                 changes.push(("consumedAt", json!(now)));
             }
-            if prepared.native {
+            if native {
                 return (status == "resolved_portable").then(|| {
                     let mut payload = (*transfer).clone();
                     payload.insert("targetProviderInstanceId".into(), json!(instance));
@@ -1967,6 +2020,12 @@ pub fn message(
         events.push(run_event(
             "context-handoff.updated",
             prepared.handoff.as_object().cloned().unwrap_or_default(),
+        ));
+    }
+    if let Some(side_chat_handoff) = &side_chat_handoff {
+        events.push(run_event(
+            "context-handoff.updated",
+            side_chat_handoff.as_object().cloned().unwrap_or_default(),
         ));
     }
     if let Some((switch, Some(prepared))) = &switch {
@@ -2152,7 +2211,8 @@ pub fn message(
     if message.prepare.is_none() {
         events.push(scope);
     }
-    if let Some(handoff) = &handoff {
+    // A side chat's "Context from" divider already marks its copied context.
+    if let Some(handoff) = handoff.as_ref().filter(|_| !side_chat || switch.is_some()) {
         // The handoff's row, ahead of the message: a fork's names its source run.
         let (covered, title) = match (&switch, &fork) {
             (_, Some((_, source, _))) => (vec![source.run.clone()], "Fork context"),

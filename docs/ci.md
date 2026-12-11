@@ -102,7 +102,7 @@ CI runs the harnesses in ten named matrix jobs (`harnesses (<group>)`), defined 
 | `turns & sessions` | Core turns, launch titles, idle session release, manual continuation, fresh contexts, provider switches |
 | `steering & commands` | Slash commands and live turn steering |
 | `requests & limits` | Approvals, questions, queued turns, Stop, usage-limit stops and config stream updates |
-| `threads & forks` | Projects, thread commands, forks, and V1 transcript imports |
+| `threads & forks` | Projects, thread commands, forks, side chats, and V1 transcript imports |
 | `thread & shell reads` | Thread subscriptions, history, search, and shell snapshots |
 | `agents & mcp` | MCP tool server, agent thread tools, session MCP setup, and provider-native subagents |
 | `restart recovery` | Crash/restart recovery and interrupted background work notes |

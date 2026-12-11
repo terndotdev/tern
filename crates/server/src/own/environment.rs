@@ -171,6 +171,7 @@ impl Environment {
                 "accessTokenRenewal": true,
                 "attachmentUploads": true,
                 "fileAttachments": { "maxUploadBytes": super::assets::MAX_FILE_BYTES },
+                "sideChats": true,
                 "inlineMessageContext": true,
                 "threadSettlement": true,
                 "threadSnooze": true,

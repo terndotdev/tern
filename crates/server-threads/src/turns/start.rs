@@ -394,6 +394,10 @@ impl Turns {
         }
         let thread_id = text(&context.thread, "id").to_owned();
         let instance_id = text(&context.run, "providerInstanceId").to_owned();
+        // A run another writer moved on since it was claimed starts nothing.
+        let Some(side_chat_handoff) = self.side_chat_handoff(&thread_id, &context).await? else {
+            return Ok(false);
+        };
         // `providerMessage`: what the provider is sent, the Resume's own or the one it resends.
         let provider_message = context
             .provider_message
@@ -702,6 +706,7 @@ impl Turns {
         };
         // A Resume with no pending context to prompt with needs the provider's native resume.
         let carries_pending_context = !pending_handoffs.is_empty()
+            || side_chat_handoff.is_some()
             || recovery.is_some()
             || !context.restart_note.is_empty()
             || missed
@@ -840,6 +845,7 @@ impl Turns {
         }
         let session_writer = Writer {
             command_id: None,
+            event_command_id: None,
             provider_session_id: Some(&session.id),
         };
         let mut writers = vec![session_writer];
@@ -1008,7 +1014,12 @@ impl Turns {
                 }
             }
         }
-        let inline = [delivered_context.as_str(), restart_note]
+        // Like history, the side chat context waits for a turn that sends a prompt.
+        let side_chat_context = match &side_chat_handoff {
+            Some(handoff) if !compact && !slash_command => text(handoff, "summaryText"),
+            _ => "",
+        };
+        let inline = [delivered_context.as_str(), side_chat_context, restart_note]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
@@ -1093,9 +1104,81 @@ impl Turns {
             session.hub.publish(&terminal);
             return Ok(true);
         }
-        // After the provider accepted the turn, the handed over conversation is delivered.
+        // After the provider accepted the turn, the handed over conversation is delivered, and
+        // so is the side chat's context it carried.
+        if !side_chat_context.is_empty()
+            && let Some(handoff) = &side_chat_handoff
+            && let Some(native_id) = running_thread["nativeThreadRef"]["nativeId"].as_str()
+        {
+            let delivery =
+                json!({ "nativeThreadId": native_id, "status": "inline", "itemIds": [] });
+            delivered.push(Value::Object(schemas::with(
+                handoff,
+                &[
+                    ("toProviderThreadId", running_thread["id"].clone()),
+                    ("delivery", delivery),
+                ],
+                super::handoff_budget::CONTEXT_HANDOFF_FIELDS,
+            )));
+        }
         self.persist_handoffs(&thread_id, &context.run, &delivered);
         Ok(true)
+    }
+
+    /// The side chat's context the run carries (`sideChatHandoff`). A fresh session starts
+    /// without it, and a fresh run that no schedule started retires it; a schedule's fresh run is
+    /// a side conversation, so the thread's next turn still gets it. `None` when the run stopped
+    /// starting before the context was retired.
+    async fn side_chat_handoff(
+        &self,
+        thread_id: &str,
+        context: &Context,
+    ) -> Result<Option<Option<Map<String, Value>>>, Failure> {
+        let carried = self
+            .db
+            .read(|transaction| {
+                super::handoff::side_chat_pending(transaction, thread_id, &context.run)
+            })
+            .map_err(|error| Failure::BeforeRunning(error.to_string()))?;
+        if context.run.get("freshContext") != Some(&Value::Bool(true)) {
+            return Ok(Some(carried.into_iter().next()));
+        }
+        if carried.is_empty()
+            || self
+                .db
+                .read(|transaction| {
+                    super::boundary::is_scheduled_fresh_run(transaction, thread_id, &context.run)
+                })
+                .map_err(|error| Failure::BeforeRunning(error.to_string()))?
+        {
+            return Ok(Some(None));
+        }
+        let updated_at = iso(Timestamp::now().as_millisecond());
+        let mut events: Vec<Domain> = carried
+            .into_iter()
+            .map(|mut handoff| {
+                handoff.insert("status".into(), json!("superseded"));
+                handoff.insert("updatedAt".into(), json!(updated_at));
+                Domain {
+                    kind: "context-handoff.updated",
+                    thread_id: thread_id.to_owned(),
+                    run_id: Some(text(&context.run, "id").to_owned()),
+                    provider_instance_id: Some(text(&context.run, "providerInstanceId").to_owned()),
+                    occurred_at: updated_at.clone(),
+                    payload: handoff,
+                    ..Domain::default()
+                }
+            })
+            .collect();
+        let retired = self
+            .write_if_starting(
+                thread_id,
+                text(&context.run, "id"),
+                text(&context.attempt, "id"),
+                &mut events,
+            )
+            .map_err(Failure::BeforeRunning)?;
+        Ok(retired.then_some(None))
     }
 
     /// The thread's live session, or a new one: `session.open`, then `provider-session.attached`.
@@ -1272,6 +1355,7 @@ impl Turns {
         }];
         let writer = [Writer {
             command_id: None,
+            event_command_id: None,
             provider_session_id: Some(&session_id),
         }];
         self.db

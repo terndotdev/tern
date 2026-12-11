@@ -511,18 +511,24 @@ pub fn message(
         .optional()
 }
 
-/// `liveSideChatIds`: side chats forked from the thread that are not deleted.
-pub fn live_side_chats(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Result<bool> {
-    exists(
-        transaction,
-        "SELECT 1 FROM orchestration_v2_projection_context_transfers AS transfer \
-         JOIN orchestration_v2_projection_threads AS child \
-           ON child.thread_id = transfer.target_thread_id \
-         WHERE transfer.source_thread_id = ?1 AND transfer.type = 'fork' \
-           AND json_extract(child.payload_json, '$.lineage.sideChat') = 1 \
-           AND child.deleted_at IS NULL LIMIT 1",
-        thread_id,
-    )
+/// `liveSideChatIds`: side chats forked from the thread that are not deleted, in the order of
+/// their fork transfers.
+pub fn live_side_chats(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+) -> rusqlite::Result<Vec<String>> {
+    transaction
+        .prepare_cached(
+            "SELECT child.thread_id FROM orchestration_v2_projection_context_transfers AS transfer \
+             JOIN orchestration_v2_projection_threads AS child \
+               ON child.thread_id = transfer.target_thread_id \
+             WHERE transfer.source_thread_id = ?1 AND transfer.type = 'fork' \
+               AND json_extract(child.payload_json, '$.lineage.sideChat') = 1 \
+               AND child.deleted_at IS NULL \
+             ORDER BY transfer.rowid ASC",
+        )?
+        .query_map([thread_id], |row| row.get(0))?
+        .collect()
 }
 
 /// `eventStore.latestSequence({ threadId })`: the thread's last event, or 0.

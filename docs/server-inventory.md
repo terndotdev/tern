@@ -45,7 +45,7 @@ When a PR moves a method, it changes the row's class to Rust. When tern starts c
 | 7b (done) | `thread.metadata.update` (a title), `thread.archive`, `thread.unarchive`, `thread.pin`, `thread.unpin`, `thread.pin.reorder`, `thread.active.reorder`, `thread.visit`, `thread.mark-unread`, `thread.delete`, `thread.runtime-mode.set`, `thread.interaction-mode.set`, `thread.settle`, `thread.unsettle`, `thread.snooze`, `thread.unsnooze` |
 | 9a | `message.dispatch` (9a-1 done: a user's message to an idle thread; 9a-2 done: with attachments), `thread.model-selection.set` (9a-3 done on the thread's own provider instance: the adapter classifies the change; 10g done across instances, a provider switch; 10j done while a run is queued or under way, and steers by delivery intent; 10k done for slash commands and `/compact`) |
 | 9b | `runtime-request.respond`, `thread.stop`, `queue.resume`, `queued-run.start`, `queued-run.edit`, `queued-run.cancel` (**done**); `queued-message.promote-to-steer` moved to PR 10 with steering (**done** in 10d) |
-| 10 | `checkpoint.rollback` (**done** in 10e), `thread.fork` (**done** in 10l) |
+| 10 | `checkpoint.rollback` (**done** in 10e), `thread.fork` (**done** in 10l; with `sideChat` **done** in #622) |
 | 15 | `thread.metadata.update` with `regenerateTitle` (**done** in 15b) |
 
 `thread.project.adopt-folder` is a command only the server sends at the baseline: upstream's `dispatchCommand` refuses it with a schema defect, and own mode answers the same way. tern no longer sends it; moving a thread to another project continues it in a new thread there.

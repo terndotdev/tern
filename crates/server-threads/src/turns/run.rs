@@ -637,6 +637,7 @@ fn ingest_delivered(
     }
     let writer = Writer {
         command_id: None,
+        event_command_id: None,
         provider_session_id: Some(&run.session_id),
     };
     let writers = vec![writer; events.len()];

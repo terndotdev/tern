@@ -78,6 +78,9 @@ pub struct CaptureInput {
     pub repository_scopes_with_baseline: Vec<String>,
     pub thread: Option<ThreadRef>,
     pub stores: ThreadStores,
+    /// A side chat's turn (`forceMissing`): it shares its parent's worktree, so a snapshot would
+    /// capture the parent's edits. Its checkpoints are recorded as missing, the folder unread.
+    pub force_missing: bool,
 }
 
 /// One tracked Git folder's capture returned by [`Checkpoints::capture`].
@@ -557,6 +560,7 @@ impl Checkpoints {
         ordinal_within_scope: i64,
         node_id: &str,
         captured_at: &Value,
+        force_missing: bool,
     ) -> Map<String, Value> {
         let cwd = text(scope, "cwd");
         let scope_id = text(scope, "id");
@@ -565,7 +569,11 @@ impl Checkpoints {
 
         let checkpoint_ref = ids::checkpoint_ref(scope_id, ordinal_within_scope);
         let checkpoint_id = ids::checkpoint(scope_id, ordinal_within_scope);
-        let repository = self.probe_repository(scope).await;
+        let repository = if force_missing {
+            "missing"
+        } else {
+            self.probe_repository(scope).await
+        };
         let status = if repository == "repository" {
             match self.driver.has_checkpoint_ref(cwd, &checkpoint_ref).await {
                 Ok(true) => "ready",
@@ -610,6 +618,7 @@ impl Checkpoints {
         exclude_paths: Option<&[String]>,
         captures_before_lock: Option<u64>,
         clean_head: Option<&str>,
+        force_missing: bool,
     ) -> (Map<String, Value>, bool) {
         let cwd = text(scope, "cwd");
         let scope_id = text(scope, "id");
@@ -624,7 +633,11 @@ impl Checkpoints {
         let previous_checkpoint_ref =
             ids::checkpoint_ref(scope_id, (ordinal_within_scope - 1).max(0));
 
-        let repository = self.probe_repository(scope).await;
+        let repository = if force_missing {
+            "missing"
+        } else {
+            self.probe_repository(scope).await
+        };
         if repository != "repository" {
             return (
                 make_checkpoint(
@@ -922,6 +935,7 @@ impl Checkpoints {
                     baseline_ordinal,
                     node_id,
                     baseline_captured_at,
+                    false,
                 )
                 .await,
             )
@@ -938,6 +952,7 @@ impl Checkpoints {
                 exclude_paths,
                 Some(captures_before_lock),
                 clean_head.as_deref(),
+                false,
             )
             .await;
 
@@ -994,6 +1009,7 @@ impl Checkpoints {
                         0,
                         &input.node_id,
                         &input.requested_at,
+                        input.force_missing,
                     )
                     .await,
                 )
@@ -1007,6 +1023,7 @@ impl Checkpoints {
                         baseline_ordinal,
                         &input.node_id,
                         &input.requested_at,
+                        input.force_missing,
                     )
                     .await,
                 )
@@ -1022,6 +1039,7 @@ impl Checkpoints {
                     root_exclude.as_deref(),
                     Some(captures_before_lock),
                     None,
+                    input.force_missing,
                 )
                 .await;
             (thread_start, baseline, checkpoint)
@@ -1469,10 +1487,12 @@ mod tests {
     use super::process::GIT_INDEX_LOCKED_DETAIL;
     use super::*;
     use std::path::Path;
-    use std::process::Command;
 
-    fn git(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
+    /// Git in a test repository, bounded so a stalled process fails the test instead of hanging
+    /// it, and run without blocking the runtime.
+    async fn git(dir: &Path, args: &[&str]) -> String {
+        let mut command = tokio::process::Command::new("git");
+        command
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -1480,9 +1500,17 @@ mod tests {
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
             .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .status()
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
+            .await
+            .unwrap_or_else(|_| panic!("git {args:?} took over 30 seconds"))
             .unwrap();
-        assert!(status.success(), "git {args:?} failed");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
     fn root_scope(thread_id: &str, cwd: &Path) -> Map<String, Value> {
@@ -1508,10 +1536,10 @@ mod tests {
     async fn capture_diff_and_restore_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["init", "-q", "-b", "main"]).await;
         std::fs::write(repo.join("README.md"), "# Hello\n").unwrap();
-        git(repo, &["add", "-A"]);
-        git(repo, &["commit", "-q", "-m", "initial"]);
+        git(repo, &["add", "-A"]).await;
+        git(repo, &["commit", "-q", "-m", "initial"]).await;
 
         let checkpoints = Checkpoints::new();
         let scope = root_scope("t-1", repo);
@@ -1543,6 +1571,7 @@ mod tests {
                 repository_scopes_with_baseline: Vec::new(),
                 thread: None,
                 stores: ThreadStores::default(),
+                force_missing: false,
             })
             .await
             .unwrap();
@@ -1618,10 +1647,10 @@ mod tests {
     async fn restore_reports_git_index_lock_detail() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["init", "-q", "-b", "main"]).await;
         std::fs::write(repo.join("a.txt"), "1\n").unwrap();
-        git(repo, &["add", "-A"]);
-        git(repo, &["commit", "-q", "-m", "initial"]);
+        git(repo, &["add", "-A"]).await;
+        git(repo, &["commit", "-q", "-m", "initial"]).await;
 
         let checkpoints = Checkpoints::new();
         let scope = root_scope("t-lock", repo);
@@ -1649,6 +1678,7 @@ mod tests {
                 repository_scopes_with_baseline: Vec::new(),
                 thread: None,
                 stores: ThreadStores::default(),
+                force_missing: false,
             })
             .await
             .unwrap();
@@ -1666,5 +1696,48 @@ mod tests {
             .await;
         assert!(!outcome.restored);
         assert_eq!(outcome.message.as_deref(), Some(GIT_INDEX_LOCKED_DETAIL));
+    }
+
+    #[tokio::test]
+    async fn a_side_chat_turn_records_missing_checkpoints_without_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"]).await;
+        std::fs::write(repo.join("a.txt"), "1\n").unwrap();
+        git(repo, &["add", "-A"]).await;
+        git(repo, &["commit", "-q", "-m", "initial"]).await;
+        // The parent's edit in the shared worktree.
+        std::fs::write(repo.join("a.txt"), "2\n").unwrap();
+
+        let checkpoints = Checkpoints::new();
+        let scope = root_scope("t-side", repo);
+        let captured = checkpoints
+            .capture(CaptureInput {
+                scope: scope.clone(),
+                run_id: ids::run("t-side", 2),
+                node_id: ids::root_node(&ids::run("t-side", 2)),
+                ordinal: 2,
+                requested_at: json!("2026-12-06T00:00:00.000Z"),
+                captured_at: json!("2026-12-06T00:00:01.000Z"),
+                preserved: Vec::new(),
+                repository_scopes: Vec::new(),
+                repository_scopes_with_baseline: Vec::new(),
+                thread: None,
+                stores: ThreadStores::default(),
+                force_missing: true,
+            })
+            .await
+            .unwrap();
+
+        for checkpoint in [
+            captured.thread_start.unwrap(),
+            captured.baseline.unwrap(),
+            captured.checkpoint,
+        ] {
+            assert_eq!(checkpoint["status"], "missing");
+            assert_eq!(checkpoint["files"], json!([]));
+        }
+        let refs = git(repo, &["for-each-ref", "--format=%(refname)"]).await;
+        assert!(!refs.contains("t3"), "a side chat wrote a checkpoint ref");
     }
 }

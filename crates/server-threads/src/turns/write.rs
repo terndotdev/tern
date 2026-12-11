@@ -34,6 +34,9 @@ pub struct Domain {
 pub struct Writer<'a> {
     /// The command whose events these are: `command_id` and `correlation_id`.
     pub command_id: Option<&'a str>,
+    /// The command the event's id names when it is not `command_id`: one upstream derives for
+    /// a side chat its parent's command cascades to.
+    pub event_command_id: Option<&'a str>,
     /// The provider session whose events these are, which only the event id names.
     pub provider_session_id: Option<&'a str>,
 }
@@ -318,7 +321,11 @@ pub fn append(
         )?
         .query_row(
             params![
-                ids::event(&event.thread_id, writer.command_id, writer.provider_session_id),
+                ids::event(
+                    &event.thread_id,
+                    writer.event_command_id.or(writer.command_id),
+                    writer.provider_session_id,
+                ),
                 event.thread_id,
                 event.kind,
                 event.occurred_at,

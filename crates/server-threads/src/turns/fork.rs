@@ -77,9 +77,29 @@ fn run_for_point(
     })
 }
 
+/// `orchestrationV2WorktreePending`, or the source's workspace still held while its launch
+/// prepares a worktree (`WorktreeSetupTracker.workspaceIsHeld`): own mode holds it as long as
+/// that launch's run waits in `preparing`.
+fn workspace_pending(source: &thread::Thread, runs: &[Record]) -> bool {
+    let worktree = |run: &Record| run["workspacePreparation"]["type"] == "worktree";
+    let held = runs
+        .iter()
+        .any(|run| text(run, "status") == Some("preparing") && worktree(run));
+    let pending = source.get("worktreePath").is_none_or(Value::is_null)
+        && crate::threads::control::latest_executed(runs).is_some_and(|latest| {
+            matches!(
+                text(latest, "status"),
+                Some("preparing" | "failed" | "interrupted")
+            ) && latest.get("startedAt").is_none_or(Value::is_null)
+                && worktree(latest)
+        });
+    pending || held
+}
+
 /// `dispatchThreadFork`: the new thread and its pending transfer.
 pub fn dispatch(
     transaction: &Transaction<'_>,
+    command_id: &str,
     target_thread_id: &str,
     fork: &Fork,
     now: i64,
@@ -108,6 +128,23 @@ pub fn dispatch(
             "Thread {source_id} was deleted."
         ))));
     }
+    let runs = records(
+        transaction,
+        "SELECT payload_json FROM orchestration_v2_projection_runs WHERE thread_id = ?1 \
+         ORDER BY ordinal ASC",
+        [source_id],
+    )?;
+    // A side chat shares its source's worktree, so it waits until that worktree is set up.
+    if fork.side_chat && workspace_pending(&source, &runs) {
+        let status = if source.get("worktreePath").is_none_or(Value::is_null) {
+            "has no worktree yet"
+        } else {
+            "is still preparing its worktree"
+        };
+        return Ok(Err(Refusal::Dispatch(format!(
+            "Thread {source_id} {status}. Start the side chat once its worktree is set up."
+        ))));
+    }
     // Tombstones reserve their ids too.
     let exists = transaction
         .prepare_cached("SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ?1")?
@@ -129,28 +166,47 @@ pub fn dispatch(
             "not ported",
         )));
     }
-    if source
-        .get("lineage")
-        .is_some_and(|lineage| lineage["sideChat"] == true)
-    {
-        return Ok(Err(not_applied("forking a side chat", "PR 13")));
-    }
-    let runs = records(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_runs WHERE thread_id = ?1 \
-         ORDER BY ordinal ASC",
-        [source_id],
-    )?;
     let point_type = fork.source_point["type"].as_str().unwrap_or_default();
-    let Some(source_run) = run_for_point(transaction, source_id, &runs, &fork.source_point)? else {
+    let source_run = run_for_point(transaction, source_id, &runs, &fork.source_point)?;
+    // A side chat may open during its parent's first turn; it starts from a digest instead.
+    if source_run.is_none() && !(fork.side_chat && point_type == "latest_stable") {
         return Ok(Err(Refusal::Dispatch(format!(
             "No stable source run was found for fork source {point_type}."
         ))));
-    };
-    if !is_forkable(text(&source_run, "status")) {
-        return Ok(Err(Refusal::Dispatch(unforkable(&source_run))));
     }
-    let source_provider_thread = match text(&source_run, "providerThreadId") {
+    if let Some(source_run) = &source_run
+        && !is_forkable(text(source_run, "status"))
+    {
+        return Ok(Err(Refusal::Dispatch(unforkable(source_run))));
+    }
+    // `ThreadForkService.plan`: a task a linked environment delegated here is a subagent too.
+    let lineage = source.get("lineage").cloned().unwrap_or(Value::Null);
+    if fork.side_chat
+        && (lineage["sideChat"] == true
+            || lineage["relationshipToParent"] == "subagent"
+            || source.has("delegatedFrom"))
+    {
+        let cause = if lineage["sideChat"] == true {
+            "A side chat cannot start another side chat."
+        } else {
+            "A subagent cannot start a side chat."
+        };
+        return Ok(Err(Refusal::Caused {
+            name: "OrchestratorDispatchError",
+            message: format!(
+                "Failed to dispatch orchestration command thread.fork ({command_id})."
+            ),
+            cause: json!({
+                "name": "ThreadForkPlanError",
+                "message": "",
+                "cause": cause,
+            }),
+        }));
+    }
+    let source_provider_thread = match source_run
+        .as_ref()
+        .and_then(|run| text(run, "providerThreadId"))
+    {
         None => None,
         Some(id) => record(
             transaction,
@@ -162,15 +218,18 @@ pub fn dispatch(
     let strong = source_provider_thread
         .as_ref()
         .is_some_and(|thread| thread["nativeThreadRef"]["strength"] == "strong");
-    let token_usage =
-        if strong && matches!(text(&source_run, "status"), Some("completed" | "waiting")) {
-            provider_turn_for_run(transaction, source_id, &source_run)?
+    let token_usage = match &source_run {
+        Some(run) if strong && matches!(text(run, "status"), Some("completed" | "waiting")) => {
+            provider_turn_for_run(transaction, source_id, run)?
                 .and_then(|turn| turn.get("tokenUsage").cloned())
                 .filter(|usage| !usage.is_null())
-        } else {
-            None
-        };
-    let source_point = super::switch::source_point(transaction, source_id, &source_run)?;
+        }
+        _ => None,
+    };
+    let source_point = match &source_run {
+        Some(run) => super::switch::source_point(transaction, source_id, run)?,
+        None => json!({ "threadId": source_id }),
+    };
     let now = iso(now);
     let transfer_id = super::ids::context_transfer("fork", source_id, target_thread_id);
 
@@ -212,17 +271,23 @@ pub fn dispatch(
         ("titleRegeneration", Value::Null),
         ("titleRenamed", json!(false)),
         ("activeProviderThreadId", Value::Null),
-        (
-            "lineage",
-            json!({
+        ("lineage", {
+            let mut lineage = json!({
                 "parentThreadId": source_id,
                 "relationshipToParent": "fork",
                 "rootThreadId": root,
-            }),
-        ),
+            });
+            if fork.side_chat {
+                lineage["sideChat"] = json!(true);
+            }
+            lineage
+        }),
         (
             "forkedFrom",
-            json!({ "type": "run", "threadId": source_id, "runId": source_run["id"] }),
+            match &source_run {
+                Some(run) => json!({ "type": "run", "threadId": source_id, "runId": run["id"] }),
+                None => Value::Null,
+            },
         ),
         ("createdAt", json!(now)),
         ("updatedAt", json!(now)),
@@ -250,7 +315,8 @@ pub fn dispatch(
         )));
     };
     let source_instance = source_run
-        .get("providerInstanceId")
+        .as_ref()
+        .and_then(|run| run.get("providerInstanceId"))
         .filter(|id| !id.is_null())
         .cloned()
         .or_else(|| source.get("providerInstanceId").cloned())
@@ -419,21 +485,27 @@ fn boundary_of(
 }
 
 /// `readOwnHistoryItems`: the visible items of `source_id`'s runs through `through`, that the
-/// fork `fork_id` inherited, since the source's latest fresh context; and whether one cut it.
+/// fork `fork_id` inherited, since the source's latest fresh context; and whether one cut it. A
+/// side chat inherits no rows, so it reads every run through `through` as it stands.
 fn own_history_items(
     transaction: &Transaction<'_>,
     source_id: &str,
     through: i64,
     fork_id: &str,
+    side_chat: bool,
 ) -> rusqlite::Result<(Vec<Record>, bool)> {
-    use crate::reads::visibility::{self, Visibility};
     let source = thread::read(transaction, source_id)?.and_then(Result::ok);
     let imported = source
         .as_ref()
         .is_some_and(|source| source.text("historyOrigin") == Some("v1_import"));
-    let inherited: std::collections::HashSet<String> =
-        serde_json::from_str(&crate::reads::fork_source_run_ids(transaction, fork_id)?)
-            .unwrap_or_default();
+    let inherited: Option<std::collections::HashSet<String>> = if side_chat {
+        None
+    } else {
+        Some(
+            serde_json::from_str(&crate::reads::fork_source_run_ids(transaction, fork_id)?)
+                .unwrap_or_default(),
+        )
+    };
     let runs: Vec<Record> = records(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_runs WHERE thread_id = ?1 \
@@ -442,10 +514,13 @@ fn own_history_items(
     )?
     .into_iter()
     .filter(|run| {
-        ordinal_of(run) <= through && text(run, "id").is_some_and(|id| inherited.contains(id))
+        ordinal_of(run) <= through
+            && inherited
+                .as_ref()
+                .is_none_or(|inherited| text(run, "id").is_some_and(|id| inherited.contains(id)))
     })
     .map(|mut run| {
-        if text(&run, "status") == Some("rolled_back") {
+        if inherited.is_some() && text(&run, "status") == Some("rolled_back") {
             let status = if run.get("startedAt").is_none_or(Value::is_null) {
                 "cancelled"
             } else {
@@ -463,13 +538,7 @@ fn own_history_items(
         [source_id],
     )?;
     let run_ids: Vec<&str> = runs.iter().filter_map(|run| text(run, "id")).collect();
-    let items = records(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE thread_id = ?1 \
-           AND (run_id IN (SELECT value FROM json_each(?2)) OR (?3 AND run_id IS NULL)) \
-         ORDER BY ordinal ASC, turn_item_id ASC",
-        rusqlite::params![source_id, json!(run_ids).to_string(), imported],
-    )?;
+    let items = run_items(transaction, source_id, &run_ids, imported)?;
     // `turnItemsSinceContextBoundary`.
     let boundary = boundary_of(transaction, source_id, &runs)?;
     let items: Vec<Record> = if boundary == 0 {
@@ -485,7 +554,33 @@ fn own_history_items(
             .filter(|item| text(item, "runId").is_some_and(|run| kept.contains(run)))
             .collect()
     };
-    // `visibleConversationItems`.
+    Ok((visible_items(&runs, &attempts, items), boundary > 0))
+}
+
+/// `getThreadRecords(thread, ["turnItems"], { turnItemRunIds })`: the items of the runs named,
+/// and of none when `imported` (an imported transcript's).
+pub(super) fn run_items(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    run_ids: &[&str],
+    imported: bool,
+) -> rusqlite::Result<Vec<Record>> {
+    records(
+        transaction,
+        "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE thread_id = ?1 \
+           AND (run_id IN (SELECT value FROM json_each(?2)) OR (?3 AND run_id IS NULL)) \
+         ORDER BY ordinal ASC, turn_item_id ASC",
+        rusqlite::params![thread_id, json!(run_ids).to_string(), imported],
+    )
+}
+
+/// `visibleConversationItems`: the items of `runs` that are part of the conversation.
+pub(super) fn visible_items(
+    runs: &[Record],
+    attempts: &[Record],
+    items: Vec<Record>,
+) -> Vec<Record> {
+    use crate::reads::visibility::{self, Visibility};
     fn item_of(item: &Record) -> visibility::Item<'_> {
         visibility::Item {
             kind: text(item, "type").unwrap_or_default(),
@@ -507,12 +602,10 @@ fn own_history_items(
         }),
         items.iter().map(item_of),
     );
-    let items = items
-        .iter()
+    items
+        .into_iter()
         .filter(|item| visible.is_visible(item_of(item)))
-        .cloned()
-        .collect();
-    Ok((items, boundary > 0))
+        .collect()
 }
 
 /// `readForkHistoryItems`: what a portable fork of `source_id` through `through` carries, the
@@ -522,15 +615,26 @@ fn fork_history_items(
     source_id: &str,
     through: i64,
     fork_id: &str,
+    side_chat: bool,
 ) -> rusqlite::Result<Vec<Record>> {
-    let (own, cleared) = own_history_items(transaction, source_id, through, fork_id)?;
+    let (own, cleared) = own_history_items(transaction, source_id, through, fork_id, side_chat)?;
     if cleared {
         return Ok(own);
     }
-    // `readInheritedHandoffItems`.
+    let mut all = inherited_items(transaction, source_id)?;
+    all.extend(own);
+    Ok(all)
+}
+
+/// `readInheritedHandoffItems`: the history `thread_id` shows from its fork ancestors, oldest
+/// first. Side chats inherit no rows.
+pub(super) fn inherited_items(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+) -> rusqlite::Result<Vec<Record>> {
     let mut segments = Vec::new();
-    let mut seen = std::collections::HashSet::from([source_id.to_owned()]);
-    let mut current = source_id.to_owned();
+    let mut seen = std::collections::HashSet::from([thread_id.to_owned()]);
+    let mut current = thread_id.to_owned();
     loop {
         let Some(Ok(thread)) = thread::read(transaction, &current)? else {
             break;
@@ -560,7 +664,7 @@ fn fork_history_items(
             break;
         };
         let (items, cleared) =
-            own_history_items(transaction, parent, ordinal_of(&fork_run), &current)?;
+            own_history_items(transaction, parent, ordinal_of(&fork_run), &current, false)?;
         segments.push(items);
         if cleared {
             break;
@@ -568,9 +672,7 @@ fn fork_history_items(
         current = parent.to_owned();
     }
     segments.reverse();
-    let mut all: Vec<Record> = segments.into_iter().flatten().collect();
-    all.extend(own);
-    Ok(all)
+    Ok(segments.into_iter().flatten().collect())
 }
 
 /// A fork's first message's handoff, prepared before the message is decided.
@@ -627,7 +729,16 @@ fn reading(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Result<O
     .max()
     .unwrap_or(0)
         + 1;
-    let items = fork_history_items(transaction, source_id, ordinal_of(&source.run), thread_id)?;
+    let side_chat = thread
+        .get("lineage")
+        .is_some_and(|lineage| lineage["sideChat"] == true);
+    let items = fork_history_items(
+        transaction,
+        source_id,
+        ordinal_of(&source.run),
+        thread_id,
+        side_chat,
+    )?;
     let source_busy = source.runs.iter().any(|run| {
         ordinal_of(run) > ordinal_of(&source.run)
             && matches!(
@@ -649,7 +760,7 @@ fn reading(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Result<O
 }
 
 /// `visibleDeltaRunOrdinals`.
-fn covered_ordinals(runs: &[Record], items: &[Record]) -> (i64, i64) {
+pub(super) fn covered_ordinals(runs: &[Record], items: &[Record]) -> (i64, i64) {
     let ordinals: std::collections::HashMap<&str, i64> = runs
         .iter()
         .filter_map(|run| Some((text(run, "id")?, ordinal_of(run))))
