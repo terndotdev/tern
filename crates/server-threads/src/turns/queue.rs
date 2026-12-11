@@ -342,8 +342,11 @@ fn start(
         return leave("a requested result (the orchestration tools, not ported)");
     }
     let fresh = stored.get("freshContext") == Some(&json!(true));
-    // `followsCurrentConversation`: a monitor's wake runs on the thread's current model.
-    let follows = message.get("followsThreadSelection") == Some(&json!(true)) || monitor_wake;
+    // `followsCurrentConversation`: a monitor's wake, or a delegated task's, runs on the
+    // thread's current model.
+    let follows = message.get("followsThreadSelection") == Some(&json!(true))
+        || monitor_wake
+        || message.contains_key("delegatedCompletion");
     let thread_selection = app_thread
         .get("modelSelection")
         .cloned()
@@ -595,6 +598,15 @@ fn start(
     crate::composer_context::insert(&mut item, message.get("context"));
     if let Some(Value::Object(notification)) = message.get("notification") {
         super::intake::notification_item(&mut item, notification);
+    }
+    if let Some(completion) = message.get("delegatedCompletion")
+        && let Some(notice) = crate::threads::delegation::completion::wake_notification(
+            transaction,
+            thread_id,
+            completion,
+        )?
+    {
+        super::intake::notification_item(&mut item, &notice);
     }
     // A fresh run releases the session of the active provider thread when it hosts one native
     // thread (`sessionsReleasedByFreshContext`). Nobody waits on a queued start, so a session

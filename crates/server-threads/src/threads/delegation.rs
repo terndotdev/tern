@@ -9,8 +9,11 @@
 //! consumed `subagent_spawn` context transfer, under one receipt. A retry with the same command
 //! id answers from that receipt.
 //!
-//! Not ported yet (part 2 of the delegation tools): the task's completion delivered to its
-//! parent, follow-ups in the child thread, cancelling, and waiting for a task.
+//! What follows the request lives beside it: the task's result once its child is done and the
+//! wake that delivers it to the parent (`completion`, `follow`). Not ported yet: the commands
+//! the tools send about a task (acknowledging or disposing a delivery, the wake policy, a
+//! cancel), and follow-up messages to a delegated child, which intake refuses
+//! (`turns::intake`).
 
 use std::sync::Arc;
 
@@ -20,8 +23,11 @@ use serde_json::{Map, Value, json};
 
 use super::decide::{Event, Plan, Refusal};
 use super::thread::{self, Thread, iso};
-use super::{Threads, commit, control, effects, insert_receipt, read_receipt, records};
+use super::{Threads, Undefined, commit, control, effects, insert_receipt, read_receipt, records};
 use crate::turns::{ids, intake};
+
+pub(crate) mod completion;
+mod follow;
 
 type Record = Map<String, Value>;
 
@@ -208,6 +214,21 @@ fn parent_run(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Resul
         }
         _ => Ok(None),
     }
+}
+
+/// `OrchestrationV2ContextSourcePoint` encodes its fields in the schema's order.
+fn source_point_order(point: Map<String, Value>) -> Map<String, Value> {
+    [
+        "threadId",
+        "runId",
+        "checkpointId",
+        "turnItemId",
+        "providerThreadRef",
+        "providerTurnRef",
+    ]
+    .into_iter()
+    .filter_map(|key| Some((key.to_owned(), point.get(key)?.clone())))
+    .collect()
 }
 
 /// What the decision writes: the plan under the parent's receipt, and the child's effects,
@@ -525,18 +546,7 @@ fn decide(
         _ => Map::new(),
     };
     source_point.insert("turnItemId".into(), json!(item_id));
-    // `OrchestrationV2ContextSourcePoint` encodes its fields in the schema's order.
-    let source_point: Map<String, Value> = [
-        "threadId",
-        "runId",
-        "checkpointId",
-        "turnItemId",
-        "providerThreadRef",
-        "providerTurnRef",
-    ]
-    .into_iter()
-    .filter_map(|key| Some((key.to_owned(), source_point.get(key)?.clone())))
-    .collect();
+    let source_point = source_point_order(source_point);
     let transfer = crate::turns::schemas::ordered(&[
         (
             "id",
@@ -591,9 +601,6 @@ struct Committed {
     /// The child's run waiting on its worktree, with its project.
     preparing: Option<(String, String)>,
 }
-
-/// Undefined payload keys by event sequence, which the database notes for live subscriptions.
-type Undefined = Vec<(i64, Vec<&'static str>)>;
 
 /// The command in the caller's transaction: replayed from its receipt, refused (with a rejected
 /// receipt, as upstream records a refused dispatch), or written.
@@ -751,6 +758,8 @@ impl Threads {
             );
         }
         self.run_effects_later(&committed.delegated.child_thread_id);
+        // The task's result reaches the parent when the child's work ends.
+        self.follow_delegations();
         Ok(committed.delegated)
     }
 
@@ -771,7 +780,8 @@ impl Threads {
     }
 
     /// A task `parent_thread_id` delegated, with what `task_status` reads of its child thread:
-    /// `{ task, childThread, runs, transfers, requests, nodes, providerTurns, messages }`, or
+    /// `{ task, childThread, runs, transfers, requests, nodes, providerTurns, messages,
+    /// userMessages }`, or
     /// `None` when the thread has no such task.
     pub fn delegated_task(
         &self,
@@ -816,6 +826,8 @@ impl Threads {
                                           WHERE thread_id = ?1 ORDER BY ordinal ASC")?,
                     "messages": all("SELECT payload_json FROM orchestration_v2_projection_messages \
                                      WHERE thread_id = ?1 AND role = 'assistant' ORDER BY created_at ASC")?,
+                    "userMessages": all("SELECT payload_json FROM orchestration_v2_projection_messages \
+                                         WHERE thread_id = ?1 AND role = 'user'")?,
                 })))
             })
             .map_err(|error: rusqlite::Error| error.to_string())

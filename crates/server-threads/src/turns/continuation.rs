@@ -241,6 +241,7 @@ pub fn message(
             "summary": summary,
             "detail": text,
         })),
+        delegated_completion: None,
         restart_continuation_of: Some(source_run_id.to_owned()),
         manual_continuation_of: None,
         usage_limit_continuation_of: None,

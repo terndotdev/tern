@@ -4,8 +4,8 @@
 //! input; the `allocate` ids end with a random UUID.
 //!
 //! Every adapter, Rust or Node, names what it reports with these, so the rows it writes are the
-//! rows upstream's adapter writes. The fixtures' `allocate.command` and `allocate.project` are
-//! not ported, since nothing outside upstream's tests makes them.
+//! rows upstream's adapter writes. `allocate.project` is not ported, since nothing outside
+//! upstream's tests makes it.
 
 use tern_server_wire::uri::encode_uri_component;
 
@@ -269,6 +269,20 @@ pub fn allocate_thread(project_id: &str) -> String {
     join(
         "thread",
         &["project", project_id, &uuid::Uuid::new_v4().to_string()],
+    )
+}
+
+/// `allocate.command`: a command the server sends itself, named for its fixture and command, as
+/// a delegated task's wake is (`delegated-completion`, `dispatch`).
+pub fn allocate_command(fixture: &str, command: &str) -> String {
+    join(
+        "command",
+        &[
+            "fixture",
+            fixture,
+            command,
+            &uuid::Uuid::new_v4().to_string(),
+        ],
     )
 }
 

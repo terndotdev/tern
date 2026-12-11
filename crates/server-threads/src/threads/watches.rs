@@ -182,6 +182,7 @@ pub fn wake_message(entries: &[WatchEntry], draft: WakeDraft) -> Message {
         queue: true,
         delivery_intent: None,
         notification: Some(Value::Object(notification)),
+        delegated_completion: None,
         restart_continuation_of: None,
         manual_continuation_of: None,
         usage_limit_continuation_of: None,

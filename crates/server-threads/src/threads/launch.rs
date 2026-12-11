@@ -419,6 +419,7 @@ fn decode_as(input: &Value, caller: Caller) -> Result<Launch, Undecoded> {
                 queue: false,
                 delivery_intent: None,
                 notification: None,
+                delegated_completion: None,
                 restart_continuation_of: None,
                 manual_continuation_of: None,
                 usage_limit_continuation_of: None,

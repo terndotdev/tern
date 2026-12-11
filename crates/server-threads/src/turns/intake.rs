@@ -94,6 +94,56 @@ impl Limit {
     }
 }
 
+/// The `delegatedCompletion` a wake stores, and its text: each task's result
+/// (`delegatedCompletionWakeDetail`), or why it is not dispatchable.
+fn delegated_completion(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    message: &Message,
+    requested: &Value,
+) -> rusqlite::Result<Result<(Value, String), Refusal>> {
+    use crate::threads::delegation::completion;
+    if message.created_by != "agent" || message.creation_source != "server" || !message.queue {
+        return Ok(Err(Refusal::Dispatch(
+            "Delegated completion delivery must be a server-created queued message.".to_owned(),
+        )));
+    }
+    let parent_run = control::runs(transaction, thread_id)?
+        .into_iter()
+        .find(|run| run.get("id") == requested.get("parentRunId"));
+    let cohort = parent_run
+        .as_ref()
+        .and_then(|run| run.get("delegatedCompletion"))
+        .cloned()
+        .unwrap_or_default();
+    let delivery = &cohort["delivery"];
+    if cohort["disposition"] != "open"
+        || !delivery.is_object()
+        || delivery["generation"] != requested["generation"]
+        || delivery["messageId"].as_str() != Some(message.message_id.as_str())
+        || control::message(transaction, thread_id, &message.message_id)?.is_some()
+    {
+        return Ok(Err(Refusal::Dispatch(
+            "Delegated completion delivery is no longer dispatchable.".to_owned(),
+        )));
+    }
+    let task_ids: Vec<String> = delivery["taskIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect();
+    let tasks = completion::tasks_of(transaction, thread_id)?;
+    Ok(Ok((
+        json!({
+            "parentRunId": requested["parentRunId"],
+            "generation": delivery["generation"],
+            "taskIds": task_ids,
+        }),
+        completion::wake_detail(&task_ids, &tasks),
+    )))
+}
+
 /// `message.dispatch`, with the fields own mode applies.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
@@ -117,6 +167,9 @@ pub struct Message {
     pub delivery_intent: Option<String>,
     /// `notification`: what an automatic message's turn item shows in its place.
     pub notification: Option<Value>,
+    /// `delegatedCompletion`: the wake that reports delegated tasks' results to the run that
+    /// delegated them (`threads::delegation::completion`).
+    pub delegated_completion: Option<Value>,
     /// `restartContinuationOfRunId`: the run a restart cut short that the message continues.
     pub restart_continuation_of: Option<String>,
     /// `manualContinuationOfRunId`: the run a usage limit or Stop ended that the message resumes
@@ -845,6 +898,7 @@ pub fn decode_message(object: &Map<String, Value>) -> Result<Message, Undecoded>
         queue,
         delivery_intent,
         notification: None,
+        delegated_completion: None,
         restart_continuation_of: None,
         manual_continuation_of,
         usage_limit_continuation_of,
@@ -1319,7 +1373,21 @@ pub fn message(
     {
         return Ok(Err(not_applied("a message to a child thread (PR 13)")));
     }
-    let text = message.text.as_str();
+    // A delegated completion's wake reports the results of the tasks its delivery names, while
+    // that delivery is still the cohort's.
+    let delegated_completion = match &message.delegated_completion {
+        None => None,
+        Some(requested) => {
+            match delegated_completion(transaction, thread_id, message, requested)? {
+                Ok(completion) => Some(completion),
+                Err(refusal) => return Ok(Err(refusal)),
+            }
+        }
+    };
+    let wake_detail = delegated_completion
+        .as_ref()
+        .map(|(_, detail)| detail.clone());
+    let text = wake_detail.as_deref().unwrap_or(message.text.as_str());
     let maintenance = super::commands::is_maintenance(text, &message.attachments);
     // A Resume's message carries no text and shows a notice; the provider resumes its own turn.
     let (stored_text, stored_notification) = match &message.manual_continuation_of {
@@ -1417,13 +1485,13 @@ pub fn message(
                WHERE (target_thread_id = ?1 OR source_thread_id = ?1) \
                  AND type NOT IN ('fork', 'merge_back') \
                  AND (type <> 'provider_handoff' OR target_thread_id <> source_thread_id) \
-                 AND (type <> 'subagent_spawn' OR status <> 'consumed'))",
+                 AND (type NOT IN ('subagent_spawn', 'subagent_result') OR status <> 'consumed'))",
         )?
         .query_row([thread_id], |row| row.get::<_, bool>(0))?;
     if delegated {
         return Ok(Err(not_applied(
-            "a thread that handed context to another thread (delegated results and merges \
-             are not ported)",
+            "a thread that handed context to another thread (handoffs other than forks and \
+             delegated tasks are not ported)",
         )));
     }
     // `pendingForkTransferForThread`: a fork's first message carries its source's history.
@@ -1554,7 +1622,9 @@ pub fn message(
     }
     // A message wakes a settled thread, and one someone sent ends its snooze; background wakes
     // and scheduled runs continue work the user snoozed.
-    let automatic_wake = message.notification.is_some() || message.scheduled_task_id.is_some();
+    let automatic_wake = message.notification.is_some()
+        || message.delegated_completion.is_some()
+        || message.scheduled_task_id.is_some();
     for (kind, wakes) in [
         ("thread.unsettled", thread.has("settledOverride")),
         (
@@ -1728,6 +1798,10 @@ pub fn message(
                     .fold(0, i64::max)
                     + 1,
                 now: &now,
+                text,
+                completion: delegated_completion
+                    .as_ref()
+                    .map(|(completion, _)| completion),
             },
             events,
             effects,
@@ -2149,6 +2223,7 @@ pub fn message(
     }
     let wakes = message.restart_continuation_of.is_some()
         || message.notification.is_some()
+        || message.delegated_completion.is_some()
         || (agent_sent(message) && delegated_to_sender(transaction, thread_id, message)?);
     if wakes && let Some(started) = previous_work_started_at(&runs) {
         changes.push(("workStartedAt", started));
@@ -2338,6 +2413,14 @@ pub fn message(
         message_with_sender(&mut stored.payload, sender.as_ref());
         crate::composer_context::insert(&mut stored.payload, message.context.as_ref());
     }
+    if let Some((completion, _)) = &delegated_completion
+        && let Some(stored) = events.last_mut()
+    {
+        // The schema writes it last.
+        stored
+            .payload
+            .insert("delegatedCompletion".into(), completion.clone());
+    }
     if let Some(notification) = &stored_notification
         && let Some(stored) = events.last_mut()
     {
@@ -2406,6 +2489,16 @@ pub fn message(
         && let Some(item) = events.last_mut()
     {
         notification_item(&mut item.payload, notification);
+    }
+    if let Some((completion, _)) = &delegated_completion
+        && let Some(notice) = crate::threads::delegation::completion::wake_notification(
+            transaction,
+            thread_id,
+            completion,
+        )?
+        && let Some(item) = events.last_mut()
+    {
+        notification_item(&mut item.payload, &notice);
     }
     // The fork's transfer is consumed with the message that carried it.
     events.extend(fork_transfer("consumed"));
@@ -2547,6 +2640,10 @@ struct Queued<'a> {
     park_on: Option<String>,
     position: i64,
     now: &'a str,
+    /// The text it stores: a delegated wake's reports its tasks' results.
+    text: &'a str,
+    /// A delegated wake's `delegatedCompletion`.
+    completion: Option<&'a Value>,
 }
 
 /// The queue branch of `dispatchMessage`: the run waits, with its attempt, root node, checkpoint
@@ -2572,6 +2669,8 @@ fn queue(
         park_on,
         position,
         now,
+        text,
+        completion,
     } = queued;
     // A fresh run reserves a provider thread of its own.
     let reserved = message.fresh_context.then(|| {
@@ -2762,7 +2861,7 @@ fn queue(
             ("runId", json!(run_id)),
             ("nodeId", json!(root_node_id)),
             ("role", json!("user")),
-            ("text", json!(message.text)),
+            ("text", json!(text)),
             ("attachments", json!(message.attachments)),
             ("streaming", json!(false)),
             ("createdAt", json!(now)),
@@ -2783,6 +2882,13 @@ fn queue(
             .map(|sender| json!(sender));
         message_with_sender(&mut stored.payload, sender.as_ref());
         crate::composer_context::insert(&mut stored.payload, message.context.as_ref());
+        // `followsCurrentConversation`: a delegated wake runs on the thread's pick anyway.
+        if let Some(completion) = completion {
+            stored.payload.shift_remove("followsThreadSelection");
+            stored
+                .payload
+                .insert("delegatedCompletion".into(), completion.clone());
+        }
     }
     Ok(Ok(Plan {
         events,

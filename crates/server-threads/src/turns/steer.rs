@@ -963,6 +963,7 @@ pub fn promote(
         queue: false,
         delivery_intent: None,
         notification: None,
+        delegated_completion: None,
         restart_continuation_of: None,
         manual_continuation_of: None,
         usage_limit_continuation_of: None,

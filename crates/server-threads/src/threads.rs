@@ -114,6 +114,8 @@ pub struct Threads {
     continuations: continuations::Continuations,
     /// Wakes the settlement sweep before its minute is up, when a pull request's state changed.
     settle_wake: tokio::sync::Notify,
+    /// Whether the delegated tasks' reactions follow the events (`delegation`).
+    delegations_followed: std::sync::atomic::AtomicBool,
 }
 
 /// An error upstream's RPC encodes as a `Schema.Defect`: its name, message and cause.
@@ -408,49 +410,9 @@ pub fn commit(
                 .map(|event| (event, Some(cascade.command_id.as_str())))
         }))
         .collect();
-    let mut domains: Vec<Domain> = events.iter().map(|(event, _)| event.domain()).collect();
-    write::normalize(transaction, &mut domains)?;
-    let mut last = None;
-    let mut undefined = Vec::new();
-    for ((event, named_for), domain) in events.iter().zip(&domains) {
-        let writer = Writer {
-            command_id: Some(command_id),
-            event_command_id: *named_for,
-            provider_session_id: None,
-        };
-        let sequence = write::append(transaction, domain, writer)?;
-        match &event.thread {
-            Some(projected) => {
-                thread::write(transaction, projected)?;
-                if event.kind == "thread.created" {
-                    thread::record_fork_runs(transaction, projected)?;
-                }
-            }
-            None => write::apply(transaction, domain, None)?,
-        }
-        if !event.undefined.is_empty() {
-            undefined.push((sequence, event.undefined.clone()));
-        }
-        last = Some(sequence);
-    }
+    let (last, undefined) = append_events(transaction, Some(command_id), &events)?;
     let sequence = match last {
-        Some(sequence) => {
-            transaction
-                .prepare_cached(
-                    "INSERT INTO orchestration_v2_projection_metadata \
-                     (projection_name, schema_version, last_sequence, updated_at) \
-                     VALUES ('thread-projections', ?1, ?2, ?3) \
-                     ON CONFLICT(projection_name) DO UPDATE SET \
-                     schema_version = excluded.schema_version, \
-                     last_sequence = excluded.last_sequence, updated_at = excluded.updated_at",
-                )?
-                .execute(params![
-                    tern_server_projection::shell::SCHEMA_VERSION,
-                    sequence,
-                    iso(Timestamp::now().as_millisecond())
-                ])?;
-            sequence
-        }
+        Some(sequence) => sequence,
         None => records::latest_sequence(transaction, thread_id)?,
     };
     effects::enqueue(transaction, command_id, thread_id, &plan.effects)?;
@@ -475,6 +437,61 @@ pub fn commit(
         replayed: false,
         undefined,
     })
+}
+
+/// Undefined payload keys by event sequence, which the database notes for live subscriptions.
+pub(crate) type Undefined = Vec<(i64, Vec<&'static str>)>;
+
+/// Appends events, writes their thread rows and moves the projection's sequence: `command_id`'s,
+/// or with `None` events the server writes of its own (`writeSystemEvents`), under no receipt.
+/// Answers the last event's sequence and the keys each payload carried as `undefined`.
+pub(crate) fn append_events(
+    transaction: &Transaction<'_>,
+    command_id: Option<&str>,
+    events: &[(&Event, Option<&str>)],
+) -> rusqlite::Result<(Option<i64>, Undefined)> {
+    let mut domains: Vec<Domain> = events.iter().map(|(event, _)| event.domain()).collect();
+    write::normalize(transaction, &mut domains)?;
+    let mut last = None;
+    let mut undefined = Vec::new();
+    for ((event, named_for), domain) in events.iter().zip(&domains) {
+        let writer = Writer {
+            command_id,
+            event_command_id: *named_for,
+            provider_session_id: None,
+        };
+        let sequence = write::append(transaction, domain, writer)?;
+        match &event.thread {
+            Some(projected) => {
+                thread::write(transaction, projected)?;
+                if event.kind == "thread.created" {
+                    thread::record_fork_runs(transaction, projected)?;
+                }
+            }
+            None => write::apply(transaction, domain, None)?,
+        }
+        if !event.undefined.is_empty() {
+            undefined.push((sequence, event.undefined.clone()));
+        }
+        last = Some(sequence);
+    }
+    if let Some(sequence) = last {
+        transaction
+            .prepare_cached(
+                "INSERT INTO orchestration_v2_projection_metadata \
+                 (projection_name, schema_version, last_sequence, updated_at) \
+                 VALUES ('thread-projections', ?1, ?2, ?3) \
+                 ON CONFLICT(projection_name) DO UPDATE SET \
+                 schema_version = excluded.schema_version, \
+                 last_sequence = excluded.last_sequence, updated_at = excluded.updated_at",
+            )?
+            .execute(params![
+                tern_server_projection::shell::SCHEMA_VERSION,
+                sequence,
+                iso(Timestamp::now().as_millisecond())
+            ])?;
+    }
+    Ok((last, undefined))
 }
 
 /// Why a project's threads were not deleted.
@@ -634,6 +651,7 @@ impl Threads {
             settle_scripts: Default::default(),
             continuations: Default::default(),
             settle_wake: tokio::sync::Notify::new(),
+            delegations_followed: std::sync::atomic::AtomicBool::new(false),
         });
         let weak = Arc::downgrade(&threads);
         turns.set_effects_runner(Box::new(move |thread_id| {
