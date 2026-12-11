@@ -46,10 +46,14 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
 }
 
 /// The scope of a method tern serves that upstream has not: the work board's
-/// issues read as a pull request reference does.
+/// issues read as a pull request reference does, and the Mac app tab's window is
+/// read as a device's state is and driven as a device is opened.
 fn own(tag: &str) -> Option<&'static str> {
     match tag {
-        "workBoard.issues" => Some(ORCHESTRATION_READ),
+        "workBoard.issues" | "macApp.status" => Some(ORCHESTRATION_READ),
+        "macApp.subscribeAgentRequests" | "macApp.share" | "macApp.respond" | "macApp.control" => {
+            Some(ORCHESTRATION_OPERATE)
+        }
         _ => None,
     }
 }
@@ -188,6 +192,9 @@ fn settings_patch(patch: &Value) -> Vec<String> {
     for key in patch.as_object().into_iter().flat_map(Map::keys) {
         match key.as_str() {
             "requireConnectDeviceApproval" | "enablePreviewTunnel" => access = true,
+            // tern's own: it lets agents see and drive another app's window, so it is a change
+            // of access as well as of settings.
+            "enableAgentMacAppAccess" => (settings, access) = (true, true),
             "providers" | "providerInstances" | "usageLimitSources" | "textGenerators"
             | "secretProviders" | "mcpServers" => providers = true,
             _ => settings = true,
@@ -260,6 +267,25 @@ mod tests {
 
     fn held(scopes: &[&str]) -> Vec<String> {
         scopes.iter().map(|&scope| scope.to_owned()).collect()
+    }
+
+    #[test]
+    fn the_mac_app_window_is_read_and_driven_with_tern_scopes() {
+        let read = held(&[ORCHESTRATION_READ]);
+        assert_eq!(missing("macApp.status", None, &read), None);
+        for tag in ["macApp.control", "macApp.share", "macApp.respond"] {
+            assert_eq!(
+                missing(tag, None, &read),
+                Some(ORCHESTRATION_OPERATE.into())
+            );
+        }
+        // Letting agents drive another app is a change of access, not only of settings.
+        let settings = held(&[SETTINGS_WRITE]);
+        let patch = json!({ "patch": { "enableAgentMacAppAccess": true } });
+        assert_eq!(
+            missing("server.updateSettings", Some(&patch), &settings),
+            Some(ACCESS_WRITE.into())
+        );
     }
 
     #[test]

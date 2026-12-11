@@ -2,6 +2,7 @@
 
 mod device;
 mod exposure;
+mod mac_app;
 mod orchestrator;
 mod project;
 mod pull_request;
@@ -16,9 +17,14 @@ use tern_server_projection::shell_reads::Shell;
 use tern_server_threads::threads::{Answer, Threads};
 use tern_server_threads::turns::intake::Limit;
 
+/// Upstream's recorded catalog, then tern's own Mac app tools.
 static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../fixtures/tools-list.json"))
-        .expect("recorded MCP catalog is a JSON array")
+    let mut tools: Vec<Value> = serde_json::from_str(include_str!("../fixtures/tools-list.json"))
+        .expect("recorded MCP catalog is a JSON array");
+    let own: Vec<Value> = serde_json::from_str(include_str!("../fixtures/mac-app-tools.json"))
+        .expect("tern's Mac app tools are a JSON array");
+    tools.extend(own);
+    tools
 });
 
 pub use exposure::{Exposure, Mode};
@@ -32,6 +38,7 @@ pub struct AgentTools<'a> {
     pub providers: &'a Value,
     pub source_control: &'a tern_server_vcs::source_control::SourceControl,
     pub devices: &'a Arc<tern_server_devices::DeviceService>,
+    pub mac_app: &'a Arc<tern_server_devices::mac_app::MacAppBridge>,
     pub exposure: &'a Exposure,
     pub exposure_mode: Option<exposure::Mode>,
 }
@@ -131,6 +138,9 @@ impl AgentTools<'_> {
     }
 
     pub(crate) fn available(&self, name: &str) -> bool {
+        if name.starts_with("mac_app_") {
+            return self.mac_app_available();
+        }
         !name.starts_with("device_") && !matches!(name, "tool_search" | "tool_call")
             || self.caller.thread_id().is_some()
     }
@@ -201,6 +211,13 @@ impl AgentTools<'_> {
             let result = self.device(name, input).await;
             return Ok(match result {
                 Ok(shot) if name == "device_screenshot" => device::image(shot),
+                result => tool_result(result),
+            });
+        }
+        if name.starts_with("mac_app_") {
+            let result = self.mac_app(name, input).await;
+            return Ok(match result {
+                Ok(shot) if name == "mac_app_screenshot" => mac_app::image(shot),
                 result => tool_result(result),
             });
         }

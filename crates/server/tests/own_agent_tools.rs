@@ -252,7 +252,7 @@ async fn recorded_tool_catalog() {
     let (token, _) = own
         .turns
         .mcp
-        .issue("recorded-catalog", "codex", false, true);
+        .issue("recorded-catalog", "codex", false, true, false);
     let mut client = McpClient::new(port, &token);
     client.open().await;
     let list = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" });
@@ -440,7 +440,7 @@ async fn differential() {
 
     // A thread's own credential (own mode alone): its tools act for its thread, refuse a write
     // while the thread runs nothing, and stop once the thread's credentials are revoked.
-    let (thread_token, _) = own.turns.mcp.issue("t-a", "codex", false, false);
+    let (thread_token, _) = own.turns.mcp.issue("t-a", "codex", false, false, false);
     let mut thread_client = McpClient::new(own_port, &thread_token);
     thread_client.open().await;
     let listed = thread_client
@@ -472,7 +472,7 @@ async fn differential() {
     let refused = thread_client.call(4, "device_list", json!({})).await;
     let refused = &refused["result"]["content"][0]["text"];
     assert!(refused.is_string() && refused != off, "{refused}");
-    let (device_token, _) = own.turns.mcp.issue("t-full", "codex", false, true);
+    let (device_token, _) = own.turns.mcp.issue("t-full", "codex", false, true, false);
     let mut device_client = McpClient::new(own_port, &device_token);
     device_client.open().await;
     let reached = device_client.call(1, "device_list", json!({})).await;

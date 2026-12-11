@@ -39,6 +39,9 @@ pub struct ThreadCaller {
     pub subagent: bool,
     /// Whether the device tools are the thread's (`agentAccessSettings`).
     pub device: bool,
+    /// Whether the Mac app tools are the thread's, tern's own
+    /// (`tern_server_devices::mac_app::enabled`).
+    pub mac_app: bool,
 }
 
 struct Record {
@@ -55,6 +58,7 @@ pub struct Prepare<'a> {
     pub provider_instance_id: &'a str,
     pub subagent: bool,
     pub device: bool,
+    pub mac_app: bool,
 }
 
 /// The native MCP endpoint and credential given to a provider adapter.
@@ -166,6 +170,7 @@ impl Mcp {
         provider_instance_id: &str,
         subagent: bool,
         device: bool,
+        mac_app: bool,
     ) -> (String, ThreadCaller) {
         let raw = tern_server_store::secrets::random(32)
             .map(|bytes| base64url_encode(&bytes))
@@ -176,6 +181,7 @@ impl Mcp {
             provider_instance_id: provider_instance_id.to_owned(),
             subagent,
             device,
+            mac_app,
         };
         let now = now_ms();
         self.records().insert(
@@ -242,6 +248,7 @@ impl Mcp {
                     && record.caller.provider_instance_id == prepare.provider_instance_id
                     && record.caller.subagent == prepare.subagent
                     && record.caller.device == prepare.device
+                    && record.caller.mac_app == prepare.mac_app
             })
             .map(|record| record.caller.clone())
     }
@@ -257,13 +264,14 @@ impl Mcp {
             prepare.provider_instance_id,
             prepare.subagent,
             prepare.device,
+            prepare.mac_app,
         );
         let session = PreparedSession {
             thread_id: prepare.thread_id.to_owned(),
             credential_id: caller.credential_id,
             endpoint,
             authorization_header: format!("Bearer {raw}"),
-            capabilities: thread_capabilities(prepare.device)
+            capabilities: thread_capabilities(prepare.device, prepare.mac_app)
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
@@ -397,11 +405,14 @@ pub fn device_tools(settings: &Value, project_id: Option<&str>) -> bool {
 }
 
 /// What a thread's credential may do: the device tools only when its settings let agents use
-/// devices.
-fn thread_capabilities(device: bool) -> Vec<&'static str> {
+/// devices, and the Mac app tools only when they let agents use the Mac app tab.
+fn thread_capabilities(device: bool, mac_app: bool) -> Vec<&'static str> {
     let mut capabilities = THREAD_CAPABILITIES.to_vec();
     if device {
         capabilities.push("device");
+    }
+    if mac_app {
+        capabilities.push("mac-app");
     }
     capabilities
 }
@@ -416,13 +427,14 @@ mod tests {
             provider_instance_id: "claudeAgent",
             subagent: false,
             device: false,
+            mac_app: false,
         }
     }
 
     #[test]
     fn a_token_resolves_until_revoked_and_an_idle_one_until_touched() {
         let mcp = Mcp::new();
-        let (raw, caller) = mcp.issue("t", "claudeAgent", false, false);
+        let (raw, caller) = mcp.issue("t", "claudeAgent", false, false, false);
         assert_eq!(
             mcp.resolve(&raw).map(|(caller, _)| caller.clone()),
             Some(caller.clone())
@@ -441,7 +453,7 @@ mod tests {
         assert!(mcp.resolve(&raw).is_some());
 
         // Revoking another thread keeps it; revoking its thread ends it.
-        let (other, _) = mcp.issue("u", "codex", true, false);
+        let (other, _) = mcp.issue("u", "codex", true, false, false);
         mcp.revoke_where(|known| known.thread_id == "u");
         assert!(mcp.resolve(&other).is_none());
         assert!(mcp.resolve(&raw).is_some());
@@ -452,7 +464,7 @@ mod tests {
     #[test]
     fn a_credential_fits_only_its_instance_and_lineage() {
         let mcp = Mcp::new();
-        let (_, caller) = mcp.issue("t", "claudeAgent", false, false);
+        let (_, caller) = mcp.issue("t", "claudeAgent", false, false, false);
         assert!(mcp.holds(&prepare("t"), &caller.credential_id));
         let other_instance = Prepare {
             provider_instance_id: "codex",
@@ -469,6 +481,12 @@ mod tests {
             ..prepare("t")
         };
         assert!(!mcp.holds(&device, &caller.credential_id));
+        // Turning the Mac app tools on or off gives the next session a new credential.
+        let mac_app = Prepare {
+            mac_app: true,
+            ..prepare("t")
+        };
+        assert!(!mcp.holds(&mac_app, &caller.credential_id));
     }
 
     #[test]
@@ -502,7 +520,8 @@ mod tests {
         assert_eq!(mcp.endpoint(), None);
         mcp.listening("0.0.0.0:4100".parse().unwrap(), Some("env"));
         assert_eq!(mcp.endpoint().as_deref(), Some("http://127.0.0.1:4100/mcp"));
-        assert_eq!(thread_capabilities(false), THREAD_CAPABILITIES);
-        assert_eq!(thread_capabilities(true).last(), Some(&"device"));
+        assert_eq!(thread_capabilities(false, false), THREAD_CAPABILITIES);
+        assert_eq!(thread_capabilities(true, false).last(), Some(&"device"));
+        assert_eq!(thread_capabilities(false, true).last(), Some(&"mac-app"));
     }
 }

@@ -1,0 +1,153 @@
+[
+  {
+    "name": "mac_app_status",
+    "title": "Mac app status",
+    "description": "Show the Mac app window the user shares in tern's Mac app tab: its app, title and size in points, and whether tern may capture it and send it input. Call it before the other mac_app tools. Only that one window can be seen or driven, and the user picks it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "title": "Mac app status",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "mac_app_screenshot",
+    "title": "Screenshot Mac app",
+    "description": "Get a PNG of the Mac app window shared in tern's Mac app tab, as it is now. The result gives the window's size in points; the other mac_app tools take points from the window's top-left corner, so divide the PNG's pixels by its scale.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "title": "Screenshot Mac app",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "mac_app_click",
+    "title": "Click in Mac app",
+    "description": "Click at a point of the shared Mac app window, in points from its top-left corner. The user's pointer and the front app stay as they are. Take a screenshot after to see what changed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "x": { "type": "number", "minimum": 0 },
+        "y": { "type": "number", "minimum": 0 },
+        "button": { "type": "string", "enum": ["left", "right"] },
+        "clicks": { "type": "integer", "minimum": 1, "maximum": 3 },
+        "modifiers": {
+          "type": "array",
+          "maxItems": 4,
+          "items": { "type": "string", "enum": ["command", "shift", "option", "control"] }
+        }
+      },
+      "required": ["x", "y"]
+    },
+    "annotations": {
+      "title": "Click in Mac app",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "mac_app_drag",
+    "title": "Drag in Mac app",
+    "description": "Press the left button at one point of the shared Mac app window, move to another and let go, in points from its top-left corner.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "fromX": { "type": "number", "minimum": 0 },
+        "fromY": { "type": "number", "minimum": 0 },
+        "toX": { "type": "number", "minimum": 0 },
+        "toY": { "type": "number", "minimum": 0 },
+        "modifiers": {
+          "type": "array",
+          "maxItems": 4,
+          "items": { "type": "string", "enum": ["command", "shift", "option", "control"] }
+        }
+      },
+      "required": ["fromX", "fromY", "toX", "toY"]
+    },
+    "annotations": {
+      "title": "Drag in Mac app",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "mac_app_scroll",
+    "title": "Scroll in Mac app",
+    "description": "Scroll the shared Mac app window at a point, by deltaX and deltaY points (positive is right and down).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "x": { "type": "number", "minimum": 0 },
+        "y": { "type": "number", "minimum": 0 },
+        "deltaX": { "type": "number", "minimum": -10000, "maximum": 10000 },
+        "deltaY": { "type": "number", "minimum": -10000, "maximum": 10000 }
+      },
+      "required": ["x", "y"]
+    },
+    "annotations": {
+      "title": "Scroll in Mac app",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "mac_app_type_text",
+    "title": "Type in Mac app",
+    "description": "Type text into what has the keys in the shared Mac app window, whatever keyboard layout it reads. Click the field first. Newlines press Return and tabs press Tab.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 }
+      },
+      "required": ["text"]
+    },
+    "annotations": {
+      "title": "Type in Mac app",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "mac_app_press_key",
+    "title": "Press key in Mac app",
+    "description": "Press one key in the shared Mac app window, with modifiers held: a letter, digit or symbol, or enter, escape, tab, space, backspace, delete, left, right, up, down, home, end, pageup, pagedown, or f1 to f12. For example key \"s\" with [\"command\"] saves.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "modifiers": {
+          "type": "array",
+          "maxItems": 4,
+          "items": { "type": "string", "enum": ["command", "shift", "option", "control"] }
+        }
+      },
+      "required": ["key"]
+    },
+    "annotations": {
+      "title": "Press key in Mac app",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  }
+]

@@ -110,6 +110,8 @@ pub struct Own {
     pub terminals: Arc<terminals::manager::TerminalManager>,
     pub ports: Arc<terminals::ports::PortDiscovery>,
     pub devices: Arc<tern_server_devices::DeviceService>,
+    /// The Mac app tab's window, which the tern app on this Mac shares with agents.
+    pub mac_app: Arc<tern_server_devices::mac_app::MacAppBridge>,
     device_hub: tern_server_devices::hub::HubProxy,
     pub scheduled_tasks: Arc<scheduled_tasks::ScheduledTasks>,
     /// The stateless reads: host resources, browsing, file reads and search.
@@ -292,6 +294,7 @@ impl Own {
             terminals,
             ports,
             devices,
+            mac_app: Default::default(),
             device_hub: Default::default(),
             scheduled_tasks,
             file_reads,
