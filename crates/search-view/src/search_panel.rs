@@ -48,8 +48,13 @@ pub enum SearchEvent {
 
 impl EventEmitter<SearchEvent> for SearchPanel {}
 
+/// The key context of the Search tab, where Cmd-F goes to its query.
+pub const CONTEXT: &str = "ProjectSearch";
+
 pub struct SearchPanel {
     search: Search,
+    /// Holds focus after a press on the tab outside its query.
+    focus: FocusHandle,
     query: Entity<InputState>,
     options: Options,
     /// The lines of the last answer, shared with the list as it draws.
@@ -79,6 +84,7 @@ impl SearchPanel {
         });
         Self {
             search: Search::default(),
+            focus: cx.focus_handle(),
             query,
             options: Options::default(),
             shown: None,
@@ -461,6 +467,8 @@ impl Render for SearchPanel {
             }
         };
         v_flex()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
             .size_full()
             .child(self.render_query(cx))
             .children(self.render_status(cx))

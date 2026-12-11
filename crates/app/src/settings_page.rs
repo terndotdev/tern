@@ -906,6 +906,22 @@ impl SettingsPage {
         self.focus_handle.focus(window, cx);
     }
 
+    /// Puts the cursor in the settings search with its text selected, as
+    /// Cmd-F does on the page. The shortcuts' own search keeps it while it
+    /// has it.
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let search = if self.shortcut_search.focus_handle(cx).is_focused(window) {
+            &self.shortcut_search
+        } else {
+            &self.search
+        };
+        search.update(cx, |search, cx| {
+            search.focus(window, cx);
+            search.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
     /// Esc puts away a shortcut being changed first, then leaves the search
     /// field, then the page.
     fn escape(&mut self, _: &crate::CloseSettings, window: &mut Window, cx: &mut Context<Self>) {

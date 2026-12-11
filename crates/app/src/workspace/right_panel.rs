@@ -290,8 +290,13 @@ impl Workspace {
         let content = match &active {
             PanelTab::File(path) => {
                 let menu = self.file_menu();
-                let file = self.files.get_mut(path)?;
-                file.render(menu, window, cx)
+                let file = self.files.get_mut(path)?.render(menu, window, cx);
+                div()
+                    .key_context(file_panel::CONTEXT)
+                    .track_focus(&self.file_focus)
+                    .size_full()
+                    .child(file)
+                    .into_any_element()
             }
             // The device draws itself, so its frames redraw it alone.
             PanelTab::Tool(ToolTab::Device) => match &self.device {

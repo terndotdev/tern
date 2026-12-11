@@ -154,8 +154,8 @@ pub static SHORTCUTS: [Shortcut; 63] = [
     ),
     shortcut!(Threads, "chat.new", Some("cmd-n"), None, NewThread, |t| t
         .menu_new_thread),
-    // Upstream's `mod+f`. The terminal keeps the key for itself, and the
-    // Files tab takes it for its own search box first.
+    // Upstream's `mod+f`. The surface with focus decides where it finds
+    // (`workspace/find.rs`).
     shortcut!(
         Threads,
         "chat.find",

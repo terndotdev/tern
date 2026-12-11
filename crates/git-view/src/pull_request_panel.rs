@@ -58,22 +58,29 @@ impl Shown {
     }
 }
 
+/// The key context of the tab. It has no text of its own to find in, so
+/// Cmd-F there finds in the conversation, as upstream's `chat.find` does
+/// from every panel but the terminal and the browser.
+pub const CONTEXT: &str = "PullRequestPanel";
+
 pub struct PullRequestPanel {
     shown: Option<Shown>,
     checks: Checks,
+    focus: FocusHandle,
 }
 
-impl Default for PullRequestPanel {
-    fn default() -> Self {
-        Self::new()
+impl Focusable for PullRequestPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
 impl PullRequestPanel {
-    pub fn new() -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             shown: None,
             checks: Checks::Loading,
+            focus: cx.focus_handle(),
         }
     }
 
@@ -342,11 +349,15 @@ impl PullRequestPanel {
 
 impl Render for PullRequestPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = v_flex()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full();
         let Some(shown) = self.shown.clone() else {
-            return v_flex().size_full().child(self.render_empty(cx));
+            return root.child(self.render_empty(cx));
         };
         let border = cx.theme().border;
-        v_flex().size_full().child(
+        root.child(
             v_flex()
                 .id("pull-request")
                 .flex_1()

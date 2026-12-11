@@ -98,7 +98,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-command-output` | Core | Command output, which the conversation and the Docker tab both show: the ANSI parsing and the styled lines, with GPUI highlights behind its `view` feature. |
 | `tern-protocol` | Foundation | Wire types shared by client and server, ported from `upstream/packages/contracts`. |
 | `tern-l10n` | Foundation | The languages tern speaks (`Locale`) and picking a table of text by them. |
-| `tern-ui` | Foundation | The design system: theme, controls, icons, surfaces, the hover card and its timing (`hover_card`), and the language a window shows (`text.rs`). |
+| `tern-ui` | Foundation | The design system: theme, controls, icons, surfaces, the hover card and its timing (`hover_card`), the find bar the Changes tab and the terminal share (`find_bar`), and the language a window shows (`text.rs`). |
 | `tern-server` | Server, app | The Rust port of `upstream/apps/server` (`docs/server.md`): the binary and `Own`, over the server's other crates. |
 | `tern-server-scheduled` | Server, feature | Scheduled tasks in own mode: subscribe, upsert, setEnabled, delete and runNow, and the runner that starts due tasks. |
 | `tern-server-projects` | Server, feature | `projects.mutate`, which deletes a project's threads, and the folders a project works in (`folders`). |
@@ -201,7 +201,7 @@ The stages moved what the rules asked for and left the rest where a move would h
 
 - **`tern-core::command`** keeps `new_id`, which every feature's commands use, and the commands two features send: `respond_to_approval` (the approvals and the composer), `answer_questions` and `continue_run` (the conversation and the account switch), and `rename_thread` and `delete_thread` (the dialogs the sidebar and the title bar open).
 - **`tern-core::menus`** keeps `thread_folder`, which the terminals, Git, search, the right panel and the thread menus read through the workspace, and `relative_path` and `path_at_line`, which the conversation's image menu and the Search tab both copy with.
-- **`tern-core::timestamps`, `tone`, `cli` and `file_picker`** are each used by two features or more (rule 2): `Ago` by the sidebar and the stash list, `Tone` by Git and Docker, the CLI checks by Git, Docker and the servers, and the file matching by the composer's `@` menu and the file picker.
+- **`tern-core::timestamps`, `tone`, `cli`, `file_picker` and `text_find`** are each used by two features or more (rule 2): `Ago` by the sidebar and the stash list, `Tone` by Git and Docker, the CLI checks by Git, Docker and the servers, the file matching by the composer's `@` menu and the file picker, and find's case folding by the conversation and the Changes tab.
 - **`tern-core::activity`** stays because the backend's session loop reports the window's presence on each connection, and Core cannot use a feature crate (stage 10).
 - **`tern-core::outgoing`** stays because the backend stores a message's attachments before it sends the message (stage 12).
 - **`tern-core::panel`** is the app's alone, but arranging the panel's tools (`show`, `move_left`, `move_right`, `reset`, `arrange`) is tested and not yet wired to a setting, so in the app's binary it would be dead code; it moves to the app when a setting arranges the tools.

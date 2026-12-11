@@ -172,7 +172,15 @@ impl Workspace {
                     h_flex()
                         .flex_1()
                         .min_h_0()
-                        .child(div().flex_1().min_w_0().h_full().child(parts.body))
+                        .child(
+                            div()
+                                .key_context(file_panel::CONTEXT)
+                                .track_focus(&self.file_focus)
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(parts.body),
+                        )
                         .children(pane),
                 )
                 .into_any_element(),
