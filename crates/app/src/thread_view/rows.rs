@@ -159,6 +159,8 @@ impl ThreadView {
                     can_respond: approval.can_respond,
                 }),
         );
+        let has_queue = self.has_queued_rows();
+        rows.extend(has_queue.then_some(Row::Queue));
         let rows: Rc<[Row]> = rows.into();
 
         let unchanged = self
@@ -209,6 +211,10 @@ impl ThreadView {
             let changed = new - kept_tail..new - same_tail;
             if !changed.is_empty() {
                 scroller.remeasure_items(changed, cx);
+            }
+            // The footer's contents come from the current queue and outbox.
+            if has_queue {
+                scroller.remeasure_items(new - 1..new, cx);
             }
         });
         self.load_sent_images(cx);
@@ -451,7 +457,7 @@ impl ThreadView {
                     images: &images,
                 };
                 in_lane(
-                    render_row(index, &rows[index], &draw, marks.as_ref(), cx),
+                    render_row(index, &rows[index], &draw, marks.as_ref(), window, cx),
                     width,
                     inset,
                 )
@@ -540,6 +546,7 @@ fn row_gap(row: &Row, next: Option<&Row>) -> Pixels {
         Row::Message { .. } => px(8.),
         Row::Plan { .. } => px(16.),
         Row::Approval { .. } => px(8.),
+        Row::Queue => px(0.),
         Row::Changes { .. } => px(12.),
         Row::Turn { .. } | Row::Working { .. } => px(6.),
         Row::Work(_) if matches!(next, Some(Row::Work(_))) => px(0.),
@@ -853,11 +860,12 @@ pub(super) struct RowDraw<'a> {
     pub images: &'a attach::SentImages,
 }
 
-pub(super) fn render_row(
+fn render_row(
     index: usize,
     row: &Row,
     draw: &RowDraw<'_>,
     marks: Option<&find::RowMarks>,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let RowDraw {
@@ -867,6 +875,10 @@ pub(super) fn render_row(
         images,
     } = *draw;
     match row {
+        Row::Queue => view
+            .upgrade()
+            .map(|view| view.read(cx).render_queued(&view, window, cx))
+            .unwrap_or_else(|| div().into_any_element()),
         Row::Message {
             id,
             author,
@@ -931,11 +943,9 @@ pub(super) fn render_row(
                         })
                     });
                     let t = t(cx);
-                    // Messages from another agent and a schedule's prompts
-                    // fold to one line, as upstream's
-                    // `FoldedMessageHeader`, so the user's own messages
-                    // stay easy to find.
-                    let fold = user_message::fold(*attribution, scheduled_task.is_some());
+                    // Messages from another agent, scheduled prompts and
+                    // long server messages fold to one line.
+                    let fold = user_message::fold(*attribution, scheduled_task.is_some(), text);
                     let open = expanded.contains(id);
                     let header = fold.map(|fold| {
                         let sender_title = sender.as_ref().and_then(|(thread, title, linked)| {
@@ -1114,7 +1124,9 @@ pub(super) fn render_row(
                                 Tooltip::new(tooltip.clone()).build(window, cx)
                             })
                     });
-                    let server_mark = (*attribution == Some(Attribution::Server)).then(|| {
+                    let server_mark = (*attribution == Some(Attribution::Server)
+                        && fold != Some(Fold::Server))
+                    .then(|| {
                         div()
                             .mr_1()
                             .text_size(px(11.))
@@ -2096,6 +2108,7 @@ pub(super) fn fold_header(
             SharedString::from(tern_scheduled_view::text::t(cx).message_label),
             true,
         ),
+        Fold::Server => (Lucide::Server, t(cx).sent_by_server.into(), true),
     };
     let summary: SharedString = match (fold, scheduled_task) {
         (Fold::Automation, Some(task)) => {
@@ -2107,6 +2120,9 @@ pub(super) fn fold_header(
     };
     h_flex()
         .id(id)
+        .when(fold == Fold::Server, |this| {
+            this.role(Role::Button).tab_index(0).aria_expanded(open)
+        })
         .w_full()
         .min_w_0()
         .gap_1p5()
@@ -2160,6 +2176,7 @@ pub(super) fn fold_source(
             .child(label)
     };
     match fold {
+        Fold::Server => None,
         Fold::Automation => Some(
             link(tern_scheduled_view::text::t(cx).open_task)
                 .on_click(|_, window, cx| {

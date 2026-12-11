@@ -102,15 +102,29 @@ pub enum Fold {
     Agent,
     /// A scheduled task sent it.
     Automation,
+    /// A long message the server sent.
+    Server,
 }
 
 /// How a message with `attribution` folds, if it does: a schedule's
 /// prompt, which `scheduled` marks when a task id came with it, or another
-/// agent's message. The user's own and the server's messages show whole.
-pub fn fold(attribution: Option<Attribution>, scheduled: bool) -> Option<Fold> {
+/// agent's message. Server messages fold when they have at least three
+/// nonblank lines or more than 160 characters. The user's own messages keep
+/// their separate height-based fold.
+pub fn fold(attribution: Option<Attribution>, scheduled: bool, text: &str) -> Option<Fold> {
     match (attribution, scheduled) {
         (_, true) | (Some(Attribution::Automation), _) => Some(Fold::Automation),
         (Some(Attribution::Agent), _) => Some(Fold::Agent),
+        (Some(Attribution::Server), _) => {
+            let text = text.trim();
+            (text
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .nth(2)
+                .is_some()
+                || text.chars().nth(160).is_some())
+            .then_some(Fold::Server)
+        }
         _ => None,
     }
 }
@@ -226,15 +240,33 @@ mod tests {
 
     #[test]
     fn a_schedules_or_another_agents_message_folds_and_the_users_does_not() {
-        assert_eq!(fold(None, true), Some(Fold::Automation));
+        assert_eq!(fold(None, true, "hi"), Some(Fold::Automation));
         assert_eq!(
-            fold(Some(Attribution::Automation), false),
+            fold(Some(Attribution::Automation), false, "hi"),
             Some(Fold::Automation)
         );
-        assert_eq!(fold(Some(Attribution::Agent), false), Some(Fold::Agent));
-        assert_eq!(fold(Some(Attribution::Agent), true), Some(Fold::Automation));
-        assert_eq!(fold(Some(Attribution::Server), false), None);
-        assert_eq!(fold(None, false), None);
+        assert_eq!(
+            fold(Some(Attribution::Agent), false, "hi"),
+            Some(Fold::Agent)
+        );
+        assert_eq!(
+            fold(Some(Attribution::Agent), true, "hi"),
+            Some(Fold::Automation)
+        );
+        assert_eq!(fold(None, false, "hi"), None);
+    }
+
+    #[test]
+    fn only_long_server_messages_get_a_server_summary() {
+        let server = |text: &str| fold(Some(Attribution::Server), false, text);
+        assert_eq!(server("Checks passed.\n\nReady to review."), None);
+        assert_eq!(
+            server("Checks passed.\n\nBuild: passed\nTests: passed"),
+            Some(Fold::Server)
+        );
+        assert_eq!(server(&"한".repeat(160)), None);
+        assert_eq!(server(&"한".repeat(161)), Some(Fold::Server));
+        assert_eq!(fold(None, false, &"x".repeat(161)), None);
     }
 
     #[test]
