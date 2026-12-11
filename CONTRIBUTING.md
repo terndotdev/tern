@@ -17,7 +17,8 @@ This page holds the rules every pull request follows, whether a person or an age
 - **Windows:** does not build yet. The build and a `windows-latest` CI job are #489, and desktop parity is #488 and #491.
 - **Platform code:** OS-specific APIs stay behind platform modules ([CLAUDE.md](CLAUDE.md#code)).
 - **upstream:** fetch the reference checkout with `./scripts/fetch-upstream.sh`. Treat `upstream/` as read-only.
-- **Harnesses:** the differential harnesses also need, in `upstream/`, Node 26.13.1 and pnpm 12.14.0 (`pnpm install --frozen-lockfile`).
+- **Claude adapter:** `bridge/` needs Node 22.18 or later and npm to run from source and to check: `npm ci --omit=optional` in `bridge/`, then `scripts/check-bridge.sh`. It needs no upstream.
+- **Harnesses:** the differential harnesses also need, in `upstream/`, Node 26.13.1 and pnpm 12.14.0 (`pnpm install --frozen-lockfile`), and the Claude adapter's packages, since own mode runs it from source.
 
 ## Build machine
 

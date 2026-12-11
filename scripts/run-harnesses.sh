@@ -8,7 +8,8 @@
 #
 # Needs an installed upstream checkout at UPSTREAM_REF (TERN_UPSTREAM_DIR,
 # default: upstream/ here), Node 26.13.1 (TERN_NODE, default: node on PATH),
-# git and OpenSSL. TERN_HARNESS_JOBS sets how many run at once (default: 2),
+# the Claude adapter's packages (`npm ci --omit=optional` in bridge/), which
+# own mode runs from source, git and OpenSSL. TERN_HARNESS_JOBS sets how many run at once (default: 2),
 # TERN_HARNESS_ROOT where the scratch folders go (default: a new temporary
 # folder), and TERN_HARNESS_GROUP=<name> (or --group <name>) runs one named
 # domain group from scripts/harness-groups.py, as CI's matrix jobs split them.
@@ -142,6 +143,11 @@ if [[ ! -d "$upstream/node_modules" ]]; then
 fi
 if [[ -z "$node" || "$("$node" --version)" != "v26.13.1" ]]; then
 	echo "the harnesses run upstream with Node 26.13.1; set TERN_NODE" >&2
+	exit 1
+fi
+# Own mode runs the Claude adapter from source, on the packages installed in bridge/.
+if [[ ! -f "$root/bridge/node_modules/@anthropic-ai/claude-agent-sdk/package.json" ]]; then
+	echo "the Claude adapter's packages are not installed (npm ci --omit=optional in bridge/)" >&2
 	exit 1
 fi
 node="$(cd "$(dirname "$node")" && pwd)/$(basename "$node")"

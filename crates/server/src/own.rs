@@ -466,16 +466,35 @@ async fn run_workspace_script(own: &Own, params: Value) -> Result<Value, bridge:
     .map_err(failed)
 }
 
-/// The Node program run from source (`bridge/` in this repository) with `node`, which loads the
-/// installed upstream checkout `upstream`; its `claude-adapter` subcommand runs the Claude
-/// agent SDK.
-pub fn source_bridge(node: &Path, upstream: &Path) -> bridge::Command {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bridge/src");
-    bridge::Command::new(node)
-        .arg("--import")
-        .arg(source.join("dev.mjs"))
-        .arg(source.join("bin.ts"))
-        .env("TERN_UPSTREAM_DIR", upstream)
+/// The Claude adapter's folder in this repository (`bridge/`).
+fn source_bridge_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bridge")
+}
+
+/// The Claude adapter run from source (`bridge/src/bin.ts` in this repository) with `node`, which
+/// runs its TypeScript as is (Node 22.18 or later), on the packages installed in `bridge/`
+/// ([`source_bridge_missing`]).
+pub fn source_bridge(node: &Path) -> bridge::Command {
+    bridge::Command::new(node).arg(source_bridge_dir().join("src/bin.ts"))
+}
+
+/// Whether the Claude adapter can run from source: `None` if this build's checkout has it with its
+/// packages installed, else what is missing and what to do.
+pub fn source_bridge_missing() -> Option<String> {
+    let dir = source_bridge_dir();
+    if !dir.join("src/bin.ts").is_file() {
+        return Some(format!(
+            "the Claude adapter's source is not in {}",
+            dir.display()
+        ));
+    }
+    let sdk = dir.join("node_modules/@anthropic-ai/claude-agent-sdk/package.json");
+    (!sdk.is_file()).then(|| {
+        format!(
+            "the Claude adapter's packages are not installed; run `npm ci --omit=optional` in {}",
+            dir.display()
+        )
+    })
 }
 
 /// The entry of the packed Node program, in the folder `scripts/bundle-bridge.sh` writes.

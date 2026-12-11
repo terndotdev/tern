@@ -38,7 +38,6 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Value, json};
 use tern_server::bridge;
-use tern_server::own;
 
 use harness::*;
 
@@ -135,12 +134,12 @@ fn side(scratch: &Path, side: &str, node: &Path, checkout: &Path) -> Side {
 
 /// The bridge own mode runs: from source, with the scratch home and only Node and the system
 /// tools on its path, as the scratch upstream runs its providers.
-fn bridge_command(node: &Path, checkout: &Path, scratch: &Path, path: &str) -> bridge::Command {
+fn bridge_command(node: &Path, scratch: &Path, path: &str) -> bridge::Command {
     let home = scratch.join("bridge-home");
     let tmp = scratch.join("bridge-tmp");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&tmp).unwrap();
-    let mut command = own::source_bridge(node, checkout)
+    let mut command = source_bridge(node)
         .env("HOME", &home)
         .env("PATH", path)
         .env("TMPDIR", &tmp);
@@ -486,7 +485,7 @@ async fn differential() {
     .unwrap();
     let (own, own_address) =
         start_own_with(&own_base, scratch_tools(&scratch.join("bridge-home"))).await;
-    own.attach_bridge(bridge_command(&node, &checkout, &scratch, &path));
+    own.attach_bridge(bridge_command(&node, &scratch, &path));
     let own_answers = script(&own_address).await;
 
     let upstream_home = scratch.join("upstream-home");

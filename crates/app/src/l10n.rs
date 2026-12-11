@@ -585,9 +585,9 @@ pub static EN: Strings = Strings {
     setting_node_keywords: "node nodejs path binary command local server tern-server bridge agents",
     node_found: |version, path| format!("Found Node {version} at {path}."),
     node_too_old: |version, path| {
-        format!("Node {version} at {path} is too old. tern's own server needs Node 24.10 or later.")
+        format!("Node {version} at {path} is too old. tern's own server needs Node 18.14 or later.")
     },
-    node_none: "No node command found. Install Node 24.10 or later, or choose where it is.",
+    node_none: "No node command found. Install Node 18.14 or later, or choose where it is.",
     node_choose_prompt: "Choose the node command",
 };
 
@@ -848,9 +848,9 @@ pub static KO: Strings = Strings {
     node_found: |version, path| format!("{path}에서 Node {version} 버전을 찾았어요."),
     node_too_old: |version, path| {
         format!(
-            "{path}의 Node {version} 버전은 너무 오래됐어요. tern 자체 서버에는 Node 24.10 이상이 필요해요."
+            "{path}의 Node {version} 버전은 너무 오래됐어요. tern 자체 서버에는 Node 18.14 이상이 필요해요."
         )
     },
-    node_none: "node 명령을 찾지 못했어요. Node 24.10 이상을 설치하거나 node 위치를 직접 선택하세요.",
+    node_none: "node 명령을 찾지 못했어요. Node 18.14 이상을 설치하거나 node 위치를 직접 선택하세요.",
     node_choose_prompt: "node 명령 선택",
 };

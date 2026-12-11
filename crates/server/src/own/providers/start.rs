@@ -247,7 +247,7 @@ pub(crate) fn claude_sdk_without_node() -> Arc<dyn ClaudeSdk> {
 
 struct WithoutNode;
 
-const WITHOUT_NODE: &str = "tern-server runs Claude Code through Node, which it did not find. Set TERN_NODE to Node 26.13.1, then restart tern.";
+const WITHOUT_NODE: &str = "tern-server runs Claude Code through Node, which it did not find. Set TERN_NODE to Node 18.14 or later, then restart tern.";
 
 fn without_node<T: Send + 'static>() -> SdkAnswer<T> {
     Box::pin(async { Err(SdkError::Unavailable(WITHOUT_NODE.into())) })

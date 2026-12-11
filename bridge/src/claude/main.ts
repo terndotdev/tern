@@ -1,7 +1,7 @@
 // The Claude adapter's Node side: runs `@anthropic-ai/claude-agent-sdk` for tern-server over
 // stdio, which `tern-server-claude` drives. Started as `bin.ts claude-adapter`.
 import * as NodeFs from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import * as NodePath from "node:path";
 import {
   query,
@@ -31,10 +31,11 @@ function string(params: Record<string, unknown>, name: string): string {
   return value;
 }
 
-/** The SDK's version, from its package beside its entry. */
+/** The SDK's version, from its package beside its entry. The entry is found as `require` finds
+ * it, since `import.meta.resolve` needs Node 20.6. */
 async function sdkVersion(): Promise<string | null> {
   try {
-    const entry = fileURLToPath(import.meta.resolve("@anthropic-ai/claude-agent-sdk"));
+    const entry = createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk");
     const manifest = JSON.parse(
       await NodeFs.readFile(NodePath.join(NodePath.dirname(entry), "package.json"), "utf8"),
     ) as { readonly version?: unknown };

@@ -56,7 +56,7 @@ cargo build -p tern-server
 cargo run -p tern
 ```
 
-tern은 빌드된 `tern-server`를 이 컴퓨터의 서버로 직접 띄우고, 자기 폴더에 따로 데이터를 저장해요. 에이전트는 Node로 도는 공급자 브리지가 실행해요. 소스에서 실행할 때 에이전트를 돌리려면 `./scripts/fetch-upstream.sh`로 받은 `upstream/`에 [CONTRIBUTING.md](CONTRIBUTING.md#setup)의 Harnesses 항목대로 의존성을 설치하고, 그 경로를 `TERN_UPSTREAM_DIR`로 넘겨 주세요. 자세한 내용은 `docs/server.md`와 `docs/server-orchestration.md`의 "Provider bridge"에 있어요.
+tern은 빌드된 `tern-server`를 이 컴퓨터의 서버로 직접 띄우고, 자기 폴더에 따로 데이터를 저장해요. Claude는 Node로 도는 Claude 어댑터(`bridge/`)가 실행해요. 소스에서 실행할 때 Claude를 쓰려면 Node 22.18 이상에서 `bridge/`에 `npm ci --omit=optional`로 어댑터의 패키지를 설치해 주세요. 자세한 내용은 `docs/server.md`와 `docs/server-orchestration.md`의 "Provider bridge"에 있어요.
 
 다른 컴퓨터의 서버는 앱의 연결 화면에서 페어링 링크나 주소와 코드로 추가해요. 개발 중에 서버 하나만 붙이려면 `TERN_SERVER`와 `TERN_TOKEN`으로 주소와 토큰을 넘길 수 있어요.
 

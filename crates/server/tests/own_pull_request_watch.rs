@@ -290,17 +290,12 @@ fn settled(connection: &Connection) -> bool {
 
 /// The bridge own mode runs: from source, with the scratch home and the same environment as the
 /// scratch upstream.
-fn bridge_command(
-    node: &Path,
-    checkout: &Path,
-    scratch: &Path,
-    env: &[(&str, String)],
-) -> bridge::Command {
+fn bridge_command(node: &Path, scratch: &Path, env: &[(&str, String)]) -> bridge::Command {
     let home = scratch.join("bridge-home");
     let tmp = scratch.join("bridge-tmp");
     std::fs::create_dir_all(&tmp).unwrap();
     pin_profiles(&home, &env[0].1);
-    let mut command = own::source_bridge(node, checkout)
+    let mut command = source_bridge(node)
         .env("HOME", &home)
         .env("SHELL", login_shell())
         .env("TMPDIR", &tmp);
@@ -507,7 +502,7 @@ async fn differential() {
         .expect("a session token")
         .to_owned();
 
-    let bridge = || bridge_command(&node, &checkout, &scratch, &env);
+    let bridge = || bridge_command(&node, &scratch, &env);
     let github_home = scratch.join("github-client-home");
     std::fs::create_dir(&github_home).unwrap();
     let github = || Some(fake_github_client(&github_home, &tls, &path, proxy_port));

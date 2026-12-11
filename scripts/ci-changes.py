@@ -23,32 +23,31 @@ import os
 import subprocess
 import sys
 
-JOBS = ("lint", "server", "client", "macos", "upstream")
+JOBS = ("lint", "server", "client", "macos", "bridge", "harnesses")
 
 # The first rule a path matches says which jobs it needs. Patterns are fnmatch's,
 # where `*` also matches `/`.
 RULES = [
     # Text no build reads.
     (("docs/*", "*.md", "LICENSE", ".github/dependabot.yml", ".gitignore"), ()),
-    # tern-server and its areas: no GPUI, but the harnesses and the bridge run them.
-    (("crates/server/*", "crates/server-*"), ("lint", "server", "macos", "upstream")),
+    # tern-server and its areas: no GPUI, but the smoke run and the harnesses start it.
+    (
+        ("crates/server/*", "crates/server-*"),
+        ("lint", "server", "macos", "bridge", "harnesses"),
+    ),
     # The client's crates.
     (("crates/*",), ("lint", "client", "macos")),
-    # The provider bridge, its packer and upstream's baseline.
+    # The Claude adapter, which the harnesses run from source.
+    (("bridge/*",), ("bridge", "harnesses")),
+    # Its pack and the checks on it.
     (
-        (
-            "bridge/*",
-            "scripts/bundle-bridge.sh",
-            "scripts/check-bridge.sh",
-            "scripts/fetch-upstream.sh",
-            "scripts/run-harnesses.sh",
-            "scripts/smoke-server.mjs",
-            "UPSTREAM_REF",
-        ),
-        ("upstream",),
+        ("scripts/bundle-bridge.sh", "scripts/check-bridge.sh", "scripts/smoke-server.mjs"),
+        ("bridge",),
     ),
+    # The harnesses' runner and upstream's baseline, which they compare with.
+    (("scripts/fetch-upstream.sh", "scripts/run-harnesses.sh", "UPSTREAM_REF"), ("harnesses",)),
     # Harness group definitions are checked by lint and executed by harnesses.
-    (("scripts/harness-groups.py",), ("lint", "upstream")),
+    (("scripts/harness-groups.py",), ("lint", "harnesses")),
     # What lint checks besides the crates, and the scripts' own tests, which lint runs.
     (
         (

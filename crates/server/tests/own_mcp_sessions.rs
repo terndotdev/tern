@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tern_server::bridge;
-use tern_server::own::{self, Own};
+use tern_server::own::Own;
 
 use harness::*;
 
@@ -89,13 +89,13 @@ fn settings(command: &Path) -> Value {
     })
 }
 
-fn bridge_command(node: &Path, checkout: &Path, scratch: &Path, side: &str) -> bridge::Command {
+fn bridge_command(node: &Path, scratch: &Path, side: &str) -> bridge::Command {
     let home = scratch.join(format!("bridge-home-{side}"));
     let tmp = scratch.join(format!("bridge-tmp-{side}"));
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&tmp).unwrap();
     let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
-    let mut command = own::source_bridge(node, checkout)
+    let mut command = source_bridge(node)
         .env("HOME", &home)
         .env("PATH", path)
         .env("TMPDIR", &tmp);
@@ -252,7 +252,7 @@ async fn differential() {
     )
     .unwrap();
     let (first, first_address): (Arc<Own>, String) = start_own(&first_base).await;
-    first.attach_bridge(bridge_command(&node, &checkout, &scratch, "own-first"));
+    first.attach_bridge(bridge_command(&node, &scratch, "own-first"));
     {
         let mut socket = open(&first_address).await;
         let exit = call(&mut socket, 1, "projects.mutate", &create_project(&root)).await;
@@ -271,7 +271,7 @@ async fn differential() {
     )
     .unwrap();
     let (second, second_address): (Arc<Own>, String) = start_own(&second_base).await;
-    second.attach_bridge(bridge_command(&node, &checkout, &scratch, "own-second"));
+    second.attach_bridge(bridge_command(&node, &scratch, "own-second"));
     send(&second_address, 5, &message(2)).await;
     quiet(second.db.path(), 3).await;
 

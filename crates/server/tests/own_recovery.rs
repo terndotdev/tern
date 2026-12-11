@@ -197,7 +197,7 @@ async fn compare(checkout: &Path, node: &Path, scratch: &Path, continues: bool) 
     let started = Instant::now();
     let (own, _): (std::sync::Arc<Own>, String) = start_own(&own_base).await;
     if continues {
-        own.attach_bridge(bridge_command(node, checkout, scratch));
+        own.attach_bridge(bridge_command(node, scratch));
     }
     own.recover(own::turns::recovery::Trigger::Startup).await;
     if continues {
@@ -238,13 +238,13 @@ async fn compare(checkout: &Path, node: &Path, scratch: &Path, continues: bool) 
 
 /// The bridge own mode runs: from source, with the scratch home and only Node and the system
 /// tools on its path, as the scratch upstream runs its providers.
-fn bridge_command(node: &Path, checkout: &Path, scratch: &Path) -> bridge::Command {
+fn bridge_command(node: &Path, scratch: &Path) -> bridge::Command {
     let home = scratch.join("bridge-home");
     let tmp = scratch.join("bridge-tmp");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&tmp).unwrap();
     let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
-    let mut command = own::source_bridge(node, checkout)
+    let mut command = source_bridge(node)
         .env("HOME", &home)
         .env("PATH", path)
         .env("TMPDIR", &tmp);

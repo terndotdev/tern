@@ -2,10 +2,10 @@
 # Builds tern.app in the release folder of cargo's target directory, which
 # follows CARGO_TARGET_DIR or a local .cargo/config.toml. tern-server ships
 # beside tern in Contents/MacOS, where tern starts it in front of the server
-# on this Mac (docs/server.md), and the provider bridge it runs in own mode in
-# Contents/Resources/bridge (scripts/bundle-bridge.sh, which needs an installed
-# upstream checkout at UPSTREAM_REF and Node 26.13.1: TERN_UPSTREAM_DIR and
-# TERN_NODE).
+# on this Mac (docs/server.md), and the Claude adapter it runs in own mode in
+# Contents/Resources/bridge: scripts/bundle-bridge.sh packs it with the Claude
+# Agent SDK, the SDK's license and a NOTICE, and needs Node with npm
+# (TERN_NODE, default: node on PATH).
 # Pass --install to copy it to /Applications. A locally built app carries no
 # quarantine attribute, so it runs without Developer ID signing or notarization.
 set -euo pipefail

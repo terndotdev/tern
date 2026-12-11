@@ -16,8 +16,6 @@ mod support;
 
 use std::path::PathBuf;
 
-use tern_server::own;
-
 use harness::*;
 use support::{pinned_home, prepare_workspace};
 
@@ -71,9 +69,7 @@ async fn differential() {
     let (own, own_address) = start_own_with(&own_base, scratch_tools(&home)).await;
     let tmp = scratch.join("own-tmp");
     std::fs::create_dir_all(&tmp).unwrap();
-    let mut command = own::source_bridge(&node, &checkout)
-        .env("HOME", &home)
-        .env("TMPDIR", &tmp);
+    let mut command = source_bridge(&node).env("HOME", &home).env("TMPDIR", &tmp);
     command.clear_env = true;
     own.attach_bridge(command);
 

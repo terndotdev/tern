@@ -80,7 +80,7 @@ static EN: Text = Text {
             "tern's server on this Mac keeps stopping ({status}). Its log is in ~/Library/Application Support/tern/tern-server.log."
         )
     },
-    own_no_node: "Node isn't installed or is too old. Install Node 24 or later, or choose it under ‘Local server’ in Settings",
+    own_no_node: "Node isn't installed or is too old. Install Node 18.14 or later, or choose it under ‘Local server’ in Settings",
     add_project: "Add project",
     add_project_prompt: "Add",
     folder_up: "Enclosing folder",
@@ -124,7 +124,7 @@ static KO: Text = Text {
             "이 Mac의 tern 서버가 계속 멈춰요({status}). 로그는 ~/Library/Application Support/tern/tern-server.log에 있어요."
         )
     },
-    own_no_node: "Node가 없거나 너무 오래된 버전이에요. Node 24 이상을 설치하거나 설정의 ‘로컬 서버’에서 위치를 선택하세요",
+    own_no_node: "Node가 없거나 너무 오래된 버전이에요. Node 18.14 이상을 설치하거나 설정의 ‘로컬 서버’에서 위치를 선택하세요",
     add_project: "프로젝트 추가",
     add_project_prompt: "추가",
     folder_up: "상위 폴더",

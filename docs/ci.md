@@ -49,12 +49,13 @@ Each job says what it guarantees once it passes.
 - **server**: `tern-server` and its `tern-server-*` crates pass clippy with `-D warnings` and every test on Linux (`cargo nextest`, then the doc tests). They do not use GPUI, so this job needs no system libraries.
 - **client-clippy** and **client-test**: the other crates do the same on Linux, as two jobs side by side, with the system libraries GPUI's Linux backend links against (`scripts/ci-gpui-packages.sh`, which installs them while the cache restores).
 - **macos** (`.github/workflows/macos.yml`, which `ci.yml` calls): the whole workspace passes clippy with `-D warnings` on macOS, which compiles every `cfg(target_os = "macos")` block, and then the crates that have such code (`tern`, `tern-connections`, `tern-devices`, `tern-devices-view`, `tern-notifications-view`, `tern-ui`, `tern-server-files`) pass their tests on macOS, with `TERN_KEYCHAIN=off`. It does not run on pushes to `main` ([When jobs run](#when-jobs-run)).
-- **upstream**, against upstream at `UPSTREAM_REF` installed with Node 26.13.1 and pnpm 12.14.0:
-	- the provider bridge type checks with upstream's checker and compiler options (`scripts/check-bridge.sh`);
-	- the bridge packs, and every module its chunks name beside themselves is in the pack (`scripts/bundle-bridge.sh`, which runs `bridge/scripts/check-pack.mjs`);
-	- `tern-server --own` starts on a scratch base folder with the packed bridge, takes the app's session, the bridge starts and passes the handshake, and the provider registry answers `server.refreshProviders` (`scripts/smoke-server.mjs`).
-- **harnesses**: the differential harnesses in `crates/server/tests` (the `#[ignore]` tests that start a scratch upstream server) find no difference between own mode and upstream (`scripts/run-harnesses.sh`). They run across ten named domain groups on Linux runners (`scripts/harness-groups.py`), two tests at a time on each; each runner builds only the test targets of its group, in the background while it restores upstream. See [Harnesses](#harnesses).
-- **bundle** (`.github/workflows/release-bundle.yml`, on `v*` release tags only): `scripts/bundle-macos.sh` builds `tern.app` in release, as it ships, and the `tern-server` and bridge inside it start and answer (`scripts/smoke-server.mjs`).
+- **bridge**: tern's Claude adapter (`bridge/`), with Node 26.13.1, its pinned packages and no upstream:
+	- it type checks with its pinned TypeScript and its tests pass (`scripts/check-bridge.sh`, which installs with `npm ci --omit=optional`);
+	- it packs with exactly the files it should, and the pack answers `initialize` with the pinned SDK version and exits on `shutdown` (`scripts/bundle-bridge.sh`, which runs `bridge/scripts/check-pack.mjs`);
+	- `tern-server --own` starts on a scratch base folder with the pack, takes the app's session, and the provider registry answers `server.refreshProviders` with Claude checked through the adapter, against the adapter tests' fake Claude Code (`scripts/smoke-server.mjs`);
+	- the pack answers its handshake again on Node 18.14.0, the SDK's floor and tern's.
+- **harnesses**: the differential harnesses in `crates/server/tests` (the `#[ignore]` tests that start a scratch upstream server) find no difference between own mode and upstream (`scripts/run-harnesses.sh`). Own mode runs the Claude adapter from source, so each runner installs its packages in `bridge/`. They run across ten named domain groups on Linux runners (`scripts/harness-groups.py`), two tests at a time on each; each runner builds only the test targets of its group, in the background while it restores upstream. See [Harnesses](#harnesses).
+- **bundle** (`.github/workflows/release-bundle.yml`, on `v*` release tags only): `scripts/bundle-macos.sh` builds `tern.app` in release, as it ships, and the `tern-server` and Claude adapter inside it start and answer (`scripts/smoke-server.mjs`).
 - **check**: the required status above.
 
 All Rust jobs build with `--locked`, and clippy runs with `-D warnings`.
@@ -66,10 +67,12 @@ A push to `main` runs every job in `ci.yml` but **macos**: the merge queue alrea
 | The change touches | Jobs |
 | --- | --- |
 | `docs/`, Markdown files, `LICENSE`, `scripts/bundle-macos.sh` | none; `check` passes at once |
-| `crates/server`, `crates/server-*` | lint, server, macos, upstream, harnesses |
+| `crates/server`, `crates/server-*` | lint, server, macos, bridge, harnesses |
 | any other crate | lint, client-clippy, client-test, macos |
-| `bridge/`, `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/fetch-upstream.sh`, `scripts/run-harnesses.sh`, `scripts/smoke-server.mjs`, `UPSTREAM_REF` | upstream, harnesses |
-| `scripts/harness-groups.py` | lint, upstream, harnesses |
+| `bridge/` | bridge, harnesses |
+| `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | bridge |
+| `scripts/fetch-upstream.sh`, `scripts/run-harnesses.sh`, `UPSTREAM_REF` | harnesses |
+| `scripts/harness-groups.py` | lint, harnesses |
 | `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/layers-allowed.txt`, `scripts/test_*.py` | lint |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-gpui-packages.sh` | every job |
 | anything else | every job |
@@ -125,7 +128,7 @@ Locally, `./scripts/run-harnesses.sh --list-groups` shows the groups and estimat
 A pull request's CI is the wall clock from its push to `check` passing. Jobs that do not depend on each other run on their own runners, so a change waits for its slowest job, not for the sum. A change to tern-server waits about two and a half minutes, for the harnesses: a harness runner restores Rust's cache (about 15 s) and upstream (about 35 s, while its tests build), then runs its share, which the longest harnesses (about 75 s each) set; the other jobs are done within two minutes.
 
 - Rust jobs restore a cache only `main` saves (`Swatinem/rust-cache`): each is hundreds of megabytes and the repository keeps 10 GB, so caches pull requests saved would push `main`'s out. Pushes to `main` do not run **macos**, so `macos.yml` saves its cache from its daily run on `main`; after a change to it, or to the dependencies, run it on `main` by hand (**Run workflow**) so pull requests restore a fresh cache.
-- The upstream checkout, installed, is cached by `UPSTREAM_REF` and saved by `main` too.
+- The upstream checkout, installed, is cached by `UPSTREAM_REF` and saved by `main` too, by the `turns & sessions` harness runner.
 - Tests run with `cargo nextest`, which runs test binaries side by side.
 - Clippy and the tests of the client run as separate jobs, and the harnesses across ten named domain groups, so no job waits for another's build. Each harness runner builds only the test targets of its group, while it restores upstream, and runs its group longest first, two at a time. `scripts/harness-groups.py` holds the group assignments and CI durations (`TAKES`); update it when a harness is added or grows so no group becomes a bottleneck.
 - macOS runs clippy and its tests in one job. GitHub's macOS runners are scarce: when they run short, a job waits about 15 minutes and is cancelled without starting ("The job was not acquired by Runner of type hosted even after multiple attempts"), and a run that needs two of them fails when either never comes. One job also keeps the merge queue's five entries within the five macOS jobs GitHub's Free plan runs at once for the organization, where two each would leave half of them waiting.

@@ -3,7 +3,6 @@
 use super::*;
 
 pub(super) async fn run() {
-    let checkout = PathBuf::from(std::env::var_os("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
     let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
     let scratch = scratch_dir();
     let workspace = scratch.join("workspace");
@@ -104,7 +103,7 @@ pub(super) async fn run() {
     fs::write(&file, transcript.to_string()).unwrap();
     let replay = Replay::setup_with(&scratch, "own", &node, &workspace, file.to_str().unwrap());
     let (own, address) = start_own_with(&replay.base, scratch_tools(&home)).await;
-    let mut command = own::source_bridge(&node, &checkout)
+    let mut command = source_bridge(&node)
         .env("HOME", &home)
         .env(
             "PATH",

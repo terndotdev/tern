@@ -8,6 +8,8 @@
 //!   instance still carrying `config.adapter: "bridge"`, the setting that once kept it on the
 //!   bridge's adapter, which own mode now ignores.
 //!
+//! Own mode runs the adapter from source, after `npm ci --omit=optional` in `bridge/`:
+//!
 //! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> TERN_HARNESS_DIR=<empty dir> \
 //!   cargo test -p tern-server --test own_claude -- --ignored --nocapture
 
@@ -20,7 +22,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use tern_server::own;
 use tern_server_claude::pipe::node::NodePipe;
 use tern_server_claude::pipe::{
     CallbackAnswer, CallbackError, Callbacks, ClaudeSdk, Control, QueryCallbacks, QueryEvent,
@@ -80,12 +81,11 @@ fn options(node: &Path, scratch: &Path) -> Map<String, Value> {
 }
 
 #[tokio::test]
-#[ignore = "needs Node and an installed upstream checkout"]
+#[ignore = "needs Node and the Claude adapter's packages in bridge/"]
 async fn node_pipe() {
     let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
-    let upstream = PathBuf::from(std::env::var_os("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
     let scratch = scratch_dir();
-    let mut command = own::source_bridge(&node, &upstream).arg("claude-adapter");
+    let mut command = source_bridge(&node).arg("claude-adapter");
     command.env.push(("HOME".into(), scratch.clone().into()));
     let pipe = NodePipe::spawn(command);
 
@@ -273,7 +273,7 @@ async fn compare(leftover: bool) {
     let bridge_home = scratch.join("bridge-home");
     fs::create_dir(&bridge_home).unwrap();
     let (own, own_address) = start_own_with(&own_base, scratch_tools(&bridge_home)).await;
-    let mut command = own::source_bridge(&node, &checkout)
+    let mut command = source_bridge(&node)
         .env("HOME", &bridge_home)
         .env("PATH", path)
         .env("TMPDIR", &scratch)

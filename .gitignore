@@ -1,3 +1,5 @@
 /target
 /upstream
 .DS_Store
+/bridge/node_modules
+/bridge/dist

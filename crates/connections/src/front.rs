@@ -283,8 +283,8 @@ pub struct Own {
     /// The Node that runs the provider bridge.
     pub node: PathBuf,
     /// The packed bridge ([`bridge_beside`]); `None` leaves it to
-    /// `tern-server`, which in development runs the bridge's source when
-    /// `TERN_UPSTREAM_DIR` is set.
+    /// `tern-server`, which in development runs the Claude adapter's source
+    /// when its packages are installed in `bridge/`.
     pub bridge: Option<PathBuf>,
 }
 
