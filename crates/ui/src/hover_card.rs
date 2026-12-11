@@ -63,14 +63,18 @@ fn hover_state<'a>(window: &Window, cx: &'a mut App) -> &'a mut HoverState {
         .or_default()
 }
 
-/// Listens for the pointer leaving the window. Add once at the window root.
-pub fn window_exit_listener() -> impl IntoElement {
+/// Dismisses hover cards and calls `on_exit` when the pointer leaves the
+/// window. Add once at the window root.
+pub fn window_exit_listener(
+    on_exit: impl Fn(&MouseExitEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        |_, (), window, _| {
-            window.on_mouse_event(|_: &MouseExitEvent, phase, window, cx| {
+        move |_, (), window, _| {
+            window.on_mouse_event(move |event: &MouseExitEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     dismiss_window(window, cx);
+                    on_exit(event, window, cx);
                 }
             });
         },

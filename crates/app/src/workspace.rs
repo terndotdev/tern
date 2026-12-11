@@ -254,6 +254,7 @@ pub struct Workspace {
     /// Whether the thread panel is open, pinned beside the conversation or
     /// as a popover under the top bar's button.
     thread_panel_open: bool,
+    thread_panel_hover: thread_panel::PanelHover,
     previous_agents: thread_panel::PreviousAgents,
     /// Where the conversation and the pinned card beside it were last laid
     /// out, in window coordinates, to tell whether the card fits.
@@ -512,6 +513,7 @@ impl Workspace {
                 // A drag whose release went to another window ends here.
                 this.end_player_drag(cx);
                 tern_ui::hover_card::dismiss_window(window, cx);
+                this.schedule_thread_popover_dismissal(window, cx);
             }
             if this.window_active {
                 // Back in tern, the user sees for themselves, and may have
@@ -563,6 +565,7 @@ impl Workspace {
             sidebar_hidden: false,
             providers_refreshing: false,
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
+            thread_panel_hover: thread_panel::PanelHover::new(cx),
             previous_agents: Default::default(),
             thread_panel_area: std::rc::Rc::default(),
             settings: None,
@@ -1375,7 +1378,9 @@ impl Render for Workspace {
         v_flex()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
-            .child(tern_ui::hover_card::window_exit_listener())
+            .child(tern_ui::hover_card::window_exit_listener(cx.listener(
+                |this, _, window, cx| this.schedule_thread_popover_dismissal(window, cx),
+            )))
             .child(self.presence.pointer_listener())
             .on_action(cx.listener(|this, _: &NewThread, _, cx| this.new_thread_here(cx)))
             .on_action(cx.listener(|this, _: &file_panel::CopyFilePath, _, cx| {

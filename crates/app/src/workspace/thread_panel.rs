@@ -4,6 +4,10 @@
 //! conversation, in the conversation's top right corner, where there is
 //! room for both. Its sections fold to one line that sums them up.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
 use gpui_kit::component::popover::Popover;
 use tern_git::branches;
 use tern_protocol::thread::PlanStepStatus;
@@ -13,6 +17,8 @@ use super::*;
 use crate::thread_sections::Section;
 
 mod agents;
+#[cfg(test)]
+mod tests;
 pub(super) use agents::PreviousAgents;
 
 /// How wide the card is, a little wider than upstream's 280px.
@@ -24,6 +30,49 @@ const GAP: f32 = 12.;
 const MIN_CHAT_WIDTH: f32 = 480.;
 /// The height of a row, upstream's `h-8`.
 const ROW: f32 = 32.;
+/// Time to move between the title bar button and its card.
+const CLOSE_GRACE: Duration = Duration::from_millis(100);
+
+pub(super) struct PanelHover {
+    focus: FocusHandle,
+    timer: Option<Task<()>>,
+    guard_blur: Option<Subscription>,
+}
+
+impl PanelHover {
+    pub(super) fn new(cx: &mut App) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            timer: None,
+            guard_blur: None,
+        }
+    }
+
+    fn cancel(&mut self) {
+        self.timer = None;
+        self.guard_blur = None;
+    }
+
+    fn focused_guard(
+        panel: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<FocusHandle> {
+        let focused = window.focused(cx)?;
+        if !panel.contains(&focused, window) {
+            return None;
+        }
+        // The panel's dropdowns and context menus use GPUI Kit's PopupMenu.
+        // Ordinary buttons can take focus too, so only menus and text inputs
+        // inside this card protect it from automatic dismissal.
+        (window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains("PopupMenu"))
+            || window.focused_input(cx).is_some())
+        .then_some(focused)
+    }
+}
 
 impl Workspace {
     /// Whether the screen shows a thread, or a new one, that the panel can
@@ -71,6 +120,7 @@ impl Workspace {
     }
 
     fn set_thread_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.thread_panel_hover.cancel();
         if open && !self.thread_panel_open {
             self.limits_shown(cx);
         }
@@ -87,9 +137,80 @@ impl Workspace {
     }
 
     fn set_thread_panel_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
+        self.thread_panel_hover.cancel();
         prefs::set_thread_panel_pinned(pinned, cx);
         self.thread_panel_open = true;
         cx.notify();
+    }
+
+    fn thread_popover_is_transient(&self, cx: &App) -> bool {
+        self.thread_panel_shows() && !prefs::get(cx).thread_panel_pinned
+    }
+
+    pub(super) fn schedule_thread_popover_dismissal(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hover = &self.thread_panel_hover;
+        if hover.timer.is_some()
+            || hover.guard_blur.is_some()
+            || !self.thread_popover_is_transient(cx)
+        {
+            return;
+        }
+
+        self.thread_panel_hover.timer = Some(cx.spawn_in(window, async |workspace, cx| {
+            cx.background_executor().timer(CLOSE_GRACE).await;
+            let _ = workspace.update_in(cx, |this, window, cx| {
+                this.thread_panel_hover.timer = None;
+                if !this.thread_popover_is_transient(cx) {
+                    return;
+                }
+                if let Some(guard) =
+                    PanelHover::focused_guard(&this.thread_panel_hover.focus, window, cx)
+                {
+                    this.thread_panel_hover.guard_blur =
+                        Some(cx.on_focus_out(&guard, window, |this, _, window, cx| {
+                            this.thread_panel_hover.guard_blur = None;
+                            this.schedule_thread_popover_dismissal(window, cx);
+                        }));
+                } else {
+                    this.set_thread_panel_open(false, cx);
+                }
+            });
+        }));
+    }
+
+    fn thread_popover_pointer_listener(
+        &self,
+        trigger: Rc<Cell<Bounds<Pixels>>>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        // Use actual pointer events. A redraw after window exit can still see
+        // the last pointer coordinates on the card.
+        let on_move = cx.listener(move |this, inside: &bool, window, cx| {
+            if *inside {
+                this.thread_panel_hover.cancel();
+            } else {
+                this.schedule_thread_popover_dismissal(window, cx);
+            }
+        });
+        canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && window.is_window_active() {
+                        let inside = bounds.contains(&event.position)
+                            || trigger.get().contains(&event.position);
+                        on_move(&inside, window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
     }
 
     /// The top bar's button, upstream's `PanelLayoutControls` toggle. While
@@ -113,19 +234,49 @@ impl Workspace {
         }
         let workspace = cx.weak_entity();
         let changed = workspace.clone();
-        Popover::new("thread-panel")
-            .anchor(Anchor::TopRight)
-            .open(self.thread_popover_open(cx))
-            .on_open_change(move |open, _, cx| {
-                let _ = changed.update(cx, |this, cx| this.set_thread_panel_open(*open, cx));
-            })
-            .trigger(button)
-            .p_0()
-            .rounded(px(look::RADIUS_XL))
-            .content(move |_, window, cx| {
-                workspace
-                    .update(cx, |this, cx| this.render_thread_card(true, window, cx))
-                    .unwrap_or_else(|_| div().into_any_element())
+        let transient = self.thread_popover_is_transient(cx);
+        let trigger_bounds = Rc::new(Cell::new(Bounds::default()));
+        let measure_trigger = trigger_bounds.clone();
+        let popover =
+            Popover::new("thread-panel")
+                .anchor(Anchor::TopRight)
+                .open(self.thread_popover_open(cx))
+                .on_open_change(move |open, _, cx| {
+                    let _ = changed.update(cx, |this, cx| this.set_thread_panel_open(*open, cx));
+                })
+                .trigger(button)
+                .track_focus(&self.thread_panel_hover.focus)
+                .p_0()
+                .rounded(px(look::RADIUS_XL))
+                .content(move |_, window, cx| {
+                    workspace
+                        .update(cx, |this, cx| {
+                            div()
+                                .relative()
+                                .track_focus(&this.thread_panel_hover.focus)
+                                .child(this.render_thread_card(true, window, cx))
+                                .when(transient, |card| {
+                                    card.child(this.thread_popover_pointer_listener(
+                                        trigger_bounds.clone(),
+                                        cx,
+                                    ))
+                                })
+                        })
+                        .unwrap_or_else(|_| div())
+                });
+        div()
+            .relative()
+            .child(popover)
+            .when(transient, |trigger| {
+                trigger.child(
+                    canvas(
+                        move |bounds, _, _| measure_trigger.set(bounds),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                )
             })
             .into_any_element()
     }
