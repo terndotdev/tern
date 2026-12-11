@@ -23,6 +23,8 @@ use tern_connections_view::presence::Watcher;
 use tern_connections_view::text::t as servers_text;
 use tern_conversation::file_links::LinkItem;
 use tern_conversation::file_links::{self, OpenWith};
+use tern_conversation::thread_links::{self, ThreadLink};
+use tern_conversation_view::text::t as conversation_text;
 use tern_core::outgoing::Outgoing;
 use tern_core::shell::Shelves;
 use tern_core::{Endpoint, Shell, command, is_settled};
@@ -1147,9 +1149,14 @@ impl Workspace {
         tern_core::menus::thread_folder(thread, &self.shell().projects).map(str::to_owned)
     }
 
-    /// Opens a link from the conversation: a web page in the browser, a file
-    /// where the user chose to open files.
+    /// Opens a link from the conversation: a thread an agent linked to in
+    /// tern, a web page in the browser, a file where the user chose to open
+    /// files.
     pub fn open_link(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(link) = thread_links::parse(href) {
+            self.open_thread_link(link, window, cx);
+            return;
+        }
         let folder = self.thread_folder();
         let Some(link) = file_links::parse(href, folder.as_deref()) else {
             cx.open_url(href);
@@ -1162,6 +1169,53 @@ impl Workspace {
             OpenWith::Finder => cx.reveal_path(path),
             OpenWith::Browser => file_panel::open_in_browser(path),
         }
+    }
+
+    /// Opens the thread a link names, on its server, or says it could not
+    /// find it. A link that names a machine opens the thread on the server
+    /// that runs there. When no server tern follows names that machine, or
+    /// the link names none, the thread is looked for on the active server
+    /// first, then on the others, since a thread's id names it on any of them.
+    pub(super) fn open_thread_link(
+        &mut self,
+        link: ThreadLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lists = |server: &Server| server.shell.threads.iter().any(|row| row.id == link.thread);
+        let on_machine = link.environment.as_deref().and_then(|environment| {
+            self.servers.iter().find(|(_, server)| {
+                server
+                    .config
+                    .as_ref()
+                    .and_then(|config| config.environment.as_ref())
+                    .is_some_and(|named| named.environment_id == environment)
+            })
+        });
+        let server = match on_machine {
+            Some((key, server)) => lists(server).then(|| key.clone()),
+            None => self
+                .servers
+                .active_key()
+                .filter(|key| self.servers.get(key).is_some_and(lists))
+                .or_else(|| {
+                    self.servers
+                        .iter()
+                        .find(|(_, server)| lists(server))
+                        .map(|(key, _)| key)
+                })
+                .cloned(),
+        };
+        let Some(server) = server else {
+            self.error = Some(conversation_text(cx).thread_link_not_found.into());
+            cx.notify();
+            return;
+        };
+        // The settings and the archive make way for it.
+        self.settings = None;
+        self.focus_before_settings = None;
+        self.focus_handle.focus(window, cx);
+        self.select_on(ServerThread::new(server, link.thread), cx);
     }
 
     /// Where the user is as it bears on a thread of a server, the active one

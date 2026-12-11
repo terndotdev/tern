@@ -12,6 +12,7 @@ use tern_protocol::thread::{
     UserMessageInputIntent,
 };
 
+use crate::own_tools;
 use crate::thread::{Author, Message, SentAttachment};
 use crate::tool_output::{self, ToolInput};
 use crate::user_message::{self, SteerMark};
@@ -561,10 +562,14 @@ fn work<'a>(
                 .as_deref()
                 .map(str::trim)
                 .filter(|name| !name.is_empty());
+            // tern's own tool reads as what it did, whatever the agent
+            // titled it, since some title it with the server's name.
+            let own = name.and_then(own_tools::tool);
             let label = match (
                 skill_invocation(name, input.as_ref()),
                 name.and_then(crate::mcp::tool),
             ) {
+                _ if own.is_some() => own_tools::label(own.unwrap_or_default(), korean),
                 (Some((skill, _)), _) if korean => format!("스킬: {skill}"),
                 (Some((skill, _)), _) => format!("Skill: {skill}"),
                 (None, Some(mcp)) => named(mcp.tool.to_owned()),
@@ -686,6 +691,10 @@ fn work<'a>(
     let server = match &item.content {
         TurnItemContent::DynamicTool {
             tool_name: Some(name),
+            ..
+        } if own_tools::tool(name).is_some() => Some(own_tools::SERVER),
+        TurnItemContent::DynamicTool {
+            tool_name: Some(name),
             input,
             ..
         } if title.is_none() && skill_invocation(Some(name), input.as_ref()).is_none() => {
@@ -790,7 +799,7 @@ fn action(item: &TurnItem) -> Action {
             if viewed_image_path.is_some() {
                 return Action::Read;
             }
-            if crate::mcp::tool(name).is_some() {
+            if crate::mcp::tool(name).is_some() || own_tools::tool(name).is_some() {
                 return Action::Mcp;
             }
             if skill_invocation(Some(name), input.as_ref()).is_some() {
@@ -1530,6 +1539,37 @@ mod tests {
         let rows = [titled];
         let work = only_work(&rows);
         assert_eq!((work.label.as_str(), work.server), ("Search Notion", None));
+    }
+
+    #[test]
+    fn terns_own_tool_reads_as_what_it_did_beside_terns_name() {
+        // Claude's name, and the name ACP agents give it with the server
+        // titled after it.
+        let mut acp = tool_call(
+            "t3-code.t3_thread_launch",
+            serde_json::json!({ "title": "Fix the build" }),
+            None,
+        );
+        acp.item.title = Some("t3-code.t3_thread_launch".into());
+        for row in [
+            tool_call(
+                "mcp__t3-code__t3_thread_launch",
+                serde_json::json!({ "title": "Fix the build" }),
+                None,
+            ),
+            acp,
+        ] {
+            let rows = [row];
+            let work = only_work(&rows);
+            assert_eq!(work.label, "Launched a project thread");
+            assert_eq!(work.server, Some("tern"));
+            assert_eq!(work.action, Action::Mcp);
+            let fetched = HashMap::new();
+            let Entry::Work(work) = &entries(&rows, &fetched, None, Locale::Korean)[0] else {
+                panic!("expected work");
+            };
+            assert_eq!(work[0].label, "프로젝트 스레드 시작함");
+        }
     }
 
     #[test]
