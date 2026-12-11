@@ -13,6 +13,19 @@ pub mod vt;
 
 use serde_json::Value;
 
+/// What a failed turn reports when no message is available.
+pub const MISSING_TURN_FAILURE_MESSAGE: &str = "The turn failed without an error message.";
+
+/// A failed turn's wire diagnostic when no details were recorded.
+pub fn unknown_turn_failure() -> Value {
+    serde_json::json!({
+        "class": "unknown",
+        "message": MISSING_TURN_FAILURE_MESSAGE,
+        "code": null,
+        "retryable": null,
+    })
+}
+
 /// How `orchestration.dispatchCommand` ends.
 #[derive(Debug)]
 pub enum Answer {

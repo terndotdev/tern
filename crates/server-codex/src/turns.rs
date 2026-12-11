@@ -7,6 +7,9 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tern_server_provider::event::TurnTerminal;
+use tern_server_provider::failure::{
+    ProviderFailureInput, make_provider_failure, terminal_failure,
+};
 use tern_server_provider::{ProviderEvent, ids};
 
 use crate::Event;
@@ -229,12 +232,18 @@ impl Turn {
                         .error
                         .as_ref()
                         .and_then(|error| error["message"].as_str())
-                        .filter(|message| !message.trim().is_empty())
-                        .unwrap_or("Codex turn failed.");
-                    map(json!({
-                        "class": "provider_error", "code": null, "retryable": null,
-                        "message": message,
-                    }))
+                        .filter(|message| !message.trim().is_empty());
+                    let failure = message.map_or_else(
+                        || terminal_failure(&Value::Null).into_owned(),
+                        |message| {
+                            make_provider_failure(&ProviderFailureInput {
+                                class: Some("provider_error"),
+                                message: Some(message),
+                                ..ProviderFailureInput::default()
+                            })
+                        },
+                    );
+                    map(failure)
                 }),
                 failure_item_ordinal: None,
                 failure_item_id: None,
