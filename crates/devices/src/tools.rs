@@ -5,9 +5,12 @@
 //! and `useDeviceControls.ts`.
 
 use tern_protocol::device::{
-    DeviceColorFilter, DeviceDetail, DeviceOrientation, DevicePermission, DevicePlatform,
-    DeviceSettings, DeviceTextSize, DeviceToggle,
+    DeviceAction, DeviceColorFilter, DeviceDetail, DeviceError, DeviceOrientation,
+    DevicePermission, DevicePlatform, DeviceSettings, DeviceTextSize, DeviceToggle,
+    OperationFailure,
 };
+
+use crate::server::DeviceCallError;
 
 /// The text sizes the panel offers, in its order.
 pub const TEXT_SIZES: [DeviceTextSize; 4] = [
@@ -173,6 +176,73 @@ pub fn foreground_after_terminate(
     match hub {
         Some(Some(app)) if app == terminated => Some(None),
         hub => hub,
+    }
+}
+
+/// Relaunch of the app in front: the device terminates it, then launches
+/// it again, so that it starts anew rather than only coming to the front.
+/// The app is taken when Relaunch starts, before Terminate clears the app
+/// in front.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Relaunch {
+    app: String,
+    terminated: bool,
+}
+
+impl Relaunch {
+    pub fn new(app: impl Into<String>) -> Self {
+        Self {
+            app: app.into(),
+            terminated: false,
+        }
+    }
+
+    /// The first step: terminating the app.
+    pub fn terminate(&self) -> DeviceAction {
+        DeviceAction::TerminateApp {
+            app_id: self.app.clone(),
+        }
+    }
+
+    /// Takes the device's answer to Terminate, and gives the launch that
+    /// follows, or `None` when Relaunch ends there with Terminate's error.
+    ///
+    /// A Terminate whose command ran and failed still goes on: a simulator
+    /// refuses to terminate an app that is no longer running, which the
+    /// launch then starts. Any other failure, such as a host or device that
+    /// is gone, would fail the launch the same way.
+    pub fn after_terminate(
+        &mut self,
+        answer: Result<(), &DeviceCallError>,
+    ) -> Option<DeviceAction> {
+        self.terminated = answer.is_ok();
+        let goes_on = match answer {
+            Ok(()) => true,
+            Err(DeviceCallError::Device(DeviceError::DeviceOperationError { reason, .. })) => {
+                *reason == OperationFailure::CommandFailed
+            }
+            Err(_) => false,
+        };
+        goes_on.then(|| DeviceAction::LaunchApp {
+            app_id: self.app.clone(),
+        })
+    }
+
+    /// The hub's word on the app in front once Relaunch ended, `launched`
+    /// or not. The word stands while Relaunch runs, as the app comes back
+    /// to the front, and once it launched or was never terminated. Only an
+    /// app the device terminated and then could not launch has left the
+    /// front, as after Terminate.
+    pub fn foreground_after(
+        &self,
+        hub: Option<Option<String>>,
+        launched: bool,
+    ) -> Option<Option<String>> {
+        if self.terminated && !launched {
+            foreground_after_terminate(hub, &self.app)
+        } else {
+            hub
+        }
     }
 }
 
@@ -458,6 +528,96 @@ mod tests {
             foreground_after_terminate(Some(None), "com.apple.Preferences"),
             Some(None)
         );
+    }
+
+    fn command_failed() -> DeviceCallError {
+        DeviceCallError::Device(DeviceError::DeviceOperationError {
+            operation: "terminate".to_owned(),
+            reason: OperationFailure::CommandFailed,
+            exit_code: Some(149),
+        })
+    }
+
+    #[test]
+    fn relaunch_terminates_then_launches_the_same_app() {
+        let mut relaunch = Relaunch::new("com.apple.Preferences");
+        assert_eq!(
+            relaunch.terminate(),
+            DeviceAction::TerminateApp {
+                app_id: "com.apple.Preferences".to_owned()
+            }
+        );
+        assert_eq!(
+            relaunch.after_terminate(Ok(())),
+            Some(DeviceAction::LaunchApp {
+                app_id: "com.apple.Preferences".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn relaunch_launches_an_app_that_was_no_longer_running() {
+        // A simulator's terminate fails for an app that is not running;
+        // the launch starts it all the same.
+        let mut relaunch = Relaunch::new("com.example.app");
+        assert_eq!(
+            relaunch.after_terminate(Err(&command_failed())),
+            Some(DeviceAction::LaunchApp {
+                app_id: "com.example.app".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn relaunch_ends_when_terminate_could_not_reach_the_device() {
+        for error in [
+            DeviceCallError::Device(DeviceError::DeviceNotFoundError {
+                device_id: "sim".to_owned(),
+            }),
+            DeviceCallError::Device(DeviceError::DeviceHostUnavailableError {
+                host_id: "mac".to_owned(),
+                host_label: None,
+                reason: "offline".to_owned(),
+            }),
+            DeviceCallError::Device(DeviceError::DeviceOperationError {
+                operation: "terminate".to_owned(),
+                reason: OperationFailure::RequestFailed,
+                exit_code: None,
+            }),
+            DeviceCallError::Other("The connection closed.".to_owned()),
+        ] {
+            let mut relaunch = Relaunch::new("com.example.app");
+            assert_eq!(relaunch.after_terminate(Err(&error)), None, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn relaunch_keeps_the_app_in_front_unless_it_only_terminated() {
+        let app = "com.apple.Preferences";
+        let hub = Some(Some(app.to_owned()));
+
+        // Terminated and launched again: the app is still in front, where
+        // Terminate alone would have cleared it.
+        let mut relaunch = Relaunch::new(app);
+        relaunch.after_terminate(Ok(()));
+        assert_eq!(relaunch.foreground_after(hub.clone(), true), hub);
+
+        // Terminated, then the launch failed: the app has left the front.
+        assert_eq!(relaunch.foreground_after(hub.clone(), false), Some(None));
+
+        // Never terminated: the app may still run, so the word stands.
+        let mut relaunch = Relaunch::new(app);
+        relaunch.after_terminate(Err(&command_failed()));
+        assert_eq!(relaunch.foreground_after(hub.clone(), false), hub);
+        let mut relaunch = Relaunch::new(app);
+        relaunch.after_terminate(Err(&DeviceCallError::Other("closed".to_owned())));
+        assert_eq!(relaunch.foreground_after(hub.clone(), false), hub);
+
+        // Home went to the home screen meanwhile; the launch brings the app
+        // back, which the hub then tells.
+        let mut relaunch = Relaunch::new(app);
+        relaunch.after_terminate(Ok(()));
+        assert_eq!(relaunch.foreground_after(Some(None), true), Some(None));
     }
 
     #[test]

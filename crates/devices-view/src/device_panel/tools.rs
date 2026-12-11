@@ -16,7 +16,7 @@ use gpui_kit::*;
 use tern_devices::hub::{EventLogEntry, FOREGROUND_SETTLE, append_event_log};
 use tern_devices::server as device_server;
 use tern_devices::tools::{
-    COLOR_FILTERS, City, DEFAULT_PERMISSION, ORIENTATIONS, TEXT_SIZES, Tools, ToolsInput,
+    COLOR_FILTERS, City, DEFAULT_PERMISSION, ORIENTATIONS, Relaunch, TEXT_SIZES, Tools, ToolsInput,
     coordinate_text, foreground_after_home, foreground_after_terminate, foreground_app,
     parse_location, permission_app, submitted,
 };
@@ -224,6 +224,71 @@ impl DevicePanel {
                 cx.notify();
             }
         });
+    }
+
+    /// Relaunches `app_id`: the device terminates it, then launches it
+    /// again, as one action that keeps the tools waiting until both ended.
+    /// The app stays in front meanwhile, unlike after Terminate alone, so
+    /// Relaunch keeps showing; [`Relaunch`] says when it left.
+    fn relaunch(&mut self, app_id: String, cx: &mut Context<Self>) {
+        let mut relaunch = Relaunch::new(app_id);
+        let Some(terminated) = self.start_action(relaunch.terminate(), cx) else {
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let terminated = terminated.await;
+            let Ok(launched) = this.update(cx, |this, cx| {
+                let launch = relaunch.after_terminate(terminated.as_ref().map(|_| ()));
+                let launch = match launch {
+                    Some(launch) => {
+                        // Terminate's failure, if any, gives way to the
+                        // launch's answer, unless the launch cannot go.
+                        this.pending = false;
+                        let failed = match terminated {
+                            Ok(detail) => {
+                                this.detail = Some(detail);
+                                None
+                            }
+                            Err(error) => Some(error),
+                        };
+                        let launch = this.start_action(launch, cx);
+                        if launch.is_none() {
+                            if let Some(error) = failed {
+                                this.settings_error = Some(this.call_error(&error, cx));
+                            }
+                            cx.notify();
+                        }
+                        launch
+                    }
+                    None => {
+                        this.finish_action(terminated, cx);
+                        None
+                    }
+                };
+                if launch.is_none() {
+                    this.relaunch_ended(&relaunch, false, cx);
+                }
+                launch
+            }) else {
+                return;
+            };
+            let Some(launched) = launched else {
+                return;
+            };
+            let launched = launched.await;
+            let _ = this.update(cx, |this, cx| {
+                let launched = this.finish_action(launched, cx);
+                this.relaunch_ended(&relaunch, launched, cx);
+            });
+        });
+        self.keep(task);
+    }
+
+    fn relaunch_ended(&mut self, relaunch: &Relaunch, launched: bool, cx: &mut Context<Self>) {
+        if let Some(tools) = &mut self.tools {
+            tools.hub_foreground = relaunch.foreground_after(tools.hub_foreground.take(), launched);
+            cx.notify();
+        }
     }
 
     fn tools_rules(&self) -> Tools {
@@ -813,16 +878,9 @@ impl DevicePanel {
                         ),
                     )
                     .child(
-                        small_button("device-relaunch", s.relaunch, enabled).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.act(
-                                    DeviceAction::LaunchApp {
-                                        app_id: relaunch.clone(),
-                                    },
-                                    cx,
-                                )
-                            },
-                        )),
+                        small_button("device-relaunch", s.relaunch, enabled).on_click(
+                            cx.listener(move |this, _, _, cx| this.relaunch(relaunch.clone(), cx)),
+                        ),
                     ),
             );
         }
