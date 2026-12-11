@@ -53,6 +53,66 @@ pub fn is_picture(path: &str) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
 }
 
+/// Whether the file at `path` is markdown the panel can show rendered, as
+/// upstream's `isMarkdownPreviewFile` decides.
+pub fn is_markdown(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            ["md", "mdx", "markdown", "mdown", "mkd"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+}
+
+/// `markdown` with a leading YAML front matter block blanked, as upstream's
+/// `maskMarkdownFrontmatter`, so the preview skips it instead of drawing a
+/// rule and a heading. Its characters become spaces and its line breaks
+/// stay.
+pub fn mask_front_matter(markdown: &str) -> String {
+    let body = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+    let skipped = markdown.len() - body.len();
+    let Some(end) = front_matter_end(body) else {
+        return markdown.to_owned();
+    };
+    let (block, rest) = markdown.split_at(skipped + end);
+    let blanked: String = block
+        .chars()
+        .map(|character| match character {
+            '\r' | '\n' => character,
+            _ => ' ',
+        })
+        .collect();
+    blanked + rest
+}
+
+/// Where a front matter block at the start of `text` ends: an opening
+/// `---` line, then a `---` or `...` line, each with only spaces or tabs
+/// after it.
+fn front_matter_end(text: &str) -> Option<usize> {
+    let mut lines = text.split_inclusive('\n');
+    let first = lines.next()?;
+    if !first.ends_with('\n')
+        || first
+            .trim_end_matches(['\r', '\n'])
+            .trim_end_matches([' ', '\t'])
+            != "---"
+    {
+        return None;
+    }
+    let mut at = first.len();
+    for line in lines {
+        let content = line.trim_end_matches(['\r', '\n']);
+        let marker = content.trim_end_matches([' ', '\t']);
+        if marker == "---" || marker == "..." {
+            return Some(at + content.len());
+        }
+        at += line.len();
+    }
+    None
+}
+
 /// How the panel first shows the file at `path`, `len` bytes long as read,
 /// and cut short by the server when `truncated`.
 pub fn preview(path: &str, len: usize, truncated: bool) -> Preview {
@@ -110,6 +170,34 @@ mod tests {
         assert_eq!(
             preview("logo.svg", MAX_PICTURE_BYTES + 1, false),
             Preview::Unavailable(Unavailable::TooLarge)
+        );
+    }
+
+    #[test]
+    fn markdown_files_are_known_by_extension() {
+        assert!(is_markdown("README.md"));
+        assert!(is_markdown("docs/Guide.MARKDOWN"));
+        assert!(is_markdown("page.mdx"));
+        assert!(!is_markdown("notes.txt"));
+        assert!(!is_markdown("md"));
+    }
+
+    #[test]
+    fn front_matter_is_blanked_and_keeps_its_lines() {
+        let text = "---\ntitle: A\n---\n# Body\n";
+        assert_eq!(mask_front_matter(text), "   \n        \n   \n# Body\n");
+        assert_eq!(
+            mask_front_matter("---\r\na: 1\r\n...\nrest"),
+            "   \r\n    \r\n   \nrest"
+        );
+        // Only at the very start, and only once closed.
+        assert_eq!(
+            mask_front_matter("# T\n---\na\n---\n"),
+            "# T\n---\na\n---\n"
+        );
+        assert_eq!(
+            mask_front_matter("---\nnever closed\n"),
+            "---\nnever closed\n"
         );
     }
 
