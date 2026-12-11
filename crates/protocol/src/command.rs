@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ids::{CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
+use crate::ids::{CommandId, MessageId, NodeId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use crate::shell::ModelSelection;
 use crate::thread::ApprovalDecision;
 
@@ -161,6 +161,14 @@ pub enum Command {
     ThreadStop {
         command_id: CommandId,
         thread_id: ThreadId,
+    },
+    /// Stops one native task in the run that started it.
+    #[serde(rename = "subagent.stop", rename_all = "camelCase")]
+    SubagentStop {
+        command_id: CommandId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        subagent_id: NodeId,
     },
     /// Starts a new thread that carries the source thread's conversation up
     /// to a point.

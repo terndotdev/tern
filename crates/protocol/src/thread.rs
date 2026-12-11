@@ -13,6 +13,9 @@ use crate::ids::{
     MessageId, NodeId, ProviderSessionId, ProviderThreadId, RunAttemptId, RunId, RuntimeRequestId,
     ScheduledTaskId, ThreadId, TurnItemId,
 };
+pub use subagents::{NativeTaskRef, Subagent, SubagentOrigin, SubagentStatus};
+
+mod subagents;
 
 /// Streams [`ThreadStreamItem`]s: a snapshot first, then one item per change.
 pub const SUBSCRIBE_THREAD: &str = "orchestration.subscribeThread";
@@ -165,6 +168,8 @@ pub enum ThreadChange {
     ProviderThread(ProviderThread),
     /// `provider-turn.updated`.
     ProviderTurn(ProviderTurn),
+    /// `subagent.updated`.
+    Subagent(Box<Subagent>),
     /// `checkpoint-scope.created`.
     CheckpointScope(CheckpointScope),
     /// `checkpoint.captured`.
@@ -207,6 +212,7 @@ impl<'de> Deserialize<'de> for ThreadEvent {
             }
             "provider-thread.updated" => ThreadChange::ProviderThread(entity(raw.payload)?),
             "provider-turn.updated" => ThreadChange::ProviderTurn(entity(raw.payload)?),
+            "subagent.updated" => ThreadChange::Subagent(entity(raw.payload)?),
             "checkpoint-scope.created" => ThreadChange::CheckpointScope(entity(raw.payload)?),
             "checkpoint.captured" => ThreadChange::Checkpoint(entity(raw.payload)?),
             _ => ThreadChange::Other,
@@ -262,6 +268,9 @@ pub struct ThreadProjection {
     /// The provider's own turns behind the runs.
     #[serde(default)]
     pub provider_turns: Vec<ProviderTurn>,
+    /// Work started by this thread, including agents omitted from the shell.
+    #[serde(default)]
+    pub subagents: Vec<Subagent>,
     /// Where the thread's work was snapshotted, which a rewind returns to.
     #[serde(default)]
     pub checkpoints: Vec<Checkpoint>,
