@@ -1075,3 +1075,152 @@ fn paint(_: Bounds<Pixels>, prepared: Prepared, chrome: Chrome, window: &mut Win
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::{Root, h_flex, v_flex};
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, VisualTestContext, Window, div, px,
+    };
+    use tern_backend::Backend;
+    use tern_protocol::ids::ThreadId;
+    use tern_protocol::terminal::AttachEvent;
+    use tern_ui::text;
+
+    use super::TerminalView;
+
+    /// A window with the drawer under the conversation and the panel beside
+    /// it, as the workspace lays them out, showing one terminal in either.
+    struct Host {
+        view: Entity<TerminalView>,
+        in_panel: bool,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (drawer, panel) = match self.in_panel {
+                false => (Some(self.view.clone()), None),
+                true => (None, Some(self.view.clone())),
+            };
+            h_flex()
+                .size_full()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .h_full()
+                        .child(div().flex_1())
+                        .child(div().w_full().h(px(200.)).children(drawer)),
+                )
+                .child(div().w(px(320.)).h_full().children(panel))
+        }
+    }
+
+    fn host(cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            cx.set_global(text::SystemLocale(tern_l10n::Locale::English));
+            cx.set_global(text::ChosenLocale(None));
+            super::init(cx);
+        });
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            tern_ui::theme::install(cx);
+            let thread = ThreadId("thread".into());
+            let view = cx.new(|cx| {
+                let mut view = TerminalView::new(
+                    thread.clone(),
+                    "term-1".into(),
+                    "/tmp/project".into(),
+                    None,
+                    Backend::unconnected(),
+                    cx,
+                );
+                let snapshot = tern_terminal::testing::snapshot(thread, "term-1");
+                view.receive(AttachEvent::Snapshot { snapshot }, cx);
+                view
+            });
+            let host = cx.new(|_| Host {
+                view,
+                in_panel: false,
+            });
+            Root::new(host, window, cx)
+        });
+        let host = cx.update(|_, cx| {
+            host.read(cx)
+                .view()
+                .clone()
+                .downcast::<Host>()
+                .expect("the root shows the host")
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (host, cx)
+    }
+
+    fn move_to_panel(host: &Entity<Host>, cx: &mut VisualTestContext) {
+        host.update(cx, |host, cx| {
+            host.in_panel = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_terminal_moved_to_the_panel_keeps_its_shell_screen_and_focus(cx: &mut TestAppContext) {
+        let (host, cx) = host(cx);
+        let view = host.read_with(cx, |host, _| host.view.clone());
+        cx.update(|window, cx| view.update(cx, |view, cx| view.focus(window, cx)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let drawer_size = view.read_with(cx, |view, _| {
+            assert!(view.attached, "the drawer's first layout follows the shell");
+            view.emulator.size()
+        });
+
+        move_to_panel(&host, cx);
+
+        view.update(cx, |view, _| {
+            // Still the same shell: no second attach, the history kept, and
+            // the grid fitted to the panel.
+            assert!(view.attached);
+            assert!(view.emulator.find("cargo test", 0).1 > 0);
+            assert_ne!(view.emulator.size(), drawer_size);
+        });
+        cx.update(|window, cx| {
+            assert!(
+                view.read(cx).focus.is_focused(window),
+                "focus moves with it"
+            );
+            assert!(
+                window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains(super::CONTEXT)),
+                "the terminal's key context is on the focus path, so Cmd-F stays its own"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn cmd_f_finds_in_a_terminal_in_the_panel(cx: &mut TestAppContext) {
+        let (host, cx) = host(cx);
+        let view = host.read_with(cx, |host, _| host.view.clone());
+        move_to_panel(&host, cx);
+        cx.update(|window, cx| view.update(cx, |view, cx| view.focus(window, cx)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("cargo test");
+        view.read_with(cx, |view, _| {
+            let find = view.find.as_ref().expect("Cmd-F opens the terminal's find");
+            assert_eq!(find.query, "cargo test");
+            assert!(find.total > 0);
+        });
+
+        // An open find goes back with it to the drawer.
+        host.update(cx, |host, cx| {
+            host.in_panel = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.read_with(cx, |view, _| assert!(view.find.is_some()));
+    }
+}

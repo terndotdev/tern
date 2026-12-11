@@ -71,6 +71,7 @@ gpui_kit::assets::icon_assets!(
         MessagesSquare,
         Minimize2,
         MonitorUp,
+        PanelBottom,
         PanelRight,
         Paperclip,
         Pencil,
