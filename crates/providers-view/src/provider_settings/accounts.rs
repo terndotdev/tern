@@ -89,6 +89,9 @@ fn failure_text(failure: CheckFailure, cx: &App) -> &'static str {
         CheckFailure::Offline => at.check_offline,
         CheckFailure::RateLimited => at.check_rate_limited,
         CheckFailure::Unavailable => at.check_unavailable,
+        CheckFailure::NotSaved => at.check_not_saved,
+        // Never kept: the server reads the account in use.
+        CheckFailure::InUse => "",
     }
 }
 
@@ -243,7 +246,10 @@ fn summary(
                 .children(fullest.map(|resets| div().text_color(theme.warning).child(resets)))
                 .children(checked.map(|checked| {
                     div()
-                        .when(failed.is_some(), |this| this.text_color(theme.warning))
+                        .when(
+                            failed.is_some_and(CheckFailure::leaves_reading_old),
+                            |this| this.text_color(theme.warning),
+                        )
                         .child(checked)
                 }))
                 .children(checking)

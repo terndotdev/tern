@@ -40,7 +40,8 @@ impl Render for Example {
 
 /// Checks the accounts not in use as the app does, against nothing: after
 /// two seconds the named account reads fresh limits, the one at its limit
-/// finds its saved sign-in expired, and the last one reads its first.
+/// does too once its expired sign-in is renewed, and the last one finds its
+/// sign-in dead (`invalid_grant`), so it needs signing in again.
 fn check_accounts(cx: &mut App) {
     let started = cx.update_global::<AccountsShown, _>(|shown, _| {
         let accounts = Accounts {
@@ -76,11 +77,11 @@ fn check_accounts(cx: &mut App) {
                     ..UsageLimits::default()
                 };
                 accounts.record("account-2", &reading(12., 93.));
-                accounts.record("account-4", &reading(5., 22.));
+                accounts.record("account-3", &reading(0., 41.));
                 for (id, failure) in [
                     ("account-2", None),
-                    ("account-3", Some(CheckFailure::Expired)),
-                    ("account-4", None),
+                    ("account-3", None),
+                    ("account-4", Some(CheckFailure::SignedOut)),
                 ] {
                     shown.checks.finished(id, accounts.get(id), failure);
                 }
