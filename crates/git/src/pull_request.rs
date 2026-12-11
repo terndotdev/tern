@@ -548,6 +548,7 @@ mod tests {
                 updated_at: Some(updated_at.into()),
                 review_decision: None,
                 checks_state: None,
+                auto_merge_enabled: None,
                 additions: None,
                 deletions: None,
                 changed_files: None,

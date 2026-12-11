@@ -39,6 +39,7 @@ pub fn snapshot_fields(summary: &Value) -> Map<String, Value> {
         "changedFiles",
         "reviewDecision",
         "checksState",
+        "autoMergeEnabled",
         "mergeability",
         "rebaseRequired",
     ] {
@@ -124,6 +125,7 @@ pub fn snapshot_fields_equal(left: &Value, right: &Value) -> bool {
             "additions",
             "deletions",
             "changedFiles",
+            "autoMergeEnabled",
             "mergeability",
             "rebaseRequired",
         ]
@@ -266,6 +268,17 @@ mod tests {
             unsettled: true,
         }];
         assert!(!is_due(&Memory::default(), &entries, now));
+    }
+
+    #[test]
+    fn an_auto_merge_change_updates_the_snapshot() {
+        let enabled = Value::Object(snapshot_fields(&json!({"autoMergeEnabled": true})));
+        let disabled = Value::Object(snapshot_fields(&json!({"autoMergeEnabled": false})));
+        let unknown = Value::Object(snapshot_fields(&json!({})));
+        assert_eq!(enabled["autoMergeEnabled"], true);
+        assert_eq!(disabled["autoMergeEnabled"], false);
+        assert!(!snapshot_fields_equal(&enabled, &disabled));
+        assert!(!snapshot_fields_equal(&enabled, &unknown));
     }
 
     #[test]

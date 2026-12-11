@@ -27,6 +27,7 @@ pub struct Text {
     pub waiting_for_review: &'static str,
     pub working: &'static str,
     pub waiting_on_ci: &'static str,
+    pub waiting_to_merge: &'static str,
     pub done: &'static str,
     pub checks_pending: &'static str,
     pub checks_passing: &'static str,
@@ -52,6 +53,7 @@ impl Text {
             WorkState::WaitingForReview => self.waiting_for_review,
             WorkState::Working => self.working,
             WorkState::WaitingOnCi => self.waiting_on_ci,
+            WorkState::WaitingToMerge => self.waiting_to_merge,
             WorkState::Done => self.done,
         }
     }
@@ -80,6 +82,7 @@ static EN: Text = Text {
     waiting_for_review: "Waiting for review",
     working: "Working",
     waiting_on_ci: "Waiting on CI",
+    waiting_to_merge: "Waiting to merge",
     done: "Done",
     checks_pending: "Checks running",
     checks_passing: "Checks passed",
@@ -106,6 +109,7 @@ static KO: Text = Text {
     waiting_for_review: "리뷰 대기",
     working: "작업 중",
     waiting_on_ci: "CI 대기",
+    waiting_to_merge: "병합 대기",
     done: "완료",
     checks_pending: "체크 진행 중",
     checks_passing: "체크 통과",

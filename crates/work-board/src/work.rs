@@ -1,6 +1,6 @@
 //! Where each thread of a project stands, from the shell the server sends:
-//! whether it runs, waits on the user, on CI or on a review, stopped, or is
-//! done.
+//! whether it runs, waits on the user, on CI, on a review or to merge,
+//! stopped, or is done.
 
 use jiff::Timestamp;
 use tern_core::is_settled;
@@ -18,12 +18,15 @@ pub enum WorkState {
     Failed,
     /// The run stopped on a usage limit.
     UsageLimit,
-    /// No run goes, and its open pull request passed its checks or has none.
+    /// No run goes, and its open pull request passed its checks without
+    /// auto-merge enabled or has no checks.
     WaitingForReview,
     /// A run is under way or about to start.
     Working,
     /// No run goes, and the checks of its open pull request are not done.
     WaitingOnCi,
+    /// No run goes, and its open pull request passed its checks with auto-merge enabled.
+    WaitingToMerge,
     /// The thread ran, and nothing is left open: no run, no open pull
     /// request.
     Done,
@@ -58,6 +61,9 @@ impl WorkState {
                     return Some(match snapshot.checks_state {
                         Some(ChecksState::Pending) => Self::WaitingOnCi,
                         Some(ChecksState::Failing) => Self::Failed,
+                        Some(ChecksState::Passing) if snapshot.auto_merge_enabled == Some(true) => {
+                            Self::WaitingToMerge
+                        }
                         _ => Self::WaitingForReview,
                     });
                 }
@@ -152,7 +158,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::testing::{pull_request, thread};
+    use crate::testing::{auto_merge_pull_request, pull_request, thread};
 
     /// The first link, as a stand-in for the app's pick.
     fn first(links: &[ThreadPullRequestLink]) -> Option<&ThreadPullRequestLink> {
@@ -186,7 +192,7 @@ mod tests {
             assert_eq!(
                 state(json!({
                     "status": status,
-                    "pullRequests": [pull_request(7, "open", Some("passing"))],
+                    "pullRequests": [auto_merge_pull_request(7)],
                 })),
                 Some(WorkState::Working),
                 "{status}"
@@ -228,6 +234,27 @@ mod tests {
             state(json!({"status": "idle", "pullRequests": [unread]})),
             Some(WorkState::WaitingOnCi)
         );
+    }
+
+    #[test]
+    fn an_open_pull_request_waits_to_merge_only_after_passing_with_auto_merge() {
+        let with = |checks: Option<&str>, auto_merge_enabled: bool| {
+            let mut pr = pull_request(7, "open", checks);
+            pr["snapshot"]["autoMergeEnabled"] = json!(auto_merge_enabled);
+            state(json!({
+                "status": "completed",
+                "latestRunCompletedAt": RAN,
+                "pullRequests": [pr],
+            }))
+        };
+        assert_eq!(with(Some("passing"), true), Some(WorkState::WaitingToMerge));
+        assert_eq!(
+            with(Some("passing"), false),
+            Some(WorkState::WaitingForReview)
+        );
+        assert_eq!(with(Some("pending"), true), Some(WorkState::WaitingOnCi));
+        assert_eq!(with(Some("failing"), true), Some(WorkState::Failed));
+        assert_eq!(with(None, true), Some(WorkState::WaitingForReview));
     }
 
     #[test]
@@ -288,10 +315,27 @@ mod tests {
                 3,
                 json!({"pullRequests": [pull_request(201, "open", Some("passing"))]}),
             ),
+            done(
+                "ci",
+                "tern",
+                4,
+                json!({"pullRequests": [pull_request(202, "open", Some("pending"))]}),
+            ),
+            done(
+                "merge",
+                "tern",
+                8,
+                json!({"pullRequests": [auto_merge_pull_request(203)]}),
+            ),
         ];
         let rows = rows(&threads, &ProjectId("tern".into()), first);
         let ids: Vec<&str> = rows.iter().map(|row| row.id.0.as_str()).collect();
-        assert_eq!(ids, ["asks", "review", "working", "new-done", "old-done"]);
+        assert_eq!(
+            ids,
+            [
+                "asks", "review", "working", "ci", "merge", "new-done", "old-done"
+            ]
+        );
         assert_eq!(
             rows[1].pull_request,
             Some(PullRequestMark {
