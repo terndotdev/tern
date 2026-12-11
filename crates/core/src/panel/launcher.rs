@@ -24,7 +24,7 @@ pub enum Surface {
 impl Surface {
     /// Every surface, in the order the launcher lists them: upstream's
     /// order, with tern's own tools beside their nearest upstream item.
-    pub const ORDER: [Surface; 10] = [
+    pub const ORDER: [Surface; 11] = [
         Surface::Browser,
         Surface::Terminal,
         Surface::Tool(ToolTab::Search),
@@ -35,6 +35,7 @@ impl Surface {
         Surface::Tool(ToolTab::Device),
         Surface::MacApp,
         Surface::Tool(ToolTab::Docker),
+        Surface::Tool(ToolTab::WorkBoard),
     ];
 
     /// The letter that opens it while the launcher shows: upstream's where
@@ -53,6 +54,8 @@ impl Surface {
             Surface::Tool(ToolTab::Explorer) => 'F',
             // A for app; M is the device's.
             Surface::MacApp => 'A',
+            // W for work.
+            Surface::Tool(ToolTab::WorkBoard) => 'W',
         }
     }
 }
@@ -91,6 +94,9 @@ pub struct Place {
     pub mac_apps: bool,
     /// tern has a web view to show a page in, as it has on macOS.
     pub browser: bool,
+    /// A project whose work the work board shows: the thread's, the new
+    /// thread's, or the first one.
+    pub project: bool,
 }
 
 /// A surface the launcher lists, and why it cannot open, if it cannot.
@@ -148,6 +154,7 @@ fn unavailable(surface: Surface, place: &Place) -> Option<Unavailable> {
         Surface::Terminal if !place.thread => Some(Unavailable::NoThread),
         Surface::Terminal => (!place.folder).then_some(Unavailable::NoProject),
         Surface::Tool(ToolTab::Docker) => (!place.this_mac).then_some(Unavailable::NotThisMac),
+        Surface::Tool(ToolTab::WorkBoard) => (!place.project).then_some(Unavailable::NoProject),
         // Another app on this Mac, whatever the screen shows.
         Surface::MacApp => None,
         // A web page, wherever the server runs; a file opens only from
@@ -240,6 +247,7 @@ mod tests {
             this_mac: true,
             mac_apps: true,
             browser: true,
+            project: true,
         }
     }
 
@@ -271,8 +279,28 @@ mod tests {
                 (tool(ToolTab::PullRequest), Some(Unavailable::NoPullRequest)),
                 (tool(ToolTab::Device), Some(Unavailable::NoThread)),
                 (tool(ToolTab::Docker), Some(Unavailable::NotThisMac)),
+                (tool(ToolTab::WorkBoard), Some(Unavailable::NoProject)),
             ]
         );
+    }
+
+    #[test]
+    fn the_work_board_opens_wherever_a_project_shows() {
+        // A project with no thread open yet, as a new thread's.
+        let place = Place {
+            project: true,
+            ..Place::default()
+        };
+        let offers = offers(&place, &ToolLayout::default());
+        assert_eq!(
+            offers.last(),
+            Some(&Offer {
+                surface: tool(ToolTab::WorkBoard),
+                unavailable: None,
+            })
+        );
+        assert_eq!(for_key(&offers, "w", false), Some(tool(ToolTab::WorkBoard)));
+        assert!(any_available(&offers));
     }
 
     #[test]

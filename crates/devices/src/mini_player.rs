@@ -35,6 +35,9 @@ pub enum Source {
     Device(String),
     /// The debug mirror of another Mac app's window.
     MacApp,
+    /// The wide work board, which is the project's, not a thread's: its
+    /// card stays as the user moves between threads.
+    WorkBoard,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
