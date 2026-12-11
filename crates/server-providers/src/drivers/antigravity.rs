@@ -63,6 +63,8 @@ pub use probe::KeychainReader;
 pub const DRIVER: &str = "antigravity";
 const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 const PROBE_TIMEOUT_VARIABLE: &str = "T3CODE_ANTIGRAVITY_PROBE_TIMEOUT_MS";
+/// What the existing mode asks of a user whose agy has no sign-in, or one agy refused.
+pub(crate) const LOCAL_SIGN_IN: &str = "Run `agy acp --login` in a terminal, then refresh.";
 /// How long to wait before reading a sign-in that just went missing again: a Keychain lookup can
 /// miss for a moment, and agy rewrites its token file in place.
 const SIGN_IN_REREAD_DELAYS: [Duration; 2] =
@@ -200,6 +202,7 @@ impl Driver for AntigravityDriver {
                 shared: shared.clone(),
                 snapshot: OnceLock::new(),
                 local_auth: Mutex::default(),
+                refused_sign_in: Mutex::default(),
                 latch: Mutex::default(),
                 rejections: Mutex::default(),
                 usage: Mutex::default(),
@@ -254,6 +257,10 @@ pub(crate) struct Core {
     snapshot: OnceLock<Weak<ManagedSnapshot>>,
     /// The existing mode's sign-in, as the last check read it.
     pub local_auth: Mutex<LocalAuth>,
+    /// The digest of the existing mode's stored sign-in that agy last refused. Until the user
+    /// signs in again it reads as no sign-in, so the checks that follow neither start agy on it
+    /// again nor show it as signed in.
+    refused_sign_in: Mutex<Option<String>>,
     /// The existing mode's first model load (`makeInitialCatalogLatch`).
     pub latch: Mutex<catalog::Latch>,
     pub rejections: Mutex<Rejections>,
@@ -350,7 +357,7 @@ impl Core {
             return base;
         }
         if !(error && base["message"].is_string()) {
-            base["message"] = json!("Run `agy acp --login` in a terminal, then refresh.");
+            base["message"] = json!(LOCAL_SIGN_IN);
         }
         base["status"] = json!(if error { "error" } else { "warning" });
         base["auth"] = json!({ "status": "unauthenticated", "type": "oauth-personal", "label": "Google account" });
@@ -427,11 +434,30 @@ impl Core {
         }
     }
 
-    /// The existing mode's sign-in is gone: the next sign-in loads the models again.
+    /// agy refused the existing mode's sign-in: it reads as gone until the user signs in again
+    /// with `agy acp --login`, which loads the models again. Without this, the next check would
+    /// find the same stored sign-in and start agy on it again, and fail again, on every check.
     pub(crate) fn local_signed_out(&self) {
-        *lock(&self.local_auth) = LocalAuth::default();
+        let refused = std::mem::take(&mut *lock(&self.local_auth)).stored;
+        if refused.is_some() {
+            *lock(&self.refused_sign_in) = refused;
+        }
         lock(&self.latch).reset();
         self.clear_account();
+    }
+
+    /// A refresh the user asked for tries the stored sign-in agy refused once more.
+    pub(crate) fn retry_refused_sign_in(&self) {
+        *lock(&self.refused_sign_in) = None;
+    }
+
+    /// `auth`, or no sign-in when it is the one agy refused.
+    fn unless_refused(&self, auth: LocalAuth) -> LocalAuth {
+        if auth.stored.is_some() && *lock(&self.refused_sign_in) == auth.stored {
+            LocalAuth::default()
+        } else {
+            auth
+        }
     }
 
     /// `resolveProviderProbeTimeoutMs`: a variable may only lengthen the probe's time.
@@ -513,12 +539,14 @@ impl Core {
     /// stays missing for a moment, so a Keychain lookup that misses once or a token file read
     /// while agy rewrites it does not sign the user out and drop the limits shown.
     pub(crate) async fn read_local_auth(&self) -> LocalAuth {
-        let read = || {
-            probe::read_local_auth(
+        let read = || async {
+            let auth = probe::read_local_auth(
                 &self.settings.environment,
                 &self.settings.gemini_home,
                 self.shared.options.keychain.as_ref(),
             )
+            .await;
+            self.unless_refused(auth)
         };
         let auth = read().await;
         if auth.authenticated || !lock(&self.local_auth).authenticated {

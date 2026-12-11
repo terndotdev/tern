@@ -89,8 +89,8 @@ fn open_input(dir: &Path) -> Value {
 }
 
 /// An Antigravity session opened on the FakeAgent, whose session is `s1`: it introduces itself
-/// as upstream does, signs in with the user's Google account, and appends T3's pull request
-/// linking to an agent that takes it.
+/// as upstream does, runs on the user's own sign-in without asking agy to sign in, and appends
+/// T3's pull request linking to an agent that takes it.
 async fn opened(dir: &Path) -> Harness {
     let mut opening = Opening::start(open_input(dir), flavor(dir), host());
     let request = opening.agent.expect("initialize").await;
@@ -112,10 +112,8 @@ async fn opened(dir: &Path) -> Harness {
             }),
         )
         .await;
-    let request = opening.agent.expect("authenticate").await;
-    assert_eq!(request["params"]["methodId"], "oauth-personal");
-    opening.agent.answer(&request, json!({})).await;
-    let request = opening.agent.expect("session/new").await;
+    let request = opening.agent.next().await;
+    assert_eq!(request["method"], "session/new", "no authenticate first");
     assert_eq!(
         request["params"]["_meta"]["antigravity"]["systemPrompt"]["append"],
         PULL_REQUEST_LINKING_INSTRUCTIONS
@@ -457,6 +455,30 @@ async fn an_antigravity_session_introduces_itself_and_reports_its_driver() {
         state.provider_session["capabilities"]["subagents"]["supportsSubagents"],
         true
     );
+}
+
+#[tokio::test]
+async fn the_users_agy_without_a_sign_in_fails_the_open_without_starting_a_google_sign_in() {
+    let dir = agy_folder();
+    let flavor = flavor(dir.path());
+    let mut opening = Opening::start(open_input(dir.path()), flavor.clone(), host());
+    let request = opening.agent.expect("initialize").await;
+    opening.agent.answer(&request, initialize("1.5.25")).await;
+    let request = opening.agent.next().await;
+    assert_eq!(request["method"], "session/new", "no authenticate first");
+    opening
+        .agent
+        .fail(&request, -32000, "Authentication required")
+        .await;
+    // An `authenticate` sent now would wait for an answer that never comes.
+    let failure = tokio::time::timeout(Duration::from_secs(10), opening.failure())
+        .await
+        .expect("the open fails at once, without asking agy to sign in");
+    assert!(matches!(
+        &failure,
+        Failure::Acp(AcpError::Request { code: -32000, .. })
+    ));
+    assert!(flavor.requires_sign_in(&failure));
 }
 
 #[tokio::test]

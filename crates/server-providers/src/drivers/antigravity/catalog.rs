@@ -19,7 +19,7 @@ use tern_server_acp::runtime::{AcpRuntime, ClientHandler, RuntimeEvent, StartRes
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::sessions::{Failure, Prepared};
-use super::{Core, lock};
+use super::{Core, LOCAL_SIGN_IN, lock};
 use crate::auth::flow::Stop;
 
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(90);
@@ -27,7 +27,6 @@ const TIMED_OUT: &str = "Antigravity model refresh timed out. Try again or check
 const REFRESH_FAILED: &str =
     "Could not refresh Antigravity models. The previous model list is unchanged.";
 const PYTHON_SOCKS_REQUIRED: &str = "python-socks is required to use a SOCKS proxy";
-const LOCAL_SIGN_IN: &str = "Run `agy acp --login` in a terminal, then refresh.";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -197,7 +196,7 @@ pub(crate) async fn disposable_with(
             args: prepared.args.clone(),
             env: prepared.env.clone(),
             cwd: cwd.path().to_path_buf(),
-            auth_method: settings.auth.method.clone(),
+            auth_method: Some(settings.auth.method.clone()),
             client_version: core.shared.options.client_version.clone(),
         };
         (launch, Some(prepared))
@@ -210,7 +209,9 @@ pub(crate) async fn disposable_with(
             args: vec!["acp".into()],
             env: local_agy_environment(&settings.environment),
             cwd: cwd.path().to_path_buf(),
-            auth_method: "oauth-personal".into(),
+            // The user's own sign-in: tern never sends `authenticate` to it, which would open a
+            // Google sign-in in the browser from a background check.
+            auth_method: None,
             client_version: core.shared.options.client_version.clone(),
         };
         (launch, None)
@@ -341,6 +342,7 @@ pub(crate) async fn publish(
 /// `refreshModels`: the models read again; the error says why not, in words for the person.
 pub(crate) async fn refresh_models(core: &Arc<Core>) -> Result<(), String> {
     if !core.managed() {
+        core.retry_refused_sign_in();
         return refresh_local(core, None).await;
     }
     // Registered before the work starts, so a sign-in that begins meanwhile stops it.

@@ -28,7 +28,7 @@ use tokio::sync::watch;
 
 use super::catalog::{Purpose, disposable_with};
 use super::sessions::Failure;
-use super::{AntigravityInstance, Core, text_generation_available};
+use super::{AntigravityInstance, Core, LOCAL_SIGN_IN, text_generation_available};
 use crate::auth::flow::Stop;
 
 const TIMEOUT: Duration = Duration::from_secs(180);
@@ -153,7 +153,7 @@ async fn helper(
     let state = Arc::new(TextState::new(operation));
     let mut disposable = disposable_with(&core, None, Purpose::Text, state.clone())
         .await
-        .map_err(|failure| failure_error(operation, failure))?;
+        .map_err(|failure| failure_error(operation, core.managed(), failure))?;
     let events = disposable
         .events
         .take()
@@ -171,7 +171,7 @@ async fn helper(
         Err(failure) => Err(failure),
     };
     let result = match started {
-        Err(failure) => Err(failure_error(operation, failure)),
+        Err(failure) => Err(failure_error(operation, core.managed(), failure)),
         Ok(started) => {
             let default_model = core.default_model();
             generate(
@@ -185,7 +185,7 @@ async fn helper(
             .await
             .map_err(|fail| match fail {
                 Fail::Text(error) => error,
-                Fail::Acp(error) => acp_error(operation, &error),
+                Fail::Acp(error) => acp_error(operation, core.managed(), &error),
             })
         }
     };
@@ -227,19 +227,23 @@ async fn acknowledge(mut events: tokio::sync::mpsc::UnboundedReceiver<RuntimeEve
 }
 
 /// A failed start, as upstream's error mapping says it.
-fn failure_error(operation: Operation, failure: Failure) -> TextGenerationError {
+fn failure_error(operation: Operation, managed: bool, failure: Failure) -> TextGenerationError {
     match failure {
         Failure::Setup { detail, .. } => operation.error(detail),
         Failure::Refused(_) => operation.error(FAILED),
-        Failure::Acp(error) => acp_error(operation, &error),
+        Failure::Acp(error) => acp_error(operation, managed, &error),
     }
 }
 
-fn acp_error(operation: Operation, error: &AcpError) -> TextGenerationError {
-    if is_antigravity_sign_in_required_error(error) {
+/// A sign-in agy asks for is made in the provider's settings for a managed instance, and with
+/// `agy acp --login` in a terminal for the user's own agy.
+fn acp_error(operation: Operation, managed: bool, error: &AcpError) -> TextGenerationError {
+    if !is_antigravity_sign_in_required_error(error) {
+        operation.error(FAILED)
+    } else if managed {
         operation.error(ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE)
     } else {
-        operation.error(FAILED)
+        operation.error(LOCAL_SIGN_IN)
     }
 }
 

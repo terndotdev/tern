@@ -9,12 +9,24 @@ use crate::auth::flow::StopSessions;
 use crate::driver::UsageAccess;
 
 /// A stand-in for `agy`: its version, its usage, the code sign-in of `acp --login`, and an ACP
-/// agent with two models that needs the sign-in and can forget it.
+/// agent with two models that needs the sign-in and can forget it. A stored sign-in that says
+/// "expired" is one it refuses. It notes each run and each ACP request in `acp.log` beside it.
 const FAKE_AGY: &str = r#"#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
 home = os.environ.get("GEMINI_HOME") or os.path.join(os.environ["HOME"], ".gemini")
 token = os.path.join(home, "antigravity-cli", "antigravity-oauth-token")
+log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acp.log")
+def note(text):
+    with open(log, "a") as file:
+        file.write(text + "\n")
+note(" ".join(args))
+def signed_in():
+    try:
+        with open(token) as file:
+            return "expired" not in file.read()
+    except OSError:
+        return False
 if args == ["--version"]:
     print("1.5.12 (fake)")
     sys.exit(0)
@@ -45,8 +57,9 @@ for line in sys.stdin:
     if "id" not in message or "method" not in message:
         continue
     method = message["method"]
+    note("acp:" + method)
     result = {}
-    if method in ("authenticate", "session/new") and not os.path.exists(token):
+    if method in ("authenticate", "session/new") and not signed_in():
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": message["id"],
             "error": {"code": -32000, "message": "Authentication required"}}) + "\n")
         sys.stdout.flush()
@@ -114,6 +127,30 @@ impl Fixture {
 
     fn agy(&self) -> PathBuf {
         self.dir.path().join("bin/agy")
+    }
+
+    /// The user's own stored sign-in, as `agy acp --login` writes it.
+    fn sign_in(&self, refresh_token: &str) {
+        let token = self
+            .home()
+            .join(".gemini/antigravity-cli/antigravity-oauth-token");
+        std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+        let stored = json!({ "token": { "refresh_token": refresh_token },
+                             "id_token_email": "me@example.com" });
+        std::fs::write(&token, stored.to_string()).unwrap();
+    }
+
+    /// What the fake agy noted: each run's arguments and each ACP request (`acp:<method>`).
+    fn agy_log(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("bin/acp.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn count(&self, line: &str) -> usize {
+        self.agy_log().iter().filter(|noted| *noted == line).count()
     }
 
     async fn instance(&self, config: Value) -> Arc<dyn Instance> {
@@ -449,6 +486,100 @@ async fn a_publish_while_the_managed_token_file_is_rewritten_keeps_the_limits() 
     std::fs::remove_file(&token).unwrap();
     core.publish();
     assert!(snapshot.get().get("usageLimits").is_none());
+    instance.close();
+    snapshot.close();
+}
+
+#[tokio::test]
+async fn the_users_agy_is_never_asked_to_sign_in_by_background_work() {
+    let fixture = Fixture::new();
+    fixture.sign_in("r");
+    let instance = fixture.instance(json!({ "setupMode": "existing" })).await;
+    let snapshot = instance.snapshot().clone();
+    snapshot.start();
+    let loaded = until(&snapshot, |current| !model_slugs(current).is_empty()).await;
+    assert_eq!(loaded["auth"]["status"], "authenticated");
+    // A text generation's throwaway session runs on the same sign-in.
+    let core = fixture.driver.shared.core("antigravity").unwrap();
+    let mut text = catalog::disposable_with(
+        &core,
+        None,
+        catalog::Purpose::Text,
+        Arc::new(tern_server_acp::antigravity::setup::NoClient),
+    )
+    .await
+    .unwrap();
+    text.start().await.unwrap();
+    text.close().await;
+    assert_eq!(
+        fixture.count("acp:session/new"),
+        2,
+        "{:?}",
+        fixture.agy_log()
+    );
+    // `authenticate` is agy's interactive Google sign-in, which opens the browser.
+    assert_eq!(
+        fixture.count("acp:authenticate"),
+        0,
+        "{:?}",
+        fixture.agy_log()
+    );
+    instance.close();
+    snapshot.close();
+}
+
+#[tokio::test]
+async fn a_sign_in_agy_refuses_is_not_tried_again_until_the_user_signs_in_again() {
+    let fixture = Fixture::with_settings(&json!({"providerHealthRefreshInterval": 100}));
+    fixture.sign_in("expired");
+    fixture.host.background.report("fixture", 1, &json!({
+        "clientId": "fixture", "visible": true, "focused": true, "recentlyInteracted": false,
+        "scopes": [{"type": "provider-status"}],
+    })).unwrap();
+    let instance = fixture.instance(json!({ "setupMode": "existing" })).await;
+    let snapshot = instance.snapshot().clone();
+    snapshot.start();
+    until(&snapshot, |current| {
+        current["auth"]["status"] == "unauthenticated" && fixture.count("acp:session/new") == 1
+    })
+    .await;
+    // Checks go on, and none of them starts agy on the refused sign-in again.
+    let checks = fixture.count("--version");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while fixture.count("--version") < checks + 5 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the checks go on");
+    let refused = snapshot.get();
+    assert_eq!(refused["auth"]["status"], "unauthenticated");
+    assert_eq!(refused["message"], LOCAL_SIGN_IN);
+    assert_eq!(
+        fixture.count("acp:session/new"),
+        1,
+        "{:?}",
+        fixture.agy_log()
+    );
+    // A refresh the user asks for tries it once more, and says what to do.
+    let error = instance.refresh_models().unwrap().await.unwrap_err();
+    assert_eq!(error, LOCAL_SIGN_IN);
+    assert_eq!(
+        fixture.count("acp:session/new"),
+        2,
+        "{:?}",
+        fixture.agy_log()
+    );
+    // `agy acp --login` in a terminal stores a new sign-in, which the next check loads.
+    fixture.sign_in("r");
+    let loaded = until(&snapshot, |current| !model_slugs(current).is_empty()).await;
+    assert_eq!(loaded["auth"]["status"], "authenticated");
+    assert_eq!(
+        fixture.count("acp:authenticate"),
+        0,
+        "{:?}",
+        fixture.agy_log()
+    );
     instance.close();
     snapshot.close();
 }
