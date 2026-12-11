@@ -5,11 +5,12 @@
 //! the picture is drawn (`zoom`), where a pointer on the picture lands in the
 //! window, and which key the app is sent for a key pressed over it.
 //!
-//! What a later agent needs to see and drive the window is here too: the
-//! window (`windows::AppWindow`), where a point on it lands
-//! ([`Picture::to_window`]) and the key a press sends ([`key_press`]). The
-//! view's input functions take a window and a point in it, not the panel.
+//! Agents see and drive the mirrored window through this Mac's server
+//! (`agent`): what the tab shares, the window a request may act on, and the
+//! input that does it. The view's input functions take a window and a point
+//! in it, not the panel, so the user's input and an agent's go the same way.
 
+pub mod agent;
 pub mod apps;
 pub mod permissions;
 pub mod windows;

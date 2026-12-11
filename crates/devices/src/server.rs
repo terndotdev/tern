@@ -449,3 +449,92 @@ impl Watched {
         let _ = message;
     }
 }
+
+/// What the Mac app tab hears from this Mac's server, as its
+/// [`tern_backend::Event::Feature`] (`tern_protocol::mac_app`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum MacAppEvent {
+    /// The request stream opened, and the server knows no window: share it.
+    Ready,
+    /// Do `action` on window `window_id`, then answer `request_id` with
+    /// [`respond_mac_app`].
+    Request {
+        request_id: String,
+        window_id: u32,
+        action: tern_protocol::mac_app::MacAppAction,
+    },
+}
+
+/// The request stream's state on the backend's thread, which needs none.
+#[derive(Default)]
+struct MacAppRequests;
+
+/// Follows the requests agents and clients send the Mac app tab, on every
+/// connection. Only this Mac's server should get the tab's window, so the
+/// app follows only its stream. A server without the stream refuses it, and
+/// nothing else depends on it.
+pub fn follow_mac_app_requests(backend: &Backend) {
+    use tern_protocol::mac_app::{AgentRequestItem, SUBSCRIBE_AGENT_REQUESTS};
+    backend.subscribe(
+        SUBSCRIBE_AGENT_REQUESTS,
+        serde_json::json!({}),
+        |item: AgentRequestItem, _: &mut MacAppRequests, events| {
+            events.send(match item {
+                AgentRequestItem::Ready => MacAppEvent::Ready,
+                AgentRequestItem::Request {
+                    request_id,
+                    window_id,
+                    action,
+                } => MacAppEvent::Request {
+                    request_id,
+                    window_id,
+                    action,
+                },
+            });
+        },
+    );
+}
+
+/// Tells this Mac's server the window the Mac app tab mirrors, or that it
+/// mirrors none. The answer says whether the server took it.
+pub fn share_mac_app(
+    backend: &Backend,
+    window: Option<tern_protocol::mac_app::SharedWindow>,
+) -> impl Future<Output = Result<(), String>> + use<> {
+    let answer = backend.call::<_, serde_json::Value>(
+        tern_protocol::mac_app::SHARE,
+        tern_protocol::mac_app::ShareInput { window },
+    );
+    async move {
+        match answer.await {
+            Ok(result) => result.map(drop).map_err(|error| error.to_string()),
+            Err(_) => Err("the connection closed".into()),
+        }
+    }
+}
+
+/// Answers request `request_id` with what the tab did, or why it did not.
+pub fn respond_mac_app(
+    backend: &Backend,
+    request_id: String,
+    outcome: Result<serde_json::Value, String>,
+) -> impl Future<Output = Result<(), String>> + use<> {
+    let (result, error) = match outcome {
+        Ok(result) => (Some(result), None),
+        Err(error) => (None, Some(error)),
+    };
+    let answer = backend.call::<_, serde_json::Value>(
+        tern_protocol::mac_app::RESPOND,
+        tern_protocol::mac_app::RespondInput {
+            request_id,
+            result,
+            error,
+        },
+    );
+    async move {
+        match answer.await {
+            Ok(result) => result.map(drop).map_err(|error| error.to_string()),
+            Err(_) => Err("the connection closed".into()),
+        }
+    }
+}

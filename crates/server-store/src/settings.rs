@@ -37,6 +37,7 @@ const APPLIED: &[&str] = &[
     "setModelFavorites",
     "enableDeviceSupport",
     "enableAgentDeviceAccess",
+    "enableAgentMacAppAccess",
     "deviceOnboardingCompleted",
     "autoResumeLimitedThreads",
     "snoozeLimitedThreads",
@@ -49,6 +50,7 @@ const APPLIED: &[&str] = &[
 const FLAGS: &[&str] = &[
     "enableDeviceSupport",
     "enableAgentDeviceAccess",
+    "enableAgentMacAppAccess",
     "deviceOnboardingCompleted",
     "autoResumeLimitedThreads",
     "snoozeLimitedThreads",

@@ -1260,6 +1260,7 @@ impl Turns {
                 provider_instance_id: instance_id,
                 subagent: *subagent,
                 device: crate::mcp::device_tools(&self.settings(), project.as_deref()),
+                mac_app: tern_server_devices::mac_app::enabled(&self.settings()),
             })
         });
         let credential = prepared

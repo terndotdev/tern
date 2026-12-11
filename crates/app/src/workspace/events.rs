@@ -167,6 +167,14 @@ impl Workspace {
                     }
                     Err(event) => event,
                 };
+                #[cfg(target_os = "macos")]
+                let event = match event.downcast::<tern_devices::server::MacAppEvent>() {
+                    Ok(event) => {
+                        self.receive_mac_app(from, *event, cx);
+                        return;
+                    }
+                    Err(event) => event,
+                };
                 let event = match event.downcast::<tern_preview::discovery::PreviewEvent>() {
                     Ok(event) => {
                         self.receive_preview(from, *event, cx);

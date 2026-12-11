@@ -26,11 +26,13 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_devices::device::fit;
+use tern_devices::mac_app::agent::{self, Plan};
 use tern_devices::mac_app::apps::{self, LAUNCH_WAIT, RecentApps};
 use tern_devices::mac_app::permissions::{self as access, Gate, Permission, Permissions};
 use tern_devices::mac_app::windows::{self, AppGroup, AppWindow, Lost};
 use tern_devices::mac_app::zoom::{self, Zoom};
-use tern_devices::mac_app::{Picture, capture_size, key_code, key_press};
+use tern_devices::mac_app::{Picture, capture_size, key_press};
+use tern_protocol::mac_app::{MacAppAction, SharedWindow};
 use tern_ui::banner::{self, Banner, Tone};
 use tern_ui::look::Lucide;
 
@@ -48,9 +50,14 @@ gpui_kit::actions!(
 /// Asks the workspace to close the tab.
 pub struct CloseMacApp;
 
+/// The window agents may see and drive changed: the one mirrored now, with
+/// what macOS allows, or none. The workspace tells this Mac's server.
+pub struct ShareWindow(pub Option<SharedWindow>);
+
 impl EventEmitter<Float> for MacAppPanel {}
 impl EventEmitter<OpenWindow> for MacAppPanel {}
 impl EventEmitter<CloseMacApp> for MacAppPanel {}
+impl EventEmitter<ShareWindow> for MacAppPanel {}
 
 /// The space kept around the picture in the panel.
 const MARGIN: f32 = 16.;
@@ -103,6 +110,8 @@ pub struct MacAppPanel {
     /// Whether the screen shows in a window of its own too.
     in_window: bool,
     screenshot_pending: bool,
+    /// The window last told to this Mac's server for agents.
+    shared: Option<SharedWindow>,
     /// The thread's folder, where an Xcode project is looked for.
     folder: Option<PathBuf>,
     xcode: build::Xcode,
@@ -174,7 +183,11 @@ impl MacAppPanel {
         let follow = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(FOLLOW).await;
-                if this.update(cx, |this, cx| this.follow(cx)).is_err() {
+                let followed = this.update(cx, |this, cx| {
+                    this.follow(cx);
+                    this.announce(cx);
+                });
+                if followed.is_err() {
                     break;
                 }
             }
@@ -201,6 +214,7 @@ impl MacAppPanel {
             aspect: None,
             in_window: false,
             screenshot_pending: false,
+            shared: None,
             folder: None,
             xcode: build::Xcode::default(),
             build: None,
@@ -222,10 +236,74 @@ impl MacAppPanel {
         }
     }
 
-    /// The window mirrored now, which a later agent will see and drive
-    /// through [`crate::mac_app`]'s input with [`Self::target`].
+    /// The window mirrored now, which agents see and drive through
+    /// [`Self::agent_request`].
     pub fn mirrored(&self) -> Option<&AppWindow> {
         self.mirror.as_ref().map(|mirror| &mirror.window)
+    }
+
+    /// What the tab shares with this Mac's server for agents: the window
+    /// mirrored now, with what macOS allows.
+    pub fn shared(&self) -> Option<SharedWindow> {
+        self.mirrored()
+            .map(|window| agent::shared(window, self.permissions))
+    }
+
+    /// Tells the workspace when what the tab shares changed. The tab reads
+    /// the window again every [`FOLLOW`], so a change reaches agents within
+    /// that.
+    fn announce(&mut self, cx: &mut Context<Self>) {
+        let shared = self.shared();
+        if shared != self.shared {
+            self.shared.clone_from(&shared);
+            cx.emit(ShareWindow(shared));
+        }
+    }
+
+    /// Does an agent's `action` on window `window_id`, which must be the one
+    /// mirrored now, as it is now. The task answers what it did, or why it
+    /// did not, and never claims what macOS refused.
+    pub fn agent_request(
+        &self,
+        window_id: u32,
+        action: MacAppAction,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<serde_json::Value, String>> {
+        let permissions = (self.check)();
+        let prepared = agent::window_for(window_id, self.mirrored(), permissions, &action)
+            .and_then(|_| {
+                let window = mac_app::window(window_id).ok_or_else(|| {
+                    "The mirrored window closed. Call mac_app_status to see what is shared now."
+                        .to_owned()
+                })?;
+                let plan = agent::plan(&action, window.frame.size())?;
+                Ok((window, plan))
+            });
+        let (window, plan) = match prepared {
+            Ok(prepared) => prepared,
+            Err(why) => return Task::ready(Err(why)),
+        };
+        let (width, height) = window.frame.size();
+        let about = serde_json::json!({
+            "app": window.app, "title": window.title, "width": width, "height": height,
+        });
+        let target = Target {
+            pid: window.pid,
+            window: window.id,
+            frame: window.frame,
+        };
+        cx.background_spawn(async move {
+            match plan {
+                Plan::Screenshot => {
+                    let png = agent_screenshot(window.id)?;
+                    Ok(serde_json::json!({ "png": png, "window": about }))
+                }
+                Plan::Input(steps) => {
+                    mac_app::perform(&target, &steps)?;
+                    Ok(serde_json::json!({ "done": true, "window": about }))
+                }
+            }
+        })
     }
 
     /// Where input to the mirrored window goes.
@@ -795,10 +873,8 @@ impl MacAppPanel {
         // One key per character, with the key that types it when there is
         // one, so an app that reads key codes sees the usual key.
         for character in text.chars() {
-            let mut buffer = [0; 4];
-            let character = character.encode_utf8(&mut buffer);
-            let code = key_code(&character.to_lowercase()).unwrap_or_default();
-            mac_app::key(&target, code, Some(character), Modifiers::default());
+            let (code, character) = agent::typed_key(character);
+            mac_app::key(&target, code, Some(&character), Modifiers::default());
         }
     }
 
@@ -1223,6 +1299,19 @@ impl MacAppPanel {
 
 fn own_pid() -> i32 {
     std::process::id() as i32
+}
+
+/// A picture of window `id` for an agent, as base64 PNG. It goes through a
+/// file of tern's own in the temporary folder, removed after.
+fn agent_screenshot(id: u32) -> Result<String, String> {
+    use base64::Engine as _;
+    static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let taken = TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("tern-mac-app-{}-{taken}.png", own_pid()));
+    let png = mac_app::screenshot(id, &path);
+    let _ = std::fs::remove_file(&path);
+    let png = png.map_err(|why| format!("The screenshot failed: {why}."))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(png))
 }
 
 /// How many times as wide as it is tall `window` is.

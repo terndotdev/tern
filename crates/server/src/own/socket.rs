@@ -32,6 +32,7 @@ use crate::orchestration::shell::stream;
 use crate::reads::{Outcome as ReadOutcome, Read};
 
 mod device;
+mod mac_app;
 mod terminal;
 
 const QUEUE: usize = 64;
@@ -679,6 +680,29 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             start(socket, id, None, |socket, id, _| async move {
                 device::call(&socket, &id, &method, input).await;
             })
+            .await;
+        }
+        "macApp.status" | "macApp.control" | "macApp.share" | "macApp.respond" => {
+            let input: Option<Value> =
+                payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
+            let method = tag.to_owned();
+            start(socket, id, None, |socket, id, _| async move {
+                mac_app::call(&socket, &id, &method, input).await;
+            })
+            .await;
+        }
+        "macApp.subscribeAgentRequests" => {
+            let input: Option<Value> =
+                payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
+            let (acks, received) = mpsc::unbounded_channel();
+            start(
+                socket,
+                id,
+                Some((acks, received)),
+                |socket, id, acks| async move {
+                    mac_app::stream(&socket, &id, input, acks.expect("a stream has acks")).await;
+                },
+            )
             .await;
         }
         "terminal.open"

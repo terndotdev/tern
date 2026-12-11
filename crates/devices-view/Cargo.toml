@@ -37,6 +37,8 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 # stays shown while tern is in the background, which GPUI's floating panel
 # does not allow on its own.
 [target.'cfg(target_os = "macos")'.dependencies]
+# An agent's screenshot of the Mac app tab's window goes to the server as base64.
+base64.workspace = true
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2 = "0.6"

@@ -6,6 +6,7 @@ mod host;
 pub mod hub;
 mod lifecycle;
 mod local;
+pub mod mac_app;
 mod process;
 mod registry;
 mod rpc;
