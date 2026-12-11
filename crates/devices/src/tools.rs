@@ -148,6 +148,34 @@ pub fn foreground_app<'a>(
     }
 }
 
+/// The hub's word on the app in front once Home was pressed. A
+/// simulator's hub never says an app left the front, so no app is, until
+/// it names the next one. An emulator's app comes with its settings and
+/// stands.
+pub fn foreground_after_home(
+    platform: DevicePlatform,
+    hub: Option<Option<String>>,
+) -> Option<Option<String>> {
+    match platform {
+        DevicePlatform::Ios => Some(None),
+        DevicePlatform::Android => hub,
+    }
+}
+
+/// The hub's word on the app in front once the device terminated
+/// `terminated`. When it was the app in front, none is, as the hub never
+/// says an app left. Any other word stands: another app is still in front,
+/// and an emulator's app comes with the settings the action read.
+pub fn foreground_after_terminate(
+    hub: Option<Option<String>>,
+    terminated: &str,
+) -> Option<Option<String>> {
+    match hub {
+        Some(Some(app)) if app == terminated => Some(None),
+        hub => hub,
+    }
+}
+
 /// What the tools panel reads to lay out its tools.
 #[derive(Debug, Clone)]
 pub struct ToolsInput<'a> {
@@ -394,6 +422,42 @@ mod tests {
         );
         assert_eq!(foreground_app(Some(None), Some(&detail)), None);
         assert_eq!(foreground_app(None, None), None);
+    }
+
+    #[test]
+    fn home_leaves_no_app_in_front_of_a_simulator() {
+        let hub = Some(Some("com.apple.Preferences".to_owned()));
+        assert_eq!(
+            foreground_after_home(DevicePlatform::Ios, hub.clone()),
+            Some(None)
+        );
+        // Before the hub said anything, the settings read would stand in;
+        // a simulator's names no app, and Home leaves none either way.
+        assert_eq!(foreground_after_home(DevicePlatform::Ios, None), Some(None));
+        // An emulator's hub says nothing; its settings name the app.
+        assert_eq!(foreground_after_home(DevicePlatform::Android, None), None);
+    }
+
+    #[test]
+    fn terminating_the_app_in_front_leaves_none() {
+        let hub = Some(Some("com.apple.Preferences".to_owned()));
+        let after = foreground_after_terminate(hub.clone(), "com.apple.Preferences");
+        assert_eq!(after, Some(None));
+        assert_eq!(
+            foreground_app(after.as_ref().map(Option::as_deref), None),
+            None
+        );
+        // Another app was terminated: the one in front still is.
+        assert_eq!(foreground_after_terminate(hub.clone(), "com.other"), hub);
+        // Nothing said yet, as on an emulator: its settings read stands.
+        assert_eq!(
+            foreground_after_terminate(None, "com.apple.Preferences"),
+            None
+        );
+        assert_eq!(
+            foreground_after_terminate(Some(None), "com.apple.Preferences"),
+            Some(None)
+        );
     }
 
     #[test]
