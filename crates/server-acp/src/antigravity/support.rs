@@ -77,13 +77,33 @@ pub fn antigravity_session_meta(
     Some(json!({ "antigravity": { "systemPrompt": { "append": append } } }))
 }
 
+/// Who signs agy in, which decides whether tern ever sends it `authenticate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AntigravitySignIn<'a> {
+    /// tern's managed profile, signed in with `authenticate` and this method before each session,
+    /// as upstream does. A sign-in link agy prints goes through tern's browser helper to the
+    /// provider's sign-in flow, or fails the runtime as "sign in first".
+    Managed(&'a str),
+    /// The user's own agy (`setupMode: "existing"`), signed in with `agy acp --login` in a
+    /// terminal. `authenticate` is agy's interactive sign-in: whenever the saved login needs
+    /// checking again it starts Google's OAuth and opens the default browser itself, and the
+    /// user's agy has no browser helper of tern's to catch it. The saved login serves
+    /// `session/new` without it, so tern never sends it, not even when `session/new` reports
+    /// that a sign-in is required: that error ends the runtime and the user signs in in a
+    /// terminal.
+    Existing,
+}
+
 /// The runtime options `makeAntigravityAcpRuntime` sets over the adapter's. The stdout and stderr
 /// handlers for the sign-in URL and `transformSessionUpdate`
 /// ([`super::normalize_antigravity_session_update`]) come with the flavor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AntigravityRuntimeOptions {
-    pub auth_method_id: String,
+    /// The method `authenticate` names; none when tern never sends it.
+    pub auth_method_id: Option<String>,
     pub authenticate_eagerly: bool,
+    /// `Some(false)` when an auth-required `session/new` fails the start instead of signing in.
+    pub authenticate_on_auth_required: Option<bool>,
     /// `resumeMethod: "resume"`.
     pub resume_with_resume: bool,
     /// `cancelBehavior: "wait-for-prompt"`.
@@ -92,10 +112,11 @@ pub struct AntigravityRuntimeOptions {
     pub client_capabilities: Value,
 }
 
-/// `makeAntigravityAcpRuntime`'s options. `client_file_reads` serves `fs/read_text_file` from
-/// tern instead of the agent's own reader; `client_capabilities` are the adapter's.
+/// `makeAntigravityAcpRuntime`'s options. `sign_in` says whether tern signs agy in;
+/// `client_file_reads` serves `fs/read_text_file` from tern instead of the agent's own reader;
+/// `client_capabilities` are the adapter's.
 pub fn antigravity_runtime_options(
-    auth_method: Option<&str>,
+    sign_in: AntigravitySignIn<'_>,
     client_file_reads: bool,
     client_capabilities: Option<&Value>,
     version: &str,
@@ -110,9 +131,14 @@ pub fn antigravity_runtime_options(
         json!({ "readTextFile": client_file_reads, "writeTextFile": false }),
     );
     capabilities.insert("terminal".to_owned(), json!(false));
+    let (auth_method_id, authenticate_eagerly, authenticate_on_auth_required) = match sign_in {
+        AntigravitySignIn::Managed(method) => (Some(method.to_owned()), true, None),
+        AntigravitySignIn::Existing => (None, false, Some(false)),
+    };
     AntigravityRuntimeOptions {
-        auth_method_id: auth_method.unwrap_or("oauth-personal").to_owned(),
-        authenticate_eagerly: true,
+        auth_method_id,
+        authenticate_eagerly,
+        authenticate_on_auth_required,
         resume_with_resume: true,
         cancel_waits_for_prompt: true,
         // The name `agy` knows the client by, as upstream sends it.

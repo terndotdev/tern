@@ -29,7 +29,7 @@ use super::native::launches::{
 };
 use super::native::{AppDataDir, activity, child_work, turn_outcome};
 use super::{
-    ANTIGRAVITY_DEFAULT_MODEL, AntigravityModelSelection, AntigravityReadRepair,
+    ANTIGRAVITY_DEFAULT_MODEL, AntigravityModelSelection, AntigravityReadRepair, AntigravitySignIn,
     AntigravitySubagentCall, AntigravityUpdateStepsPlans, DiskAttachments,
     antigravity_appends_system_prompt, antigravity_approval_options,
     antigravity_command_outlives_prompt, antigravity_model_selection,
@@ -164,7 +164,7 @@ impl Antigravity {
                 command,
                 args,
                 env,
-                auth_method,
+                auth_method: Some(auth_method),
             };
             let mut options = runtime_options(options, launch, &client_version, &updates);
             options.hooks.after_initialize = Some(Arc::new(move |initialize: &Value| {
@@ -196,17 +196,19 @@ struct Launch {
     command: String,
     args: Vec<String>,
     env: HashMap<String, String>,
-    auth_method: String,
+    /// The managed profile's sign-in method; none for the user's own agy, which tern never signs
+    /// in ([`AntigravitySignIn::Existing`]).
+    auth_method: Option<String>,
 }
 
 /// The existing mode's launch: `agy acp` with `localAgyEnvironment({ ...processEnvironment,
-/// ...threadEnvironment })`, which the adapter's spawn already holds.
+/// ...threadEnvironment })`, which the adapter's spawn already holds, on the user's own sign-in.
 fn local_launch(options: &mut Options, command: PathBuf) -> Launch {
     Launch {
         command: command.display().to_string(),
         args: vec!["acp".to_owned()],
         env: local_agy_environment(&options.spawn.env.take().unwrap_or_default()),
-        auth_method: "oauth-personal".to_owned(),
+        auth_method: None,
     }
 }
 
@@ -247,8 +249,12 @@ fn runtime_options(
     client_version: &str,
     updates: &Arc<AntigravityUpdates>,
 ) -> Options {
+    let sign_in = match &launch.auth_method {
+        Some(method) => AntigravitySignIn::Managed(method),
+        None => AntigravitySignIn::Existing,
+    };
     let antigravity = antigravity_runtime_options(
-        Some(&launch.auth_method),
+        sign_in,
         true,
         Some(&options.client_capabilities),
         client_version,
@@ -256,8 +262,9 @@ fn runtime_options(
     options.spawn.command = launch.command;
     options.spawn.args = launch.args;
     options.spawn.env = Some(launch.env);
-    options.auth_method_id = Some(antigravity.auth_method_id);
+    options.auth_method_id = antigravity.auth_method_id;
     options.authenticate_eagerly = antigravity.authenticate_eagerly;
+    options.authenticate_on_auth_required = antigravity.authenticate_on_auth_required;
     options.resume_method = Some(ResumeMethod::Resume);
     options.cancel_behavior = CancelBehavior::WaitForPrompt;
     options.client_info = antigravity.client_info;

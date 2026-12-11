@@ -897,7 +897,7 @@ async fn validate_with_acp(
             args: profile.spawn_args(),
             env: profile.environment(environment, &auth, None),
             cwd: profile_directory.path().to_path_buf(),
-            auth_method: auth.method.clone(),
+            auth_method: Some(auth.method.clone()),
             client_version: client_version.to_owned(),
         },
         None,

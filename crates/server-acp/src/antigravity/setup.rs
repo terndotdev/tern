@@ -14,8 +14,8 @@ use super::auth::{
     AuthorizationUrlSink, antigravity_stderr_handler_to, antigravity_stdout_filter_to,
 };
 use super::{
-    antigravity_runtime_options, antigravity_session_meta, antigravity_session_mode,
-    normalize_antigravity_session_update,
+    AntigravitySignIn, antigravity_runtime_options, antigravity_session_meta,
+    antigravity_session_mode, normalize_antigravity_session_update,
 };
 use crate::rpc::{AcpError, Spawn};
 use crate::runtime::{CancelBehavior, ClientHandler, Options, ResumeMethod};
@@ -28,8 +28,9 @@ pub struct SetupLaunch {
     /// The complete environment.
     pub env: HashMap<String, String>,
     pub cwd: PathBuf,
-    /// The instance's sign-in method, which `authenticate` names.
-    pub auth_method: String,
+    /// A managed instance's sign-in method, which `authenticate` names; none for the user's own
+    /// agy, which tern never signs in ([`AntigravitySignIn::Existing`]).
+    pub auth_method: Option<String>,
     /// `clientInfo.version`.
     pub client_version: String,
 }
@@ -37,12 +38,11 @@ pub struct SetupLaunch {
 /// The options of a setup runtime: a sign-in link agy prints goes to `sink`, or without one
 /// fails the runtime as "sign in first".
 pub fn setup_runtime_options(launch: SetupLaunch, sink: Option<AuthorizationUrlSink>) -> Options {
-    let antigravity = antigravity_runtime_options(
-        Some(&launch.auth_method),
-        false,
-        None,
-        &launch.client_version,
-    );
+    let sign_in = match &launch.auth_method {
+        Some(method) => AntigravitySignIn::Managed(method),
+        None => AntigravitySignIn::Existing,
+    };
+    let antigravity = antigravity_runtime_options(sign_in, false, None, &launch.client_version);
     let mut options = Options {
         spawn: Spawn {
             command: launch.command,
@@ -51,8 +51,9 @@ pub fn setup_runtime_options(launch: SetupLaunch, sink: Option<AuthorizationUrlS
             env: Some(launch.env),
         },
         cwd: launch.cwd.display().to_string(),
-        auth_method_id: Some(antigravity.auth_method_id),
+        auth_method_id: antigravity.auth_method_id,
         authenticate_eagerly: antigravity.authenticate_eagerly,
+        authenticate_on_auth_required: antigravity.authenticate_on_auth_required,
         resume_method: Some(ResumeMethod::Resume),
         cancel_behavior: CancelBehavior::WaitForPrompt,
         client_info: antigravity.client_info,

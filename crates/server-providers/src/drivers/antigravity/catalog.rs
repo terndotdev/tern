@@ -197,7 +197,7 @@ pub(crate) async fn disposable_with(
             args: prepared.args.clone(),
             env: prepared.env.clone(),
             cwd: cwd.path().to_path_buf(),
-            auth_method: settings.auth.method.clone(),
+            auth_method: Some(settings.auth.method.clone()),
             client_version: core.shared.options.client_version.clone(),
         };
         (launch, Some(prepared))
@@ -210,7 +210,9 @@ pub(crate) async fn disposable_with(
             args: vec!["acp".into()],
             env: local_agy_environment(&settings.environment),
             cwd: cwd.path().to_path_buf(),
-            auth_method: "oauth-personal".into(),
+            // The user's own sign-in: tern never sends `authenticate` to it, which would open a
+            // Google sign-in in the browser from a background check.
+            auth_method: None,
             client_version: core.shared.options.client_version.clone(),
         };
         (launch, None)
