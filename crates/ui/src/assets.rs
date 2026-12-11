@@ -32,6 +32,7 @@ gpui_kit::assets::icon_assets!(
         CodeXml,
         Container,
         CornerUpRight,
+        Download,
         ExternalLink,
         Expand,
         Eye,
