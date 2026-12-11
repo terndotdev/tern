@@ -11,7 +11,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 - **Core**, `crates/core`, `backend` and `command-output`: the connection to a server and the state kept from it, ported from `upstream/packages/client-runtime`, and the small types several features share.
 - **Foundation**, `crates/protocol`, `text` and `ui`: wire types ported from `upstream/packages/contracts`, the languages tern speaks, and the design system.
 - `crates/server` and `crates/server-<area>`: the Rust port of `upstream/apps/server`, the server tern runs on this Mac on its own database, split by area into crates with tiers of their own (`docs/crates.md`); how tern runs it and the plan are in `docs/server.md`.
-- `bridge/`: the provider bridge, a Node program `tern-server` runs that hosts upstream's provider adapters. How it runs and ships is in `docs/server-orchestration.md` ("Provider bridge"). The plan to move it into Rust, keeping only a Claude adapter in Node, is `docs/bridge-to-rust.md`.
+- `bridge/`: tern's Claude adapter, the Node program on the Claude Agent SDK that `tern-server` runs for Claude, with no upstream code. How it runs and ships is in `docs/server-orchestration.md` ("Provider bridge"); how the bridge moved into Rust is `docs/bridge-to-rust.md`.
 - `UPSTREAM_REF`: the `opficdev/t3code` commit SHA that is the porting baseline.
 - `upstream/`: gitignored shallow checkout of that commit. Fetch it with `./scripts/fetch-upstream.sh`. It is not a submodule, because upstream carries gitlinks without `.gitmodules` entries and a recursive submodule clone fails.
 
@@ -48,7 +48,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 ## CI
 
 - CI is the last line of defense: what can break what a user installs is caught there. What each job guarantees, when it runs, what stays manual and how to add a check are in `docs/ci.md`; `check` is the one required status.
-- CI runs on Linux and macOS: clippy with `-D warnings` compiles `cfg(target_os = "macos")` code, and the bridge, the bundle and the upstream harnesses run too.
+- CI runs on Linux and macOS: clippy with `-D warnings` compiles `cfg(target_os = "macos")` code, and the Claude adapter, the bundle and the upstream harnesses run too.
 - If CI needs another system library for GPUI's Linux backend, add it to `scripts/ci-gpui-packages.sh`.
 - Dependabot opens grouped monthly PRs for cargo and GitHub Actions. `gpui-kit` gets its own group because its API can change between releases.
 

@@ -21,7 +21,7 @@
 - 왼쪽은 데스크톱 앱이에요. 위에서부터 App(`crates/app`), Feature, 그 아래 Core와 Foundation이 있어요.
 - Feature는 기능마다 로직, 뷰, 인터페이스 크레이트가 한 묶음이에요.
 - 의존성은 아래로만 흘러요. 규칙은 `docs/crates.md`에 있고, CI가 `scripts/check-layers.py`로 검사해요.
-- 오른쪽은 upstream 서버를 Rust로 옮기는 `crates/server`예요. 공급자 어댑터를 돌리는 Node 브리지(`bridge/`)도 함께 표시했어요.
+- 오른쪽은 upstream 서버를 Rust로 옮기는 `crates/server`예요. Claude를 돌리는 Node 어댑터(`bridge/`)도 함께 표시했어요.
 
 그림은 `scripts/crate-map.py`가 만들어요. main에 머지될 때마다 CI가 다시 그려서 `crate-map` 브랜치에 올려요.
 
