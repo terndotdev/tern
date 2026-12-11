@@ -571,6 +571,7 @@ async fn run_own(
     own.maintain_database();
     own.settle_threads_automatically();
     own.follow_pull_requests();
+    own.follow_delegations();
     own.run_scheduled_tasks();
     own.recover_limited_threads();
     if sessions.dev {

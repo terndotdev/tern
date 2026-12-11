@@ -2,9 +2,12 @@
 //! `OrchestratorMcpService.capabilities`, `delegateTask` and `readTask` for tasks that run on
 //! this server.
 //!
-//! Part 2 of the delegation tools brings what is not here yet: a task's completion delivered to
-//! the parent thread (`completionWake`, the acknowledgement `task_status` records), progress
-//! read from the child's own subagents, `mode: "wait"`, `task_cancel` and follow-ups.
+//! A task's result reaches its parent through the server (`threads::delegation`): the parent's
+//! agent is woken when it ends.
+//!
+//! Not here yet: `mode: "wait"`, the acknowledgement `task_status` records when it reads a
+//! result, `task_cancel`, progress read from the child's own delegated tasks
+//! (`waiting_for_children`), and follow-up messages in a task's child thread.
 use serde_json::{Map, Value, json};
 use tern_server_threads::threads::delegation::{DelegationError, instance_enabled};
 use tern_server_wire::uri::encode_uri_component;
@@ -20,9 +23,8 @@ const MAX_LISTED_TASKS: usize = 10;
 /// Option ids that set an agent's own session mode whatever the descriptors say.
 const SESSION_MODE_OPTION: &str = "_t3/session-mode";
 const TERMINAL: &[&str] = &["completed", "failed", "cancelled", "interrupted"];
-/// What a running task's answer tells its agent. Upstream's says the completion wakes the
-/// thread; own mode does not deliver completions yet, so it says how to learn of one.
-const RUNNING_TASK_NEXT: &str = "This thread is not woken when the task ends yet. Continue other work, then read the task with task_status before you end your turn.";
+/// `ORCHESTRATOR_MCP_RUNNING_TASK_NEXT`: what a running task's answer tells its agent.
+const RUNNING_TASK_NEXT: &str = "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
 
 /// An `OrchestratorMcpFailure` with its code.
 fn failure(code: &str, message: impl Into<String>) -> String {
@@ -1125,8 +1127,8 @@ fn task_result(records: &Value, link: impl Fn(&str, &str) -> String) -> Value {
             None => runs.first(),
             Some(spawn) => runs.iter().find(|run| run["id"] == spawn["targetRunId"]),
         });
-    // The task record settles with part 2's completion delivery; until then the child's run
-    // says how the task stands.
+    // The task's record settles once its child's work ends; until then the child's run says
+    // how the task stands.
     let settled = !task["result"].is_null();
     let status = if settled && TERMINAL.contains(&text(task, "status")) {
         run_status(task["status"].as_str())
@@ -1245,6 +1247,41 @@ fn task_result(records: &Value, link: impl Fn(&str, &str) -> String) -> Value {
             })
     };
     let latest_status = latest_terminal.map(|run| run_status(run["status"].as_str()));
+    // The results the child sent its parent (`subagent_result`), by the run each came from.
+    let result_transfers: Vec<&Value> = records["transfers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|transfer| {
+            transfer["type"] == "subagent_result"
+                && transfer["sourceThreadId"] == child_id
+                && transfer["targetThreadId"] == task["threadId"]
+        })
+        .collect();
+    let transfer_for = |run: &Value| {
+        result_transfers
+            .iter()
+            .find(|transfer| transfer["sourcePoint"]["runId"] == run["id"])
+            .or_else(|| {
+                child_run
+                    .filter(|child| child["id"] == run["id"])
+                    .and_then(|_| {
+                        result_transfers
+                            .iter()
+                            .find(|transfer| transfer["sourcePoint"].get("runId").is_none())
+                    })
+            })
+            .map(|transfer| transfer["id"].clone())
+    };
+    let result_transfer = if settled {
+        result_transfers
+            .iter()
+            .max_by_key(|transfer| text(transfer, "createdAt").to_owned())
+            .map_or(Value::Null, |transfer| transfer["id"].clone())
+    } else {
+        Value::Null
+    };
+    let latest_transfer = latest_terminal.and_then(transfer_for);
     let mut result = json!({
         "taskId": task_id,
         "childThreadId": child_id,
@@ -1257,13 +1294,13 @@ fn task_result(records: &Value, link: impl Fn(&str, &str) -> String) -> Value {
         "latestTerminalRunId": latest_terminal.map_or(Value::Null, |run| run["id"].clone()),
         "latestTerminalStatus": latest_status.filter(|status| TERMINAL.contains(status)),
         "latestTerminalSummary": latest_summary.filter(|text| summary.as_str() != Some(text.as_str())),
-        "latestTerminalResultContextTransferId": null,
+        "latestTerminalResultContextTransferId": latest_transfer.filter(|id| *id != result_transfer),
         "providerInstanceId": selection["instanceId"],
         "model": selection["model"],
         "executedModel": executed,
         "options": selection.get("options").cloned().unwrap_or_else(|| json!([])),
         "summary": summary,
-        "resultContextTransferId": null,
+        "resultContextTransferId": result_transfer,
         "hasPendingQuestion": question,
         "pendingApproval": approval,
         "waitTimedOut": false,
