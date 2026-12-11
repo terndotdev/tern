@@ -1,6 +1,7 @@
 //! The stateless reads: host resources, filesystem browsing, project file
 //! reads and search, and a folder's Git branches, answered word for word as
-//! upstream answers them. They only read the disk.
+//! upstream answers them. They only read the disk, apart from [`tree`], which copies a
+//! folder for the server's repairs of a database copied from another base dir.
 //!
 //! Each method takes its project folder as `cwd` in the payload, as
 //! upstream's does. The server's own folders matter in two places: reads
@@ -21,6 +22,7 @@ pub mod metadata;
 pub mod node;
 pub mod read_file;
 pub mod refs;
+pub mod tree;
 pub mod wire;
 
 use std::path::Path;

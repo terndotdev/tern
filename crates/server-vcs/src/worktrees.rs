@@ -6,7 +6,8 @@
 //! - [`Worktrees::check_base`], before a launch writes anything;
 //! - [`Worktrees::create`], the branch, the base and the worktree;
 //! - [`Worktrees::current_branch`] and [`Worktrees::rename_branch`], a worktree's branch;
-//! - [`Worktrees::remove`], an abandoned worktree and its branch.
+//! - [`Worktrees::remove`], an abandoned worktree and its branch;
+//! - [`legacy::copy`], a worktree another base dir made, copied into this base's.
 //!
 //! Every command runs through the crate's bounded runner. Upstream's fast checkout cache (the
 //! `fastWorktreeCheckout` setting, off by default), its cancellation of a creation in flight and
@@ -17,6 +18,7 @@
 mod add;
 mod check;
 mod create;
+pub mod legacy;
 mod project_file;
 mod remote;
 mod remove;
@@ -96,6 +98,17 @@ impl Worktrees {
             config_locks: Mutex::new(HashMap::new()),
             task_folders: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Where new worktrees go for the `worktreesDirectory` setting (`resolveWorktreesDirectory`),
+    /// or `None` when the setting is not an absolute folder.
+    pub fn folder(&self, setting: &str) -> Option<String> {
+        add::worktrees_directory(setting, &self.worktrees_dir, &self.home)
+    }
+
+    /// The server's own worktrees folder, used while `worktreesDirectory` is empty.
+    pub fn default_folder(&self) -> &str {
+        &self.worktrees_dir
     }
 
     /// The shared config lock of `cwd`'s repository, or `None` outside one.
