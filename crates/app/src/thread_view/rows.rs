@@ -972,6 +972,9 @@ fn render_row(
                             let toggle = toggle.clone();
                             // The view outlives its list, so the update only fails while it closes.
                             let _ = view.update(cx, |view, cx| {
+                                if !open {
+                                    view.scroller.read(cx).pause_following_tail();
+                                }
                                 view.toggle_step(toggle, Need::Nothing, index, cx)
                             });
                         })
@@ -1035,12 +1038,7 @@ fn render_row(
                         div()
                             .id(SharedString::from(format!("body-{id}")))
                             .relative()
-                            .when(fold.is_some(), |this| {
-                                this.px_3()
-                                    .pb_3()
-                                    .max_h(px(FOLDED_BODY_MAX_HEIGHT))
-                                    .overflow_y_scroll()
-                            })
+                            .when(fold.is_some(), |this| this.px_3().pb_3())
                             .when(collapsed, |this| {
                                 this.max_h(rems(user_message::FOLDED_HEIGHT_REMS))
                                     .overflow_hidden()
@@ -2014,10 +2012,6 @@ fn stream_fade(streaming: bool) -> base::text::TextViewMotion {
         .with_stream_fade_stagger(std::time::Duration::from_millis(10))
         .with_stream_fade_easing(base::Easing::EaseOut)
 }
-
-/// How tall an opened folded message's text gets before it scrolls,
-/// upstream's `max-h-96`.
-pub(super) const FOLDED_BODY_MAX_HEIGHT: f32 = 384.;
 
 /// The title of the thread whose agent sent a message: the one the message
 /// carries, or this server's thread's own.

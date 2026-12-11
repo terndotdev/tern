@@ -404,6 +404,7 @@ impl ThreadView {
                 .on_click(window.listener_for(view, move |this, _, _, cx| {
                     if !this.queue_open.remove(&toggle) {
                         this.queue_open.insert(toggle.clone());
+                        this.scroller.read(cx).pause_following_tail();
                     }
                     this.remeasure_queue(cx);
                     cx.notify();
@@ -594,7 +595,7 @@ const QUEUED_GROUP: &str = "queued";
 
 /// One queued message: a dashed, unfilled bubble, as a turn not sent yet,
 /// with its controls under it, as upstream's `QueuedMessage`. A folded one
-/// shows its text only while open, scrolling past upstream's `max-h-96`.
+/// shows its full text inline while open.
 /// One the server sent says so over it, as a sent one does.
 #[allow(clippy::too_many_arguments)]
 fn queued_item(
@@ -626,12 +627,7 @@ fn queued_item(
             .flex()
             .flex_col()
             .gap_2()
-            .when(folded, |this| {
-                this.max_h(px(rows::FOLDED_BODY_MAX_HEIGHT))
-                    .overflow_y_scroll()
-                    .px_3()
-                    .pb_2()
-            })
+            .when(folded, |this| this.px_3().pb_2())
             .children(thumbnails)
             .when(!text.is_empty(), |this| {
                 this.child(div().child(SharedString::from(text.to_owned())))
