@@ -15,7 +15,9 @@
 //! still has threads waits for thread deletion (PR 7b) and is refused too.
 
 pub mod folders;
+pub mod known;
 pub mod scratch;
+pub mod write_file;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -750,6 +752,36 @@ impl Projects {
             enrichment,
             folder_sync_due: Mutex::default(),
         })
+    }
+
+    /// `projects.writeFile`: writes the file in a folder the server knows,
+    /// never over the files of `server`, whose worktrees folder counts as
+    /// known, with `home` for `~` in the settings. `None` for a payload upstream's schema
+    /// refuses. It blocks, so call it off the async threads.
+    pub fn write_file(
+        &self,
+        payload: &Value,
+        server: &tern_server_files::ServerPaths,
+        home: &str,
+    ) -> Option<Result<write_file::Written, Value>> {
+        let worktrees_dir = server.worktrees_dir();
+        let input = write_file::Input::decode(payload)?;
+        let settings = self.settings.current();
+        let known = self
+            .db
+            .read(|transaction| {
+                known::Workspaces::read(transaction, &settings, &worktrees_dir, home)
+            })
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not read the folders files may be written in");
+                known::Workspaces::default()
+            });
+        Some(write_file::write(
+            &input,
+            &known,
+            server,
+            known::list_worktrees,
+        ))
     }
 
     /// `projects.mutate`: the project as it is after the command, or a

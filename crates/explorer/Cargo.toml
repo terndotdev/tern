@@ -17,6 +17,7 @@ part = "logic"
 testing = []
 
 [dependencies]
+serde_json.workspace = true
 tern-protocol.workspace = true
 
 [lints]

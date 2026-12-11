@@ -313,6 +313,12 @@ impl Own {
         &self.base_dir
     }
 
+    /// The server's own folders: its worktrees and the files it keeps to
+    /// itself.
+    pub fn server_paths(&self) -> crate::reads::ServerPaths {
+        crate::reads::ServerPaths::own(&self.base_dir, &self.state_dir())
+    }
+
     fn state_dir(&self) -> PathBuf {
         state_dir(&self.base_dir)
     }

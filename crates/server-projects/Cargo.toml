@@ -15,6 +15,7 @@ tier = "feature"
 jiff.workspace = true
 regex = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
+rustix = { version = "1", features = ["fs"] }
 serde_json.workspace = true
 tern-server-assets.workspace = true
 tern-server-files.workspace = true

@@ -19,6 +19,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_explorer::kept::Kept;
 use tern_explorer::location::{Crumb, CrumbKind, Location};
 use tern_explorer::remembered::Remembered;
 use tern_explorer::tree::{self, FileTree, Key, Listing, Row, RowKind, Step, Ticket};
@@ -38,11 +39,7 @@ const ROW_HEIGHT: f32 = 24.;
 /// width, and its compact level gap.
 const INDENT: f32 = 14.;
 
-/// How wide the tree is beside a file at first, and how narrow and wide it
-/// can be dragged, as upstream's `FileExplorerPane`.
-pub const PANE_WIDTH: f32 = 256.;
-pub const PANE_MIN_WIDTH: f32 = 160.;
-pub const PANE_MAX_WIDTH: f32 = 560.;
+pub use tern_explorer::kept::{PANE_MAX_WIDTH, PANE_MIN_WIDTH, PANE_WIDTH};
 /// How wide the file stays at least, beside the tree.
 pub const PANE_CONTENT_MIN_WIDTH: f32 = 256.;
 
@@ -68,6 +65,9 @@ pub enum FilesEvent {
     /// The crumbs went to a folder, which the tree shows in place of the
     /// file.
     Folder,
+    /// The open folders, whether the tree shows beside a file, or its width
+    /// changed: [`FilesPanel::kept`] is what to keep for the next launch.
+    Kept,
 }
 
 impl EventEmitter<FilesEvent> for FilesPanel {}
@@ -146,6 +146,23 @@ impl FilesPanel {
         }
     }
 
+    /// Brings back what the tab kept from the last launch, before a tree
+    /// shows.
+    pub fn restore(&mut self, kept: Kept) {
+        self.remembered = kept.remembered;
+        self.explorer_open = kept.explorer_open;
+        self.pane_width = px(f32::from(kept.pane_width));
+    }
+
+    /// What the tab keeps for the next launch.
+    pub fn kept(&self) -> Kept {
+        Kept {
+            remembered: self.remembered.clone(),
+            explorer_open: self.explorer_open,
+            pane_width: tern_explorer::kept::pane_width(f32::from(self.pane_width)),
+        }
+    }
+
     /// The folder the tree shows, if any.
     pub fn folder(&self) -> Option<&str> {
         self.tree.as_ref().map(FileTree::root)
@@ -170,7 +187,7 @@ impl FilesPanel {
         if self.folder() == folder.as_deref() {
             return;
         }
-        self.remember();
+        self.remember(cx);
         self._wait = None;
         self.tree = None;
         self.location = None;
@@ -182,7 +199,7 @@ impl FilesPanel {
             let text = self.query.read(cx).value().to_string();
             self.search_changed(text, cx);
         }
-        self.relist();
+        self.relist(cx);
         cx.notify();
     }
 
@@ -233,11 +250,13 @@ impl FilesPanel {
     /// Back to the width the tree has at first.
     pub fn reset_pane_width(&mut self, cx: &mut Context<Self>) {
         self.pane_width = px(PANE_WIDTH);
+        cx.emit(FilesEvent::Kept);
         cx.notify();
     }
 
     fn toggle_explorer(&mut self, cx: &mut Context<Self>) {
         self.explorer_open = !self.explorer_open;
+        cx.emit(FilesEvent::Kept);
         cx.notify();
     }
 
@@ -256,11 +275,11 @@ impl FilesPanel {
             if let Some(tree) = self.tree.as_mut() {
                 tree.clear_selection();
             }
-            self.relist();
+            self.relist(cx);
         } else if let Some(tree) = self.tree.as_mut() {
             let step = tree.reveal_folder(path);
             self.follow(step, cx);
-            self.relist();
+            self.relist(cx);
         }
         cx.emit(FilesEvent::Folder);
         cx.notify();
@@ -293,8 +312,7 @@ impl FilesPanel {
         };
         let step = tree.receive(folder, ticket, result);
         self.follow(step, cx);
-        self.remember();
-        self.relist();
+        self.relist(cx);
         cx.notify();
     }
 
@@ -310,7 +328,7 @@ impl FilesPanel {
             return;
         };
         tree.receive_search(ticket, result);
-        self.relist();
+        self.relist(cx);
         cx.notify();
     }
 
@@ -321,7 +339,7 @@ impl FilesPanel {
         };
         let step = tree.reveal(path);
         self.follow(step, cx);
-        self.relist();
+        self.relist(cx);
         cx.notify();
     }
 
@@ -335,14 +353,21 @@ impl FilesPanel {
         self.focus.contains_focused(window, cx)
     }
 
-    /// Keeps the open folders for the next time the tree shows.
-    fn remember(&mut self) {
-        if let Some(tree) = &self.tree {
-            self.remembered.write(tree.root(), tree.remembered());
+    /// Keeps the open folders for the next time the tree shows, and says so
+    /// when they changed.
+    fn remember(&mut self, cx: &mut Context<Self>) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        let before = self.remembered.clone();
+        self.remembered.write(tree.root(), tree.remembered());
+        if self.remembered != before {
+            cx.emit(FilesEvent::Kept);
         }
     }
 
-    fn relist(&mut self) {
+    fn relist(&mut self, cx: &mut Context<Self>) {
+        self.remember(cx);
         self.rows = self
             .tree
             .as_ref()
@@ -368,8 +393,7 @@ impl FilesPanel {
 
     fn changed(&mut self, step: Step, cx: &mut Context<Self>) {
         self.follow(step, cx);
-        self.remember();
-        self.relist();
+        self.relist(cx);
         cx.notify();
     }
 
@@ -402,7 +426,7 @@ impl FilesPanel {
             None if !tree.searching() => self._wait = None,
             None => {}
         }
-        self.relist();
+        self.relist(cx);
         cx.notify();
     }
 

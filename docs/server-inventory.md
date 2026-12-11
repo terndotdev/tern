@@ -26,13 +26,13 @@ When a PR moves a method, it changes the row's class to Rust. When tern starts c
 
 | Class | Methods | tern calls |
 | :-- | --: | --: |
-| Rust | 14 | 10 |
+| Rust | 15 | 11 |
 | Cutover | 53 | 52 |
 | Stateless | 0 | 0 |
-| Not ported | 195 | 0 |
-| **Total** | **262** | **62** |
+| Not ported | 194 | 0 |
+| **Total** | **262** | **63** |
 
-- tern calls 62 methods. Ten are in Rust already; the other four Rust methods (`server.probe`, `server.getHostResources`, `filesystem.getMetadata`, `projects.listIgnoredFiles`) serve upstream's web client, which the done checklist in `docs/server.md` uses.
+- tern calls 63 methods. Eleven are in Rust already; the other four Rust methods (`server.probe`, `server.getHostResources`, `filesystem.getMetadata`, `projects.listIgnoredFiles`) serve upstream's web client, which the done checklist in `docs/server.md` uses.
 - Every method tern calls that is not in Rust touches state the upstream server owns. None is stateless, so **the cutover needs no throwaway upstream.** The stateless examples the plan named (speech, HTML rendering) are methods and routes tern does not call.
 - The 52 cutover methods spread over the PRs the tables name. Seven HTTP routes and the `t3` CLI are in [their own table](#http-routes-and-the-cli).
 
@@ -148,7 +148,7 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `projects.createFromThread` | unary | `orchestration:operate` | web | Writes a project from a scratch thread and moves the thread | Not ported | — |
 | `projects.createNew` | unary | `orchestration:operate` | web, MCP: project (`t3_project_create`) | Writes a project and makes its folder | Not ported | — |
 | `projects.ensureScratch` | unary | `orchestration:operate` | web | Writes the scratch project and its folder | Not ported | — |
-| `projects.writeFile` | unary | `filesystem:write` | web | Writes a file under `cwd`; upstream refreshes its index | Not ported | — |
+| `projects.writeFile` | unary | `filesystem:write` | tern (app), web | Writes a file under `cwd` in a folder the server knows; refreshes its index for a new file | Rust | #421 (done) |
 | `shell.openInEditor` | unary | `orchestration:operate` | web | Launches an editor on the server's Mac; reads no stored state | Not ported | — |
 | `workspace.addTaskFolderRepository` | unary | `source-control:write` | web | Writes a task folder and a Git worktree | Not ported | — |
 | `workspace.approveLayoutCommands` | unary | `terminal:operate` | web | Writes layout command approvals | Not ported | — |

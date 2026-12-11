@@ -39,6 +39,39 @@ impl Remembered {
     }
 }
 
+impl Remembered {
+    /// The roots `value` lists, most recent first, as [`Self::write_json`]
+    /// writes them. Entries tern cannot read are left out.
+    pub fn read_json(value: Option<&serde_json::Value>) -> Self {
+        let mut remembered = Self::default();
+        let entries = value.and_then(serde_json::Value::as_array);
+        // Written oldest first, so the most recent ends up first again.
+        for entry in entries.into_iter().flatten().rev() {
+            let Some(root) = entry.get("root").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let paths = entry
+                .get("paths")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            remembered.write(root, paths);
+        }
+        remembered
+    }
+
+    /// Each root with its open folders, most recent first.
+    pub fn write_json(&self) -> serde_json::Value {
+        self.roots
+            .iter()
+            .map(|(root, paths)| serde_json::json!({ "root": root, "paths": paths }))
+            .collect()
+    }
+}
+
 fn nearest_to_root(mut paths: Vec<String>) -> Vec<String> {
     if paths.len() > MAX_PATHS_PER_ROOT {
         paths.sort_by_key(|path| path.split('/').count());

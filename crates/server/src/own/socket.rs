@@ -355,6 +355,46 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             })
             .await;
         }
+        "projects.writeFile" => {
+            let input: Option<Value> =
+                payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
+            start(socket, id, None, |socket, id, _| async move {
+                let own = socket.own.clone();
+                let server = own.server_paths();
+                let home = std::env::home_dir()
+                    .map(|home| home.display().to_string())
+                    .unwrap_or_default();
+                let projects = own.projects.clone();
+                let answer = tokio::task::spawn_blocking(move || {
+                    let input = input?;
+                    let cwd = input.get("cwd")?.as_str()?.trim().to_owned();
+                    let written = projects.write_file(&input, &server, &home)?;
+                    Some((cwd, written))
+                })
+                .await;
+                match answer {
+                    Ok(Some((cwd, Ok(written)))) => {
+                        // A new file joins the folder's index; an edit
+                        // leaves its paths as they were.
+                        if written.created {
+                            own.file_reads.refresh(cwd);
+                        }
+                        socket.finish(&id, Ok(written.value)).await;
+                    }
+                    Ok(Some((_, Err(error)))) => socket.finish(&id, Err(error)).await,
+                    Ok(None) => {
+                        socket
+                            .finish_defect(
+                                &id,
+                                "projects.writeFile payload does not match its schema",
+                            )
+                            .await;
+                    }
+                    Err(_) => {}
+                }
+            })
+            .await;
+        }
         "server.getHostResources"
         | "filesystem.browse"
         | "filesystem.getMetadata"
