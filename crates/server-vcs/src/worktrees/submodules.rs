@@ -2,10 +2,11 @@
 //! (`GitVcsDriverCore.createWorktree`'s submodule step).
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::Value;
 
-use super::run::{Call, NO_TIMEOUT, Result};
+use super::run::{Call, Result};
 use super::{Worktrees, project_setting};
 use tern_server_files::node;
 
@@ -13,7 +14,13 @@ impl Worktrees {
     /// `worktree add` leaves submodules empty. They are initialized as the project's
     /// `worktreeSubmodules` setting says, else `t3.json` on the new `HEAD`, else recursively;
     /// a failure leaves them as far as they got.
-    pub(super) async fn init_submodules(&self, project_id: &str, path: &str, settings: &Value) {
+    pub(super) async fn init_submodules(
+        &self,
+        project_id: &str,
+        path: &str,
+        settings: &Value,
+        timeout: Duration,
+    ) {
         let has_submodules = self
             .git(Call::new(
                 "GitVcsDriver.createWorktree.findSubmodules",
@@ -47,7 +54,7 @@ impl Worktrees {
                 ))
                 .await?;
             }
-            self.update_submodules(path, recursive, &[]).await
+            self.update_submodules(path, recursive, &[], timeout).await
         }
         .await;
         let Err(error) = initialized else {
@@ -56,12 +63,21 @@ impl Worktrees {
         tracing::warn!(path, error = %error.message, "worktree submodule checkout failed; submodules may be incomplete");
         // One failed clone stops Git before it checks out any submodule; check out the ones
         // that did clone on their own.
-        if let Err(error) = self.check_out_cloned_submodules(path, recursive).await {
+        if let Err(error) = self
+            .check_out_cloned_submodules(path, recursive, timeout)
+            .await
+        {
             tracing::warn!(path, error = %error.message, "could not check out the submodules that did clone");
         }
     }
 
-    async fn update_submodules(&self, path: &str, recursive: bool, paths: &[String]) -> Result<()> {
+    async fn update_submodules(
+        &self,
+        path: &str,
+        recursive: bool,
+        paths: &[String],
+        timeout: Duration,
+    ) -> Result<()> {
         let mut args = vec!["submodule", "update", "--init"];
         if recursive {
             args.push("--recursive");
@@ -71,14 +87,18 @@ impl Worktrees {
             args.extend(paths.iter().map(String::as_str));
         }
         self.git(
-            Call::new("GitVcsDriver.createWorktree.updateSubmodules", path, &args)
-                .timeout(NO_TIMEOUT),
+            Call::new("GitVcsDriver.createWorktree.updateSubmodules", path, &args).timeout(timeout),
         )
         .await
         .map(drop)
     }
 
-    async fn check_out_cloned_submodules(&self, path: &str, recursive: bool) -> Result<()> {
+    async fn check_out_cloned_submodules(
+        &self,
+        path: &str,
+        recursive: bool,
+        timeout: Duration,
+    ) -> Result<()> {
         // Records are `submodule.<name>.path\n<path>`, read from HEAD as sparse patterns can
         // leave `.gitmodules` out of the working tree.
         let records = self
@@ -103,6 +123,7 @@ impl Worktrees {
         if cloned.is_empty() {
             return Ok(());
         }
-        self.update_submodules(path, recursive, &cloned).await
+        self.update_submodules(path, recursive, &cloned, timeout)
+            .await
     }
 }

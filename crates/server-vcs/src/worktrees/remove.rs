@@ -91,6 +91,58 @@ fn refuse(cwd: &str, message: &str) -> Error {
 }
 
 impl Worktrees {
+    /// Rolls back a task checkout and the branch this launch created. Missing targets are
+    /// handled individually so an unrelated worktree's registration can never be pruned.
+    pub(super) async fn remove_task_checkout(
+        &self,
+        cwd: &str,
+        path: &str,
+        branch: &str,
+        created_branch_only: bool,
+    ) -> Result<()> {
+        let list = self
+            .stdout(Call::new(
+                "TaskFolders.remove.listWorktrees",
+                cwd,
+                &["worktree", "list", "--porcelain", "-z"],
+            ))
+            .await?;
+        let listed_branch = format!("branch refs/heads/{branch}");
+        if let Some(worktree) = list.split("\0\0").find(|entry| {
+            entry
+                .split('\0')
+                .next()
+                .and_then(|line| line.strip_prefix("worktree "))
+                .map(Path::new)
+                == Some(Path::new(path))
+        }) {
+            if !worktree.split('\0').any(|line| line == listed_branch) {
+                return Err(refuse(cwd, "the task checkout's branch changed"));
+            }
+            let physical = tokio::fs::canonicalize(path).await;
+            match physical {
+                Ok(physical)
+                    if physical == Path::new(path)
+                        && tokio::fs::symlink_metadata(physical.join(".git"))
+                            .await
+                            .is_ok_and(|metadata| metadata.is_file()) => {}
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        && matches!(tokio::fs::symlink_metadata(path).await, Err(error) if error.kind() == io::ErrorKind::NotFound) =>
+                    {}
+                _ => return Err(refuse(cwd, "the task checkout's path changed")),
+            }
+            let (out, _) = self.remove_linked(cwd, path).await?;
+            if out.exit_code != 0 {
+                return Err(refuse(cwd, "git worktree remove failed"));
+            }
+        } else if !created_branch_only {
+            // A checkout removed elsewhere no longer proves that this branch belongs to us.
+            return Ok(());
+        }
+        self.delete_branch(cwd, branch, true).await
+    }
+
     /// Removes the worktree at `path` of the repository at `cwd`, then its branch when given;
     /// a branch that cannot be deleted is only logged.
     pub async fn remove(&self, cwd: &str, path: &str, branch: Option<&str>) -> Result<()> {

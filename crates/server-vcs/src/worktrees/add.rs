@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::Worktrees;
+use super::create::Start;
 use super::project_file::{self, ProjectFile};
 use super::remote::split_remote_ref;
 use super::run::{Call, Error, NO_TIMEOUT, Result};
@@ -20,6 +21,13 @@ use tern_server_files::node;
 struct BranchBase {
     base_ref: String,
     branch_name: String,
+}
+
+pub(super) struct TaskDestination<'a> {
+    pub path: &'a str,
+    /// The outer rollback must keep this path and any checkout containing it when Git
+    /// could not remove a partial checkout here.
+    pub kept: &'a mut Option<String>,
 }
 
 /// `resolveWorktreesDirectory`: the setting when it is an absolute folder that is not a root,
@@ -70,9 +78,12 @@ impl Worktrees {
         self.add_branch(
             project_id,
             cwd,
-            start_ref,
+            &Start {
+                start_ref: start_ref.to_owned(),
+                base_ref_name: base_ref_name.to_owned(),
+            },
             (new_branch, false),
-            base_ref_name,
+            None,
             settings,
         )
         .await
@@ -89,24 +100,32 @@ impl Worktrees {
         self.add_branch(
             project_id,
             cwd,
-            &format!("refs/heads/{branch}"),
+            &Start {
+                start_ref: format!("refs/heads/{branch}"),
+                base_ref_name: String::new(),
+            },
             (branch, true),
-            "",
+            None,
             settings,
         )
         .await
     }
 
-    async fn add_branch(
+    pub(super) async fn add_branch(
         &self,
         project_id: &str,
         cwd: &str,
-        start_ref: &str,
+        start: &Start,
         (new_branch, exists): (&str, bool),
-        base_ref_name: &str,
+        task: Option<TaskDestination<'_>>,
         settings: &Value,
     ) -> Result<String> {
         const OPERATION: &str = "GitVcsDriver.createWorktree";
+        let Start {
+            start_ref,
+            base_ref_name,
+        } = start;
+        let start_ref = start_ref.as_str();
         for name in [start_ref, new_branch] {
             if name != "-" && name.starts_with('-') {
                 return Err(Error::git(
@@ -119,15 +138,16 @@ impl Worktrees {
             }
         }
         self.refuse_untracked_folder(cwd).await?;
-        let path = self
-            .worktree_path(cwd, new_branch, settings["worktreesDirectory"].as_str())
-            .await?;
+        let path = match &task {
+            Some(task) => task.path.to_owned(),
+            None => {
+                self.worktree_path(cwd, new_branch, settings["worktreesDirectory"].as_str())
+                    .await?
+            }
+        };
         // Read before the branch exists, so a missing pattern file leaves nothing behind.
         let sparse = self.sparse_patterns(cwd, start_ref).await?;
 
-        if !exists {
-            self.create_branch_at(cwd, new_branch, start_ref).await?;
-        }
         let (workers, base) = tokio::join!(self.config_value(cwd, "checkout.workers"), async {
             match base_ref_name.is_empty() {
                 true => Ok(None),
@@ -136,19 +156,39 @@ impl Worktrees {
         },);
         let workers = format!("checkout.workers={}", workers?.as_deref().unwrap_or("0"));
         let base = base?;
+        if !exists {
+            self.create_branch_at(cwd, new_branch, start_ref).await?;
+        }
+        let timeout = if task.is_some() {
+            Duration::from_secs(600)
+        } else {
+            NO_TIMEOUT
+        };
         if let Err(error) = self
-            .check_out(cwd, &path, new_branch, &workers, sparse.as_deref())
+            .check_out(cwd, &path, new_branch, &workers, sparse.as_deref(), timeout)
             .await
         {
             // Its branch goes too. A failed hook keeps its worktree, as Git does and upstream keeps
             // it, and Git then refuses to delete the branch checked out there.
-            if !exists && let Err(cleanup) = self.delete_branch(cwd, new_branch, true).await {
+            let cleanup = match (&task, exists) {
+                (Some(task), false) => {
+                    self.remove_task_checkout(cwd, task.path, new_branch, true)
+                        .await
+                }
+                (None, false) => self.delete_branch(cwd, new_branch, true).await,
+                _ => Ok(()),
+            };
+            if let Err(cleanup) = cleanup {
+                if let Some(task) = task {
+                    *task.kept = Some(path);
+                }
                 tracing::warn!(error = %cleanup.message, "could not clean up a failed worktree or its branch");
             }
             return Err(error);
         }
 
-        self.init_submodules(project_id, &path, settings).await;
+        self.init_submodules(project_id, &path, settings, timeout)
+            .await;
         if let Err(error) = self.refresh_index(&path).await {
             tracing::warn!(error = %error.message, "worktree index refresh failed; Git keeps re-reading its files until the index is rewritten");
         }
@@ -334,9 +374,9 @@ impl Worktrees {
                 )
                 .lenient(),
             )
-            .await?;
-        let start_ref = match resolved.exit_code {
-            0 => trim(&resolved.stdout).to_owned(),
+            .await;
+        let start_ref = match resolved {
+            Ok(resolved) if resolved.exit_code == 0 => trim(&resolved.stdout).to_owned(),
             _ => String::new(),
         };
         if !start_ref.starts_with("refs/remotes/") {
@@ -417,6 +457,7 @@ impl Worktrees {
         branch: &str,
         workers: &str,
         sparse: Option<&str>,
+        timeout: Duration,
     ) -> Result<()> {
         let mut args = vec!["-c", workers, "worktree", "add"];
         if sparse.is_some() {
@@ -427,7 +468,7 @@ impl Worktrees {
         self.git(
             Call::new("GitVcsDriver.createWorktree", cwd, &args)
                 .fallback("git worktree add failed")
-                .timeout(NO_TIMEOUT),
+                .timeout(timeout),
         )
         .await?;
         let Some(patterns) = sparse else {
@@ -454,13 +495,15 @@ impl Worktrees {
                     &["-c", workers, "checkout"],
                 )
                 .fallback("git checkout failed")
-                .timeout(NO_TIMEOUT),
+                .timeout(timeout),
             )
             .await
         }
         .await;
         if let Err(error) = checked_out {
-            let _ = self.remove_worktree(cwd, path).await;
+            if timeout == NO_TIMEOUT {
+                let _ = self.remove_worktree(cwd, path).await;
+            }
             return Err(error);
         }
         Ok(())

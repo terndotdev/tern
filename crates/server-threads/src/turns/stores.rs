@@ -7,6 +7,23 @@ use std::path::{Component, Path, PathBuf};
 
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Value, json};
+use tern_server_vcs::checkpoints::folders::TaskFolderRecord;
+
+/// Persists the layout in the same transaction that binds the thread to it.
+pub fn insert_task_folder(
+    transaction: &Transaction<'_>,
+    task: &TaskFolderRecord,
+) -> rusqlite::Result<()> {
+    let repositories = serde_json::to_string(&task.repositories)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    transaction.execute(
+        "INSERT INTO task_folders (root, real_root, project_id, project_root, anchor, project_path, \
+         project_is_worktree, repositories_json, created_at) VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![task.root, task.project_id, task.project_root, task.anchor, task.project_path,
+            task.project_is_worktree, repositories, jiff::Timestamp::now().to_string()],
+    )?;
+    Ok(())
+}
 
 /// `{ thread, stores }` for a thread in `project_id`, working in `worktree_path` or else its
 /// project's folder. `thread` is null for a side chat, which captures no tracked folder.

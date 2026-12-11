@@ -635,3 +635,190 @@ async fn automatic_settlement() {
     assert_eq!(settled(&db, "t-recent"), (None, None));
     drop(own);
 }
+
+/// The normal RPC launch and settle commands see the same task folder. The provider is Replay,
+/// and the only repositories and scripts are fixtures inside the harness's scratch directory.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
+async fn tracked_folder_launch_and_settlement() {
+    let Setup { own, address, root } = setup().await;
+    let project = root.join("main").canonicalize().unwrap();
+    let first = project.join("nested/first");
+    let excluded = project.join("nested/z-excluded");
+    for repository in [&first, &excluded] {
+        std::fs::create_dir_all(repository).unwrap();
+        harness::git(repository, &["init", "-qb", "main"]);
+        std::fs::write(repository.join("README.md"), "source\n").unwrap();
+        harness::git(repository, &["add", "."]);
+        harness::git(repository, &["commit", "-qm", "first"]);
+    }
+    std::fs::write(project.join("notes"), "linked source file").unwrap();
+    let db = own.db.path().to_owned();
+    set_setup_script(&db, "printf ready > setup-resource");
+    let mut socket = open(&address).await;
+    let method = "orchestration.launchThread";
+    let config = project.join("t3.json");
+    std::fs::write(
+        &config,
+        r#"{"worktreeLayout":{"create":"touch unexpected"}}"#,
+    )
+    .unwrap();
+    let custom = launch(
+        "c-tracked-custom",
+        "t-tracked-custom",
+        json!({
+            "type": "worktree", "baseRef": "HEAD",
+        }),
+    );
+    let exit = call(&mut socket, 1, method, &custom).await;
+    assert_eq!(exit["_tag"], "Failure", "{exit}");
+    assert!(
+        exit["cause"][0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("worktree layout command")
+    );
+    assert!(!project.join("unexpected").exists());
+    std::fs::remove_file(config).unwrap();
+    let refused = launch(
+        "c-tracked-denied",
+        "t-tracked-denied",
+        json!({
+            "type": "worktree", "baseRef": "HEAD", "repositories": [{ "path": root }],
+        }),
+    );
+    let exit = call(&mut socket, 2, method, &refused).await;
+    assert_eq!(exit["_tag"], "Failure", "{exit}");
+    assert!(
+        exit["cause"][0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not a tracked Git repository")
+    );
+
+    let request = launch(
+        "c-tracked",
+        "t-tracked",
+        json!({
+            "type": "worktree", "baseRef": "HEAD", "branch": "task",
+            "repositories": [{ "path": first }],
+        }),
+    );
+    let exit = call(&mut socket, 3, method, &request).await;
+    assert_eq!(exit["_tag"], "Success", "{exit}");
+    settle(&db, "t-tracked", 1).await;
+    assert_eq!(run_status(&db, "t-tracked"), "completed");
+    let (branch, path) = workspace_of(&db, "t-tracked");
+    assert_eq!(branch.as_deref(), Some("task"));
+    let path = PathBuf::from(path.unwrap());
+    let checkout = path.join("nested/first");
+    assert!(checkout.join(".git").is_file());
+    assert!(!path.join("nested/z-excluded").exists());
+    assert_eq!(
+        std::fs::read_link(path.join("notes")).unwrap(),
+        project.join("notes")
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("setup-resource")).unwrap(),
+        "ready"
+    );
+
+    let connection =
+        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let (project_path, checkouts): (String, String) = connection
+        .query_row(
+            "SELECT project_path, repositories_json FROM task_folders WHERE project_id = 'p-main'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(Path::new(&project_path), path);
+    assert_eq!(
+        serde_json::from_str::<Value>(&checkouts).unwrap(),
+        json!([
+            { "name": "first", "repositoryPath": first, "worktreePath": checkout }
+        ])
+    );
+    let exit = call(&mut socket, 4, method, &request).await;
+    assert_eq!(exit["_tag"], "Success", "{exit}");
+    assert_eq!(exit["value"]["resumed"], true, "{exit}");
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM task_folders", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+
+    // Checkout of the second repository fails after the first was made. The thread never
+    // binds to the failed attempt, and the earlier successful thread stays intact.
+    std::fs::write(
+        excluded.join("t3.json"),
+        r#"{"worktreeSparsePatternsPath":"missing-patterns"}"#,
+    )
+    .unwrap();
+    harness::git(&excluded, &["add", "t3.json"]);
+    harness::git(&excluded, &["commit", "-qm", "Missing patterns"]);
+    let fails = launch(
+        "c-tracked-fails",
+        "t-tracked-fails",
+        json!({
+            "type": "worktree", "baseRef": "HEAD", "branch": "failed-attempt",
+        }),
+    );
+    let exit = call(&mut socket, 5, method, &fails).await;
+    assert_eq!(exit["_tag"], "Success", "{exit}");
+    settle(&db, "t-tracked-fails", 1).await;
+    assert_eq!(run_status(&db, "t-tracked-fails"), "failed");
+    assert_eq!(workspace_of(&db, "t-tracked-fails").1, None);
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM task_folders", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        1,
+    );
+    let repository = first.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        tern_server_vcs::git::Call::new(
+            "test.taskWorktrees",
+            repository.to_str().unwrap(),
+            &["worktree", "list", "--porcelain"],
+        )
+        .timeout(Duration::from_secs(5))
+        .run()
+        .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(output.exit_code, 0);
+    let registered = &output.stdout;
+    assert_eq!(
+        registered
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count(),
+        2,
+        "{registered}"
+    );
+    assert!(!registered.contains("failed-attempt"), "{registered}");
+
+    set_settle_script(&db, "rm setup-resource && printf cleaned > settled.txt");
+    let exit = call(
+        &mut socket,
+        6,
+        DISPATCH,
+        &json!({
+            "type": "thread.settle", "commandId": "c-tracked-settle", "threadId": "t-tracked",
+        }),
+    )
+    .await;
+    assert_eq!(exit["_tag"], "Success", "{exit}");
+    wait_for_file(&path.join("settled.txt")).await;
+    assert!(!path.join("setup-resource").exists());
+    assert!(!project.join("settled.txt").exists());
+    assert!(checkout.join(".git").is_file());
+    assert!(first.join(".git").is_dir());
+    assert!(excluded.join(".git").is_dir());
+}

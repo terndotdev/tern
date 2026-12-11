@@ -22,14 +22,14 @@ pub struct Created {
 
 /// Where a worktree starts: the ref it is made from and the base its branch records.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Start {
-    start_ref: String,
-    base_ref_name: String,
+pub(super) struct Start {
+    pub start_ref: String,
+    pub base_ref_name: String,
 }
 
 /// `buildTemporaryWorktreeBranchName`, or under the static naming the project's settings choose
 /// (`branchNamingMode`, `branchNamePrefix`), the same token under their prefix.
-fn temporary_branch(settings: &Value, project_id: &str) -> String {
+pub(super) fn temporary_branch(settings: &Value, project_id: &str) -> String {
     let token: String = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
     let branch = format!("t3/{token}");
     if project_setting(settings, project_id, "branchNamingMode") != "static" {
@@ -41,7 +41,7 @@ fn temporary_branch(settings: &Value, project_id: &str) -> String {
 }
 
 /// `flattenTemporaryWorktreeBranchName`: `t3-<token>`, since a `t3` branch blocks `t3/...`.
-fn flatten_temporary(branch: &str) -> String {
+pub(super) fn flatten_temporary(branch: &str) -> String {
     let normalized = crate::git::trim(branch).to_lowercase();
     let start = normalized.find(['-', '/']).map_or(0, |index| index + 1);
     let token: String = normalized[start..].chars().take(8).collect();
@@ -65,37 +65,7 @@ impl Worktrees {
             None => temporary_branch(settings, project.id),
         };
 
-        let mut start = Start {
-            start_ref: base_ref.to_owned(),
-            base_ref_name: base_ref.to_owned(),
-        };
-        let remote = match base.start_from_origin {
-            true => self.base_remote(cwd, base_ref).await?,
-            false => None,
-        };
-        let mut fetched = false;
-        if let Some(remote) = &remote
-            && let Some(found) = self.fetch_base(cwd, base_ref, Some(remote.clone())).await?
-        {
-            start = Start {
-                start_ref: found.commit_sha,
-                base_ref_name: format!("refs/remotes/{}", found.remote_ref_name),
-            };
-            fetched = true;
-        }
-        let recorded_resolves = fetched
-            || start.start_ref.starts_with(':')
-            || self.has_commit(cwd, revision(&start.start_ref)).await?;
-        if !recorded_resolves {
-            let remote_name = match remote {
-                Some(remote) => Some(remote.remote_name),
-                None => self.primary_remote(cwd).await.ok().flatten(),
-            };
-            if let Ok(Some(fallback)) = self.fallback_base(cwd, remote_name.as_deref()).await {
-                start = fallback;
-            }
-        }
-
+        let start = self.resolve_start(cwd, base).await?;
         if temporary || is_temporary_branch(&branch) {
             let parts: Vec<&str> = branch.split('/').collect();
             for depth in 1..parts.len() {
@@ -129,6 +99,42 @@ impl Worktrees {
             branch,
             temporary,
         })
+    }
+
+    pub(super) async fn resolve_start(&self, cwd: &str, base: &Base<'_>) -> Result<Start> {
+        let base_ref = base.base_ref;
+        let mut start = Start {
+            start_ref: base_ref.to_owned(),
+            base_ref_name: base_ref.to_owned(),
+        };
+        let remote = match base.start_from_origin {
+            true => self.base_remote(cwd, base_ref).await?,
+            false => None,
+        };
+        let mut fetched = false;
+        if let Some(remote) = &remote
+            && let Some(found) = self.fetch_base(cwd, base_ref, Some(remote.clone())).await?
+        {
+            start = Start {
+                start_ref: found.commit_sha,
+                base_ref_name: format!("refs/remotes/{}", found.remote_ref_name),
+            };
+            fetched = true;
+        }
+        let recorded_resolves = fetched
+            || start.start_ref.starts_with(':')
+            || self.has_commit(cwd, revision(&start.start_ref)).await?;
+        if !recorded_resolves {
+            let remote_name = match remote {
+                Some(remote) => Some(remote.remote_name),
+                None => self.primary_remote(cwd).await.ok().flatten(),
+            };
+            if let Ok(Some(fallback)) = self.fallback_base(cwd, remote_name.as_deref()).await {
+                start = fallback;
+            }
+        }
+
+        Ok(start)
     }
 
     /// `worktreeFallbackBase`: the remote's default branch fetched (or its tracking ref when the
