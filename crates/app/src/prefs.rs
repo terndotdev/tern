@@ -14,6 +14,7 @@ use serde_json::json;
 use tern_composer::dispatch::FollowUp;
 use tern_conversation::file_links::OpenWith;
 use tern_core::panel::{ToolLayout, ToolTab};
+use tern_explorer::kept::Kept;
 use tern_l10n::Locale;
 use tern_notifications::mode::NotificationMode;
 use tern_protocol::shell::ModelSelection;
@@ -103,6 +104,9 @@ pub struct Prefs {
     /// The options, such as reasoning effort and fast mode, the user last
     /// chose for each model, which picking it again brings back.
     pub model_options: RememberedOptions,
+    /// What the Files tab keeps: the folders each tree had open, and the
+    /// tree beside a file.
+    pub files: Kept,
 }
 
 impl Default for Prefs {
@@ -140,6 +144,7 @@ impl Default for Prefs {
             dismissed_local: BTreeSet::new(),
             keybindings: Overrides::default(),
             model_options: RememberedOptions::default(),
+            files: Kept::default(),
         }
     }
 }
@@ -466,6 +471,7 @@ fn parse(text: &str) -> Prefs {
             .collect(),
         keybindings: Overrides::read(value.get("keybindings"), crate::keymap::commands()),
         model_options: RememberedOptions::read(value.get("modelOptionsByModel")),
+        files: Kept::read(value.get("filesExplorer")),
     }
 }
 
@@ -587,6 +593,7 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
             prefs.model_options.write(),
         );
     }
+    object.insert("filesExplorer".to_owned(), prefs.files.write());
     // Left out while every shortcut is tern's default.
     if prefs.keybindings.is_empty() {
         object.remove("keybindings");
@@ -749,6 +756,13 @@ pub fn toggle_group(key: &str, cx: &mut App) {
             prefs.collapsed_groups.insert(key.to_owned());
         }
     });
+}
+
+/// Keeps what the Files tab keeps for the next launch, when it changed.
+pub fn set_files(kept: Kept, cx: &mut App) {
+    if get(cx).files != kept {
+        update(cx, |prefs| prefs.files = kept);
+    }
 }
 
 /// Sets how wide the sidebar is, and keeps it for the next launch.

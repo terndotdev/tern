@@ -1554,6 +1554,7 @@ impl Render for Workspace {
                         ))
                         .on_drop(cx.listener(|this, _: &files::FilesPaneResize, _, cx| {
                             this.files_pane_dragged = false;
+                            this.keep_files_tab(cx);
                             cx.notify();
                         }))
                         .on_drag_move(cx.listener(

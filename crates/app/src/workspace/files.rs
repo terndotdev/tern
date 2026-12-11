@@ -21,7 +21,12 @@ impl Workspace {
     pub(super) fn open_files_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = PanelTab::Tool(ToolTab::Explorer);
         if self.files_tab.is_none() {
-            let panel = cx.new(|cx| FilesPanel::new(window, cx));
+            let kept = prefs::get(cx).files;
+            let panel = cx.new(|cx| {
+                let mut panel = FilesPanel::new(window, cx);
+                panel.restore(kept);
+                panel
+            });
             let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
                 this.files_event(event, window, cx)
             });
@@ -201,6 +206,15 @@ impl Workspace {
         });
     }
 
+    /// Keeps the Files tab's open folders and its tree beside a file for the
+    /// next launch.
+    pub(super) fn keep_files_tab(&mut self, cx: &mut Context<Self>) {
+        if let Some((panel, _)) = &self.files_tab {
+            let kept = panel.read(cx).kept();
+            prefs::set_files(kept, cx);
+        }
+    }
+
     /// Reads the tree again once the agent may have changed the files.
     pub(super) fn sync_files_changes(&mut self, cx: &mut Context<Self>) {
         let Some((panel, _)) = &self.files_tab else {
@@ -276,6 +290,7 @@ impl Workspace {
                 self.files_preview = None;
                 cx.notify();
             }
+            FilesEvent::Kept => self.keep_files_tab(cx),
             FilesEvent::CopyMention(path) => {
                 tern_ui::copy_feedback::copy_from_menu(
                     ClipboardItem::new_string(tern_composer::composer_menu::file_link(path)),
