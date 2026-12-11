@@ -1,4 +1,4 @@
-// A stand-in for the Claude Code CLI for the own_background_work harness: it speaks the
+// A stand-in for the Claude Code CLI for the differential harnesses: it speaks the
 // stream-json protocol the Claude Agent SDK drives (`--input-format stream-json`, control
 // requests on stdin, SDK messages on stdout), so upstream's Claude adapter runs on it as on the
 // real CLI, and no model runs. Each prompt picks a script by a word in it:
@@ -10,7 +10,12 @@
 // - `BG-HOLD`: starts a background build that runs until the process ends, and ends the turn.
 // - `BG-TIMER`: the same with `sleep 3600`, a timer upstream's adapter marks the agent waits on.
 // - `LIMIT`: fails the turn on Claude's usage limit (an API error with status 429).
+// - `HOLD-LIMIT`: the same once the file `FAKE_CLAUDE_RELEASE` names exists, which it takes
+//   away, so a harness can queue a message behind the turn first.
 // - `SLOW`: starts answering and ends only when interrupted, as a long turn Stop ends.
+// - `SUBAGENT`: runs a subagent through the `Agent` tool, which replies in its own thread and
+//   reports back, then answers. `HOLD-SUBAGENT` leaves the subagent running until an interrupt
+//   stops it and ends the turn.
 // - `RATE <percent>`: reports the session window's use in a `rate_limit_event`, as the CLI does
 //   before it answers, then answers OK.
 //
@@ -25,7 +30,7 @@
 
 import * as Fs from "node:fs";
 import * as Readline from "node:readline";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 const args = process.argv.slice(2);
 if (args.includes("--version") || args.includes("-v")) {
@@ -251,6 +256,14 @@ const startBackground = (name, description, command) => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Waits until the file `FAKE_CLAUDE_RELEASE` names exists, then takes it away. */
+const released = async () => {
+  const release = process.env.FAKE_CLAUDE_RELEASE;
+  if (release === undefined) throw new Error("HOLD-LIMIT needs FAKE_CLAUDE_RELEASE");
+  while (!Fs.existsSync(release)) await sleep(20);
+  Fs.rmSync(release, { force: true });
+};
+
 /** The background command finished: Claude reports it and wakes the agent for it. */
 const wake = async ({ taskId, toolUseId }, description) => {
   send({ type: "system", subtype: "background_tasks_changed", tasks: [], ...base() });
@@ -296,8 +309,54 @@ const promptText = (message) => {
     .join("\n");
 };
 
-/** The turn `SLOW` leaves running until an interrupt ends it. */
+/** The turn `SLOW` or `HOLD-SUBAGENT` leaves running until an interrupt ends it. */
 let slow;
+
+/** Runs a subagent through the `Agent` tool in the turn under way: the call, its task, the
+ * subagent's reply in its own thread. Its result is the caller's to send. Its ids follow the
+ * prompt, so they differ from turn to turn and from one CLI process to the next, as Claude's
+ * do, and both servers derive the same child thread from them. */
+const startSubagent = (text) => {
+  const key = createHash("sha256").update(text).digest("hex").slice(0, 12);
+  const taskId = `agent-task-${key}`;
+  const toolUseId = `toolu_fake_agent_${key}`;
+  const prompt = "Survey the repository";
+  assistant([
+    {
+      type: "tool_use",
+      id: toolUseId,
+      name: "Agent",
+      input: { description: "Survey", prompt, subagent_type: "general-purpose" },
+    },
+  ]);
+  send({
+    type: "system",
+    subtype: "task_started",
+    task_id: taskId,
+    tool_use_id: toolUseId,
+    task_type: "local_agent",
+    description: "Survey",
+    prompt,
+    ...base(),
+  });
+  messages += 1;
+  send({
+    type: "assistant",
+    message: {
+      model,
+      id: `msg_fake_${messages}`,
+      type: "message",
+      role: "assistant",
+      content: [{ type: "text", text: "Found three files." }],
+      stop_reason: null,
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+    parent_tool_use_id: toolUseId,
+    ...base(),
+  });
+  return { taskId, toolUseId };
+};
 
 const turn = async (message) => {
   const text = promptText(message);
@@ -316,6 +375,7 @@ const turn = async (message) => {
   }
   record({ event: "prompt", text });
   init();
+  if (text.includes("HOLD-LIMIT")) await released();
   if (text.includes("LIMIT")) {
     record({ event: "limit", at: Date.now() });
     result("API Error: 429 Rate limit reached.", {
@@ -341,6 +401,34 @@ const turn = async (message) => {
     });
     assistant([{ type: "text", text: "OK" }]);
     result("OK");
+    return;
+  }
+  if (text.includes("SUBAGENT")) {
+    const task = startSubagent(text);
+    if (text.includes("HOLD-SUBAGENT")) {
+      slow = () => {
+        send({
+          type: "system",
+          subtype: "task_notification",
+          task_id: task.taskId,
+          tool_use_id: task.toolUseId,
+          status: "stopped",
+          summary: "Stopped",
+          ...base(),
+        });
+        result("", {
+          subtype: "error_during_execution",
+          is_error: true,
+          errors: [],
+          stop_reason: null,
+          terminal_reason: "aborted_streaming",
+        });
+      };
+      return;
+    }
+    toolResult(task.toolUseId, [{ type: "text", text: "Found three files." }]);
+    assistant([{ type: "text", text: "Surveyed." }]);
+    result("Surveyed.", { num_turns: 2 });
     return;
   }
   if (text.includes("SLOW")) {
@@ -407,10 +495,12 @@ const control = (request) => {
       });
     }
     case "interrupt": {
-      respond(request);
+      // The turn's end goes out before the answer: a server closes the query once the
+      // interrupt is answered, so a result sent after it reached it or not by its speed.
       const end = slow;
       slow = undefined;
       end?.();
+      respond(request);
       return;
     }
     case "mcp_set_servers": {
