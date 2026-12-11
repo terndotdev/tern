@@ -4,17 +4,20 @@
 //! Ported from `ThreadHoverCard` in
 //! `upstream/apps/web/src/components/ThreadHoverCard.tsx`, the glass tooltip
 //! in `ui/tooltip.tsx` that draws it, and the timing of the shared tooltip
-//! in `ui/shared-tooltip.tsx`. One card shows at a time, as upstream's shared
-//! tooltip does, and a row builds its card only while it shows.
+//! in `ui/shared-tooltip.tsx`. One card shows at a time in each window, and
+//! a row builds its card only while it shows.
 
-use std::time::{Duration, Instant};
-
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+#[cfg(test)]
+mod tests;
 
 /// How long the pointer rests on a row before its card opens.
 const OPEN_DELAY: Duration = Duration::from_millis(600);
@@ -39,21 +42,57 @@ struct HoverState {
     timer: Option<Task<()>>,
 }
 
-impl Global for HoverState {}
+#[derive(Default)]
+struct HoverStates(HashMap<WindowId, HoverState>);
 
-fn hover_state(cx: &mut App) -> &mut HoverState {
-    cx.default_global::<HoverState>()
+impl Global for HoverStates {}
+
+fn hover_states(cx: &mut App) -> &mut HashMap<WindowId, HoverState> {
+    if !cx.has_global::<HoverStates>() {
+        cx.on_window_closed(|cx, id| {
+            cx.global_mut::<HoverStates>().0.remove(&id);
+        })
+        .detach();
+    }
+    &mut cx.default_global::<HoverStates>().0
 }
 
-/// Whether the card of the row `id` shows.
-pub fn is_open(id: &ElementId, cx: &App) -> bool {
-    cx.try_global::<HoverState>()
-        .is_some_and(|state| state.open.as_ref() == Some(id))
+fn hover_state<'a>(window: &Window, cx: &'a mut App) -> &'a mut HoverState {
+    hover_states(cx)
+        .entry(window.window_handle().window_id())
+        .or_default()
+}
+
+/// Listens for the pointer leaving the window. Add once at the window root.
+pub fn window_exit_listener() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |_, (), window, _| {
+            window.on_mouse_event(|_: &MouseExitEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    dismiss_window(window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// Clears a window's hover state when the pointer leaves or the window deactivates.
+pub fn dismiss_window(window: &mut Window, cx: &mut App) {
+    if cx.has_global::<HoverStates>()
+        && hover_states(cx)
+            .remove(&window.window_handle().window_id())
+            .is_some_and(|state| state.open.is_some())
+    {
+        window.refresh();
+    }
 }
 
 /// Closes the card that shows, as a press or a scroll does.
-pub fn dismiss(window: &mut Window, cx: &mut App) {
-    let state = hover_state(cx);
+fn dismiss(window: &mut Window, cx: &mut App) {
+    let state = hover_state(window, cx);
     state.timer = None;
     if state.open.take().is_some() {
         window.refresh();
@@ -61,7 +100,7 @@ pub fn dismiss(window: &mut Window, cx: &mut App) {
 }
 
 fn show(id: ElementId, window: &mut Window, cx: &mut App) {
-    let state = hover_state(cx);
+    let state = hover_state(window, cx);
     state.timer = None;
     state.open = Some(id);
     state.over_card = false;
@@ -69,7 +108,7 @@ fn show(id: ElementId, window: &mut Window, cx: &mut App) {
 }
 
 fn close(window: &mut Window, cx: &mut App) {
-    let state = hover_state(cx);
+    let state = hover_state(window, cx);
     state.timer = None;
     if state.open.take().is_some() {
         state.closed_at = Some(Instant::now());
@@ -88,49 +127,64 @@ fn after(
         cx.background_executor().timer(delay).await;
         let _ = cx.update(|window, cx| then(window, cx));
     });
-    hover_state(cx).timer = Some(timer);
+    hover_state(window, cx).timer = Some(timer);
 }
 
-fn hover_row(id: &ElementId, hovered: bool, window: &mut Window, cx: &mut App) {
-    let state = hover_state(cx);
-    if hovered {
-        state.over_row = Some(id.clone());
-        if state.open.as_ref() == Some(id) {
-            state.timer = None;
-            return;
-        }
-        // Moving from one card's row to the next, or right after a card
-        // closed, opens the next at once.
-        let recent = state
-            .closed_at
-            .is_some_and(|at| at.elapsed() < REOPEN_WINDOW);
-        if state.open.is_some() || recent {
-            show(id.clone(), window, cx);
-            return;
-        }
-        let id = id.clone();
-        after(OPEN_DELAY, window, cx, move |window, cx| {
-            if hover_state(cx).over_row.as_ref() == Some(&id) {
-                show(id, window, cx);
-            }
-        });
+fn enter_row(id: &ElementId, on_rest: Option<&OnRest>, window: &mut Window, cx: &mut App) {
+    let state = hover_state(window, cx);
+    if state.over_row.as_ref() == Some(id) {
         return;
     }
+    state.over_row = Some(id.clone());
+
+    if let Some(on_rest) = on_rest {
+        on_rest(window, cx);
+    }
+    let state = hover_state(window, cx);
+    if state.open.as_ref() == Some(id) {
+        state.timer = None;
+        return;
+    }
+    // Moving from one card's row to the next, or right after a card
+    // closed, opens the next at once.
+    let recent = state
+        .closed_at
+        .is_some_and(|at| at.elapsed() < REOPEN_WINDOW);
+    if state.open.is_some() || recent {
+        show(id.clone(), window, cx);
+        return;
+    }
+    let id = id.clone();
+    after(OPEN_DELAY, window, cx, move |window, cx| {
+        if hover_state(window, cx).over_row.as_ref() == Some(&id) {
+            show(id, window, cx);
+        }
+    });
+}
+
+fn leave_row(id: &ElementId, window: &mut Window, cx: &mut App) {
+    let Some(state) = hover_states(cx).get_mut(&window.window_handle().window_id()) else {
+        return;
+    };
     if state.over_row.as_ref() == Some(id) {
         state.over_row = None;
-    }
-    if state.open.as_ref() != Some(id) {
-        // It left before its card opened.
         if state.open.is_none() {
+            // This row was still waiting to open.
             state.timer = None;
         }
-        return;
     }
-    close_unless_over(window, cx);
+    if state.open.as_ref() == Some(id) {
+        close_unless_over(window, cx);
+    }
 }
 
-fn hover_card(hovered: bool, window: &mut Window, cx: &mut App) {
-    let state = hover_state(cx);
+fn hover_card(id: &ElementId, hovered: bool, window: &mut Window, cx: &mut App) {
+    let Some(state) = hover_states(cx).get_mut(&window.window_handle().window_id()) else {
+        return;
+    };
+    if state.open.as_ref() != Some(id) {
+        return;
+    }
     state.over_card = hovered;
     if hovered {
         state.timer = None;
@@ -143,7 +197,7 @@ fn hover_card(hovered: bool, window: &mut Window, cx: &mut App) {
 /// on the card by then.
 fn close_unless_over(window: &mut Window, cx: &mut App) {
     after(CLOSE_GRACE, window, cx, |window, cx| {
-        let state = hover_state(cx);
+        let state = hover_state(window, cx);
         let on_row = state.over_row.is_some() && state.over_row == state.open;
         if !on_row && !state.over_card {
             close(window, cx);
@@ -186,13 +240,29 @@ fn hover_card_on_side(
     left: bool,
     cx: &App,
 ) -> Stateful<Div> {
-    let card = is_open(&id, cx).then(|| card(cx)).flatten();
-    let hover_id = id.clone();
-    row.on_hover(move |hovered, window, cx| {
-        if *hovered && let Some(on_rest) = &on_rest {
-            on_rest(window, cx);
+    let card = cx
+        .try_global::<HoverStates>()
+        .is_some_and(|states| {
+            states
+                .0
+                .values()
+                .any(|state| state.open.as_ref() == Some(&id))
+        })
+        .then(|| card(cx))
+        .flatten();
+    let move_id = id.clone();
+    let leave_id = id.clone();
+    row.on_mouse_move(move |event, window, cx| {
+        // A redraw can report hover at the last pointer position after it
+        // leaves the window. Start an open only on actual pointer movement.
+        if window.is_window_active() && event.pressed_button.is_none() && !cx.has_active_drag() {
+            enter_row(&move_id, on_rest.as_ref(), window, cx);
         }
-        hover_row(&hover_id, *hovered, window, cx)
+    })
+    .on_hover(move |hovered, window, cx| {
+        if !*hovered {
+            leave_row(&leave_id, window, cx);
+        }
     })
     .on_mouse_down(MouseButton::Left, |_, window, cx| dismiss(window, cx))
     .on_mouse_down(MouseButton::Right, |_, window, cx| dismiss(window, cx))
@@ -203,8 +273,9 @@ fn hover_card_on_side(
         } else {
             (div().right_0(), Anchor::TopLeft, SIDE_OFFSET)
         };
+        let hover_id = id.clone();
         // Drawn over the rest of the window and outside the list's clip.
-        edge.absolute().top_0().child(
+        let overlay = edge.absolute().top_0().child(
             deferred(
                 anchored()
                     .anchor(anchor)
@@ -212,15 +283,44 @@ fn hover_card_on_side(
                     .snap_to_window_with_margin(px(8.))
                     .child(
                         div()
-                            .id(ElementId::NamedChild(Arc::new(id), "hover-card".into()))
+                            .id(ElementId::NamedChild(
+                                Arc::new(id.clone()),
+                                "hover-card".into(),
+                            ))
                             .occlude()
-                            .on_hover(|hovered, window, cx| hover_card(*hovered, window, cx))
+                            .on_hover(move |hovered, window, cx| {
+                                hover_card(&hover_id, *hovered, window, cx);
+                            })
                             .child(card),
                     ),
             )
             .with_priority(1),
-        )
+        );
+        WindowCard { id, overlay }
     }))
+}
+
+/// Rows are built with the app context, and can share IDs across windows.
+/// Check the drawing window before attaching the card.
+#[derive(IntoElement)]
+struct WindowCard {
+    id: ElementId,
+    overlay: Div,
+}
+
+impl RenderOnce for WindowCard {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { id, overlay } = self;
+        let shows = cx
+            .try_global::<HoverStates>()
+            .and_then(|states| states.0.get(&window.window_handle().window_id()))
+            .is_some_and(|state| state.open.as_ref() == Some(&id));
+        if shows {
+            overlay.into_any_element()
+        } else {
+            Empty.into_any_element()
+        }
+    }
 }
 
 /// A card's content: its title, its lines, and the sections under them.
