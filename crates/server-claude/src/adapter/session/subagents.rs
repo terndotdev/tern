@@ -9,7 +9,7 @@
 //! it ends.
 //!
 //! Workflows, forked skills, a subagent resumed with `SendMessage` on a new query, the effort a
-//! subagent's transcript reports, background subagents' wakes and stopping a subagent come
+//! subagent's transcript reports and background subagents' wakes come
 //! with later steps.
 
 use serde_json::{Value, json};
@@ -20,6 +20,7 @@ use tern_server_provider::subagent_projection::{
     ChildThread, ConversationArtifacts, subagent_child_thread, subagent_conversation_artifacts,
     subagent_thread_title,
 };
+use tern_server_provider::{AdapterError, adapter_error};
 
 use super::state::{Launch, State, Subagent};
 use super::text::native_ref;
@@ -27,11 +28,59 @@ use super::{Session, now};
 use crate::adapter::instance::DRIVER;
 use crate::adapter::result::normalize_result_text;
 use crate::adapter::tool::{self, Output, first_string_field};
+use crate::pipe::Control;
 
 /// `PENDING_CLAUDE_SUBAGENT_CAP`: launches and frame queues kept for tasks not started yet.
 const PENDING_CAP: usize = 64;
 /// `PENDING_CLAUDE_SUBAGENT_FRAME_CAP`: frames kept for one such task.
 const PENDING_FRAME_CAP: usize = 256;
+
+impl Session {
+    /// Sends Stop only to the query that launched this exact task. Its normal
+    /// task frames confirm the outcome and settle the child's projection.
+    pub(super) async fn stop_subagent(&self, input: Value) -> Result<Value, AdapterError> {
+        let task = &input["subagent"];
+        let native_id = task["nativeTaskRef"]["nativeId"]
+            .as_str()
+            .unwrap_or_default();
+        let provider = &input["providerThread"];
+        let fail = |detail| adapter_error::protocol(DRIVER, detail).into_adapter_error();
+        let control = {
+            let state = self.lock();
+            let current = state
+                .subagents
+                .get(native_id)
+                .filter(|current| {
+                    current.task["id"] == task["id"]
+                        && current.task["runId"] == task["runId"]
+                        && current.task["threadId"] == input["threadId"]
+                        && current.task["startedAt"] == task["startedAt"]
+                        && current.task["nativeTaskRef"]["strength"] == "strong"
+                        && provider["id"].as_str() == Some(current.provider_thread_id.as_str())
+                })
+                .ok_or_else(|| fail("Claude has no matching subagent in this session."))?;
+            if !matches!(current.status(), "pending" | "running" | "waiting") {
+                return Ok(Value::Null);
+            }
+            let live = state
+                .live
+                .as_ref()
+                .filter(|live| {
+                    live.number == current.query
+                        && !live.stopping
+                        && provider["nativeThreadRef"]["nativeId"].as_str()
+                            == Some(live.native_thread_id.as_str())
+                })
+                .ok_or_else(|| fail("Claude has no live query that owns this subagent."))?;
+            live.control.clone()
+        };
+        control
+            .control(Control::StopTask(native_id.to_owned()))
+            .await
+            .map_err(|_| fail("Claude did not accept the subagent Stop request."))?;
+        Ok(Value::Null)
+    }
+}
 
 /// Task types that are background work, not subagents (`CLAUDE_OPAQUE_BACKGROUND_TASK_KINDS`).
 fn is_background_task_type(task_type: Option<&str>) -> bool {

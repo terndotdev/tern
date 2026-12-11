@@ -141,7 +141,7 @@ impl Turns {
             .collect()
     }
 
-    pub(super) async fn live_session(&self, id: &str) -> Option<std::sync::Arc<Session>> {
+    pub(crate) async fn live_session(&self, id: &str) -> Option<std::sync::Arc<Session>> {
         self.sessions
             .lock()
             .await

@@ -161,6 +161,8 @@ pub struct ThreadShell {
     pub interaction_mode: String,
     pub lineage: ThreadLineage,
     pub status: ShellThreadStatus,
+    #[serde(default)]
+    pub activity_run_status: Option<ShellThreadStatus>,
     /// The oldest request waiting on the user, such as an approval.
     pub pending_runtime_request: Option<PendingRuntimeRequestSummary>,
     pub latest_visible_message: Option<LatestVisibleMessageSummary>,
@@ -375,6 +377,8 @@ pub enum SettledOverride {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadLineage {
+    #[serde(default)]
+    pub parent_thread_id: Option<ThreadId>,
     pub relationship_to_parent: Option<RelationshipToParent>,
     #[serde(default)]
     pub side_chat: Option<bool>,

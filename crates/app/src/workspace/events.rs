@@ -1,6 +1,7 @@
 //! What the backend reports, applied to the workspace.
 
 use super::*;
+use tern_protocol::thread::{ThreadChange, ThreadStreamItem};
 use tern_terminal::server::TerminalEvent;
 
 impl Workspace {
@@ -98,6 +99,7 @@ impl Workspace {
                     self.sync_stashes(cx);
                     self.sync_git();
                     if let Some(selected) = &self.selected
+                        && self.opened_subagent_title.is_none()
                         && !self
                             .shell()
                             .threads
@@ -239,10 +241,18 @@ impl Workspace {
             event => event,
         };
         match event {
-            // The conversation redraws itself. The sidebar has nothing new to show.
+            // The conversation redraws itself. The panel also reads agent records.
             Event::Thread(thread, item) => {
+                let lineage_changed = self.selected.as_ref() == Some(&thread)
+                    && self.thread_panel_shows()
+                    && (matches!(&item, ThreadStreamItem::Snapshot { .. })
+                        || matches!(&item, ThreadStreamItem::Event { event, .. }
+                            if matches!(&event.change, ThreadChange::Subagent(_))));
                 self.thread_view
                     .update(cx, |view, cx| view.apply(&thread, item, cx));
+                if lineage_changed {
+                    cx.notify();
+                }
                 return;
             }
             Event::ThreadClosed(thread, reason) => {

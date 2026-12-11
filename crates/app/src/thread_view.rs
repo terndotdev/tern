@@ -582,6 +582,13 @@ pub fn init(cx: &mut App) {
 }
 
 impl ThreadView {
+    pub(super) fn subagents(&self) -> &[tern_protocol::thread::Subagent] {
+        self.thread
+            .projection
+            .as_ref()
+            .map_or(&[], |projection| projection.subagents.as_slice())
+    }
+
     /// Puts the caret in the composer.
     pub fn focus_composer(&self, window: &mut Window, cx: &mut App) {
         self.composer.focus_handle(cx).focus(window, cx);

@@ -339,6 +339,16 @@ fn apply_change(projection: &mut ThreadProjection, change: ThreadChange) -> bool
             upsert(&mut projection.provider_turns, turn, |turn| &turn.id);
             true
         }
+        ThreadChange::Subagent(agent) => {
+            let mut agent = *agent;
+            if agent.result_omitted
+                && let Some(previous) = projection.subagents.iter().find(|row| row.id == agent.id)
+            {
+                agent.result.clone_from(&previous.result);
+            }
+            upsert(&mut projection.subagents, agent, |agent| &agent.id);
+            true
+        }
         ThreadChange::CheckpointScope(scope) => {
             upsert(&mut projection.checkpoint_scopes, scope, |scope| &scope.id);
             true

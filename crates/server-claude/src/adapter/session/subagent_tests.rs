@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use super::tests::harness;
 use super::turn_tests::{of_type, prompt, success, turn_input, until_terminal};
+use crate::pipe::{Control, fake::Sent};
 
 fn launch(id: &str, input: Value) -> Value {
     json!({
@@ -56,6 +57,86 @@ fn items_in<'a>(events: &'a [Value], thread: &Value) -> Vec<&'a Value> {
         .map(|event| &event["turnItem"])
         .filter(|item| item["threadId"] == *thread)
         .collect()
+}
+
+#[tokio::test]
+async fn stop_reaches_only_the_matching_native_task() {
+    use std::time::Duration;
+    use tern_server_provider::event::SessionEvent;
+
+    let mut harness = harness();
+    let turn = turn_input("a1", "review");
+    harness.session.start_turn(turn.clone()).await.unwrap();
+    prompt(&harness, 0).await;
+    let query = harness.sdk.query(0);
+    for (launch_id, task_id) in [("agent-1", "task-1"), ("agent-2", "task-2")] {
+        query.emit(launch(
+            launch_id,
+            json!({ "prompt": "Review", "run_in_background": true }),
+        ));
+        query.emit(started(task_id, launch_id));
+    }
+    let task = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut first = None;
+        while let Some(SessionEvent::Event { event, .. }) = harness.events.recv().await {
+            if event["type"] != "subagent.updated" {
+                continue;
+            }
+            match event["subagent"]["nativeTaskRef"]["nativeId"].as_str() {
+                Some("task-1") => first = Some(event["subagent"].clone()),
+                Some("task-2") => return first.expect("the first task was reported"),
+                _ => {}
+            }
+        }
+        panic!("the fake session did not report both tasks");
+    })
+    .await
+    .unwrap();
+    let request = json!({
+        "threadId": "thread-1",
+        "providerThread": turn["providerThread"],
+        "subagent": task,
+    });
+    let mut stale = request.clone();
+    stale["subagent"]["startedAt"] = json!("2026-12-11T00:00:00Z");
+    let before = query.sent();
+    assert!(harness.session.stop_subagent(stale).await.is_err());
+    assert_eq!(query.sent(), before);
+
+    harness
+        .session
+        .stop_subagent(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        &query.sent()[before.len()..],
+        &[Sent::Control(Control::StopTask("task-1".into()))]
+    );
+    query.emit(json!({
+        "type": "system", "subtype": "task_notification", "task_id": "task-1",
+        "tool_use_id": "agent-1", "status": "stopped", "summary": "Stopped early",
+    }));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(SessionEvent::Event { event, .. }) = harness.events.recv().await
+                && event["type"] == "subagent.updated"
+                && event["subagent"]["id"] == request["subagent"]["id"]
+                && event["subagent"]["status"] == "cancelled"
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    {
+        let state = harness.session.lock();
+        assert_eq!(state.subagents["task-2"].status(), "running");
+        assert!(state.active_turn.is_some());
+    }
+    let stopped = query.sent();
+    harness.session.stop_subagent(request).await.unwrap();
+    assert_eq!(query.sent(), stopped);
 }
 
 #[tokio::test]

@@ -355,7 +355,7 @@ pub static EN: Strings = Strings {
     section_workspace: "Workspace",
     section_git: "Git",
     section_automations: "Automations",
-    section_agents: "Earlier Agents",
+    section_agents: "Previous agents",
     section_tasks: "Tasks",
     section_context: "Context",
     detached_head: "Detached HEAD",
