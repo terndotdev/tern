@@ -106,8 +106,7 @@ enum Item {
     Providers,
     /// Claude Code's card draws these too.
     AutoSwitchClaude,
-    ClaudeSwitchWhen,
-    ClaudeStrategy,
+    ClaudeSwitchMode,
     ClaudeReturnToHigher,
     ClaudeAccounts,
     /// The command at this index of [`crate::keymap::SHORTCUTS`].
@@ -219,8 +218,7 @@ impl Section {
                 Item::Providers,
                 Item::ClaudeAccounts,
                 Item::AutoSwitchClaude,
-                Item::ClaudeSwitchWhen,
-                Item::ClaudeStrategy,
+                Item::ClaudeSwitchMode,
                 Item::ClaudeReturnToHigher,
             ],
             Section::Ai => vec![Item::Suggestions, Item::SkillsInSlashMenu, Item::FollowUp],
@@ -411,15 +409,10 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             providers_text(cx).accounts.auto_switch_help,
             providers_text(cx).accounts.keywords,
         ],
-        Item::ClaudeSwitchWhen => [
-            providers_text(cx).accounts.switch_when,
-            providers_text(cx).accounts.switch_when_help,
-            providers_text(cx).accounts.switch_when_keywords,
-        ],
-        Item::ClaudeStrategy => [
-            providers_text(cx).accounts.strategy,
-            providers_text(cx).accounts.strategy_help,
-            providers_text(cx).accounts.order_keywords,
+        Item::ClaudeSwitchMode => [
+            providers_text(cx).accounts.mode,
+            providers_text(cx).accounts.mode_help,
+            providers_text(cx).accounts.mode_keywords,
         ],
         Item::ClaudeReturnToHigher => [
             providers_text(cx).accounts.return_to_higher,
@@ -1471,8 +1464,7 @@ impl SettingsPage {
             | Item::Providers
             | Item::SourceControl
             | Item::AutoSwitchClaude
-            | Item::ClaudeSwitchWhen
-            | Item::ClaudeStrategy
+            | Item::ClaudeSwitchMode
             | Item::ClaudeReturnToHigher
             | Item::ClaudeAccounts => {
                 return div().into_any_element();

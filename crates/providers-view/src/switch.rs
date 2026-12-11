@@ -21,27 +21,24 @@ fn switch_menu(menu: PopupMenu, cx: &App) -> PopupMenu {
     let shown = accounts_shown(cx);
     let at = &t(cx).accounts;
     let now = Timestamp::now();
-    let strategy = prefs::get(cx).claude_strategy;
-    let menu = shown
-        .others(strategy)
-        .into_iter()
-        .fold(menu, |menu, account| {
-            // An email shows masked until the cursor is over it.
-            let name = account.shown_name();
-            let used = account
-                .used(now)
-                .map(|used| format!(" ({}%)", usage_limits::percent(used)));
-            let id = account.id.clone();
-            menu.item(
-                PopupMenuItem::element(move |_, _| {
-                    h_flex()
-                        .child(email::name(&name.text, name.email))
-                        .children(used.clone())
-                })
-                .disabled(shown.busy)
-                .on_click(move |_, _, cx| switch_claude_account(id.clone(), cx)),
-            )
-        });
+    let mode = prefs::get(cx).claude_switch_mode;
+    let menu = shown.others(mode).into_iter().fold(menu, |menu, account| {
+        // An email shows masked until the cursor is over it.
+        let name = account.shown_name();
+        let used = account
+            .used(now)
+            .map(|used| format!(" ({}%)", usage_limits::percent(used)));
+        let id = account.id.clone();
+        menu.item(
+            PopupMenuItem::element(move |_, _| {
+                h_flex()
+                    .child(email::name(&name.text, name.email))
+                    .children(used.clone())
+            })
+            .disabled(shown.busy)
+            .on_click(move |_, _, cx| switch_claude_account(id.clone(), cx)),
+        )
+    });
     menu.separator().item(
         PopupMenuItem::new(at.manage).on_click(|_, window, cx| open_claude_accounts(window, cx)),
     )

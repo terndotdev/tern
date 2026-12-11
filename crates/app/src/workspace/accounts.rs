@@ -13,7 +13,7 @@ use tern_providers::claude_accounts::{
 };
 use tern_providers::claude_add::{self as add, AddClaude, Choice, Kept, Phase};
 use tern_providers::claude_switch::{
-    self as switching, Ahead, Next, Pending, Reason, ReturnToHigher, Situation, When,
+    self as switching, Ahead, Mode, Next, Pending, Reason, ReturnToHigher, Situation,
 };
 use tern_providers::claude_warning as warning;
 use tern_providers::provider_settings::{self, Service};
@@ -157,11 +157,10 @@ impl From<Reason> for Why {
 
 /// Which window of the account in use reached which threshold, as the
 /// switch log says a state that lasts.
+/// Which window reached its threshold, as a state the log writes once: the
+/// threshold itself moves with the margin, so the switch says it instead.
 fn reached(past: &warning::Past) -> String {
-    format!(
-        "its {} window reached the threshold of {:.0}%",
-        past.kind, past.threshold
-    )
+    format!("its {} window reached its threshold", past.kind)
 }
 
 /// Whether `thread` runs on a Claude provider of `config`.
@@ -1180,7 +1179,7 @@ impl Workspace {
     }
 
     /// Makes the automatic switch tern owes: away from a limit at once, by
-    /// the user's strategy, or back up to a higher account once its limit
+    /// the user's mode, or back up to a higher account once its limit
     /// resets, or on from the account in use once it reaches its threshold
     /// before the warning, after the Claude turns running on a server on
     /// this Mac end or [`switching::WAIT_FOR_TURNS`] passes. When no account
@@ -1188,9 +1187,10 @@ impl Workspace {
     /// it says when they carry on. Each decision goes to the switch log.
     fn run_auto_switch(&mut self, cx: &mut Context<Self>) {
         let prefs = prefs::get(cx);
-        let (on, strategy) = (prefs.auto_switch_claude, prefs.claude_strategy);
+        let (on, mode) = (prefs.auto_switch_claude, prefs.claude_switch_mode);
         let return_to_higher = on && prefs.claude_return_to_higher;
-        let before_warning = on && prefs.claude_switch_when == When::BeforeWarning;
+        // Only "smart" moves on before the warning.
+        let before_warning = on && mode == Mode::Smart;
         let holding = self.claude_turns_holding();
         let running = holding.is_some();
         let shown = (
@@ -1261,7 +1261,7 @@ impl Workspace {
                 };
                 let from = active.map_or("no account", |id| list.get(id).map_or(id, Account::name));
                 let moving_on = if before_warning {
-                    switching::ahead(&list.accounts, active, now, strategy)
+                    switching::ahead(&list.accounts, active, now)
                 } else {
                     Ahead::Below
                 };
@@ -1302,7 +1302,7 @@ impl Workspace {
                         accounts: &list.accounts,
                         active,
                         now,
-                        strategy,
+                        mode,
                         back_to,
                         ahead,
                         turn_running: running,

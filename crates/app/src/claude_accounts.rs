@@ -320,6 +320,7 @@ pub fn add_current(cli: &Cli, accounts: &mut Accounts) -> Result<Identity, Accou
     let part = logic::sign_in(&blob)?;
     keep_sign_in(&identity.id, &part)?;
     accounts.keep(&identity);
+    accounts.note_plan(&identity.id, logic::plan_of(&part));
     save(accounts)?;
     Ok(identity)
 }
@@ -350,11 +351,15 @@ pub fn switch(cli: &Cli, accounts: &mut Accounts, target: &str) -> Result<(), Ac
             Some(Ok(part)) => {
                 keep_sign_in(&capture.id, &part)?;
                 accounts.keep(capture);
+                accounts.note_plan(&capture.id, logic::plan_of(&part));
             }
             None | Some(Err(CredentialError::SignedOut)) => {}
             Some(Err(error)) => return Err(error.into()),
         }
     }
+    // The sign-in tern kept names the target's plan, which it may not have
+    // noted yet.
+    accounts.note_plan(target, logic::plan_of(&wanted));
     let blob = logic::swap_sign_in(current.as_deref(), &wanted)?;
     cli.write_credential(&blob)?;
     if let Err(error) = cli.write_identity(&oauth_account) {

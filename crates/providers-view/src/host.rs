@@ -15,7 +15,7 @@ use tern_providers::claude_accounts::{
     self as logic, Account, AccountError, Accounts, Offer, ShownName,
 };
 use tern_providers::claude_add::{Choice, Phase};
-use tern_providers::claude_switch::{self as switching, Reason, Strategy};
+use tern_providers::claude_switch::{self as switching, Mode, Reason};
 use tokio::sync::oneshot;
 
 /// Where a provider instance's setup through the server is, once the server
@@ -105,14 +105,14 @@ impl AccountsShown {
         logic::offer(self.local, &accounts, self.signed_in.as_deref())
     }
 
-    /// The accounts other than the one signed in, the one `strategy` picks
+    /// The accounts other than the one signed in, the one `mode` picks
     /// first, then the user's order.
-    pub fn others(&self, strategy: Strategy) -> Vec<&Account> {
+    pub fn others(&self, mode: Mode) -> Vec<&Account> {
         switching::others(
             &self.accounts,
             self.signed_in.as_deref(),
             Timestamp::now(),
-            strategy,
+            mode,
         )
     }
 }

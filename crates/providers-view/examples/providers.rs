@@ -6,7 +6,7 @@
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use jiff::Timestamp;
-use tern_providers::claude_switch::{self as switching, Strategy, When};
+use tern_providers::claude_switch::{self as switching, Mode};
 use tern_providers::testing;
 use tern_providers_view::host::{AccountsShown, Host, ProvidersShown, ProvidersState};
 use tern_providers_view::prefs::Prefs;
@@ -43,12 +43,10 @@ fn main() {
             cx.set_global(text::ChosenLocale(None));
             cx.set_global(Prefs {
                 auto_switch_claude: true,
-                claude_strategy: Strategy::default(),
-                claude_switch_when: When::default(),
+                claude_switch_mode: Mode::default(),
                 claude_return_to_higher: false,
                 save_auto_switch_claude: |_, _| {},
-                save_claude_strategy: |_, _| {},
-                save_claude_switch_when: |_, _| {},
+                save_claude_switch_mode: |_, _| {},
                 save_claude_return_to_higher: |_, _| {},
             });
             cx.set_global(ProvidersShown(Some(ProvidersState {
