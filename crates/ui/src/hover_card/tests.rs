@@ -16,7 +16,7 @@ impl Render for Rows {
         let on_click = cx.listener(|this, _, _, _| this.clicked = true);
         div()
             .size_full()
-            .child(window_exit_listener())
+            .child(window_exit_listener(|_, _, _| {}))
             .child(hover_card_on(
                 div().id("row").w(px(100.)).h(px(32.)),
                 "row",
