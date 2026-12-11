@@ -280,7 +280,7 @@ pub struct Workspace {
     terminal_height: DrawerHeight,
     /// Set when the terminal on screen ended, so the next frame gives focus
     /// to the tab beside it or the conversation.
-    refocus_after_terminal: bool,
+    refocus_after_terminal: Option<terminals::Refocus>,
     /// What the thread's runs changed, while its tab is open.
     changes: Option<(Entity<ChangesPanel>, Subscription)>,
     /// The thread's pull request, while its tab is open.
@@ -572,7 +572,7 @@ impl Workspace {
             _launcher_events: launcher_events,
             files: Default::default(),
             terminal_height: Default::default(),
-            refocus_after_terminal: false,
+            refocus_after_terminal: None,
             changes: None,
             pull_request: None,
             #[cfg(target_os = "macos")]
@@ -981,6 +981,7 @@ impl Workspace {
         self.sync_files_tab(cx);
         self.sync_stashes(cx);
         self.sync_git();
+        self.sync_panel_terminals();
         cx.notify();
     }
 
@@ -1433,7 +1434,7 @@ impl Render for Workspace {
                 }),
             )
             .on_action(
-                cx.listener(|this, _: &NewTerminal, window, cx| this.new_terminal(window, cx)),
+                cx.listener(|this, _: &NewTerminal, window, cx| this.new_terminal_here(window, cx)),
             )
             .on_action(cx.listener(|this, _: &CloseTerminal, window, cx| {
                 this.close_active_terminal(window, cx)

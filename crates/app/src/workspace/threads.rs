@@ -202,6 +202,8 @@ impl Workspace {
         self.select(None, cx);
         self.leave_archive();
         self.draft = Some(project);
+        // A draft has no terminals of its own.
+        self.sync_panel_terminals();
         self.draft_overrides = new_thread::Overrides::default();
         self.git.reset();
         self.list_draft_refs();
