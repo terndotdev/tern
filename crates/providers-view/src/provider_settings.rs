@@ -707,6 +707,15 @@ impl ProvidersView {
         let switch_saved = saved.cloned();
         let switch_id = id.clone();
         let switch_driver = driver.clone();
+        // The accounts' limits are read on this Mac, so only for a server
+        // here.
+        let shown_accounts = (service == Service::Claude).then(|| host::accounts_shown(cx));
+        let checks_accounts = shown_accounts
+            .as_ref()
+            .is_some_and(|shown| shown.local && !shown.accounts.is_empty());
+        let accounts_checking = shown_accounts
+            .as_ref()
+            .is_some_and(|shown| shown.checks.running());
         let header = h_flex()
             .w_full()
             .gap_3()
@@ -782,10 +791,18 @@ impl ProvidersView {
                             Lucide::RefreshCw,
                             pt.refresh,
                         )
-                        .disabled(!state.connected)
+                        // On Claude Code's card it checks the accounts not
+                        // in use too, and turns while they are checked.
+                        .loading(checks_accounts && accounts_checking)
+                        .disabled(!state.connected || (checks_accounts && accounts_checking))
                         .on_click({
                             let id = id.clone();
-                            move |_, _, cx| host::refresh_provider(Some(id.clone()), cx)
+                            move |_, _, cx| {
+                                host::refresh_provider(Some(id.clone()), cx);
+                                if checks_accounts {
+                                    host::check_claude_accounts(cx);
+                                }
+                            }
                         }),
                     )
                     .when(service == Service::Google && primary, |this| {
