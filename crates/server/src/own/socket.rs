@@ -519,6 +519,30 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             })
             .await;
         }
+        "pullRequests.list"
+        | "pullRequests.listStats"
+        | "pullRequests.detail"
+        | "issues.list"
+        | "issues.detail" => {
+            let input: Option<Value> =
+                payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
+            let method = tag.to_owned();
+            start(socket, id, None, |socket, id, _| async move {
+                let vcs = socket.own.vcs.clone();
+                let answer = match method.as_str() {
+                    "pullRequests.list" => vcs.pull_request_list(input).await,
+                    "pullRequests.listStats" => vcs.pull_request_list_stats(input).await,
+                    "pullRequests.detail" => vcs.pull_request_detail(input).await,
+                    "issues.detail" => vcs.issue_detail(input).await,
+                    _ => vcs.issue_list(input).await,
+                };
+                match answer {
+                    threads::Answer::Exit(outcome) => socket.finish(&id, outcome).await,
+                    threads::Answer::Defect(defect) => socket.finish_defect(&id, &defect).await,
+                }
+            })
+            .await;
+        }
         "pullRequests.checks" | "git.resolvePullRequest" => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());

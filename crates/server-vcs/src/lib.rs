@@ -214,6 +214,83 @@ impl Vcs {
             })
     }
 
+    /// List the pull requests of every project in the workspace.
+    pub async fn pull_request_list(&self, payload: Option<Value>) -> Answer {
+        self.source_control
+            .github_pull_request_list(self.db.clone(), payload)
+            .await
+            .unwrap_or_else(|| {
+                Answer::Exit(Err(json!({
+                    "_tag": "PullRequestOperationError", "operation": "list",
+                    "detail": "GitHub reads are unavailable.",
+                })))
+            })
+    }
+
+    /// Read the line counts a pull request listing leaves at zero.
+    pub async fn pull_request_list_stats(&self, payload: Option<Value>) -> Answer {
+        self.source_control
+            .github_pull_request_list_stats(self.db.clone(), payload)
+            .await
+            .unwrap_or_else(|| {
+                Answer::Exit(Err(json!({
+                    "_tag": "PullRequestOperationError", "operation": "listStats",
+                    "detail": "GitHub reads are unavailable.",
+                })))
+            })
+    }
+
+    /// List the GitHub issues of every project in the workspace.
+    pub async fn issue_list(&self, payload: Option<Value>) -> Answer {
+        self.source_control
+            .github_issue_list(self.db.clone(), payload)
+            .await
+            .unwrap_or_else(|| {
+                Answer::Exit(Err(json!({
+                    "_tag": "IssueOperationError", "operation": "list",
+                    "detail": "GitHub reads are unavailable.",
+                })))
+            })
+    }
+
+    /// Read a GitHub issue's body, comments and the pull requests that close
+    /// it.
+    pub async fn issue_detail(&self, payload: Option<Value>) -> Answer {
+        self.source_control
+            .github_issue_detail(self.db.clone(), payload)
+            .await
+            .unwrap_or_else(|| {
+                Answer::Exit(Err(json!({
+                    "_tag": "IssueOperationError", "operation": "detail",
+                    "detail": "GitHub reads are unavailable.",
+                })))
+            })
+    }
+
+    /// Read a pull request as upstream's `pullRequests.detail` answers it.
+    pub async fn pull_request_detail(&self, payload: Option<Value>) -> Answer {
+        let Some(input) = payload.filter(Value::is_object) else {
+            return Answer::Defect("pullRequests.detail payload does not match its schema".into());
+        };
+        let read = self
+            .source_control
+            .read_pull_request(&self.db, "detail", input, Value::Null)
+            .await;
+        match read {
+            Some(Ok(detail)) => Answer::Exit(Ok(detail)),
+            Some(Err(failure)) => Answer::Exit(Err(json!({
+                "_tag": if failure.tag.is_empty() { "PullRequestOperationError" } else { failure.tag.as_str() },
+                "operation": "detail",
+                "reason": failure.reason,
+                "detail": failure.message,
+            }))),
+            None => Answer::Exit(Err(json!({
+                "_tag": "PullRequestOperationError", "operation": "detail",
+                "detail": "GitHub reads are unavailable.",
+            }))),
+        }
+    }
+
     /// Resolve a pull request number or URL from a local Git repository.
     pub async fn resolve_pull_request(&self, payload: Option<Value>) -> Answer {
         let cwd = payload

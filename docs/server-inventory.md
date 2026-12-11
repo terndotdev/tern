@@ -26,13 +26,13 @@ When a PR moves a method, it changes the row's class to Rust. When tern starts c
 
 | Class | Methods | tern calls |
 | :-- | --: | --: |
-| Rust | 16 | 12 |
+| Rust | 21 | 12 |
 | Cutover | 53 | 52 |
 | Stateless | 0 | 0 |
-| Not ported | 193 | 0 |
+| Not ported | 188 | 0 |
 | **Total** | **262** | **64** |
 
-- tern calls 64 methods. Twelve are in Rust already; the other four Rust methods (`server.probe`, `server.getHostResources`, `filesystem.getMetadata`, `projects.listIgnoredFiles`) serve upstream's web client, which the done checklist in `docs/server.md` uses.
+- tern calls 64 methods. Twelve are in Rust already; four other Rust methods (`server.probe`, `server.getHostResources`, `filesystem.getMetadata`, `projects.listIgnoredFiles`) serve upstream's web client, which the done checklist in `docs/server.md` uses, and five (`pullRequests.list`, `pullRequests.listStats`, `pullRequests.detail`, `issues.list`, `issues.detail`) are answered for the workspace's Pull Requests and Issues pages (#636) before tern calls them.
 - Every method tern calls that is not in Rust touches state the upstream server owns. None is stateless, so **the cutover needs no throwaway upstream.** The stateless examples the plan named (speech, HTML rendering) are methods and routes tern does not call.
 - The 52 cutover methods spread over the PRs the tables name. Seven HTTP routes and the `t3` CLI are in [their own table](#http-routes-and-the-cli).
 
@@ -340,9 +340,9 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `issues.comment` | unary | `source-control:write` | web, MCP: issues | Issue trackers, their credentials and project bindings | Not ported | — |
 | `issues.comments` | unary | `orchestration:read` | web, MCP: issues | Issue trackers, their credentials and project bindings | Not ported | — |
 | `issues.create` | unary | `source-control:write` | web, MCP: issues | Issue trackers, their credentials and project bindings | Not ported | — |
-| `issues.detail` | unary | `orchestration:read` | web, MCP: issues | Issue trackers, their credentials and project bindings | Not ported | — |
+| `issues.detail` | unary | `orchestration:read` | web, MCP: issues | Routes the issue through its project's remote and reads its body, latest comments and closing pull requests from GitHub; read-only here (no writes) | Rust | #636 (own mode, GitHub only; no other tracker) |
 | `issues.linkedThreads` | unary | `orchestration:read` | web, MCP: issues | Issue trackers, their credentials and project bindings | Not ported | — |
-| `issues.list` | unary | `orchestration:read` | web, MCP: issues | Issue trackers, their credentials and project bindings | Not ported | — |
+| `issues.list` | unary | `orchestration:read` | web, MCP: issues | Reads every project's GitHub remote and searches each host's repositories for issues with the server's credential (no writes) | Rust | #636 (own mode, GitHub only; no other tracker) |
 | `issues.react` | unary | `source-control:write` | web, MCP: issues | Issue trackers, their credentials and project bindings | Not ported | — |
 | `issues.setState` | unary | `source-control:write` | web, MCP: issues | Issue trackers, their credentials and project bindings | Not ported | — |
 | `issues.templates` | unary | `orchestration:read` | web, MCP: issues | Issue trackers, their credentials and project bindings | Not ported | — |
@@ -353,7 +353,7 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `pullRequests.activity` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
 | `pullRequests.changeBreakdown` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
 | `pullRequests.comment` | unary | `source-control:write` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
-| `pullRequests.detail` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
+| `pullRequests.detail` | unary | `orchestration:read` | web, MCP: pullRequests | Routes the pull request through its project's remote and reads its detail, checks and the viewer from GitHub, as the watch and sync reactors do (no writes) | Rust | #636 (own mode, GitHub only) |
 | `pullRequests.diffFileContents` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
 | `pullRequests.filesViewed` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
 | `pullRequests.filterOptions` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
@@ -361,8 +361,8 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `pullRequests.invalidate` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
 | `pullRequests.labelCandidates` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
 | `pullRequests.linkedThreads` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
-| `pullRequests.list` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
-| `pullRequests.listStats` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
+| `pullRequests.list` | unary | `orchestration:read` | web, MCP: pullRequests | Reads every project's GitHub remote and searches each host's repositories with the server's credential, a hundred to a search (no writes) | Rust | #636 (own mode, GitHub only) |
+| `pullRequests.listStats` | unary | `orchestration:read` | web, MCP: pullRequests | Routes each pull request through its project's remote and reads its line counts from GitHub, fifty to a query (no writes) | Rust | #636 (own mode, GitHub only) |
 | `pullRequests.preview` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
 | `pullRequests.replyToThread` | unary | `source-control:write` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
 | `pullRequests.reportState` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
