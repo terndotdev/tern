@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::mcp::McpServerConfig;
 use crate::source_control::{SourceControlHosts, WriterModel, WritingStyle};
 use crate::usage_limits::{self, UsageLimits};
 
@@ -127,6 +128,9 @@ pub struct ServerSettings {
     pub source_control_writer_model_selection: Option<WriterModel>,
     #[serde(default, deserialize_with = "crate::source_control::setting")]
     pub text_generation_model_selection: Option<WriterModel>,
+    /// The MCP servers added to every agent session, by name.
+    #[serde(default, deserialize_with = "crate::mcp::mcp_servers")]
+    pub mcp_servers: BTreeMap<String, McpServerConfig>,
 }
 
 /// A starred model.
@@ -224,6 +228,9 @@ pub struct SettingsPatch {
     /// clients starring the same model do not undo each other.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub set_model_favorites: Option<Vec<FavoriteChange>>,
+    /// Each entry replaces one MCP server whole, and `None` removes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<BTreeMap<String, Option<McpServerConfig>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
