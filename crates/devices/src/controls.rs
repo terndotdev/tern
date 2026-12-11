@@ -69,9 +69,8 @@ pub struct Rail {
     /// Opens the device's tools.
     pub tools: Option<Control>,
     pub screenshot: Option<Control>,
-    /// Draws the screen in the device's frame, or alone.
+    /// Turns the device's frame around the screen on or off.
     pub framed_view: Control,
-    pub flat_view: Control,
     /// Brings the framed view back upright. Shown only in it.
     pub restore: Option<Control>,
 }
@@ -131,9 +130,6 @@ impl RailInput {
                 enabled: self.streaming && !self.screenshot_pending,
             }),
             framed_view: Control {
-                enabled: self.streaming,
-            },
-            flat_view: Control {
                 enabled: self.streaming,
             },
             restore: self.framed.then_some(Control { enabled: true }),
@@ -353,6 +349,27 @@ mod tests {
             ..ios_local()
         };
         assert_eq!(framed.rail().restore, Some(Control { enabled: true }));
+        let flat = RailInput {
+            framed: false,
+            ..ios_local()
+        };
+        assert_eq!(flat.rail().restore, None);
+    }
+
+    #[test]
+    fn one_frame_toggle_takes_a_press_framed_or_not_while_video_comes() {
+        for framed in [true, false] {
+            let streaming = RailInput {
+                framed,
+                ..ios_local()
+            };
+            assert_eq!(streaming.rail().framed_view, Control { enabled: true });
+            let waiting = RailInput {
+                streaming: false,
+                ..streaming
+            };
+            assert_eq!(waiting.rail().framed_view, Control { enabled: false });
+        }
     }
 
     #[test]
