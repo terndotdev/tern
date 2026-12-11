@@ -13,6 +13,7 @@
 //! until a client needs them; `docs/server-orchestration.md` lists what is
 //! left out.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -515,6 +516,16 @@ impl Settings {
         &self,
         changes: &[settings_secrets::Change],
     ) -> Result<Vec<(String, Option<Vec<u8>>)>, (&'static str, String)> {
+        // Every copy reads its source before anything is written or removed, as upstream's do,
+        // so a rename that swaps two names, or drops the old one, still moves both values.
+        let mut copied: HashMap<&str, Option<Vec<u8>>> = HashMap::new();
+        for change in changes {
+            if let settings_secrets::Change::Copy { name, from } = change {
+                let source = secrets::get(&self.secrets_dir, from)
+                    .map_err(|error| ("read-secret", error.to_string()))?;
+                copied.insert(name, source);
+            }
+        }
         let mut applied = Vec::new();
         for change in changes {
             let name = change.name();
@@ -531,13 +542,14 @@ impl Settings {
                     secrets::set(&self.secrets_dir, name, value.as_bytes())
                         .map_err(|error| ("write-secret", error.to_string()))
                 }
-                settings_secrets::Change::Copy { from, .. } => {
-                    match secrets::get(&self.secrets_dir, from) {
-                        Ok(Some(value)) => secrets::set(&self.secrets_dir, name, &value)
+                settings_secrets::Change::Copy { .. } => {
+                    match copied.get(name).cloned().flatten() {
+                        Some(value) => secrets::set(&self.secrets_dir, name, &value)
                             .map_err(|error| ("write-secret", error.to_string())),
-                        // Nothing to carry over: the variable reads as empty, as upstream's does.
-                        Ok(None) => Ok(()),
-                        Err(error) => Err(("read-secret", error.to_string())),
+                        // With nothing to copy the slot is cleared, as upstream's is: what it held
+                        // belonged to the replaced variable.
+                        None => secrets::remove(&self.secrets_dir, name)
+                            .map_err(|error| ("remove-secret", error.to_string())),
                     }
                 }
                 settings_secrets::Change::Remove { .. } => secrets::remove(&self.secrets_dir, name)
@@ -1007,6 +1019,38 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn swapping_two_saved_secrets_keeps_both_values() {
+        let (_dir, settings) = settings();
+        let server = |a: Value, b: Value| {
+            json!({"patch": {"mcpServers": {"linear": {"transport": {
+                "type": "http", "url": "https://mcp.example/a", "headers": [a, b],
+            }}}}})
+        };
+        let typed =
+            |name: &str, value: &str| json!({"name": name, "value": value, "sensitive": true});
+        settings
+            .update(&server(typed("A", "fake-a"), typed("B", "fake-b")))
+            .await
+            .unwrap();
+        // The form renames A to B and B to A, keeping both saved values.
+        let kept = |name: &str, was: &str| {
+            json!({"name": name, "sensitive": true, "valueRedacted": true,
+                "storedAs": {"server": "linear", "variable": was}})
+        };
+        settings
+            .update(&server(kept("B", "A"), kept("A", "B")))
+            .await
+            .unwrap();
+        let headers = settings.for_bridge(&settings.current())["mcpServers"]["linear"]["transport"]
+            ["headers"]
+            .clone();
+        assert_eq!(headers[0]["name"], "B");
+        assert_eq!(headers[0]["value"], "fake-a");
+        assert_eq!(headers[1]["name"], "A");
+        assert_eq!(headers[1]["value"], "fake-b");
     }
 
     #[tokio::test]
