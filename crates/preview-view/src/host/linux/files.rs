@@ -2,8 +2,6 @@
 //! serves regular files from explicitly granted directories via descriptors.
 //! The kernel enforces confinement even if a symlink is replaced mid-request.
 
-#![allow(unsafe_code)]
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
@@ -14,7 +12,6 @@ use gtk::{gio, glib};
 use rustix::fs::{self, Mode, OFlags, ResolveFlags};
 use url::Url;
 use uuid::Uuid;
-use webkit2gtk::{SecurityManagerExt as _, URISchemeRequestExt as _, WebContextExt as _};
 
 const SCHEME: &str = "tern-preview-file";
 
@@ -27,7 +24,7 @@ struct Root {
 }
 
 impl Files {
-    pub(super) fn register(context: &webkit2gtk::WebContext) -> Option<Rc<Self>> {
+    pub(super) fn register(context: &webkit6::WebContext) -> Option<Rc<Self>> {
         let files = Rc::new(Self::default());
         let security = context.security_manager()?;
         security.register_uri_scheme_as_display_isolated(SCHEME);
@@ -38,9 +35,7 @@ impl Files {
             let result = granted.upgrade().and_then(|files| files.resource(request));
             match result {
                 Some((fd, length, mime)) => {
-                    // SAFETY: fd is owned and verified as a regular file. The
-                    // GIO stream takes ownership and closes it after the reply.
-                    let stream = unsafe { gio::UnixInputStream::take_fd(fd) };
+                    let stream = gio::UnixInputStream::take_fd(fd);
                     request.finish(&stream, length, Some(mime.as_ref()));
                 }
                 None => request.finish_error(&mut glib::Error::new(
@@ -92,7 +87,7 @@ impl Files {
 
     fn resource(
         &self,
-        request: &webkit2gtk::URISchemeRequest,
+        request: &webkit6::URISchemeRequest,
     ) -> Option<(OwnedFd, i64, mime_guess::Mime)> {
         if request
             .http_method()

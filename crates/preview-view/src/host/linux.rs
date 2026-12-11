@@ -1,9 +1,10 @@
-//! WebKitGTK draws into a GTK offscreen window. GPUI paints its pixels in the
-//! tab and sends that rectangle's input back to GTK. The same arrangement
-//! works on X11 and Wayland, with GPUI retaining control of clipping and z-order.
+//! GPUI paints a GTK4 snapshot in each tab and forwards its input to a private
+//! Wayland seat. The GTK surface stays off the desktop on both GPUI backends.
 
+mod display;
 mod files;
 mod input;
+mod options;
 mod page;
 mod signals;
 
@@ -13,12 +14,11 @@ use std::time::Duration;
 
 use gpui_kit::{App, Task};
 use gtk::glib;
-use gtk::prelude::*;
 use tern_preview::address::Target;
 use tern_preview::failure::Failure;
 use tern_preview::find::{self, Find, Marks};
 use tern_preview::host::{Edit, Frame, HostEvent, HostEvents, WebView};
-use webkit2gtk::{SettingsExt as _, WebContextExt as _, WebViewExt};
+use webkit6::prelude::WebViewExt;
 
 pub(crate) use page::Page;
 
@@ -61,17 +61,23 @@ pub(super) struct LinuxWebView {
 impl LinuxWebView {
     pub(super) fn open(cx: &mut App, events: HostEvents) -> Option<(Self, Page)> {
         let pump = gtk_pump(cx)?;
-        let context = webkit2gtk::WebContext::new_ephemeral();
-        context.set_sandbox_enabled(true);
+        let display = display::Display::open()?;
+        // WebKitGTK 6 always sandboxes the web process. Storage is scoped
+        // separately by the ephemeral network session.
+        let context = webkit6::WebContext::new();
+        let network = webkit6::NetworkSession::new_ephemeral();
         let files = files::Files::register(&context)?;
-        let view = webkit2gtk::WebView::with_context(&context);
+        let view = webkit6::WebView::builder()
+            .web_context(&context)
+            .network_session(&network)
+            .build();
         let settings = WebViewExt::settings(&view)?;
-        settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
+        settings.set_hardware_acceleration_policy(webkit6::HardwareAccelerationPolicy::Never);
         settings.set_allow_file_access_from_file_urls(false);
         settings.set_allow_universal_access_from_file_urls(false);
-        let state = signals::State::connect(&view, &context, files, events);
+        let state = signals::State::connect(&view, &network, files, events);
         let (damage, invalidated) = tokio::sync::mpsc::channel(1);
-        let surface = Rc::new(page::Surface::new(view, damage));
+        let surface = Rc::new(page::Surface::new(view, display, damage));
         let page = Page::new(Rc::downgrade(&surface), invalidated);
         let _ = state.events.send(HostEvent::Ready);
         Some((
@@ -95,9 +101,7 @@ impl WebView for LinuxWebView {
     }
 
     fn set_dark(&mut self, dark: bool) {
-        if let Some(settings) = gtk::Settings::default() {
-            settings.set_gtk_application_prefer_dark_theme(dark);
-        }
+        self.surface.set_dark(dark);
     }
 
     fn load(&mut self, target: &Target) {

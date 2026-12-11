@@ -37,12 +37,14 @@ objc2-foundation = { version = "0.3", features = ["NSBundle", "NSError", "NSGeom
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
+gtk = { package = "gtk4", version = "0.10", features = ["v4_10"] }
 image.workspace = true
 mime_guess = "2"
 rustix = { version = "1", features = ["fs"] }
+smithay = { version = "0.7", default-features = false, features = ["wayland_frontend"] }
+tempfile = "3"
 uuid.workspace = true
-webkit2gtk = { version = "2", features = ["v2_40"] }
+webkit6 = "0.5"
 
 [lints]
 workspace = true

@@ -18,7 +18,18 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
         r#"<!doctype html><title>Preview fixture</title><link rel="stylesheet" href="site.css">
         <p>tern fixture</p><p>tern fixture</p>
         <input style="position:absolute;left:16px;top:0;width:240px;height:80px"
-          oninput="document.title = 'Typed: ' + this.value">"#,
+          onfocus="document.title = 'Form focused'"
+          oninput="document.title = (event.isTrusted ? 'Typed: ' : 'Untrusted: ') + this.value">
+        <button style="position:absolute;left:287px;top:121px;width:10px;height:10px;padding:0;appearance:none;border:0;background:#02f1aa"
+          onclick="if (event.isTrusted) document.title = 'Aligned click'"></button>
+        <select style="position:absolute;left:113px;top:178px;width:160px;height:30px;appearance:none;border:0;background:#f6bb0a"
+          onchange="document.title = 'Selected: ' + this.value">
+          <option value="first">First option</option><option value="second">Second option</option>
+        </select>
+        <div style="height:1600px"></div>
+        <script>addEventListener('scroll', () => {
+          document.title = scrollY > 0 ? 'Scrolled' : 'Scroll reset';
+        });</script>"#,
     )
     .unwrap();
     std::fs::write(scratch.path().join("site.css"), "body {background:#d10000}").unwrap();
@@ -62,6 +73,7 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                 handle,
                 panel: panel.downgrade(),
             };
+            eprintln!("Preview smoke backend: {}", guess_compositor());
             cx.activate(true);
             cx.spawn(async move |cx| {
                 let _scratch = scratch;
@@ -80,43 +92,81 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                 .await;
                 window
                     .handle
-                    .update(cx, |_, window, cx| {
-                        let position = point(px(40.), px(70.));
-                        window.dispatch_event(
-                            PlatformInput::MouseDown(MouseDownEvent {
-                                button: MouseButton::Left,
-                                position,
-                                click_count: 1,
-                                ..MouseDownEvent::default()
-                            }),
-                            cx,
-                        );
-                        window.dispatch_event(
-                            PlatformInput::MouseUp(MouseUpEvent {
-                                button: MouseButton::Left,
-                                position,
-                                click_count: 1,
-                                ..MouseUpEvent::default()
-                            }),
-                            cx,
-                        );
+                    .update(cx, |_, window, _| {
+                        eprintln!("Preview smoke scale factor: {}", window.scale_factor());
                     })
                     .unwrap();
-                window
-                    .handle
-                    .update(cx, |_, window, cx| {
-                        let mut key = Keystroke::parse("a").unwrap();
-                        key.key_char = Some("a".into());
-                        window.dispatch_keystroke(key, cx);
-                    })
-                    .unwrap();
-                wait_for(&window, cx, "type in the web page", |panel| {
+                window.click_painted(cx, [170, 241, 2, 255]).await;
+                wait_for(
+                    &window,
+                    cx,
+                    "click the small control at its logical position",
+                    |panel| {
+                        (panel.title_for_test().as_deref() == Some("Aligned click")).then_some(())
+                    },
+                )
+                .await;
+                let header = tern_ui::look::PANEL_HEADER_HEIGHT;
+                window.click(cx, point(px(40.), px(header + 30.)));
+                wait_for(&window, cx, "focus the form control", |panel| {
+                    (panel.title_for_test().as_deref() == Some("Form focused")).then_some(())
+                })
+                .await;
+                window.key(cx, "a", Some("a"));
+                window.key(cx, "shift-b", Some("B"));
+                wait_for(
+                    &window,
+                    cx,
+                    "type lowercase and uppercase letters in the page",
+                    |panel| (panel.title_for_test().as_deref() == Some("Typed: aB")).then_some(()),
+                )
+                .await;
+                window.key(cx, "backspace", None);
+                wait_for(&window, cx, "edit form text using Backspace", |panel| {
                     (panel.title_for_test().as_deref() == Some("Typed: a")).then_some(())
+                })
+                .await;
+                window.key(cx, "a", Some("한"));
+                wait_for(&window, cx, "commit translated keyboard text", |panel| {
+                    (panel.title_for_test().as_deref() == Some("Typed: a한")).then_some(())
+                })
+                .await;
+                window.click_painted(cx, [10, 187, 246, 255]).await;
+                wait_for(
+                    &window,
+                    cx,
+                    "open the select menu inside the tab",
+                    |panel| panel.raster.as_ref()?.0.test_options_shown().then_some(()),
+                )
+                .await;
+                window.key(cx, "down", None);
+                window.key(cx, "enter", None);
+                wait_for(
+                    &window,
+                    cx,
+                    "choose an HTML select option using the keyboard",
+                    |panel| {
+                        (panel.title_for_test().as_deref() == Some("Selected: second"))
+                            .then_some(())
+                    },
+                )
+                .await;
+                window.scroll(cx, ScrollDelta::Lines(point(0., -3.)));
+                wait_for(&window, cx, "scroll the page with a wheel", |panel| {
+                    (panel.title_for_test().as_deref() == Some("Scrolled")).then_some(())
+                })
+                .await;
+                window.scroll(cx, ScrollDelta::Pixels(point(px(0.), px(720.))));
+                wait_for(&window, cx, "scroll back with a precise delta", |panel| {
+                    (panel.title_for_test().as_deref() == Some("Scroll reset")).then_some(())
                 })
                 .await;
                 window.update(cx, |panel, _, cx| panel.reload(cx)).unwrap();
                 wait_for(&window, cx, "reload the artifact", |panel| {
-                    (panel.title_for_test().as_deref() == Some("Preview fixture")).then_some(())
+                    let session = panel.session.borrow();
+                    (!session.navigation().loading
+                        && session.title().as_deref() == Some("Preview fixture"))
+                    .then_some(())
                 })
                 .await;
                 window
@@ -178,7 +228,7 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                 wait_for(&window, cx, "restore the page", |panel| {
                     let image = panel.raster.as_ref()?.0.test_image()?;
                     (image.size(0) == resized
-                        && panel.title_for_test().as_deref() == Some("Preview fixture"))
+                        && panel.session.borrow().address().starts_with("file:"))
                     .then_some(())
                 })
                 .await;
@@ -196,8 +246,10 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                         .update(cx, |panel, _, _| panel.session.borrow_mut().go_back())
                         .unwrap();
                     wait_for(&window, cx, "return to the local artifact", |panel| {
-                        (panel.title_for_test().as_deref() == Some("Preview fixture")
-                            && panel.session.borrow().navigation().can_go_forward)
+                        let session = panel.session.borrow();
+                        (session.address().starts_with("file:")
+                            && session.navigation().can_go_forward
+                            && !session.navigation().loading)
                             .then_some(())
                     })
                     .await;
@@ -251,6 +303,85 @@ struct PreviewWindow {
 }
 
 impl PreviewWindow {
+    async fn click_painted(&self, cx: &mut AsyncApp, color: [u8; 4]) {
+        // CSS pixels can differ from GPUI's logical pixels on X11 with
+        // desktop text scaling. Click the center of the painted control.
+        let marker = wait_for(self, cx, "paint the control", |panel| {
+            let image = panel.raster.as_ref()?.0.test_image()?;
+            let width = i32::from(image.size(0).width) as usize;
+            let pixels = image.as_bytes(0)?.as_chunks::<4>().0;
+            let matches = |pixel: &[u8; 4]| *pixel == color;
+            let first = pixels.iter().position(matches)?;
+            let last = pixels.iter().rposition(matches)?;
+            let center = |a, b| (a + b) as f32 / 2.;
+            Some(point(
+                center(first % width, last % width),
+                center(first / width, last / width),
+            ))
+        })
+        .await;
+        let scale = self
+            .handle
+            .update(cx, |_, window, _| window.scale_factor())
+            .unwrap();
+        let header = tern_ui::look::PANEL_HEADER_HEIGHT;
+        self.click(
+            cx,
+            point(px(marker.x / scale), px(header + marker.y / scale)),
+        );
+    }
+
+    fn scroll(&self, cx: &mut AsyncApp, delta: ScrollDelta) {
+        self.handle
+            .update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(320.), px(190.)),
+                        delta,
+                        ..ScrollEvent::default()
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+    }
+
+    fn click(&self, cx: &mut AsyncApp, position: Point<Pixels>) {
+        self.handle
+            .update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position,
+                        click_count: 1,
+                        ..MouseDownEvent::default()
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position,
+                        click_count: 1,
+                        ..MouseUpEvent::default()
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+    }
+
+    fn key(&self, cx: &mut AsyncApp, name: &'static str, text: Option<&str>) {
+        let mut keystroke = Keystroke::parse(name).unwrap();
+        keystroke.key_char = text.map(str::to_owned);
+        self.handle
+            .update(cx, |_, window, cx| {
+                window.dispatch_keystroke(keystroke.clone(), cx);
+                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+            })
+            .unwrap();
+    }
+
     fn update<T>(
         &self,
         cx: &mut AsyncApp,

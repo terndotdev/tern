@@ -13,7 +13,7 @@ This page holds the rules every issue and pull request follows, whether a person
 
 - **Rust:** rustup picks the version from `rust-toolchain.toml`.
 - **macOS:** Xcode, for the Metal shader compiler. macOS is the reference platform: CI checks the whole workspace there, and `tern.app` is built there.
-- **Linux:** the app, the server crates and the harnesses build and run, as CI does, with the system libraries GPUI links against. `scripts/ci-gpui-packages.sh` lists them by their Debian and Ubuntu names. The preview tab uses WebKitGTK there. Desktop parity and packaging are #490.
+- **Linux:** the app, the server crates and the harnesses build and run, as CI does, with the system libraries GPUI links against. The browser preview needs GTK 4.10 or later with its Wayland backend and WebKitGTK 6.0 (WebKitGTK 2.40 or later), including on an X11 desktop. `scripts/ci-gpui-packages.sh` lists the development packages by their Debian and Ubuntu names. Desktop parity and packaging are #490.
 - **Windows:** does not build yet. The build and a `windows-latest` CI job are #489, and desktop parity is #488 and #491.
 - **Platform code:** OS-specific APIs stay behind platform modules ([CLAUDE.md](CLAUDE.md#code)).
 - **upstream:** fetch the reference checkout with `./scripts/fetch-upstream.sh` when you port or run the harnesses. Treat `upstream/` as read-only. Building, checking and bundling tern need none of it: since step 18p the Claude adapter holds no upstream code.

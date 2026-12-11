@@ -8,7 +8,7 @@
 set -euo pipefail
 
 packages=(pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev
-	libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libgtk-3-dev libwebkit2gtk-4.1-dev)
+	libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libgtk-4-dev libwebkitgtk-6.0-dev)
 state="${RUNNER_TEMP:-/tmp}/gpui-packages"
 
 case "${1:-}" in
