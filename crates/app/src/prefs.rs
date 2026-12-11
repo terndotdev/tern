@@ -33,6 +33,8 @@ pub struct Prefs {
     pub appearance: Appearance,
     /// The language tern's own text is in.
     pub language: Language,
+    /// Whether the user dismissed the GitHub star invitation in Settings.
+    pub github_star_prompt_dismissed: bool,
     /// How tern says a thread finished or needs the user: a macOS
     /// notification, a sound, both or neither.
     pub notification_mode: NotificationMode,
@@ -111,6 +113,7 @@ impl Default for Prefs {
             open_files_with: OpenWith::default(),
             appearance: Appearance::default(),
             language: Language::default(),
+            github_star_prompt_dismissed: false,
             // macOS still asks the user before the first one shows.
             notification_mode: NotificationMode::default(),
             chat_width: ChatWidth::default(),
@@ -352,6 +355,10 @@ fn parse(text: &str) -> Prefs {
         language: key("language")
             .and_then(Language::from_key)
             .unwrap_or_default(),
+        github_star_prompt_dismissed: value
+            .get("githubStarPromptDismissed")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or_default(),
         // Before modes, a switch turned notifications on or off.
         notification_mode: key("notificationMode")
             .and_then(NotificationMode::from_key)
@@ -504,6 +511,10 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
         ("openFilesWith", json!(prefs.open_files_with.key())),
         ("appearance", json!(prefs.appearance.key())),
         ("language", json!(prefs.language.key())),
+        (
+            "githubStarPromptDismissed",
+            json!(prefs.github_star_prompt_dismissed),
+        ),
         ("notificationMode", json!(prefs.notification_mode.key())),
         ("chatWidth", json!(prefs.chat_width.key())),
         ("textSize", json!(prefs.text_size.get())),
@@ -622,6 +633,10 @@ pub fn set_open_files_with(choice: OpenWith, cx: &mut App) {
 /// Sets the language, and keeps it for the next launch.
 pub fn set_language(choice: Language, cx: &mut App) {
     update(cx, |prefs| prefs.language = choice);
+}
+
+pub fn dismiss_github_star_prompt(cx: &mut App) {
+    update(cx, |prefs| prefs.github_star_prompt_dismissed = true);
 }
 
 /// Sets how tern tells the user, and keeps it for the next launch. A new
@@ -904,6 +919,22 @@ pub fn install(prefs: Prefs, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_star_dismissal_survives_reloading_an_older_preferences_file() {
+        let existing = r#"{"language":"ko","future":42}"#;
+        let mut prefs = parse(existing);
+        assert!(!prefs.github_star_prompt_dismissed);
+        assert!(!parse(r#"{"githubStarPromptDismissed":"true"}"#).github_star_prompt_dismissed);
+
+        prefs.github_star_prompt_dismissed = true;
+        let saved = merged(Some(existing), &prefs);
+        assert_eq!(parse(&saved), prefs);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&saved).unwrap()["future"],
+            42
+        );
+    }
 
     #[test]
     fn chat_width_follows_the_text_size() {
