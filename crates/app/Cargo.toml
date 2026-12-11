@@ -31,6 +31,7 @@ gpui-kit = { workspace = true, features = [
 image.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
+tempfile = "3"
 tern-backend.workspace = true
 tern-work-board.workspace = true
 tern-work-board-view.workspace = true

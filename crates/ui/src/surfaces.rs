@@ -83,6 +83,9 @@ pub fn alert(alert: AlertDialog, cx: &App) -> AlertDialog {
 /// Dims the window behind palettes and dialogs with its own background, as
 /// upstream's backdrop does. Called after each theme change.
 pub fn apply_backdrop(cx: &mut App) {
+    if crate::theme::has_custom_overlay(cx) {
+        return;
+    }
     let theme = Theme::global_mut(cx);
     let alpha = if theme.is_dark() { 0.64 } else { 0.6 };
     theme.overlay = theme.background.opacity(alpha);

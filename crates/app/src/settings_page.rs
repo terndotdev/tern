@@ -9,6 +9,7 @@
 mod search;
 mod shortcuts;
 mod source_control;
+mod themes;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -51,6 +52,7 @@ const GITHUB_STAR_REPOSITORY: &str = "https://github.com/terndotdev/tern";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Appearance,
+    Themes,
     Sidebar,
     Files,
     Notifications,
@@ -69,6 +71,7 @@ enum Section {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Item {
     Theme,
+    CustomThemes,
     Language,
     ChatWidth,
     TextSize,
@@ -109,8 +112,9 @@ enum Item {
 }
 
 impl Section {
-    const ALL: [Section; 13] = [
+    const ALL: [Section; 14] = [
         Section::Appearance,
+        Section::Themes,
         Section::Sidebar,
         Section::Files,
         Section::Notifications,
@@ -129,6 +133,7 @@ impl Section {
         let t = t(cx);
         match self {
             Section::Appearance => t.section_appearance,
+            Section::Themes => themes::text(cx).title,
             Section::Sidebar => sidebar_text(cx).section_sidebar,
             Section::Files => t.section_files,
             Section::Notifications => notifications_text(cx).section_notifications,
@@ -147,7 +152,8 @@ impl Section {
     /// The icon beside the section in the list, as Orca's.
     fn icon(self) -> Lucide {
         match self {
-            Section::Appearance => Lucide::Palette,
+            Section::Appearance => Lucide::SunMoon,
+            Section::Themes => Lucide::Palette,
             Section::Sidebar => Lucide::PanelLeft,
             Section::Files => Lucide::Folder,
             Section::Notifications => Lucide::Bell,
@@ -167,6 +173,7 @@ impl Section {
         let t = t(cx);
         match self {
             Section::Appearance => t.section_appearance_help,
+            Section::Themes => themes::text(cx).help,
             Section::Sidebar => sidebar_text(cx).section_sidebar_help,
             Section::Files => t.section_files_help,
             Section::Notifications => notifications_text(cx).section_notifications_help,
@@ -187,6 +194,7 @@ impl Section {
             Section::Appearance => {
                 vec![Item::Theme, Item::Language, Item::ChatWidth, Item::TextSize]
             }
+            Section::Themes => vec![Item::CustomThemes],
             Section::Sidebar => [
                 Item::WorkingShelf,
                 Item::Grouping,
@@ -228,6 +236,7 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
             t.group_general,
             &[
                 Section::Appearance,
+                Section::Themes,
                 Section::Sidebar,
                 Section::Files,
                 Section::Notifications,
@@ -260,6 +269,10 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             t.setting_theme_help,
             t.setting_theme_keywords,
         ],
+        Item::CustomThemes => {
+            let themes = themes::text(cx);
+            [themes.title, themes.help, themes.keywords]
+        }
         Item::Language => [
             t.setting_language,
             t.setting_language_help,
@@ -500,6 +513,7 @@ pub struct SettingsPage {
     /// The providers section.
     providers: Entity<ProvidersView>,
     source_control: Entity<source_control::SourceControlView>,
+    themes: Entity<themes::ThemesView>,
     /// Scrolls the shown section.
     scroll: ScrollHandle,
     /// Where the Claude accounts are in the providers section.
@@ -512,8 +526,9 @@ impl EventEmitter<SettingsEvent> for SettingsPage {}
 impl SettingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t(cx).settings_search));
-        let typing = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+        let typing = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
+                this.dismiss_theme_editor(cx);
                 cx.notify();
             }
         });
@@ -636,6 +651,7 @@ impl SettingsPage {
             scheduled: cx.new(ScheduledTasksView::new),
             providers: cx.new(|cx| ProvidersView::new(accounts_at.clone(), window, cx)),
             source_control: cx.new(|cx| source_control::SourceControlView::new(window, cx)),
+            themes: cx.new(themes::ThemesView::new),
             scroll,
             accounts_at,
             _changes: [
@@ -886,6 +902,7 @@ impl SettingsPage {
 
     /// Shows the Claude accounts, in Claude Code's card among the providers.
     pub fn show_claude_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_theme_editor(cx);
         self.chosen = Section::Providers;
         self.cancel_recording(cx);
         self.search
@@ -903,6 +920,7 @@ impl SettingsPage {
     /// Shows the scheduled tasks, and the form for a new one when `new`
     /// says so.
     pub fn show_scheduled_tasks(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_theme_editor(cx);
         self.chosen = Section::ScheduledTasks;
         self.cancel_recording(cx);
         self.search
@@ -939,6 +957,10 @@ impl SettingsPage {
         cx.notify();
     }
 
+    fn dismiss_theme_editor(&self, cx: &mut App) -> bool {
+        self.themes.update(cx, |view, cx| view.dismiss(cx))
+    }
+
     /// Esc puts away a shortcut being changed first, then leaves the search
     /// field, then the page.
     fn escape(&mut self, _: &crate::CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
@@ -950,6 +972,10 @@ impl SettingsPage {
             .iter()
             .any(|search| search.focus_handle(cx).is_focused(window));
         if searching {
+            self.focus_handle.focus(window, cx);
+            return;
+        }
+        if self.dismiss_theme_editor(cx) {
             self.focus_handle.focus(window, cx);
             return;
         }
@@ -1011,6 +1037,9 @@ impl SettingsPage {
                                 }
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                if section != Section::Themes {
+                                    this.dismiss_theme_editor(cx);
+                                }
                                 this.chosen = section;
                                 this.cancel_recording(cx);
                                 cx.notify();
@@ -1052,7 +1081,10 @@ impl SettingsPage {
                             .hover(|this| {
                                 this.bg(look::hover_fill(cx)).text_color(theme.foreground)
                             })
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dismiss_theme_editor(cx);
+                                cx.emit(SettingsEvent::Close);
+                            }))
                             .child(Icon::new(IconName::ArrowLeft).size_4())
                             .child(t.back_to_app),
                     ),
@@ -1084,6 +1116,7 @@ impl SettingsPage {
         let prefs = prefs::get(cx);
         let [label, help, _] = item_texts(item, cx);
         let control = match item {
+            Item::CustomThemes => return self.themes.clone().into_any_element(),
             Item::Theme => choices(
                 "theme",
                 [

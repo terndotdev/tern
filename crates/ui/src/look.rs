@@ -50,12 +50,12 @@ pub fn code_border(cx: &App) -> Hsla {
 
 /// The fill of the user's message, T3 Code's `--message-surface`.
 pub fn message_surface(cx: &App) -> Hsla {
-    crate::theme::message_surface(cx.theme().is_dark())
+    crate::theme::message_surface(cx)
 }
 
 /// The marks find leaves on its matches in the conversation.
 pub fn find_match(cx: &App) -> crate::theme::FindMatch {
-    crate::theme::find_match(cx.theme().is_dark())
+    crate::theme::find_match(cx)
 }
 
 /// Sidebar rows, tabs and option rows, upstream's `rounded-md`
