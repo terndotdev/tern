@@ -139,7 +139,9 @@ fn message(index: usize) -> Value {
     })
 }
 
-/// Waits until the thread has `runs` runs and none is under way.
+/// Waits until the thread has `runs` runs, none is under way and its effects have run. A
+/// checkpoint still capturing when the server stops is left running in the database, and the
+/// second own-mode server, which starts without a recovery, would wait on it for good.
 async fn quiet(db: &Path, runs: i64) {
     let started = Instant::now();
     loop {
@@ -147,7 +149,9 @@ async fn quiet(db: &Path, runs: i64) {
             .and_then(|connection| {
                 connection.query_row(
                     "SELECT (SELECT COUNT(*) FROM orchestration_v2_projection_runs \
-                       WHERE thread_id = 't-main' AND status IN ('completed', 'failed', 'interrupted', 'cancelled')) >= ?1",
+                       WHERE thread_id = 't-main' AND status IN ('completed', 'failed', 'interrupted', 'cancelled')) >= ?1 \
+                     AND NOT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox \
+                       WHERE thread_id = 't-main' AND status IN ('pending', 'running'))",
                     [runs],
                     |row| row.get(0),
                 )
