@@ -310,9 +310,6 @@ pub fn label(window: &UsageWindow, locale: Locale) -> String {
 
 /// The period alone when the window is shown under a model group heading.
 pub fn period_label(window: &UsageWindow, locale: Locale) -> String {
-    if window.kind == WindowKind::Session && window.window_duration_mins == Some(300) {
-        return duration(5 * HOUR, locale);
-    }
     kind_name(window.kind, locale).map_or_else(
         || {
             window
@@ -654,8 +651,8 @@ mod tests {
         assert_eq!(short_label(&session, Locale::Korean), "세션");
         let mut antigravity = window("gemini-5h", "session", "Session · Gemini");
         antigravity.window_duration_mins = Some(300);
-        assert_eq!(period_label(&antigravity, Locale::Korean), "5시간");
-        assert_eq!(period_label(&antigravity, Locale::English), "5h");
+        assert_eq!(period_label(&antigravity, Locale::Korean), "세션");
+        assert_eq!(period_label(&antigravity, Locale::English), "Session");
         let other = window("credits", "other", "Credits");
         assert_eq!(label(&other, Locale::Korean), "Credits");
     }
