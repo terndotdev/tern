@@ -45,6 +45,7 @@ pub struct DeviceList {
     state: DeviceServiceState,
     /// Whether the server sent its devices yet.
     loaded: bool,
+    refreshing: bool,
     thread: Option<ThreadId>,
     opening: Option<Opening>,
     /// Why the last open failed, by the thread it was for.
@@ -74,6 +75,7 @@ impl DeviceList {
             backend: None,
             state: DeviceServiceState::default(),
             loaded: false,
+            refreshing: false,
             thread: None,
             opening: None,
             error: None,
@@ -111,6 +113,21 @@ impl DeviceList {
                 |_, _, _| {},
             );
         }
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.backend.is_none() || self.refreshing {
+            return;
+        }
+        self.refreshing = true;
+        cx.notify();
+        self.call(
+            DeviceCall::List(DeviceListInput::default()),
+            cx,
+            |this, _, _| {
+                this.refreshing = false;
+            },
+        );
     }
 
     /// Sends `call`, and hands its answer to `done` on the UI thread.
@@ -717,14 +734,10 @@ impl DeviceList {
                         Button::new("refresh-devices")
                             .outline()
                             .small()
+                            .icon(IconName::RefreshCw)
                             .label(strings.refresh)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.call(
-                                    DeviceCall::List(DeviceListInput::default()),
-                                    cx,
-                                    |_, _, _| {},
-                                )
-                            })),
+                            .loading(self.refreshing)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     )
                     .when(!stoppable.is_empty(), |this| {
                         this.child(

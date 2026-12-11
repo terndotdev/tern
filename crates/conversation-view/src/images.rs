@@ -19,6 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_conversation::image_viewer::{self as logic, Extent, ImageLocation, ImageMenuItem};
 use tern_core::menus::relative_path;
+use tern_ui::copy_feedback::copy_from_menu;
 use tern_ui::look::{self, Lucide, Spinner};
 
 /// The largest image read from the web, so a huge download cannot fill
@@ -347,7 +348,9 @@ fn act<V: ImageHost>(
     let Some(item) = items.get(index).cloned() else {
         return;
     };
-    let copy = |text: String, cx: &mut App| cx.write_to_clipboard(ClipboardItem::new_string(text));
+    let copy = |text, window: &mut Window, cx: &mut App| {
+        copy_from_menu(ClipboardItem::new_string(text), window, cx);
+    };
     let file = item.location.as_ref().and_then(ImageLocation::file);
     match action {
         ImageMenuItem::ViewLarger => {
@@ -357,7 +360,7 @@ fn act<V: ImageHost>(
         }
         ImageMenuItem::CopyPath => {
             if let Some(path) = file {
-                copy(path.to_owned(), cx);
+                copy(path.to_owned(), window, cx);
             }
         }
         ImageMenuItem::CopyRelativePath => {
@@ -365,12 +368,12 @@ fn act<V: ImageHost>(
                 .zip(folder)
                 .and_then(|(path, folder)| relative_path(path, folder))
             {
-                copy(relative, cx);
+                copy(relative, window, cx);
             }
         }
         ImageMenuItem::CopyImageAddress => {
             if let Some(ImageLocation::Web(url)) = &item.location {
-                copy(url.clone(), cx);
+                copy(url.clone(), window, cx);
             }
         }
         ImageMenuItem::RevealInFinder => {
@@ -379,8 +382,13 @@ fn act<V: ImageHost>(
             }
         }
         ImageMenuItem::CopyImage | ImageMenuItem::SaveImage | ImageMenuItem::OpenInPreview => {
+            let window = window.window_handle();
             with_image(&item, view, cx, move |item, loaded, cx| match action {
-                ImageMenuItem::CopyImage => copy_image(&loaded, cx),
+                ImageMenuItem::CopyImage => {
+                    let _ = window.update(cx, |_, window, cx| {
+                        copy_from_menu(image_clipboard_item(&loaded), window, cx);
+                    });
+                }
                 ImageMenuItem::SaveImage => save_image(item, loaded, cx),
                 _ => open_in_preview(item, loaded, cx),
             });
@@ -413,9 +421,9 @@ fn with_image<V: ImageHost>(
     .detach();
 }
 
-/// Puts the image on the pasteboard as an image. Pasting takes PNG most
-/// widely, so other bitmaps go as PNG, as upstream copies them.
-fn copy_image(loaded: &Loaded, cx: &mut App) {
+/// Prepares the image for the pasteboard. Pasting takes PNG most widely,
+/// so other bitmaps go as PNG, as upstream copies them.
+fn image_clipboard_item(loaded: &Loaded) -> ClipboardItem {
     let image = &loaded.image;
     let image = match image.format {
         ImageFormat::Png | ImageFormat::Svg => Image::from_bytes(image.format, image.bytes.clone()),
@@ -432,7 +440,7 @@ fn copy_image(loaded: &Loaded, cx: &mut App) {
             None => Image::from_bytes(image.format, image.bytes.clone()),
         },
     };
-    cx.write_to_clipboard(ClipboardItem::new_image(&image));
+    ClipboardItem::new_image(&image)
 }
 
 /// The name `item` saves as: its file's name, or its own name with the

@@ -18,6 +18,7 @@ use tern_protocol::pull_request::{
     ChecksState, PullRequestCheck, PullRequestChecks, PullRequestRef, ReviewDecision,
     ThreadPullRequestLink,
 };
+use tern_ui::copy_feedback::CopyButton;
 use tern_ui::look::{self, Spinner};
 
 use crate::changes_panel;
@@ -238,14 +239,16 @@ impl PullRequestPanel {
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             )
             .child(
-                Button::new("copy-pull-request-link")
-                    .small()
-                    .outline()
-                    .icon(IconName::Copy)
-                    .label(t.copy_link)
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(link.clone()))
-                    }),
+                CopyButton::new(
+                    SharedString::from(format!(
+                        "copy-pull-request-link-{}/{}/{}",
+                        shown.link.host, shown.link.repository, shown.link.number
+                    )),
+                    t.copy_link,
+                    link,
+                )
+                .labeled()
+                .outline(),
             )
     }
 

@@ -277,7 +277,11 @@ impl Workspace {
                 cx.notify();
             }
             FilesEvent::CopyMention(path) => {
-                menus::copy_text(&tern_composer::composer_menu::file_link(path), cx)
+                tern_ui::copy_feedback::copy_from_menu(
+                    ClipboardItem::new_string(tern_composer::composer_menu::file_link(path)),
+                    window,
+                    cx,
+                );
             }
             FilesEvent::OpenInBrowser(path) => {
                 let place = tern_preview::address::Place {

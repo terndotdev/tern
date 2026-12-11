@@ -5,6 +5,7 @@
 
 pub mod assets;
 pub mod banner;
+pub mod copy_feedback;
 pub mod find_bar;
 pub mod hover_card;
 pub mod look;
