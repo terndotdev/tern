@@ -2,6 +2,7 @@
 //! CLI holds for each host.
 
 pub mod github;
+mod issues;
 mod links;
 mod materialize;
 mod process;
@@ -94,6 +95,15 @@ impl SourceControl {
     ) -> Option<tern_server_wire::Answer> {
         let (github, _) = self.github.get()?;
         Some(github.checks(db, input).await)
+    }
+
+    pub(crate) async fn github_work_board_issues(
+        &self,
+        db: Arc<tern_server_store::db::Database>,
+        input: Option<Value>,
+    ) -> Option<tern_server_wire::Answer> {
+        let (github, _) = self.github.get()?;
+        Some(github.work_board_issues(db, input).await)
     }
 
     pub(crate) async fn github_resolve(

@@ -460,6 +460,17 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             })
             .await;
         }
+        "workBoard.issues" => {
+            let input: Option<Value> =
+                payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
+            start(socket, id, None, |socket, id, _| async move {
+                match socket.own.vcs.work_board_issues(input).await {
+                    threads::Answer::Exit(outcome) => socket.finish(&id, outcome).await,
+                    threads::Answer::Defect(defect) => socket.finish_defect(&id, &defect).await,
+                }
+            })
+            .await;
+        }
         "pullRequests.checks" | "git.resolvePullRequest" => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
