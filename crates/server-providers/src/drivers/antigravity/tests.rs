@@ -317,3 +317,99 @@ async fn a_managed_google_sign_in_takes_the_pasted_code_and_a_sign_out_forgets_i
     instance.close();
     snapshot.close();
 }
+
+#[tokio::test]
+async fn a_token_file_read_while_agy_rewrites_it_keeps_the_sign_in_and_its_limits() {
+    let fixture = Fixture::new();
+    let token = fixture
+        .home()
+        .join(".gemini/antigravity-cli/antigravity-oauth-token");
+    let signed_in = r#"{"token":{"refresh_token":"r"},"id_token_email":"me@example.com"}"#;
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    std::fs::write(&token, signed_in).unwrap();
+    let instance = fixture.instance(json!({ "setupMode": "existing" })).await;
+    let snapshot = instance.snapshot().clone();
+    snapshot.start();
+    until(&snapshot, |current| {
+        current["usageLimits"]["windows"][0]["usedPercent"] == 50
+    })
+    .await;
+    // agy is halfway through writing the file when the read starts, and done a moment later.
+    std::fs::write(&token, r#"{"token":{"refre"#).unwrap();
+    let rewrite = {
+        let token = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            std::fs::write(&token, signed_in).unwrap();
+        })
+    };
+    // Every snapshot published meanwhile; the instance keeps the snapshot, so the watch only
+    // ends when it is stopped.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut changes = snapshot.subscribe();
+    let watched = {
+        let seen = seen.clone();
+        tokio::spawn(async move {
+            while changes.changed().await.is_ok() {
+                let current = changes.borrow_and_update().clone();
+                seen.lock().unwrap().push(current);
+            }
+        })
+    };
+    snapshot.refresh_usage().await;
+    rewrite.await.unwrap();
+    let after = snapshot.get();
+    assert_eq!(after["auth"]["status"], "authenticated");
+    assert_eq!(after["usageLimits"]["windows"][0]["usedPercent"], 50);
+    watched.abort();
+    instance.close();
+    snapshot.close();
+    for published in seen.lock().unwrap().iter() {
+        assert_eq!(published["auth"]["status"], "authenticated");
+        assert!(
+            published["usageLimits"]["windows"].is_array(),
+            "the limits went for a moment: {published}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_publish_while_the_managed_token_file_is_rewritten_keeps_the_limits() {
+    let fixture = Fixture::new();
+    let agy = fixture.agy().display().to_string();
+    let instance = fixture.instance(json!({ "binaryPath": agy })).await;
+    let snapshot = instance.snapshot().clone();
+    let flow = instance.auth().expect("a managed profile signs in here");
+    let no_sessions = || -> StopSessions { Box::pin(async { Ok(()) }) };
+    flow.start("me", no_sessions(), None).await.unwrap();
+    let waiting = until_phase(&flow, "waiting").await;
+    let id = waiting["flowId"].as_str().unwrap().to_owned();
+    let answer = json!({ "flowId": id, "interactionId": id,
+        "response": { "type": "credentials", "values": { "code": "4/the-code" } } });
+    flow.respond("me", &answer).await.unwrap();
+    until_phase(&flow, "succeeded").await;
+    until(&snapshot, |current| {
+        current["usageLimits"]["windows"][0]["usedPercent"] == 50
+    })
+    .await;
+    let core = fixture.driver.shared.core("antigravity").unwrap();
+    let token = core
+        .settings
+        .profile
+        .join("antigravity-cli/antigravity-oauth-token");
+    let signed_in = std::fs::read(&token).unwrap();
+    // A routine publish, such as a session's new options, while agy rewrites the file.
+    std::fs::write(&token, b"{\"token\":").unwrap();
+    core.publish();
+    assert_eq!(
+        snapshot.get()["usageLimits"]["windows"][0]["usedPercent"],
+        50
+    );
+    std::fs::write(&token, &signed_in).unwrap();
+    // A sign-in that is gone for good still takes the limits with it.
+    std::fs::remove_file(&token).unwrap();
+    core.publish();
+    assert!(snapshot.get().get("usageLimits").is_none());
+    instance.close();
+    snapshot.close();
+}
