@@ -8,6 +8,7 @@ pub mod code_block;
 pub mod file_panel;
 pub mod find_marks;
 pub mod images;
+pub mod markdown_style;
 pub mod message_chips;
 pub mod notice;
 pub mod text;
