@@ -146,6 +146,7 @@ fn fake_server(
             scheduled: ScheduledState::Loading,
             provider_setup: Default::default(),
             setup_watched: Vec::new(),
+            card_refreshing: Default::default(),
             limits_refresh: Default::default(),
             limits_timer: None,
             reset_at: None,

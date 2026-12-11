@@ -281,6 +281,7 @@ enum Request {
     UpdateSettings(UpdateSettingsInput),
     RefreshLimits,
     RefreshProviders(Option<String>),
+    RefreshProvider(RefreshProvidersInput, oneshot::Sender<Result<(), String>>),
     RecheckSignIn(String),
     ConsumeResetCredit(ConsumeResetCreditInput),
     ReadFile {
@@ -617,6 +618,19 @@ impl Backend {
     /// [`Event::ProvidersRefreshed`].
     pub fn refresh_providers(&self, instance: Option<String>) {
         let _ = self.requests.send(Request::RefreshProviders(instance));
+    }
+
+    /// Asks the server to check one provider again with `input`, as a
+    /// provider card's refresh asks. Its own answer comes back on the
+    /// receiver, not as [`Event::ProvidersRefreshed`], so the card knows its
+    /// check, and no other, has ended.
+    pub fn refresh_provider(
+        &self,
+        input: RefreshProvidersInput,
+    ) -> oneshot::Receiver<Result<(), String>> {
+        let (reply, answer) = oneshot::channel();
+        let _ = self.requests.send(Request::RefreshProvider(input, reply));
+        answer
     }
 
     /// Asks the server to check `instance` again past what it cached, as its
@@ -1264,6 +1278,17 @@ async fn session(
                 }
                 Request::RecheckSignIn(instance) => {
                     refresh_providers(&connection, events, RefreshProvidersInput::sign_in(instance));
+                }
+                Request::RefreshProvider(input, reply) => {
+                    let connection = connection.clone();
+                    tokio::spawn(async move {
+                        let result = connection
+                            .call::<serde_json::Value>(REFRESH_PROVIDERS, input)
+                            .await
+                            .map(drop)
+                            .map_err(|error| error.to_string());
+                        let _ = reply.send(result);
+                    });
                 }
                 Request::ConsumeResetCredit(input) => {
                     let connection = connection.clone();

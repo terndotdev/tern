@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 use tern_protocol::provider_setup::{AuthInteraction, AuthMethod, AuthState, InstallState};
 use tern_protocol::server::{AuthStatus, ProviderStatus, ServerProvider};
+use tern_protocol::usage_limits::RefreshProvidersInput;
 
 /// A card of the section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1091,9 +1092,39 @@ pub fn login_command(service: Service, binary: Option<&str>) -> Option<String> {
     )
 }
 
+/// What the refresh on `service`'s card for `instance` asks the server.
+/// Claude Code's goes past the probe the server keeps for 5 minutes
+/// (`refreshModels`), so the account in use is read again as the others
+/// are. Codex reads its sign-in and limits afresh on every check, and for
+/// Google `refreshModels` would read its models again in a session of its
+/// own, which a refresh of the card does not want, so theirs stay as they
+/// were. The automatic refreshes keep the cache.
+pub fn card_refresh(service: Service, instance: String) -> RefreshProvidersInput {
+    match service {
+        Service::Claude => RefreshProvidersInput::past_cache(instance),
+        Service::Codex | Service::Google => RefreshProvidersInput::status(Some(instance)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_claudes_card_refresh_goes_past_the_servers_cache() {
+        let ask = |service| card_refresh(service, "id".to_owned());
+        let claude = ask(Service::Claude);
+        assert!(claude.refresh_models && !claude.limits_only);
+        assert_eq!(claude.instance_id.as_deref(), Some("id"));
+        for service in [Service::Codex, Service::Google] {
+            assert!(!ask(service).refresh_models, "{service:?}");
+            assert_eq!(ask(service).instance_id.as_deref(), Some("id"));
+        }
+        // The automatic refreshes keep the cache.
+        assert!(!RefreshProvidersInput::limits().refresh_models);
+        assert!(!RefreshProvidersInput::status(None).refresh_models);
+        assert!(!RefreshProvidersInput::status(Some("id".to_owned())).refresh_models);
+    }
 
     fn provider(instance: &str, driver: &str, fields: Value) -> ServerProvider {
         let mut value = json!({

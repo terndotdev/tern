@@ -5,6 +5,7 @@ use super::*;
 use tern_backend::SetupCall;
 use tern_protocol::provider_setup::{AuthState, InstallState};
 use tern_protocol::server::ServerProvider;
+use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::provider_settings::{self, Service};
 use tern_providers_view::host::{Host, ProvidersShown, ProvidersState};
 use tokio::sync::oneshot;
@@ -43,6 +44,7 @@ impl Workspace {
             providers,
             saved,
             setup: server.provider_setup.clone(),
+            refreshing: server.card_refreshing.clone(),
         };
         if let Some(server) = self.servers.active_mut() {
             server.setup_watched = watched;
@@ -93,6 +95,45 @@ impl Workspace {
 
     fn active_backend_clone(&self) -> Option<Backend> {
         self.backend().cloned()
+    }
+
+    /// Asks the active server to check `instance` with `input`, as its
+    /// card's refresh does, and shows the card checking until the server
+    /// answers. A second press while it checks asks nothing.
+    fn refresh_card(
+        &mut self,
+        instance: String,
+        input: RefreshProvidersInput,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.servers.active_key().cloned() else {
+            return;
+        };
+        let Some(server) = self.servers.get_mut(&key) else {
+            return;
+        };
+        if !server.card_refreshing.insert(instance.clone()) {
+            return;
+        }
+        let answer = server.backend.refresh_provider(input);
+        self.show_providers(cx);
+        cx.spawn(async move |this, cx| {
+            // A connection that ends first drops the answer: the check is
+            // over all the same.
+            let result = answer.await.unwrap_or(Ok(()));
+            let _ = this.update(cx, |this, cx| {
+                if let Some(server) = this.servers.get_mut(&key) {
+                    server.card_refreshing.remove(&instance);
+                }
+                if let Err(error) = result {
+                    this.error = Some(error.into());
+                }
+                if this.servers.is_active(&key) {
+                    this.show_providers(cx);
+                }
+            });
+        })
+        .detach();
     }
 }
 
@@ -165,9 +206,10 @@ fn provider_setup(call: SetupCall, cx: &App) -> Option<oneshot::Receiver<Result<
     Some(backend(cx)?.provider_setup(call))
 }
 
-/// Asks the active server to check a provider again.
-fn refresh_provider(instance: Option<String>, cx: &App) {
-    if let Some(backend) = backend(cx) {
-        backend.refresh_providers(instance);
+/// Asks the active server to check a provider instance again, as its card's
+/// refresh does.
+fn refresh_provider(instance: String, input: RefreshProvidersInput, cx: &mut App) {
+    if let Some(workspace) = workspace(cx) {
+        workspace.update(cx, |this, cx| this.refresh_card(instance, input, cx));
     }
 }
