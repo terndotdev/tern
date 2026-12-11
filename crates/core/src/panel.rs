@@ -73,6 +73,8 @@ pub enum PanelTab {
     /// surface. A thread's terminals leave the panel while another thread
     /// shows and come back with it ([`Tabs::show_terminals`]).
     Terminal(String),
+    /// A side chat beside the thread on screen, by its thread.
+    SideChat(tern_protocol::ids::ThreadId),
 }
 
 /// The order of the panel's tools and which of them the user hid.

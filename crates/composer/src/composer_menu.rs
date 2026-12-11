@@ -125,6 +125,9 @@ pub enum CommandAction {
     Provider(String),
     /// Leaves `$name `, which invokes the skill.
     Skill(String),
+    /// Leaves `/side ` or `/btw `, which asks the rest of the message in a
+    /// new side chat.
+    SideChat(&'static str),
 }
 
 impl CommandAction {
@@ -135,6 +138,7 @@ impl CommandAction {
             Self::Model => None,
             Self::Provider(name) => Some(format!("/{name} ")),
             Self::Skill(name) => Some(format!("${name} ")),
+            Self::SideChat(name) => Some(format!("/{name} ")),
         }
     }
 }
@@ -189,6 +193,10 @@ pub struct Place {
     pub whole_message: bool,
     /// Whether skills join the commands. They always show after `$`.
     pub skills: bool,
+    /// What `/side` and `/btw` say they do, in the user's language, when
+    /// the thread on screen can start a side chat. They are left out
+    /// otherwise.
+    pub side_chat: Option<[&'static str; 2]>,
 }
 
 /// The rows of the command menu for `query`, best first. `model` describes
@@ -204,6 +212,18 @@ pub fn commands(catalog: Catalog, place: Place, model: &str, query: &str) -> Vec
         label: "/model".to_owned(),
         description: Some(model.to_owned()),
     }];
+    if let Some(descriptions) = place.side_chat {
+        items.extend(
+            crate::side_chat::COMMANDS
+                .into_iter()
+                .zip(descriptions)
+                .map(|(name, description)| CommandItem {
+                    action: CommandAction::SideChat(name),
+                    label: format!("/{name}"),
+                    description: Some(description.to_owned()),
+                }),
+        );
+    }
     if place.message_start {
         items.extend(
             catalog
@@ -250,12 +270,16 @@ pub fn commands(catalog: Catalog, place: Place, model: &str, query: &str) -> Vec
                 CommandAction::Model => {
                     score_command("model", item.description.as_deref(), &query)?
                 }
+                CommandAction::SideChat(name) => {
+                    score_command(name, item.description.as_deref(), &query)?
+                }
                 CommandAction::Provider(name) => {
                     score_command(&name.to_lowercase(), item.description.as_deref(), &query)?
                 }
             };
             let tie = match &item.action {
                 CommandAction::Model => "0\0model".to_owned(),
+                CommandAction::SideChat(name) => format!("0\u{1}{name}"),
                 CommandAction::Provider(name) => format!("1\0{name}"),
                 CommandAction::Skill(name) => format!("2\0{name}"),
             };
@@ -880,6 +904,7 @@ mod tests {
         message_start: true,
         whole_message: true,
         skills: true,
+        side_chat: None,
     };
 
     #[test]
@@ -902,6 +927,29 @@ mod tests {
     }
 
     #[test]
+    fn side_and_btw_follow_model_where_a_side_chat_can_start() {
+        let commands_ = [command("compact", None)];
+        let catalog = Catalog {
+            commands: &commands_,
+            skills: &[],
+        };
+        let place = Place {
+            side_chat: Some(["Ask in a side chat", "Same as /side"]),
+            ..START
+        };
+        let items = commands(catalog, place, "Switch model", "");
+        assert_eq!(labels(&items), ["/model", "/side", "/btw", "/compact"]);
+        assert_eq!(items[1].action.text().as_deref(), Some("/side "));
+        assert_eq!(items[2].action.text().as_deref(), Some("/btw "));
+        assert_eq!(labels(&commands(catalog, place, "", "bt")), ["/btw"]);
+        // A thread that cannot start one does not offer them.
+        assert_eq!(
+            labels(&commands(catalog, START, "", "")),
+            ["/model", "/compact"]
+        );
+    }
+
+    #[test]
     fn provider_commands_run_only_at_the_message_start() {
         let commands_ = [command("compact", None), command("init", None)];
         let skills = [skill("lint")];
@@ -913,6 +961,7 @@ mod tests {
             message_start: false,
             whole_message: false,
             skills: true,
+            side_chat: None,
         };
         assert_eq!(
             labels(&commands(catalog, later, "", "")),
@@ -922,6 +971,7 @@ mod tests {
             message_start: true,
             whole_message: false,
             skills: true,
+            side_chat: None,
         };
         assert_eq!(
             labels(&commands(catalog, with_more, "", "")),
