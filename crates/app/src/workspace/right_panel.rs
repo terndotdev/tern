@@ -25,7 +25,9 @@ impl Workspace {
         match self.panel_tabs.active()? {
             PanelTab::File(path) => self.files.get(path),
             PanelTab::Tool(ToolTab::Explorer) => self.files_preview.as_ref(),
-            PanelTab::Tool(_) | PanelTab::MacApp | PanelTab::Preview(_) => None,
+            PanelTab::Tool(_) | PanelTab::MacApp | PanelTab::Preview(_) | PanelTab::Terminal(_) => {
+                None
+            }
         }
     }
 
@@ -96,6 +98,8 @@ impl Workspace {
             }
             // Dropping the tab takes its page off the window and frees it.
             PanelTab::Preview(id) => self.drop_preview(*id),
+            // Closing the tab ends its shell, as closing a drawer tab does.
+            PanelTab::Terminal(id) => self.close_panel_terminal(id, cx),
             PanelTab::Tool(ToolTab::Device) => self.let_go_of_devices(),
             #[cfg(target_os = "macos")]
             PanelTab::MacApp => self.mac_app = None,
@@ -319,6 +323,7 @@ impl Workspace {
             }
             PanelTab::Tool(ToolTab::SourceControl) => self.render_source_control(cx),
             PanelTab::Tool(ToolTab::Explorer) => self.render_files_tab(window, cx)?,
+            PanelTab::Terminal(id) => self.render_panel_terminal(id, cx)?,
             #[cfg(not(target_os = "macos"))]
             PanelTab::MacApp => return None,
         };
@@ -358,6 +363,10 @@ impl Workspace {
     pub(super) fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let launcher = self.panel_launcher.focus_handle(cx);
         let had_focus = launcher.contains_focused(window, cx);
+        let terminal_had_focus = matches!(
+            self.focused_terminal(window, cx),
+            Some((_, terminals::Refocus::Panel))
+        );
         self.panel_tabs.toggle_collapsed();
         // Putting the panel away keeps a live device in view.
         if self.panel_tabs.is_collapsed() {
@@ -369,6 +378,10 @@ impl Workspace {
             window.focus(&launcher, cx);
         } else if had_focus {
             window.focus(&self.focus_handle, cx);
+        } else if terminal_had_focus && self.panel_tabs.is_collapsed() {
+            // Keys typed next go to the conversation, not a terminal put away.
+            self.thread_view
+                .update(cx, |view, cx| view.focus_composer(window, cx));
         }
         cx.notify();
     }
@@ -481,6 +494,10 @@ impl Workspace {
                 self.open_mac_app(window, cx);
                 return;
             }
+            Surface::Terminal => {
+                self.open_terminal_in_panel(window, cx);
+                return;
+            }
         };
         let tab = PanelTab::Tool(tool);
         if self.panel_tabs.contains(&tab) {
@@ -526,6 +543,10 @@ impl Workspace {
             PanelTab::MacApp => (
                 Icon::new(tern_ui::look::Lucide::AppWindowMac),
                 tern_devices_view::text::t(cx).mac_app.tab.into(),
+            ),
+            PanelTab::Terminal(id) => (
+                Icon::new(tern_ui::look::Lucide::SquareTerminal),
+                self.terminal_label(id, cx),
             ),
             PanelTab::Preview(_) => (
                 Icon::new(tern_ui::look::Lucide::Globe),

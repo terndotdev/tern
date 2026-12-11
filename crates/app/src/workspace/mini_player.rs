@@ -173,7 +173,10 @@ impl Workspace {
                 .as_ref()
                 .map(|(device, _, _)| Source::Device(device.clone())),
             PanelTab::MacApp => Some(Source::MacApp),
-            PanelTab::Tool(_) | PanelTab::File(_) | PanelTab::Preview(_) => None,
+            PanelTab::Tool(_)
+            | PanelTab::File(_)
+            | PanelTab::Preview(_)
+            | PanelTab::Terminal(_) => None,
         }
     }
 

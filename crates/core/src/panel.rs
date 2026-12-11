@@ -69,6 +69,10 @@ pub enum PanelTab {
     /// A browser tab, by the number the window gave it as it opened. The
     /// panel keeps as many as the user opens, as upstream's does.
     Preview(u64),
+    /// A terminal of the thread on screen, by its id, as upstream's terminal
+    /// surface. A thread's terminals leave the panel while another thread
+    /// shows and come back with it ([`Tabs::show_terminals`]).
+    Terminal(String),
 }
 
 /// The order of the panel's tools and which of them the user hid.
@@ -324,6 +328,23 @@ impl Tabs {
         self.shown = shown;
     }
 
+    /// Makes the panel's terminal tabs those of `terminals`, as the thread
+    /// on screen has them: one not listed closes, and one listed but not
+    /// open joins at the end without being shown. A panel that showed one
+    /// of the tabs a switch took away keeps showing while any tab is left.
+    pub fn show_terminals(&mut self, terminals: &[String]) {
+        let shown = self.shown;
+        self.close_where(|tab| matches!(tab, PanelTab::Terminal(id) if !terminals.contains(id)));
+        for id in terminals {
+            let tab = PanelTab::Terminal(id.clone());
+            if self.position(&tab).is_none() {
+                self.open.push(tab);
+                self.active.get_or_insert(self.open.len() - 1);
+            }
+        }
+        self.shown = shown && !self.open.is_empty();
+    }
+
     fn position(&self, tab: &PanelTab) -> Option<usize> {
         self.open.iter().position(|open| open == tab)
     }
@@ -360,6 +381,59 @@ mod tests {
             tabs.open(tab.clone(), &ToolLayout::default());
         }
         tabs
+    }
+
+    fn terminal(id: &str) -> PanelTab {
+        PanelTab::Terminal(id.into())
+    }
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|id| id.to_string()).collect()
+    }
+
+    #[test]
+    fn a_thread_switch_swaps_the_terminal_tabs_and_keeps_the_rest() {
+        let mut tabs = tabs(&[tool(ToolTab::Changes), terminal("term-1"), file("a.rs")]);
+        tabs.activate(&terminal("term-1"));
+        // The other thread has two terminals in the panel.
+        tabs.show_terminals(&ids(&["term-2", "term-3"]));
+        assert_eq!(
+            tabs.tabs(),
+            [
+                tool(ToolTab::Changes),
+                file("a.rs"),
+                terminal("term-2"),
+                terminal("term-3")
+            ]
+        );
+        // The tab that took the closed one's place shows.
+        assert_eq!(tabs.active(), Some(&file("a.rs")));
+        // Its terminals stay as they are when nothing changed.
+        tabs.activate(&terminal("term-3"));
+        tabs.show_terminals(&ids(&["term-2", "term-3"]));
+        assert_eq!(tabs.active(), Some(&terminal("term-3")));
+    }
+
+    #[test]
+    fn terminal_tabs_join_a_put_away_panel_without_showing_it() {
+        let mut tabs = Tabs::default();
+        tabs.show_terminals(&ids(&["term-1"]));
+        assert!(!tabs.is_shown());
+        assert!(tabs.is_collapsed());
+        tabs.toggle_collapsed();
+        assert_eq!(tabs.active(), Some(&terminal("term-1")));
+        // A thread with none empties and hides a panel of only terminals.
+        tabs.show_terminals(&[]);
+        assert!(tabs.is_empty());
+        assert!(!tabs.is_shown());
+    }
+
+    #[test]
+    fn a_shown_panel_of_terminals_keeps_showing_across_a_switch() {
+        let mut tabs = tabs(&[terminal("term-1")]);
+        tabs.show_terminals(&ids(&["term-4"]));
+        assert!(tabs.is_shown());
+        assert_eq!(tabs.active(), Some(&terminal("term-4")));
     }
 
     #[test]

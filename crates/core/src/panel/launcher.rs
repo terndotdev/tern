@@ -7,13 +7,15 @@ use super::{ToolLayout, ToolTab};
 
 /// A surface the launcher opens.
 ///
-/// Upstream also offers a terminal as a panel tab (T) and a side chat (S).
-/// Each joins as a variant here, in upstream's place in [`Surface::ORDER`]
-/// with upstream's key, once the panel can show it as its own kind of tab.
+/// Upstream also offers a side chat (S). It joins as a variant here, in
+/// upstream's place in [`Surface::ORDER`] with upstream's key, once the
+/// panel can show it as its own kind of tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Surface {
     /// A new browser tab, upstream's "Browser".
     Browser,
+    /// A new terminal of the thread as a panel tab, upstream's "Terminal".
+    Terminal,
     Tool(ToolTab),
     /// A window of another Mac app, mirrored. tern's own; upstream has none.
     MacApp,
@@ -22,8 +24,9 @@ pub enum Surface {
 impl Surface {
     /// Every surface, in the order the launcher lists them: upstream's
     /// order, with tern's own tools beside their nearest upstream item.
-    pub const ORDER: [Surface; 9] = [
+    pub const ORDER: [Surface; 10] = [
         Surface::Browser,
+        Surface::Terminal,
         Surface::Tool(ToolTab::Search),
         Surface::Tool(ToolTab::Explorer),
         Surface::Tool(ToolTab::Changes),
@@ -39,6 +42,7 @@ impl Surface {
     pub fn shortcut(self) -> char {
         match self {
             Surface::Browser => 'B',
+            Surface::Terminal => 'T',
             Surface::Tool(ToolTab::Search) => 'E',
             Surface::Tool(ToolTab::Changes) => 'D',
             Surface::Tool(ToolTab::SourceControl) => 'G',
@@ -113,6 +117,7 @@ pub fn offers(place: &Place, layout: &ToolLayout) -> Vec<Offer> {
             Surface::Tool(tool) => !layout.is_hidden(*tool),
             Surface::MacApp => place.mac_apps,
             Surface::Browser => place.browser,
+            Surface::Terminal => true,
         })
         .map(|surface| Offer {
             surface,
@@ -138,6 +143,10 @@ fn unavailable(surface: Surface, place: &Place) -> Option<Unavailable> {
             (!place.pull_request).then_some(Unavailable::NoPullRequest)
         }
         Surface::Tool(ToolTab::Device) => (!place.thread).then_some(Unavailable::NoThread),
+        // A terminal is the thread's and starts in its folder, so a draft
+        // has none.
+        Surface::Terminal if !place.thread => Some(Unavailable::NoThread),
+        Surface::Terminal => (!place.folder).then_some(Unavailable::NoProject),
         Surface::Tool(ToolTab::Docker) => (!place.this_mac).then_some(Unavailable::NotThisMac),
         // Another app on this Mac, whatever the screen shows.
         Surface::MacApp => None,
@@ -254,6 +263,7 @@ mod tests {
         assert_eq!(
             reasons(Place::default()),
             [
+                (Surface::Terminal, Some(Unavailable::NoThread)),
                 (tool(ToolTab::Search), Some(Unavailable::NoProject)),
                 (tool(ToolTab::Explorer), Some(Unavailable::NoProject)),
                 (tool(ToolTab::Changes), Some(Unavailable::NoThread)),
@@ -353,6 +363,36 @@ mod tests {
                 .iter()
                 .any(|offer| offer.surface == Surface::Browser)
         );
+    }
+
+    #[test]
+    fn a_terminal_opens_from_a_thread_with_a_folder() {
+        let terminal = |place: Place| {
+            reasons(place)
+                .into_iter()
+                .find(|(surface, _)| *surface == Surface::Terminal)
+                .map(|(_, reason)| reason)
+        };
+        assert_eq!(terminal(everywhere()), Some(None));
+        // Upstream's second surface, after the browser, on T.
+        assert_eq!(
+            offers(&everywhere(), &ToolLayout::default())[1].surface,
+            Surface::Terminal
+        );
+        assert_eq!(
+            for_key(&offers(&everywhere(), &ToolLayout::default()), "t", false),
+            Some(Surface::Terminal)
+        );
+        let draft = Place {
+            thread: false,
+            ..everywhere()
+        };
+        assert_eq!(terminal(draft), Some(Some(Unavailable::NoThread)));
+        let no_folder = Place {
+            folder: false,
+            ..everywhere()
+        };
+        assert_eq!(terminal(no_folder), Some(Some(Unavailable::NoProject)));
     }
 
     #[test]
