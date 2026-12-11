@@ -11,6 +11,8 @@
 //! as GPUI's list does, and stops at its ends. The rest follows
 //! `MessageScroller`: the same state, the same rows and the same jump button.
 
+mod bottom_anchored;
+
 use std::ops::Range;
 use std::time::Duration;
 
@@ -29,7 +31,9 @@ const JUMP_BUTTON_TRANSITION: Duration = Duration::from_millis(200);
 /// keep told of every change.
 pub struct ScrollerState {
     list_state: ListState,
-    space_above_rows: Pixels,
+    /// The last viewport size where the rows filled the slot. Row changes
+    /// invalidate it so a conversation that shrinks can anchor again.
+    overflowing_size: Option<Size<Pixels>>,
     /// A row to bring `margin` below the top once the row before it is
     /// measured, and the frames left to wait for that.
     pending: Option<(usize, Pixels, u8)>,
@@ -51,24 +55,9 @@ impl ScrollerState {
         });
         Self {
             list_state,
-            space_above_rows: px(0.),
+            overflowing_size: None,
             pending: None,
         }
-    }
-
-    /// The empty space above a conversation that fits without scrolling.
-    fn measure_space_above_rows(&self, height: Pixels) -> Pixels {
-        let top = self.list_state.logical_scroll_top();
-        if top.item_ix != 0 || top.offset_in_item != px(0.) {
-            return px(0.);
-        }
-        let last = self
-            .item_count()
-            .checked_sub(1)
-            .and_then(|last| self.item_bounds(last));
-        last.map_or(px(0.), |last| {
-            (height - (last.bottom() - self.viewport().top())).max(px(0.))
-        })
     }
 
     pub fn item_count(&self) -> usize {
@@ -111,6 +100,7 @@ impl ScrollerState {
                 self.pending = None;
             }
         }
+        self.overflowing_size = None;
         self.list_state.splice(old_range, count);
         // Every row but the last keeps room below it, and the first room
         // above it, so the rows next to the change measure again.
@@ -133,6 +123,7 @@ impl ScrollerState {
 
     /// Measures every row again.
     pub fn remeasure(&mut self, cx: &mut Context<Self>) {
+        self.overflowing_size = None;
         self.list_state.remeasure();
         cx.notify();
     }
@@ -143,6 +134,7 @@ impl ScrollerState {
         if !self.valid_range(&range) {
             return false;
         }
+        self.overflowing_size = None;
         self.list_state.remeasure_items(range);
         cx.notify();
         true
@@ -356,14 +348,7 @@ impl RenderOnce for Scroller {
         if self.state.update(cx, |state, _| state.settle()) {
             window.request_animation_frame();
         }
-        let (list_state, space_above_rows, scrolled_up) = {
-            let state = self.state.read(cx);
-            (
-                state.list_state.clone(),
-                state.space_above_rows,
-                state.is_scrolled_up(),
-            )
-        };
+        let scrolled_up = self.state.read(cx).is_scrolled_up();
         let jump_visibility = transition(
             (id.clone(), "jump-button-visibility"),
             if scrolled_up { 1. } else { 0. },
@@ -374,42 +359,26 @@ impl RenderOnce for Scroller {
         let mut renderer = self.renderer;
         // Read outside the rows, which the list renders while it holds its
         // state.
-        let item_count = list_state.item_count();
+        let item_count = self.state.read(cx).item_count();
         // The room around the rows rides on the rows, so the list's extent
         // covers it and its end is the end of the last row.
-        let list = list(list_state, move |index, window, cx| {
-            div()
-                .w_full()
-                .when(index == 0, |this| this.pt_2())
-                .when(index + 1 == item_count, |this| this.pb_2())
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .px_3()
-                        .child(renderer(index, window, cx)),
-                )
-                .into_any_element()
-        })
-        .size_full()
-        .min_h_0();
+        let list =
+            bottom_anchored::bottom_anchored_list(self.state.clone(), move |index, window, cx| {
+                div()
+                    .w_full()
+                    .when(index == 0, |this| this.pt_2())
+                    .when(index + 1 == item_count, |this| this.pb_2())
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .px_3()
+                            .child(renderer(index, window, cx)),
+                    )
+                    .into_any_element()
+            });
         let tokens = cx.theme().semantic_tokens();
-        let view = window.current_view();
-        let state = self.state.clone();
         div()
-            .on_children_prepainted(move |children, _, cx| {
-                let Some(viewport) = children.first() else {
-                    return;
-                };
-                // Use the row heights after layout at the actual message width.
-                state.update(cx, |state, cx| {
-                    let space = state.measure_space_above_rows(viewport.size.height);
-                    if state.space_above_rows != space {
-                        state.space_above_rows = space;
-                        crate::redraw::after_frame(view, cx);
-                    }
-                });
-            })
             .id(id.clone())
             .relative()
             .size_full()
@@ -422,7 +391,6 @@ impl RenderOnce for Scroller {
                     .size_full()
                     .min_h_0()
                     .min_w_0()
-                    .pt(space_above_rows)
                     .child(list),
             )
             .when(jump_visibility > 0., |this| {
@@ -459,11 +427,13 @@ impl RenderOnce for Scroller {
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
     // Named, not globbed: a glob brings in the kit's `test` macro in place
     // of the built-in one its expansion uses.
     use gpui_kit::{
         AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
-        Styled as _, TestAppContext, VisualTestContext, Window, div, px, size,
+        Styled as _, TestAppContext, VisualTestContext, Window, canvas, div, px, size,
     };
 
     use super::{Scroller, ScrollerState, reading_row};
@@ -507,14 +477,25 @@ mod tests {
     struct Rows {
         state: Entity<ScrollerState>,
         height: Pixels,
+        painted_bottoms: Rc<RefCell<Vec<(usize, Pixels)>>>,
     }
 
     impl Render for Rows {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let height = self.height;
+            let painted_bottoms = self.painted_bottoms.clone();
             div().size_full().child(
-                Scroller::new("rows", self.state.clone(), move |_, _, _| {
-                    div().h(height).w_full()
+                Scroller::new("rows", self.state.clone(), move |index, _, _| {
+                    let painted_bottoms = painted_bottoms.clone();
+                    div().h(height).w_full().child(
+                        canvas(
+                            |bounds, _, _| bounds.bottom(),
+                            move |_, bottom, _, _| {
+                                painted_bottoms.borrow_mut().push((index, bottom));
+                            },
+                        )
+                        .size_full(),
+                    )
                 })
                 .size_full(),
             )
@@ -526,6 +507,7 @@ mod tests {
         let (rows, cx) = cx.add_window_view(|_, cx| Rows {
             state: cx.new(|cx| ScrollerState::new(count, cx)),
             height: px(100.),
+            painted_bottoms: Rc::default(),
         });
         cx.simulate_resize(size(px(600.), px(400.)));
         cx.run_until_parked();
@@ -544,6 +526,32 @@ mod tests {
     fn a_list_shows_its_newest_rows(cx: &mut TestAppContext) {
         let (rows, cx) = list(50, cx);
         assert_eq!(reading(&rows, cx), Some(49));
+    }
+
+    #[gpui_kit::test]
+    fn rows_that_shrink_anchor_at_the_bottom(cx: &mut TestAppContext) {
+        let (rows, cx) = list(2, cx);
+        let scroller = state(&rows, cx);
+        let set_height = |height, cx: &mut VisualTestContext| {
+            rows.update(cx, |rows, cx| {
+                rows.height = px(height);
+                scroller.update(cx, |state, cx| {
+                    state.remeasure_items(0..2, cx);
+                });
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        set_height(250., cx);
+        assert_eq!(
+            scroller.read_with(cx, |state, _| state.viewport().top()),
+            px(0.)
+        );
+        set_height(100., cx);
+        assert_eq!(
+            scroller.read_with(cx, |state, _| state.viewport().top()),
+            px(184.)
+        );
     }
 
     #[gpui_kit::test]
@@ -569,8 +577,18 @@ mod tests {
         open(8, cx);
         assert_eq!(reading(&rows, cx), Some(7));
         assert!(scroller.read_with(cx, |state, _| state.is_following_tail()));
-        // A short thread ends at the bottom of the viewport.
+        // A short thread ends at the bottom on the first frame that paints it.
+        let painted_bottoms = rows.read_with(cx, |rows, _| rows.painted_bottoms.clone());
+        painted_bottoms.borrow_mut().clear();
         open(2, cx);
+        // The row leaves 8px below its content.
+        assert_eq!(
+            painted_bottoms
+                .borrow()
+                .iter()
+                .find(|(index, _)| *index == 1),
+            Some(&(1, px(392.)))
+        );
         assert_eq!(reading(&rows, cx), Some(1));
         let last_bottom = |cx: &mut VisualTestContext| {
             scroller.read_with(cx, |state, _| {
