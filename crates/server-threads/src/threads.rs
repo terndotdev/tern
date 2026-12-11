@@ -409,6 +409,11 @@ pub fn commit(
                 .iter()
                 .map(|event| (event, Some(cascade.command_id.as_str())))
         }))
+        .chain(
+            plan.system
+                .iter()
+                .map(|event| (event, Some(write::SYSTEM_EVENT))),
+        )
         .collect();
     let (last, undefined) = append_events(transaction, Some(command_id), &events)?;
     let sequence = match last {
@@ -1133,8 +1138,32 @@ impl Threads {
                     answers.as_ref(),
                     now,
                 )?,
-                Kind::Stop { reason } => {
-                    control::stop(transaction, command, reason.as_deref(), live, now)?
+                Kind::Stop {
+                    reason,
+                    stop_delegated,
+                    cancels,
+                } => {
+                    let decided = control::stop(
+                        transaction,
+                        command,
+                        reason.as_deref(),
+                        *stop_delegated,
+                        live,
+                        now,
+                    )?;
+                    match (decided, cancels) {
+                        (Ok(mut plan), Some((parent, task))) => {
+                            plan.system.extend(delegation::commands::cancel_marker(
+                                transaction,
+                                parent,
+                                task,
+                                &command.thread_id,
+                                &iso(now),
+                            )?);
+                            Ok(plan)
+                        }
+                        (decided, _) => decided,
+                    }
                 }
                 // Its owning provider confirmed the outcome before recording the receipt.
                 Kind::SubagentStop { .. } => Ok(Plan::default()),
@@ -1358,6 +1387,10 @@ impl Threads {
                 self.dispatch_internal(command);
             },
             &|job| self.generate_title(job),
+            &|command_id, reason| {
+                tokio::runtime::Handle::current()
+                    .block_on(self.stop_delegated_tasks(thread_id, command_id, reason))
+            },
         )
     }
 

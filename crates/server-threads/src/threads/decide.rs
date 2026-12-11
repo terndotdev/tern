@@ -60,6 +60,9 @@ pub struct Plan {
     pub cancel_unsettled: Option<(&'static [&'static str], String)>,
     /// What the command does to the side chats it takes with it, after its own events.
     pub cascade: Vec<Cascade>,
+    /// Events written last, whose ids name no command (`makeSystemEvent`): the marker a
+    /// delegated task's cancel commits with the child's Stop.
+    pub system: Vec<Event>,
 }
 
 /// A side chat a delete, archive or unarchive of its parent takes with it: the plan of the
@@ -939,19 +942,23 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
         ..Plan::default()
     };
     if let Kind::Archive = kind {
-        // Archive cancels queued and preparing runs. Stopping delegated tasks still at work, and
-        // disposing their cohorts, come with `task_cancel`.
-        if super::delegation::completion::work_under_way(transaction, id)? {
-            return Ok(Err(not_applied(
-                "archiving a thread whose delegated tasks are still working or owe it a result",
-                "cancelling delegated tasks is not ported yet",
-            )));
-        }
+        // Archive cancels queued and preparing runs and disposes delegated cohorts.
         plan.events.extend(super::control::archive_cancellation(
             transaction,
             id,
             &now_iso,
         )?);
+        if work.cohorts() {
+            let runs = super::delegation::completion::runs_after(transaction, id, &plan.events)?;
+            super::delegation::completion::dispose_cohorts(
+                transaction,
+                id,
+                &runs,
+                super::delegation::completion::Disposal::Archive,
+                &now_iso,
+                &mut plan.events,
+            )?;
+        }
         // Ending a guest share releases the files its waiting messages hold.
         if thread.has("guestShare") {
             return Ok(Err(not_applied(
@@ -1302,16 +1309,10 @@ fn delete(
 pub fn plan_deletion(
     transaction: &Transaction<'_>,
     thread: &Thread,
-    _work: &Work,
+    work: &Work,
     command_id: &str,
     now: i64,
 ) -> rusqlite::Result<Decided> {
-    if super::delegation::completion::work_under_way(transaction, thread.id())? {
-        return Ok(Err(not_applied(
-            "deleting a thread whose delegated tasks are still working or owe it a result",
-            "cancelling delegated tasks is not ported yet",
-        )));
-    }
     let attachment_ids = match records::attachment_ids(transaction, thread.id())? {
         records::Attachments::Ids(ids) => ids,
         records::Attachments::NotApplied(what, pr) => return Ok(Err(not_applied(what, pr))),
@@ -1342,6 +1343,19 @@ pub fn plan_deletion(
         thread.id(),
         &now_iso,
     )?);
+    // Its delegated tasks' results go nowhere now; the projected cancellation keeps a disposed
+    // cohort from reviving its run.
+    if work.cohorts() {
+        let runs = super::delegation::completion::runs_after(transaction, thread.id(), &events)?;
+        super::delegation::completion::dispose_cohorts(
+            transaction,
+            thread.id(),
+            &runs,
+            super::delegation::completion::Disposal::Delete,
+            &now_iso,
+            &mut events,
+        )?;
+    }
     let mut effects = Vec::new();
     for session in &sessions {
         events.push(detached_event(

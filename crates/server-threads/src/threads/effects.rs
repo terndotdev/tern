@@ -37,6 +37,8 @@
 //!   first, as it retries every effect; own mode tries once, as it does every effect.
 //! - `provider-runtime.continue`: sends the message that continues a turn a restart cut short
 //!   (`turns::continuation`).
+//! - `delegated-tasks.stop`: a Stop's follow-up that stops the thread's delegated tasks, each
+//!   child and the tasks it delegated in turn (`delegation`).
 //! - `thread-title.generate`: generates the title through the bridge in the background and
 //!   commits it (`titles`); the thread's other effects go on meanwhile, as upstream's title
 //!   effects keep a lane of their own.
@@ -279,7 +281,12 @@ const RUNS: &[&str] = &[
     "provider-turn.restart",
     "provider-turn.steer",
     "provider-thread.rollback",
+    "delegated-tasks.stop",
 ];
+
+/// Stops the tasks a thread delegated, for its Stop's command and reason
+/// (`delegated-tasks.stop`).
+pub type StopDelegated<'a> = dyn Fn(&str, Option<&str>) -> Result<(), String> + 'a;
 
 /// Runs the thread's pending effects until none is left to claim. An effect own mode does not
 /// run, which only a copied database can hold, goes back to pending and holds the ones after it,
@@ -292,6 +299,7 @@ pub fn run(
     turns: &Arc<Turns>,
     dispatch: &dyn Fn(&Command),
     title: &dyn Fn(super::titles::Job),
+    stop_delegated: &StopDelegated<'_>,
 ) -> rusqlite::Result<()> {
     loop {
         let Some(claimed) = db.write(|transaction| claim(transaction, thread_id))? else {
@@ -437,6 +445,9 @@ pub fn run(
                     });
                 }
                 rolled.map_err(|failed| failed.cause)
+            }
+            "delegated-tasks.stop" => {
+                stop_delegated(&claimed.command_id, claimed.request["reason"].as_str())
             }
             "provider-session.detach" => {
                 let handle = tokio::runtime::Handle::current();

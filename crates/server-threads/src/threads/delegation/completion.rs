@@ -1,7 +1,8 @@
 //! A delegated task's result and its delivery to the parent, ported from
 //! `finalizeAppOwnedSubagentTask`, `planDelegatedCompletionDelivery`,
-//! and `finalizeDelegatedCompletionDelivery` in `Orchestrator.ts`, and `delegatedTaskProgress`
-//! and `subagentResultForRun` in `subagentProjection.ts`.
+//! `finalizeDelegatedCompletionDelivery`, `dispatchDelegatedTaskCompletionDeliveryResolution`,
+//! `disposeDelegatedCompletionCohort` and `dispatchDelegatedTaskWakePolicy` in `Orchestrator.ts`,
+//! and `delegatedTaskProgress` and `subagentResultForRun` in `subagentProjection.ts`.
 //!
 //! When the child's work ends (no run under way, nothing it waits on), the task takes the result
 //! of its latest run: the task, its node and the parent's turn item end with the run's status,
@@ -10,6 +11,7 @@
 //! that reports the tasks: a task waking with `always`, or one whose parent run has ended, is
 //! claimed for it, and the wake is dispatched (`Threads::offer_delivery`). When the wake's run
 //! ends, its tasks are delivered, and siblings that ended meanwhile get the next wake.
+//! `task_status` acknowledges a result it reads; Stop, archive and delete dispose what is left.
 
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
@@ -590,25 +592,6 @@ fn result_for_run(
         }
     }
     Ok(result)
-}
-
-/// Whether a thread's delegated work is under way or owes it a result: a task not finished, or
-/// one whose wake is pending or claimed. Stop, archive and delete wait for it until
-/// `task_cancel` can stop it.
-pub(crate) fn work_under_way(
-    transaction: &Transaction<'_>,
-    thread_id: &str,
-) -> rusqlite::Result<bool> {
-    transaction
-        .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_subagents \
-               WHERE thread_id = ?1 AND origin = 'app_owned' \
-                 AND (child_thread_id IS NOT NULL \
-                   OR json_type(payload_json, '$.remoteChild') IS NOT NULL) \
-                 AND (status IN ('pending', 'running', 'waiting') \
-                   OR completion_delivery_state IN ('pending', 'claimed')))",
-        )?
-        .query_row([thread_id], |row| row.get(0))
 }
 
 /// `notificationTasks` and `delegatedCompletionNotification`: the notice the wake's turn item
@@ -1438,8 +1421,154 @@ pub(crate) fn finish_wake(
     Ok(Some(reserve.then(|| parent_run_id.to_owned())))
 }
 
+/// The thread's runs as `events` leave them, so a later event does not revive an earlier one's.
+pub(crate) fn runs_after(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    events: &[Event],
+) -> rusqlite::Result<Vec<Record>> {
+    let mut runs = runs_of(transaction, thread_id)?;
+    for event in events
+        .iter()
+        .filter(|event| event.kind == "run.updated" && event.thread_id == thread_id)
+    {
+        if let Some(run) = runs
+            .iter_mut()
+            .find(|run| run.get("id") == event.payload.get("id"))
+        {
+            *run = event.payload.clone();
+        }
+    }
+    Ok(runs)
+}
+
+/// Which cohorts a command disposes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Disposal {
+    /// Stop (`holdStoppedThread`): the deliveries still owed, `stopped`.
+    Stop,
+    /// Archive (`disposeAllDelegatedCompletionCohorts`): every cohort, and the runs of tasks not
+    /// settled yet, `disposed`.
+    Archive,
+    /// Delete (`planThreadDeletion`): every cohort and every task's run, `disposed`.
+    Delete,
+}
+
+/// `disposeDelegatedCompletionCohort` for the cohorts `disposal` ends. `runs` are the thread's
+/// runs as the command leaves them.
+pub(crate) fn dispose_cohorts(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    runs: &[Record],
+    disposal: Disposal,
+    now: &str,
+    events: &mut Vec<Event>,
+) -> rusqlite::Result<()> {
+    let tasks: Vec<Record> = tasks_of(transaction, thread_id)?
+        .into_iter()
+        .filter(|task| text(task, "origin") == Some("app_owned"))
+        .collect();
+    let run_active = |run_id: &str| {
+        runs.iter().any(|run| {
+            text(run, "id") == Some(run_id)
+                && matches!(
+                    text(run, "status"),
+                    Some("preparing" | "queued" | "starting" | "running" | "waiting")
+                )
+        })
+    };
+    let mut cohort_runs: Vec<String> = runs
+        .iter()
+        .filter(|run| {
+            run.get("delegatedCompletion").is_some_and(|cohort| {
+                cohort.is_object() && (disposal != Disposal::Stop || cohort["delivery"].is_object())
+            })
+        })
+        .filter_map(|run| text(run, "id").map(str::to_owned))
+        .collect();
+    for task in &tasks {
+        let counts = match disposal {
+            Disposal::Stop => !delivery_settled(task),
+            // `settledSubagent`: ended, delivered, and its run done.
+            Disposal::Archive => {
+                !(task_terminal(task)
+                    && delivery_settled(task)
+                    && !text(task, "runId").is_some_and(run_active))
+            }
+            Disposal::Delete => true,
+        };
+        if let Some(run_id) = text(task, "runId")
+            && counts
+            && !cohort_runs.iter().any(|known| known == run_id)
+        {
+            cohort_runs.push(run_id.to_owned());
+        }
+    }
+    let disposition = if disposal == Disposal::Stop {
+        "stopped"
+    } else {
+        "disposed"
+    };
+    for run_id in cohort_runs {
+        let Some(run) = runs.iter().find(|run| text(run, "id") == Some(&run_id)) else {
+            continue;
+        };
+        let previous = run.get("delegatedCompletion").filter(|c| c.is_object());
+        let disposition = if previous.is_some_and(|cohort| cohort["disposition"] == "disposed") {
+            "disposed"
+        } else {
+            disposition
+        };
+        let next = cohort(
+            disposition,
+            None,
+            previous
+                .and_then(|cohort| cohort["nextGeneration"].as_i64())
+                .unwrap_or(1),
+            Value::Null,
+        );
+        events.push(run_event(thread_id, run_with_cohort(run, next), now));
+        // Stop takes the queued wake off the queue too; archive and delete cancel it with the
+        // rest of the queue.
+        if disposal == Disposal::Stop
+            && let Some(message_id) =
+                previous.and_then(|cohort| cohort["delivery"]["messageId"].as_str())
+            && let Some(wake) = message(transaction, thread_id, message_id)?
+            && let Some(wake_run) = runs
+                .iter()
+                .find(|run| run.get("id").is_some() && run.get("id") == wake.get("runId"))
+            && text(wake_run, "status") == Some("queued")
+        {
+            events.extend(crate::threads::control::cancellation(
+                transaction,
+                thread_id,
+                wake_run,
+                now,
+            )?);
+        }
+        for task in tasks
+            .iter()
+            .filter(|task| text(task, "runId") == Some(&run_id) && !delivery_settled(task))
+        {
+            events.push(task_event(
+                thread_id,
+                task_with(
+                    task,
+                    &[
+                        ("completionDelivery", delivery_value("disposed")),
+                        ("updatedAt", json!(now)),
+                    ],
+                ),
+                now,
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::commands::{self, Resolution};
     use super::super::{Request, write};
     use super::*;
     use crate::db::Database;
@@ -1557,36 +1686,6 @@ mod tests {
     }
 
     #[test]
-    fn a_parent_is_held_only_while_its_tasks_work_or_owe_it_a_result() {
-        let parent = coordinator(steers(), "running", "running");
-        let (_, owed) = delegate(&parent.db, "c7", "always");
-        let (_, read) = delegate(&parent.db, "c8", "settled_only");
-        let held = |db: &Database| {
-            db.read(|transaction| work_under_way(transaction, COORDINATOR))
-                .unwrap()
-        };
-        end_child(&parent.db, &read, "completed", "Read by the turn.");
-        finalize_now(&parent.db, &read).unwrap();
-        // The other task still works.
-        assert!(held(&parent.db));
-        end_child(&parent.db, &owed, "completed", "Done.");
-        finalize_now(&parent.db, &owed).unwrap();
-        // Its result waits for the wake it claimed.
-        assert!(held(&parent.db));
-        parent
-            .db
-            .write(|transaction| {
-                transaction.execute(
-                    "UPDATE orchestration_v2_projection_subagents \
-                     SET completion_delivery_state = 'delivered' WHERE thread_id = ?1",
-                    [COORDINATOR],
-                )
-            })
-            .unwrap();
-        assert!(!held(&parent.db));
-    }
-
-    #[test]
     fn a_settled_only_task_is_read_by_the_turn_that_waits_on_it() {
         let parent = coordinator(steers(), "running", "running");
         let (task_id, child) = delegate(&parent.db, "c2", "settled_only");
@@ -1597,6 +1696,19 @@ mod tests {
         assert_eq!(task["status"], "failed");
         assert!(task.get("completionDelivery").is_none());
         assert!(parent_run(&parent.db).get("delegatedCompletion").is_none());
+        // A wait that ends without it hands the result to a wake, held while the run lives.
+        let decided = parent
+            .db
+            .write(|transaction| {
+                commands::wake_policy(transaction, COORDINATOR, &task_id, "always", NOW)
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            at(&decided.plan.events[0].payload, "completionDelivery")["state"],
+            "claimed"
+        );
+        assert_eq!(decided.plan.events[1].kind, "run.updated");
     }
 
     #[test]
@@ -1660,5 +1772,102 @@ mod tests {
             })
             .unwrap();
         assert!(stale.is_err());
+    }
+
+    #[test]
+    fn reading_a_result_acknowledges_it_and_a_stop_disposes_what_is_owed() {
+        let parent = coordinator(steers(), "running", "running");
+        let (read_id, read_child) = delegate(&parent.db, "c4", "always");
+        let (owed_id, owed_child) = delegate(&parent.db, "c5", "always");
+        for child in [&read_child, &owed_child] {
+            end_child(&parent.db, child, "completed", "Done.");
+            finalize_now(&parent.db, child).unwrap();
+        }
+        let resolution = Resolution::Acknowledge {
+            observed_by: Some("r1".to_owned()),
+        };
+        let decided = parent
+            .db
+            .write(|transaction| {
+                commands::resolve(transaction, COORDINATOR, &read_id, &resolution, NOW)
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            *at(&decided.plan.events[0].payload, "completionDelivery"),
+            json!({ "state": "acknowledged", "observedByRunId": "r1" })
+        );
+        // The wake was not dispatched yet, so it now reports only the other task.
+        assert_eq!(
+            at(&decided.plan.events[1].payload, "delegatedCompletion")["delivery"]["taskIds"],
+            json!([owed_id])
+        );
+        let mut events = Vec::new();
+        parent
+            .db
+            .read(|transaction| {
+                let runs = runs_of(transaction, COORDINATOR)?;
+                dispose_cohorts(
+                    transaction,
+                    COORDINATOR,
+                    &runs,
+                    Disposal::Stop,
+                    NOW,
+                    &mut events,
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            *at(&events[0].payload, "delegatedCompletion"),
+            json!({ "disposition": "stopped", "nextGeneration": 2, "delivery": null })
+        );
+        let disposed: Vec<&str> = events[1..]
+            .iter()
+            .filter(|event| at(&event.payload, "completionDelivery")["state"] == "disposed")
+            .filter_map(|event| text(&event.payload, "id"))
+            .collect();
+        // Both are still owed in the store: the acknowledgement above was not committed.
+        assert!(disposed.contains(&owed_id.as_str()));
+    }
+
+    #[test]
+    fn a_cancelled_task_ends_with_the_run_it_stopped_and_wakes_no_one() {
+        let parent = coordinator(steers(), "running", "running");
+        let (task_id, child) = delegate(&parent.db, "c6", "always");
+        set_run(
+            &parent.db,
+            &child,
+            &[("status", json!("running")), ("startedAt", json!(NOW))],
+        );
+        let marker = parent
+            .db
+            .read(|transaction| {
+                commands::cancel_marker(transaction, COORDINATOR, &task_id, &child, NOW)
+            })
+            .unwrap()
+            .unwrap();
+        let child_run = Value::Object(
+            parent
+                .db
+                .read(|transaction| runs_of(transaction, &child))
+                .unwrap()
+                .remove(0),
+        );
+        assert_eq!(*at(&marker.payload, "cancelledRunId"), child_run["id"]);
+        parent
+            .db
+            .write(|transaction| {
+                crate::threads::append_events(transaction, None, &[(&marker, None)]).map(|_| ())
+            })
+            .unwrap();
+        // The child's turn finished before the interrupt reached it.
+        end_child(&parent.db, &child, "completed", "Done anyway.");
+        let finalized = finalize_now(&parent.db, &child).unwrap();
+        assert!(finalized.offer.is_none());
+        let task = task(&parent.db, &task_id);
+        assert_eq!(
+            (&task["status"], &task["completionDelivery"]["state"]),
+            (&json!("interrupted"), &json!("disposed"))
+        );
     }
 }

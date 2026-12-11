@@ -4,18 +4,22 @@
 //! claimed delivery is dispatched as the parent's wake message
 //! (`offerDelegatedCompletionDelivery`, which upstream sends through the continuation service).
 //! The events are followed from when the server starts or first delegates, and what a restart
-//! missed is caught up first (`recoverDelegatedTasks`).
+//! missed is caught up first (`recoverDelegatedTasks`). The commands the delegation tools send
+//! about a task (acknowledge, dispose, wake policy, cancel) are here too.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
+use super::commands::{self, Resolution};
 use super::completion::{self, at, text};
 use crate::threads::command::{Command, Kind};
 use crate::threads::thread::{self, iso};
-use crate::threads::{Answer, Threads, commit, control};
+use crate::threads::{Answer, Threads, commit, control, launch};
 use crate::turns::ids;
 use crate::turns::intake::Message;
 
@@ -169,6 +173,13 @@ impl Threads {
             && (ended || status == Some("waiting") || kind != "run.updated")
         {
             self.sync_delegated_child(thread_id).await;
+        }
+        // Upstream sweeps a thread on its own events, so a child settles as soon as its task has
+        // its result and the parent was told of it; the minute's sweep would leave it open. A
+        // provider's own subagents update often and settle with their thread, so they do not.
+        if kind == "subagent.updated" && id.is_some_and(|id| id.starts_with("node:delegated-task:"))
+        {
+            self.settle_soon();
         }
     }
 
@@ -379,4 +390,293 @@ impl Threads {
             tracing::warn!(thread = thread_id, %error, "a delegated task's wake was not dispatched");
         }
     }
+
+    /// `offerDelegatedCompletionDeliveries`: every wake the thread's cohorts reserved.
+    async fn offer_deliveries(self: &Arc<Self>, thread_id: &str) {
+        let (this, thread) = (self.clone(), thread_id.to_owned());
+        let runs = tokio::task::spawn_blocking(move || {
+            this.db
+                .read(|transaction| control::runs(transaction, &thread))
+        })
+        .await;
+        let Ok(Ok(runs)) = runs else {
+            return;
+        };
+        for run in runs
+            .iter()
+            .filter(|run| at(run, "delegatedCompletion")["delivery"].is_object())
+        {
+            if let Some(run_id) = text(run, "id") {
+                self.offer_delivery(thread_id, run_id).await;
+            }
+        }
+    }
+
+    /// Commits a delegation command under its receipt: the error it was refused with, if any.
+    async fn commit_delegation_command(
+        self: &Arc<Self>,
+        command_id: &str,
+        thread_id: &str,
+        command_type: &'static str,
+        decide: impl FnOnce(
+            &rusqlite::Transaction<'_>,
+            &str,
+        ) -> rusqlite::Result<
+            Result<commands::Decided, crate::threads::decide::Refusal>,
+        > + Send
+        + 'static,
+    ) -> Result<bool, String> {
+        let (this, command, thread) = (self.clone(), command_id.to_owned(), thread_id.to_owned());
+        let committed = tokio::task::spawn_blocking(move || {
+            this.db.write(|transaction| {
+                // A retry answers from the receipt, whatever the decision is now.
+                let decided = decide(transaction, &now())?;
+                let offer = decided.as_ref().is_ok_and(|decided| decided.offer);
+                launch::commit_internal(
+                    transaction,
+                    &command,
+                    &thread,
+                    command_type,
+                    decided.map(|decided| decided.plan),
+                )
+                .map(|committed| committed.map(|_| offer))
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error: rusqlite::Error| error.to_string())?;
+        // A cancelled wake may let the queue move on.
+        self.run_effects_later(thread_id);
+        committed
+    }
+
+    /// `delegated_task.completion-delivery.acknowledge`: `task_status` read the task's result,
+    /// in the run of `instance_id` under way, if any.
+    pub async fn acknowledge_delegated_task(
+        self: &Arc<Self>,
+        command_id: &str,
+        parent_id: &str,
+        task_id: &str,
+        instance_id: &str,
+    ) -> Result<(), String> {
+        let (this, parent, instance) = (self.clone(), parent_id.to_owned(), instance_id.to_owned());
+        let observed = tokio::task::spawn_blocking(move || {
+            this.db.read(|transaction| {
+                Ok::<_, rusqlite::Error>(
+                    control::runs(transaction, &parent)?
+                        .into_iter()
+                        .filter(|run| {
+                            control::is_active(run)
+                                && text(run, "providerInstanceId") == Some(instance.as_str())
+                        })
+                        .max_by_key(|run| run.get("ordinal").and_then(Value::as_i64).unwrap_or(0))
+                        .and_then(|run| text(&run, "id").map(str::to_owned)),
+                )
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+        let resolution = Resolution::Acknowledge {
+            observed_by: observed,
+        };
+        self.resolve_delivery(command_id, parent_id, task_id, resolution)
+            .await
+    }
+
+    /// `delegated_task.completion-delivery.dispose`: no wake reports the task.
+    pub async fn dispose_delegated_task(
+        self: &Arc<Self>,
+        command_id: &str,
+        parent_id: &str,
+        task_id: &str,
+    ) -> Result<(), String> {
+        self.resolve_delivery(command_id, parent_id, task_id, Resolution::Dispose)
+            .await
+    }
+
+    async fn resolve_delivery(
+        self: &Arc<Self>,
+        command_id: &str,
+        parent_id: &str,
+        task_id: &str,
+        resolution: Resolution,
+    ) -> Result<(), String> {
+        let (parent, task) = (parent_id.to_owned(), task_id.to_owned());
+        let command_type = resolution.command_type();
+        let offer = self
+            .commit_delegation_command(
+                command_id,
+                parent_id,
+                command_type,
+                move |transaction, now| {
+                    commands::resolve(transaction, &parent, &task, &resolution, now)
+                },
+            )
+            .await?;
+        if offer {
+            self.offer_deliveries(parent_id).await;
+        }
+        Ok(())
+    }
+
+    /// `delegated_task.wake-policy`: the task's wake becomes `wake`.
+    pub async fn set_delegated_wake(
+        self: &Arc<Self>,
+        command_id: &str,
+        parent_id: &str,
+        task_id: &str,
+        wake: &str,
+    ) -> Result<(), String> {
+        let (parent, task, policy) = (parent_id.to_owned(), task_id.to_owned(), wake.to_owned());
+        let offer = self
+            .commit_delegation_command(
+                command_id,
+                parent_id,
+                "delegated_task.wake-policy",
+                move |transaction, now| {
+                    commands::wake_policy(transaction, &parent, &task, &policy, now)
+                },
+            )
+            .await?;
+        if offer {
+            self.offer_deliveries(parent_id).await;
+        }
+        Ok(())
+    }
+
+    /// `cancelDelegatedTask`: the tasks the child delegated stop first, then the child, with the
+    /// marker of the run the cancel stopped; the task then takes its result as it ends.
+    pub async fn cancel_delegated_task(
+        self: &Arc<Self>,
+        command_id: &str,
+        parent_id: &str,
+        task_id: &str,
+        child_id: &str,
+        reason: &str,
+    ) -> Result<(), String> {
+        self.stop_delegated_tasks(child_id, command_id, Some(reason))
+            .await?;
+        let command = Command {
+            command_id: command_id.to_owned(),
+            thread_id: child_id.to_owned(),
+            kind: Kind::Stop {
+                reason: Some(reason.to_owned()),
+                stop_delegated: false,
+                cancels: Some((parent_id.to_owned(), task_id.to_owned())),
+            },
+        };
+        if let Some(error) = refusal(self.dispatch_command(command, None).await) {
+            return Err(error);
+        }
+        self.sync_delegated_child(child_id).await;
+        Ok(())
+    }
+
+    /// Cancels a queued run of a delegated child (`queued-run.cancel`).
+    pub async fn cancel_delegated_queued_run(
+        self: &Arc<Self>,
+        command_id: &str,
+        child_id: &str,
+        run_id: &str,
+    ) -> Result<(), String> {
+        let command = Command {
+            command_id: command_id.to_owned(),
+            thread_id: child_id.to_owned(),
+            kind: Kind::QueuedRunCancel {
+                run_id: run_id.to_owned(),
+            },
+        };
+        refusal(self.dispatch_command(command, None).await).map_or(Ok(()), Err)
+    }
+
+    /// `stopDelegatedTasks`: each child of the thread's delegated tasks that still works stops,
+    /// then the tasks it delegated in turn. A failure stops nothing else from stopping; the first
+    /// is answered.
+    pub(crate) fn stop_delegated_tasks<'a>(
+        self: &'a Arc<Self>,
+        thread_id: &'a str,
+        command_id: &'a str,
+        reason: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let (this, thread) = (self.clone(), thread_id.to_owned());
+            let children = tokio::task::spawn_blocking(move || {
+                this.db
+                    .read(|transaction| stopped_children(transaction, &thread))
+            })
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+            let mut failures = Vec::new();
+            for (child, should_stop, delegates) in children {
+                if should_stop {
+                    let command = Command {
+                        command_id: format!("{command_id}:stop:{child}"),
+                        thread_id: child.clone(),
+                        kind: Kind::Stop {
+                            reason: reason.map(str::to_owned),
+                            stop_delegated: false,
+                            cancels: None,
+                        },
+                    };
+                    if let Some(error) = refusal(self.dispatch_command(command, None).await) {
+                        tracing::warn!(parent = thread_id, child, %error, "a delegated task did not stop");
+                        failures.push(error);
+                    }
+                }
+                if delegates
+                    && let Err(error) = self.stop_delegated_tasks(&child, command_id, reason).await
+                {
+                    failures.push(error);
+                }
+            }
+            failures.into_iter().next().map_or(Ok(()), Err)
+        })
+    }
+}
+
+/// The children of a thread's delegated tasks, once each: whether it still works
+/// (`childNeedsStop`) and whether it delegated tasks of its own.
+fn stopped_children(
+    transaction: &rusqlite::Transaction<'_>,
+    thread_id: &str,
+) -> rusqlite::Result<Vec<(String, bool, bool)>> {
+    let mut children: Vec<(String, bool, bool)> = Vec::new();
+    for task in completion::tasks_of(transaction, thread_id)? {
+        let (Some("app_owned"), Some(child)) =
+            (text(&task, "origin"), text(&task, "childThreadId"))
+        else {
+            continue;
+        };
+        let active = matches!(
+            text(&task, "status"),
+            Some("pending" | "running" | "waiting")
+        );
+        if let Some(known) = children.iter_mut().find(|(known, _, _)| known == child) {
+            known.1 |= active;
+            continue;
+        }
+        let Some(Ok(thread)) = thread::read(transaction, child)? else {
+            continue;
+        };
+        let runs = completion::runs_of(transaction, child)?;
+        let works = !thread.deleted()
+            && (runs.iter().any(|run| {
+                matches!(
+                    text(run, "status"),
+                    Some("preparing" | "starting" | "running" | "queued")
+                ) || at(run, "delegatedCompletion")["delivery"].is_object()
+            }) || transaction
+                .prepare_cached(
+                    "SELECT 1 FROM orchestration_v2_projection_provider_threads \
+                     WHERE thread_id = ?1 AND json_array_length(payload_json, '$.pendingBackgroundTasks') > 0",
+                )?
+                .exists([child])?);
+        let delegates = completion::tasks_of(transaction, child)?
+            .iter()
+            .any(|task| text(task, "origin") == Some("app_owned"));
+        children.push((child.to_owned(), active || works, delegates));
+    }
+    Ok(children)
 }

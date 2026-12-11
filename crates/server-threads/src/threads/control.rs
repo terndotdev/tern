@@ -744,6 +744,16 @@ fn hold_stopped(
             events.push(hold_event(thread_id, run, true, now));
         }
     }
+    // The delegated results still owed go nowhere: the Stop ends the work that waited on them.
+    let runs = super::delegation::completion::runs_after(transaction, thread_id, events)?;
+    super::delegation::completion::dispose_cohorts(
+        transaction,
+        thread_id,
+        &runs,
+        super::delegation::completion::Disposal::Stop,
+        now,
+        events,
+    )?;
     Ok(Ok(()))
 }
 
@@ -808,8 +818,44 @@ fn mark_stopped(
 }
 
 /// `dispatchThreadStop`: interrupts the run under way, or records that Stop reached the last
-/// run, and holds the queue.
+/// run, and holds the queue. A thread that delegated tasks stops them after it
+/// (`delegated-tasks.stop`, queued after the interrupt) unless `stop_delegated` is off, as it is
+/// for the Stop that ends a task's own child.
 pub fn stop(
+    transaction: &Transaction<'_>,
+    command: &Command,
+    reason: Option<&str>,
+    stop_delegated: bool,
+    live_sessions: &HashSet<String>,
+    now: i64,
+) -> rusqlite::Result<Decided> {
+    let deleted = matches!(load(transaction, &command.thread_id)?, Ok(thread) if thread.deleted());
+    let decided = stop_thread(transaction, command, reason, live_sessions, now)?;
+    let Ok(mut plan) = decided else {
+        return Ok(decided);
+    };
+    let delegated: bool = transaction
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_subagents \
+               WHERE thread_id = ?1 AND origin = 'app_owned' \
+                 AND (child_thread_id IS NOT NULL \
+                   OR json_type(payload_json, '$.remoteChild') IS NOT NULL))",
+        )?
+        .query_row([command.thread_id.as_str()], |row| row.get(0))?;
+    if stop_delegated && delegated && !deleted {
+        let mut request = json!({ "type": "delegated-tasks.stop" });
+        if let Some(reason) = reason {
+            request["reason"] = json!(reason);
+        }
+        plan.effects.push(Effect {
+            id: format!("effect:{}:delegated-tasks.stop", command.command_id),
+            request,
+        });
+    }
+    Ok(Ok(plan))
+}
+
+fn stop_thread(
     transaction: &Transaction<'_>,
     command: &Command,
     reason: Option<&str>,
@@ -824,14 +870,6 @@ pub fn stop(
         return Ok(Ok(Plan::default()));
     }
     let thread_id = command.thread_id.as_str();
-    // Stopping delegated tasks comes with `task_cancel`; a thread whose tasks are done and
-    // delivered stops as any other.
-    if super::delegation::completion::work_under_way(transaction, thread_id)? {
-        return Ok(Err(not_applied(
-            "stopping a thread whose delegated tasks are still working or owe it a result",
-            "cancelling delegated tasks is not ported yet",
-        )));
-    }
     let watched = thread
         .get("pullRequests")
         .and_then(Value::as_array)

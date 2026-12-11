@@ -29,13 +29,18 @@ pub struct Domain {
     pub payload: Map<String, Value>,
 }
 
+/// The `event_command_id` of an event a command commits whose id names no command, as
+/// upstream's `makeSystemEvent` writes one: the marker a delegated task's cancel commits with the
+/// child's Stop.
+pub const SYSTEM_EVENT: &str = "";
+
 /// Who wrote a set of events, which their ids and rows name.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Writer<'a> {
     /// The command whose events these are: `command_id` and `correlation_id`.
     pub command_id: Option<&'a str>,
     /// The command the event's id names when it is not `command_id`: one upstream derives for
-    /// a side chat its parent's command cascades to.
+    /// a side chat its parent's command cascades to. [`SYSTEM_EVENT`] names none.
     pub event_command_id: Option<&'a str>,
     /// The provider session whose events these are, which only the event id names.
     pub provider_session_id: Option<&'a str>,
@@ -323,7 +328,10 @@ pub fn append(
             params![
                 ids::event(
                     &event.thread_id,
-                    writer.event_command_id.or(writer.command_id),
+                    writer
+                        .event_command_id
+                        .or(writer.command_id)
+                        .filter(|id| *id != SYSTEM_EVENT),
                     writer.provider_session_id,
                 ),
                 event.thread_id,

@@ -19,8 +19,9 @@
 //! What it leaves out: the host lookups upstream makes for a thread with a branch and no stored
 //! link (`git.branchPullRequest`, `pullRequests.summary`), so such a thread settles only by
 //! inactivity, and one that `sidebarAutoSettleKeepPullRequests` would keep for an open pull
-//! request stays open; and the sweeps upstream runs at once after a run ends or a pull request
-//! merges, which the minute's sweep stands in for.
+//! request stays open; and the sweeps upstream runs at once after a run ends, which the minute's
+//! sweep stands in for. A pull request's merge and a delegated task's update sweep at once
+//! (`settle_soon`), so a finished child settles as soon as its parent was told.
 //!
 //! A thread that settles closes its terminals, then runs the project's settle script in its
 //! worktree, one script at a time, as upstream's does.
