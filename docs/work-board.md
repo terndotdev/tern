@@ -4,6 +4,8 @@ The work board sits at the top of the sidebar's list, under the search, and scro
 
 The project on screen is the open thread's, else the project a new thread would start in, else the first project. The board folds to its heading with a click, and stays folded or open across launches (`workBoardOpen` in `settings.json`). With no thread to list and no issue to show it does not show.
 
+The same board also opens wide, beside the conversation: see [The wide board](#the-wide-board).
+
 ## Threads
 
 Each thread of the project that is not settled, archived or kept out of the sidebar (a subagent's, a side chat), and that ran at least once, shows its title, its state, and the number of its pull request with its checks' state. A click opens it. The state comes from the thread list the server sends (`tern_work_board::work::WorkState`), checked in this order:
@@ -86,6 +88,31 @@ The board reads the issues when a project comes on screen, folded or not, every 
 A failed read leaves the issues of the last good read in place under the line.
 
 A debug build run with `TERN_FAKE_WORK_BOARD` set lists made-up threads in every state, and made-up issues in three groups, in place of the server's.
+
+## The wide board
+
+"작업 현황" (W) in the right panel's launcher and "+" menu opens the board as a tab, wherever a project shows. It lists the same threads and issues as the sidebar's, in the same order and with the same clicks and buttons, laid out as upstream's issues page lays out its list, and keeps in view without scrolling away with the threads. How it looks is in `docs/ui.md` ("Work board" under the panel's tabs).
+
+### Counts
+
+Over the lists, counts say how the project stands at a glance, worked out from the thread list the server sends and the last read of the issues, so no agent is asked and no turn is spent (`tern_work_board::summary`):
+
+| Count | What it counts |
+| --- | --- |
+| Running | Threads in Working. |
+| Needs you | Threads in Needs input, Failed or Usage limit hit. |
+| Open PRs | Threads whose open pull request waits: Waiting on CI, Waiting for review, Waiting to merge. |
+| Done | Threads in Done. |
+| Assignees | The open issues read: those assigned to the account the server reads GitHub as (also when others share them), those assigned only to others, and those assigned to nobody. A server that does not say which account it reads as counts none as the viewer's and leaves that part out. |
+| Milestones | Each milestone of the open issues, in the order the issues are grouped, with its closed issues of all its issues, as GitHub counts them (`openIssues` and `closedIssues` on the milestone `workBoard.issues` sends). The share rounds down, so 100% means every issue is closed. A server that sends no counts leaves the milestones out. |
+
+Thread counts follow the thread list as it changes. The issue counts come with each read, and are left out while the board has no Issues section.
+
+### Floating and its own window
+
+The tab's header floats the board over the conversation or opens it in a window of its own, as the device tab does (`docs/ui.md`, "Floating windows"), and the card's pill or the window's header docks it back to the panel. It shows in one place at a time (`tern_work_board::spot`): floating closes its tab, its own window closes its card, and docking closes either. Its card is the project's, so it stays as the user moves between threads. Closing its tab, card or window closes it.
+
+A click on a thread or an issue in the card or the window opens it in the main window, which comes forward. While the board shows anywhere, it reads the issues on the five-minute clock as the open sidebar board does, and a card or a window keeps up with the threads every second while the main window is hidden behind others.
 
 ## The queue file, removed
 
