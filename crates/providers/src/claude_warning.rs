@@ -217,6 +217,7 @@ mod tests {
             label: kind.to_owned(),
             used_percent: used,
             resets_at: Some((now + left).to_string()),
+            burn: None,
         };
         Account {
             id: "a".to_owned(),
@@ -233,6 +234,7 @@ mod tests {
                     .chain(weekly.map(|w| window("weekly", w)))
                     .collect(),
             }),
+            plan: None,
         }
     }
 

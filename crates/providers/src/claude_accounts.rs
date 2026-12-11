@@ -207,6 +207,80 @@ pub struct KnownWindow {
     pub used_percent: f64,
     #[serde(default)]
     pub resets_at: Option<String>,
+    /// How fast its use has been rising in this period of the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burn: Option<Burn>,
+}
+
+/// How long the readings a burn rate runs between must be apart at least,
+/// so a rate is not read off two readings seconds apart.
+pub const BURN_SPAN: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
+
+/// How fast a window's use has been rising, from the readings tern kept of
+/// it in one period of the window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Burn {
+    /// The reading the next rate runs from: when it was taken, and the use
+    /// it read.
+    pub since: String,
+    pub since_used: f64,
+    /// Points per hour between the last two readings at least
+    /// [`BURN_SPAN`] apart, once there were two.
+    #[serde(default)]
+    pub per_hour: Option<f64>,
+}
+
+impl Burn {
+    /// The burn of `window`, read at `checked`, after `before`, the same
+    /// window as tern last kept it, read at `checked_before`. A window that
+    /// reset in between, or readings out of order, start over.
+    fn after(
+        window: &KnownWindow,
+        checked: Timestamp,
+        before: Option<(&KnownWindow, Timestamp)>,
+    ) -> Self {
+        let fresh = Burn {
+            since: checked.to_string(),
+            since_used: window.used_percent,
+            per_hour: None,
+        };
+        // The same period of the window: its reset has not moved, give or
+        // take how two sources may round it, and has not passed.
+        let same_period = |before: &KnownWindow| match (before.resets_at(), window.resets_at()) {
+            (Some(was), Some(is)) => was.duration_since(is).abs() < BURN_SPAN && was > checked,
+            _ => false,
+        };
+        let Some((before, checked_before)) = before.filter(|(before, _)| {
+            before.id == window.id
+                && same_period(before)
+                && before.used_percent <= window.used_percent
+        }) else {
+            return fresh;
+        };
+        let (since, since_used, per_hour) = match &before.burn {
+            Some(burn) => match burn.since.parse::<Timestamp>() {
+                Ok(since) => (since, burn.since_used, burn.per_hour),
+                Err(_) => return fresh,
+            },
+            None => (checked_before, before.used_percent, None),
+        };
+        let span = checked.duration_since(since);
+        if span.is_negative() || since_used > window.used_percent {
+            return fresh;
+        }
+        if span < BURN_SPAN {
+            return Burn {
+                since: since.to_string(),
+                since_used,
+                per_hour,
+            };
+        }
+        Burn {
+            per_hour: Some((window.used_percent - since_used) / (span.as_secs_f64() / 3600.)),
+            ..fresh
+        }
+    }
 }
 
 impl KnownWindow {
@@ -223,6 +297,7 @@ impl KnownWindow {
             label: window.label.clone(),
             used_percent: window.used_percent,
             resets_at: window.resets_at.clone(),
+            burn: None,
         }
     }
 
@@ -293,6 +368,44 @@ pub struct Account {
     pub limits: Option<KnownLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison_limits: Option<ComparisonLimits>,
+    /// The plan it is on, as its sign-in names it ([`plan_of`]), kept when
+    /// tern keeps its sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+}
+
+/// The plan a sign-in, the account's part of the CLI's credential, is on:
+/// the rate-limit tier the CLI keeps, such as `default_claude_max_5x`, or
+/// else the subscription type, such as `pro`.
+pub fn plan_of(sign_in: &Map<String, Value>) -> Option<String> {
+    let oauth = sign_in.get("claudeAiOauth")?;
+    let text = |key: &str| {
+        oauth
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty() && *text != "default")
+            .map(str::to_owned)
+    };
+    text("rateLimitTier").or_else(|| text("subscriptionType"))
+}
+
+/// How much a plan holds, in Pro plans: Max holds 5 or 20 (its tier says
+/// which, and 5 when it does not), Ultra 10. An unknown plan counts as Pro,
+/// so an account whose plan tern has not read yet is not put ahead.
+pub fn plan_size(plan: Option<&str>) -> f64 {
+    let Some(plan) = plan.map(str::to_ascii_lowercase) else {
+        return 1.;
+    };
+    if plan.contains("20x") {
+        20.
+    } else if plan.contains("ultra") {
+        10.
+    } else if plan.contains("5x") || plan.contains("max") {
+        5.
+    } else {
+        1.
+    }
 }
 
 /// An account's name as tern shows it, and whether that name is the
@@ -360,6 +473,14 @@ impl Account {
             .reduce(f64::max)
     }
 
+    /// The room it has left at `now` for its plan, in Pro plans: what its
+    /// most used window leaves, times [`plan_size`]. A plan with no 5-hour
+    /// window counts its weekly one. `None` with no window known.
+    pub fn room(&self, now: Timestamp) -> Option<f64> {
+        let used = self.used(now)?;
+        Some(plan_size(self.plan.as_deref()) * (100. - used).max(0.) / 100.)
+    }
+
     /// Whether it may run at `now`: no known window of it is full.
     pub fn has_room(&self, now: Timestamp) -> bool {
         self.used(now).is_none_or(|used| used < 100.)
@@ -414,8 +535,21 @@ impl Accounts {
             oauth_account: identity.oauth_account.clone(),
             limits: None,
             comparison_limits: None,
+            plan: None,
         });
         true
+    }
+
+    /// Notes `plan` as account `id`'s, as its sign-in names it. A sign-in
+    /// that names none leaves the one kept. Returns whether it changed.
+    pub fn note_plan(&mut self, id: &str, plan: Option<String>) -> bool {
+        match (self.accounts.iter_mut().find(|a| a.id == id), plan) {
+            (Some(account), Some(plan)) if account.plan.as_ref() != Some(&plan) => {
+                account.plan = Some(plan);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Names the account `label`, or takes its name away when it is blank.
@@ -458,12 +592,27 @@ impl Accounts {
         if limits.unavailable.is_some() && limits.windows.is_empty() {
             return false;
         }
+        let checked = limits.checked_at.parse::<Timestamp>().ok();
+        let before = account.limits.as_ref().and_then(|before| {
+            let at = before.checked_at.parse::<Timestamp>().ok()?;
+            Some((before, at))
+        });
         let known = KnownLimits {
             checked_at: limits.checked_at.clone(),
             windows: usage_limits::ordered(&limits.windows)
                 .into_iter()
                 .filter(|window| usage_limits::scope(window).is_none())
-                .map(KnownWindow::of)
+                .map(|window| {
+                    let mut window = KnownWindow::of(window);
+                    window.burn = checked.map(|checked| {
+                        let same = before.and_then(|(limits, at)| {
+                            let same = limits.windows.iter().find(|w| w.id == window.id)?;
+                            Some((same, at))
+                        });
+                        Burn::after(&window, checked, same)
+                    });
+                    window
+                })
                 .collect(),
         };
         if account.limits.as_ref() == Some(&known) {
@@ -516,10 +665,11 @@ pub enum Pick<'a> {
     NoOther,
 }
 
-/// The account to switch to from `active`: of the others with room, the
-/// least used at `now`, a window that has reset counting as empty. One whose
-/// limits tern has not seen yet comes after those known to have room, and
-/// among equals the first in the user's order wins.
+/// The account to switch to from `active`: of the others with room, the one
+/// with the most room for its plan at `now` ([`Account::room`]), a window
+/// that has reset counting as empty. One whose limits tern has not seen yet
+/// comes after those known to have room, and among equals the first in the
+/// user's order wins.
 pub fn pick<'a>(accounts: &'a [Account], active: Option<&str>, now: Timestamp) -> Pick<'a> {
     let others: Vec<&Account> = accounts
         .iter()
@@ -532,8 +682,8 @@ pub fn pick<'a>(accounts: &'a [Account], active: Option<&str>, now: Timestamp) -
         .iter()
         .filter(|account| account.has_room(now))
         .min_by(|a, b| {
-            let rank = |account: &Account| match account.used(now) {
-                Some(used) => (false, used),
+            let rank = |account: &Account| match account.room(now) {
+                Some(room) => (false, -room),
                 None => (true, 0.),
             };
             let (a, b) = (rank(a), rank(b));
@@ -810,9 +960,11 @@ mod tests {
                         label: "Session".to_owned(),
                         used_percent: *used,
                         resets_at: resets.map(str::to_owned),
+                        burn: None,
                     })
                     .collect(),
             }),
+            plan: None,
         }
     }
 
@@ -1017,6 +1169,96 @@ mod tests {
             oauth_account: json!({ "accountUuid": "a" }),
         });
         assert_eq!(accounts.get("a").unwrap().name(), "Example Inc");
+    }
+
+    #[test]
+    fn the_burn_runs_between_readings_at_least_five_minutes_apart() {
+        let mut accounts = Accounts {
+            accounts: vec![account("a", &[])],
+            ..Accounts::default()
+        };
+        let resets = "2026-12-01T15:00:00Z";
+        let mut read = |checked: &str, used: f64, resets: &str| {
+            accounts.record(
+                "a",
+                &UsageLimits {
+                    checked_at: checked.to_owned(),
+                    windows: vec![window("seven_day", used, Some(resets), None)],
+                    ..UsageLimits::default()
+                },
+            );
+            accounts.get("a").unwrap().limits.as_ref().unwrap().windows[0]
+                .burn
+                .clone()
+                .unwrap()
+        };
+        // The first reading has no rate yet.
+        assert_eq!(read("2026-12-01T12:00:00Z", 40., resets).per_hour, None);
+        // Two minutes on is too soon to read one off.
+        let soon = read("2026-12-01T12:02:00Z", 42., resets);
+        assert_eq!(
+            (soon.since.as_str(), soon.per_hour),
+            ("2026-12-01T12:00:00Z", None)
+        );
+        // Ten minutes from the first: 5 points in 10 minutes.
+        let rate = read("2026-12-01T12:10:00Z", 45., resets);
+        assert_eq!(rate.per_hour, Some(30.));
+        assert_eq!(rate.since, "2026-12-01T12:10:00Z");
+        // Too soon again keeps the rate, though the reset reads a second
+        // later.
+        assert_eq!(
+            read("2026-12-01T12:11:00Z", 46., "2026-12-01T15:00:01Z").per_hour,
+            Some(30.)
+        );
+        // A window that reset starts over.
+        assert_eq!(
+            read("2026-12-01T15:01:00Z", 1., "2026-12-01T20:00:00Z").per_hour,
+            None
+        );
+    }
+
+    #[test]
+    fn the_plan_is_read_from_the_sign_in_and_weighs_the_room() {
+        let sign_in = |oauth: Value| {
+            let Value::Object(map) = json!({ "claudeAiOauth": oauth }) else {
+                unreachable!()
+            };
+            plan_of(&map)
+        };
+        // The tier says more than the subscription.
+        assert_eq!(
+            sign_in(
+                json!({ "subscriptionType": "max", "rateLimitTier": "default_claude_max_20x" })
+            ),
+            Some("default_claude_max_20x".to_owned())
+        );
+        assert_eq!(
+            sign_in(json!({ "subscriptionType": "pro", "rateLimitTier": "default" })),
+            Some("pro".to_owned())
+        );
+        assert_eq!(sign_in(json!({ "accessToken": "x" })), None);
+        assert_eq!(plan_size(Some("pro")), 1.);
+        assert_eq!(plan_size(Some("max")), 5.);
+        assert_eq!(plan_size(Some("default_claude_max_5x")), 5.);
+        assert_eq!(plan_size(Some("default_claude_max_20x")), 20.);
+        assert_eq!(plan_size(Some("ultra")), 10.);
+        assert_eq!(plan_size(Some("team")), 1.);
+        assert_eq!(plan_size(None), 1.);
+        // Room is what the most used window leaves, times the plan.
+        let now = at(NOW);
+        let max = Account {
+            plan: Some("max".to_owned()),
+            ..account("a", &[(60., None), (20., None)])
+        };
+        assert_eq!(max.room(now), Some(2.));
+        // A plan a sign-in does not name leaves the one noted.
+        let mut accounts = Accounts {
+            accounts: vec![max],
+            ..Accounts::default()
+        };
+        assert!(!accounts.note_plan("a", None));
+        assert!(accounts.note_plan("a", Some("ultra".to_owned())));
+        assert_eq!(accounts.get("a").unwrap().plan.as_deref(), Some("ultra"));
     }
 
     #[test]

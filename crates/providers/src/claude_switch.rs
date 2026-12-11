@@ -665,9 +665,11 @@ mod tests {
                         label: "Session".to_owned(),
                         used_percent: *used,
                         resets_at: resets.map(str::to_owned),
+                        burn: None,
                     })
                     .collect(),
             }),
+            plan: None,
         }
     }
 
@@ -1344,6 +1346,7 @@ mod tests {
             label: kind.to_owned(),
             used_percent: used,
             resets_at: Some((now + left).to_string()),
+            burn: None,
         };
         Account {
             limits: Some(KnownLimits {
