@@ -137,5 +137,29 @@ class Python(Fixture):
         self.assertIn("rustup", str(stop.exception.code))
 
 
+class EveryScript(unittest.TestCase):
+    """Every script that runs cargo goes through a helper, so none of them fails
+    from a GUI app's or a non-login shell's PATH."""
+
+    CARGO = re.compile(r"\bcargo\b")
+
+    def test_shell_scripts_source_the_helper(self):
+        for script in sorted(SCRIPTS.glob("*.sh")):
+            if script == HELPER:
+                continue
+            text = script.read_text()
+            code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+            if any(self.CARGO.search(line) for line in code):
+                with self.subTest(script=script.name):
+                    self.assertIn('source "$root/scripts/cargo-path.sh"', text)
+
+    def test_python_scripts_call_the_helper(self):
+        for script in sorted(SCRIPTS.glob("*.py")):
+            text = script.read_text()
+            if '"cargo"' in text and script.name != "cargo_path.py":
+                with self.subTest(script=script.name):
+                    self.assertIn("cargo_path.ensure()", text)
+
+
 if __name__ == "__main__":
     unittest.main()

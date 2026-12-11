@@ -21,6 +21,8 @@ import subprocess
 import sys
 from xml.sax.saxutils import escape
 
+import cargo_path
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Features in the order their columns are drawn, so that the edges through
@@ -63,6 +65,7 @@ EDGE = "#56606b"
 
 
 def metadata():
+    cargo_path.ensure()
     out = subprocess.run(
         [os.environ.get("CARGO", "cargo"), "metadata", "--format-version", "1", "--no-deps"],
         cwd=ROOT,

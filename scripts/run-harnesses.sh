@@ -25,6 +25,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/scripts/cargo-path.sh"
 cargo="${CARGO:-cargo}"
 build_only=""
 group="${TERN_HARNESS_GROUP:-}"

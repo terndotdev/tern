@@ -20,6 +20,8 @@ import os
 import subprocess
 import sys
 
+import cargo_path
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Sized for the README, where GitHub shows it about 830 px wide.
@@ -43,6 +45,7 @@ LAYERS = {
 
 
 def metadata():
+    cargo_path.ensure()
     out = subprocess.run(
         [os.environ.get("CARGO", "cargo"), "metadata", "--format-version", "1", "--no-deps"],
         cwd=ROOT,
