@@ -303,6 +303,9 @@ pub fn dump(db: &Path, root: &Path, only: Option<&[&str]>) -> BTreeMap<String, V
         if table == "orchestration_events" {
             order_delivered_handoffs(&mut objects);
         }
+        for row in &mut objects {
+            omit_run_failure_extension(&table, row);
+        }
         let mut rows: Vec<String> = objects
             .into_iter()
             .map(|object| normalize(&Value::Object(object).to_string(), root))
@@ -311,6 +314,25 @@ pub fn dump(db: &Path, root: &Path, only: Option<&[&str]>) -> BTreeMap<String, V
         dumped.insert(table, rows);
     }
     dumped
+}
+
+/// Compare the upstream run shape. Own mode's additional failure field is tested in
+/// `own_turn_failure`; the matching error turn items are still compared in both servers.
+fn omit_run_failure_extension(table: &str, row: &mut serde_json::Map<String, Value>) {
+    if table != "orchestration_v2_projection_runs"
+        && !(table == "orchestration_events" && row["event_type"] == "run.updated")
+    {
+        return;
+    }
+    let Some(mut run) = row["payload_json"]
+        .as_str()
+        .and_then(|payload| serde_json::from_str::<serde_json::Map<String, Value>>(payload).ok())
+    else {
+        return;
+    };
+    if run.shift_remove("failure").is_some() {
+        row.insert("payload_json".into(), Value::Object(run).to_string().into());
+    }
 }
 
 /// Whether an event was ingested from a provider session's stream.

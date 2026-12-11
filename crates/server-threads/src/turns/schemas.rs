@@ -113,6 +113,7 @@ pub const RUN: &[&str] = &[
     "freshContext",
     "outputSchema",
     "output",
+    "failure",
 ];
 
 /// `{ ...payload, ...changes }` as the schema encodes it: the fields of `order` in its order,

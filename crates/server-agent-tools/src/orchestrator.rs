@@ -198,6 +198,10 @@ impl AgentTools<'_> {
         if let Some(output) = run["output"].get("value") {
             result["output"] = output.clone();
         }
+        let failure = &run["failure"];
+        if result["status"] == "failed" && failure.is_object() {
+            result["failure"] = json!({"class": failure["class"], "message": failure["message"]});
+        }
         if let Some(run) = waited.get("resultRun") {
             result["resultRun"] = json!({"runId": run["id"], "status": run_outcome(run)});
         }

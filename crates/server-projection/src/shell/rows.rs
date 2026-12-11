@@ -180,17 +180,21 @@ static THREAD_ROWS: LazyLock<String> = LazyLock::new(|| {
                 ORDER BY session.updated_at DESC, session.provider_session_id DESC
                 LIMIT 1
               ) AS last_error,
-              (
-                SELECT item.payload_json
-                FROM orchestration_v2_projection_turn_items item
-                WHERE presented.status = 'failed'
-                  AND item.thread_id = t.thread_id
-                  AND item.run_id = presented.run_id
-                  AND item.type = 'error' AND item.status = 'failed'
-                  AND item.node_id IS json_extract(presented.payload_json, '$.rootNodeId')
-                ORDER BY item.updated_at DESC, item.ordinal DESC, item.turn_item_id DESC
-                LIMIT 1
-              ) AS terminal_failure_payload_json,
+              CASE WHEN presented.status = 'failed' THEN COALESCE(
+                (
+                  SELECT item.payload_json
+                  FROM orchestration_v2_projection_turn_items item
+                  WHERE item.thread_id = t.thread_id
+                    AND item.run_id = presented.run_id
+                    AND item.type = 'error' AND item.status = 'failed'
+                    AND item.node_id IS json_extract(presented.payload_json, '$.rootNodeId')
+                  ORDER BY item.updated_at DESC, item.ordinal DESC, item.turn_item_id DESC
+                  LIMIT 1
+                ),
+                CASE WHEN json_type(presented.payload_json, '$.failure') = 'object'
+                THEN json_object('type', 'error', 'failure', presented.payload_json -> '$.failure')
+                END
+              ) END AS terminal_failure_payload_json,
               blocked.run_id AS blocking_run_id,
               blocked.requested_at AS blocking_run_requested_at,
               json_extract(blocked.payload_json, '$.startedAt') AS blocking_run_started_at,

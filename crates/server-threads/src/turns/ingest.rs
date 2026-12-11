@@ -19,6 +19,7 @@
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
+use tern_server_provider::failure::terminal_failure;
 
 use super::batch::Batch;
 use super::ids;
@@ -811,7 +812,7 @@ pub(super) fn failure_item(
     event: &Value,
     now: &str,
 ) -> Map<String, Value> {
-    let failure = event["failure"].clone();
+    let failure = terminal_failure(&event["failure"]).into_owned();
     let driver = event["driver"].as_str().unwrap_or_default();
     let provider_turn = event["providerTurnId"].as_str().unwrap_or_default();
     let id = event["failureItemId"].as_str().map_or_else(

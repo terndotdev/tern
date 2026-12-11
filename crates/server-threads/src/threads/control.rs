@@ -193,7 +193,7 @@ pub(crate) fn root_failure(
     }
     let failure: Option<String> = transaction
         .prepare_cached(
-            "SELECT json_extract(payload_json, '$.failure') \
+            "SELECT payload_json -> '$.failure' \
              FROM orchestration_v2_projection_turn_items \
              WHERE run_id = ?1 AND node_id = ?2 AND type = 'error' AND status = 'failed' \
              ORDER BY updated_at DESC, ordinal DESC, turn_item_id DESC LIMIT 1",

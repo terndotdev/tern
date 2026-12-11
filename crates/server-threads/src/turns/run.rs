@@ -27,6 +27,7 @@ use std::time::Instant;
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
+use tern_server_provider::failure::terminal_failure;
 use tokio::sync::oneshot;
 
 use super::batch::{Batch, Outcome, Priority};
@@ -371,9 +372,12 @@ async fn consume(
     }
     if ended || failure.is_some() {
         // A lost session or a failed write: the run would never settle.
-        let message = failure
-            .unwrap_or_else(|| "Provider event stream ended without a root terminal.".to_owned());
-        tracing::warn!(run = run.id(), %message, "a run's ingestion ended early");
+        let message = if failure.is_some() {
+            "The server could not process the provider's turn events."
+        } else {
+            "Provider event stream ended without a root terminal."
+        };
+        tracing::warn!(run = run.id(), message, "a run's ingestion ended early");
         let terminal = json!({
             "type": "turn.terminal",
             "driver": run.provider_thread["driver"],
@@ -390,19 +394,17 @@ async fn consume(
             &state,
             move |transaction, batch, run, state| {
                 // A run something else ended, as a delete cancels it, stays as it ended.
-                let status: Option<String> = transaction
-                    .prepare_cached(
-                        "SELECT status FROM orchestration_v2_projection_runs WHERE run_id = ?1",
-                    )?
-                    .query_row([run.id()], |row| row.get(0))
-                    .optional()?;
-                let ended = !matches!(
-                    status.as_deref(),
-                    Some("preparing" | "starting" | "running" | "waiting")
-                );
-                if state.finalized || ended {
+                if !run_current(
+                    transaction,
+                    &run.thread_id,
+                    run.id(),
+                    run.attempt_id(),
+                    "running",
+                )? {
                     return Ok(());
                 }
+                // The previous transaction may have rolled back after setting this flag.
+                state.finalized = false;
                 process(transaction, batch, run, state, &terminal)
             },
         )
@@ -526,6 +528,14 @@ fn process(
     state: &mut State,
     event: &Value,
 ) -> rusqlite::Result<()> {
+    let mut missing_status;
+    let event = if event["type"] == "turn.terminal" && !event["status"].is_string() {
+        missing_status = event.clone();
+        missing_status["status"] = json!("failed");
+        &missing_status
+    } else {
+        event
+    };
     let now = Timestamp::now().as_millisecond();
     let delivered = state.filter.filter(event, now);
     let mut stored = 0;
@@ -737,6 +747,12 @@ fn finalize(
     let attempt = settled(&run.attempt);
     let mut finished_run = settled(&run.run);
     finished_run.shift_remove("delegatedCompletion");
+    if status == "failed" {
+        finished_run.insert(
+            "failure".into(),
+            terminal_failure(&terminal["failure"]).into_owned(),
+        );
+    }
     let mut root = settled(&run.root_node);
     root.insert("checkpointScopeId".into(), json!(run.scope_id));
     let mut provider_thread = state.latest_provider_thread.clone();

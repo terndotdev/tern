@@ -301,6 +301,13 @@ pub fn project_turn_item(mut item: Map<String, Value>) -> Map<String, Value> {
         .unwrap_or_default()
         .to_owned();
     match kind.as_str() {
+        "error" if item.get("status").and_then(Value::as_str) == Some("failed") => {
+            // Older terminal events could write an error item without its failure payload.
+            if item.get("failure").is_none_or(Value::is_null) {
+                item.insert("failure".into(), tern_server_wire::unknown_turn_failure());
+            }
+            return item;
+        }
         "checkpoint" => {
             cap_checkpoint_item(&mut item);
             return item;

@@ -325,6 +325,16 @@ pub(crate) fn failure(payload: &str) -> Read<Option<Failure>> {
     if item.get("type").and_then(Value::as_str) != Some("error") {
         return Ok(None);
     }
+    if item.get("status").and_then(Value::as_str) == Some("failed")
+        && item.get("failure").is_none_or(Value::is_null)
+    {
+        return Ok(Some(Failure {
+            class: "unknown".into(),
+            message: tern_server_wire::MISSING_TURN_FAILURE_MESSAGE.to_owned(),
+            code: Value::Null,
+            reset_at: Value::Null,
+        }));
+    }
     let failure = item
         .get("failure")
         .and_then(Value::as_object)
