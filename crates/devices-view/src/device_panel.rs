@@ -22,8 +22,7 @@ use tern_backend::Backend;
 use tern_devices::controls::{Control, HomePress, HomePresses, RailInput, Rotate};
 use tern_devices::device::{
     AndroidButton, Fold, Orientation, ScreenConfig, TouchPhase, android_button_message,
-    android_touch_message, app_switcher_message, fit, hinge_message, home_message,
-    orientation_message, touch_message, turn_message,
+    android_touch_message, fit, hinge_message, orientation_message, touch_message, turn_message,
 };
 use tern_devices::device_frame::FrameLayout;
 use tern_devices::hub::AxElement;
@@ -960,17 +959,18 @@ impl DevicePanel {
     /// Presses Home; a second press soon after opens the app switcher.
     fn press_home(&mut self, cx: &mut Context<Self>) {
         let press = self.home.press(Instant::now());
-        let message = match (self.platform, press) {
-            (DevicePlatform::Ios, HomePress::Home) => home_message(),
-            (DevicePlatform::Ios, HomePress::AppSwitcher) => app_switcher_message(),
-            (DevicePlatform::Android, HomePress::Home) => {
-                android_button_message(AndroidButton::Home)
-            }
-            (DevicePlatform::Android, HomePress::AppSwitcher) => {
-                android_button_message(AndroidButton::Recents)
-            }
-        };
-        cx.emit(DeviceInput(message));
+        self.send_home_press(press, cx);
+    }
+
+    /// Opens iOS's app switcher in one press, as a double press of Home
+    /// does.
+    fn press_app_switcher(&mut self, cx: &mut Context<Self>) {
+        let press = self.home.app_switcher();
+        self.send_home_press(press, cx);
+    }
+
+    fn send_home_press(&mut self, press: HomePress, cx: &mut Context<Self>) {
+        cx.emit(DeviceInput(press.message(self.platform)));
         self.foreground_went_home(cx);
     }
 
@@ -1112,6 +1112,17 @@ impl DevicePanel {
             rail_button("device-home", Lucide::House, r.home, rail.home)
                 .on_click(cx.listener(|this, _, _, cx| this.press_home(cx))),
         );
+        if let Some(app_switcher) = rail.app_switcher {
+            pill = pill.child(
+                rail_button(
+                    "device-app-switcher",
+                    Lucide::GalleryHorizontalEnd,
+                    r.app_switcher,
+                    app_switcher,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.press_app_switcher(cx))),
+            );
+        }
         if let Some(back) = rail.back {
             pill = pill.child(
                 rail_button("device-back", Lucide::ChevronLeft, r.back, back).on_click(
