@@ -146,7 +146,7 @@ fn main() {
                 save_provider_instance: |_, _, _| {},
                 remove_provider_instance: |_, _| {},
                 provider_setup: |_, _| None,
-                refresh_provider: |_, _| {},
+                refresh_provider: |_, _, _| {},
                 switch_claude_account: |_, _| {},
                 add_claude_account: |_| {},
                 cancel_adding_claude: |_| {},

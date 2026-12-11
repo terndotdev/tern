@@ -11,6 +11,7 @@ use tern_backend::SetupCall;
 use tern_protocol::ids::RunId;
 use tern_protocol::provider_setup::{AuthState, InstallState};
 use tern_protocol::server::ServerProvider;
+use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::claude_accounts::{
     self as logic, Account, AccountError, Accounts, Offer, ShownName,
 };
@@ -41,6 +42,9 @@ pub struct ProvidersState {
     pub saved: serde_json::Map<String, serde_json::Value>,
     /// By instance id.
     pub setup: HashMap<String, SetupState>,
+    /// The instances a card's refresh is checking now, until the server
+    /// answers.
+    pub refreshing: std::collections::HashSet<String>,
 }
 
 /// The active server's providers, where the settings page reads them. `None`
@@ -135,8 +139,10 @@ pub struct Host {
     /// Takes a step of setting a provider up on the active server. `None`
     /// when there is no server to send it to.
     pub provider_setup: fn(SetupCall, &App) -> Option<SetupAnswer>,
-    /// Asks the active server to check a provider again.
-    pub refresh_provider: fn(Option<String>, &App),
+    /// Asks the active server to check a provider instance again, as its
+    /// card's refresh asks, and notes it in [`ProvidersState::refreshing`]
+    /// until the server answers.
+    pub refresh_provider: fn(String, RefreshProvidersInput, &mut App),
     /// Signs the Claude Code CLI in to an account.
     pub switch_claude_account: fn(String, &mut App),
     /// Adds a Claude account from the app.
@@ -184,10 +190,11 @@ pub fn provider_setup(call: SetupCall, cx: &App) -> Option<SetupAnswer> {
     (host(cx)?.provider_setup)(call, cx)
 }
 
-/// Asks the active server to check a provider again.
-pub fn refresh_provider(instance: Option<String>, cx: &App) {
+/// Asks the active server to check provider instance `instance` again with
+/// `input`, as its card's refresh asks.
+pub fn refresh_provider(instance: String, input: RefreshProvidersInput, cx: &mut App) {
     if let Some(host) = host(cx) {
-        (host.refresh_provider)(instance, cx);
+        (host.refresh_provider)(instance, input, cx);
     }
 }
 
