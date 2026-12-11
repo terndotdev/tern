@@ -1165,8 +1165,10 @@ impl Workspace {
     }
 
     /// Where the user is as it bears on a thread of a server, the active one
-    /// when `active`: a notification's sound and banner follow it.
-    fn focus_on(&self, active: bool) -> impl Fn(&ThreadId) -> Focus + use<> {
+    /// when `active`: a notification's sound and banner follow it. Any window
+    /// of tern in front, not only this one, means the user is in tern.
+    fn focus_on(&self, active: bool, cx: &App) -> impl Fn(&ThreadId) -> Focus + use<> {
+        let app_in_front = tern_notifications_view::notify::app_in_front(cx);
         let window_active = self.window_active;
         // The thread on screen: not one behind the settings, the archive or
         // a new thread's draft.
@@ -1175,13 +1177,11 @@ impl Workspace {
                 .then(|| self.selected.clone())
                 .flatten();
         move |thread| {
-            if !window_active {
-                Focus::Away
-            } else if on_screen.as_ref() == Some(thread) {
-                Focus::OnThread
-            } else {
-                Focus::Elsewhere
-            }
+            Focus::of(
+                app_in_front,
+                window_active,
+                on_screen.as_ref() == Some(thread),
+            )
         }
     }
 

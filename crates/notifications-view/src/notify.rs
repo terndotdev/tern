@@ -63,8 +63,8 @@ fn title(kind: AlertKind, t: &Text) -> &'static str {
 
 /// Tells of `alerts` as the notification mode says, leaving out the threads
 /// the user muted and the one they are looking at: a sound wherever else the
-/// user is, as upstream's, and a notification while tern is not the active
-/// window, whose thread the Dock icon then counts. `key` names a thread by
+/// user is, as upstream's, and a notification while no window of tern is in
+/// front, whose thread the Dock icon then counts. `key` names a thread by
 /// its server too, since thread ids repeat across servers, and `focus` says
 /// where the user is as it bears on the thread.
 pub fn show(
@@ -102,6 +102,21 @@ pub fn show(
             Delivery::Refused => {}
         }
     }
+}
+
+/// Whether tern is in front: any of its windows, sheets or panels, not only
+/// the main window. While it is, tern shows no notifications.
+pub fn app_in_front(cx: &App) -> bool {
+    // AppKit knows of sheets and panels that are not GPUI windows. GPUI's
+    // own active window is not asked there, as macOS can keep a main window
+    // while another app is in front.
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        crate::front::is_active()
+    }
+    #[cfg(not(target_os = "macos"))]
+    cx.active_window().is_some()
 }
 
 #[cfg(target_os = "macos")]
