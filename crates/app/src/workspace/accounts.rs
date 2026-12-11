@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use tern_protocol::ids::RunId;
-use tern_protocol::server::ServerProvider;
+use tern_protocol::server::{AuthStatus, ServerProvider};
 use tern_protocol::usage_limits::UsageLimits;
 use tern_providers::claude_accounts::{
     self as logic, Account, Accounts, AutoSwitch, LimitedRuns, ShownName,
@@ -17,6 +17,7 @@ use tern_providers::claude_switch::{
 };
 use tern_providers::claude_warning as warning;
 use tern_providers::provider_settings::{self, Service};
+use tern_providers::usage_comparison::{self, Source};
 
 use super::*;
 use crate::claude_accounts::{self as store, AccountError, Cli};
@@ -190,6 +191,10 @@ fn shares_claude_sign_in(thread: &ThreadShell, config: Option<&ServerConfig>) ->
     let Some(provider) = claude_provider(thread, config) else {
         return false;
     };
+    uses_shared_claude_sign_in(provider, config)
+}
+
+fn uses_shared_claude_sign_in(provider: &ServerProvider, config: &ServerConfig) -> bool {
     let saved = config
         .settings
         .provider_instances
@@ -227,6 +232,81 @@ fn claude_limits(config: &ServerConfig) -> impl Iterator<Item = &ServerProvider>
 }
 
 impl Workspace {
+    /// Binds an instance to a saved account only when the app's own server
+    /// reports that account's email for the shared Claude sign-in.
+    fn shared_claude_for_comparison<'a>(
+        &self,
+        key: &ServerKey,
+        server: &'a Server,
+        cx: &App,
+    ) -> Option<&'a ServerProvider> {
+        if key.origin() != tern_connections_view::local::local_origin(cx) {
+            return None;
+        }
+        let id = self.claude.signed_in.as_deref()?;
+        let list = self.claude.list.as_ref()?;
+        let email = list.get(id)?.email.as_deref()?;
+        if list.accounts.iter().any(|account| {
+            account.id != id
+                && account
+                    .email
+                    .as_deref()
+                    .is_some_and(|other| other.eq_ignore_ascii_case(email))
+        }) {
+            return None;
+        }
+        let config = server.config.as_ref()?;
+        let instance = Service::Claude.default_instance();
+        let provider = provider_settings::provider(&config.providers, instance)?;
+        let auth = provider.auth.as_ref()?;
+        (provider.enabled
+            && provider.driver.as_deref() == Some(CLAUDE)
+            && auth.status == AuthStatus::Authenticated
+            && auth
+                .email
+                .as_deref()
+                .is_some_and(|reported| reported.eq_ignore_ascii_case(email))
+            && uses_shared_claude_sign_in(provider, config)
+            && server
+                .usage_reports
+                .get(instance)
+                .is_none_or(|limits| self.claude.auto.fresh(&limits.checked_at)))
+        .then_some(provider)
+    }
+
+    pub(crate) fn usage_comparison(&self, cx: &App) -> Vec<Source> {
+        let active = self.servers.active();
+        let config = active.and_then(|server| server.config.as_ref());
+        let local = self
+            .servers
+            .active_key()
+            .is_none_or(|key| local_server::is_loopback(key.origin()));
+        let accounts = self
+            .claude
+            .list
+            .as_ref()
+            .filter(|_| local)
+            .map_or(&[][..], |list| list.accounts.as_slice());
+        let empty_saved = Default::default();
+        let empty_reports = Default::default();
+        let shared = self
+            .servers
+            .active_key()
+            .zip(active)
+            .and_then(|(key, server)| self.shared_claude_for_comparison(key, server, cx));
+        usage_comparison::sources(
+            config.map_or(&[], |config| &config.providers),
+            config.map_or(&empty_saved, |config| &config.settings.provider_instances),
+            active.map_or(&empty_reports, |server| &server.usage_reports),
+            self.status() == Some(&ConnectionStatus::Connected),
+            usage_comparison::Claude {
+                accounts,
+                active: self.claude.signed_in.as_deref(),
+                shared,
+            },
+        )
+    }
+
     /// Reads the accounts kept, off the UI thread.
     pub(super) fn load_claude_accounts(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -410,7 +490,7 @@ impl Workspace {
         self.claude.error = None;
         self.show_accounts(cx);
         cx.spawn(async move |this, cx| {
-            let (list, result) = cx
+            let (mut list, result) = cx
                 .background_spawn(async move {
                     let result = match Cli::here() {
                         Some(cli) => step(&cli, &mut list),
@@ -421,6 +501,13 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.claude.busy = false;
+                if let Some(current) = &this.claude.list {
+                    for account in &mut list.accounts {
+                        if let Some(prior) = current.get(&account.id) {
+                            account.merge_comparison(prior);
+                        }
+                    }
+                }
                 this.claude.list = Some(list);
                 match result {
                     Ok(value) => then(this, value, cx),
@@ -991,6 +1078,10 @@ impl Workspace {
             return;
         };
         let now = Timestamp::now();
+        let comparison = self.servers.get(from).and_then(|server| {
+            let provider = self.shared_claude_for_comparison(from, server, cx)?;
+            server.usage_reports.get(&provider.instance_id).cloned()
+        });
         let fresh: Vec<UsageLimits> = claude_limits(config)
             .filter_map(|provider| provider.usage_limits.clone())
             .filter(|limits| self.claude.auto.fresh(&limits.checked_at))
@@ -1005,10 +1096,12 @@ impl Workspace {
             for limits in &fresh {
                 changed |= list.record(&id, limits);
             }
-            if changed {
-                let copy = list.clone();
+            if let Some(comparison) = comparison {
+                changed |= list.record_comparison(&id, &comparison);
+            }
+            if changed && let Some(reading) = list.get(&id).cloned() {
                 cx.background_spawn(async move {
-                    let _ = store::save(&copy);
+                    let _ = store::save_usage(&reading);
                 })
                 .detach();
                 self.show_accounts(cx);

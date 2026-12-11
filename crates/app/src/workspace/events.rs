@@ -121,6 +121,7 @@ impl Workspace {
             Event::Config(mut config) => {
                 #[cfg(debug_assertions)]
                 limits::add_debug_limits(&mut config.providers);
+                server.remember_usage(&config.providers);
                 server.config = Some(config);
                 self.limits_arrived(from, cx);
                 self.sidebar_epoch += 1;
@@ -135,6 +136,7 @@ impl Workspace {
             Event::Providers(mut providers) => {
                 #[cfg(debug_assertions)]
                 limits::add_debug_limits(&mut providers);
+                server.remember_usage(&providers);
                 if let Some(config) = &mut server.config {
                     config.providers = providers;
                     self.limits_arrived(from, cx);

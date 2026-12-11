@@ -9,3 +9,4 @@ pub mod provider_settings;
 pub mod switch;
 pub mod text;
 pub mod usage;
+pub mod usage_comparison;

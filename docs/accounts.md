@@ -105,6 +105,14 @@ The user wants switches to stay rare, since each costs the prompt cache, and wan
 
 This cannot ping-pong. tern moves on only from the account in use, only to an account below its thresholds, and never goes back to an account past its threshold. An account tern moved on from ahead of the warning did not reach its limit, so going back up the order does not bring tern back to it; it goes back only to one it saw at its limit, once it has room and is below its thresholds. When going back and moving on are both owed, going back wins. Moving on waits for the turns running, as going back does, and the minute after any switch holds it too.
 
+## Comparing limits
+
+**Compare Account Usage** in the thread panel opens **Usage limits** in Settings. The comparison shows saved Claude accounts alongside the current server's agent instances. It uses the limits already reported to the app. Opening it does not check a sign-in or refresh an account.
+
+A saved Claude account can show the last successful reading matched to its sign-in, including any model-specific windows. Older saved readings may only have shared windows. The view labels cached readings and dates each known reset. It keeps the recorded percentage visible after a reset and marks that window as elapsed while it waits for a new reading.
+
+The comparison uses the same display bands as the thread panel: a warning begins at 80% and a window is near its limit at 90%. The Claude switching rules above still govern automatic switching.
+
 ## Testing
 
 Never touch the real credential or `~/.claude.json`. Point `HOME` and `CLAUDE_CONFIG_DIR` at scratch folders, so the CLI's service gets a hash suffix that differs from the real one, and in a debug build set `TERN_CLAUDE_KEYCHAIN` to a scratch keychain file made with `security create-keychain`, so nothing reaches the login Keychain. Run tern with `TERN_KEYCHAIN=off`.

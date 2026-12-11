@@ -139,6 +139,7 @@ fn fake_server(
             notifier: Default::default(),
             limited_runs: Default::default(),
             config: None,
+            usage_reports: Default::default(),
             device_state: Default::default(),
             device_state_loaded: false,
             terminals: Default::default(),
@@ -316,4 +317,28 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
     cx.background_executor.advance_clock(logic::RESUME_AFTER);
     cx.run_until_parked();
     assert!(local_commands().is_empty());
+
+    // A reading queued before a rename must keep the current label, and an
+    // account edit queued before the reading must keep its new model window.
+    let mut usage = store::load();
+    let limits = serde_json::from_value(json!({
+        "checkedAt": "2026-12-11T10:00:00Z",
+        "windows": [{
+            "id": "opus", "kind": "weekly", "label": "Weekly · Opus", "usedPercent": 80
+        }]
+    }))
+    .unwrap();
+    assert!(usage.record_comparison("after", &limits));
+    let mut edit = store::load();
+    store::rename(&mut edit, "after", "Work").unwrap();
+    store::save_usage(usage.get("after").unwrap()).unwrap();
+    assert_eq!(store::load().get("after").unwrap().name(), "Work");
+    store::rename(&mut edit, "after", "Studio").unwrap();
+    let saved = store::load();
+    let after = saved.get("after").unwrap();
+    assert_eq!(after.name(), "Studio");
+    assert_eq!(
+        after.comparison_limits.as_ref().unwrap().windows[0].id,
+        "opus"
+    );
 }
