@@ -145,7 +145,6 @@ pub struct RailStrings {
     /// Power off, for a device a Simlock host lends.
     pub return_to_pool: &'static str,
     pub framed_view: &'static str,
-    pub flat_view: &'static str,
     pub restore_view: &'static str,
     pub fold: &'static str,
     pub unfold: &'static str,
@@ -181,7 +180,6 @@ static EN_RAIL: RailStrings = RailStrings {
     power_off: "Power Off Device",
     return_to_pool: "Return Device to the Pool",
     framed_view: "Device frame",
-    flat_view: "Flat view",
     restore_view: "Restore view",
     fold: "Fold device",
     unfold: "Unfold device",
@@ -214,7 +212,6 @@ static KO_RAIL: RailStrings = RailStrings {
     power_off: "기기 끄기",
     return_to_pool: "기기를 풀에 반납",
     framed_view: "에뮬레이터 프레임",
-    flat_view: "화면만 보기",
     restore_view: "보기 초기화",
     fold: "기기 접기",
     unfold: "기기 펼치기",

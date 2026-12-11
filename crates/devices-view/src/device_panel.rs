@@ -1286,29 +1286,19 @@ impl DevicePanel {
                 )
             }),
         );
+        // One toggle for the frame: upstream's second button switched to its
+        // flat 2D view, which tern draws only as the frame turned off.
         let framed = input.framed;
-        pill = pill
-            .child(rail_divider(cx))
-            .child(
-                rail_button(
-                    "device-framed",
-                    Lucide::Box,
-                    r.framed_view,
-                    rail.framed_view,
-                )
-                .selected(framed)
-                .on_click(|_, _, cx| prefs::set_device_frame(true, cx)),
+        pill = pill.child(rail_divider(cx)).child(
+            rail_button(
+                "device-framed",
+                Lucide::Smartphone,
+                r.framed_view,
+                rail.framed_view,
             )
-            .child(
-                rail_button(
-                    "device-flat",
-                    Lucide::Smartphone,
-                    r.flat_view,
-                    rail.flat_view,
-                )
-                .selected(!framed)
-                .on_click(|_, _, cx| prefs::set_device_frame(false, cx)),
-            );
+            .selected(framed)
+            .on_click(move |_, _, cx| prefs::set_device_frame(!framed, cx)),
+        );
         if let Some(restore) = rail.restore {
             pill = pill.child(
                 rail_button("device-restore", Lucide::Maximize, r.restore_view, restore)
