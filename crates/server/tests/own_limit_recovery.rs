@@ -2,6 +2,11 @@
 //! resume (`UsageLimitRecoveryWorker`, `usageLimitContinuationOfRunId`) against upstream's,
 //! compared table by table and answer by answer.
 //!
+//! The usage limits come from `fixtures/fake-claude.mjs`, a stand-in for the Claude Code CLI that
+//! upstream's Claude adapter drives through the Agent SDK and own mode's Claude adapter through
+//! its Node pipe: a prompt that says LIMIT fails on Claude's usage limit. Its reset time is
+//! written into the failure, as the providers that report one do. No model runs.
+//!
 //! ```sh
 //! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> \
 //! TERN_HARNESS_DIR=<scratch dir> T3CODE_PROVIDER_COMMIT_BATCHING=false \
@@ -24,10 +29,10 @@ use harness::replay::*;
 use harness::*;
 
 const DISPATCH: &str = "orchestration.dispatchCommand";
-const VIBE: &str = "vibeFake";
+const CLAUDE: &str = "claudeFake";
 const AGENT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/fake-vibe-acp.mjs"
+    "/tests/fixtures/fake-claude.mjs"
 );
 const FUTURE: &str = "2099-01-01T00:00:00.000Z";
 
@@ -100,9 +105,16 @@ fn reset_at(db: &Path, thread: &str, reset_at: &str) {
     assert!(changed > 0, "{thread} failed on a usage limit");
 }
 
-fn create_vibe_thread(thread: &str) -> Value {
+fn create_claude_thread(thread: &str) -> Value {
     let mut command = create_thread(thread, "default");
-    command["modelSelection"] = json!({ "instanceId": VIBE, "model": "default" });
+    command["modelSelection"] = json!({ "instanceId": CLAUDE, "model": "claude-sonnet-4-6" });
+    command
+}
+
+/// A message whose turn fails on Claude's usage limit.
+fn limited(thread: &str, index: usize) -> Value {
+    let mut command = message(thread, index);
+    command["text"] = json!(format!("Message {index} to {thread}. LIMIT"));
     command
 }
 
@@ -131,7 +143,7 @@ async fn script(address: &str, db: &Path) -> Vec<Value> {
             &mut socket,
             "create t-manual",
             DISPATCH,
-            create_vibe_thread("t-manual"),
+            create_claude_thread("t-manual"),
         )
         .await,
     );
@@ -140,7 +152,7 @@ async fn script(address: &str, db: &Path) -> Vec<Value> {
             &mut socket,
             "message t-manual",
             DISPATCH,
-            message("t-manual", 0),
+            limited("t-manual", 0),
         )
         .await,
     );
@@ -244,7 +256,7 @@ async fn script(address: &str, db: &Path) -> Vec<Value> {
             &mut socket,
             "create t-past-err",
             DISPATCH,
-            create_vibe_thread("t-past-err"),
+            create_claude_thread("t-past-err"),
         )
         .await,
     );
@@ -253,7 +265,7 @@ async fn script(address: &str, db: &Path) -> Vec<Value> {
             &mut socket,
             "message t-past-err",
             DISPATCH,
-            message("t-past-err", 0),
+            limited("t-past-err", 0),
         )
         .await,
     );
@@ -316,7 +328,7 @@ async fn script(address: &str, db: &Path) -> Vec<Value> {
             &mut socket,
             "create t-auto",
             DISPATCH,
-            create_vibe_thread("t-auto"),
+            create_claude_thread("t-auto"),
         )
         .await,
     );
@@ -325,7 +337,7 @@ async fn script(address: &str, db: &Path) -> Vec<Value> {
             &mut socket,
             "message t-auto",
             DISPATCH,
-            message("t-auto", 0),
+            limited("t-auto", 0),
         )
         .await,
     );
@@ -390,10 +402,11 @@ async fn script(address: &str, db: &Path) -> Vec<Value> {
     replies
 }
 
+/// The fake Claude Code, as the Claude instance's binary.
 fn agent_command(scratch: &Path, node: &Path) -> PathBuf {
     let bin = scratch.join("agent-bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let command = bin.join("vibe-acp");
+    let command = bin.join("claude");
     std::fs::write(
         &command,
         format!(
@@ -434,10 +447,12 @@ async fn differential() {
     std::fs::create_dir_all(&userdata).unwrap();
     let mut settings = holding_settings(&node, &checkout);
     settings["responseStreamingMode"] = json!("turn");
-    settings["providerInstances"][VIBE] = json!({
-        "displayName": "Vibe (fake)",
-        "driver": "acpRegistry",
-        "config": { "source": "local", "commandPath": agent_command(&scratch, &node), "commandArgs": [] },
+    let claude_home = scratch.join("claude-home");
+    std::fs::create_dir_all(&claude_home).unwrap();
+    settings["providerInstances"][CLAUDE] = json!({
+        "displayName": "Claude (fake)",
+        "driver": "claudeAgent",
+        "config": { "binaryPath": agent_command(&scratch, &node), "homePath": claude_home },
     });
     std::fs::write(userdata.join("settings.json"), settings.to_string()).unwrap();
     let upstream = start_upstream(&checkout, &node, &scratch);
@@ -477,6 +492,11 @@ async fn differential() {
         dump(db, &root, None)
             .into_iter()
             .map(|(table, rows)| {
+                let rows = if table == "orchestration_events" {
+                    session_status_apart(rows)
+                } else {
+                    rows
+                };
                 let rows = rows
                     .into_iter()
                     .filter(|row| !row.contains(r#""projection_name":"event-log-prune-mark""#))

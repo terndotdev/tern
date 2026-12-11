@@ -3,11 +3,12 @@
 //! to the subagent's own thread, and Stop while a subagent runs, compared table by table, answer
 //! by answer and item by item of `orchestration.subscribeThread`.
 //!
-//! The agent is `fixtures/fake-claude-agent-acp.mjs`, a stand-in for `claude-agent-acp` on ACP v2,
-//! run as a local ACP registry instance whose command is named `claude-agent-acp`, which is how
-//! upstream knows Claude's subagent tool. No model runs. `differential` starts a scratch upstream
-//! server with that instance, copies the database once the projects exist, runs the same script
-//! through both, own mode with its provider bridge, and compares:
+//! The agent is `fixtures/fake-claude.mjs`, a stand-in for the Claude Code CLI that upstream's
+//! Claude adapter drives through the Agent SDK and own mode's Claude adapter through its Node
+//! pipe: a prompt that says SUBAGENT runs a subagent through the `Agent` tool (`task_started`, the
+//! subagent's reply, the call's result), and HOLD-SUBAGENT leaves it running until Stop. No model
+//! runs. `differential` starts a scratch upstream server with that instance, copies the database
+//! once the projects exist, runs the same script through both, and compares:
 //!
 //! ```sh
 //! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> \
@@ -42,7 +43,7 @@ const DISPATCH: &str = "orchestration.dispatchCommand";
 const INSTANCE: &str = "claudeFake";
 const AGENT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/fake-claude-agent-acp.mjs"
+    "/tests/fixtures/fake-claude.mjs"
 );
 
 /// The threads, each in a project of its own so the agent's session ids differ.
@@ -52,11 +53,11 @@ fn read_only(db: &Path) -> Connection {
     Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
 }
 
-/// The fake agent's command, named as Claude Agent's ACP server is.
+/// The fake Claude Code, as the Claude instance's binary.
 fn agent_command(scratch: &Path, node: &Path) -> PathBuf {
     let bin = scratch.join("agent-bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let command = bin.join("claude-agent-acp");
+    let command = bin.join("claude");
     std::fs::write(
         &command,
         format!(
@@ -71,14 +72,14 @@ fn agent_command(scratch: &Path, node: &Path) -> PathBuf {
     command
 }
 
-fn settings(command: &Path) -> Value {
+fn settings(command: &Path, claude_home: &Path) -> Value {
     json!({
         "responseStreamingMode": "turn",
         "providerInstances": {
             INSTANCE: {
                 "displayName": "Claude (fake)",
-                "driver": "acpRegistry",
-                "config": { "source": "local", "commandPath": command, "commandArgs": [] },
+                "driver": "claudeAgent",
+                "config": { "binaryPath": command, "homePath": claude_home },
             },
         },
     })
@@ -109,7 +110,7 @@ fn create_thread(thread: &str) -> Value {
         "title": format!("Thread {thread}"),
         "createdBy": "user",
         "creationSource": "web",
-        "modelSelection": { "instanceId": INSTANCE, "model": "default" },
+        "modelSelection": { "instanceId": INSTANCE, "model": "claude-sonnet-4-6" },
         "runtimeMode": "full-access",
         "interactionMode": "default",
         "branch": null,
@@ -215,14 +216,14 @@ async fn script(address: &str, db: &Path) -> (Vec<Value>, BTreeMap<String, Vec<V
     send(
         &mut socket,
         "message 0 to t-sub",
-        message("t-sub", 0, "Survey the repository"),
+        message("t-sub", 0, "Survey the repository. SUBAGENT"),
     )
     .await;
     quiet(db, "t-sub", 1).await;
     send(
         &mut socket,
         "message 1 to t-sub",
-        message("t-sub", 1, "Survey it again"),
+        message("t-sub", 1, "Survey it again. SUBAGENT"),
     )
     .await;
     quiet(db, "t-sub", 2).await;
@@ -265,7 +266,7 @@ async fn script(address: &str, db: &Path) -> (Vec<Value>, BTreeMap<String, Vec<V
     send(
         &mut socket,
         "message 1 to t-wait",
-        message("t-wait", 1, "Survey once more"),
+        message("t-wait", 1, "Survey once more. SUBAGENT"),
     )
     .await;
     quiet(db, "t-wait", 2).await;
@@ -323,12 +324,40 @@ fn apart(db: &Path) -> Apart {
 
 /// The event log's rows renumbered by [`apart`].
 fn events_apart(rows: Vec<String>, apart: &Apart) -> Vec<String> {
+    let renumbered: BTreeMap<i64, i64> = apart
+        .sequences
+        .iter()
+        .filter_map(|(raw, sequence)| Some((*raw, (*sequence)?)))
+        .collect();
     rows.into_iter()
         .map(|row| {
             let mut row: Value = serde_json::from_str(&row).unwrap();
             let sequence = row["sequence"].as_i64().unwrap();
             row["sequence"] = json!(apart.sequences[&sequence]);
             row["stream_version"] = json!(apart.versions[&sequence]);
+            // A subagent's event that stores its prompt by reference names the event holding it.
+            if let Some(payload) = renumbered_prompt(&row["payload_json"], &renumbered) {
+                row["payload_json"] = json!(payload);
+            }
+            row.to_string()
+        })
+        .collect()
+}
+
+/// The command receipts with the sequence each names counted by [`apart`]: a refused command's
+/// is the log's last when it was refused, which a session's status may have been.
+fn receipts_apart(rows: Vec<String>, apart: &Apart) -> Vec<String> {
+    rows.into_iter()
+        .map(|row| {
+            let mut row: Value = serde_json::from_str(&row).unwrap();
+            if let Some(raw) = row["result_sequence"].as_i64() {
+                let counted = apart
+                    .sequences
+                    .range(..=raw)
+                    .filter_map(|(_, sequence)| *sequence)
+                    .next_back();
+                row["result_sequence"] = json!(counted);
+            }
             row.to_string()
         })
         .collect()
@@ -365,11 +394,13 @@ async fn differential() {
         std::fs::create_dir_all(root.join(thread)).unwrap();
     }
     let command = agent_command(&scratch, &node);
+    let claude_home = scratch.join("claude-home");
+    std::fs::create_dir_all(&claude_home).unwrap();
     let userdata = scratch.join("upstream/userdata");
     std::fs::create_dir_all(&userdata).unwrap();
     std::fs::write(
         userdata.join("settings.json"),
-        settings(&command).to_string(),
+        settings(&command, &claude_home).to_string(),
     )
     .unwrap();
     // Upstream runs its providers with only Node and the system tools on its path, as own mode's
@@ -445,10 +476,10 @@ async fn differential() {
                     .into_iter()
                     .filter(|row| !row.contains(r#""projection_name":"event-log-prune-mark""#))
                     .collect();
-                let mut rows = if table == "orchestration_events" {
-                    events_apart(rows, apart)
-                } else {
-                    rows
+                let mut rows = match table.as_str() {
+                    "orchestration_events" => events_apart(rows, apart),
+                    "orchestration_command_receipts" => receipts_apart(rows, apart),
+                    _ => rows,
                 };
                 rows.sort();
                 (table, rows)
