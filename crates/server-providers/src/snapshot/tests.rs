@@ -70,12 +70,12 @@ fn a_check_without_limits_keeps_the_ones_a_session_pushed_while_it_ran() {
         usage_label: Some(Some("Claude Max".into())),
         checked: true,
     };
-    let (checked, label) = after_check(&state, ready("fake", "fake", "t1"), Some(&before));
+    let (checked, label) = after_check(&state, ready("fake", "fake", "t1"), Some(&before), false);
     assert_eq!(checked["usageLimits"], pushed);
     assert_eq!(checked["auth"]["label"], "Claude Max");
     assert_eq!(label, Some(Some("Claude Max".into())));
     // Limits pushed before the check began go with a check that read none.
-    let (checked, label) = after_check(&state, ready("fake", "fake", "t1"), Some(&pushed));
+    let (checked, label) = after_check(&state, ready("fake", "fake", "t1"), Some(&pushed), false);
     assert!(checked.get("usageLimits").is_none());
     assert_eq!(label, None);
 }

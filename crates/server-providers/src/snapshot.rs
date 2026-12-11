@@ -39,6 +39,10 @@ pub trait Check: Send + Sync + 'static {
     /// A full check (`checkProvider`). `defer_failure` is true for a periodic check whose
     /// failure over a ready snapshot would be held back for a recheck.
     fn check(&self, defer_failure: bool) -> BoxFuture<'static, Value>;
+    /// Whether this status-only answer still represents the account whose limits are shown.
+    fn keeps_usage_after_check(&self, _checked: &Value) -> bool {
+        false
+    }
     /// Whether the driver reads usage limits on their own (`checkUsageLimits`).
     fn checks_usage(&self) -> bool {
         false
@@ -226,9 +230,10 @@ impl ManagedSnapshot {
                 return now;
             }
         }
+        let keep_usage = self.check.keeps_usage_after_check(&probed);
         let next = {
             let mut state = lock(&self.state);
-            let next = after_check(&state, probed, usage_before.as_ref());
+            let next = after_check(&state, probed, usage_before.as_ref(), keep_usage);
             state.usage_label = next.1;
             state.snapshot = next.0.clone();
             state.checked = true;
@@ -376,14 +381,16 @@ pub(crate) fn set_auth_text(snapshot: &mut Value, key: &str, value: Option<&str>
 
 /// The snapshot a check leaves, and the usage label that survives it.
 ///
-/// A check that found another account takes its own limits. One that found none keeps the ones a
-/// session pushed while it ran; otherwise a failed read keeps the last good one
+/// A check that found another account takes its own limits. A status-only answer for the same
+/// account keeps its limits, as does a check that found none while a session pushed new ones.
+/// A failed read keeps the last good one
 /// (`resolveUsageLimitsAfterProbe`). The label a usage report set survives only with the
 /// reading it came with.
 fn after_check(
     state: &State,
     mut probed: Value,
     usage_before: Option<&Value>,
+    keep_usage: bool,
 ) -> (Value, UsageLabel) {
     let current = &state.snapshot;
     let switched = differs(
@@ -395,7 +402,7 @@ fn after_check(
     let probed_limits = usage_limits::limits_of(&probed).cloned();
     let (limits, from_probe) = if switched {
         (probed_limits.clone(), true)
-    } else if probed_limits.is_none() && published.as_ref() != usage_before {
+    } else if probed_limits.is_none() && (keep_usage || published.as_ref() != usage_before) {
         (published.clone(), false)
     } else {
         let resolved =

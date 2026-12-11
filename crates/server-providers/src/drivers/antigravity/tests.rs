@@ -85,8 +85,12 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_settings(&json!({}))
+    }
+
+    fn with_settings(settings: &Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let host = crate::testing::host(dir.path(), &json!({}));
+        let host = crate::testing::host(dir.path(), settings);
         write_executable(&dir.path().join("bin/agy"), FAKE_AGY);
         let helper = dir.path().join("helper/browser");
         write_executable(&helper, FAKE_HELPER);
@@ -204,6 +208,7 @@ async fn an_instance_without_settings_runs_the_users_agy_and_lists_its_models_an
     std::fs::remove_file(&token).unwrap();
     let signed_out = snapshot.refresh().await;
     assert_eq!(signed_out["auth"]["status"], "unauthenticated");
+    assert!(signed_out.get("usageLimits").is_none());
     assert_eq!(
         signed_out["message"],
         "Run `agy acp --login` in a terminal, then refresh."
@@ -211,6 +216,40 @@ async fn an_instance_without_settings_runs_the_users_agy_and_lists_its_models_an
     // The models go with the next refresh, which finds no sign-in.
     instance.refresh_models().unwrap().await.unwrap();
     assert_eq!(snapshot.get()["models"], json!([]));
+    instance.close();
+    snapshot.close();
+}
+
+#[tokio::test]
+async fn periodic_status_checks_keep_the_signed_in_accounts_limits() {
+    let fixture = Fixture::with_settings(&json!({"providerHealthRefreshInterval": 250}));
+    let token = fixture
+        .home()
+        .join(".gemini/antigravity-cli/antigravity-oauth-token");
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    std::fs::write(
+        &token,
+        r#"{"token":{"refresh_token":"r"},"id_token_email":"fixture@example.invalid"}"#,
+    )
+    .unwrap();
+    fixture.host.background.report("fixture", 1, &json!({
+        "clientId": "fixture", "visible": true, "focused": true, "recentlyInteracted": false,
+        "scopes": [{"type": "provider-status"}],
+    })).unwrap();
+
+    let instance = fixture.instance(json!({ "setupMode": "existing" })).await;
+    let snapshot = instance.snapshot();
+    snapshot.start();
+    let loaded = until(snapshot, |current| {
+        current["usageLimits"]["windows"][0]["usedPercent"] == 50
+    })
+    .await;
+
+    let replacement = fixture.agy().with_extension("next");
+    write_executable(&replacement, &FAKE_AGY.replace("1.5.12", "1.5.13"));
+    std::fs::rename(&replacement, fixture.agy()).unwrap();
+    let checked = until(snapshot, |current| current["version"] == "1.5.13").await;
+    assert_eq!(checked["usageLimits"], loaded["usageLimits"]);
     instance.close();
     snapshot.close();
 }
