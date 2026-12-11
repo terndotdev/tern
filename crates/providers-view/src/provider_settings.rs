@@ -1313,11 +1313,24 @@ impl ProvidersView {
         let signed_in = matches!(account.line, AccountLine::SignedIn(_));
         let controls = h_flex()
             .gap_1p5()
-            .children(account.actions.iter().cloned().map(|action| {
-                let id =
-                    SharedString::from(format!("account-{}-{}", instance, action_key(&action)));
-                let button = match &action {
-                    AccountAction::CopyLink(_) => look::icon_button(id, Lucide::Copy, pt.copy_link),
+            .children(account.actions.iter().map(|action| {
+                let id = SharedString::from(format!("account-{}-{}", instance, action_key(action)));
+                let instance = instance.to_owned();
+                let act = cx.listener({
+                    let action = action.clone();
+                    move |this, _, window, cx| {
+                        this.act(service, instance.clone(), action.clone(), window, cx)
+                    }
+                });
+                let button = match action {
+                    AccountAction::CopyLink(_) => {
+                        return tern_ui::copy_feedback::CopyButton::with_action(
+                            id,
+                            pt.copy_link,
+                            act,
+                        )
+                        .into_any_element();
+                    }
                     AccountAction::OpenPage(_) => Button::new(id)
                         .outline()
                         .small()
@@ -1359,16 +1372,11 @@ impl ProvidersView {
                             pt.sign_in
                         }),
                 };
-                let instance = instance.to_owned();
-                let waits = !matches!(
-                    action,
-                    AccountAction::Cancel | AccountAction::CopyLink(_) | AccountAction::OpenDocs(_)
-                );
+                let waits = !matches!(action, AccountAction::Cancel | AccountAction::OpenDocs(_));
                 button
                     .disabled(busy && waits)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.act(service, instance.clone(), action.clone(), window, cx)
-                    }))
+                    .on_click(act)
+                    .into_any_element()
             }));
         let mut extra: Vec<AnyElement> = Vec::new();
         if let Some(AuthInteraction::Credentials { id, fields }) = &account.step {

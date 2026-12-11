@@ -635,8 +635,12 @@ impl DockerPanel {
             .context_menu(move |menu, _, cx| {
                 let t = crate::text::t(cx);
                 let copy = |text: String| {
-                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        tern_ui::copy_feedback::copy_from_menu(
+                            ClipboardItem::new_string(text.clone()),
+                            window,
+                            cx,
+                        );
                     }
                 };
                 let menu = menu

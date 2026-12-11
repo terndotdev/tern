@@ -894,15 +894,11 @@ pub(super) fn render_row(
             };
             let theme = cx.theme();
             let copy = (!*streaming && !text.is_empty()).then(|| {
-                let copied = text.clone();
-                look::icon_button(
+                tern_ui::copy_feedback::CopyButton::new(
                     SharedString::from(format!("copy-{id}")),
-                    Lucide::Copy,
                     t(cx).copy_tooltip,
+                    text.clone(),
                 )
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))
-                })
             });
             // The actions and the time show while the pointer is on the
             // message, as upstream's do. They keep their room, so the row's

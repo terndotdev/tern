@@ -505,6 +505,7 @@ impl FilesPanel {
                 t.refresh_files
             },
         )
+        .loading(pending)
         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
         let expand = tree.filter(|tree| tree.has_folders()).map(|tree| {
             let all = tree.showing_all();
@@ -992,8 +993,12 @@ fn row_menu(
         }
     };
     let copy = |text: String| {
-        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            tern_ui::copy_feedback::copy_from_menu(
+                ClipboardItem::new_string(text.clone()),
+                window,
+                cx,
+            );
         }
     };
     let here = on_this_mac.then(|| absolute.clone());

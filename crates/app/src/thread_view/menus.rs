@@ -142,8 +142,12 @@ fn message_menu(
 ) -> PopupMenu {
     let t = t(cx);
     let copy = |label: &'static str, text: String| {
-        PopupMenuItem::new(label).on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            tern_ui::copy_feedback::copy_from_menu(
+                ClipboardItem::new_string(text.clone()),
+                window,
+                cx,
+            );
         })
     };
     let mut menu = menu;
@@ -213,14 +217,24 @@ pub(super) fn command_menu(
     let input = input.to_string();
     let output = output.map(SharedString::to_string);
     menu.item(
-        PopupMenuItem::new(t.copy_command).on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(input.clone()))
+        PopupMenuItem::new(t.copy_command).on_click(move |_, window, cx| {
+            tern_ui::copy_feedback::copy_from_menu(
+                ClipboardItem::new_string(input.clone()),
+                window,
+                cx,
+            );
         }),
     )
     .when_some(output, |menu, output| {
-        menu.item(PopupMenuItem::new(t.copy_output).on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(output.clone()))
-        }))
+        menu.item(
+            PopupMenuItem::new(t.copy_output).on_click(move |_, window, cx| {
+                tern_ui::copy_feedback::copy_from_menu(
+                    ClipboardItem::new_string(output.clone()),
+                    window,
+                    cx,
+                );
+            }),
+        )
     })
 }
 

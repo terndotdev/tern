@@ -16,6 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::text::t;
+use tern_ui::copy_feedback::CopyButton;
 use tern_ui::look::{self, Lucide};
 
 /// The name the conversation's code blocks parse under.
@@ -139,16 +140,11 @@ pub fn render(
                     }),
                 )
                 .children(run)
-                .child(
-                    look::icon_button(
-                        SharedString::from(format!("{id}-copy")),
-                        Lucide::Copy,
-                        strings.copy_code_tooltip,
-                    )
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()))
-                    }),
-                ),
+                .child(CopyButton::new(
+                    SharedString::from(format!("{id}-copy")),
+                    strings.copy_code_tooltip,
+                    code,
+                )),
         );
 
     let mut style = StyleRefinement::default()

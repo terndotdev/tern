@@ -254,12 +254,12 @@ impl Render for McpSignInDialog {
                                     .on_click(move |_, _, cx| cx.open_url(&open)),
                             )
                             .child(
-                                Button::new("mcp-copy-sign-in-link")
-                                    .ghost()
-                                    .small()
-                                    .icon(Lucide::Copy)
-                                    .label(t.mcp_copy_sign_in_link)
-                                    .on_click(move |_, _, cx| menus::copy_text(&copy, cx)),
+                                tern_ui::copy_feedback::CopyButton::new(
+                                    "mcp-copy-sign-in-link",
+                                    t.mcp_copy_sign_in_link,
+                                    copy,
+                                )
+                                .labeled(),
                             ),
                     )
                     .child(
