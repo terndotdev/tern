@@ -143,8 +143,8 @@ pub struct ThreadEvent {
     pub change: ThreadChange,
 }
 
-/// What an event changed. The payload is always the whole entity, never a
-/// delta, so applying one means replacing the entity with the same id.
+/// What an event changed. Applying one replaces the entity with the same id,
+/// keeping fields the event leaves out as documented below.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThreadChange {
     /// `run.created` and `run.updated`.
@@ -167,7 +167,11 @@ pub enum ThreadChange {
     /// `provider-thread.updated`.
     ProviderThread(ProviderThread),
     /// `provider-turn.updated`.
-    ProviderTurn(ProviderTurn),
+    ProviderTurn {
+        turn: ProviderTurn,
+        /// An omitted report leaves the turn's usage in place. Explicit `null` clears it.
+        usage_omitted: bool,
+    },
     /// `subagent.updated`.
     Subagent(Box<Subagent>),
     /// `checkpoint-scope.created`.
@@ -211,7 +215,10 @@ impl<'de> Deserialize<'de> for ThreadEvent {
                 ThreadChange::ProviderSessionDetached(entity(raw.payload)?)
             }
             "provider-thread.updated" => ThreadChange::ProviderThread(entity(raw.payload)?),
-            "provider-turn.updated" => ThreadChange::ProviderTurn(entity(raw.payload)?),
+            "provider-turn.updated" => ThreadChange::ProviderTurn {
+                usage_omitted: raw.payload.get("tokenUsage").is_none(),
+                turn: entity(raw.payload)?,
+            },
             "subagent.updated" => ThreadChange::Subagent(entity(raw.payload)?),
             "checkpoint-scope.created" => ThreadChange::CheckpointScope(entity(raw.payload)?),
             "checkpoint.captured" => ThreadChange::Checkpoint(entity(raw.payload)?),
