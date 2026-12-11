@@ -2,7 +2,12 @@
 //! colors that are not theme colors. `docs/ui.md` says which color is for
 //! what. This is the only place in the app that writes a color literal.
 
-use gpui_kit::component::{Theme, ThemeRegistry};
+pub mod custom;
+
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry};
+use std::rc::Rc;
+
+use custom::Palette;
 use gpui_kit::*;
 
 /// The themes, as gpui-component theme JSON.
@@ -28,6 +33,41 @@ pub fn install(cx: &mut App) {
     let theme = Theme::global_mut(cx);
     theme.light_theme = light;
     theme.dark_theme = dark;
+}
+
+#[derive(Default)]
+struct Extras(Option<Rc<Palette>>);
+
+impl Global for Extras {}
+
+/// Installs the resolved pair before reloading the current appearance. Keep
+/// previews out of the theme registry so they cannot outlive the editor.
+pub fn apply_palettes(
+    light: Option<(&str, &Palette)>,
+    dark: Option<(&str, &Palette)>,
+    mode: ThemeMode,
+    cx: &mut App,
+) {
+    install(cx);
+    if let Some((name, palette)) = light {
+        Theme::global_mut(cx).light_theme = palette.config(ThemeMode::Light, name);
+    }
+    if let Some((name, palette)) = dark {
+        Theme::global_mut(cx).dark_theme = palette.config(ThemeMode::Dark, name);
+    }
+    let current = if mode.is_dark() { dark } else { light };
+    cx.set_global(Extras(current.map(|(_, palette)| Rc::new(palette.clone()))));
+    Theme::change(mode, None, cx);
+}
+
+pub(crate) fn has_custom_overlay(cx: &App) -> bool {
+    cx.try_global::<Extras>()
+        .and_then(|extras| extras.0.as_ref())
+        .is_some_and(|palette| palette.has("overlay"))
+}
+
+fn extra(cx: &App, group: &str, key: &str) -> Option<custom::Color> {
+    cx.try_global::<Extras>()?.0.as_ref()?.extra(group, key)
 }
 
 /// The mark of Claude, in Anthropic's orange, which no theme color stands
@@ -99,14 +139,17 @@ pub fn media() -> Media {
 /// past `accent`, so a user turn stands off the page. gpui-component has no
 /// theme color for it, so each theme in `tern.json` keeps it under
 /// `surfaces`.
-pub fn message_surface(dark: bool) -> Hsla {
+pub fn message_surface(cx: &App) -> Hsla {
+    if let Some(color) = extra(cx, "surfaces", "message") {
+        return color.to_hsla();
+    }
     static SURFACES: std::sync::LazyLock<[Hsla; 2]> = std::sync::LazyLock::new(|| {
         [
             read_surface(LIGHT, "message"),
             read_surface(DARK, "message"),
         ]
     });
-    SURFACES[usize::from(dark)]
+    SURFACES[usize::from(cx.theme().is_dark())]
 }
 
 /// The marks find leaves in the conversation, T3 Code's
@@ -120,7 +163,7 @@ pub struct FindMatch {
     pub active_text: Hsla,
 }
 
-pub fn find_match(dark: bool) -> FindMatch {
+pub fn find_match(cx: &App) -> FindMatch {
     static MATCHES: std::sync::LazyLock<[FindMatch; 2]> = std::sync::LazyLock::new(|| {
         [LIGHT, DARK].map(|theme| FindMatch {
             fill: read_surface(theme, "find_match"),
@@ -129,7 +172,14 @@ pub fn find_match(dark: bool) -> FindMatch {
             active_text: read_surface(theme, "find_match_active_text"),
         })
     });
-    MATCHES[usize::from(dark)]
+    let base = MATCHES[usize::from(cx.theme().is_dark())];
+    let color = |key, base| extra(cx, "surfaces", key).map_or(base, custom::Color::to_hsla);
+    FindMatch {
+        fill: color("find_match", base.fill),
+        text: color("find_match_text", base.text),
+        active_fill: color("find_match_active", base.active_fill),
+        active_text: color("find_match_active_text", base.active_text),
+    }
 }
 
 fn read_surface(theme: &str, name: &str) -> Hsla {
@@ -143,22 +193,28 @@ fn read_surface(theme: &str, name: &str) -> Hsla {
 }
 
 /// The object of `theme` in `tern.json`, or null.
-fn theme_entry(theme: &str) -> serde_json::Value {
-    let json: serde_json::Value = serde_json::from_str(THEMES).unwrap_or_default();
-    json["themes"]
+fn theme_entry(theme: &str) -> &'static serde_json::Value {
+    static THEMES_JSON: std::sync::LazyLock<serde_json::Value> =
+        std::sync::LazyLock::new(|| serde_json::from_str(THEMES).expect("built-in themes parse"));
+    THEMES_JSON["themes"]
         .as_array()
         .and_then(|themes| themes.iter().find(|entry| entry["name"] == theme))
-        .cloned()
-        .unwrap_or_default()
+        .expect("built-in appearance is present")
 }
 
 /// The 16 standard terminal colors of the light or dark theme, from the
 /// `terminal` object of each theme in `tern.json`, in the order black, red,
 /// green, yellow, blue, magenta, cyan, white, then the bright ones.
-pub fn terminal_ansi(dark: bool) -> Ansi {
+pub fn terminal_ansi(cx: &App) -> Ansi {
     static PALETTES: std::sync::LazyLock<[Ansi; 2]> =
         std::sync::LazyLock::new(|| [read_ansi(LIGHT), read_ansi(DARK)]);
-    PALETTES[usize::from(dark)]
+    let mut colors = PALETTES[usize::from(cx.theme().is_dark())];
+    for (channel, name) in colors.iter_mut().zip(ANSI_NAMES) {
+        if let Some(color) = extra(cx, "terminal", name) {
+            *channel = color.rgb();
+        }
+    }
+    colors
 }
 
 /// The 16 standard terminal colors, as RGB.

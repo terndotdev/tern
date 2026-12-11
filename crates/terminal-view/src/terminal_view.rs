@@ -69,7 +69,7 @@ pub fn init(cx: &mut App) {
 pub fn palette(cx: &App) -> Palette {
     let theme = cx.theme();
     Palette {
-        ansi: tern_ui::theme::terminal_ansi(theme.is_dark()),
+        ansi: tern_ui::theme::terminal_ansi(cx),
         foreground: to_rgb(theme.foreground),
         background: to_rgb(theme.background),
         cursor: to_rgb(theme.caret),
