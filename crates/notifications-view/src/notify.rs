@@ -91,7 +91,11 @@ pub fn show(
                 cx.spawn(async move |cx| {
                     let allowed = answer.await.unwrap_or(false);
                     cx.update(|cx| {
-                        if !allowed {
+                        // The user came back to tern while macOS asked, so
+                        // the notification shows no banner (see
+                        // `user_notifications`) and the user sees for
+                        // themselves.
+                        if !allowed || app_in_front(cx) {
                             forget(|counted| counted == key, cx);
                         }
                         refresh_permission(cx);
