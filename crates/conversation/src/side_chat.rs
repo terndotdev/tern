@@ -145,9 +145,11 @@ impl<M> SideChats<M> {
         self.starting.is_some()
     }
 
-    /// Gives up on the side chat on its way, as when its fork failed.
-    pub fn cancel_start(&mut self) {
-        self.starting = None;
+    /// Gives up on the side chat on its way, as when its fork failed, and
+    /// gives back the message it was to take, to put back where it was
+    /// typed.
+    pub fn cancel_start(&mut self) -> Option<M> {
+        self.starting.take()?.message
     }
 
     /// The side chat on its way, once `threads`, the shell's, list it. It
@@ -344,11 +346,22 @@ mod tests {
     }
 
     #[test]
+    fn giving_up_on_a_side_chat_gives_its_message_back() {
+        let mut chats = SideChats::default();
+        chats.begin(id("a"), id("s"), Some("why?"));
+        assert_eq!(chats.cancel_start(), Some("why?"));
+        assert!(!chats.is_starting());
+        // Listed late, it no longer opens.
+        assert_eq!(chats.take_started(&[main("a"), side("s", "a")]), None);
+        assert_eq!(chats.cancel_start(), None);
+    }
+
+    #[test]
     fn a_second_side_chat_waits_for_the_first() {
         let mut chats = SideChats::<()>::default();
         assert!(chats.begin(id("a"), id("s1"), None));
         assert!(!chats.begin(id("a"), id("s2"), None));
-        chats.cancel_start();
+        assert_eq!(chats.cancel_start(), None);
         assert!(chats.begin(id("a"), id("s2"), None));
     }
 

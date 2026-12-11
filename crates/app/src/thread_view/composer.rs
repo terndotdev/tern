@@ -193,14 +193,91 @@ impl ThreadView {
             cx.notify();
             return;
         };
+        let Some(place) = self.place.clone() else {
+            return;
+        };
+        // What the composer held, to give back should the side chat not
+        // start or its first message not go.
+        let items = self.attachments.items().to_vec();
         let (text, outgoing) = self.attachments.outgoing(&question);
         let message = (!text.trim().is_empty() || !outgoing.is_empty()).then_some((text, outgoing));
+        let typed = self.composer.read(cx).value().to_string();
+        let draft = SideChatDraft {
+            place,
+            typed,
+            question,
+            items,
+            message,
+        };
         self.composer_history = None;
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         self.command_error = None;
         self.attach_error = None;
-        cx.emit(ThreadViewEvent::SideChat(parent, message));
+        cx.emit(ThreadViewEvent::SideChat(parent, draft));
+        cx.notify();
+    }
+
+    /// Gives a `/side` question whose side chat did not start back to the
+    /// composer it was typed in, and says why.
+    pub fn side_chat_failed(
+        &mut self,
+        draft: SideChatDraft,
+        reason: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.command_error = Some(reason.into());
+        let SideChatDraft {
+            place,
+            typed,
+            items,
+            ..
+        } = draft;
+        self.give_back(
+            place,
+            drafts::Draft {
+                text: typed,
+                attachments: items,
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Sends a `/side` question as the first message of its side chat,
+    /// `thread`, as any message goes: it shows at once, and one the server
+    /// refuses comes back to the side chat's composer.
+    pub fn send_side_chat_question(
+        &mut self,
+        thread: ThreadId,
+        draft: SideChatDraft,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((text, outgoing)) = draft.message else {
+            return;
+        };
+        let mode = DispatchMode::Auto;
+        let Some(command) =
+            command::send_message(thread.clone(), &text, !outgoing.is_empty(), mode)
+        else {
+            return;
+        };
+        let Command::MessageDispatch { message_id, .. } = &command else {
+            unreachable!("a message goes as a message dispatch");
+        };
+        let chips = outgoing.iter().map(|sent| sent.chip.clone()).collect();
+        self.show_sent_at(
+            Place::Thread(thread.clone()),
+            thread,
+            message_id.clone(),
+            text,
+            draft.question,
+            draft.items,
+            chips,
+            sending::intent(mode),
+            cx,
+        );
+        cx.emit(ThreadViewEvent::Send(command, outgoing, Vec::new()));
         cx.notify();
     }
 
@@ -905,3 +982,6 @@ fn format_share(percent: f64) -> String {
     let shown = format!("{percent:.1}");
     format!("{}%", shown.strip_suffix(".0").unwrap_or(&shown))
 }
+
+#[cfg(test)]
+mod side_chat_tests;

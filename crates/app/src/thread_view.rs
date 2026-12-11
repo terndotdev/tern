@@ -523,6 +523,23 @@ enum Place {
     New(SharedString),
 }
 
+/// A `/side` question on its way to a new side chat, with what the composer
+/// held, to give back should it not get there.
+#[derive(Clone)]
+pub struct SideChatDraft {
+    /// Where it was typed.
+    place: Place,
+    /// The whole message, `/side` included.
+    typed: String,
+    /// What followed `/side`, as typed.
+    question: String,
+    /// The attachments the composer held.
+    items: Vec<Staged<attach::Preview>>,
+    /// The text and attachments that go, or `None` for `/side` alone, which
+    /// opens the side chat empty.
+    message: Option<(String, Vec<Outgoing>)>,
+}
+
 /// What the view asks of the workspace.
 pub enum ThreadViewEvent {
     /// A command for the backend to send.
@@ -554,9 +571,8 @@ pub enum ThreadViewEvent {
     /// A new thread to fork from a thread at the end of a run.
     Fork(ThreadId, RunId),
     /// A side chat to start beside the thread, with the question `/side`
-    /// asked and its attachments, to send it first. `/side` alone opens it
-    /// empty.
-    SideChat(ThreadId, Option<(String, Vec<Outgoing>)>),
+    /// asked, to send it first.
+    SideChat(ThreadId, SideChatDraft),
     /// A code block's shell command to run in a terminal of the thread on
     /// screen.
     RunInTerminal(String),

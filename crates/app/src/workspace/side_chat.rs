@@ -16,42 +16,43 @@ const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 impl Workspace {
     /// Forks `parent` into a new side chat, which opens beside it once the
-    /// shell lists it and then takes `message`, what `/side` asked.
+    /// shell lists it and then takes `draft`'s question. A side chat that
+    /// does not start gives `draft` back to the composer it came from.
     pub(super) fn start_side_chat(
         &mut self,
         parent: ThreadId,
-        message: Option<(String, Vec<Outgoing>)>,
+        draft: SideChatDraft,
         cx: &mut Context<Self>,
     ) {
         let t = conversation_t(cx);
-        let Some(backend) = self.backend().cloned() else {
-            self.thread_view.update(cx, |view, cx| {
-                view.command_failed(t.side_chat_not_started.to_owned(), cx)
-            });
-            return;
+        let refused = match self.backend() {
+            None => Some(t.side_chat_not_started),
+            Some(_) if self.side_chats.is_starting() => Some(t.side_chat_already_starting),
+            Some(_) => None,
         };
-        let (side, fork) = side_chat::fork(parent.clone());
-        if !self.side_chats.begin(parent, side.clone(), message) {
+        if let Some(reason) = refused {
             self.thread_view.update(cx, |view, cx| {
-                view.command_failed(t.side_chat_already_starting.to_owned(), cx)
+                view.side_chat_failed(draft, reason.to_owned(), cx)
             });
             return;
         }
-        backend.dispatch(fork);
+        let (side, fork) = side_chat::fork(parent.clone());
+        self.side_chats.begin(parent, side.clone(), Some(draft));
+        if let Some(backend) = self.backend() {
+            backend.dispatch(fork);
+        }
         self._side_chat_wait = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(START_TIMEOUT).await;
             let _ = this.update(cx, |this, cx| {
                 if !this.side_chats.is_starting() {
                     return;
                 }
-                this.side_chats.cancel_start();
                 // An empty one the server made late is of no use.
                 if let Some(backend) = this.backend() {
                     backend.dispatch(command::delete_thread_if_unused(side));
                 }
                 let reason = conversation_t(cx).side_chat_not_started.to_owned();
-                this.thread_view
-                    .update(cx, |view, cx| view.command_failed(reason, cx));
+                this.side_chat_refused(reason, cx);
             });
         }));
     }
@@ -66,11 +67,17 @@ impl Workspace {
         }
     }
 
-    /// Gives up on the side chat on its way, whose fork the server refused.
-    pub(super) fn side_chat_failed(&mut self) {
-        if self.side_chats.is_starting() {
-            self.side_chats.cancel_start();
-            self._side_chat_wait = None;
+    /// Gives up on the side chat on its way, whose fork the server refused
+    /// for `reason`, and gives its question back to the composer it came
+    /// from.
+    pub(super) fn side_chat_refused(&mut self, reason: String, cx: &mut Context<Self>) {
+        if !self.side_chats.is_starting() {
+            return;
+        }
+        self._side_chat_wait = None;
+        if let Some(draft) = self.side_chats.cancel_start() {
+            self.thread_view
+                .update(cx, |view, cx| view.side_chat_failed(draft, reason, cx));
         }
     }
 
@@ -81,20 +88,17 @@ impl Workspace {
         let shell = active_shell(&self.servers);
         if let Some((started, replaced)) = self.side_chats.take_started(&shell.threads) {
             self._side_chat_wait = None;
-            if let Some(backend) = active_backend(&self.servers) {
-                if let Closed::DeleteIfUnused(old) = replaced {
-                    backend.dispatch(command::delete_thread_if_unused(old));
-                }
-                if let Some((text, outgoing)) = started.message
-                    && let Some(message) = tern_composer::command::send_message(
-                        started.side.clone(),
-                        &text,
-                        !outgoing.is_empty(),
-                        tern_composer::dispatch::DispatchMode::Auto,
-                    )
-                {
-                    backend.dispatch_with(message, outgoing);
-                }
+            if let (Closed::DeleteIfUnused(old), Some(backend)) =
+                (replaced, active_backend(&self.servers))
+            {
+                backend.dispatch(command::delete_thread_if_unused(old));
+            }
+            // The question goes as the side chat's own message, so one the
+            // server refuses comes back to the side chat's composer.
+            if let Some(draft) = started.message {
+                let side = started.side.clone();
+                self.side_view
+                    .update(cx, |view, cx| view.send_side_chat_question(side, draft, cx));
             }
             // The side chat shows at once, as upstream's tab does.
             if self.selected.as_ref() == Some(&started.parent) {

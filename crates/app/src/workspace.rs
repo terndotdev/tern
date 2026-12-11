@@ -55,7 +55,9 @@ use tern_sidebar::{ShellSidebar as _, archive, pin_order, search, snooze};
 use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
-use crate::thread_view::{CommandCatalog, ComposerParts, ThreadView, ThreadViewEvent};
+use crate::thread_view::{
+    CommandCatalog, ComposerParts, SideChatDraft, ThreadView, ThreadViewEvent,
+};
 use crate::{
     AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread, NextThread,
     OpenPullRequestInNewThread, PreviousThread, RegenerateTitle, StashChanges, SteerQueued,
@@ -371,7 +373,7 @@ pub struct Workspace {
     _side_view_events: Subscription,
     /// The side chat open beside each thread, and the one on its way, with
     /// the message to send it first.
-    side_chats: tern_conversation::side_chat::SideChats<(String, Vec<Outgoing>)>,
+    side_chats: tern_conversation::side_chat::SideChats<SideChatDraft>,
     /// Gives up on a side chat the shell does not list in time.
     _side_chat_wait: Option<Task<()>>,
     /// Keeps the Changes tab on the thread's turns as they end.
