@@ -603,6 +603,31 @@ fn plan(input: LaunchEditorInput, host: &Host) -> Result<Launch, LaunchError> {
     })
 }
 
+/// How long a launch that is waited for, `open -R`, may take before it is
+/// stopped and reported as failed, so a stalled Finder does not hold the
+/// request and its worker for good.
+const WAITED_LAUNCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Waits for `child` up to `timeout`; when it runs longer, stops and reaps
+/// it and answers `None`.
+fn wait_bounded(
+    child: &mut std::process::Child,
+    timeout: std::time::Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// Starts `launch`, detached unless it must be waited for
 /// (`launchEditorProcess`).
 fn run(launch: &Launch, host: &Host) -> Result<(), LaunchError> {
@@ -642,9 +667,16 @@ fn run(launch: &Launch, host: &Host) -> Result<(), LaunchError> {
         command.process_group(0);
     }
     if launch.wait {
-        let status = command
-            .status()
-            .map_err(|error| failed(error.to_string()))?;
+        let mut child = command.spawn().map_err(|error| failed(error.to_string()))?;
+        let status = wait_bounded(&mut child, WAITED_LAUNCH_TIMEOUT)
+            .map_err(|error| failed(error.to_string()))?
+            .ok_or_else(|| {
+                failed(format!(
+                    "{} did not finish within {} seconds",
+                    launch.command,
+                    WAITED_LAUNCH_TIMEOUT.as_secs()
+                ))
+            })?;
         if !status.success() {
             let code = status
                 .code()
@@ -665,6 +697,22 @@ fn run(launch: &Launch, host: &Host) -> Result<(), LaunchError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_waited_launch_that_stalls_is_stopped_at_the_timeout() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let started = std::time::Instant::now();
+        let status = wait_bounded(&mut child, std::time::Duration::from_millis(100)).unwrap();
+        assert_eq!(status, None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // Reaped: nothing is left to wait for.
+        assert!(child.try_wait().unwrap().is_some());
+
+        let mut child = Command::new("true").spawn().unwrap();
+        let status = wait_bounded(&mut child, std::time::Duration::from_secs(5)).unwrap();
+        assert!(status.is_some_and(|status| status.success()));
+    }
 
     fn host(os: Os, path: &Path) -> Host {
         Host {
