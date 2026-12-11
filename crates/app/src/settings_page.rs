@@ -957,6 +957,29 @@ impl SettingsPage {
         cx.notify();
     }
 
+    fn search_on_slash(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_search_slash(event)
+            || self.is_recording()
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+            || window.has_active_prompt()
+            // GPUI inputs (including textareas and editors) share the Input context.
+            || window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("Input") || context.contains("PopupMenu"))
+        {
+            return;
+        }
+        cx.stop_propagation();
+        self.focus_search(window, cx);
+    }
+
     fn dismiss_theme_editor(&self, cx: &mut App) -> bool {
         self.themes.update(cx, |view, cx| view.dismiss(cx))
     }
@@ -1523,6 +1546,7 @@ impl Render for SettingsPage {
         h_flex()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::search_on_slash))
             .on_action(cx.listener(Self::escape))
             .size_full()
             .min_h_0()
@@ -1929,4 +1953,74 @@ fn picker<T: Copy + PartialEq + 'static>(
             })
         })
         .into_any_element()
+}
+
+fn is_search_slash(event: &KeyDownEvent) -> bool {
+    let key = &event.keystroke;
+    let modifiers = key.modifiers;
+    // Some layouts type '/' with Shift. Look at the typed character, which
+    // is also absent on keys the platform is still composing.
+    !event.is_held
+        && key.key_char.as_deref() == Some("/")
+        && !modifiers.control
+        && !modifiers.alt
+        && !modifiers.platform
+        && !modifiers.function
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KeyDownEvent, Keystroke, Modifiers, is_search_slash};
+
+    #[test]
+    fn settings_search_uses_the_typed_slash() {
+        let mut event = KeyDownEvent {
+            keystroke: Keystroke {
+                key: "/".into(),
+                key_char: Some("/".into()),
+                modifiers: Modifiers::none(),
+            },
+            is_held: false,
+            prefer_character_input: false,
+        };
+        assert!(is_search_slash(&event));
+
+        event.keystroke.key = "7".into();
+        event.keystroke.modifiers.shift = true;
+        assert!(is_search_slash(&event));
+
+        event.keystroke.key = "/".into();
+        event.keystroke.key_char = Some("?".into());
+        assert!(!is_search_slash(&event));
+
+        event.keystroke.modifiers = Modifiers::none();
+        event.keystroke.key_char = None;
+        assert!(!is_search_slash(&event));
+    }
+
+    #[test]
+    fn settings_search_leaves_modifier_shortcuts_and_held_keys_alone() {
+        let mut event = KeyDownEvent {
+            keystroke: Keystroke {
+                key: "/".into(),
+                key_char: Some("/".into()),
+                modifiers: Modifiers::none(),
+            },
+            is_held: false,
+            prefer_character_input: false,
+        };
+        for modifiers in [
+            Modifiers::control(),
+            Modifiers::alt(),
+            Modifiers::command(),
+            Modifiers::function(),
+        ] {
+            event.keystroke.modifiers = modifiers;
+            assert!(!is_search_slash(&event));
+        }
+
+        event.keystroke.modifiers = Modifiers::none();
+        event.is_held = true;
+        assert!(!is_search_slash(&event));
+    }
 }
