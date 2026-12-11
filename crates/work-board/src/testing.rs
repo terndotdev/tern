@@ -1,12 +1,11 @@
-//! Fake threads and a queue for the board's example, and for a debug build
+//! Fake threads and issues for the board's example, and for a debug build
 //! run with `TERN_FAKE_WORK_BOARD` set, which shows them in place of the
 //! server's. Behind the `testing` feature, or in a debug build.
 
 use jiff::{Timestamp, ToSpan as _};
 use serde_json::{Value, json};
 use tern_protocol::shell::ThreadShell;
-
-use crate::queue::{Item, Queue};
+use tern_protocol::work_board::WorkBoardIssues;
 
 /// The project the fake threads belong to.
 pub const PROJECT: &str = "tern";
@@ -74,6 +73,7 @@ pub fn threads(now: Timestamp) -> Vec<ThreadShell> {
                     "status": "failed",
                     "lastError": "You've hit your usage limit.",
                     "lastErrorClass": "usage_limit",
+                    "branch": "feat/185-mcp-settings",
                 }),
             ),
         ),
@@ -110,53 +110,56 @@ pub fn threads(now: Timestamp) -> Vec<ThreadShell> {
     ]
 }
 
-/// A queue with two slots and a dozen items, so places reach two digits.
-pub fn queue() -> Queue {
-    let item = |title: &str, kind: Option<&str>, note: Option<&str>, slot: Option<&str>| Item {
-        title: title.into(),
-        kind: kind.map(Into::into),
-        note: note.map(Into::into),
-        slot: slot.map(Into::into),
+/// The open issues of [`PROJECT`]'s repository, in three groups, some
+/// matched to [`threads`]: by a pull request, by a title, by a branch.
+pub fn issues() -> WorkBoardIssues {
+    let issue = |number: u64, title: &str, milestone: Option<(u64, &str)>, extra: Value| {
+        let mut base = json!({
+            "number": number,
+            "title": title,
+            "url": format!("https://github.com/example/tern/issues/{number}"),
+            "milestone": milestone.map(|(number, title)| json!({
+                "number": number, "title": title,
+                "dueOn": (number == 1).then_some("2026-12-12T00:00:00Z"),
+            })),
+        });
+        if let (Value::Object(base), Value::Object(extra)) = (&mut base, extra) {
+            base.extend(extra);
+        }
+        base
     };
-    Queue::Items(vec![
-        item(
-            "MCP servers and skills settings",
-            Some("ui"),
-            Some("After the work board merges"),
-            Some("Next"),
-        ),
-        item(
-            "Port orchestration's read path",
-            Some("server"),
-            None,
-            Some("Next"),
-        ),
-        item(
-            "Scheduled tasks run on time after sleep",
-            Some("bug"),
-            Some("Seen on a MacBook that slept overnight"),
-            Some("Later"),
-        ),
-        item("Web client spike", None, None, Some("Later")),
-        item("Preview panel", Some("ui"), None, Some("Later")),
-        item(
-            "Notification permission and Dock badge",
-            Some("ui"),
-            None,
-            Some("Later"),
-        ),
-        item(
-            "Settings tabs as a sidebar",
-            Some("ui"),
-            None,
-            Some("Later"),
-        ),
-        item("Theme tab", Some("ui"), None, Some("Later")),
-        item("MCP connections tab", Some("ui"), None, Some("Later")),
-        item("Restore after a crash", Some("server"), None, Some("Later")),
-        item("Git and review", Some("server"), None, Some("Later")),
-        item("Issue auth tokens", Some("server"), None, Some("Later")),
-    ])
+    let release = Some((1, "1.20261212.0"));
+    let next = Some((2, "1.20261219.0"));
+    serde_json::from_value(json!({
+        "repository": "example/tern",
+        "url": "https://github.com/example/tern",
+        "viewer": "me",
+        "issues": [
+            issue(180, "Show the work board in the sidebar", release, json!({
+                "labels": [{"name": "app", "color": "1d76db"}, {"name": "feat", "color": "0e8a16"}],
+                "assignees": ["me"],
+                "pullRequests": [{"number": 203, "url": "https://github.com/example/tern/pull/203", "state": "open"}],
+            })),
+            issue(181, "Serve settings in own mode", release, json!({
+                "labels": [{"name": "server", "color": "5319e7"}],
+                "assignees": ["me"],
+                "pullRequests": [{"number": 198, "url": "https://github.com/example/tern/pull/198", "state": "open"}],
+            })),
+            issue(185, "MCP servers and skills settings", release, json!({
+                "labels": [{"name": "app", "color": "1d76db"}, {"name": "feat", "color": "0e8a16"}, {"name": "ui", "color": "fbca04"}],
+            })),
+            issue(190, "Scheduled tasks run on time after sleep", next, json!({
+                "labels": [{"name": "bug", "color": "d73a4a"}],
+                "assignees": ["someone"],
+            })),
+            issue(192, "Port orchestration's read path", next, json!({
+                "labels": [{"name": "server", "color": "5319e7"}],
+                "pullRequests": [{"number": 210, "url": "https://github.com/example/tern/pull/210", "state": "open"}],
+            })),
+            issue(170, "Web client spike", None, json!({})),
+        ],
+    }))
+    .expect("fake issues read as the server's")
 }
 
 /// A pull request link in `state` (`open`, `merged` or `closed`), its checks

@@ -1,8 +1,8 @@
 # Work board
 
-The work board sits at the top of the sidebar's list, under the search, and scrolls with the list. It hides while the sidebar searches. It shows at a glance where the threads of the project on screen stand, then the queue of work to come. Upstream has no such board; it is tern's own, for running development as one coordinating thread that starts feature threads.
+The work board sits at the top of the sidebar's list, under the search, and scrolls with the list. It hides while the sidebar searches. It shows at a glance where the threads of the project on screen stand, then the open GitHub issues of the project's repository, each with the thread working on it. Upstream has no such board; it is tern's own, for running development as one coordinating thread that starts feature threads, with GitHub's issues and pull requests as the plan instead of a file kept by hand.
 
-The project on screen is the open thread's, else the project a new thread would start in, else the first project. The board folds to its heading with a click, and stays folded or open across launches (`workBoardOpen` in `settings.json`). With no thread to list and no queue it does not show.
+The project on screen is the open thread's, else the project a new thread would start in, else the first project. The board folds to its heading with a click, and stays folded or open across launches (`workBoardOpen` in `settings.json`). With no thread to list and no issue to show it does not show.
 
 ## Threads
 
@@ -23,33 +23,70 @@ The pull request is the one the Pull Request tab shows (`tern_git::pull_request:
 
 Resting the pointer on a row opens the thread's hover card, the one its sidebar row shows, with the whole title, and under it a section with its state and its pull request's number and checks.
 
-A debug build run with `TERN_FAKE_WORK_BOARD` set lists made-up threads in every state in place of the server's.
+### Controls
 
-## The queue file
+Resting the pointer on a row also shows its buttons at the row's end:
 
-The coordinator writes the queue to `~/Library/Application Support/tern/queue.json`, beside tern's settings. tern only reads it: it looks at the file's time and size every second and reads it again when either changes. Write it whole and in one go (write a temporary file and rename it over the old one), so tern never reads half a file.
+- **Settle** on a done thread, as the sidebar's Settle does: it leaves the board and the sidebar's active list.
+- **Open pull request** on a thread with one, which opens it in the browser.
 
-```json
-{
-	"version": 1,
-	"items": [
-		{ "title": "MCP servers and skills settings", "kind": "ui", "note": "After the work board merges", "slot": "Next" },
-		{ "title": "Port orchestration's read path", "kind": "server", "slot": "Next" },
-		{ "title": "Scheduled tasks run on time after sleep", "kind": "bug", "slot": "Later" },
-		{ "title": "Web client spike" }
-	]
-}
-```
+The Threads heading has **Settle done** while at least one thread is done, which settles all of them at once.
 
-- **`version`** (required): `1`. A file of a newer version shows a line asking to update tern.
-- **`items`**: the work in order, first to be done first. Leaving it out is an empty queue.
-  - **`title`** (required): one line. An item with a blank title is left out.
-  - **`kind`**: what sort of work it is. `server`, `ui`, `bug` and `docs` show in the window's language; any other word shows as written.
-  - **`note`**: one line more, shown muted under the title.
-  - **`slot`**: a group to list the item under, such as the next threads to start. Slots show in the order their first item comes, each with its items in the file's order. Items with no slot form a group the same way, headed "Other" while other items have a slot.
+A thread stopped on a usage limit or a failure opens with a click, where the thread's own notice offers to resume it at the reset or try again. The board does not resume a run by itself: what to do next is the user's call, made with the notice's whole context.
 
-Resting the pointer on an item opens its card: the whole title, the kind, the slot, and the whole note.
+## Issues
 
-Fields tern does not know are ignored, so a later version 1 writer can add some. Blank `kind`, `note` and `slot` count as absent.
+Under the threads, the board lists the open issues of the project's GitHub repository. The server reads them with `workBoard.issues`, tern's own method (upstream's `issues.list` has neither milestones nor the pull requests that close an issue): the repository is the one the Pull Request tab reads (the remote `gh` marked, else `upstream`, `github` or `origin`), read with the GitHub credential the server already uses for pull requests. It reads at most 500 open issues, oldest first, and says so under the list when there are more.
 
-A missing file is an empty queue and shows nothing. A file that is not JSON, has no `version` or an older one, or whose `items` or fields have the wrong type shows "Can't read queue.json." in place of the queue, so the coordinator sees the mistake.
+Each issue's row takes the shape of upstream's issue row (`IssueRow.tsx`): a state glyph, then its number and title, over a line of meta. The glyph is upstream's open issue, a dot in a circle in the open pull request's green, or the state icon of the thread working on it. The meta line holds that thread's state, the first two labels as upstream's label badges (the label's GitHub color faint behind its name and mixed into the text) with `+N` for the rest, and the pull request: the thread's with its checks, or else the open one GitHub says closes the issue, as a number alone. Upstream's assignee avatars, comment count and update time are left out, as the sidebar has no room for them; the card lists the assignees.
+
+### Matching a thread to an issue
+
+A thread of the project that the Threads list would show works on an issue when, checked in this order, the strongest kind winning:
+
+1. one of its pull requests is one GitHub says closes the issue (`Closes #543` in its body, or linked by hand on GitHub);
+2. it was started from the issue's row on the board (tern keeps which, `workBoardStarted` in `settings.json`, the 200 latest);
+3. its title names the issue as `#543`, not as part of a longer number;
+4. a part of its branch, split at `/`, `-`, `_` and `.`, is the issue's number (`feat/543-board`).
+
+Among threads of the same kind, the one whose state comes first in the Threads order wins, then the one changed last.
+
+### Order
+
+Issues are grouped by milestone, in a fixed order that does not depend on the order GitHub sends them in:
+
+1. milestones with a due date, the earliest first;
+2. milestones without one, by title;
+3. issues with no milestone, headed "No milestone".
+
+Within a group, issues a thread works on come first, in the order the Threads list uses for their threads' states, then the others by number, lowest first. The heading's **Mine** filter keeps the issues assigned to the GitHub account the server reads as; **All** shows every one. The choice stays across launches (`workBoardIssues` in `settings.json`).
+
+### Controls
+
+- A click on an issue opens the thread working on it, or, with none, starts a new thread in the project with its composer holding a request to resolve the issue, its title and its link. An unsent draft the new thread already held stays, with the request added under it (`tern_work_board::issues::with_prompt`). Nothing is sent until the user sends it.
+- Resting the pointer on an issue shows **Start thread** (when no thread works on it) and **Open on GitHub** at its end.
+- Resting the pointer opens its card: the whole title, its labels, assignees and milestone, and the thread or pull request on it.
+- **Refresh** at the Issues heading reads the issues again at once.
+
+### When it reads
+
+The board reads the issues when a project comes on screen, folded or not, every five minutes while the board is open (so opening it five minutes or more after the last read reads at once), and on Refresh (`tern_work_board::read::Reads`). A read for a project that left the screen is dropped when it lands. A read in flight shows a spinner at the heading; the issues from the last read stay until the next one lands. Thread states need no read: they follow the thread list the server sends.
+
+### When it cannot
+
+| Answer | What the board shows |
+| --- | --- |
+| The project has no GitHub remote | No Issues section. |
+| The server does not know `workBoard.issues` (an upstream server, an older tern) | No Issues section. |
+| No GitHub credential works | "Sign in to GitHub to see issues: run gh auth login." |
+| GitHub cannot find the repository | "GitHub can't find this repository, or this account can't see it." |
+| The rate limit is spent | "GitHub's rate limit is spent. The board tries again in five minutes." |
+| Anything else | "Couldn't read issues." and Refresh. |
+
+A failed read leaves the issues of the last good read in place under the line.
+
+A debug build run with `TERN_FAKE_WORK_BOARD` set lists made-up threads in every state, and made-up issues in three groups, in place of the server's.
+
+## The queue file, removed
+
+The board once listed a queue the coordinating thread wrote by hand to `~/Library/Application Support/tern/queue.json`. It drifted from GitHub as soon as a pull request merged, so the issues took its place. tern no longer reads the file, and it is safe to delete; a coordinator files GitHub issues with a milestone instead.

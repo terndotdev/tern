@@ -13,6 +13,7 @@ use tern_protocol::pull_request::{PullRequestState, ThreadPullRequestLink};
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::work_board::{Issue, IssueLabel, IssuePullRequest, WorkBoardIssues};
 
+use crate::read::{Problem, Reads};
 use crate::work::{PullRequestMark, WorkState};
 
 /// Which issues the board lists.
@@ -77,6 +78,62 @@ pub struct Group {
     /// The milestone's title, `None` for the issues with none.
     pub milestone: Option<String>,
     pub issues: Vec<IssueRow>,
+}
+
+/// The Issues section as the board shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    pub groups: Vec<Group>,
+    /// The open issues the last read found, before the filter.
+    pub total: usize,
+    pub filter: Filter,
+    /// A read is under way.
+    pub loading: bool,
+    /// Why the last read failed, over the issues of the one before.
+    pub problem: Option<Problem>,
+    /// The repository has more open issues than the server read.
+    pub truncated: bool,
+}
+
+impl Section {
+    /// The section for what `reads` holds, or `None` when it has no
+    /// section: a project without GitHub, a server that cannot list
+    /// issues, or a first read still under way. The other arguments are
+    /// [`groups`]'s.
+    pub fn of<K: PartialEq + Clone>(
+        reads: &Reads<K>,
+        filter: Filter,
+        threads: &[ThreadShell],
+        project: &ProjectId,
+        started: &BTreeMap<ThreadId, Started>,
+        pull_request: impl Fn(&[ThreadPullRequestLink]) -> Option<&ThreadPullRequestLink>,
+    ) -> Option<Self> {
+        if reads.hidden || (reads.listing.is_none() && reads.problem.is_none()) {
+            return None;
+        }
+        let listing = reads.listing.as_ref();
+        Some(Self {
+            groups: listing.map_or_else(Vec::new, |listing| {
+                groups(listing, filter, threads, project, started, pull_request)
+            }),
+            total: listing.map_or(0, |listing| listing.issues.len()),
+            filter,
+            loading: reads.loading,
+            problem: reads.problem,
+            truncated: listing.is_some_and(|listing| listing.truncated),
+        })
+    }
+
+    /// Whether the board shows for this section alone: it has issues, or
+    /// something to say.
+    pub fn worth_showing(&self) -> bool {
+        self.total > 0 || self.problem.is_some()
+    }
+
+    /// The issues the filter keeps.
+    pub fn shown(&self) -> usize {
+        self.groups.iter().map(|group| group.issues.len()).sum()
+    }
 }
 
 /// The issues the board lists, by group: milestones with a due date by that
@@ -183,6 +240,21 @@ fn row(
             matched: how,
         }),
         pull_request,
+    }
+}
+
+/// What a new thread's composer holds once the user starts it from an
+/// issue: `prompt`, the request to resolve the issue, under the unsent
+/// `draft` it already held, so starting from an issue never loses what the
+/// user typed. A draft that already holds the prompt, from an earlier click,
+/// stays as it is.
+pub fn with_prompt(draft: &str, prompt: &str) -> String {
+    if draft.trim().is_empty() {
+        prompt.to_owned()
+    } else if draft.contains(prompt) {
+        draft.to_owned()
+    } else {
+        format!("{}\n\n{prompt}", draft.trim_end())
     }
 }
 
@@ -381,6 +453,19 @@ mod tests {
             &BTreeMap::new(),
             <[_]>::first,
         )
+    }
+
+    #[test]
+    fn starting_from_an_issue_keeps_the_unsent_draft_above_the_request() {
+        let prompt = "Resolve GitHub issue #5: Fix it\n\nhttps://x/5";
+        assert_eq!(with_prompt("", prompt), prompt);
+        assert_eq!(with_prompt(" \n", prompt), prompt);
+        assert_eq!(
+            with_prompt("half a thought\n", prompt),
+            format!("half a thought\n\n{prompt}")
+        );
+        let held = format!("note\n\n{prompt}");
+        assert_eq!(with_prompt(&held, prompt), held);
     }
 
     #[test]
