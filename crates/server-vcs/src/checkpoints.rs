@@ -1487,10 +1487,12 @@ mod tests {
     use super::process::GIT_INDEX_LOCKED_DETAIL;
     use super::*;
     use std::path::Path;
-    use std::process::Command;
 
-    fn git(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
+    /// Git in a test repository, bounded so a stalled process fails the test instead of hanging
+    /// it, and run without blocking the runtime.
+    async fn git(dir: &Path, args: &[&str]) -> String {
+        let mut command = tokio::process::Command::new("git");
+        command
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -1498,9 +1500,17 @@ mod tests {
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
             .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .status()
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
+            .await
+            .unwrap_or_else(|_| panic!("git {args:?} took over 30 seconds"))
             .unwrap();
-        assert!(status.success(), "git {args:?} failed");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
     fn root_scope(thread_id: &str, cwd: &Path) -> Map<String, Value> {
@@ -1526,10 +1536,10 @@ mod tests {
     async fn capture_diff_and_restore_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["init", "-q", "-b", "main"]).await;
         std::fs::write(repo.join("README.md"), "# Hello\n").unwrap();
-        git(repo, &["add", "-A"]);
-        git(repo, &["commit", "-q", "-m", "initial"]);
+        git(repo, &["add", "-A"]).await;
+        git(repo, &["commit", "-q", "-m", "initial"]).await;
 
         let checkpoints = Checkpoints::new();
         let scope = root_scope("t-1", repo);
@@ -1637,10 +1647,10 @@ mod tests {
     async fn restore_reports_git_index_lock_detail() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["init", "-q", "-b", "main"]).await;
         std::fs::write(repo.join("a.txt"), "1\n").unwrap();
-        git(repo, &["add", "-A"]);
-        git(repo, &["commit", "-q", "-m", "initial"]);
+        git(repo, &["add", "-A"]).await;
+        git(repo, &["commit", "-q", "-m", "initial"]).await;
 
         let checkpoints = Checkpoints::new();
         let scope = root_scope("t-lock", repo);
@@ -1692,10 +1702,10 @@ mod tests {
     async fn a_side_chat_turn_records_missing_checkpoints_without_snapshots() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["init", "-q", "-b", "main"]).await;
         std::fs::write(repo.join("a.txt"), "1\n").unwrap();
-        git(repo, &["add", "-A"]);
-        git(repo, &["commit", "-q", "-m", "initial"]);
+        git(repo, &["add", "-A"]).await;
+        git(repo, &["commit", "-q", "-m", "initial"]).await;
         // The parent's edit in the shared worktree.
         std::fs::write(repo.join("a.txt"), "2\n").unwrap();
 
@@ -1727,14 +1737,7 @@ mod tests {
             assert_eq!(checkpoint["status"], "missing");
             assert_eq!(checkpoint["files"], json!([]));
         }
-        let refs = std::process::Command::new("git")
-            .args(["for-each-ref", "--format=%(refname)"])
-            .current_dir(repo)
-            .output()
-            .unwrap();
-        assert!(
-            !String::from_utf8_lossy(&refs.stdout).contains("t3"),
-            "a side chat wrote a checkpoint ref"
-        );
+        let refs = git(repo, &["for-each-ref", "--format=%(refname)"]).await;
+        assert!(!refs.contains("t3"), "a side chat wrote a checkpoint ref");
     }
 }

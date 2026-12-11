@@ -34,8 +34,10 @@ pub const RUNTIME_TABLES: &[&str] = &["auth_sessions", "auth_pairing_links"];
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// Git in a scratch repository, bounded so a stalled process fails the harness instead of
+/// hanging it.
 pub fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let mut child = Command::new("git")
         .arg("-C")
         .arg(dir)
         .args([
@@ -48,8 +50,20 @@ pub fn git(dir: &Path, args: &[&str]) {
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .spawn()
         .expect("git runs");
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("git is waited on") {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("git {args:?} in {} took over 60 seconds", dir.display());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     assert!(status.success(), "git {args:?} in {}", dir.display());
 }
 
