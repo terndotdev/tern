@@ -3,13 +3,11 @@
 //!
 //! The account in use comes from the server's probe, as before. Each other
 //! account is read with the access token tern kept for it, from Anthropic's
-//! OAuth usage endpoint, the one the CLI's `/usage` reads. tern never
-//! refreshes a token here: refreshing rotates the refresh token on
-//! Anthropic's side before tern can save the new one, so a crash or a failed
-//! write in between would lose the account. An account whose token has
-//! expired says so and is checked again once the CLI signs in to it, which
-//! refreshes the token itself. The design is in `docs/accounts.md`
-//! ("Checking the other accounts").
+//! OAuth usage endpoint, the one the CLI's `/usage` reads. A token that has
+//! expired is refreshed first, as the CLI refreshes it, and the new pair is
+//! saved before anything uses it, since refreshing makes Anthropic retire the
+//! old refresh token. The design is in `docs/accounts.md` ("Checking the
+//! other accounts").
 
 use std::collections::{HashMap, HashSet};
 
@@ -22,6 +20,32 @@ use crate::claude_accounts::{Account, Accounts};
 /// Anthropic's OAuth usage endpoint, the one the CLI's `/usage` reads. A
 /// token tern keeps goes nowhere else.
 pub const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+
+/// Where the CLI refreshes its sign-in (`TOKEN_URL` in Claude Code 2.1.332).
+/// A refresh token tern keeps goes nowhere else.
+pub const TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
+
+/// The client the CLI signs in as (`CLIENT_ID` in Claude Code 2.1.332), which
+/// a sign-in that names no client of its own refreshes with.
+pub const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+
+/// The scopes the CLI asks for when it refreshes a subscription's sign-in
+/// that names no client (`$Rn()` in Claude Code 2.1.332)...
+const DEFAULT_SCOPES: [&str; 6] = [
+    "user:profile",
+    "user:inference",
+    "user:sessions:claude_code",
+    "user:mcp_servers",
+    "user:file_upload",
+    "user:plugins",
+];
+
+/// ...with these of the scopes it already holds kept (`G5s`).
+const KEPT_SCOPES: [&str; 3] = [
+    "user:projects:read",
+    "user:projects:write",
+    "user:privacy_consents:write",
+];
 
 /// The beta header the OAuth endpoints ask for, as the CLI sends it.
 pub const OAUTH_BETA: &str = "oauth-2025-04-20";
@@ -54,6 +78,20 @@ pub enum CheckFailure {
     RateLimited,
     /// Anthropic answered with something tern cannot read.
     Unavailable,
+    /// The token was refreshed and the limits read, but tern could not save
+    /// the new sign-in, so it may stop working.
+    NotSaved,
+    /// The account became the one in use before its check started, so the
+    /// server reads it instead. Nothing to show.
+    InUse,
+}
+
+impl CheckFailure {
+    /// Whether the row's reading is old because of it. `NotSaved` comes with
+    /// a fresh reading, and `InUse` with none of its own.
+    pub fn leaves_reading_old(self) -> bool {
+        !matches!(self, CheckFailure::NotSaved | CheckFailure::InUse)
+    }
 }
 
 /// The accounts a refresh checks: every account tern keeps, in the user's
@@ -87,6 +125,110 @@ pub fn token(sign_in: &Map<String, Value>, now: Timestamp) -> Result<&str, Check
         }
     }
     Ok(token)
+}
+
+/// What a refresh of `sign_in` sends: the CLI's request, JSON with its
+/// refresh token, its client, or the CLI's, and its scopes, as Claude Code
+/// 2.1.332's `mpe` builds them. `Expired` when it holds no refresh token, so
+/// only signing in again helps.
+pub fn refresh_request(sign_in: &Map<String, Value>) -> Result<(String, Value), CheckFailure> {
+    let oauth = sign_in.get("claudeAiOauth").ok_or(CheckFailure::Missing)?;
+    let text = |key: &str| {
+        oauth
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    };
+    let refresh_token = text("refreshToken").ok_or(CheckFailure::Expired)?;
+    let client_id = text("clientId");
+    let held: Vec<&str> = oauth
+        .get("scopes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    // A subscription's sign-in with no client of its own asks for the CLI's
+    // scopes, keeping a few it holds; any other asks for what it holds.
+    let subscription = held.contains(&"user:inference") || text("subscriptionType").is_some();
+    let scopes: Vec<&str> = if subscription && client_id.is_none() {
+        let mut scopes = DEFAULT_SCOPES.to_vec();
+        scopes.extend(held.iter().filter(|scope| KEPT_SCOPES.contains(scope)));
+        scopes.dedup();
+        scopes
+    } else if held.is_empty() {
+        DEFAULT_SCOPES.to_vec()
+    } else {
+        held
+    };
+    let body = serde_json::json!({
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_token,
+        "client_id": client_id.unwrap_or(CLIENT_ID),
+        "scope": scopes.join(" "),
+    });
+    Ok((refresh_token.to_owned(), body))
+}
+
+/// `sign_in` with the tokens a refresh answered with, read at `now`: the
+/// new access token, the new refresh token or the old one when the answer
+/// keeps it, when the access token expires, and the scopes it granted. The
+/// rest stays as it was. `None` when the answer holds no access token.
+pub fn refreshed(
+    sign_in: &Map<String, Value>,
+    answer: &str,
+    now: Timestamp,
+) -> Option<Map<String, Value>> {
+    let Ok(Value::Object(answer)) = serde_json::from_str::<Value>(answer) else {
+        return None;
+    };
+    let access = answer
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|token| !token.trim().is_empty())?;
+    let expires_in = answer.get("expires_in").and_then(Value::as_i64)?;
+    let mut sign_in = sign_in.clone();
+    let Some(Value::Object(oauth)) = sign_in.get_mut("claudeAiOauth") else {
+        return None;
+    };
+    oauth.insert("accessToken".to_owned(), Value::from(access));
+    if let Some(refresh) = answer
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .filter(|token| !token.trim().is_empty())
+    {
+        oauth.insert("refreshToken".to_owned(), Value::from(refresh));
+    }
+    oauth.insert(
+        "expiresAt".to_owned(),
+        Value::from(now.as_millisecond() + expires_in.saturating_mul(1000)),
+    );
+    if let Some(scope) = answer.get("scope").and_then(Value::as_str) {
+        let scopes: Vec<Value> = scope.split_whitespace().map(Value::from).collect();
+        if !scopes.is_empty() {
+            oauth.insert("scopes".to_owned(), Value::Array(scopes));
+        }
+    }
+    Some(sign_in)
+}
+
+/// What a refresh answered with other than success says. `invalid_grant`
+/// means the refresh token is no longer good, rotated elsewhere or signed
+/// out, so only signing in again helps.
+pub fn refresh_failure(status: u16, answer: &str) -> CheckFailure {
+    let error = serde_json::from_str::<Value>(answer)
+        .ok()
+        .and_then(|answer| match answer.get("error")? {
+            Value::String(error) => Some(error.clone()),
+            Value::Object(error) => Some(error.get("type")?.as_str()?.to_owned()),
+            _ => None,
+        });
+    match status {
+        400 | 401 if error.as_deref() == Some("invalid_grant") => CheckFailure::SignedOut,
+        429 => CheckFailure::RateLimited,
+        _ => CheckFailure::Unavailable,
+    }
 }
 
 /// What an HTTP status other than success says.
@@ -396,6 +538,97 @@ mod tests {
             Err(CheckFailure::Missing)
         );
         assert_eq!(token(&Map::new(), now), Err(CheckFailure::Missing));
+    }
+
+    #[test]
+    fn a_refresh_asks_as_the_cli_does() {
+        let sign_in = |oauth: Value| {
+            let Value::Object(map) = json!({ "claudeAiOauth": oauth }) else {
+                unreachable!()
+            };
+            map
+        };
+        // A subscription with no client of its own: the CLI's client and
+        // scopes, keeping the project scopes it holds.
+        let (token, body) = refresh_request(&sign_in(json!({
+            "refreshToken": "r",
+            "subscriptionType": "max",
+            "scopes": ["user:inference", "user:projects:read", "org:create_api_key"],
+        })))
+        .unwrap();
+        assert_eq!(token, "r");
+        assert_eq!(
+            body,
+            json!({
+                "grant_type": "refresh_token",
+                "refresh_token": "r",
+                "client_id": CLIENT_ID,
+                "scope": "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload user:plugins user:projects:read",
+            })
+        );
+        // A sign-in with its own client asks with it, for what it holds.
+        let (_, body) = refresh_request(&sign_in(json!({
+            "refreshToken": "r", "clientId": "c", "scopes": ["user:inference"],
+        })))
+        .unwrap();
+        assert_eq!(
+            (body["client_id"].as_str(), body["scope"].as_str()),
+            (Some("c"), Some("user:inference"))
+        );
+        // No refresh token: only signing in again helps.
+        assert_eq!(
+            refresh_request(&sign_in(json!({ "accessToken": "a" }))).unwrap_err(),
+            CheckFailure::Expired
+        );
+    }
+
+    #[test]
+    fn a_refreshed_sign_in_keeps_the_rest() {
+        let now = at("2026-12-01T12:00:00Z");
+        let Value::Object(before) = json!({
+            "claudeAiOauth": { "accessToken": "a", "refreshToken": "r", "expiresAt": 1, "subscriptionType": "max" },
+            "organizationUuid": "o",
+        }) else {
+            unreachable!()
+        };
+        let after = refreshed(
+            &before,
+            r#"{"access_token":"a2","refresh_token":"r2","expires_in":3600,"scope":"user:inference user:profile"}"#,
+            now,
+        )
+        .unwrap();
+        assert_eq!(
+            Value::Object(after),
+            json!({
+                "claudeAiOauth": {
+                    "accessToken": "a2", "refreshToken": "r2",
+                    "expiresAt": now.as_millisecond() + 3_600_000,
+                    "subscriptionType": "max",
+                    "scopes": ["user:inference", "user:profile"],
+                },
+                "organizationUuid": "o",
+            })
+        );
+        // An answer that keeps the refresh token keeps the old one.
+        let kept = refreshed(&before, r#"{"access_token":"a2","expires_in":60}"#, now).unwrap();
+        assert_eq!(kept["claudeAiOauth"]["refreshToken"], "r");
+        assert_eq!(refreshed(&before, r#"{"expires_in":60}"#, now), None);
+        assert_eq!(refreshed(&before, "nope", now), None);
+    }
+
+    #[test]
+    fn a_dead_refresh_token_needs_signing_in_again() {
+        let grant = r#"{"error":"invalid_grant","error_description":"secret"}"#;
+        assert_eq!(refresh_failure(400, grant), CheckFailure::SignedOut);
+        assert_eq!(refresh_failure(401, grant), CheckFailure::SignedOut);
+        assert_eq!(
+            refresh_failure(400, r#"{"error":"invalid_request"}"#),
+            CheckFailure::Unavailable
+        );
+        assert_eq!(refresh_failure(429, "{}"), CheckFailure::RateLimited);
+        assert_eq!(refresh_failure(500, "{}"), CheckFailure::Unavailable);
+        assert!(!CheckFailure::NotSaved.leaves_reading_old());
+        assert!(CheckFailure::Offline.leaves_reading_old());
     }
 
     #[test]
