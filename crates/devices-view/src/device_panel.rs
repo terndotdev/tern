@@ -870,12 +870,27 @@ impl DevicePanel {
     /// Changes a setting of the device, or asks it to do something. One
     /// action goes at a time, and none before the settings were read.
     fn act(&mut self, action: DeviceAction, cx: &mut Context<Self>) {
+        self.act_then(action, cx, |_, _| {});
+    }
+
+    /// Acts as [`Self::act`] does, and runs `done` once the device took the
+    /// action.
+    fn act_then(
+        &mut self,
+        action: DeviceAction,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
         let Some(answer) = self.start_action(action, cx) else {
             return;
         };
         let task = cx.spawn(async move |this, cx| {
             let result = answer.await;
-            let _ = this.update(cx, |this, cx| this.finish_action(result, cx));
+            let _ = this.update(cx, |this, cx| {
+                if this.finish_action(result, cx) {
+                    done(this, cx);
+                }
+            });
         });
         self.keep(task);
     }
@@ -956,6 +971,7 @@ impl DevicePanel {
             }
         };
         cx.emit(DeviceInput(message));
+        self.foreground_went_home(cx);
     }
 
     /// Brings the framed view back upright, as upstream's "Restore 3D

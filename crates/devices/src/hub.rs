@@ -4,6 +4,8 @@
 //!
 //! Ported from `upstream/apps/web/src/components/device/deviceHubApi.ts`.
 
+use std::time::Duration;
+
 use serde_json::Value;
 use tern_protocol::device::DevicePlatform;
 
@@ -15,6 +17,12 @@ pub const AX_POLL_SECONDS: u64 = 2;
 const AX_ELEMENT_LIMIT: usize = 500;
 /// The most event log entries kept.
 pub const EVENT_LOG_LIMIT: usize = 100;
+/// How long a simulator takes to put its app away once Home is pressed,
+/// before the hub's stream of the app in front is read anew.
+pub const FOREGROUND_SETTLE: Duration = Duration::from_secs(1);
+/// The Home screen. The hub names it when it reads the app in front from
+/// the screen, as on a fresh stream with no app open.
+const SPRINGBOARD: &str = "com.apple.springboard";
 
 /// An address on the device's hub, through the server.
 pub fn vendor_url(origin: &str, base_path: &str, platform: DevicePlatform, path: &str) -> String {
@@ -96,14 +104,19 @@ impl EventStream {
     }
 }
 
-/// What the hub says of the app in front: `Some(None)` when none is,
-/// `None` for a message that says neither.
+/// What the hub says of the app in front: `Some(None)` when none is, the
+/// Home screen included, `None` for a message that says neither.
+///
+/// The hub only says when an app comes to the front, never when it leaves:
+/// going Home or terminating the app sends nothing. See
+/// [`crate::tools::foreground_after_home`] and
+/// [`crate::tools::foreground_after_terminate`].
 pub fn foreground_message(data: &str) -> Option<Option<String>> {
     let value: Value = serde_json::from_str(data).ok()?;
     let object = value.as_object()?;
     match object.get("bundleId")? {
         Value::Null => Some(None),
-        Value::String(id) if id.is_empty() => Some(None),
+        Value::String(id) if id.is_empty() || id == SPRINGBOARD => Some(None),
         Value::String(id) => Some(Some(id.clone())),
         _ => None,
     }
@@ -349,6 +362,14 @@ mod tests {
         );
         assert_eq!(foreground_message(r#"{"bundleId":null}"#), Some(None));
         assert_eq!(foreground_message(r#"{"bundleId":""}"#), Some(None));
+        // A fresh stream reads the screen, and names the Home screen when
+        // no app is open; it has nothing to terminate.
+        assert_eq!(
+            foreground_message(
+                r#"{"bundleId":"com.apple.springboard","pid":30341,"isReactNative":false,"label":"SpringBoard"}"#
+            ),
+            Some(None)
+        );
         assert_eq!(foreground_message(r#"{"pid":3}"#), None);
         assert_eq!(foreground_message(r#"{"bundleId":3}"#), None);
     }

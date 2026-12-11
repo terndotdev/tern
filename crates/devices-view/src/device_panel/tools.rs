@@ -4,6 +4,7 @@
 //! It sits beside the device in a wide tab and over it in a narrow one.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -12,11 +13,12 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_devices::hub::{EventLogEntry, append_event_log};
+use tern_devices::hub::{EventLogEntry, FOREGROUND_SETTLE, append_event_log};
 use tern_devices::server as device_server;
 use tern_devices::tools::{
     COLOR_FILTERS, City, DEFAULT_PERMISSION, ORIENTATIONS, TEXT_SIZES, Tools, ToolsInput,
-    coordinate_text, foreground_app, parse_location, permission_app, submitted,
+    coordinate_text, foreground_after_home, foreground_after_terminate, foreground_app,
+    parse_location, permission_app, submitted,
 };
 use tern_protocol::device::{
     DeviceAction, DeviceAppearance, DeviceColorFilter, DeviceOrientation, DevicePermission,
@@ -52,8 +54,9 @@ pub(super) struct ToolsState {
     placeholders: HashMap<EntityId, SharedString>,
     /// The app in front as the hub tells it, once it did.
     hub_foreground: Option<Option<String>>,
+    /// Reads the hub's stream of the app in front into `hub_foreground`.
+    foreground_feed: Task<()>,
     event_log: Option<EventLog>,
-    _feeds: Vec<Task<()>>,
     _inputs: Vec<Subscription>,
 }
 
@@ -113,23 +116,6 @@ impl ToolsState {
                 },
             ));
         }
-        let mut feeds = Vec::new();
-        if let Some(backend) = &panel.backend {
-            let mut feed = device_server::follow_foreground(backend, &panel.device, panel.platform);
-            feeds.push(cx.spawn(async move |this, cx| {
-                while let Some(app) = feed.recv().await {
-                    let shown = this.update(cx, |this, cx| {
-                        if let Some(tools) = &mut this.tools {
-                            tools.hub_foreground = Some(app);
-                            cx.notify();
-                        }
-                    });
-                    if shown.is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
         Self {
             url,
             launch,
@@ -140,11 +126,45 @@ impl ToolsState {
             permission: DEFAULT_PERMISSION,
             placeholders: HashMap::new(),
             hub_foreground: None,
+            foreground_feed: follow_foreground(panel, Duration::ZERO, cx),
             event_log: None,
-            _feeds: feeds,
             _inputs: inputs,
         }
     }
+}
+
+/// Reads the hub's stream of the app in front into the tools, from `after`
+/// on.
+///
+/// The hub tells each stream an app only once, by its process, even when it
+/// left the front and came back. A stream read anew tells the app in front
+/// again, or nothing when none is.
+fn follow_foreground(
+    panel: &DevicePanel,
+    after: Duration,
+    cx: &mut Context<DevicePanel>,
+) -> Task<()> {
+    let Some(backend) = panel.backend.clone() else {
+        return Task::ready(());
+    };
+    let (device, platform) = (panel.device.clone(), panel.platform);
+    cx.spawn(async move |this, cx| {
+        if !after.is_zero() {
+            cx.background_executor().timer(after).await;
+        }
+        let mut feed = device_server::follow_foreground(&backend, &device, platform);
+        while let Some(app) = feed.recv().await {
+            let shown = this.update(cx, |this, cx| {
+                if let Some(tools) = &mut this.tools {
+                    tools.hub_foreground = Some(app);
+                    cx.notify();
+                }
+            });
+            if shown.is_err() {
+                break;
+            }
+        }
+    })
 }
 
 fn text_of(input: &Entity<InputState>, cx: &App) -> String {
@@ -169,6 +189,41 @@ impl DevicePanel {
             .and_then(|tools| tools.hub_foreground.as_ref())
             .map(Option::as_deref);
         foreground_app(hub, self.detail.as_ref())
+    }
+
+    /// Home was pressed, once or twice for the app switcher. A simulator's
+    /// hub never says its app left the front, so no app is in front until
+    /// the hub names one. The stream is read anew once the device settled,
+    /// so that coming back to the same app is told again.
+    pub(super) fn foreground_went_home(&mut self, cx: &mut Context<Self>) {
+        let Some(tools) = &mut self.tools else {
+            return;
+        };
+        let hub = foreground_after_home(self.platform, tools.hub_foreground.clone());
+        if hub == tools.hub_foreground {
+            return;
+        }
+        tools.hub_foreground = hub;
+        let feed = follow_foreground(self, FOREGROUND_SETTLE, cx);
+        if let Some(tools) = &mut self.tools {
+            tools.foreground_feed = feed;
+        }
+        cx.notify();
+    }
+
+    /// Terminates `app_id`. Once the device did, the app is no longer in
+    /// front, which the hub never says, and Terminate no longer offers it.
+    fn terminate(&mut self, app_id: String, cx: &mut Context<Self>) {
+        let action = DeviceAction::TerminateApp {
+            app_id: app_id.clone(),
+        };
+        self.act_then(action, cx, move |this, cx| {
+            if let Some(tools) = &mut this.tools {
+                tools.hub_foreground =
+                    foreground_after_terminate(tools.hub_foreground.take(), &app_id);
+                cx.notify();
+            }
+        });
     }
 
     fn tools_rules(&self) -> Tools {
@@ -754,14 +809,7 @@ impl DevicePanel {
                     .gap_1p5()
                     .child(
                         small_button("device-terminate", s.terminate, enabled).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.act(
-                                    DeviceAction::TerminateApp {
-                                        app_id: app_id.clone(),
-                                    },
-                                    cx,
-                                )
-                            }),
+                            cx.listener(move |this, _, _, cx| this.terminate(app_id.clone(), cx)),
                         ),
                     )
                     .child(
