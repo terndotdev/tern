@@ -581,6 +581,8 @@ pub enum ThreadViewEvent {
     /// The changes of a turn, by its turn count, to show beside the
     /// conversation.
     ShowChanges(u64),
+    /// The context usage shown in the thread panel changed.
+    ContextUsageChanged,
     /// The files of the folder on screen that match a query, for the `@`
     /// menu.
     SearchFiles(String),
@@ -903,6 +905,17 @@ impl ThreadView {
         self.live_output.clear();
         self.set_rows(cx);
         cx.notify();
+    }
+
+    /// The active thread's context usage, if the provider reported it.
+    pub(crate) fn context_usage(&self) -> Option<&tern_conversation::context::ContextUsage> {
+        self.context.as_ref()
+    }
+
+    /// The agent's newest task list in the open thread, for the thread panel.
+    pub(crate) fn task_list(&self) -> Option<Vec<tern_protocol::thread::PlanStep>> {
+        self.open.as_ref()?;
+        self.thread.task_list().map(<[_]>::to_vec)
     }
 
     pub fn apply(&mut self, thread: &ThreadId, item: ThreadStreamItem, cx: &mut Context<Self>) {

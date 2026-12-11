@@ -17,6 +17,7 @@ use super::*;
 use crate::thread_sections::Section;
 
 mod agents;
+mod context;
 #[cfg(test)]
 mod tests;
 pub(super) use agents::PreviousAgents;
@@ -425,7 +426,7 @@ impl Workspace {
                     Section::Agents => self.render_agents_section(cx)?,
                     Section::Tasks => self.render_tasks_section(cx)?,
                     Section::Limits => self.render_limits(cx)?,
-                    Section::Context => self.thread_view.read(cx).context_section(cx)?,
+                    Section::Context => self.render_context_section(cx)?,
                 };
                 Some((section, summary, body))
             })

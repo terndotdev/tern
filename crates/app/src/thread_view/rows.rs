@@ -10,14 +10,18 @@ use tern_conversation::tool_output::ToolInput;
 use super::*;
 
 impl ThreadView {
-    /// Rebuilds the rows, and the context meter, from the thread and tells the
+    /// Refreshes context usage, rebuilds the rows from the thread and tells the
     /// list which rows changed.
     pub(super) fn set_rows(&mut self, cx: &mut Context<Self>) {
         let _span = crate::perf::span("rows");
         self.rows_stale = false;
         self.settle_outbox();
         self.end_stale_queued_edit(cx);
-        self.context = self.thread.context_usage();
+        let usage = self.thread.context_usage();
+        if self.context != usage {
+            self.context = usage;
+            cx.emit(ThreadViewEvent::ContextUsageChanged);
+        }
         let rewinds = self.thread.rewind_targets(self.rewind_supported);
         // The Changes tab shows the turns of the thread on screen, so the
         // side chat pane offers no card that opens it.

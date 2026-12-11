@@ -788,6 +788,11 @@ impl Workspace {
             ThreadViewEvent::ShowChanges(turn_count) => {
                 this.open_changes(Some(Scope::Turn(*turn_count)), cx)
             }
+            ThreadViewEvent::ContextUsageChanged => {
+                if !side_pane && this.thread_panel_shows() {
+                    cx.notify();
+                }
+            }
             ThreadViewEvent::SearchFiles(query) => {
                 if let (Some(backend), Some(cwd)) = (this.backend(), this.composer_folder()) {
                     backend.search_entries(cwd, query.clone());

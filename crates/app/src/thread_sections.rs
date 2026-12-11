@@ -48,11 +48,10 @@ impl Section {
         Self::ALL.into_iter().find(|section| section.key() == key)
     }
 
-    /// Whether the section shows before the user chooses. Upstream hides
-    /// tasks, usage and context at first; tern shows the limits, which
-    /// have no other place in tern.
+    /// Whether the section shows before the user chooses. The thread panel
+    /// is the only place to see usage limits and context usage.
     fn shown_at_first(self) -> bool {
-        !matches!(self, Section::Tasks | Section::Context)
+        self != Section::Tasks
     }
 }
 
@@ -149,7 +148,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tasks_and_context_wait_to_be_asked_for() {
+    fn only_tasks_wait_to_be_asked_for() {
         let choices = SectionChoices::default();
         let shown: Vec<Section> = Section::ALL
             .into_iter()
@@ -163,6 +162,7 @@ mod tests {
                 Section::Automations,
                 Section::Agents,
                 Section::Limits,
+                Section::Context,
             ]
         );
     }
@@ -170,22 +170,24 @@ mod tests {
     #[test]
     fn only_choices_away_from_the_default_are_kept() {
         let mut choices = SectionChoices::default();
-        choices.set_visible(Section::Context, true);
-        choices.set_visible(Section::Git, false);
-        assert!(choices.is_visible(Section::Context) && !choices.is_visible(Section::Git));
-        assert!(!choices.is_default());
+        choices.set_visible(Section::Tasks, true);
         choices.set_visible(Section::Context, false);
-        choices.set_visible(Section::Git, true);
+        assert!(choices.is_visible(Section::Tasks) && !choices.is_visible(Section::Context));
+        assert!(!choices.is_default());
+        choices.set_visible(Section::Tasks, false);
+        choices.set_visible(Section::Context, true);
         assert!(choices.is_default());
         assert_eq!(choices, SectionChoices::default());
     }
 
     #[test]
     fn kept_keys_read_back_and_unknown_ones_are_dropped() {
-        let choices = SectionChoices::from_keys(["tasks", "servers"], ["limits"], ["git"]);
+        let choices =
+            SectionChoices::from_keys(["tasks", "servers"], ["context"], ["git", "context"]);
         assert!(choices.is_visible(Section::Tasks));
-        assert!(!choices.is_visible(Section::Limits));
+        assert!(!choices.is_visible(Section::Context));
         assert!(choices.is_folded(Section::Git));
+        assert!(choices.is_folded(Section::Context));
         let again = SectionChoices::from_keys(choices.shown(), choices.hidden(), choices.folded());
         assert_eq!(again, choices);
     }
