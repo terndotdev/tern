@@ -94,6 +94,8 @@ enum Item {
     Xcode,
     Suggestions,
     SkillsInSlashMenu,
+    /// Whether agents may use the Mac app tab's window, on macOS.
+    MacAppAgents,
     FollowUp,
     UsageComparison,
     AutoResumeLimited,
@@ -230,7 +232,13 @@ impl Section {
                 Item::ClaudeReturnToHigher,
             ],
             Section::McpServers => vec![Item::McpServers],
-            Section::Ai => vec![Item::Suggestions, Item::SkillsInSlashMenu, Item::FollowUp],
+            Section::Ai => {
+                let mut items = vec![Item::Suggestions, Item::SkillsInSlashMenu, Item::FollowUp];
+                if cfg!(target_os = "macos") {
+                    items.push(Item::MacAppAgents);
+                }
+                items
+            }
             Section::UsageLimits => {
                 vec![
                     Item::UsageComparison,
@@ -359,6 +367,11 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             d.setting_xcode,
             d.setting_xcode_help,
             d.setting_xcode_keywords,
+        ],
+        Item::MacAppAgents => [
+            d.setting_mac_app_agents,
+            d.setting_mac_app_agents_help,
+            d.setting_mac_app_agents_keywords,
         ],
         Item::Suggestions => [
             composer_text(cx).setting_suggestions,
@@ -1406,6 +1419,42 @@ impl SettingsPage {
                         .disabled(on.is_none())
                         // The switch shows the change once the server confirms it.
                         .on_change(|on, _, cx| workspace::set_suggestions(*on, cx))
+                        .into_any_element(),
+                    cx,
+                );
+            }
+            Item::MacAppAgents => {
+                // It is this Mac's server's setting, which the server on screen shows only
+                // when it is that one, and unknown until it sends its settings.
+                let local = workspace::on_local_server(cx);
+                let on = cx
+                    .try_global::<ServerSettingsShown>()
+                    .and_then(|shown| shown.0.as_ref())
+                    .filter(|_| local)
+                    .map(|settings| settings.enable_agent_mac_app_access);
+                let help = if !local {
+                    devices_text(cx).setting_mac_app_agents_elsewhere
+                } else if on.is_some() {
+                    help
+                } else {
+                    t.setting_server_unknown
+                };
+                return row(
+                    label,
+                    Some(help),
+                    Switch::new("mac-app-agents")
+                        .checked(on == Some(true))
+                        .disabled(on.is_none())
+                        // The switch shows the change once the server confirms it.
+                        .on_change(|on, _, cx| {
+                            workspace::update_server_settings(
+                                SettingsPatch {
+                                    enable_agent_mac_app_access: Some(*on),
+                                    ..SettingsPatch::default()
+                                },
+                                cx,
+                            )
+                        })
                         .into_any_element(),
                     cx,
                 );

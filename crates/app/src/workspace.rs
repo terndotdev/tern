@@ -101,6 +101,8 @@ mod git;
 mod git_actions;
 mod launcher;
 mod limits;
+#[cfg(target_os = "macos")]
+mod mac_app;
 mod mcp_sign_in;
 mod menus;
 mod mini_player;
@@ -864,6 +866,8 @@ impl Workspace {
         let (backend, mut events) =
             Backend::start(endpoint, route, self.presence.presence.subscribe());
         tern_devices::server::follow_state(&backend);
+        #[cfg(target_os = "macos")]
+        self.follow_mac_app(&key, &backend, cx);
         tern_terminal::server::follow(&backend);
         tern_preview::discovery::follow(&backend);
         let from = key.clone();
@@ -1733,6 +1737,21 @@ pub fn set_suggestions(on: bool, cx: &mut App) {
     };
     let workspace = workspace.clone();
     let _ = workspace.update(cx, |workspace, _| workspace.set_suggestions(on));
+}
+
+/// Whether the server on screen is this Mac's own, whose settings say what
+/// agents may do with the Mac app tab.
+pub fn on_local_server(cx: &App) -> bool {
+    let local = tern_connections_view::local::local_origin(cx);
+    cx.try_global::<Links>()
+        .and_then(|Links(workspace)| workspace.upgrade())
+        .is_some_and(|workspace| {
+            workspace
+                .read(cx)
+                .servers
+                .active_key()
+                .is_some_and(|key| key.origin() == local)
+        })
 }
 
 /// Changes the server's settings, from outside the main window.

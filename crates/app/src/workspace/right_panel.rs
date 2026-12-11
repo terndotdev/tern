@@ -131,7 +131,11 @@ impl Workspace {
             PanelTab::Terminal(id) => self.close_panel_terminal(id, cx),
             PanelTab::Tool(ToolTab::Device) => self.let_go_of_devices(),
             #[cfg(target_os = "macos")]
-            PanelTab::MacApp => self.mac_app = None,
+            PanelTab::MacApp => {
+                self.mac_app = None;
+                // Agents lose the window with the tab.
+                self.share_mac_app(None, cx);
+            }
             #[cfg(not(target_os = "macos"))]
             PanelTab::MacApp => {}
             PanelTab::Tool(ToolTab::Changes) => self.changes = None,
@@ -190,6 +194,7 @@ impl Workspace {
                     this.close_panel_tab(&PanelTab::MacApp, cx)
                 })
                 .detach();
+                self.watch_mac_app_share(&panel, cx);
                 self.mac_app = Some(panel.clone());
                 panel
             }
