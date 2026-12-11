@@ -84,6 +84,10 @@ class MergeGroup(unittest.TestCase):
 
 
 class Rules(unittest.TestCase):
+    def test_the_cargo_helpers_run_their_tests_and_the_scripts_that_use_them(self):
+        self.assertEqual(ci_changes.jobs_for("scripts/cargo-path.sh"), {"lint", "harnesses"})
+        self.assertEqual(ci_changes.jobs_for("scripts/cargo_path.py"), {"lint"})
+
     def test_the_scripts_tests_run_in_lint(self):
         self.assertEqual(ci_changes.jobs_for("scripts/test_ci_changes.py"), {"lint"})
 
