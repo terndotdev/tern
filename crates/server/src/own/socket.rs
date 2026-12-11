@@ -224,6 +224,24 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             })
             .await;
         }
+        "server.discoverSourceControl"
+        | "sourceControl.signInStart"
+        | "sourceControl.signInWait"
+        | "sourceControl.signInCancel" => {
+            let method = tag.to_owned();
+            let input = payload
+                .and_then(|payload| serde_json::from_str(payload.get()).ok())
+                .unwrap_or(Value::Null);
+            start(socket, id, None, |socket, id, _| async move {
+                let outcome = socket
+                    .own
+                    .source_control
+                    .settings_call(&method, &input)
+                    .await;
+                socket.finish(&id, outcome).await;
+            })
+            .await;
+        }
         "projects.mutate" => {
             let input: Value = payload
                 .and_then(|payload| serde_json::from_str(payload.get()).ok())

@@ -24,3 +24,11 @@ Device support finds the SDK in this order and takes the first folder that holds
 4. The SDK that holds an `adb` on `PATH`, after symlinks.
 
 The hub, `adb`, the emulator and the local `agent-device` daemon then run with `ANDROID_HOME` set to that folder and its `platform-tools` and `emulator` first on `PATH` (`crates/server-devices/src/local/android.rs`). An SSH host takes the same variables and folders, without `PATH`, in `crates/server-devices/src/ssh/environment.sh`.
+
+## GitHub App sign-in
+
+Set `TERN_GITHUB_APP_CLIENT_ID` in the environment that starts `tern-server` to the public
+client ID of a GitHub App with device flow enabled. The app must have the repository permissions
+you want to use from tern. The Source Control settings then offer device sign-in for github.com.
+The server stores the session in its existing settings secret store. GitHub Enterprise hosts
+can use a GitHub CLI account or a personal access token.

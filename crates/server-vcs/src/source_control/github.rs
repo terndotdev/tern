@@ -1,9 +1,13 @@
 //! GitHub's API transport. Credentials and API endpoints come from the same
 //! validated forge host. A request does not follow redirects.
 
+mod app_sign_in;
 mod credentials;
+mod discovery;
 mod http;
 mod response;
+
+use std::sync::Arc;
 
 use hyper::{Method, Uri};
 use serde_json::Value;
@@ -17,23 +21,9 @@ pub struct Host(String);
 
 impl Host {
     pub fn parse(raw: &str) -> Result<Self, Error> {
-        let name = raw.trim().to_ascii_lowercase();
-        let domain = match name.split_once(':') {
-            Some((domain, port)) if port.parse::<u16>().is_ok_and(|port| port != 0) => domain,
-            Some(_) => return Err(Error::InvalidHost),
-            None => &name,
-        };
-        let valid = domain.len() <= 253
-            && domain.split('.').all(|label| {
-                !label.is_empty()
-                    && label.len() <= 63
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            });
-        valid.then_some(Self(name)).ok_or(Error::InvalidHost)
+        tern_server_wire::github::host_name(raw)
+            .map(Self)
+            .ok_or(Error::InvalidHost)
     }
 
     pub fn as_str(&self) -> &str {
@@ -85,6 +75,8 @@ pub enum Error {
     TlsRoots,
     #[error("no trusted TLS roots for the GitHub API")]
     NoTlsRoots,
+    #[error("could not save the GitHub App sign-in")]
+    SessionSave,
     #[error("GitHub API request failed")]
     Transport,
     #[error("GitHub API request timed out")]
@@ -109,18 +101,51 @@ impl std::fmt::Display for Host {
     }
 }
 
+#[derive(Clone)]
 pub struct Client {
-    http: Http,
-    credentials: Credentials,
+    http: Arc<Http>,
+    credentials: Arc<Credentials>,
+    app: Option<Arc<app_sign_in::AppSignIn>>,
 }
 
 impl Client {
     pub fn new(http: Http, credentials: Credentials) -> Self {
-        Self { http, credentials }
+        Self {
+            http: Arc::new(http),
+            credentials: Arc::new(credentials),
+            app: None,
+        }
+    }
+
+    pub(super) fn with_app(
+        mut self,
+        settings: std::sync::Arc<tern_server_store::settings::Settings>,
+    ) -> Self {
+        self.app = std::env::var("TERN_GITHUB_APP_CLIENT_ID")
+            .ok()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 128
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            })
+            .map(|id| Arc::new(app_sign_in::AppSignIn::new(id, settings)));
+        self
+    }
+
+    async fn token(&self, host: &Host) -> Result<credentials::Token, Error> {
+        self.credentials
+            .token(host, async || match &self.app {
+                Some(app) if host.as_str() == "github.com" => app.token(&self.http, host).await,
+                _ => Ok(None),
+            })
+            .await
     }
 
     pub(in crate::source_control) async fn has_cli_credential(&self, host: &Host) -> bool {
-        self.credentials.token(host).await.is_ok()
+        self.token(host).await.is_ok()
     }
 
     pub async fn get(&self, host: &Host, path: &str) -> Result<Response, Error> {
@@ -180,7 +205,7 @@ impl Client {
         &'a self,
         host: &'a Host,
     ) -> Result<Authorized<'a>, Error> {
-        let token = self.credentials.token(host).await?;
+        let token = self.token(host).await?;
         let mut authorization =
             hyper::header::HeaderValue::from_str(&format!("Bearer {}", token.as_str()))
                 .map_err(|_| Error::CredentialLookup(host.clone()))?;

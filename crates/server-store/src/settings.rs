@@ -23,6 +23,8 @@ use tokio::sync::broadcast;
 
 use super::{secrets, settings_secrets};
 
+mod source_control;
+
 const DEFAULTS: &str = include_str!("baseline/settings-defaults.json");
 const TEXT_GENERATION: &str = include_str!("baseline/text-generation.json");
 
@@ -36,6 +38,9 @@ const APPLIED: &[&str] = &[
     "deviceOnboardingCompleted",
     "autoResumeLimitedThreads",
     "snoozeLimitedThreads",
+    "sourceControlHosts",
+    "sourceControlWritingStyle",
+    "sourceControlWriterModelSelection",
 ];
 /// The keys of `APPLIED` that are booleans written as they come (`device.configure` writes them).
 const FLAGS: &[&str] = &[
@@ -196,6 +201,7 @@ impl Settings {
         if let Ok(file) = &*file {
             idle_compaction(file, &mut settings);
         }
+        source_control::normalize_writing(&mut settings);
         resolve_text_generation(&mut settings);
         settings
     }
@@ -208,6 +214,41 @@ impl Settings {
     /// Applies `server.updateSettings`. The error is a `ServerSettingsError`
     /// as upstream encodes it.
     pub async fn update(&self, input: &Value) -> Result<Value, Value> {
+        self.update_inner(input, None).await
+    }
+
+    /// Saves a GitHub App session only if its predecessor is still current.
+    pub async fn replace_github_session(
+        &self,
+        expected: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<bool, Value> {
+        let patch = json!({"patch": {"sourceControlHosts": {"github": {
+            "signIns": {"github.com": session.unwrap_or_default()}
+        }}}});
+        self.update_inner(&patch, Some(expected))
+            .await
+            .map(|v| !v.is_null())
+    }
+
+    /// Reads just the server-owned GitHub App session from the existing secret store.
+    pub fn github_session(&self) -> Option<String> {
+        let current = self.current();
+        let saved = current["sourceControlHosts"]["github"]["signIns"]["github.com"]
+            .as_str()
+            .filter(|value| !value.is_empty())?;
+        let scoped = json!({"sourceControlHosts": {"github": {"signIns": {"github.com": saved}}}});
+        self.for_bridge(&scoped)["sourceControlHosts"]["github"]["signIns"]["github.com"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    }
+
+    async fn update_inner(
+        &self,
+        input: &Value,
+        github_session: Option<Option<&str>>,
+    ) -> Result<Value, Value> {
         let _writing = self.writing.lock().await;
         // Read again first, so an edit made on disk since is kept.
         let file = read(&self.path);
@@ -227,6 +268,34 @@ impl Settings {
             ));
         }
         let current = self.current();
+        if let Some(expected) = github_session
+            && self.github_session().as_deref() != expected
+        {
+            return Ok(Value::Null);
+        }
+        let invalid = |cause: &str| self.error("normalize", Some(cause.to_owned()), None);
+        if let Some(patch) = input.patch.get("sourceControlHosts") {
+            let hosts = source_control::hosts(
+                &current["sourceControlHosts"],
+                patch,
+                github_session.is_some(),
+            )
+            .map_err(invalid)?;
+            self.set(&mut file, "sourceControlHosts", hosts);
+        }
+        if let Some(patch) = input.patch.get("sourceControlWritingStyle") {
+            let style = source_control::writing(&current["sourceControlWritingStyle"], patch)
+                .map_err(invalid)?;
+            self.set(&mut file, "sourceControlWritingStyle", style);
+        }
+        if let Some(model) = input.patch.get("sourceControlWriterModelSelection") {
+            source_control::model(model).map_err(invalid)?;
+            self.set(
+                &mut file,
+                "sourceControlWriterModelSelection",
+                model.clone(),
+            );
+        }
 
         if let Some(enabled) = input.patch.get("promptSuggestionsEnabled") {
             self.set(&mut file, "promptSuggestionsEnabled", enabled.clone());
@@ -837,6 +906,115 @@ mod tests {
 
     fn file(settings: &Settings) -> Value {
         serde_json::from_str(&std::fs::read_to_string(settings.path()).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn github_token_updates_preserve_other_hosts_without_exposing_secrets() {
+        let (_dir, settings) = settings();
+        let patch = |github: Value| json!({"patch": {"sourceControlHosts": {"github": github}}});
+        for (host, token) in [
+            (" GitHub.COM ", "fake-public"),
+            ("enterprise.test", "fake-enterprise"),
+        ] {
+            let after = settings
+                .update(&patch(json!({"tokens": {(host): token}})))
+                .await
+                .unwrap();
+            assert!(!settings.for_client(&after).to_string().contains(token));
+            assert!(
+                !std::fs::read_to_string(settings.path())
+                    .unwrap()
+                    .contains(token)
+            );
+        }
+        let after = settings
+            .update(&patch(json!({
+                "tokens": {"github.com": ""},
+                "hosts": {"enterprise.test": {"account": "fake-user", "enabled": false}}
+            })))
+            .await
+            .unwrap();
+        let resolved = settings.for_bridge(&after);
+        assert!(
+            resolved["sourceControlHosts"]["github"]["tokens"]
+                .get("github.com")
+                .is_none()
+        );
+        assert_eq!(
+            resolved["sourceControlHosts"]["github"]["tokens"]["enterprise.test"],
+            "fake-enterprise"
+        );
+        let after = settings
+            .update(&patch(
+                json!({"hosts": {"enterprise.test": {"account": null}}}),
+            ))
+            .await
+            .unwrap();
+        let choice = &after["sourceControlHosts"]["github"]["hosts"]["enterprise.test"];
+        assert_eq!(choice, &json!({"enabled": false}));
+        let rejected = settings
+            .update(&patch(
+                json!({"tokens": {"https://github.com": "fake-invalid"}}),
+            ))
+            .await
+            .unwrap_err();
+        assert!(!rejected.to_string().contains("fake-invalid"));
+    }
+
+    #[tokio::test]
+    async fn app_sessions_are_private_and_refresh_cannot_restore_a_signed_out_session() {
+        let (_dir, settings) = settings();
+        let session = "fake-app-session";
+        let patch = |value: &str| {
+            json!({"patch": {"sourceControlHosts": {"github": {
+                "signIns": {"github.com": value}
+            }}}})
+        };
+        assert!(settings.update(&patch(session)).await.is_err());
+        assert!(
+            settings
+                .replace_github_session(None, Some(session))
+                .await
+                .unwrap()
+        );
+        assert!(settings.github_session().as_deref() == Some(session));
+        assert!(
+            !settings
+                .for_client(&settings.current())
+                .to_string()
+                .contains(session)
+        );
+        settings.update(&patch("")).await.unwrap();
+        assert!(
+            !settings
+                .replace_github_session(Some(session), Some("fake-refresh"))
+                .await
+                .unwrap()
+        );
+        assert!(settings.github_session().is_none());
+    }
+
+    #[tokio::test]
+    async fn writing_updates_keep_other_fields_and_restore_the_default_model() {
+        let (_dir, settings) = settings();
+        settings.update(&json!({"patch": {
+            "sourceControlWritingStyle": {"mode": "custom", "customInstructions": "Keep it short."},
+            "sourceControlWriterModelSelection": {"instanceId": "codex", "model": "fake-model"}
+        }})).await.unwrap();
+        let after = settings
+            .update(&json!({"patch": {
+                "sourceControlWritingStyle": {"followChangeRequestTemplates": false},
+                "sourceControlWriterModelSelection": null
+            }}))
+            .await
+            .unwrap();
+        assert_eq!(
+            after["sourceControlWritingStyle"],
+            json!({
+                "mode": "custom", "customInstructions": "Keep it short.", "followChangeRequestTemplates": false
+            })
+        );
+        assert!(after["sourceControlWriterModelSelection"].is_null());
     }
 
     #[tokio::test]

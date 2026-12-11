@@ -8,6 +8,7 @@
 
 mod search;
 mod shortcuts;
+mod source_control;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -53,6 +54,7 @@ enum Section {
     Notifications,
     Devices,
     Integrations,
+    SourceControl,
     LocalServer,
     ScheduledTasks,
     Providers,
@@ -88,6 +90,7 @@ enum Item {
     SnoozeLimited,
     GitCli,
     DockerCli,
+    SourceControl,
     NodePath,
     /// The scheduled tasks, which the section draws itself.
     ScheduledTasks,
@@ -104,13 +107,14 @@ enum Item {
 }
 
 impl Section {
-    const ALL: [Section; 12] = [
+    const ALL: [Section; 13] = [
         Section::Appearance,
         Section::Sidebar,
         Section::Files,
         Section::Notifications,
         Section::Devices,
         Section::Integrations,
+        Section::SourceControl,
         Section::LocalServer,
         Section::ScheduledTasks,
         Section::Providers,
@@ -128,6 +132,7 @@ impl Section {
             Section::Notifications => notifications_text(cx).section_notifications,
             Section::Devices => devices_text(cx).section_devices,
             Section::Integrations => t.section_integrations,
+            Section::SourceControl => source_control::text(cx).title,
             Section::LocalServer => t.section_local_server,
             Section::ScheduledTasks => scheduled_text(cx).section,
             Section::Providers => providers_text(cx).providers.section,
@@ -146,6 +151,7 @@ impl Section {
             Section::Notifications => Lucide::Bell,
             Section::Devices => Lucide::Smartphone,
             Section::Integrations => Lucide::Container,
+            Section::SourceControl => Lucide::GitBranch,
             Section::LocalServer => Lucide::Server,
             Section::ScheduledTasks => Lucide::CalendarClock,
             Section::Providers => Lucide::Bot,
@@ -164,6 +170,7 @@ impl Section {
             Section::Notifications => notifications_text(cx).section_notifications_help,
             Section::Devices => devices_text(cx).section_devices_help,
             Section::Integrations => t.section_integrations_help,
+            Section::SourceControl => source_control::text(cx).help,
             Section::LocalServer => t.section_local_server_help,
             Section::ScheduledTasks => scheduled_text(cx).section_help,
             Section::Providers => providers_text(cx).providers.section_help,
@@ -192,6 +199,7 @@ impl Section {
             Section::Notifications => vec![Item::Notifications],
             Section::Devices => vec![Item::DeviceFrame, Item::AutoFloat, Item::Xcode],
             Section::Integrations => vec![Item::GitCli, Item::DockerCli],
+            Section::SourceControl => vec![Item::SourceControl],
             Section::LocalServer => vec![Item::NodePath],
             Section::ScheduledTasks => vec![Item::ScheduledTasks],
             Section::Providers => vec![
@@ -229,6 +237,7 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
             t.group_server,
             &[
                 Section::LocalServer,
+                Section::SourceControl,
                 Section::ScheduledTasks,
                 Section::Providers,
                 Section::Ai,
@@ -355,6 +364,10 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             docker_text(cx).setting_docker_cli_keywords,
         ],
         Item::NodePath => [t.setting_node, t.setting_node_help, t.setting_node_keywords],
+        Item::SourceControl => {
+            let t = source_control::text(cx);
+            [t.title, t.help, t.keywords]
+        }
         Item::ScheduledTasks => [
             scheduled_text(cx).section,
             scheduled_text(cx).section_help,
@@ -484,6 +497,7 @@ pub struct SettingsPage {
     scheduled: Entity<ScheduledTasksView>,
     /// The providers section.
     providers: Entity<ProvidersView>,
+    source_control: Entity<source_control::SourceControlView>,
     /// Scrolls the shown section.
     scroll: ScrollHandle,
     /// Where the Claude accounts are in the providers section.
@@ -619,6 +633,7 @@ impl SettingsPage {
             _git_check_task: None,
             scheduled: cx.new(ScheduledTasksView::new),
             providers: cx.new(|cx| ProvidersView::new(accounts_at.clone(), window, cx)),
+            source_control: cx.new(|cx| source_control::SourceControlView::new(window, cx)),
             scroll,
             accounts_at,
             _changes: [
@@ -1341,6 +1356,7 @@ impl SettingsPage {
             Item::Shortcut(_)
             | Item::ScheduledTasks
             | Item::Providers
+            | Item::SourceControl
             | Item::AutoSwitchClaude
             | Item::ClaudeSwitchWhen
             | Item::ClaudeStrategy
@@ -1402,6 +1418,8 @@ impl Render for SettingsPage {
                     .unwrap_or_default();
                 let body: Vec<AnyElement> = if section == Section::ScheduledTasks {
                     vec![self.scheduled.clone().into_any_element()]
+                } else if section == Section::SourceControl {
+                    vec![self.source_control.clone().into_any_element()]
                 } else if section == Section::Providers {
                     vec![self.providers.clone().into_any_element()]
                 } else if section == Section::Shortcuts {

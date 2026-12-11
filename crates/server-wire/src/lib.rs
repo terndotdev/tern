@@ -5,6 +5,7 @@
 
 pub mod encoding;
 pub mod envelope;
+pub mod github;
 pub mod schema;
 pub mod time;
 pub mod uri;
