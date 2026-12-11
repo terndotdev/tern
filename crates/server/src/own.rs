@@ -313,6 +313,11 @@ impl Own {
         &self.base_dir
     }
 
+    /// The server's own worktrees folder, used while the settings name none.
+    pub fn worktrees_dir(&self) -> String {
+        crate::reads::ServerPaths::own(&self.base_dir, &self.state_dir()).worktrees_dir()
+    }
+
     fn state_dir(&self) -> PathBuf {
         state_dir(&self.base_dir)
     }

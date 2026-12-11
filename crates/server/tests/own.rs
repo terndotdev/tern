@@ -1,6 +1,6 @@
 //! Own mode over a real socket: sessions, the settings stream and its acks,
 //! settings writes, interrupts, methods it does not have, and the settings
-//! the provider bridge gets.
+//! the provider bridge gets, and file writes in the folders it knows.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -223,6 +223,41 @@ async fn interrupts_unknown_methods_and_pings_read_as_upstreams() {
     let exit = receive(&mut socket).await;
     assert_eq!(exit["exit"]["_tag"], "Success");
     assert!(exit["exit"]["value"]["serverTime"].is_string());
+}
+
+#[tokio::test]
+async fn writes_files_only_in_folders_it_knows() {
+    let (dir, own, address) = start().await;
+    let mut socket = connect(&address, Some(&session(&own))).await.unwrap();
+    // The managed worktrees folder is one the server knows.
+    let worktree = dir.path().join("worktrees/feature");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let cwd = worktree.to_str().unwrap();
+
+    let write = |id: u64, cwd: &str| {
+        request(
+            id,
+            "projects.writeFile",
+            json!({ "cwd": cwd, "relativePath": "notes/plan.md", "contents": "# Plan" }),
+        )
+    };
+    send(&mut socket, write(1, cwd)).await;
+    let exit = receive(&mut socket).await;
+    assert_eq!(exit["exit"]["_tag"], "Success", "{exit}");
+    assert_eq!(
+        exit["exit"]["value"],
+        json!({ "relativePath": "notes/plan.md" })
+    );
+    let written = std::fs::read_to_string(worktree.join("notes/plan.md")).unwrap();
+    assert_eq!(written, "# Plan");
+
+    let stranger = tempfile::tempdir().unwrap();
+    send(&mut socket, write(2, stranger.path().to_str().unwrap())).await;
+    let exit = receive(&mut socket).await;
+    let error = &exit["exit"]["cause"][0]["error"];
+    assert_eq!(error["_tag"], "ProjectWriteFileError", "{exit}");
+    assert_eq!(error["failure"], "workspace_path_outside_root");
+    assert!(!stranger.path().join("notes").exists());
 }
 
 #[test]

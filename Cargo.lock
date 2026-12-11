@@ -8334,6 +8334,7 @@ dependencies = [
 name = "tern-explorer"
 version = "0.0.0"
 dependencies = [
+ "serde_json",
  "tern-protocol",
 ]
 
@@ -8857,6 +8858,7 @@ dependencies = [
  "jiff",
  "regex",
  "rusqlite",
+ "rustix",
  "serde_json",
  "tempfile",
  "tern-server-assets",
