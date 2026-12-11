@@ -92,6 +92,11 @@ pub enum Kind {
     Stop {
         reason: Option<String>,
     },
+    /// `subagent.stop` on one provider-native task.
+    SubagentStop {
+        run_id: String,
+        subagent_id: String,
+    },
     /// `queue.resume`, or `queued-run.start` with the run to start.
     QueueResume {
         run_id: Option<String>,
@@ -175,6 +180,7 @@ impl Command {
             Kind::ModelSelectionSet { .. } => "thread.model-selection.set",
             Kind::RuntimeRequestRespond { .. } => "runtime-request.respond",
             Kind::Stop { .. } => "thread.stop",
+            Kind::SubagentStop { .. } => "subagent.stop",
             Kind::QueueResume { run_id: None } => "queue.resume",
             Kind::QueueResume { run_id: Some(_) } => "queued-run.start",
             Kind::QueuedRunCancel { .. } => "queued-run.cancel",
@@ -330,6 +336,7 @@ pub fn decode(input: &Value) -> Result<Command, Refused> {
             | "message.dispatch"
             | "runtime-request.respond"
             | "thread.stop"
+            | "subagent.stop"
             | "queue.resume"
             | "queued-run.start"
             | "queued-run.cancel"
@@ -549,6 +556,10 @@ pub fn decode(input: &Value) -> Result<Command, Refused> {
             }
             Kind::Stop { reason }
         }
+        "subagent.stop" => Kind::SubagentStop {
+            run_id: trimmed(object, "runId").ok_or_else(invalid)?,
+            subagent_id: trimmed(object, "subagentId").ok_or_else(invalid)?,
+        },
         "queue.resume" => Kind::QueueResume { run_id: None },
         "queued-run.start" => Kind::QueueResume {
             run_id: Some(trimmed(object, "runId").ok_or_else(invalid)?),

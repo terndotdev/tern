@@ -16,7 +16,7 @@ fn text<'a>(payload: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     payload.get(key).and_then(Value::as_str)
 }
 
-fn active(payload: &Map<String, Value>) -> bool {
+pub(crate) fn active(payload: &Map<String, Value>) -> bool {
     super::children::active(payload.get("status").unwrap_or(&Value::Null))
 }
 

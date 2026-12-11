@@ -851,6 +851,7 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
         | Kind::Message(_)
         | Kind::RuntimeRequestRespond { .. }
         | Kind::Stop { .. }
+        | Kind::SubagentStop { .. }
         | Kind::QueueResume { .. }
         | Kind::QueuedRunCancel { .. }
         | Kind::PromoteToSteer { .. }

@@ -31,6 +31,7 @@ pub mod pull_request_watch;
 pub(crate) mod records;
 pub mod scratch;
 mod settlement;
+mod subagent_stop;
 pub use tern_server_projection::thread;
 mod titles;
 pub mod workspace;
@@ -728,6 +729,15 @@ impl Threads {
         command: Command,
         limit: Option<intake::Limit>,
     ) -> Answer {
+        if let Kind::SubagentStop {
+            run_id,
+            subagent_id,
+        } = &command.kind
+        {
+            return self
+                .stop_subagent(&command, run_id, subagent_id, limit.as_ref())
+                .await;
+        }
         // `ThreadMessageIntake`: a message's uploads are claimed for its thread before the
         // command is decided, and released again unless the stored message carries them.
         let mut command = command;
@@ -1075,6 +1085,8 @@ impl Threads {
                 Kind::Stop { reason } => {
                     control::stop(transaction, command, reason.as_deref(), live, now)?
                 }
+                // Its owning provider confirmed the outcome before recording the receipt.
+                Kind::SubagentStop { .. } => Ok(Plan::default()),
                 Kind::QueueResume { run_id } => {
                     control::queue_resume(transaction, command, run_id.as_deref(), now)?
                 }
