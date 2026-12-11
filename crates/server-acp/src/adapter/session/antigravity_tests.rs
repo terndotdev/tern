@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tern_server_provider::adapter::{Answer, Operation, ProviderAdapter, SessionRuntime};
+use tern_server_provider::adapter::{Operation, ProviderAdapter, SessionRuntime};
 use tern_server_provider::instructions::PULL_REQUEST_LINKING_INSTRUCTIONS;
 use tern_server_provider::mcp_sessions::NoMcpSessions;
 use tern_server_provider::{AdapterError, EventSink};
@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use super::tests::{Harness, Opening, host, turn};
 use crate::adapter::errors::Failure;
 use crate::adapter::flavor::Flavor;
-use crate::adapter::{AcpAdapter, AcpHost, Drivers, SelfInvocation, resolve_instance};
+use crate::adapter::{AcpAdapter, AcpHost, SelfInvocation, resolve_instance};
 use crate::antigravity::auth::{
     ANTIGRAVITY_AUTH_STDOUT_PREFIX, ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
 };
@@ -29,24 +29,6 @@ use crate::antigravity::local::antigravity_instance;
 use crate::rpc::AcpError;
 
 const LINK: &str = "https://accounts.google.com/o/oauth2/v2/auth?state=abc&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2F";
-
-/// What stands in for the bridge: it runs nothing.
-struct NoBridge;
-
-impl ProviderAdapter for NoBridge {
-    fn name(&self) -> &'static str {
-        "bridge"
-    }
-    fn capabilities(&self, _: &str) -> Answer {
-        Box::pin(async { Ok(json!("bridge")) })
-    }
-    fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
-        Box::pin(async { Ok(Value::Null) })
-    }
-    fn open_session(&self, _: &str, _: Value) -> Answer<Arc<dyn SessionRuntime>> {
-        Box::pin(async { Err(AdapterError::Closed) })
-    }
-}
 
 fn executable(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
@@ -162,7 +144,7 @@ fn failure_data(error: AdapterError) -> Value {
 }
 
 #[test]
-fn each_driver_runs_with_its_own_flavor_and_a_registry_agent_stays_on_the_bridge() {
+fn each_driver_runs_with_its_own_flavor_and_a_registry_agent_does_not_run() {
     let dir = agy_folder();
     let host = AcpHost {
         instance: Arc::new(|_| None),
@@ -178,47 +160,32 @@ fn each_driver_runs_with_its_own_flavor_and_a_registry_agent_stays_on_the_bridge
         "driver": "acpRegistry",
         "config": { "source": "local", "commandPath": "/bin/sh" },
     });
-    let driver = |entry: &Value, drivers: Drivers| {
-        resolve_instance("agy", entry, &host, drivers).map(|(_, flavor)| flavor.driver())
-    };
-    let both = Drivers {
-        acp_registry: true,
-        antigravity: true,
-    };
-    assert_eq!(driver(&generic, both), Some("acpRegistry"));
+    let driver =
+        |entry: &Value| resolve_instance("agy", entry, &host).map(|(_, flavor)| flavor.driver());
+    assert_eq!(driver(&generic).ok(), Some("acpRegistry"));
     assert_eq!(
-        driver(&entry(dir.path(), "existing"), both),
+        driver(&entry(dir.path(), "existing")).ok(),
         Some("antigravity")
     );
     assert_eq!(
-        driver(&entry(dir.path(), "managed"), both),
+        driver(&entry(dir.path(), "managed")).ok(),
         Some("antigravity")
     );
     let registry_agent = json!({
         "driver": "acpRegistry",
         "config": { "source": "registry", "agentId": "gemini" },
     });
-    assert_eq!(driver(&registry_agent, both), None);
-    assert_eq!(
-        driver(
-            &generic,
-            Drivers {
-                antigravity: true,
-                ..Drivers::default()
-            }
-        ),
-        None
+    let Err(AdapterError::Unavailable(refused)) = driver(&registry_agent) else {
+        panic!("a registry agent does not run");
+    };
+    assert!(
+        refused.starts_with("tern runs only local ACP agents."),
+        "{refused}"
     );
-    assert_eq!(
-        driver(
-            &entry(dir.path(), "existing"),
-            Drivers {
-                acp_registry: true,
-                ..Drivers::default()
-            }
-        ),
-        None
-    );
+    let Err(AdapterError::Unavailable(refused)) = driver(&json!({ "driver": "cursor" })) else {
+        panic!("another driver's instance does not run");
+    };
+    assert!(refused.contains("as an ACP agent"), "{refused}");
 }
 
 /// What the provider registry heard, and the spawn it prepares.
@@ -446,15 +413,7 @@ async fn the_users_agy_starts_with_its_environment_and_a_sign_in_link_on_stderr_
         antigravity: Arc::new(crate::antigravity::host::NoAntigravityHost),
     };
     let (sink, _events): (EventSink, _) = mpsc::channel(1024);
-    let adapter = AcpAdapter::new(
-        host,
-        Arc::new(NoBridge),
-        sink,
-        Drivers {
-            antigravity: true,
-            ..Drivers::default()
-        },
-    );
+    let adapter = AcpAdapter::new(host, sink);
     let opening = adapter.open_session("agy", open_input(dir.path()));
     let Err(error) = tokio::time::timeout(Duration::from_secs(20), opening)
         .await
@@ -640,31 +599,8 @@ async fn a_pending_edit_is_placed_at_its_line_in_the_file_it_changes() {
     assert!(edit.to_string().contains("@@ -10,1 +10,1 @@"), "{edit}");
 }
 
-/// The bridge's adapter, counting the sessions it was asked to open.
-#[derive(Default)]
-struct CountingBridge {
-    opened: std::sync::atomic::AtomicUsize,
-}
-
-impl ProviderAdapter for CountingBridge {
-    fn name(&self) -> &'static str {
-        "bridge"
-    }
-    fn capabilities(&self, _: &str) -> Answer {
-        Box::pin(async { Ok(json!("bridge")) })
-    }
-    fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
-        Box::pin(async { Ok(Value::Null) })
-    }
-    fn open_session(&self, _: &str, _: Value) -> Answer<Arc<dyn SessionRuntime>> {
-        self.opened
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(async { Err(AdapterError::Closed) })
-    }
-}
-
 #[tokio::test]
-async fn an_agent_that_speaks_acp_v2_opens_on_the_bridge_from_then_on() {
+async fn an_agent_that_speaks_acp_v2_fails_to_open_with_why() {
     let dir = tempfile::tempdir().unwrap();
     let starts = dir.path().join("starts");
     let agent = dir.path().join("v2-agent");
@@ -693,17 +629,8 @@ async fn an_agent_that_speaks_acp_v2_opens_on_the_bridge_from_then_on() {
         server_version: "1.2.3".into(),
         antigravity: Arc::new(NoAntigravityHost),
     };
-    let bridge = Arc::new(CountingBridge::default());
     let (sink, _events): (EventSink, _) = mpsc::channel(1024);
-    let adapter = AcpAdapter::new(
-        host,
-        bridge.clone(),
-        sink,
-        Drivers {
-            acp_registry: true,
-            ..Drivers::default()
-        },
-    );
+    let adapter = AcpAdapter::new(host, sink);
     let input = || {
         json!({
             "providerSessionId": "ps1",
@@ -720,11 +647,21 @@ async fn an_agent_that_speaks_acp_v2_opens_on_the_bridge_from_then_on() {
                 .expect("the open ends")
         }
     };
-    assert!(matches!(opened(&adapter).await, Err(AdapterError::Closed)));
-    assert!(matches!(opened(&adapter).await, Err(AdapterError::Closed)));
-    let opens = bridge.opened.load(std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(opens, 2);
-    // The agent started once: the second open went to the bridge.
-    assert_eq!(std::fs::read_to_string(&starts).unwrap(), "started\n");
-    assert_eq!(adapter.capabilities("v2").await.unwrap(), json!("bridge"));
+    for _ in 0..2 {
+        let Err(error) = opened(&adapter).await else {
+            panic!("a v2 agent opened");
+        };
+        assert!(
+            error
+                .explained()
+                .contains("tern's ACP client speaks only v1"),
+            "{}",
+            error.explained()
+        );
+    }
+    // Each open tries the agent again, so a v1 build put in its place runs.
+    assert_eq!(
+        std::fs::read_to_string(&starts).unwrap(),
+        "started\nstarted\n"
+    );
 }

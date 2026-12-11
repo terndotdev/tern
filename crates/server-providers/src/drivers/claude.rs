@@ -139,8 +139,6 @@ impl ClaudeInstance {
     fn build(input: CreateInput, sdk: Arc<dyn ClaudeSdk>) -> Result<Arc<Self>, String> {
         let mut config = input.config;
         if let Some(config) = config.as_object_mut() {
-            // Keeping an instance on the bridge's adapter says nothing about its status.
-            config.shift_remove(claude_instance::BRIDGE_SETTING);
             config.insert("enabled".into(), json!(input.enabled));
         }
         let entry = json!({ "driver": DRIVER, "config": config, "environment": input.environment });

@@ -390,7 +390,6 @@ impl Own {
         let adapters = rust_adapters::registry(self, &command, started, adapter, sink);
         self.turns
             .attach(bridge.clone(), Arc::new(adapters), adapter_events);
-        self.source_control.attach(bridge.clone());
         self.follow_settings(bridge.clone());
         tokio::spawn(async move {
             if let Err(error) = bridge.client().await {
@@ -501,23 +500,6 @@ impl bridge::Handler for Requests {
                             .map_err(joined)?
                             .map_err(|error| failed(error.to_string()))?;
                     Ok(json!({ "id": id }))
-                }
-                // A Git action or branch rename the bridge prepared for Claude, or routed to
-                // Codex, whose launch the router prepares.
-                "textGeneration.run" => {
-                    let operation = params["operation"].as_str().unwrap_or_default();
-                    let Some(operation) = text_generation::Operation::from_name(operation) else {
-                        return Err(bridge::RpcError::new(
-                            bridge::RpcError::INVALID_PARAMS,
-                            format!("textGeneration.run: no operation {operation}"),
-                        ));
-                    };
-                    let result = own
-                        .threads
-                        .text_generation()
-                        .run_prepared(operation, &params["input"], &params["prepared"])
-                        .await;
-                    Ok(text_generation::run_answer(result))
                 }
                 _ => turns::Questions.request(method, params).await,
             }

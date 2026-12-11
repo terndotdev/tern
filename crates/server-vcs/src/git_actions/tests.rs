@@ -21,14 +21,6 @@ impl Router for Reject {
     ) -> BoxFuture<'a, Result<Routed, Error>> {
         Box::pin(async move { Err(Error::Generation(operation.error("writer refused"))) })
     }
-
-    fn prepare<'a>(
-        &'a self,
-        operation: Operation,
-        _: &'a Value,
-    ) -> BoxFuture<'a, Result<Routed, Error>> {
-        self.route(operation, &Value::Null)
-    }
 }
 
 /// Text generation that every request fails in.

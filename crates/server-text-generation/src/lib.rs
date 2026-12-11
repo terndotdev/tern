@@ -22,6 +22,6 @@ pub use operation::{Operation, TextGenerationError};
 pub use prompts::{Output, Prompt};
 pub use sanitize::{feature_branch_name, fold_latin_diacritics, generated_branch_name};
 pub use service::{
-    Error, PreparedLaunch, Routed, Router, Runner, TextGeneration, extract_json_object, run_answer,
+    Error, PreparedLaunch, Routed, Router, Runner, TextGeneration, extract_json_object,
 };
 pub use title::TitleOutcome;

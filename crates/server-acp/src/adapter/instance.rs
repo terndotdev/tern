@@ -2,50 +2,26 @@
 //! generic flavor of `makeAcpRegistryAdapterV2` for a `source: "local"` instance, spawned as
 //! `AcpRegistrySupport.resolve` spawns a local command.
 //!
-//! An instance from the registry, a command that is not an absolute path to a file, and the
-//! commands upstream gives a flavor of its own (Antigravity, omp, OpenCode, Copilot, Kimi,
-//! claude-agent-acp, Droid, GLM, Mistral Vibe and Command Code) stay on the bridge's adapter.
+//! An instance from the ACP registry and a command that is not an absolute path to a file do not
+//! run ([`refusal`]). Upstream gives some commands a flavor of their own (omp, OpenCode, Copilot,
+//! Kimi and others); tern runs them on the generic flavor like any other local agent.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::LazyLock;
 
-use regex::Regex;
 use serde_json::Value;
 pub(crate) use tern_server_provider::instance_environment::{
     expand_home_path, merge_instance_environment,
 };
 
-/// The command names upstream gives a flavor of its own (`makeAcpRegistryAdapterV2`), and
-/// Command Code's, which takes T3's MCP server over HTTP (`prefersHttpMcpTransport`).
-static FLAVORED_COMMANDS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    [
-        r"(?i)^(?:agy|antigravity)(?:\.(?:exe|cmd|bat))?$",
-        r"(?i)^omp(\.exe|\.cmd)?$",
-        r"(?i)^opencode(?:-v2)?(\.exe|\.cmd)?$",
-        r"(?i)^copilot(\.exe|\.cmd)?$",
-        r"(?i)^kimi(\.exe|\.cmd)?$",
-        r"(?i)^claude-agent-acp(\.exe|\.cmd)?$",
-        r"(?i)^(?:factory-)?droid(\.exe|\.cmd)?$",
-        r"(?i)^glm(?:-acp-agent)?(\.exe|\.cmd)?$",
-        r"(?i)^(?:mistral-)?vibe(?:-acp)?(\.exe|\.cmd)?$",
-        r"(?i)^(?:cmdc|command-code|commandcode)(?:\.exe)?$",
-    ]
-    .iter()
-    .map(|pattern| Regex::new(pattern).expect("the pattern compiles"))
-    .collect()
-});
+/// The driver whose instances this module reads.
+pub const DRIVER: &str = "acpRegistry";
 
-/// Command Code's entry points, which `prefersHttpMcpTransport` finds among the arguments.
-static COMMAND_CODE_ENTRY_POINTS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    [
-        r"(?i)(?:^|[\\/])node_modules[\\/]command-code[\\/]",
-        r"(?i)(?:^|[\\/])command-code[\\/]dist[\\/](?:index|cli)\.mjs$",
-    ]
-    .iter()
-    .map(|pattern| Regex::new(pattern).expect("the pattern compiles"))
-    .collect()
-});
+/// Why an agent from the ACP registry does not run.
+pub const REGISTRY_AGENT: &str = "tern runs only local ACP agents.";
+/// Why a local agent whose command is not an absolute path to a file does not run.
+pub const UNSUPPORTED_COMMAND: &str =
+    "tern runs a local ACP agent only from an absolute path to a plain ACP command.";
 
 /// A local instance the Rust adapter runs.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,7 +29,7 @@ pub(crate) struct LocalInstance {
     /// The absolute executable.
     pub command: PathBuf,
     pub args: Vec<String>,
-    /// The agent's environment: the bridge's, with the instance's variables over it.
+    /// The agent's environment: the server's, with the instance's variables over it.
     pub env: HashMap<String, String>,
     /// `authMethodId`, when set.
     pub auth_method_id: Option<String>,
@@ -62,13 +38,13 @@ pub(crate) struct LocalInstance {
 }
 
 /// The instance `entry` (a `providerInstances` value of the settings, secrets materialized) as
-/// the generic adapter runs it, or `None` when it stays on the bridge. `host` is the environment
-/// the bridge runs with, which upstream's spawn starts from.
+/// the generic adapter runs it, or `None` when it does not run ([`refusal`]). `host` is the
+/// environment the server's agents start from, which upstream's spawn starts from.
 pub(crate) fn generic_local_instance(
     entry: &Value,
     host: &HashMap<String, String>,
 ) -> Option<LocalInstance> {
-    if entry["driver"] != "acpRegistry" {
+    if entry["driver"] != DRIVER {
         return None;
     }
     let config = &entry["config"];
@@ -88,21 +64,6 @@ pub(crate) fn generic_local_instance(
                 .collect()
         })
         .unwrap_or_default();
-    let name = command_path
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(command_path);
-    if FLAVORED_COMMANDS
-        .iter()
-        .any(|pattern| pattern.is_match(name))
-        || args.iter().any(|arg| {
-            COMMAND_CODE_ENTRY_POINTS
-                .iter()
-                .any(|pattern| pattern.is_match(arg))
-        })
-    {
-        return None;
-    }
     Some(LocalInstance {
         command,
         args,
@@ -116,9 +77,30 @@ pub(crate) fn generic_local_instance(
 }
 
 /// Whether the Rust adapter runs `entry`, an `acpRegistry` entry of the settings: a local
-/// agent at an absolute path to a plain ACP command.
+/// agent at an absolute path to its program.
 pub fn runs_local_agent(entry: &Value) -> bool {
     generic_local_instance(entry, &HashMap::new()).is_some()
+}
+
+/// Why the Rust adapter does not run `entry`, an `acpRegistry` entry of the settings, or `None`
+/// when it does.
+pub fn refusal(entry: &Value) -> Option<&'static str> {
+    if entry["config"]["source"] != "local" {
+        return Some(REGISTRY_AGENT);
+    }
+    (!runs_local_agent(entry)).then_some(UNSUPPORTED_COMMAND)
+}
+
+/// [`refusal`] with what the person can do about it, for a session that cannot open.
+pub(crate) fn refusal_advice(entry: &Value) -> &'static str {
+    match refusal(entry) {
+        Some(REGISTRY_AGENT) => {
+            "tern runs only local ACP agents. Choose another provider for this thread."
+        }
+        _ => {
+            "tern runs a local ACP agent only from an absolute path to its program. Set the agent's command to that path in Settings, Providers, then try again."
+        }
+    }
 }
 
 /// `readCustomModelEntries(...).map((entry) => entry.slug)`.
@@ -170,31 +152,19 @@ mod tests {
     }
 
     #[test]
-    fn registry_relative_and_flavored_commands_stay_on_the_bridge() {
+    fn registry_agents_and_relative_commands_do_not_run() {
         let mut registry = entry("/bin/sh", json!([]));
         registry["config"]["source"] = json!("registry");
         assert!(generic_local_instance(&registry, &host()).is_none());
-        assert!(generic_local_instance(&entry("sh", json!([])), &host()).is_none());
-        for flavored in [
-            "copilot",
-            "kimi.exe",
-            "opencode-v2",
-            "agy",
-            "mistral-vibe-acp",
-        ] {
-            assert!(
-                FLAVORED_COMMANDS
-                    .iter()
-                    .any(|pattern| pattern.is_match(flavored))
-            );
-        }
-        assert!(
-            generic_local_instance(
-                &entry("/bin/sh", json!(["/x/node_modules/command-code/bin.js"])),
-                &host()
-            )
-            .is_none()
-        );
+        assert_eq!(refusal(&registry), Some(REGISTRY_AGENT));
+        let relative = entry("sh", json!([]));
+        assert!(generic_local_instance(&relative, &host()).is_none());
+        assert_eq!(refusal(&relative), Some(UNSUPPORTED_COMMAND));
+        assert!(refusal_advice(&relative).contains("Settings, Providers"));
+        // A command upstream gives a flavor of its own runs on the generic one.
+        let command_code = entry("/bin/sh", json!(["/x/node_modules/command-code/bin.js"]));
+        assert!(generic_local_instance(&command_code, &host()).is_some());
+        assert_eq!(refusal(&command_code), None);
     }
 
     #[test]

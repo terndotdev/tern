@@ -53,17 +53,6 @@ impl Operation {
         }
     }
 
-    pub fn from_name(name: &str) -> Option<Self> {
-        [
-            Self::CommitMessage,
-            Self::PrContent,
-            Self::BranchName,
-            Self::ThreadTitle,
-        ]
-        .into_iter()
-        .find(|operation| operation.name() == name)
-    }
-
     /// The operation's `TextGenerationError` with `detail`.
     pub fn error(self, detail: impl Into<String>) -> TextGenerationError {
         TextGenerationError {

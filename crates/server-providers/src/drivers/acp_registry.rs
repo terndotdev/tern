@@ -2,7 +2,7 @@
 //! plain ACP command, such as the dev Replay agent the harnesses configure. Until its first
 //! check its status is the command's, read without starting it; a check starts the agent and
 //! lists what its test session advertises (`tern_server_acp::probe`). Agents from the ACP
-//! registry and commands upstream gives an adapter of its own are listed as unavailable.
+//! registry and commands that are not an absolute path to a file are listed as unavailable.
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tern_server_acp::adapter::runs_local_agent;
+use tern_server_acp::adapter::refusal;
 use tern_server_acp::probe::{AuthMethod, Configuration, ProbeFailure, Probed, probe_local_agent};
 
 use super::claude::models::{CustomModel, custom_models};
@@ -20,9 +20,7 @@ use crate::snapshot::{Check, ManagedSnapshot};
 pub const DRIVER: &str = "acpRegistry";
 
 /// What an entry tern does not run says.
-pub const REGISTRY_AGENT: &str = "tern runs only local ACP agents.";
-pub const UNSUPPORTED_COMMAND: &str =
-    "tern runs a local ACP agent only from an absolute path to a plain ACP command.";
+pub use tern_server_acp::adapter::{REGISTRY_AGENT, UNSUPPORTED_COMMAND};
 
 /// The driver. Its checks open their test session in `cwd`, the server's folder.
 pub struct AcpRegistryDriver {
@@ -44,10 +42,7 @@ impl Driver for AcpRegistryDriver {
     }
 
     fn blocked(&self, entry: &Value) -> Option<String> {
-        if entry["config"]["source"] != "local" {
-            return Some(REGISTRY_AGENT.into());
-        }
-        (!runs_local_agent(entry)).then(|| UNSUPPORTED_COMMAND.into())
+        refusal(entry).map(str::to_owned)
     }
 
     fn create(&self, input: CreateInput) -> BoxFuture<'static, Result<Arc<dyn Instance>, String>> {

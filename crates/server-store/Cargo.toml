@@ -15,6 +15,7 @@ tier = "core"
 jiff.workspace = true
 # The settings file's watcher; fff's watcher in tern-server-files pins this release candidate.
 notify = "=9.0.0-rc.4"
+regex = "1"
 # The database; bundled SQLite has FTS5, which message search uses.
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde.workspace = true
