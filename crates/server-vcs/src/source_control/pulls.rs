@@ -137,7 +137,7 @@ impl Reads {
         Answer::Exit(result)
     }
 
-    async fn route(
+    pub(super) async fn route(
         &self,
         db: &Arc<Database>,
         project: &str,

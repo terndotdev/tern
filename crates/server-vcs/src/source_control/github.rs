@@ -16,7 +16,7 @@ pub use self::credentials::Credentials;
 pub use self::http::{Http, load_roots};
 pub use self::response::Response;
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Host(String);
 
 impl Host {
