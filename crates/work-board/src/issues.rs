@@ -339,14 +339,14 @@ struct Candidate<'a> {
 /// Where a group goes: milestones due first by date, then the others by
 /// title, then no milestone.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum GroupKey {
+pub(crate) enum GroupKey {
     Due(Timestamp, String, u64),
     Undated(String, u64),
     None,
 }
 
 impl GroupKey {
-    fn of(issue: &Issue) -> Self {
+    pub(crate) fn of(issue: &Issue) -> Self {
         let Some(milestone) = &issue.milestone else {
             return Self::None;
         };
