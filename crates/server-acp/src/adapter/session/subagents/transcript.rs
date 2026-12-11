@@ -183,6 +183,7 @@ impl Session {
                     native_item_ref: self.native_ref(&native_item_id, "weak"),
                     role: if user { "user" } else { "assistant" },
                     text,
+                    workflow_script: None,
                     ordinal,
                     now: &at,
                 });

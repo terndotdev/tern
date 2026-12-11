@@ -361,8 +361,9 @@ pub(crate) struct ActiveTurn {
     /// Plans `ExitPlanMode` proposed while the call's frame was held for the echo, shown once it
     /// is released (`heldProposedPlansByToolUseId`).
     pub held_plans: HashMap<String, String>,
-    /// The subagents the turn started (`subagentsByTaskId`), which number their threads.
-    pub subagent_count: usize,
+    /// The subagents the turn started or changed, by task (`subagentsByTaskId`): how many
+    /// numbers a new child thread, and any marks the turn's token usage as having subagents.
+    pub subagent_task_ids: HashSet<String>,
     /// Background work that is not a subagent (`ignoredTaskIds`).
     pub ignored_task_ids: HashSet<String>,
     /// A continuation saw Claude open its turn (`nativeWakeStarted`).

@@ -135,6 +135,20 @@ async fn a_foreground_subagent_shows_its_work_in_its_own_thread() {
     let on_turn = items_in(&events, &turn_thread);
     assert!(on_turn.iter().all(|item| item["type"] != "dynamic_tool"));
     assert!(on_turn.iter().any(|item| item["type"] == "subagent"));
+
+    // The prompt is no workflow's script, and the turn's usage counts its subagent.
+    let prompt = of_type(&events, "message.updated")
+        .into_iter()
+        .map(|event| &event["message"])
+        .find(|message| message["threadId"] == *child && message["role"] == "user")
+        .unwrap();
+    assert_eq!(prompt["workflowScript"], false);
+    let usage = of_type(&events, "provider_turn.updated")
+        .into_iter()
+        .filter_map(|event| event["providerTurn"].get("turnTokenUsage"))
+        .next_back()
+        .unwrap();
+    assert_eq!(usage["hasSubagents"], true);
 }
 
 #[tokio::test]
