@@ -1,5 +1,7 @@
 //! The runtime against a scripted agent.
 
+mod adoption;
+
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -194,6 +196,71 @@ async fn the_assistants_text_is_one_segment_per_run_of_text() {
     assert!(item_id.ends_with(":segment:0"));
     assert_eq!((delta_item, completed), (item_id, item_id));
     assert_eq!(text, "Hello");
+}
+
+#[tokio::test]
+async fn complete_assistant_and_thought_updates_emit_replacements() {
+    let (runtime, mut events, mut agent) = started().await;
+    let prompt = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.prompt(Map::new(), PromptHooks::default()).await }
+    });
+    let request = agent.expect("session/prompt").await;
+    agent
+        .update(
+            "s1",
+            json!({
+                "sessionUpdate": "agent_message_chunk", "messageId": "m",
+                "content": { "type": "text", "text": "Draft" },
+            }),
+        )
+        .await;
+    agent.update("s1", json!({
+        "sessionUpdate": "agent_message", "messageId": "m",
+        "content": [{ "type": "text", "text": "Final" }, { "type": "text", "text": "Answer" }],
+    })).await;
+    agent
+        .update(
+            "s1",
+            json!({
+                "sessionUpdate": "agent_thought", "messageId": "t",
+                "content": [{ "type": "text", "text": "Reason" }],
+            }),
+        )
+        .await;
+    agent
+        .answer(&request, json!({ "stopReason": "end_turn" }))
+        .await;
+    prompt.await.unwrap().unwrap();
+
+    let seen: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    let [
+        RuntimeEvent::Parsed(Parsed::AssistantItemStarted { item_id }),
+        RuntimeEvent::Parsed(Parsed::ContentDelta {
+            item_id: Some(delta),
+            ..
+        }),
+        RuntimeEvent::Parsed(Parsed::ContentCompleted {
+            item_id: Some(replacement),
+            message_id: Some(message),
+            text,
+            ..
+        }),
+        RuntimeEvent::Parsed(Parsed::AssistantItemCompleted { item_id: end }),
+        RuntimeEvent::Parsed(Parsed::ThoughtCompleted {
+            message_id: Some(thought),
+            text: reason,
+            ..
+        }),
+    ] = seen.as_slice()
+    else {
+        panic!("unexpected events: {seen:?}");
+    };
+    assert_eq!((delta, replacement, end), (item_id, item_id, item_id));
+    assert_eq!(message, "m");
+    assert_eq!(text, "Final\nAnswer");
+    assert_eq!(thought, "t");
+    assert_eq!(reason, "Reason");
 }
 
 #[tokio::test]

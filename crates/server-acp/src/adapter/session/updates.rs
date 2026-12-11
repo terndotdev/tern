@@ -13,6 +13,7 @@ use super::{NativeIds, Session, now};
 use crate::adapter::tool_item::{
     append_tool_content_text, append_tool_output_text, set_tool_output_text, text_from_unknown,
 };
+use crate::model::content::joined_display_text;
 use crate::model::{
     AcpParsedSessionEvent, AcpToolCallState, AcpToolCallStatus, acp_content_block_display_text,
     embedded_terminal_ids_from_session_update, parse_session_update_event,
@@ -216,8 +217,7 @@ impl Session {
                 }
             }
             "user_message" | "agent_message" | "agent_thought" => {
-                let Some(content) = update.get("content").filter(|content| !content.is_null())
-                else {
+                let Some(content) = update["content"].as_array() else {
                     return;
                 };
                 let text = joined_display_text(content);
@@ -458,7 +458,7 @@ impl Session {
                 self.append_loaded_history(state, notification, role, &text, false);
             }
         } else {
-            let Some(content) = update.get("content").filter(|content| !content.is_null()) else {
+            let Some(content) = update["content"].as_array() else {
                 return;
             };
             let text = joined_display_text(content);
@@ -534,15 +534,4 @@ impl Session {
         });
         snapshot.loading_index = loading_index;
     }
-}
-
-/// The display text of each content block, joined by new lines.
-fn joined_display_text(content: &Value) -> String {
-    content
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(acp_content_block_display_text)
-        .collect::<Vec<_>>()
-        .join("\n")
 }

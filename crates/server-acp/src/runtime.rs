@@ -215,7 +215,8 @@ pub(crate) struct Inner {
     pub(crate) notifications: tokio::sync::Mutex<()>,
     pub(crate) prompt_serialization: tokio::sync::Mutex<()>,
     pub(crate) prompt_dispatch: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) session_load: tokio::sync::Mutex<()>,
+    /// Serializes changes of the root after initial setup.
+    pub(crate) session_activation: tokio::sync::Mutex<()>,
     pub(crate) initialize_flight: tokio::sync::Mutex<()>,
     pub(crate) start_flight: tokio::sync::Mutex<()>,
     pub(crate) events: mpsc::UnboundedSender<RuntimeEvent>,
@@ -240,6 +241,7 @@ pub(crate) struct State {
     /// Startup metadata updates that arrived while the session was being set up.
     pub(crate) starting: bool,
     pub(crate) startup_metadata: Vec<Value>,
+    pub(crate) adoption: Option<session::PendingAdoption>,
     pub(crate) termination: Option<AcpError>,
     pub(crate) stopping: bool,
     pub(crate) session_change_count: u64,
@@ -324,7 +326,7 @@ impl AcpRuntime {
                 notifications: tokio::sync::Mutex::new(()),
                 prompt_serialization: tokio::sync::Mutex::new(()),
                 prompt_dispatch: Arc::new(tokio::sync::Mutex::new(())),
-                session_load: tokio::sync::Mutex::new(()),
+                session_activation: tokio::sync::Mutex::new(()),
                 initialize_flight: tokio::sync::Mutex::new(()),
                 start_flight: tokio::sync::Mutex::new(()),
                 events,
