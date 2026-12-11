@@ -72,8 +72,8 @@ A push to `main` runs every job in `ci.yml` but **macos**: the merge queue alrea
 | `bridge/` | bridge, harnesses |
 | `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | bridge |
 | `scripts/fetch-upstream.sh`, `scripts/run-harnesses.sh`, `UPSTREAM_REF` | harnesses |
-| `scripts/harness-groups.py` | lint, harnesses |
-| `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/layers-allowed.txt`, `scripts/test_*.py` | lint |
+| `scripts/harness-groups.py`, `scripts/cargo-path.sh` | lint, harnesses |
+| `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/cargo_path.py`, `scripts/layers-allowed.txt`, `scripts/test_*.py` | lint |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-gpui-packages.sh` | every job |
 | anything else | every job |
 

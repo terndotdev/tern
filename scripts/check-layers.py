@@ -19,6 +19,8 @@ import os
 import subprocess
 import sys
 
+import cargo_path
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALLOWED = os.path.join(ROOT, "scripts", "layers-allowed.txt")
 
@@ -32,6 +34,7 @@ PROTOCOL = "tern-protocol"
 
 
 def metadata():
+    cargo_path.ensure()
     out = subprocess.run(
         [os.environ.get("CARGO", "cargo"), "metadata", "--format-version", "1", "--no-deps"],
         cwd=ROOT,

@@ -6,6 +6,7 @@ set -euo pipefail
 
 major=1
 root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/scripts/cargo-path.sh"
 today="$(TZ=Asia/Seoul date +%Y%m%d)"
 current="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)"
 IFS=. read -r current_major day n <<< "$current"

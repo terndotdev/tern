@@ -11,6 +11,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/scripts/cargo-path.sh"
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)"
 target="$(cargo metadata --format-version 1 --no-deps --manifest-path "$root/Cargo.toml" |
 	python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"

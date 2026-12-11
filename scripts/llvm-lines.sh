@@ -17,6 +17,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/scripts/cargo-path.sh"
 count=20
 sort=lines
 

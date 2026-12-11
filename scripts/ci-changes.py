@@ -48,11 +48,14 @@ RULES = [
     (("scripts/fetch-upstream.sh", "scripts/run-harnesses.sh", "UPSTREAM_REF"), ("harnesses",)),
     # Harness group definitions are checked by lint and executed by harnesses.
     (("scripts/harness-groups.py",), ("lint", "harnesses")),
+    # Finds cargo for the harnesses' runner, and its tests run in lint.
+    (("scripts/cargo-path.sh",), ("lint", "harnesses")),
     # What lint checks besides the crates, and the scripts' own tests, which lint runs.
     (
         (
             "scripts/check-colors.sh",
             "scripts/check-layers.py",
+            "scripts/cargo_path.py",
             "scripts/layers-allowed.txt",
             "scripts/test_*.py",
         ),
