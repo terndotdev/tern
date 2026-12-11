@@ -134,6 +134,10 @@ pub enum Command {
     ThreadDelete {
         command_id: CommandId,
         thread_id: ThreadId,
+        /// Deletes only a thread no message was ever sent to, as closing a
+        /// side chat that never ran does.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        only_if_unused: bool,
     },
     /// Moves a thread to another model, of the same provider or another one.
     #[serde(rename = "thread.model-selection.set", rename_all = "camelCase")]
@@ -183,6 +187,10 @@ pub enum Command {
         source_point: ForkPoint,
         #[serde(skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        /// Makes the new thread a side chat: kept out of thread lists and
+        /// shown beside the source thread.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        side_chat: bool,
     },
     /// Marks a thread done for now. A new message makes it active again.
     #[serde(rename = "thread.settle", rename_all = "camelCase")]
@@ -304,6 +312,9 @@ pub enum ForkPoint {
     /// The end of a run.
     #[serde(rename_all = "camelCase")]
     Run { run_id: RunId },
+    /// The latest point the conversation stood still at, which a side chat
+    /// starts from even while a run is under way.
+    LatestStable,
 }
 
 /// The answer to one question.

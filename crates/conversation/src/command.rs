@@ -19,6 +19,7 @@ pub fn fork_thread(source: ThreadId, run: RunId, title: &str) -> (ThreadId, Comm
         target_thread_id: target.clone(),
         source_point: ForkPoint::Run { run_id: run },
         title: (!title.is_empty()).then(|| format!("{title} fork")),
+        side_chat: false,
     };
     (target, command)
 }

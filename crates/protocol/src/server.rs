@@ -67,6 +67,19 @@ pub struct EnvironmentDescriptor {
     /// What the machine calls itself, such as its host name.
     #[serde(default)]
     pub label: Option<String>,
+    #[serde(default)]
+    pub capabilities: EnvironmentCapabilities,
+}
+
+/// What the server can do beyond the protocol's core. Only the ones tern
+/// reads are here; a server that leaves one out cannot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentCapabilities {
+    /// Whether it forks side chats (`thread.fork` with `sideChat`). A server
+    /// without them forks an ordinary thread, or refuses the fork.
+    #[serde(default)]
+    pub side_chats: bool,
 }
 
 /// The server's settings. Only the ones tern shows are here.
