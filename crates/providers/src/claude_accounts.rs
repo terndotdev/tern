@@ -436,6 +436,18 @@ impl Account {
         }
     }
 
+    /// Retains a newer reading of its limits while an account edit is
+    /// applied.
+    pub fn merge_limits(&mut self, other: &Self) {
+        let Some(reading) = &other.limits else {
+            return;
+        };
+        let at = |reading: &KnownLimits| reading.checked_at.parse::<Timestamp>().ok();
+        if at(reading) > self.limits.as_ref().and_then(at) {
+            self.limits = Some(reading.clone());
+        }
+    }
+
     /// What the list calls it: the user's name for it, its email, its
     /// organization, or its id.
     pub fn name(&self) -> &str {
@@ -583,8 +595,9 @@ impl Accounts {
     }
 
     /// Notes `limits` as account `id`'s. Only the windows for every model
-    /// count, since a window for some models stops only those. Returns
-    /// whether anything changed.
+    /// count, since a window for some models stops only those. A reading
+    /// older than the one kept is left out. Returns whether anything
+    /// changed.
     pub fn record(&mut self, id: &str, limits: &UsageLimits) -> bool {
         let Some(account) = self.accounts.iter_mut().find(|a| a.id == id) else {
             return false;
@@ -597,6 +610,13 @@ impl Accounts {
             let at = before.checked_at.parse::<Timestamp>().ok()?;
             Some((before, at))
         });
+        // A reading older than the one kept, as a check that took longer
+        // than the server's probe, never replaces it.
+        if let (Some(checked), Some((_, before_at))) = (checked, before)
+            && checked < before_at
+        {
+            return false;
+        }
         let known = KnownLimits {
             checked_at: limits.checked_at.clone(),
             windows: usage_limits::ordered(&limits.windows)
@@ -1281,6 +1301,27 @@ mod tests {
         let kept = accounts.get("a").unwrap().limits.as_ref().unwrap();
         assert_eq!(kept.windows.len(), 1);
         assert_eq!(kept.windows[0].id, "seven_day");
+    }
+
+    #[test]
+    fn an_older_reading_never_replaces_a_newer_one() {
+        let mut accounts = Accounts {
+            accounts: vec![account("a", &[])],
+            ..Accounts::default()
+        };
+        let reading = |checked: &str, used: f64| UsageLimits {
+            checked_at: checked.to_owned(),
+            windows: vec![window("seven_day", used, None, None)],
+            ..UsageLimits::default()
+        };
+        assert!(accounts.record("a", &reading("2026-12-01T12:00:00Z", 40.)));
+        assert!(!accounts.record("a", &reading("2026-12-01T11:59:00Z", 10.)));
+        let kept = accounts.get("a").unwrap().limits.as_ref().unwrap();
+        assert_eq!(
+            (kept.checked_at.as_str(), kept.windows[0].used_percent),
+            ("2026-12-01T12:00:00Z", 40.)
+        );
+        assert!(accounts.record("a", &reading("2026-12-01T12:01:00Z", 41.)));
     }
 
     #[test]
