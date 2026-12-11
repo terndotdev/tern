@@ -243,6 +243,21 @@ fn row(
     }
 }
 
+/// What a new thread's composer holds once the user starts it from an
+/// issue: `prompt`, the request to resolve the issue, under the unsent
+/// `draft` it already held, so starting from an issue never loses what the
+/// user typed. A draft that already holds the prompt, from an earlier click,
+/// stays as it is.
+pub fn with_prompt(draft: &str, prompt: &str) -> String {
+    if draft.trim().is_empty() {
+        prompt.to_owned()
+    } else if draft.contains(prompt) {
+        draft.to_owned()
+    } else {
+        format!("{}\n\n{prompt}", draft.trim_end())
+    }
+}
+
 /// How `thread` is matched to `issue`, or `None` when it is not.
 pub fn matched(
     issue: &Issue,
@@ -438,6 +453,19 @@ mod tests {
             &BTreeMap::new(),
             <[_]>::first,
         )
+    }
+
+    #[test]
+    fn starting_from_an_issue_keeps_the_unsent_draft_above_the_request() {
+        let prompt = "Resolve GitHub issue #5: Fix it\n\nhttps://x/5";
+        assert_eq!(with_prompt("", prompt), prompt);
+        assert_eq!(with_prompt(" \n", prompt), prompt);
+        assert_eq!(
+            with_prompt("half a thought\n", prompt),
+            format!("half a thought\n\n{prompt}")
+        );
+        let held = format!("note\n\n{prompt}");
+        assert_eq!(with_prompt(&held, prompt), held);
     }
 
     #[test]

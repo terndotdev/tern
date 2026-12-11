@@ -63,7 +63,7 @@ Within a group, issues a thread works on come first, in the order the Threads li
 
 ### Controls
 
-- A click on an issue opens the thread working on it, or, with none, starts a new thread in the project with its composer holding a request to resolve the issue, its title and its link. Nothing is sent until the user sends it.
+- A click on an issue opens the thread working on it, or, with none, starts a new thread in the project with its composer holding a request to resolve the issue, its title and its link. An unsent draft the new thread already held stays, with the request added under it (`tern_work_board::issues::with_prompt`). Nothing is sent until the user sends it.
 - Resting the pointer on an issue shows **Start thread** (when no thread works on it) and **Open on GitHub** at its end.
 - Resting the pointer opens its card: the whole title, its labels, assignees and milestone, and the thread or pull request on it.
 - **Refresh** at the Issues heading reads the issues again at once.

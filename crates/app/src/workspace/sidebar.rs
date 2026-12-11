@@ -590,7 +590,12 @@ impl Workspace {
             repository: listing.repository.clone(),
             number,
         };
-        self.new_thread(project, cx);
+        self.new_thread(project.clone(), cx);
+        // A project that left the shell opens no draft; the thread on screen
+        // keeps its composer.
+        if self.draft.as_ref() != Some(&project) {
+            return;
+        }
         self.issue_draft = Some(started);
         self.thread_view
             .update(cx, |view, cx| view.fill_draft(prompt, window, cx));
