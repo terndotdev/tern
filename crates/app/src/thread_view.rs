@@ -318,6 +318,9 @@ pub struct ThreadView {
     /// Where the composer and what shows above it were last drawn, in
     /// window coordinates, for the floating player to keep clear of.
     composer_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// Whether the composer last drew the pointer as a hand, over a web
+    /// link with ⌘ held, so a move on or off one redraws it.
+    composer_link_hover: Rc<std::cell::Cell<bool>>,
     /// With no thread open, the project a new thread would start in.
     draft: Option<SharedString>,
     thread: Thread,
@@ -632,6 +635,7 @@ impl ThreadView {
         Self {
             open: None,
             composer_bounds: Rc::default(),
+            composer_link_hover: Rc::default(),
             draft: None,
             drafts: Drafts::default(),
             place: None,
