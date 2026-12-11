@@ -153,7 +153,7 @@ pub fn check(path: &Path) -> Result<String, NodeError> {
 }
 
 /// Runs `command` to its end, or kills it after `timeout`.
-fn run(mut command: Command, timeout: Duration) -> Result<std::process::Output, String> {
+pub(crate) fn run(mut command: Command, timeout: Duration) -> Result<std::process::Output, String> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
