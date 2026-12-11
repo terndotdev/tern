@@ -46,6 +46,7 @@ const SERVED: &[&str] = &[
     "list_thread_pull_requests",
     "watch_pull_request",
     "unwatch_pull_request",
+    "orchestrator_capabilities",
     "t3_thread_list",
     "t3_thread_read",
     "t3_thread_send",

@@ -68,7 +68,7 @@ Besides `/ws`, tern reaches the server over HTTP and through the `t3` CLI.
 | `GET /api/orchestration/threads/:threadId/history` | tern (backend), web | Reads thread projections for an older page | Cutover | 7b (own mode, done) |
 | `POST /api/attachments/upload/*` | tern (backend), web | Writes the attachment file named by `attachments.createUploadUrl` | Cutover | 9a-2 (own mode, done) |
 | `GET /api/assets/*` | tern (backend), web | Checks the asset signature; reads attachments, workspace files and app icons | Cutover | 9a-2 (own mode: attachments and media files, done) |
-| `POST`, `DELETE /mcp` | Agents in tern's threads (the adapters), MCP clients | Thread credentials in memory; MCP client sessions; the toolkits' commands | Cutover | 13a (own mode: credentials and the pull request link tools, done) |
+| `POST`, `DELETE /mcp` | Agents in tern's threads (the adapters), MCP clients | Thread credentials in memory; MCP client sessions; the toolkits' commands | Cutover | 13a (own mode: credentials and the pull request link tools, done; delegated tasks on this server: `orchestrator_capabilities`, `delegate_task` and `task_status`, #576) |
 | `/api/device-hub/*`, HTTP and WebSocket | tern (devices), web | Proxies to the device hub's tool processes (streams, screenshots, accessibility, event log) | Cutover | 13b (own mode: done) |
 | `t3 serve`, `t3 auth pairing create` | tern (servers) | Starts the upstream server; writes a pairing link row directly | Cutover | 14a (`tern-server auth pairing create`, done), 16 |
 

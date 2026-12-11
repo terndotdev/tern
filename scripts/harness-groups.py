@@ -70,6 +70,7 @@ GROUPS = {
     "agents & mcp": (
         "own_agent_threads::differential",
         "own_agent_tools::differential",
+        "own_delegation::differential",
         "own_mcp_sessions::differential",
         "own_subagents::differential",
     ),
@@ -138,6 +139,7 @@ TAKES = {
     "own_vcs::differential": 25,
     "own_devices::differential": 24,
     "own_subagents::differential": 24,
+    "own_delegation::differential": 20,
     "own_threads::differential": 24,
     "own_git_actions::differential": 22,
     "own_titles::differential": 30,
