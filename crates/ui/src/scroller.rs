@@ -75,6 +75,12 @@ impl ScrollerState {
         self.list_state.is_following_tail()
     }
 
+    /// Keeps the current scroll anchor when a disclosure is about to grow a row.
+    /// Following resumes when the list reaches its end again.
+    pub fn pause_following_tail(&self) {
+        self.list_state.pause_following_tail();
+    }
+
     /// The row at the top of the viewport and how far into it the list is.
     pub fn logical_scroll_top(&self) -> ListOffset {
         self.list_state.logical_scroll_top()
