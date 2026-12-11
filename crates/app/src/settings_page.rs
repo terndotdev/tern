@@ -55,7 +55,6 @@ const GITHUB_STAR_REPOSITORY: &str = "https://github.com/terndotdev/tern";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Appearance,
-    Themes,
     Sidebar,
     Files,
     Notifications,
@@ -120,9 +119,8 @@ enum Item {
 }
 
 impl Section {
-    const ALL: [Section; 15] = [
+    const ALL: [Section; 14] = [
         Section::Appearance,
-        Section::Themes,
         Section::Sidebar,
         Section::Files,
         Section::Notifications,
@@ -142,7 +140,6 @@ impl Section {
         let t = t(cx);
         match self {
             Section::Appearance => t.section_appearance,
-            Section::Themes => themes::text(cx).title,
             Section::Sidebar => sidebar_text(cx).section_sidebar,
             Section::Files => t.section_files,
             Section::Notifications => notifications_text(cx).section_notifications,
@@ -163,7 +160,6 @@ impl Section {
     fn icon(self) -> Lucide {
         match self {
             Section::Appearance => Lucide::SunMoon,
-            Section::Themes => Lucide::Palette,
             Section::Sidebar => Lucide::PanelLeft,
             Section::Files => Lucide::Folder,
             Section::Notifications => Lucide::Bell,
@@ -184,7 +180,6 @@ impl Section {
         let t = t(cx);
         match self {
             Section::Appearance => t.section_appearance_help,
-            Section::Themes => themes::text(cx).help,
             Section::Sidebar => sidebar_text(cx).section_sidebar_help,
             Section::Files => t.section_files_help,
             Section::Notifications => notifications_text(cx).section_notifications_help,
@@ -203,10 +198,15 @@ impl Section {
 
     fn items(self) -> Vec<Item> {
         match self {
-            Section::Appearance => {
-                vec![Item::Theme, Item::Language, Item::ChatWidth, Item::TextSize]
-            }
-            Section::Themes => vec![Item::CustomThemes],
+            // The custom themes come last, so the editor opening among
+            // them leaves the rows above where they are.
+            Section::Appearance => vec![
+                Item::Theme,
+                Item::Language,
+                Item::ChatWidth,
+                Item::TextSize,
+                Item::CustomThemes,
+            ],
             Section::Sidebar => [
                 Item::WorkingShelf,
                 Item::Grouping,
@@ -260,7 +260,6 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
             t.group_general,
             &[
                 Section::Appearance,
-                Section::Themes,
                 Section::Sidebar,
                 Section::Files,
                 Section::Notifications,
@@ -282,6 +281,26 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
         ),
         (t.group_help, &[Section::Shortcuts]),
     ]
+}
+
+/// Every section with the texts the settings search finds it and each of
+/// its items by.
+fn searchable<'a>(
+    section_texts: impl Fn(Section) -> [&'a str; 2],
+    item_texts: impl Fn(Item) -> Vec<&'a str>,
+) -> Vec<Searchable<'a, Section, Item>> {
+    Section::ALL
+        .into_iter()
+        .map(|section| Searchable {
+            section,
+            texts: section_texts(section).to_vec(),
+            items: section
+                .items()
+                .into_iter()
+                .map(|item| (item, item_texts(item)))
+                .collect(),
+        })
+        .collect()
 }
 
 /// A label, what the setting does, and words it is also found by.
@@ -1128,7 +1147,7 @@ impl SettingsPage {
                                 }
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if section != Section::Themes {
+                                if section != Section::Appearance {
                                     this.dismiss_theme_editor(cx);
                                 }
                                 this.chosen = section;
@@ -1216,7 +1235,7 @@ impl SettingsPage {
                     });
                 return usage_comparison::render(&sources, cx);
             }
-            Item::CustomThemes => return self.themes.clone().into_any_element(),
+            Item::CustomThemes => return self.render_custom_themes(label, help, cx),
             Item::Theme => choices(
                 "theme",
                 [
@@ -1539,6 +1558,37 @@ impl SettingsPage {
         row(label, Some(help), control, cx)
     }
 
+    /// The custom themes under a heading as a row's, with the library or
+    /// the editor below it and the row's line under them.
+    fn render_custom_themes(
+        &self,
+        label: &'static str,
+        help: &'static str,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        v_flex()
+            .w_full()
+            .pt_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                v_flex()
+                    .min_h(px(ROW_HEIGHT - 16.))
+                    .justify_center()
+                    .gap_0p5()
+                    .child(div().text_sm().font_medium().child(label))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(help),
+                    ),
+            )
+            .child(self.themes.clone())
+            .into_any_element()
+    }
+
     /// The Xcode path, as the device views draw it.
     fn render_xcode(&self, label: &'static str, help: &'static str, cx: &App) -> AnyElement {
         tern_devices_view::xcode::setting(&self.xcode, label, help, cx)
@@ -1550,32 +1600,21 @@ impl Render for SettingsPage {
         let t = t(cx);
         let query = self.search.read(cx).value().to_string();
         let shortcuts = shortcuts::rows(cx);
-        let searchable: Vec<Searchable<Section, Item>> = Section::ALL
-            .into_iter()
-            .map(|section| Searchable {
-                section,
-                texts: vec![section.title(cx), section.help(cx)],
-                items: section
-                    .items()
-                    .into_iter()
-                    .map(|item| {
-                        let texts = match item {
-                            Item::Shortcut(index) => {
-                                let row = &shortcuts[index];
-                                vec![
-                                    row.label.as_str(),
-                                    row.binding.command.id,
-                                    row.written.as_str(),
-                                    row.shown.as_str(),
-                                ]
-                            }
-                            _ => item_texts(item, cx).to_vec(),
-                        };
-                        (item, texts)
-                    })
-                    .collect(),
-            })
-            .collect();
+        let searchable = searchable(
+            |section| [section.title(cx), section.help(cx)],
+            |item| match item {
+                Item::Shortcut(index) => {
+                    let row = &shortcuts[index];
+                    vec![
+                        row.label.as_str(),
+                        row.binding.command.id,
+                        row.written.as_str(),
+                        row.shown.as_str(),
+                    ]
+                }
+                _ => item_texts(item, cx).to_vec(),
+            },
+        );
         let found = search::find(&query, &searchable);
         let shown = search::shown(self.chosen, &found);
         self.keep_usage_times_current(shown == Some(Section::UsageLimits), cx);
@@ -2086,7 +2125,65 @@ fn is_search_slash(event: &KeyDownEvent) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{KeyDownEvent, Keystroke, Modifiers, is_search_slash};
+    use super::{
+        Item, KeyDownEvent, Keystroke, Modifiers, Section, groups, is_search_slash, search,
+        searchable, themes,
+    };
+    use crate::l10n;
+
+    #[test]
+    fn custom_themes_are_part_of_appearance() {
+        let listed: Vec<Section> = groups(&l10n::EN)
+            .into_iter()
+            .flat_map(|(_, sections)| sections.iter().copied())
+            .collect();
+        assert_eq!(listed.len(), Section::ALL.len());
+        assert!(Section::ALL.iter().all(|section| listed.contains(section)));
+        let holding: Vec<Section> = Section::ALL
+            .into_iter()
+            .filter(|section| section.items().contains(&Item::CustomThemes))
+            .collect();
+        assert_eq!(holding, vec![Section::Appearance]);
+        assert_eq!(
+            Section::Appearance.items().last(),
+            Some(&Item::CustomThemes)
+        );
+    }
+
+    #[test]
+    fn a_theme_search_shows_appearance_with_the_custom_themes() {
+        let queries: [&[&str]; 2] = [
+            &["theme", "palette", "import", "VS Code"],
+            &["테마", "팔레트", "가져오기"],
+        ];
+        for ((strings, text), queries) in [&l10n::EN, &l10n::KO]
+            .into_iter()
+            .zip(themes::every_language())
+            .zip(queries)
+        {
+            let sections = searchable(
+                |section| match section {
+                    Section::Appearance => {
+                        [strings.section_appearance, strings.section_appearance_help]
+                    }
+                    _ => ["", ""],
+                },
+                |item| match item {
+                    Item::CustomThemes => vec![text.title, text.help, text.keywords],
+                    _ => Vec::new(),
+                },
+            );
+            for &query in queries {
+                let found = search::find(query, &sections);
+                assert_eq!(
+                    search::shown(Section::Sidebar, &found),
+                    Some(Section::Appearance),
+                    "{query}"
+                );
+                assert!(found[0].1.contains(&Item::CustomThemes), "{query}");
+            }
+        }
+    }
 
     #[test]
     fn settings_search_uses_the_typed_slash() {

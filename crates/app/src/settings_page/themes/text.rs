@@ -39,6 +39,12 @@ pub(in crate::settings_page) fn text(cx: &App) -> &'static Text {
     pick(cx, &EN, &KO)
 }
 
+/// The texts in English and in Korean, for the settings page's tests.
+#[cfg(test)]
+pub(in crate::settings_page) fn every_language() -> [&'static Text; 2] {
+    [&EN, &KO]
+}
+
 const EN: Text = Text {
     title: "Themes",
     help: "Choose a palette for each appearance or create your own.",
