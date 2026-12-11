@@ -9,6 +9,7 @@ use gpui_kit::component::input::Escape;
 use gpui_kit::component::progress::ProgressCircle;
 use tern_composer::command;
 use tern_composer::dispatch::{self, DispatchMode, FollowUp};
+use tern_composer_view::links;
 use tern_conversation::context::{self, ContextUsage, Part};
 use tern_protocol::thread::ApprovalDecision;
 
@@ -324,6 +325,26 @@ impl ThreadView {
             .rounded(ButtonRounded::Size(px(16.)))
     }
 
+    /// Over the composer's text, the hand the pointer shows on a web link
+    /// while ⌘ is held. It lets every press through to the text.
+    fn render_link_pointer(&self) -> impl IntoElement {
+        let composer = self.composer.clone();
+        let hover = self.composer_link_hover.clone();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, cx| {
+                let over_link = window.modifiers().secondary(cx)
+                    && links::link_under(composer.read(cx), window.mouse_position()).is_some();
+                hover.set(over_link);
+                if over_link {
+                    window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
     /// Ported in shape from the composer every chat app shares, as
     /// `docs/ui.md` describes it: one card with the text on top and its
     /// controls along the bottom.
@@ -332,6 +353,12 @@ impl ThreadView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // Web links in the text show as the conversation shows a link.
+        let link_color = cx.theme().link;
+        self.composer.update(cx, |composer, cx| {
+            let decorations = links::decorations(&composer.value(), link_color);
+            composer.set_decorations(decorations, cx);
+        });
         let empty = self.composer.read(cx).value().trim().is_empty() && self.attachments.is_empty();
         let somewhere = self.open.is_some() || self.draft.is_some();
         let focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
@@ -481,67 +508,94 @@ impl ThreadView {
             .unwrap_or_default();
         let theme = cx.theme();
         let composer = self.composer.clone();
-        let card =
-            v_flex()
-                .id("composer")
-                .w_full()
-                .p_1p5()
-                .gap_1()
-                .rounded(px(look::RADIUS_COMPOSER))
-                .border_1()
-                .border_color(if focused { theme.ring } else { theme.input })
-                .bg(if theme.is_dark() {
-                    theme.popover
-                } else {
-                    theme.background
-                })
-                .when(!theme.is_dark(), |this| this.shadow_sm())
-                .cursor_text()
-                // A click on the card's empty room puts the caret in the text.
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.composer.focus_handle(cx).focus(window, cx);
-                }))
-                .children(attachments)
-                .child(
-                    // The text starts where the + icon below starts.
-                    div()
-                        .key_context(COMPOSER_CONTEXT)
-                        .ml(px(-4.5))
-                        .pt_1()
-                        .child(
-                            Textarea::new(&self.composer)
-                                .appearance(false)
-                                .token(self.token_renderer())
-                                .on_paste(self.paste_handler(cx))
-                                .context_menu(move |menu, _, cx| {
-                                    let selected = !composer.read(cx).selected_range().is_empty();
-                                    menus::composer_menu(menu, selected, cx)
-                                }),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .cursor_default()
-                        .child(
-                            look::icon_button("attach", Lucide::Plus, composer_t.attach_tooltip)
-                                .disabled(!somewhere)
-                                .on_click(cx.listener(|this, _, window, cx| {
+        let card = v_flex()
+            .id("composer")
+            .w_full()
+            .p_1p5()
+            .gap_1()
+            .rounded(px(look::RADIUS_COMPOSER))
+            .border_1()
+            .border_color(if focused { theme.ring } else { theme.input })
+            .bg(if theme.is_dark() {
+                theme.popover
+            } else {
+                theme.background
+            })
+            .when(!theme.is_dark(), |this| this.shadow_sm())
+            .cursor_text()
+            // A click on the card's empty room puts the caret in the text.
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.composer.focus_handle(cx).focus(window, cx);
+            }))
+            .children(attachments)
+            .child(
+                // The text starts where the + icon below starts.
+                div()
+                    .key_context(COMPOSER_CONTEXT)
+                    .relative()
+                    .ml(px(-4.5))
+                    .pt_1()
+                    // ⌘-click opens a web link in the text, before the
+                    // text places the caret; any other click edits.
+                    .capture_any_mouse_down({
+                        let composer = self.composer.clone();
+                        move |event, window, cx| {
+                            if event.button != MouseButton::Left || !event.modifiers.secondary(cx) {
+                                return;
+                            }
+                            let Some(href) = links::link_under(composer.read(cx), event.position)
+                            else {
+                                return;
+                            };
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            crate::workspace::open_link(&href, window, cx);
+                        }
+                    })
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        let hover = event.modifiers.secondary(cx)
+                            && links::link_under(this.composer.read(cx), event.position).is_some();
+                        if hover != this.composer_link_hover.get() {
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        Textarea::new(&self.composer)
+                            .appearance(false)
+                            .token(self.token_renderer())
+                            .on_paste(self.paste_handler(cx))
+                            .context_menu(move |menu, _, cx| {
+                                let selected = !composer.read(cx).selected_range().is_empty();
+                                menus::composer_menu(menu, selected, cx)
+                            }),
+                    )
+                    .child(self.render_link_pointer()),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .cursor_default()
+                    .child(
+                        look::icon_button("attach", Lucide::Plus, composer_t.attach_tooltip)
+                            .disabled(!somewhere)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
                                     this.pick_attachments(window, cx)
-                                })),
-                        )
-                        .children(parts.mode)
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .justify_end()
-                                .children(suggestion_keys),
-                        )
-                        .children(parts.model)
-                        .children(self.render_context_meter(cx))
-                        .child(send),
-                );
+                                }),
+                            ),
+                    )
+                    .children(parts.mode)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .justify_end()
+                            .children(suggestion_keys),
+                    )
+                    .children(parts.model)
+                    .children(self.render_context_meter(cx))
+                    .child(send),
+            );
         let card = attach::drop_highlight(card, cx);
         let menu = self.render_mention_menu(window, cx);
         let card = div().relative().child(card).children(menu);
