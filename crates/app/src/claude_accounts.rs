@@ -20,11 +20,13 @@ use std::sync::Mutex;
 
 use jiff::Timestamp;
 use serde_json::{Map, Value};
+use tern_protocol::usage_limits::UsageLimits;
 pub use tern_providers::claude_accounts::AccountError;
 use tern_providers::claude_accounts::{
     self as logic, Account, Accounts, CredentialError, Identity,
 };
 use tern_providers::claude_sign_in;
+use tern_providers::claude_usage::{self as usage, CheckFailure};
 
 use tern_connections::saved::{self, TokenStore};
 
@@ -260,6 +262,8 @@ pub fn save(accounts: &Accounts) -> Result<(), AccountError> {
     if let Some(saved) = read_accounts(&path) {
         for account in &mut accounts.accounts {
             if let Some(previous) = saved.get(&account.id) {
+                // A reading saved while this list was out is kept.
+                account.merge_limits(previous);
                 account.merge_comparison(previous);
             }
         }
@@ -325,6 +329,72 @@ pub fn add_current(cli: &Cli, accounts: &mut Accounts) -> Result<Identity, Accou
     Ok(identity)
 }
 
+/// Reads the limits of account `id`, one the CLI is not signed in to, with
+/// the access token tern kept for it. It only reads tern's store and writes
+/// nothing: a token that has expired is not refreshed, since refreshing
+/// rotates the refresh token before tern could save the new one
+/// (`docs/accounts.md`, "Checking the other accounts").
+pub fn check_usage(id: &str) -> Result<UsageLimits, CheckFailure> {
+    check_with(secrets().as_ref(), id, &usage_url(), Timestamp::now())
+}
+
+fn check_with(
+    store: &dyn TokenStore,
+    id: &str,
+    url: &str,
+    now: Timestamp,
+) -> Result<UsageLimits, CheckFailure> {
+    let text = store
+        .get(id)
+        .map_err(|_| CheckFailure::Unreadable)?
+        .ok_or(CheckFailure::Missing)?;
+    let Ok(Value::Object(sign_in)) = serde_json::from_str::<Value>(&text) else {
+        return Err(CheckFailure::Missing);
+    };
+    let token = usage::token(&sign_in, now)?;
+    fetch_usage(url, token)
+}
+
+/// Where the usage is read: Anthropic's endpoint. A debug build takes
+/// `TERN_CLAUDE_USAGE_URL` in its place for tests, only on this computer,
+/// so a token never leaves for anywhere else.
+fn usage_url() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(url) = std::env::var("TERN_CLAUDE_USAGE_URL")
+        && (url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:"))
+    {
+        return url;
+    }
+    usage::USAGE_URL.to_owned()
+}
+
+/// Reads `url` with `token`. No redirect is followed, so the token goes to
+/// `url` alone, and no failure carries the server's words or the token.
+fn fetch_usage(url: &str, token: &str) -> Result<UsageLimits, CheckFailure> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_global(Some(usage::TIMEOUT))
+        .build()
+        .into();
+    let mut response = agent
+        .get(url)
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("anthropic-beta", usage::OAUTH_BETA)
+        .header("Accept", "application/json")
+        .call()
+        .map_err(|_| CheckFailure::Offline)?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(usage::failure_of_status(status));
+    }
+    let body = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|_| CheckFailure::Offline)?;
+    usage::limits(&body, Timestamp::now()).ok_or(CheckFailure::Unavailable)
+}
+
 /// Signs the CLI in to `target`: keeps the credential of the account signed
 /// in now, then writes the target's credential and identity where the CLI
 /// reads them.
@@ -385,4 +455,154 @@ pub fn remove(cli: &Cli, accounts: &mut Accounts, id: &str) -> Result<(), Accoun
 pub fn rename(accounts: &mut Accounts, id: &str, label: &str) -> Result<(), AccountError> {
     accounts.rename(id, label);
     save(accounts)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::io::{BufRead as _, BufReader, Read as _};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// A store that holds sign-ins and notes every write.
+    #[derive(Default)]
+    struct Store {
+        kept: RefCell<std::collections::HashMap<String, String>>,
+        writes: RefCell<usize>,
+        refuses: bool,
+    }
+
+    impl TokenStore for Store {
+        fn get(&self, origin: &str) -> Result<Option<String>, saved::StoreError> {
+            if self.refuses {
+                return Err(saved::StoreError("no".to_owned()));
+            }
+            Ok(self.kept.borrow().get(origin).cloned())
+        }
+        fn set(&self, origin: &str, token: &str) -> Result<(), saved::StoreError> {
+            *self.writes.borrow_mut() += 1;
+            self.kept
+                .borrow_mut()
+                .insert(origin.to_owned(), token.to_owned());
+            Ok(())
+        }
+        fn delete(&self, origin: &str) -> Result<(), saved::StoreError> {
+            *self.writes.borrow_mut() += 1;
+            self.kept.borrow_mut().remove(origin);
+            Ok(())
+        }
+    }
+
+    /// A fake usage endpoint on this computer that answers one request with
+    /// `status` and `body`, and hands back the request's head.
+    fn endpoint(status: u16, body: &'static str) -> (String, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api/oauth/usage", listener.local_addr().unwrap());
+        let (sent, heard) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                head.push_str(&line);
+            }
+            let _ = sent.send(head);
+            let answer = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            std::io::Write::write_all(&mut stream, answer.as_bytes()).unwrap();
+            let _ = reader.read_to_end(&mut Vec::new());
+        });
+        (url, heard)
+    }
+
+    const NOW: &str = "2026-12-01T12:00:00Z";
+
+    fn store_with(id: &str, expires_in_ms: i64) -> Store {
+        let now: Timestamp = NOW.parse().unwrap();
+        let store = Store::default();
+        store.kept.borrow_mut().insert(
+            id.to_owned(),
+            serde_json::json!({
+                "claudeAiOauth": {
+                    "accessToken": "fake-access",
+                    "refreshToken": "fake-refresh",
+                    "expiresAt": now.as_millisecond() + expires_in_ms,
+                },
+            })
+            .to_string(),
+        );
+        store
+    }
+
+    #[test]
+    fn a_check_reads_the_kept_token_and_writes_nothing() {
+        let (url, heard) = endpoint(
+            200,
+            r#"{"five_hour":{"utilization":12,"resets_at":null},"seven_day":{"utilization":34,"resets_at":null}}"#,
+        );
+        let store = store_with("a", 3_600_000);
+        let before = store.kept.borrow().clone();
+        let limits = check_with(&store, "a", &url, NOW.parse().unwrap()).unwrap();
+        let used: Vec<f64> = limits.windows.iter().map(|w| w.used_percent).collect();
+        assert_eq!(used, [12., 34.]);
+        let head = heard.recv().unwrap().to_ascii_lowercase();
+        assert!(head.starts_with("get /api/oauth/usage "), "{head}");
+        assert!(head.contains("authorization: bearer fake-access"), "{head}");
+        assert!(head.contains("anthropic-beta: oauth-2025-04-20"), "{head}");
+        assert!(!head.contains("fake-refresh"), "{head}");
+        assert_eq!(*store.writes.borrow(), 0);
+        assert_eq!(*store.kept.borrow(), before);
+    }
+
+    #[test]
+    fn an_expired_token_is_not_sent_or_refreshed() {
+        // Nothing listens: a request would fail as offline, not expired.
+        let store = store_with("a", -1);
+        assert_eq!(
+            check_with(&store, "a", "http://127.0.0.1:9/", NOW.parse().unwrap()),
+            Err(CheckFailure::Expired)
+        );
+        assert_eq!(*store.writes.borrow(), 0);
+    }
+
+    #[test]
+    fn a_refused_token_or_a_missing_sign_in_says_why() {
+        let (url, _heard) = endpoint(401, r#"{"error":{"message":"secret detail"}}"#);
+        let store = store_with("a", 3_600_000);
+        assert_eq!(
+            check_with(&store, "a", &url, NOW.parse().unwrap()),
+            Err(CheckFailure::SignedOut)
+        );
+        let (url, _heard) = endpoint(429, "{}");
+        assert_eq!(
+            check_with(&store, "a", &url, NOW.parse().unwrap()),
+            Err(CheckFailure::RateLimited)
+        );
+        let (url, _heard) = endpoint(200, "{}");
+        assert_eq!(
+            check_with(&store, "a", &url, NOW.parse().unwrap()),
+            Err(CheckFailure::Unavailable)
+        );
+        assert_eq!(
+            check_with(&store, "b", &url, NOW.parse().unwrap()),
+            Err(CheckFailure::Missing)
+        );
+        let refusing = Store {
+            refuses: true,
+            ..Store::default()
+        };
+        assert_eq!(
+            check_with(&refusing, "a", &url, NOW.parse().unwrap()),
+            Err(CheckFailure::Unreadable)
+        );
+        assert_eq!(*store.writes.borrow(), 0);
+    }
 }
