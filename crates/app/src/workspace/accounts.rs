@@ -15,6 +15,7 @@ use tern_providers::claude_add::{self as add, AddClaude, Choice, Kept, Phase};
 use tern_providers::claude_switch::{
     self as switching, Ahead, Mode, Next, Pending, Reason, ReturnToHigher, Situation,
 };
+use tern_providers::claude_usage::{CheckFailure, Checks};
 use tern_providers::claude_warning as warning;
 use tern_providers::provider_settings::{self, Service};
 use tern_providers::usage_comparison::{self, Source};
@@ -100,6 +101,9 @@ pub(super) struct ClaudeAccounts {
     adding: Option<Adding>,
     /// Keeping the account a sign-in added, which outlives the adding.
     _keep_added: Option<Task<()>>,
+    /// Checking the limits of the accounts not in use, which the refresh on
+    /// Claude Code's card starts.
+    checks: Checks,
 }
 
 /// Adding a Claude account from the app: the decisions, and the terminal
@@ -379,6 +383,7 @@ impl Workspace {
                 .and_then(|(id, until, reason)| Some((name(id)?, *until, *reason))),
             all_limited: claude.pending.all_limited(),
             running_notice: claude.running_notice.clone(),
+            checks: claude.checks.clone(),
         });
         cx.notify();
     }
@@ -503,6 +508,8 @@ impl Workspace {
                 if let Some(current) = &this.claude.list {
                     for account in &mut list.accounts {
                         if let Some(prior) = current.get(&account.id) {
+                            // Readings that came in while the step ran.
+                            account.merge_limits(prior);
                             account.merge_comparison(prior);
                         }
                     }
@@ -947,10 +954,94 @@ impl Workspace {
 
     fn remove_claude_account(&mut self, id: String, cx: &mut Context<Self>) {
         self.account_step(
-            move |cli, list| store::remove(cli, list, &id),
-            |_, (), _| {},
+            move |cli, list| store::remove(cli, list, &id).map(|()| id),
+            |this, id, _| this.claude.checks.forget(&id),
             cx,
         );
+    }
+
+    /// Checks the limits of every account the CLI is not signed in to, once
+    /// each, as the refresh on Claude Code's card asks. The account in use
+    /// comes from the server's probe. A press while a check runs does
+    /// nothing, and nothing checks these accounts on its own.
+    pub(super) fn check_claude_accounts(&mut self, cx: &mut Context<Self>) {
+        let claude = &mut self.claude;
+        // Until the sign-in watch looks, the account in use is not known,
+        // and it must not be checked with tern's copy of its token.
+        if !claude.watched {
+            return;
+        }
+        let Some(list) = claude.list.as_ref() else {
+            return;
+        };
+        let Some(targets) = claude.checks.start(list, claude.signed_in.as_deref()) else {
+            return;
+        };
+        if targets.is_empty() {
+            return;
+        }
+        self.show_accounts(cx);
+        for id in targets {
+            cx.spawn(async move |this, cx| {
+                let checked = id.clone();
+                let result = cx
+                    .background_spawn(async move { store::check_usage(&checked) })
+                    .await;
+                let _ = this.update(cx, |this, cx| this.claude_account_checked(&id, result, cx));
+            })
+            .detach();
+        }
+    }
+
+    /// Takes in one account's check: records its limits, or notes why it
+    /// failed, which leaves its last reading showing as old.
+    fn claude_account_checked(
+        &mut self,
+        id: &str,
+        result: Result<store::Checked, CheckFailure>,
+        cx: &mut Context<Self>,
+    ) {
+        let claude = &mut self.claude;
+        let Some(list) = claude.list.as_mut() else {
+            claude.checks.finished(id, None, result.err());
+            return;
+        };
+        let read = result.is_ok();
+        match result {
+            Ok(checked) => {
+                // `record` leaves out a reading older than the one kept.
+                let mut changed = list.record(id, &checked.limits);
+                changed |= list.record_comparison(id, &checked.limits);
+                let unsaved = checked.unsaved.then_some(CheckFailure::NotSaved);
+                if unsaved.is_some() {
+                    let name = list.get(id).map_or(id, Account::name);
+                    switch_log::write(&format!(
+                        "refreshed the sign-in of {name} but could not save it"
+                    ));
+                }
+                claude.checks.finished(id, list.get(id), unsaved);
+                if changed && let Some(reading) = list.get(id).cloned() {
+                    cx.background_spawn(async move {
+                        let _ = store::save_usage(&reading);
+                    })
+                    .detach();
+                }
+            }
+            // It became the one in use, which the server reads.
+            Err(CheckFailure::InUse) => claude.checks.finished(id, list.get(id), None),
+            Err(failure) => {
+                let name = list.get(id).map_or(id, Account::name).to_owned();
+                claude.checks.finished(id, list.get(id), Some(failure));
+                switch_log::write(&format!(
+                    "checking the limits of {name} failed: {failure:?}"
+                ));
+            }
+        }
+        self.show_accounts(cx);
+        // Another account's room may settle a switch owed.
+        if read {
+            self.run_auto_switch(cx);
+        }
     }
 
     /// Moves account `id` to `slot` in the user's order. The order applies
@@ -1568,6 +1659,13 @@ pub fn rename_claude_account(id: String, label: String, cx: &mut App) {
 pub fn remove_claude_account(id: String, cx: &mut App) {
     if let Some(workspace) = workspace(cx) {
         workspace.update(cx, |this, cx| this.remove_claude_account(id, cx));
+    }
+}
+
+/// Checks the limits of the Claude accounts not in use.
+pub fn check_claude_accounts(cx: &mut App) {
+    if let Some(workspace) = workspace(cx) {
+        workspace.update(cx, |this, cx| this.check_claude_accounts(cx));
     }
 }
 

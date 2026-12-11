@@ -21,6 +21,7 @@ use std::rc::Rc;
 use tern_providers::claude_accounts::{Account, AccountError};
 use tern_providers::claude_add::{Choice, Phase};
 use tern_providers::claude_switch::{Mode, Reason};
+use tern_providers::claude_usage::CheckFailure;
 use tern_providers::provider_settings::{mask_email, mask_email_in};
 use tern_providers::usage_limits;
 
@@ -49,6 +50,51 @@ pub fn describe(error: &AccountError, cx: &App) -> String {
     }
 }
 
+/// What the refresh says about an account's limits.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Check {
+    #[default]
+    Idle,
+    /// Being checked now.
+    Checking,
+    /// The last check failed, so the reading it shows is old.
+    Failed(CheckFailure),
+}
+
+impl Check {
+    /// The account in use reads its limits from the server, so what a
+    /// check said before the switch no longer holds for it.
+    fn of(account: &Account, shown: &AccountsShown) -> Self {
+        if shown.signed_in.as_deref() == Some(account.id.as_str()) {
+            Check::Idle
+        } else if shown.checks.checking(&account.id) {
+            Check::Checking
+        } else {
+            shown
+                .checks
+                .failure(account)
+                .map_or(Check::Idle, Check::Failed)
+        }
+    }
+}
+
+/// Why a check failed, as the row says it.
+fn failure_text(failure: CheckFailure, cx: &App) -> &'static str {
+    let at = at(cx);
+    match failure {
+        CheckFailure::Expired => at.check_expired,
+        CheckFailure::SignedOut => at.check_signed_out,
+        CheckFailure::Missing => at.check_missing,
+        CheckFailure::Unreadable => at.check_unreadable,
+        CheckFailure::Offline => at.check_offline,
+        CheckFailure::RateLimited => at.check_rate_limited,
+        CheckFailure::Unavailable => at.check_unavailable,
+        CheckFailure::NotSaved => at.check_not_saved,
+        // Never kept: the server reads the account in use.
+        CheckFailure::InUse => "",
+    }
+}
+
 /// An account being dragged to another place in the user's order.
 #[derive(Clone)]
 struct DraggedAccount {
@@ -64,6 +110,7 @@ struct DraggedAccount {
 struct DraggedRow {
     account: Account,
     active: bool,
+    check: Check,
     width: Pixels,
 }
 
@@ -84,6 +131,7 @@ impl Render for DraggedRow {
             .child(h_flex().flex_1().min_w_0().py_3().pr_4().child(summary(
                 &self.account,
                 self.active,
+                self.check,
                 None,
                 cx,
             )))
@@ -102,9 +150,16 @@ fn grip(color: Hsla) -> Div {
 /// The width of the handle, which the row's left padding gives way to.
 const GRIP_WIDTH: f32 = 36.;
 
-/// An account's name, whether it is in use, who it is and its limits.
-/// `name` takes the name's place, as the field it is renamed in.
-fn summary(account: &Account, active: bool, name: Option<AnyElement>, cx: &App) -> Div {
+/// An account's name, whether it is in use, who it is and its limits, with
+/// what the refresh says about them. `name` takes the name's place, as the
+/// field it is renamed in.
+fn summary(
+    account: &Account,
+    active: bool,
+    check: Check,
+    name: Option<AnyElement>,
+    cx: &App,
+) -> Div {
     let at = at(cx);
     let locale = tern_ui::text::locale(cx);
     let theme = cx.theme();
@@ -138,6 +193,19 @@ fn summary(account: &Account, active: bool, name: Option<AnyElement>, cx: &App) 
     .flatten()
     .filter(|who| *who != account.name())
     .collect();
+    // Being checked, the time of the reading gives way to saying so. A
+    // failed check leaves the reading, its time marked as old.
+    let checking = (check == Check::Checking).then(|| {
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .child(look::Spinner::new().xsmall())
+            .child(at.checking)
+    });
+    let failed = match check {
+        Check::Failed(failure) => Some(failure),
+        _ => None,
+    };
     let limits = match &account.limits {
         Some(limits) if !limits.windows.is_empty() => {
             let windows: Vec<String> = limits
@@ -169,17 +237,45 @@ fn summary(account: &Account, active: bool, name: Option<AnyElement>, cx: &App) 
                 .filter_map(|window| window.resets_at.as_deref())
                 .filter_map(|at| usage_limits::resets_now(at, locale))
                 .next();
-            let checked = usage_limits::checked_now(&limits.checked_at, locale);
+            let checked = usage_limits::checked_now(&limits.checked_at, locale)
+                .filter(|_| checking.is_none());
             h_flex()
                 .gap_2()
                 .flex_wrap()
                 .child(div().child(windows.join(", ")))
                 .children(fullest.map(|resets| div().text_color(theme.warning).child(resets)))
-                .children(checked.map(|checked| div().child(checked)))
+                .children(checked.map(|checked| {
+                    div()
+                        .when(
+                            failed.is_some_and(CheckFailure::leaves_reading_old),
+                            |this| this.text_color(theme.warning),
+                        )
+                        .child(checked)
+                }))
+                .children(checking)
                 .into_any_element()
         }
-        _ => div().child(at.limits_unknown).into_any_element(),
+        _ => h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(div().child(at.limits_unknown))
+            .children(checking)
+            .into_any_element(),
     };
+    let failed = failed.map(|failure| {
+        h_flex()
+            .gap_1p5()
+            .items_start()
+            .text_xs()
+            .text_color(theme.warning)
+            .child(
+                Icon::new(Lucide::TriangleAlert)
+                    .size_3()
+                    .flex_none()
+                    .mt(px(2.)),
+            )
+            .child(div().flex_1().min_w_0().child(failure_text(failure, cx)))
+    });
     v_flex()
         .flex_1()
         .min_w_0()
@@ -195,6 +291,7 @@ fn summary(account: &Account, active: bool, name: Option<AnyElement>, cx: &App) 
             )
         })
         .child(div().text_xs().text_color(muted).child(limits))
+        .children(failed)
 }
 
 /// The accounts, as Claude Code's card shows them.
@@ -410,7 +507,8 @@ impl ClaudeAccountsView {
             .as_ref()
             .filter(|(id, _)| *id == account.id)
             .map(|(_, input)| Input::new(input).small().w(px(240.)).into_any_element());
-        let summary = summary(account, active, renaming, cx);
+        let check = Check::of(account, shown);
+        let summary = summary(account, active, check, renaming, cx);
 
         let id = account.id.clone();
         let switch = (!active).then(|| {
@@ -461,6 +559,7 @@ impl ClaudeAccountsView {
         let preview = DraggedRow {
             account: account.clone(),
             active,
+            check,
             width: self.list_width.get(),
         };
         let handle = grip(if draggable {

@@ -16,6 +16,7 @@ use tern_providers::claude_accounts::{
 };
 use tern_providers::claude_add::{Choice, Phase};
 use tern_providers::claude_switch::{self as switching, Mode, Reason};
+use tern_providers::claude_usage::Checks;
 use tokio::sync::oneshot;
 
 /// Where a provider instance's setup through the server is, once the server
@@ -91,6 +92,9 @@ pub struct AccountsShown {
     /// The account the user switched to while Claude turns ran, until they
     /// end.
     pub running_notice: Option<ShownName>,
+    /// Checking the limits of the accounts not in use, and why a check
+    /// failed.
+    pub checks: Checks,
 }
 
 impl Global for AccountsShown {}
@@ -150,6 +154,8 @@ pub struct Host {
     pub remove_claude_account: fn(String, &mut App),
     /// Shows the Claude accounts in the settings.
     pub open_claude_accounts: fn(&mut Window, &mut App),
+    /// Checks the limits of the Claude accounts the CLI is not signed in to.
+    pub check_claude_accounts: fn(&mut App),
 }
 
 impl Global for Host {}
@@ -245,6 +251,13 @@ pub fn remove_claude_account(id: String, cx: &mut App) {
 pub fn open_claude_accounts(window: &mut Window, cx: &mut App) {
     if let Some(host) = host(cx) {
         (host.open_claude_accounts)(window, cx);
+    }
+}
+
+/// Checks the limits of the Claude accounts the CLI is not signed in to.
+pub fn check_claude_accounts(cx: &mut App) {
+    if let Some(host) = host(cx) {
+        (host.check_claude_accounts)(cx);
     }
 }
 

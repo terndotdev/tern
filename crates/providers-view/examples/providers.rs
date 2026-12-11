@@ -1,12 +1,16 @@
 //! The AI services settings on a fake server's providers and two fake Claude
 //! accounts, without a server: `cargo run -p tern-providers-view --example
-//! providers`. Dragging an account reorders the list; signing in, switching
-//! accounts or changing a setting does nothing.
+//! providers`. Dragging an account reorders the list, and refresh on Claude
+//! Code's card checks the accounts not in use against fakes; signing in,
+//! switching accounts or changing a setting does nothing.
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
-use jiff::Timestamp;
+use jiff::{Timestamp, ToSpan as _};
+use tern_protocol::usage_limits::{UsageLimits, UsageWindow, WindowKind};
+use tern_providers::claude_accounts::Accounts;
 use tern_providers::claude_switch::{self as switching, Mode};
+use tern_providers::claude_usage::CheckFailure;
 use tern_providers::testing;
 use tern_providers_view::host::{AccountsShown, Host, ProvidersShown, ProvidersState};
 use tern_providers_view::prefs::Prefs;
@@ -34,6 +38,73 @@ impl Render for Example {
     }
 }
 
+/// Checks the accounts not in use as the app does, against nothing: after
+/// two seconds the named account reads fresh limits, the one at its limit
+/// does too once its expired sign-in is renewed, and the last one finds its
+/// sign-in dead (`invalid_grant`), so it needs signing in again.
+fn check_accounts(cx: &mut App) {
+    let started = cx.update_global::<AccountsShown, _>(|shown, _| {
+        let accounts = Accounts {
+            accounts: shown.accounts.clone(),
+            ..Accounts::default()
+        };
+        shown
+            .checks
+            .start(&accounts, shown.signed_in.as_deref())
+            .is_some()
+    });
+    if !started {
+        return;
+    }
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(2))
+            .await;
+        cx.update(|cx| {
+            cx.update_global::<AccountsShown, _>(|shown, _| {
+                let now = Timestamp::now();
+                let mut accounts = Accounts {
+                    accounts: shown.accounts.clone(),
+                    ..Accounts::default()
+                };
+                let reading = |session: f64, weekly: f64| UsageLimits {
+                    checked_at: now.to_string(),
+                    windows: vec![
+                        window("five_hour", WindowKind::Session, "Session", session, 2),
+                        window("seven_day", WindowKind::Weekly, "Weekly", weekly, 60),
+                    ],
+                    ..UsageLimits::default()
+                };
+                accounts.record("account-2", &reading(12., 93.));
+                accounts.record("account-3", &reading(0., 41.));
+                for (id, failure) in [
+                    ("account-2", None),
+                    ("account-3", None),
+                    ("account-4", Some(CheckFailure::SignedOut)),
+                ] {
+                    shown.checks.finished(id, accounts.get(id), failure);
+                }
+                shown.accounts = accounts.accounts;
+            });
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+fn window(id: &str, kind: WindowKind, label: &str, used: f64, hours: i64) -> UsageWindow {
+    UsageWindow {
+        id: id.to_owned(),
+        kind,
+        label: label.to_owned(),
+        model_ids: None,
+        used_percent: used,
+        resets_at: Some((Timestamp::now() + hours.hours()).to_string()),
+        window_duration_mins: None,
+    }
+}
+
 fn main() {
     gpui_kit::application()
         .with_assets(tern_ui::assets::AppAssets)
@@ -55,8 +126,18 @@ fn main() {
                 providers: Some(testing::providers()),
                 ..ProvidersState::default()
             })));
+            // The accounts not in use were read three hours ago.
+            let mut accounts = testing::claude_accounts(Timestamp::now());
+            let earlier = (Timestamp::now() - 3.hours()).to_string();
+            for account in &mut accounts {
+                if account.id != testing::SIGNED_IN
+                    && let Some(limits) = &mut account.limits
+                {
+                    limits.checked_at.clone_from(&earlier);
+                }
+            }
             cx.set_global(AccountsShown {
-                accounts: testing::claude_accounts(Timestamp::now()),
+                accounts,
                 signed_in: Some(testing::SIGNED_IN.into()),
                 local: true,
                 ..AccountsShown::default()
@@ -78,6 +159,7 @@ fn main() {
                 rename_claude_account: |_, _, _| {},
                 remove_claude_account: |_, _| {},
                 open_claude_accounts: |_, _| {},
+                check_claude_accounts: check_accounts,
             });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

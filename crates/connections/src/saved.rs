@@ -109,6 +109,8 @@ mod keychain {
 /// macOS when `TERN_KEYCHAIN=off` keeps a test run out of the Keychain.
 mod token_file {
     use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
 
     use serde_json::{Map, Value};
 
@@ -121,43 +123,63 @@ mod token_file {
         StoreError(error.to_string())
     }
 
-    fn read(name: &str) -> Result<Map<String, Value>, StoreError> {
-        let Some(dir) = dir() else {
-            return Ok(Map::new());
-        };
-        match fs::read_to_string(dir.join(name)) {
+    /// Every change to a token file, of any name, waits for the one before
+    /// it. A change reads the whole file and writes it back, so two at once,
+    /// for two accounts say, would each drop the other's token, and a
+    /// refreshed token cannot be had again.
+    static CHANGES: Mutex<()> = Mutex::new(());
+
+    fn path(name: &str) -> Option<PathBuf> {
+        Some(dir()?.join(name))
+    }
+
+    fn read_at(path: &Path) -> Result<Map<String, Value>, StoreError> {
+        match fs::read_to_string(path) {
             Ok(text) => serde_json::from_str(&text).map_err(refused),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
             Err(error) => Err(refused(error)),
         }
     }
 
-    fn write(name: &str, tokens: &Map<String, Value>) -> Result<(), StoreError> {
-        let dir = dir().ok_or_else(|| StoreError("HOME is not set".to_owned()))?;
-        let text = serde_json::to_string(tokens).map_err(refused)?;
-        write_private(&dir.join(name), &text).map_err(refused)
+    /// Changes the tokens in `path` with `change`, which says whether it
+    /// changed anything, one change at a time.
+    pub(super) fn update_at(
+        path: &Path,
+        change: impl FnOnce(&mut Map<String, Value>) -> bool,
+    ) -> Result<(), StoreError> {
+        let _change = CHANGES.lock().unwrap_or_else(|err| err.into_inner());
+        let mut tokens = read_at(path)?;
+        if change(&mut tokens) {
+            let text = serde_json::to_string(&tokens).map_err(refused)?;
+            write_private(path, &text).map_err(refused)?;
+        }
+        Ok(())
     }
 
     impl TokenStore for TokenFile {
         fn get(&self, origin: &str) -> Result<Option<String>, StoreError> {
-            Ok(read(self.0)?
+            let Some(path) = path(self.0) else {
+                return Ok(None);
+            };
+            Ok(read_at(&path)?
                 .get(origin)
                 .and_then(Value::as_str)
                 .map(str::to_owned))
         }
 
         fn set(&self, origin: &str, token: &str) -> Result<(), StoreError> {
-            let mut tokens = read(self.0)?;
-            tokens.insert(origin.to_owned(), Value::from(token));
-            write(self.0, &tokens)
+            let path = path(self.0).ok_or_else(|| StoreError("HOME is not set".to_owned()))?;
+            update_at(&path, |tokens| {
+                tokens.insert(origin.to_owned(), Value::from(token));
+                true
+            })
         }
 
         fn delete(&self, origin: &str) -> Result<(), StoreError> {
-            let mut tokens = read(self.0)?;
-            if tokens.remove(origin).is_some() {
-                write(self.0, &tokens)?;
-            }
-            Ok(())
+            let Some(path) = path(self.0) else {
+                return Ok(());
+            };
+            update_at(&path, |tokens| tokens.remove(origin).is_some())
         }
     }
 }
@@ -195,18 +217,39 @@ fn path() -> Option<PathBuf> {
     Some(dir()?.join("server.json"))
 }
 
-/// Writes `text` to `path`, readable only by the user.
+/// Writes `text` to `path`, readable only by the user. It goes to a file
+/// beside it first, which then takes the place of `path` at once, so a crash
+/// or a full disk leaves the file as it was, never half written.
 pub fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    fs::create_dir_all(dir)?;
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    let temporary = dir.join(format!(
+        ".{name}.tern-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
     }
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(text.as_bytes())
+    result
 }
 
 /// What `server.json` holds: each server by its origin, with a token only
@@ -416,6 +459,32 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[test]
+    fn token_file_changes_at_once_keep_every_token() {
+        let folder = std::env::temp_dir().join(format!("tern-token-file-{}", std::process::id()));
+        let path = folder.join("claude-credentials.json");
+        let _ = fs::remove_dir_all(&folder);
+        let writers: Vec<_> = (0..16)
+            .map(|index| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    token_file::update_at(&path, |tokens| {
+                        tokens.insert(format!("account-{index}"), Value::from("token"));
+                        true
+                    })
+                    .unwrap();
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let kept: serde_json::Map<String, Value> =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(kept.len(), 16);
+        let _ = fs::remove_dir_all(&folder);
+    }
 
     #[derive(Default)]
     struct MemoryStore {

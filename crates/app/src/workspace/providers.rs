@@ -132,6 +132,7 @@ pub fn install_providers(cx: &mut App) {
         rename_claude_account: super::accounts::rename_claude_account,
         remove_claude_account: super::accounts::remove_claude_account,
         open_claude_accounts: super::accounts::open_claude_accounts,
+        check_claude_accounts: super::accounts::check_claude_accounts,
     });
 }
 
