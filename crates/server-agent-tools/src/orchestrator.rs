@@ -6,6 +6,10 @@ use tern_server_wire::uri::encode_uri_component;
 use super::{AgentTools, ToolResult, answer, check_limit, text};
 
 impl AgentTools<'_> {
+    /// A Markdown link to a thread that tern opens when the user clicks it:
+    /// `tern-thread://v1/<thread>` on this server, or
+    /// `tern-thread://v2/<environment>/<thread>` when the server names its
+    /// machine, as `tern_conversation::thread_links` reads them.
     pub(crate) fn link(&self, thread_id: &str, title: &str) -> String {
         let label = title.replace(['[', ']', '\\', '\r', '\n'], " ");
         let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -17,9 +21,9 @@ impl AgentTools<'_> {
             thread_id.to_owned()
         };
         let href = if self.environment_id.is_empty() {
-            format!("t3-thread://v1/{id}")
+            format!("tern-thread://v1/{id}")
         } else {
-            format!("t3-thread://v2/{}/{id}", self.environment_id)
+            format!("tern-thread://v2/{}/{id}", self.environment_id)
         };
         if label.is_empty() {
             format!("<{href}>")
