@@ -4,8 +4,10 @@
 
 use serde_json::{Value, json};
 use tern_protocol::issue_list::{IssueDetail, IssueListResult};
+use tern_protocol::pull_request::PullRequestState;
 use tern_protocol::pull_request_list::{
-    PullRequestDetail, PullRequestListEntry, PullRequestListResult, PullRequestListStatsResult,
+    PullRequestDetail, PullRequestInvolvement, PullRequestListEntry, PullRequestListInput,
+    PullRequestListResult, PullRequestListState, PullRequestListStatsResult,
 };
 use tern_protocol::shell::ThreadShell;
 
@@ -116,6 +118,58 @@ pub fn pull_requests() -> PullRequestListResult {
         "nextCursors": {"github.com 0": "Y3Vyc29yOjU="},
     }))
     .expect("fake pull requests read as the server's")
+}
+
+/// The fake pull requests a host would answer `input` with: those in its
+/// state, involvement, project, labels and text, and nothing past the first
+/// page.
+pub fn pull_requests_for(input: &PullRequestListInput) -> PullRequestListResult {
+    let mut result = pull_requests();
+    let all = result.entries.len();
+    if input.cursors.is_some() {
+        result.entries.clear();
+    }
+    let text = input.query.as_deref().unwrap_or_default().to_lowercase();
+    let labels = input
+        .filters
+        .as_ref()
+        .map(|filters| filters.labels.clone())
+        .unwrap_or_default();
+    result.entries.retain(|entry| {
+        let state = match input.state {
+            PullRequestListState::All => true,
+            PullRequestListState::Open => entry.state == PullRequestState::Open,
+            PullRequestListState::Closed => entry.state == PullRequestState::Closed,
+            PullRequestListState::Merged => entry.state == PullRequestState::Merged,
+        };
+        let involvement = match input.involvement.unwrap_or_default() {
+            PullRequestInvolvement::All => true,
+            PullRequestInvolvement::Reviewing => entry.viewer_review_requested,
+            PullRequestInvolvement::Authored => entry
+                .author
+                .as_ref()
+                .is_some_and(|author| author.login == VIEWER),
+        };
+        let project = input
+            .project_id
+            .as_ref()
+            .is_none_or(|project| entry.project_id == *project);
+        let labelled = labels.iter().all(|any| {
+            any.iter().any(|name| {
+                entry
+                    .labels
+                    .iter()
+                    .any(|label| label.name.eq_ignore_ascii_case(name))
+            })
+        });
+        state && involvement && project && labelled && entry.title.to_lowercase().contains(&text)
+    });
+    // Only the whole first page says there is more.
+    if input.cursors.is_some() || result.entries.len() < all {
+        result.truncated = false;
+        result.next_cursors.clear();
+    }
+    result
 }
 
 /// Line counts for `(number, additions, deletions)` of the fake pull
