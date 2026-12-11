@@ -5,7 +5,7 @@
 //! that read the file.
 
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tern_backend::Backend;
 use tern_conversation::file_save::{Next, SaveQueue, SaveTarget};
@@ -21,6 +21,99 @@ pub(super) struct FileSave {
     queue: SaveQueue,
     backend: Backend,
     timer: Option<Task<()>>,
+}
+
+/// The server's answer to one write.
+type WriteAnswer = tokio::sync::oneshot::Receiver<Result<WriteFileResult, RpcError>>;
+
+/// How long quitting waits for the last writes before it goes anyway.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
+
+/// How long a quit sent by macOS, which did not wait, still waits for them.
+const LAST_WRITES_WAIT: Duration = Duration::from_secs(1);
+
+fn write_input(target: &SaveTarget, contents: String) -> WriteFileInput {
+    WriteFileInput {
+        cwd: target.cwd.clone(),
+        relative_path: target.relative_path.clone(),
+        contents,
+    }
+}
+
+/// Quits once every file the user edited is written, or after
+/// [`QUIT_WAIT`] when the server does not answer, so a quit right after
+/// typing keeps the edit.
+pub fn quit_when_saved(cx: &mut App) {
+    if !save_files(cx) {
+        wait_then_quit(cx);
+    } else {
+        cx.quit();
+    }
+}
+
+/// Whether the main window may close now. Closing it quits the app, so
+/// with edits still on their way it waits for them, then quits.
+pub fn close_when_saved(cx: &mut App) -> bool {
+    if save_files(cx) {
+        return true;
+    }
+    wait_then_quit(cx);
+    false
+}
+
+/// For a quit that did not ask first, such as logging out: sends the last
+/// writes and waits a moment for them, before tern's server stops.
+pub fn finish_file_saves(cx: &mut App) {
+    let Some(workspace) = cx.try_global::<Links>().and_then(|Links(w)| w.upgrade()) else {
+        return;
+    };
+    let answers = workspace.update(cx, |workspace, _| workspace.last_writes());
+    if answers.is_empty() {
+        return;
+    }
+    let all = async move {
+        for answer in answers {
+            let _ = answer.await;
+        }
+    };
+    let _ = cx
+        .foreground_executor()
+        .block_with_timeout(LAST_WRITES_WAIT, all);
+}
+
+/// Writes every file's last edits now, and whether all are written.
+fn save_files(cx: &mut App) -> bool {
+    let Some(workspace) = cx.try_global::<Links>().and_then(|Links(w)| w.upgrade()) else {
+        return true;
+    };
+    workspace.update(cx, |workspace, cx| {
+        workspace.flush_files(cx);
+        workspace.files_saved()
+    })
+}
+
+fn wait_then_quit(cx: &mut App) {
+    let workspace = cx
+        .try_global::<Links>()
+        .map(|Links(workspace)| workspace.clone());
+    cx.spawn(async move |cx| {
+        let deadline = Instant::now() + QUIT_WAIT;
+        while Instant::now() < deadline {
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+            let saved = workspace.as_ref().is_none_or(|workspace| {
+                workspace
+                    .read_with(cx, |workspace, _| workspace.files_saved())
+                    .unwrap_or(true)
+            });
+            if saved {
+                break;
+            }
+        }
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
 }
 
 /// Why the server would not write a file, in words the user reads.
@@ -47,29 +140,39 @@ impl Workspace {
         })
     }
 
-    /// Makes `file`, read from `cwd` at `path`, one the user can edit and
-    /// save, when the server can write it back, and shows markdown as the
-    /// user last chose.
-    pub(super) fn editable_file(
+    /// The panel for `read`, the file at `path` that the server `from`
+    /// read in `cwd`. The user can edit and save it when the server can
+    /// write it back, and it opens on the edits still waiting to be written,
+    /// as upstream reopens a file on its session's unconfirmed contents.
+    /// Markdown shows as the user last chose.
+    pub(super) fn read_file_panel(
         &self,
-        file: FilePanel,
+        from: &ServerKey,
         cwd: &str,
-        path: &str,
+        path: String,
+        line: Option<u32>,
         read: &tern_protocol::project::ReadFileResult,
         cx: &mut Context<Self>,
     ) -> FilePanel {
-        let file = file.show_rendered(prefs::get(cx).render_markdown);
         // The Files tab and links name a file by its absolute path.
         let relative = path
             .strip_prefix(cwd.trim_end_matches('/'))
             .and_then(|rest| rest.strip_prefix('/'))
             .unwrap_or(&read.relative_path);
-        match SaveTarget::of_read(cwd, relative, read.truncated, read.read_only) {
+        let target =
+            SaveTarget::of_read(from.origin(), cwd, relative, read.truncated, read.read_only);
+        let save = target
+            .as_ref()
+            .and_then(|target| self.file_saves.get(target));
+        let contents = save
+            .and_then(|save| save.queue.unconfirmed())
+            .unwrap_or(&read.contents)
+            .to_owned();
+        let failure = save.and_then(|save| save.queue.failure().map(str::to_owned));
+        let file = FilePanel::new(path, line, contents, read.truncated)
+            .show_rendered(prefs::get(cx).render_markdown);
+        match target {
             Some(target) => {
-                let failure = self
-                    .file_saves
-                    .get(&target)
-                    .and_then(|save| save.queue.failure().map(str::to_owned));
                 let mut file = file.editable(target, self.file_saver(cx));
                 file.set_save_failure(failure);
                 file
@@ -80,10 +183,13 @@ impl Workspace {
 
     /// The user changed the file at `target` to `text`.
     fn file_edited(&mut self, target: SaveTarget, text: String, cx: &mut Context<Self>) {
+        // Written back by the server that read it, even after the window
+        // moved to another.
         let backend = match self.file_saves.get(&target) {
             Some(save) => save.backend.clone(),
-            None => match self.backend() {
-                Some(backend) => backend.clone(),
+            None => match self.servers.get(&ServerKey(target.server.clone())) {
+                Some(server) => server.backend.clone(),
+                // The server was removed: there is nowhere to write.
                 None => return,
             },
         };
@@ -109,6 +215,36 @@ impl Workspace {
             save.queue.flush();
             self.pump_save(target.clone(), cx);
         }
+    }
+
+    /// Writes what is left of every file without waiting, as the app quits
+    /// or leaves a server.
+    pub(super) fn flush_files(&mut self, cx: &mut Context<Self>) {
+        let targets: Vec<SaveTarget> = self.file_saves.keys().cloned().collect();
+        for target in targets {
+            self.flush_file(Some(&target), cx);
+        }
+    }
+
+    /// Whether every write has ended, written or failed, so the app can quit
+    /// without losing an edit it could still save.
+    fn files_saved(&self) -> bool {
+        self.file_saves.values().all(|save| save.queue.settled())
+    }
+
+    /// Sends what is left of every file not being written now, for a quit
+    /// that did not wait for [`quit_when_saved`]: the answers come on the
+    /// backend's thread, so they can be awaited as the app stops.
+    fn last_writes(&mut self) -> Vec<WriteAnswer> {
+        let now = Instant::now();
+        let mut answers = Vec::new();
+        for (target, save) in &mut self.file_saves {
+            save.queue.flush();
+            if let Next::Write { contents, .. } = save.queue.next(now) {
+                answers.push(save.backend.call(WRITE_FILE, write_input(target, contents)));
+            }
+        }
+        answers
     }
 
     /// Whether the file at `target` has edits not written yet.
@@ -139,12 +275,9 @@ impl Workspace {
             }
             Next::Write { revision, contents } => {
                 save.timer = None;
-                let input = WriteFileInput {
-                    cwd: target.cwd.clone(),
-                    relative_path: target.relative_path.clone(),
-                    contents,
-                };
-                let answer = save.backend.call::<_, WriteFileResult>(WRITE_FILE, input);
+                let answer: WriteAnswer = save
+                    .backend
+                    .call(WRITE_FILE, write_input(&target, contents));
                 cx.spawn(async move |this, cx| {
                     let answer = answer.await;
                     let _ = this.update(cx, |this, cx| {

@@ -267,7 +267,9 @@ impl Workspace {
     }
 
     /// Lets go of the files open in the panel.
-    pub(super) fn close_files(&mut self) {
+    pub(super) fn close_files(&mut self, cx: &mut Context<Self>) {
+        // Their last edits still go to the server that read them.
+        self.flush_files(cx);
         self.files.clear();
         self.panel_tabs
             .close_where(|tab| matches!(tab, PanelTab::File(_)));

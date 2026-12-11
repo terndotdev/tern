@@ -281,9 +281,7 @@ impl Workspace {
                 result,
             } => match result {
                 Ok(file) => {
-                    let panel =
-                        FilePanel::new(path.clone(), line, file.contents.clone(), file.truncated);
-                    let panel = self.editable_file(panel, &cwd, &path, &file, cx);
+                    let panel = self.read_file_panel(from, &cwd, path.clone(), line, &file, cx);
                     self.open_file(path, panel, cx);
                 }
                 Err(error) => self.file_read_failed(path, line, error, cx),

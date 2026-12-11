@@ -13,18 +13,22 @@ use std::time::{Duration, Instant};
 /// How long the user must pause before an edit is written.
 pub const DEBOUNCE: Duration = Duration::from_millis(500);
 
-/// The file a queue saves: a path inside a folder the server knows.
+/// The file a queue saves: a path inside a folder the server knows. Two
+/// servers can share a folder's path, so the server is part of it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SaveTarget {
+    /// The origin of the server that read the file, which writes it back.
+    pub server: String,
     pub cwd: String,
     pub relative_path: String,
 }
 
 impl SaveTarget {
-    /// The file `relative_path` the server read in `cwd`, when it can be
-    /// written back: the server sent all of it, did not mark it read-only,
-    /// and the path is inside the folder.
+    /// The file `relative_path` the server at `server` read in `cwd`, when
+    /// it can be written back: the server sent all of it, did not mark it
+    /// read-only, and the path is inside the folder.
     pub fn of_read(
+        server: &str,
         cwd: &str,
         relative_path: &str,
         truncated: bool,
@@ -35,6 +39,7 @@ impl SaveTarget {
             && !relative_path.starts_with("~/")
             && !relative_path.split('/').any(|part| part == "..");
         (inside && !truncated && !read_only).then(|| Self {
+            server: server.to_owned(),
             cwd: cwd.to_owned(),
             relative_path: relative_path.to_owned(),
         })
@@ -91,6 +96,12 @@ impl SaveQueue {
     /// Whether edits are not written yet: the tab shows it.
     pub fn pending(&self) -> bool {
         self.latest_revision != self.confirmed_revision
+    }
+
+    /// The edits not written yet, as upstream's `unconfirmedContents`: a
+    /// file opened again shows them rather than what the server still has.
+    pub fn unconfirmed(&self) -> Option<&str> {
+        self.pending().then_some(self.latest.as_str())
     }
 
     /// Why the last write failed, while its edits are still not written.
@@ -206,6 +217,8 @@ mod tests {
         queue.finished(revision, Err("disk full".into()));
         assert_eq!(queue.failure(), Some("disk full"));
         assert!(queue.settled());
+        // A file opened again shows the draft, not the server's copy.
+        assert_eq!(queue.unconfirmed(), Some("draft"));
         // Not retried on its own, so a refused write does not loop.
         assert_eq!(queue.next(start + DEBOUNCE * 4), Next::Idle);
         // Closing tries once more.
@@ -219,15 +232,16 @@ mod tests {
         assert_eq!(contents, "draft!");
         queue.finished(revision, Ok(()));
         assert_eq!(queue.failure(), None);
+        assert_eq!(queue.unconfirmed(), None);
     }
 
     #[test]
     fn only_a_whole_file_inside_the_folder_can_be_saved() {
-        assert!(SaveTarget::of_read("/r", "src/a.rs", false, false).is_some());
-        assert!(SaveTarget::of_read("/r", "src/a.rs", true, false).is_none());
-        assert!(SaveTarget::of_read("/r", "src/a.rs", false, true).is_none());
-        assert!(SaveTarget::of_read("/r", "/etc/hosts", false, false).is_none());
-        assert!(SaveTarget::of_read("/r", "../x", false, false).is_none());
-        assert!(SaveTarget::of_read("/r", "~/x", false, false).is_none());
+        assert!(SaveTarget::of_read("ws://a", "/r", "src/a.rs", false, false).is_some());
+        assert!(SaveTarget::of_read("ws://a", "/r", "src/a.rs", true, false).is_none());
+        assert!(SaveTarget::of_read("ws://a", "/r", "src/a.rs", false, true).is_none());
+        assert!(SaveTarget::of_read("ws://a", "/r", "/etc/hosts", false, false).is_none());
+        assert!(SaveTarget::of_read("ws://a", "/r", "../x", false, false).is_none());
+        assert!(SaveTarget::of_read("ws://a", "/r", "~/x", false, false).is_none());
     }
 }

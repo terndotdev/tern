@@ -126,6 +126,7 @@ use menus::FileAction;
 /// The workspace's key context, for shortcuts a focused field should win.
 pub const CONTEXT: &str = "Workspace";
 pub use archive_page::CONTEXT as ARCHIVE_CONTEXT;
+pub use file_saves::{close_when_saved, finish_file_saves, quit_when_saved};
 pub use providers::install_providers;
 pub use scheduled::{install_scheduled, open_thread, thread_title};
 pub use tern_connections_view::front::finish_fronts;
@@ -871,7 +872,7 @@ impl Workspace {
         self.error = None;
         self.message_search = None;
         self._search_wait = None;
-        self.close_files();
+        self.close_files(cx);
         self.providers_refreshing = false;
         self.thread_view.update(cx, ThreadView::reset);
     }
