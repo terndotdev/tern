@@ -69,6 +69,10 @@ impl AcpRuntime {
         };
         let config_id = config_id.unwrap_or_else(|| {
             model::find_model_config_option(Some(&config_options))
+                .or_else(|| {
+                    model::find_session_config_option(Some(&config_options), "model")
+                        .filter(|option| option["type"] == "select")
+                })
                 .and_then(|option| option["id"].as_str())
                 .map(js_trim)
                 .or(started.model_config_id.as_deref())
@@ -247,13 +251,18 @@ impl AcpRuntime {
 
     /// `setModel`: the live model option, falling back to setup or the legacy `model` id.
     pub async fn set_model(&self, model: &str) -> Result<(), AcpError> {
-        self.write_config_option(
-            None,
-            ConfigValue::Text(model.to_owned()),
-            WriteOptions::default(),
-        )
-        .await
-        .map(drop)
+        self.set_model_with_options(model, WriteOptions::default())
+            .await
+    }
+
+    pub(crate) async fn set_model_with_options(
+        &self,
+        model: &str,
+        options: WriteOptions,
+    ) -> Result<(), AcpError> {
+        self.write_config_option(None, ConfigValue::Text(model.to_owned()), options)
+            .await
+            .map(drop)
     }
 }
 

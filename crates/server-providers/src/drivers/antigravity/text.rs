@@ -14,9 +14,7 @@ use serde_json::{Map, Value, json};
 use tern_server_acp::antigravity::auth::{
     ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE, is_antigravity_sign_in_required_error,
 };
-use tern_server_acp::antigravity::{
-    AntigravityModelSelection, antigravity_model_selection, antigravity_thinking_config,
-};
+use tern_server_acp::antigravity::{antigravity_model_selection, antigravity_thinking_config};
 use tern_server_acp::model::collect_session_config_option_values;
 use tern_server_acp::rpc::AcpError;
 use tern_server_acp::runtime::config::{ConfigValue, WriteOptions};
@@ -316,25 +314,14 @@ async fn select_model(
     selection: &Value,
     default_model: Option<&str>,
 ) -> Result<(), AcpError> {
-    match antigravity_model_selection(
+    antigravity_model_selection(
         &runtime.config_options(),
         selection["model"].as_str(),
         default_model,
-    )? {
-        AntigravityModelSelection::Keep(_) => Ok(()),
-        AntigravityModelSelection::SetModel(model) => runtime.set_model(&model).await,
-        AntigravityModelSelection::SetLegacy { value, .. } => runtime
-            .set_config_option(
-                "model",
-                ConfigValue::Text(value),
-                WriteOptions {
-                    allow_unlisted_value: true,
-                    ..WriteOptions::default()
-                },
-            )
-            .await
-            .map(|_| ()),
-    }
+    )?
+    .apply(runtime)
+    .await
+    .map(drop)
 }
 
 /// The selection's thinking level, when the session offers it and it differs; a level the agent

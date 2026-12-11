@@ -9,12 +9,13 @@ use regex::Regex;
 use serde_json::{Value, json};
 use tern_server_provider::t3_mcp_tools::is_t3_mcp_tool;
 
-use crate::model::AcpSessionModeState;
 use crate::model::js::js_trim;
+use crate::model::{AcpSessionModeState, find_model_config_option};
 use crate::policy::{
     AcpPermissionDisposition, AcpRuntimePolicy, acp_permission_disposition, unknown_record,
 };
 use crate::rpc::AcpError;
+use crate::runtime::{AcpRuntime, config::WriteOptions};
 
 /// `ANTIGRAVITY_DEFAULT_MODEL`: the selection that leaves the model to the agent.
 pub const ANTIGRAVITY_DEFAULT_MODEL: &str = "antigravity-default";
@@ -260,12 +261,13 @@ pub fn antigravity_permission_disposition(
     }
 }
 
-/// The session's `model` select option.
+/// The live model option, with legacy agy's uncategorized `model` option as a fallback.
 fn model_config(config_options: &[Value]) -> Option<&Value> {
-    config_options
-        .iter()
-        .find(|option| option["id"] == "model")
-        .filter(|option| option["type"] == "select")
+    find_model_config_option(Some(config_options)).or_else(|| {
+        config_options
+            .iter()
+            .find(|option| option["id"] == "model" && option["type"] == "select")
+    })
 }
 
 /// `antigravityModelOptions`: the model choices, flattened out of their groups.
@@ -321,12 +323,34 @@ pub enum AntigravityModelSelection {
     Keep(Option<String>),
     /// `setModel` with the model.
     SetModel(String),
-    /// `setConfigOption("model", value, { allowUnlistedValue: true })` with a model id saved on
-    /// runtime 1.3, which then runs as `family`.
+    /// A model id saved on runtime 1.3, sent to the live model option as an unlisted value.
     SetLegacy { value: String, family: String },
 }
 
 impl AntigravityModelSelection {
+    /// Apply the selection to the live session and return the model it runs.
+    pub async fn apply(self, runtime: &AcpRuntime) -> Result<Option<String>, AcpError> {
+        match self {
+            Self::Keep(model) => Ok(model),
+            Self::SetModel(model) => {
+                runtime.set_model(&model).await?;
+                Ok(Some(model))
+            }
+            Self::SetLegacy { value, family } => {
+                runtime
+                    .set_model_with_options(
+                        &value,
+                        WriteOptions {
+                            allow_unlisted_value: true,
+                            ..WriteOptions::default()
+                        },
+                    )
+                    .await?;
+                Ok(Some(family))
+            }
+        }
+    }
+
     /// The model the session runs once it is applied.
     pub fn model(&self) -> Option<&str> {
         match self {

@@ -458,6 +458,63 @@ async fn an_antigravity_session_introduces_itself_and_reports_its_driver() {
 }
 
 #[tokio::test]
+async fn an_antigravity_session_uses_the_model_option_announced_during_open() {
+    let dir = agy_folder();
+    let mut input = open_input(dir.path());
+    input["modelSelection"]["model"] = json!("fixture-pro");
+    let mut opening = Opening::start(input, flavor(dir.path()), host());
+    let request = opening.agent.expect("initialize").await;
+    opening.agent.answer(&request, initialize("1.5.25")).await;
+    let request = opening.agent.expect("session/new").await;
+    let mut model = json!({
+        "id": "live-model", "category": "model", "type": "select", "name": "Model",
+        "currentValue": "fixture-flash",
+        "options": [
+            { "value": "fixture-flash", "name": "Flash" },
+            { "value": "fixture-pro", "name": "Pro" }
+        ],
+    });
+    opening
+        .agent
+        .update(
+            "s1",
+            json!({
+                "sessionUpdate": "config_option_update", "configOptions": [model]
+            }),
+        )
+        .await;
+    opening
+        .agent
+        .answer(
+            &request,
+            json!({
+                "sessionId": "s1",
+                "modes": {
+                    "currentModeId": "default",
+                    "availableModes": [{ "id": "default", "name": "Default" }],
+                },
+            }),
+        )
+        .await;
+    let request = tokio::time::timeout(
+        Duration::from_secs(5),
+        opening.agent.expect("session/set_config_option"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(request["params"]["configId"], "live-model");
+    assert_eq!(request["params"]["value"], "fixture-pro");
+    model["currentValue"] = json!("fixture-pro");
+    opening
+        .agent
+        .answer(&request, json!({ "configOptions": [model] }))
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), opening.opened())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn the_users_agy_without_a_sign_in_fails_the_open_without_starting_a_google_sign_in() {
     let dir = agy_folder();
     let flavor = flavor(dir.path());
