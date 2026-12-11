@@ -244,6 +244,11 @@ fn waits_for_turn(turns: &Value) -> bool {
 
 /// `resolveDeliveryIntent`, `resolveMessageDispatchIntent`, and the steer branches of
 /// `dispatchMessage` and `dispatchSteerIntoRun`, for a user's message to the active `run`.
+///
+/// `intent` is the message's delivery intent, or `queue` for a report an agent queued from
+/// another thread (`queued_report`): tern's own rule, not upstream's. Such a report reaches a turn
+/// that runs and takes a steer without stopping, as the turn may be the one waiting for it; it
+/// queues anywhere else, as asked.
 fn steer_mode(
     transaction: &Transaction<'_>,
     thread_id: &str,
@@ -263,6 +268,8 @@ fn steer_mode(
         // A run is active before its provider turn starts and after it finishes.
         _ if matches!(status, "preparing" | "starting") || !turn_running => Mode::Queue,
         _ if session_turns["supportsActiveSteering"] == true => Mode::Steer,
+        // A queued report never stops the turn it would join.
+        "queue" => Mode::Queue,
         _ if session_turns["supportsQueuedMessages"] == true => Mode::Queue,
         _ if session_turns["supportsSteeringByInterruptRestart"] == true => Mode::Restart,
         _ => Mode::Queue,
@@ -298,6 +305,13 @@ fn steer_mode(
     {
         mode = Mode::Queue;
     }
+    // Files the running turn cannot take as it runs would restart it, which a report must not.
+    if intent == "queue"
+        && mode == Mode::Steer
+        && super::steer::attachments_need_restart(&session_turns, &message.attachments)
+    {
+        mode = Mode::Queue;
+    }
     // A turn that already ended takes the message as a new turn.
     if mode != Mode::Queue && matches!(status, "running" | "waiting") {
         let latest: Option<String> = transaction
@@ -321,15 +335,22 @@ fn steer_mode(
     // Stop leaves the run running until its provider stops: a plain send queues behind it, and
     // so does an explicit restart, which has only its start left.
     let stopped = super::steer::stop_reached(transaction, thread_id, run_id)?;
-    if stopped && (intent == "auto" || mode == Mode::Restart) {
+    if stopped && (matches!(intent, "auto" | "queue") || mode == Mode::Restart) {
         mode = Mode::Queue;
     }
     // An agent's automatic send must not overtake its own earlier message still queued, or the
-    // agent receives them out of send order. A message it explicitly queued is no such barrier.
-    if intent == "auto"
+    // agent receives them out of send order. A message it explicitly queued is no such barrier
+    // to an automatic send, but is to a queued report, which keeps every earlier message it
+    // queued, held or not, ahead of it.
+    if matches!(intent, "auto" | "queue")
         && message.created_by == "agent"
         && mode != Mode::Queue
-        && own_message_queued(transaction, thread_id, message.sender_thread_id.as_deref())?
+        && own_message_queued(
+            transaction,
+            thread_id,
+            message.sender_thread_id.as_deref(),
+            intent == "queue",
+        )?
     {
         mode = Mode::Queue;
     }
@@ -454,6 +475,20 @@ fn agent_sent(message: &Message) -> bool {
         && message.sender_thread_id.is_some()
 }
 
+/// Whether the message is a report an agent queued from another thread
+/// (`t3_thread_send(mode: "queue")`). Unlike upstream, it does not wait behind a turn that runs
+/// and can take it without stopping: that turn may be the one waiting for the report, which
+/// then waits for the turn, and only a person's Send now would part them. An agent queueing to
+/// its own thread asks for the next turn, and a scheduled prompt is its own turn by design.
+fn queued_report(message: &Message, thread_id: &str) -> bool {
+    message.explicit_queue
+        && agent_sent(message)
+        && message.sender_thread_id.as_deref() != Some(thread_id)
+        && message.scheduled_task_id.is_none()
+        && message.explicit_steer.is_none()
+        && !message.fresh_context
+}
+
 /// Whether the sender is a child thread this thread delegated a task to.
 fn delegated_to_sender(
     transaction: &Transaction<'_>,
@@ -518,12 +553,13 @@ fn turn_started_modes(
     })
 }
 
-/// Whether a run still queued automatically (not held, not explicitly queued) carries a message
-/// the same agent sent.
+/// Whether a queued run carries a message the same agent sent: any queued run when `any`, else
+/// only one queued automatically (not held, not explicitly queued).
 fn own_message_queued(
     transaction: &Transaction<'_>,
     thread_id: &str,
     sender: Option<&str>,
+    any: bool,
 ) -> rusqlite::Result<bool> {
     let senders = transaction
         .prepare_cached(
@@ -532,11 +568,13 @@ fn own_message_queued(
              JOIN orchestration_v2_projection_messages AS message \
                ON message.message_id = json_extract(run.payload_json, '$.userMessageId') \
              WHERE run.thread_id = ?1 AND run.status = 'queued' \
-               AND json_extract(run.payload_json, '$.queueHeld') IS NOT 1 \
-               AND json_extract(run.payload_json, '$.explicitQueue') IS NOT 1 \
+               AND (?2 OR (json_extract(run.payload_json, '$.queueHeld') IS NOT 1 \
+                 AND json_extract(run.payload_json, '$.explicitQueue') IS NOT 1)) \
                AND json_extract(message.payload_json, '$.createdBy') = 'agent'",
         )?
-        .query_map([thread_id], |row| row.get::<_, Option<String>>(0))?
+        .query_map(rusqlite::params![thread_id, any], |row| {
+            row.get::<_, Option<String>>(0)
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(senders.iter().any(|queued| queued.as_deref() == sender))
 }
@@ -1312,12 +1350,18 @@ pub fn message(
     };
     let steering = match (&message.delivery_intent, active_run) {
         (Some(intent), Some(run)) => Some((intent.as_str(), run)),
+        (None, Some(run)) if queued_report(message, thread_id) => Some(("queue", run)),
         _ => explicit,
     };
     if let (Some((intent, run)), false) = (steering, fresh) {
         let selection = thread.get("modelSelection").cloned().unwrap_or(Value::Null);
         match steer_mode(transaction, thread_id, message, intent, run, &selection)? {
             Ok(Steer::Queue) => {}
+            // A queued report only joins a turn as it runs: it never parks for a turn that has
+            // not started, nor restarts one.
+            Ok(Steer::Park) if intent == "queue" => {}
+            Ok(Steer::Restart { policy, .. })
+                if intent == "queue" && policy != super::steer::Policy::Active => {}
             Ok(Steer::Park) => park_on = run_text(run, "id"),
             Ok(Steer::Restart {
                 selection_changed: changed,
@@ -1326,6 +1370,8 @@ pub fn message(
                 steer_target = Some((run, policy));
                 selection_changed = changed;
             }
+            // A report the running turn cannot take now waits for its own turn, as it asked.
+            Err(_) if intent == "queue" => {}
             Err(refusal) => return Ok(Err(refusal)),
         }
     }
@@ -2746,3 +2792,6 @@ fn title_set_before_first_message(thread: &Thread, seed: &str) -> bool {
         && !placeholder
         && title != js_trim(seed)
 }
+
+#[cfg(test)]
+mod tests;
