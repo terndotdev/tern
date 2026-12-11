@@ -857,6 +857,9 @@ fn finalize(
     ]);
     let writers = vec![Writer::default(); events.len()];
     write_events(transaction, batch, &mut events, &writers)?;
+    if status == "completed" {
+        state.refresh_usage = true;
+    }
     if matches!(status, "completed" | "interrupted" | "cancelled") {
         let command_id = format!("command:effect:checkpoint.capture:{}", run.id());
         crate::threads::effects::enqueue(
