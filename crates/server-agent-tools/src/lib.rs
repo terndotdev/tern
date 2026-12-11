@@ -1,5 +1,6 @@
 //! The agent tool catalog and handlers for the native MCP endpoint.
 
+mod delegation;
 mod device;
 mod exposure;
 mod mac_app;
@@ -141,6 +142,10 @@ impl AgentTools<'_> {
         if name.starts_with("mac_app_") {
             return self.mac_app_available();
         }
+        // `hiddenFromOutsideClients`: these act as the calling thread.
+        if matches!(name, "delegate_task" | "task_status") {
+            return self.caller.thread_id().is_some();
+        }
         !name.starts_with("device_") && !matches!(name, "tool_search" | "tool_call")
             || self.caller.thread_id().is_some()
     }
@@ -220,6 +225,31 @@ impl AgentTools<'_> {
                 Ok(shot) if name == "mac_app_screenshot" => mac_app::image(shot),
                 result => tool_result(result),
             });
+        }
+        if matches!(
+            name,
+            "orchestrator_capabilities" | "delegate_task" | "task_status"
+        ) {
+            let result = match name {
+                "orchestrator_capabilities" => self.capabilities(input).await,
+                "delegate_task" => self.delegate(input).await,
+                _ => self.task_status(input).await,
+            };
+            // Their failures are `OrchestratorMcpFailure`s; a plain message is a read that failed.
+            return Ok(tool_result(result.map_err(|message| {
+                if message.starts_with("{\"_tag\":\"OrchestratorMcpFailure\"") {
+                    message
+                } else {
+                    let code =
+                        if message == "The calling provider no longer owns an active thread run." {
+                            "parent_not_active"
+                        } else {
+                            "orchestration_error"
+                        };
+                    json!({"_tag": "OrchestratorMcpFailure", "code": code, "message": message})
+                        .to_string()
+                }
+            })));
         }
         let result = match name {
             "t3_thread_organize" => self.organize(input).await,
