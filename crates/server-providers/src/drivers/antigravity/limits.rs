@@ -37,12 +37,23 @@ fn usable(snapshot: &Value) -> bool {
 
 /// `resolveAccount`: the signed-in account, from the existing mode's last read or the managed
 /// profile's token file.
+///
+/// A token file that is there but cannot be read or parsed is one agy is rewriting: the account
+/// the limits were read for still stands, so a publish meanwhile keeps them. Only a missing file
+/// means no sign-in.
 fn account(core: &Core) -> Option<String> {
     if !core.managed() {
         return lock(&core.local_auth).account_key.clone();
     }
-    let raw = std::fs::read(token_path(core)).ok()?;
-    super::probe::parse_stored_token(&String::from_utf8_lossy(&raw))?.account_key
+    let raw = match std::fs::read(token_path(core)) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return lock(&core.usage).account.clone(),
+    };
+    match super::probe::parse_stored_token(&String::from_utf8_lossy(&raw)) {
+        Some(auth) => auth.account_key,
+        None => lock(&core.usage).account.clone(),
+    }
 }
 
 fn token_path(core: &Core) -> std::path::PathBuf {

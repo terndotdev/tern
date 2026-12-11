@@ -63,6 +63,10 @@ pub use probe::KeychainReader;
 pub const DRIVER: &str = "antigravity";
 const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 const PROBE_TIMEOUT_VARIABLE: &str = "T3CODE_ANTIGRAVITY_PROBE_TIMEOUT_MS";
+/// How long to wait before reading a sign-in that just went missing again: a Keychain lookup can
+/// miss for a moment, and agy rewrites its token file in place.
+const SIGN_IN_REREAD_DELAYS: [Duration; 2] =
+    [Duration::from_millis(150), Duration::from_millis(400)];
 
 /// What the server gives the driver.
 pub struct Options {
@@ -504,14 +508,29 @@ impl Core {
         })
     }
 
-    /// Reads the user's sign-in again.
+    /// Reads the user's sign-in again. A sign-in the last read found counts as gone only when it
+    /// stays missing for a moment, so a Keychain lookup that misses once or a token file read
+    /// while agy rewrites it does not sign the user out and drop the limits shown.
     pub(crate) async fn read_local_auth(&self) -> LocalAuth {
-        probe::read_local_auth(
-            &self.settings.environment,
-            &self.settings.gemini_home,
-            self.shared.options.keychain.as_ref(),
-        )
-        .await
+        let read = || {
+            probe::read_local_auth(
+                &self.settings.environment,
+                &self.settings.gemini_home,
+                self.shared.options.keychain.as_ref(),
+            )
+        };
+        let auth = read().await;
+        if auth.authenticated || !lock(&self.local_auth).authenticated {
+            return auth;
+        }
+        for delay in SIGN_IN_REREAD_DELAYS {
+            tokio::time::sleep(delay).await;
+            let again = read().await;
+            if again.authenticated {
+                return again;
+            }
+        }
+        auth
     }
 
     /// The existing mode's probe: the user's agy, its version and its sign-in.
