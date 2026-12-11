@@ -803,6 +803,7 @@ pub(super) fn watch_claude_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
         let mut watch = SignInWatch::default();
         loop {
             cx.background_executor().timer(claude_sign_in::POLL).await;
+            let checked_at = Timestamp::now();
             let file = path.clone();
             let (back, changed) = cx
                 .background_spawn(async move {
@@ -817,7 +818,7 @@ pub(super) fn watch_claude_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
             watch = back;
             let signed_in = watch.signed_in().map(str::to_owned);
             let alive = this.update(cx, |this, cx| {
-                this.claude_signed_in(signed_in, cx);
+                this.claude_signed_in(signed_in, checked_at, cx);
                 if changed {
                     this.claude_sign_in_changed(cx);
                 }

@@ -75,6 +75,7 @@ url.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+tern-backend = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

@@ -3,12 +3,14 @@
 //! to switch to and when is decided in `tern_providers::claude_accounts` and
 //! `tern_providers::claude_switch`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use tern_protocol::ids::RunId;
 use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::UsageLimits;
-use tern_providers::claude_accounts::{self as logic, Account, Accounts, AutoSwitch, ShownName};
+use tern_providers::claude_accounts::{
+    self as logic, Account, Accounts, AutoSwitch, LimitedRuns, ShownName,
+};
 use tern_providers::claude_add::{self as add, AddClaude, Choice, Kept, Phase};
 use tern_providers::claude_switch::{
     self as switching, Ahead, Next, Pending, Reason, ReturnToHigher, Situation, When,
@@ -32,6 +34,15 @@ const SETTLE_AFTER_CANCEL: std::time::Duration = std::time::Duration::from_milli
 /// The driver of Claude Code providers.
 pub(super) const CLAUDE: &str = "claudeAgent";
 
+type ClaudeRun = (ServerKey, ThreadId, RunId);
+
+struct LimitSwitch {
+    at: Timestamp,
+    /// For a manual switch, only runs already under way can stop on the old account.
+    /// An automatic switch already knows the old account was at its limit.
+    manual_running: Option<HashSet<ClaudeRun>>,
+}
+
 /// What the workspace keeps of the accounts.
 #[derive(Default)]
 pub(super) struct ClaudeAccounts {
@@ -49,7 +60,7 @@ pub(super) struct ClaudeAccounts {
     error: Option<AccountError>,
     auto: AutoSwitch,
     /// An automatic switch owed, with the runs to resume after it.
-    pending: Pending<(ServerKey, ThreadId, RunId)>,
+    pending: Pending<ClaudeRun>,
     /// Going back up the order, or moving on before the warning, waiting
     /// for the Claude turns running: the account it switches to, when it
     /// switches anyway, and which of the two it is.
@@ -59,9 +70,8 @@ pub(super) struct ClaudeAccounts {
     hand_picked: Option<Timestamp>,
     /// The sidebar notice that says so, to take away when the wait ends.
     going_back_notice: Option<SharedString>,
-    /// When tern last switched away from a limit on its own, whose turns
-    /// that ran on through it are resumed when they stop on it.
-    left_limit: Option<Timestamp>,
+    /// The switch that may still have turns stopping on the old credential.
+    left_limit: Option<LimitSwitch>,
     /// The last line of each kind the switch log holds, written again only
     /// when it changes.
     logged: HashMap<&'static str, String>,
@@ -109,9 +119,9 @@ struct AddTerminal {
 enum Decided {
     /// Switch to the account, resume the runs, why, and whether it gave up
     /// waiting for the turns running.
-    Switch(String, Vec<(ServerKey, ThreadId, RunId)>, Reason, bool),
+    Switch(String, Vec<ClaudeRun>, Reason, bool),
     /// Resume the runs on the account in use.
-    Resume(Vec<(ServerKey, ThreadId, RunId)>),
+    Resume(Vec<ClaudeRun>),
     /// Every account is at its limit, with when tern looks again.
     Wait(Option<Timestamp>),
     /// Going back, or moving on, to the account waits for the turns
@@ -124,6 +134,8 @@ enum Decided {
 enum Why {
     /// The user picked the account.
     Hand,
+    /// The account choice or rollback at the end of the add-account flow.
+    AfterAdding,
     /// The account in use hit its limit.
     Limit,
     /// A higher account's limit reset.
@@ -153,19 +165,59 @@ fn reached(past: &warning::Past) -> String {
 
 /// Whether `thread` runs on a Claude provider of `config`.
 fn is_claude(thread: &ThreadShell, config: Option<&ServerConfig>) -> bool {
+    config
+        .and_then(|config| claude_provider(thread, config))
+        .is_some()
+}
+
+fn claude_provider<'a>(
+    thread: &ThreadShell,
+    config: &'a ServerConfig,
+) -> Option<&'a ServerProvider> {
     let instance = thread
         .provider_instance_id
         .as_deref()
-        .or_else(|| thread.model_selection.0.get("instanceId")?.as_str());
-    let Some(instance) = instance else {
+        .or_else(|| thread.model_selection.0.get("instanceId")?.as_str())?;
+    provider_settings::provider(&config.providers, instance)
+        .filter(|provider| provider.driver.as_deref() == Some(CLAUDE))
+}
+
+/// Whether this Claude instance uses the shared CLI sign-in tern switches.
+fn shares_claude_sign_in(thread: &ThreadShell, config: Option<&ServerConfig>) -> bool {
+    let Some(config) = config else {
         return false;
     };
-    config.is_some_and(|config| {
-        config.providers.iter().any(|provider| {
-            provider.instance_id == instance && provider.driver.as_deref() == Some(CLAUDE)
-        })
-    })
+    let Some(provider) = claude_provider(thread, config) else {
+        return false;
+    };
+    let saved = config
+        .settings
+        .provider_instances
+        .get(&provider.instance_id);
+    let custom_home = saved.is_some_and(|saved| {
+        saved["config"]["homePath"]
+            .as_str()
+            .is_some_and(|path| !path.trim().is_empty())
+            || saved["environment"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|variable| {
+                    matches!(
+                        variable["name"].as_str(),
+                        Some("HOME" | "CLAUDE_CONFIG_DIR" | "CLAUDE_SECURESTORAGE_CONFIG_DIR")
+                    )
+                })
+    });
+    !custom_home
+        && !matches!(
+            provider.auth.as_ref().and_then(|auth| auth.kind.as_deref()),
+            Some("apiKey" | "bedrock" | "customEndpoint")
+        )
 }
+
+#[cfg(test)]
+mod tests;
 
 /// The Claude providers of `config` that sent limits.
 fn claude_limits(config: &ServerConfig) -> impl Iterator<Item = &ServerProvider> {
@@ -255,8 +307,21 @@ impl Workspace {
     /// Takes in the account the sign-in watch found. A change after the
     /// first look counts as a switch, made here or with the CLI, so limits
     /// read before it are not taken as the new account's.
-    pub(super) fn claude_signed_in(&mut self, account: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn claude_signed_in(
+        &mut self,
+        account: Option<String>,
+        checked_at: Timestamp,
+        cx: &mut Context<Self>,
+    ) {
         let claude = &mut self.claude;
+        // A read started before the switch can reach the UI after it completes.
+        if claude
+            .left_limit
+            .as_ref()
+            .is_some_and(|switch| checked_at < switch.at)
+        {
+            return;
+        }
         if !claude.watched || claude.signed_in != account {
             if claude.watched {
                 // tern's own switches note the account before the watch.
@@ -277,6 +342,8 @@ impl Workspace {
                 // A limit owed was the account left's.
                 claude.pending.clear();
                 claude.restored = None;
+                claude.left_limit = None;
+                claude._resume = None;
             }
             claude.watched = true;
             claude.signed_in = account;
@@ -579,7 +646,7 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(previous) = flow.cancel(now.as_deref()) {
-                    this.switch_claude_account(previous, Vec::new(), Why::Hand, cx);
+                    this.switch_claude_account(previous, Vec::new(), Why::AfterAdding, cx);
                 }
             });
         })
@@ -594,7 +661,7 @@ impl Workspace {
         let terminal = adding.terminal.take();
         self.close_add_terminal(terminal);
         if let Some(target) = adding.flow.choose(choice, self.claude.signed_in.as_deref()) {
-            self.switch_claude_account(target, Vec::new(), Why::Hand, cx);
+            self.switch_claude_account(target, Vec::new(), Why::AfterAdding, cx);
         }
         self.show_accounts(cx);
     }
@@ -605,7 +672,7 @@ impl Workspace {
     fn switch_claude_account(
         &mut self,
         id: String,
-        resume: Vec<(ServerKey, ThreadId, RunId)>,
+        mut resume: Vec<ClaudeRun>,
         why: Why,
         cx: &mut Context<Self>,
     ) {
@@ -615,8 +682,14 @@ impl Workspace {
             move |this, (), cx| {
                 let now = Timestamp::now();
                 this.claude.auto.switched(now);
-                this.claude.left_limit = (why == Why::Limit).then_some(now);
-                this.claude.hand_picked = (why == Why::Hand).then_some(now);
+                let manual = why == Why::Hand;
+                let manual_running = manual.then(|| this.manual_switch_runs(&mut resume));
+                this.claude.left_limit = (manual || why == Why::Limit).then_some(LimitSwitch {
+                    at: now,
+                    manual_running,
+                });
+                this.claude.hand_picked =
+                    matches!(why, Why::Hand | Why::AfterAdding).then_some(now);
                 switch_log::write(&format!("switched to {} ({why:?})", this.claude_name(&id)));
                 this.claude.told_all_limited = None;
                 this.claude.pending.clear();
@@ -643,11 +716,11 @@ impl Workspace {
                         Why::Ahead => Some((at.switched_ahead)(&name.text)),
                         // A turn under way keeps the credential it read
                         // for up to 30 seconds.
-                        Why::Hand if this.claude_turn_running() => {
+                        Why::Hand | Why::AfterAdding if this.claude_turn_running() => {
                             this.claude.running_notice = Some(name.clone());
                             Some((at.switched_while_running)(&name.text))
                         }
-                        Why::Hand => None,
+                        Why::Hand | Why::AfterAdding => None,
                     }
                 };
                 if let Some(notice) = notice {
@@ -655,33 +728,60 @@ impl Workspace {
                     // Masked in the notice until the cursor is over it.
                     this.notice_email = name.email().map(|email| email.to_owned().into());
                 }
-                this.resume_after_switch(resume, cx);
+                this.resume_after_switch(resume, manual, cx);
             },
             cx,
         );
+    }
+
+    /// Collects held runs also when auto-switch is off or the shell arrived
+    /// before the provider config. Records live run IDs for the late-stop window.
+    fn manual_switch_runs(&self, stopped: &mut Vec<ClaudeRun>) -> HashSet<ClaudeRun> {
+        let mut running = HashSet::new();
+        for (key, server) in self.servers.iter() {
+            if !local_server::is_loopback(key.origin())
+                || server.status != ConnectionStatus::Connected
+            {
+                continue;
+            }
+            for thread in &server.shell.threads {
+                if !shares_claude_sign_in(thread, server.config.as_ref()) {
+                    continue;
+                }
+                if let Some(run) = LimitedRuns::stopped_run(thread) {
+                    stopped.push((key.clone(), thread.id.clone(), run.clone()));
+                } else if switching::turn_running([thread], |_| true)
+                    && let Some(run) = &thread.latest_run_id
+                {
+                    running.insert((key.clone(), thread.id.clone(), run.clone()));
+                }
+            }
+        }
+        running
     }
 
     /// Resumes each run of `resume` still stopped by its limit, once the
     /// sessions have dropped the old credential.
     fn resume_after_switch(
         &mut self,
-        resume: Vec<(ServerKey, ThreadId, RunId)>,
+        resume: Vec<ClaudeRun>,
+        manual: bool,
         cx: &mut Context<Self>,
     ) {
-        if resume.is_empty() {
-            return;
-        }
-        self.claude._resume = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(logic::RESUME_AFTER).await;
-            let _ = this.update(cx, |this, _| this.resume_claude_runs(resume));
-        }));
+        self.claude._resume = (!resume.is_empty()).then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(logic::RESUME_AFTER).await;
+                let _ = this.update(cx, |this, _| this.resume_claude_runs(resume, manual));
+            })
+        });
     }
 
     /// Resumes each run of `resume` still stopped by its limit at `at`, as
     /// a turn that stopped just after a switch away from a limit is.
     fn resume_late(
         &mut self,
-        resume: Vec<(ServerKey, ThreadId, RunId)>,
+        resume: Vec<ClaudeRun>,
+        switched: Timestamp,
         at: Timestamp,
         cx: &mut Context<Self>,
     ) {
@@ -689,18 +789,36 @@ impl Workspace {
             std::time::Duration::try_from(at.duration_since(Timestamp::now())).unwrap_or_default();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
-            let _ = this.update(cx, |this, _| this.resume_claude_runs(resume));
+            let _ = this.update(cx, |this, _| {
+                if let Some(switch) = &this.claude.left_limit
+                    && switch.at == switched
+                {
+                    this.resume_claude_runs(resume, switch.manual_running.is_some());
+                }
+            });
         })
         .detach();
     }
 
     /// Resumes each run of `resume` still stopped by its limit.
-    fn resume_claude_runs(&self, resume: Vec<(ServerKey, ThreadId, RunId)>) {
+    fn resume_claude_runs(&self, resume: Vec<ClaudeRun>, manual: bool) {
         for (key, thread, run) in resume {
-            if let Some(server) = self.servers.get(&key)
-                && server.status == ConnectionStatus::Connected
-                && server.limited_runs.still_limited(&thread, &run)
-            {
+            let Some(server) = self.servers.get(&key) else {
+                continue;
+            };
+            if server.status != ConnectionStatus::Connected {
+                continue;
+            }
+            let held = if manual {
+                server.shell.threads.iter().any(|row| {
+                    row.id == thread
+                        && LimitedRuns::stopped_run(row) == Some(&run)
+                        && shares_claude_sign_in(row, server.config.as_ref())
+                })
+            } else {
+                server.limited_runs.still_limited(&thread, &run)
+            };
+            if held {
                 server.backend.dispatch(command::continue_run(thread, run));
             }
         }
@@ -924,29 +1042,41 @@ impl Workspace {
         if self.servers.is_active(from) && (before != after || !stopped.is_empty()) {
             self.show_accounts(cx);
         }
-        let now = Timestamp::now();
-        let late = (prefs::get(cx).auto_switch_claude && local_server::is_loopback(from.origin()))
-            .then(|| switching::late_stop_resume(self.claude.left_limit, now))
-            .flatten();
         if !stopped.is_empty() {
-            let resume: Vec<_> = stopped
+            let mut resume: Vec<_> = stopped
                 .into_iter()
                 .map(|(thread, run)| (from.clone(), thread, run))
                 .collect();
-            match (self.not_alone(from, cx), late) {
-                (None, _) => self.claude.pending.limit_hit(resume),
-                // A turn that ran on through the switch away from the limit.
-                (Some(_), Some(at)) => {
-                    switch_log::write(&format!(
-                        "{} Claude runs stopped on the limit just after the switch; resuming them at {at}",
-                        resume.len()
-                    ));
-                    self.resume_late(resume, at, cx);
+            let now = Timestamp::now();
+            let auto = prefs::get(cx).auto_switch_claude;
+            let late = self.claude.left_limit.as_mut().and_then(|switch| {
+                if !local_server::is_loopback(from.origin())
+                    || (!auto && switch.manual_running.is_none())
+                {
+                    return None;
                 }
-                (Some(why), None) => switch_log::write(&format!(
-                    "not switching away from the limit that stopped {} Claude runs: {why}",
-                    resume.len()
-                )),
+                let at = switching::late_stop_resume(Some(switch.at), now)?;
+                if let Some(running) = &mut switch.manual_running {
+                    resume.retain(|run| running.remove(run));
+                }
+                Some((switch.at, at))
+            });
+            if !resume.is_empty() {
+                match (self.not_alone(from, cx), late) {
+                    (None, _) => self.claude.pending.limit_hit(resume),
+                    // A turn that ran on through the switch away from the limit.
+                    (Some(_), Some((switched, at))) => {
+                        switch_log::write(&format!(
+                            "{} Claude runs stopped on the limit just after the switch; resuming them at {at}",
+                            resume.len()
+                        ));
+                        self.resume_late(resume, switched, at, cx);
+                    }
+                    (Some(why), None) => switch_log::write(&format!(
+                        "not switching away from the limit that stopped {} Claude runs: {why}",
+                        resume.len()
+                    )),
+                }
             }
         }
         if first_look && local_server::is_loopback(from.origin()) {
@@ -1158,7 +1288,7 @@ impl Workspace {
                     (tern_providers_view::text::t(cx).accounts.limit_reset)(!resume.is_empty())
                         .into(),
                 );
-                self.resume_claude_runs(resume);
+                self.resume_claude_runs(resume, false);
                 cx.notify();
             }
             Some(Decided::Wait(wake)) => {
