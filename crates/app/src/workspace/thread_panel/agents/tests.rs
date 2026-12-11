@@ -82,6 +82,22 @@ fn groups_projected_and_shell_children_without_duplicates() {
 }
 
 #[test]
+fn history_stands_alone_unless_the_section_is_folded_or_has_other_rows() {
+    let parent = ThreadId("parent".into());
+    let previous = projected("finished", "finished", "completed");
+    let history = AgentGroups::collect(&parent, std::slice::from_ref(&previous), &[]);
+    assert_eq!(history.previous.len(), 1);
+    assert!(!history.show_heading(false, false));
+    assert!(history.show_heading(false, true));
+    assert!(history.show_heading(true, false));
+
+    let projected = [previous, projected("active", "active", "running")];
+    let mixed = AgentGroups::collect(&parent, &projected, &[]);
+    assert!(mixed.show_heading(false, false));
+    assert!(mixed.show_heading(false, true));
+}
+
+#[test]
 fn previous_starts_collapsed_and_remembers_its_page_until_thread_changes() {
     let mut state = PreviousAgents::default();
     assert_eq!((state.visible_count(20), state.next_count(20)), (0, 0));

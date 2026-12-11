@@ -229,6 +229,11 @@ impl<'a> AgentGroups<'a> {
             .filter(|row| row.status() == SubagentStatus::Failed)
             .count()
     }
+
+    fn show_heading(&self, has_handoffs: bool, folded: bool) -> bool {
+        // Keep the heading when folded so the user can reopen the section.
+        folded || has_handoffs || !self.active.is_empty()
+    }
 }
 
 impl Workspace {
@@ -245,7 +250,11 @@ impl Workspace {
                 .any(|agent| agent.child_thread_id.is_some() && agent.status.is_active())
     }
 
-    pub(super) fn render_agents_section(&self, cx: &Context<Self>) -> Option<(AnyElement, String)> {
+    pub(super) fn render_agents_section(
+        &self,
+        folded: bool,
+        cx: &Context<Self>,
+    ) -> Option<(AnyElement, Option<String>)> {
         self.draft.is_none().then_some(())?;
         let parent = self.selected.as_ref()?;
         let view = self.thread_view.read(cx);
@@ -268,11 +277,12 @@ impl Workspace {
             .iter()
             .filter(|row| row.status() == SubagentStatus::Running)
             .count();
-        let summary = match (running, self.locale) {
+        let heading = groups.show_heading(!handoffs.is_empty(), folded);
+        let summary = heading.then(|| match (running, self.locale) {
             (0, _) => total.to_string(),
             (_, Locale::English) => format!("{running} running"),
             (_, Locale::Korean) => format!("{running}개 실행 중"),
-        };
+        });
         let now = jiff::Timestamp::now();
         let active = groups
             .active
@@ -308,7 +318,7 @@ impl Workspace {
         let next = self.previous_agents.next_count(total);
         let theme = cx.theme();
         let (muted, danger, hover) = (theme.muted_foreground, theme.danger, theme.accent);
-        let label = row(Icon::new(Lucide::Bot), t(cx).section_agents, cx)
+        let label = row(Icon::new(Lucide::Bot), t(cx).previous_agents, cx)
             .id("thread-panel-previous-agents")
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
@@ -441,10 +451,6 @@ impl Workspace {
         )
         .into_any_element()
     }
-}
-
-pub(super) fn lineage_title(cx: &App) -> &'static str {
-    localized(tern_ui::text::locale(cx), "Lineage", "에이전트 관계")
 }
 
 fn localized(locale: Locale, en: &'static str, ko: &'static str) -> &'static str {
