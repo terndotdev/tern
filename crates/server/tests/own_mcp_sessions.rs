@@ -52,6 +52,7 @@ const SERVED: &[&str] = &[
     "t3_thread_read",
     "t3_thread_send",
     "t3_thread_wait",
+    "task_cancel",
     "task_status",
     "unlink_pull_request",
     "unlink_pull_requests",

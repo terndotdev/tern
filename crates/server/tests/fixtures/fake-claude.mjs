@@ -21,8 +21,12 @@
 //   each answer, then keeps its turn running as `SLOW` does, so the parent run stays active.
 // - `DELEGATE-WAKE`: delegates `LATER child task` and ends the turn (DELEGATED). The child
 //   answers CHILD_DONE two seconds later, and the task's completion wakes this thread.
+// - `DELEGATE-WAIT`: the same with `mode: "wait"`, so the call returns the child's result.
+// - `DELEGATE-CANCEL`: delegates `SLOW child task`, waits until its turn runs, cancels it with
+//   `task_cancel`, waits until the task has ended, and ends the turn.
 // - `LATER`: answers CHILD_DONE after two seconds.
-// - a delegated task's wake (`Delegated task <id> ...`): answers ACK.
+// - a delegated task's wake (`Delegated task <id> ...`): reads the task with `task_status`,
+//   then answers ACK.
 // - `RATE <percent>`: reports the session window's use in a `rate_limit_event`, as the CLI does
 //   before it answers, then answers OK.
 //
@@ -444,21 +448,54 @@ const turn = async (message) => {
     result("Surveyed.", { num_turns: 2 });
     return;
   }
-  if (/^Delegated task \S+/.test(text)) {
+  const wakeTask = /^Delegated task (\S+)/.exec(text);
+  if (wakeTask !== null) {
+    const answer = await callTool("task_status", { taskId: wakeTask[1] });
+    record({ event: "tool", tool: "task_status", answer });
     assistant([{ type: "text", text: "ACK" }]);
     result("ACK");
     return;
   }
-  if (text.includes("DELEGATE-WAKE")) {
+  if (text.includes("DELEGATE-WAKE") || text.includes("DELEGATE-WAIT")) {
+    const wait = text.includes("DELEGATE-WAIT");
     await turnRecorded();
     const answer = await callTool("delegate_task", {
       task: "Work on the child task. LATER",
       title: "Child",
-      clientRequestId: "delegate-wake",
+      clientRequestId: wait ? "delegate-wait" : "delegate-wake",
+      ...(wait ? { mode: "wait", timeoutMs: 30000 } : {}),
     });
     record({ event: "tool", tool: "delegate_task", answer });
     assistant([{ type: "text", text: "DELEGATED" }]);
     result("DELEGATED");
+    return;
+  }
+  if (text.includes("DELEGATE-CANCEL")) {
+    const delegation = { task: "Work on the child task. SLOW", title: "Child", clientRequestId: "delegate-cancel" };
+    await turnRecorded();
+    const delegated = await callTool("delegate_task", delegation);
+    record({ event: "tool", tool: "delegate_task", answer: delegated });
+    const taskId = JSON.parse(delegated.text ?? "{}").taskId;
+    // The child's turn runs, and its CLI holds it, before the cancel stops it.
+    for (let tries = 0; tries < 200; tries += 1) {
+      const status = await callTool("task_status", { taskId });
+      if (JSON.parse(status.text ?? "{}").status === "running") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const cancelled = await callTool("task_cancel", { taskId, clientRequestId: "cancel-1" });
+    record({ event: "tool", tool: "task_cancel", answer: cancelled });
+    // The task ends with the run the cancel stopped before the turn does, so the parent's thread
+    // records its result at the same place in both servers.
+    let ended;
+    for (let tries = 0; tries < 200; tries += 1) {
+      ended = await callTool("task_status", { taskId });
+      if (!["pending", "running", "waiting"].includes(JSON.parse(ended.text ?? "{}").status)) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    record({ event: "tool", tool: "task_status", answer: ended });
+    assistant([{ type: "text", text: "CANCELLED" }]);
+    result("CANCELLED");
     return;
   }
   if (text.includes("LATER")) {
