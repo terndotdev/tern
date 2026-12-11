@@ -1,10 +1,11 @@
 //! tern's look, shared by every view: the theme and its colors, the shared
-//! controls and sizes, the message list, the icons, the hover card, the
+//! controls and sizes, the find bar of a panel, the message list, the icons, the hover card, the
 //! banners over a panel, where palettes and dialogs open, the language a
 //! window shows its text in, and drawing a view again from what it measured.
 
 pub mod assets;
 pub mod banner;
+pub mod find_bar;
 pub mod hover_card;
 pub mod look;
 pub mod redraw;

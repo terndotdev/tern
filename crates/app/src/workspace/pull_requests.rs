@@ -38,7 +38,7 @@ impl Workspace {
     /// Shows the Pull Request tab.
     pub(super) fn open_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pull_request.is_none() {
-            let panel = cx.new(|_| PullRequestPanel::new());
+            let panel = cx.new(PullRequestPanel::new);
             let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
                 this.pull_request_event(event, window, cx)
             });

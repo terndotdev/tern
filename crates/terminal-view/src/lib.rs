@@ -6,7 +6,7 @@ pub mod drawer;
 pub mod terminal_view;
 pub mod text;
 
-pub use terminal_view::{CONTEXT, TerminalEvent, TerminalView};
+pub use terminal_view::{CONTEXT, FIND_CONTEXT, TerminalEvent, TerminalView};
 
 gpui_kit::actions!(
     tern,

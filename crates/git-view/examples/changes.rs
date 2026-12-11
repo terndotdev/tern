@@ -18,7 +18,7 @@ struct Example {
 
 impl Example {
     fn new(cx: &mut Context<Self>) -> Self {
-        let panel = cx.new(|_| ChangesPanel::new());
+        let panel = cx.new(ChangesPanel::new);
         let events = cx.subscribe(&panel, |_, panel, event: &ChangesEvent, cx| {
             if let ChangesEvent::Load(thread, range) = event {
                 let result = tern_git::testing::turn_diff(*range)

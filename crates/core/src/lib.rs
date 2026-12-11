@@ -12,6 +12,7 @@ pub mod menus;
 pub mod outgoing;
 pub mod panel;
 pub mod shell;
+pub mod text_find;
 pub mod timestamps;
 pub mod tone;
 

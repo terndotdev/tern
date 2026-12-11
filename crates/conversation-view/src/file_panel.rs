@@ -30,6 +30,9 @@ gpui_kit::actions!(
     ]
 );
 
+/// The key context around a file the panel shows, which Cmd-F finds in.
+pub const CONTEXT: &str = "FilePanel";
+
 /// What the file panel's menu offers beyond its text.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FileMenu {
@@ -77,6 +80,22 @@ impl FilePanel {
         if self.picture.is_some() {
             self.showing_picture = !self.showing_picture;
         }
+    }
+
+    /// Opens the editor's own find over the file, as Cmd-F does with the
+    /// cursor in it. A picture that shows, or a file not drawn yet, has no
+    /// text to find in, and it does nothing.
+    pub fn open_find(&self, window: &mut Window, cx: &mut App) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        if self.showing_picture && self.picture.is_some() {
+            return;
+        }
+        editor.update(cx, |editor, cx| {
+            editor.focus(window, cx);
+            editor.open_search(false, cx);
+        });
     }
 
     /// The line the cursor is on, counted from one as links count.

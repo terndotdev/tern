@@ -4,10 +4,13 @@
 //!
 //! Only the visible rows are drawn, and the emulator makes them again only
 //! after a change, so a program that prints fast costs one frame a batch.
+//! Cmd-F finds text in the screen and the history, with the bar the Changes
+//! tab finds with.
 
 use std::ops::Range;
 
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::terminal::{
@@ -19,6 +22,7 @@ use tern_terminal::{CursorShape, Emulator, Frame, Palette, SelectionKind};
 
 use crate::ClearTerminal;
 use tern_backend::Backend;
+use tern_ui::find_bar;
 use tern_ui::look::{self, Lucide};
 
 gpui_kit::actions!(
@@ -39,6 +43,8 @@ gpui_kit::actions!(
 
 /// The key context of a focused terminal.
 pub const CONTEXT: &str = "Terminal";
+/// The key context of a terminal's find bar, which keeps Cmd-F too.
+pub const FIND_CONTEXT: &str = "TerminalFind";
 
 /// Room around the grid, in pixels.
 const PADDING: f32 = 8.;
@@ -134,6 +140,19 @@ pub struct TerminalView {
     /// A command typed once the shell first shows, as upstream's sign-in
     /// terminal types the login command.
     typed_on_start: Option<String>,
+    /// Find in the screen and the history, while its bar is open.
+    find: Option<Find>,
+}
+
+/// Find in the terminal: the query, the match selected and how many there
+/// are.
+struct Find {
+    input: Entity<InputState>,
+    _input_events: Subscription,
+    /// The query the matches are for.
+    query: String,
+    selected: Option<usize>,
+    total: usize,
 }
 
 impl TerminalView {
@@ -162,6 +181,66 @@ impl TerminalView {
             scroll_rest: 0.,
             provider_instance: None,
             typed_on_start: None,
+            find: None,
+        }
+    }
+
+    /// Opens find over the terminal, or brings the open one forward with
+    /// its query selected, as Cmd-F does.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_none() {
+            let placeholder = crate::text::t(cx).find_in_terminal;
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            let events = cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
+                // The field reports a change for keys that leave the text as
+                // it was, such as Return, and those keep the match selected.
+                InputEvent::Change => {
+                    let changed = this.find.as_ref().is_some_and(|find| {
+                        find.input.read(cx).value().as_ref() != find.query.as_str()
+                    });
+                    if changed {
+                        this.find_step(0, cx);
+                    }
+                }
+                // Return looks up into older output, as terminals search.
+                InputEvent::PressEnter { shift, .. } => {
+                    this.find_step(if *shift { 1 } else { -1 }, cx)
+                }
+                _ => {}
+            });
+            self.find = Some(Find {
+                input,
+                _input_events: events,
+                query: String::new(),
+                selected: None,
+                total: 0,
+            });
+        }
+        if let Some(find) = &self.find {
+            find.input.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.select_all(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Finds the query again and selects a match: `step` 0 the latest, -1
+    /// and 1 the one above or below.
+    fn find_step(&mut self, step: isize, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        find.query = find.input.read(cx).value().to_string();
+        (find.selected, find.total) = self.emulator.find(&find.query, step);
+        cx.notify();
+    }
+
+    /// Closes find and gives the keys back to the shell.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.take().is_some() {
+            self.focus.focus(window, cx);
+            cx.notify();
         }
     }
 
@@ -327,9 +406,14 @@ impl TerminalView {
         Some((col, row, right_half))
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
+        if is_find_key(keystroke) {
+            cx.stop_propagation();
+            self.open_find(window, cx);
+            return;
+        }
         let mods = Mods {
             control: modifiers.control,
             alt: modifiers.alt,
@@ -704,7 +788,34 @@ impl Render for TerminalView {
             },
         )
         .size_full();
-        div()
+        let find = self.find.as_ref().map(|find| {
+            let (step, close) = (cx.weak_entity(), cx.weak_entity());
+            div()
+                .key_context(FIND_CONTEXT)
+                .absolute()
+                .top_2()
+                .right_3()
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if is_find_key(&event.keystroke) {
+                        cx.stop_propagation();
+                        this.open_find(window, cx);
+                    }
+                }))
+                .child(find_bar::find_bar(
+                    "terminal-find",
+                    &find.input,
+                    find.selected,
+                    find.total,
+                    move |delta, _, cx| {
+                        let _ = step.update(cx, |this, cx| this.find_step(delta, cx));
+                    },
+                    move |window, cx| {
+                        let _ = close.update(cx, |this, cx| this.close_find(window, cx));
+                    },
+                    cx,
+                ))
+        });
+        let terminal = div()
             .id("terminal")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -740,8 +851,21 @@ impl Render for TerminalView {
                         Some(message),
                         cx,
                     ))
-            }))
+            }));
+        // The bar sits beside the grid, not in it, so its keys stay in the
+        // bar and do not reach the shell.
+        div().size_full().relative().child(terminal).children(find)
     }
+}
+
+/// Whether `keystroke` is Cmd-F alone, which opens find.
+fn is_find_key(keystroke: &Keystroke) -> bool {
+    let modifiers = keystroke.modifiers;
+    modifiers.platform
+        && !modifiers.alt
+        && !modifiers.shift
+        && !modifiers.control
+        && keystroke.key == "f"
 }
 
 fn font(family: &SharedString, bold: bool, italic: bool) -> Font {

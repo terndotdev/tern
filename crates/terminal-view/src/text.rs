@@ -26,6 +26,7 @@ pub struct Text {
     pub clear_terminal: &'static str,
     pub terminal_n: fn(u32) -> String,
     pub terminal_failed: &'static str,
+    pub find_in_terminal: &'static str,
     pub shortcut_group_terminal: &'static str,
 }
 
@@ -40,6 +41,7 @@ static EN: Text = Text {
     clear_terminal: "Clear Terminal",
     terminal_n: |n| format!("Terminal {n}"),
     terminal_failed: "The terminal could not start",
+    find_in_terminal: "Find in terminal",
     shortcut_group_terminal: "Terminal",
 };
 
@@ -54,5 +56,6 @@ static KO: Text = Text {
     clear_terminal: "터미널 지우기",
     terminal_n: |n| format!("터미널 {n}"),
     terminal_failed: "터미널을 시작하지 못했어요",
+    find_in_terminal: "터미널에서 찾기",
     shortcut_group_terminal: "터미널",
 };

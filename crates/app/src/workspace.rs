@@ -93,6 +93,7 @@ mod dialogs;
 mod docker;
 mod events;
 mod files;
+mod find;
 mod git;
 mod git_actions;
 mod launcher;
@@ -205,6 +206,12 @@ pub struct Workspace {
     _pending_visit: Option<Task<()>>,
     /// Holds focus when no field does, so shortcuts still reach the workspace.
     focus_handle: FocusHandle,
+    /// Holds focus after a press on the sidebar, so Cmd-F searches the
+    /// threads.
+    sidebar_focus: FocusHandle,
+    /// Holds focus after a press on a file the panel shows, so Cmd-F finds
+    /// in it.
+    file_focus: FocusHandle,
     /// Filters the thread list by title.
     search: Entity<InputState>,
     _search_changes: Subscription,
@@ -531,6 +538,8 @@ impl Workspace {
             open_picker: None,
             focus_before_picker: None,
             focus_handle,
+            sidebar_focus: cx.focus_handle(),
+            file_focus: cx.focus_handle(),
             search,
             _search_changes: search_changes,
             visits: VisitTracker::default(),
@@ -922,31 +931,6 @@ impl Workspace {
         self.leave_archive();
         self.search.focus_handle(cx).focus(window, cx);
         cx.notify();
-    }
-
-    /// Opens find over the open thread's conversation, as upstream's
-    /// `chat.find`. A terminal and the Files tab keep the key for themselves,
-    /// and with no thread open it searches the threads instead.
-    fn find_in_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let kept_by_panel = window.context_stack().iter().any(|context| {
-            context.contains(tern_terminal_view::CONTEXT)
-                || context.contains(tern_explorer_view::panel::CONTEXT)
-                || context.contains(tern_preview_view::panel::CONTEXT)
-        });
-        if kept_by_panel {
-            cx.propagate();
-            return;
-        }
-        if self.selected.is_some()
-            && self.draft.is_none()
-            && self.settings.is_none()
-            && self.archive.is_none()
-        {
-            self.thread_view
-                .update(cx, |view, cx| view.open_find(window, cx));
-        } else {
-            self.focus_thread_search(window, cx);
-        }
     }
 
     /// Opens a thread of any server, making its server the active one.

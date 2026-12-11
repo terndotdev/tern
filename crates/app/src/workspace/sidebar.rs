@@ -425,6 +425,8 @@ impl Workspace {
                 )
             });
         v_flex()
+            .key_context(super::find::SIDEBAR_CONTEXT)
+            .track_focus(&self.sidebar_focus)
             .w(px(width))
             .flex_none()
             .h_full()

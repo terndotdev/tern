@@ -6,6 +6,7 @@
 //! a whole patch is indexed once, cheaply, and a file's lines are built when
 //! it is opened, so a large patch costs little until a large file shows.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use tern_protocol::diff::{TRUNCATED_MARKER, TurnDiff};
@@ -66,6 +67,25 @@ impl Line {
 
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
+    }
+}
+
+/// One place a query occurs in a file's lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineMatch {
+    /// The line's index in the file's lines.
+    pub line: usize,
+    /// Where in the line's shown text, in bytes.
+    pub range: Range<usize>,
+}
+
+/// A line's text as the Changes tab draws it: a tab draws as nothing, so it
+/// takes the four columns git shows it with.
+pub fn shown_text(text: &str) -> Cow<'_, str> {
+    if text.contains('\t') {
+        Cow::Owned(text.replace('\t', "    "))
+    } else {
+        Cow::Borrowed(text)
     }
 }
 
@@ -178,6 +198,25 @@ impl Patch {
     /// The text of a line from [`Patch::lines`].
     pub fn text(&self, line: &Line) -> &str {
         self.text.get(line.text.clone()).unwrap_or_default()
+    }
+
+    /// Where `query` occurs in `lines`, a file's lines from
+    /// [`Patch::lines`], in order: each line's index and the byte range in
+    /// its text as [`shown_text`] draws it, ignoring case as the
+    /// conversation's find does.
+    pub fn find(&self, lines: &[Line], query: &str) -> Vec<LineMatch> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        lines
+            .iter()
+            .enumerate()
+            .flat_map(|(index, line)| {
+                tern_core::text_find::occurrences(&shown_text(self.text(line)), query)
+                    .into_iter()
+                    .map(move |range| LineMatch { line: index, range })
+            })
+            .collect()
     }
 
     /// Adds a patch whose paths are relative to `folder`, from the thread's.
@@ -560,6 +599,34 @@ Binary files a/logo.png and b/logo.png differ
                 (Context, Some(21), Some(22), "tail"),
             ]
         );
+    }
+
+    #[test]
+    fn find_lists_each_match_by_line_in_order() {
+        let patch = Patch::parse(PATCH);
+        let lines = patch.lines(0);
+        let found = patch.find(&lines, "HELLO");
+        let at: Vec<(usize, &str)> = found
+            .iter()
+            .map(|found| {
+                (
+                    found.line,
+                    &patch.text(&lines[found.line])[found.range.clone()],
+                )
+            })
+            .collect();
+        assert_eq!(at, [(2, "hello"), (3, "hello")]);
+        assert!(patch.find(&lines, "").is_empty());
+        assert!(patch.find(&lines, "nowhere").is_empty());
+    }
+
+    #[test]
+    fn find_ranges_are_in_the_text_as_drawn() {
+        let patch = Patch::parse("diff --git a/t b/t\n--- a/t\n+++ b/t\n@@ -1 +1 @@\n-\tx\n+\tx\n");
+        let lines = patch.lines(0);
+        let found = patch.find(&lines, "x");
+        assert_eq!(found[0].range, 4..5);
+        assert_eq!(&shown_text(patch.text(&lines[found[0].line]))[4..5], "x");
     }
 
     #[test]

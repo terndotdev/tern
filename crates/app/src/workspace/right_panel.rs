@@ -187,7 +187,7 @@ impl Workspace {
     /// Shows the Changes tab, at `scope` when one is given.
     pub(super) fn open_changes(&mut self, scope: Option<Scope>, cx: &mut Context<Self>) {
         if self.changes.is_none() {
-            let panel = cx.new(|_| ChangesPanel::new());
+            let panel = cx.new(ChangesPanel::new);
             let events = cx.subscribe(&panel, |this, _, event, cx| this.changes_event(event, cx));
             self.changes = Some((panel, events));
         }
@@ -290,8 +290,13 @@ impl Workspace {
         let content = match &active {
             PanelTab::File(path) => {
                 let menu = self.file_menu();
-                let file = self.files.get_mut(path)?;
-                file.render(menu, window, cx)
+                let file = self.files.get_mut(path)?.render(menu, window, cx);
+                div()
+                    .key_context(file_panel::CONTEXT)
+                    .track_focus(&self.file_focus)
+                    .size_full()
+                    .child(file)
+                    .into_any_element()
             }
             // The device draws itself, so its frames redraw it alone.
             PanelTab::Tool(ToolTab::Device) => match &self.device {
