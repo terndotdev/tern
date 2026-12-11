@@ -146,7 +146,7 @@ impl Workspace {
     /// as upstream reopens a file on its session's unconfirmed contents.
     /// Markdown shows as the user last chose.
     pub(super) fn read_file_panel(
-        &self,
+        &mut self,
         from: &ServerKey,
         cwd: &str,
         path: String,
@@ -169,12 +169,29 @@ impl Workspace {
             .unwrap_or(&read.contents)
             .to_owned();
         let failure = save.and_then(|save| save.queue.failure().map(str::to_owned));
-        let file = FilePanel::new(path, line, contents, read.truncated)
+        let file = FilePanel::new(path.clone(), line, contents, read.truncated)
             .show_rendered(prefs::get(cx).render_markdown);
         match target {
             Some(target) => {
-                let mut file = file.editable(target, self.file_saver(cx));
+                let mut file = file.editable(target.clone(), self.file_saver(cx));
                 file.set_save_failure(failure);
+                // The same file open in a tab and in the Files tab is one
+                // text, so neither writes back what the other replaced.
+                // The panel this one replaces is left out: it closes.
+                let to_files_tab = self.files_tab.is_some()
+                    && self
+                        .files_pending
+                        .as_ref()
+                        .is_some_and(|(pending, _)| *pending == path);
+                let other = if to_files_tab {
+                    self.files.get_mut(&path)
+                } else {
+                    self.files_preview.as_mut()
+                };
+                let open = other.filter(|open| open.save_target() == Some(&target));
+                if let Some(open) = open {
+                    file.share_editor(open);
+                }
                 file
             }
             None => file,

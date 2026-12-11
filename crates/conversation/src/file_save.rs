@@ -75,8 +75,13 @@ pub struct SaveQueue {
 }
 
 impl SaveQueue {
-    /// The user changed the file to `contents` at `now`.
+    /// The user changed the file to `contents` at `now`. Panels that share
+    /// one editor each report its change, and the same text again is no
+    /// new edit.
     pub fn change(&mut self, contents: String, now: Instant) {
+        if self.latest_revision > 0 && contents == self.latest {
+            return;
+        }
         self.latest = contents;
         self.latest_revision += 1;
         self.last_change = Some(now);
@@ -180,6 +185,8 @@ mod tests {
         assert_eq!(queue.next(start), Next::Idle);
         queue.change("a".into(), start);
         queue.change("ab".into(), start + Duration::from_millis(200));
+        // A second panel of the file reports the same edit.
+        queue.change("ab".into(), start + Duration::from_millis(250));
         assert!(queue.pending());
         assert_eq!(
             queue.next(start + Duration::from_millis(300)),

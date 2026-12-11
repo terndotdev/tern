@@ -1,6 +1,7 @@
 //! A file named in the conversation, shown in a tab of the panel beside it.
 //! An SVG shows as the picture it draws, with its code a toggle away.
 
+use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::process::Command as Process;
@@ -61,6 +62,9 @@ pub struct FilePanel {
     pub truncated: bool,
     contents: Option<String>,
     editor: Option<Entity<EditorState>>,
+    /// The editor every open panel of the same file shows, so an edit in one
+    /// is the others' too and none writes back text the others replaced.
+    shared: Rc<RefCell<Option<Entity<EditorState>>>>,
     /// How the file shows when it opens.
     preview: Preview,
     /// The SVG to draw, when the file is one the panel can draw.
@@ -91,6 +95,7 @@ impl FilePanel {
             truncated,
             contents: Some(contents),
             editor: None,
+            shared: Rc::default(),
             preview,
             picture,
             // A link to a line opens on that line of the code.
@@ -114,6 +119,16 @@ impl FilePanel {
     /// Where an edit is saved, when the user may edit the file.
     pub fn save_target(&self) -> Option<&SaveTarget> {
         self.save.as_ref().map(|(target, _)| target)
+    }
+
+    /// Shows the same editor as `other`, an open panel of the same file.
+    /// When neither has drawn its editor yet, both start from this panel's
+    /// text, the newer read.
+    pub fn share_editor(&mut self, other: &mut FilePanel) {
+        if other.shared.borrow().is_none() {
+            other.contents.clone_from(&self.contents);
+        }
+        self.shared = other.shared.clone();
     }
 
     /// Says why the last edit could not be saved, or that it was.
@@ -152,7 +167,7 @@ impl FilePanel {
 
     /// The file's text as it is now, with the user's edits.
     pub fn text(&self, cx: &App) -> String {
-        match &self.editor {
+        match self.editor.clone().or_else(|| self.shared.borrow().clone()) {
             Some(editor) => editor.read(cx).value().to_string(),
             None => self.contents.clone().unwrap_or_default(),
         }
@@ -187,10 +202,34 @@ impl FilePanel {
         if let Some(editor) = &self.editor {
             return editor.clone();
         }
+        let shared = self.shared.borrow().clone();
+        let editor = match shared {
+            Some(editor) => {
+                let wrap = self.word_wrap;
+                editor.update(cx, |editor, cx| editor.set_soft_wrap(wrap, window, cx));
+                editor
+            }
+            None => self.new_editor(window, cx),
+        };
+        if let Some((target, saver)) = self.save.clone() {
+            self._changes = Some(cx.subscribe(&editor, move |editor, event, cx| {
+                if let InputEvent::Change = event {
+                    let text = editor.read(cx).value().to_string();
+                    saver(&target, text, cx);
+                }
+            }));
+        }
+        *self.shared.borrow_mut() = Some(editor.clone());
+        self.editor = Some(editor.clone());
+        editor
+    }
+
+    /// A new editor over the file's text, on the line the link named.
+    fn new_editor(&mut self, window: &mut Window, cx: &mut App) -> Entity<EditorState> {
         let contents = self.contents.take().unwrap_or_default();
         let language = language(&self.path);
         let (line, wrap) = (self.line, self.word_wrap);
-        let editor = cx.new(|cx| {
+        cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .soft_wrap(wrap)
                 .default_value(contents);
@@ -202,17 +241,7 @@ impl FilePanel {
                 editor.set_cursor_position(Position::new(line.saturating_sub(1), 0), window, cx);
             }
             editor
-        });
-        if let Some((target, saver)) = self.save.clone() {
-            self._changes = Some(cx.subscribe(&editor, move |editor, event, cx| {
-                if let InputEvent::Change = event {
-                    let text = editor.read(cx).value().to_string();
-                    saver(&target, text, cx);
-                }
-            }));
-        }
-        self.editor = Some(editor.clone());
-        editor
+        })
     }
 
     /// The name its tab shows.
