@@ -225,9 +225,7 @@ impl HubOperations {
             )
             .await
             .map_err(|error| error.as_device(action))?;
-        let value: Value = serde_json::from_slice(&body).map_err(|_| invalid_body(action))?;
-        let decoded = serde_json::from_value(value.clone()).map_err(|_| invalid_body(action))?;
-        Ok((decoded, value))
+        action_result(&body).ok_or_else(|| invalid_body(action))
     }
 
     pub async fn boot(&self, device: &Device) -> HostResult<String> {
@@ -399,6 +397,13 @@ impl HubOperations {
             Err(error) => Err(error.as_device("screenshot")),
         }
     }
+}
+
+/// The hub's answer to an action, with the JSON it came in for the error's cause.
+fn action_result(body: &[u8]) -> Option<(ActionResult, Value)> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let decoded = serde_json::from_value(value.clone()).ok()?;
+    Some((decoded, value))
 }
 
 fn invalid_body(action: &str) -> Value {
