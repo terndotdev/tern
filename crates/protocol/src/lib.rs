@@ -22,6 +22,7 @@ pub mod scheduled_task;
 pub mod search;
 pub mod server;
 pub mod shell;
+pub mod source_control;
 pub mod terminal;
 pub mod thread;
 pub mod usage_limits;

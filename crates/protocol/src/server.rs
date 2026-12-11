@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::source_control::{SourceControlHosts, WriterModel, WritingStyle};
 use crate::usage_limits::{self, UsageLimits};
 
 /// Returns a [`ServerConfig`].
@@ -27,7 +28,7 @@ pub enum ConfigStreamEvent {
         payload: ProvidersPayload,
     },
     SettingsUpdated {
-        payload: SettingsPayload,
+        payload: Box<SettingsPayload>,
     },
     #[serde(other)]
     Other,
@@ -96,6 +97,14 @@ pub struct ServerSettings {
     /// id.
     #[serde(default)]
     pub provider_model_preferences: Option<BTreeMap<String, ModelPreferences>>,
+    #[serde(default, deserialize_with = "crate::source_control::setting")]
+    pub source_control_hosts: SourceControlHosts,
+    #[serde(default)]
+    pub source_control_writing_style: WritingStyle,
+    #[serde(default, deserialize_with = "crate::source_control::setting")]
+    pub source_control_writer_model_selection: Option<WriterModel>,
+    #[serde(default, deserialize_with = "crate::source_control::setting")]
+    pub text_generation_model_selection: Option<WriterModel>,
 }
 
 /// A starred model.
@@ -227,6 +236,8 @@ pub struct ServerProvider {
     /// `Some("unavailable")` when the provider cannot run here at all.
     #[serde(default)]
     pub availability: Option<String>,
+    #[serde(default)]
+    pub supports_text_generation: Option<bool>,
     /// How much of its plan is used, for providers that report it.
     #[serde(default, deserialize_with = "usage_limits::lenient")]
     pub usage_limits: Option<UsageLimits>,

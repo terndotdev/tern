@@ -1603,6 +1603,18 @@ pub fn update_server_settings(patch: SettingsPatch, cx: &mut App) {
     let _ = workspace.update(cx, |workspace, _| workspace.update_server_settings(patch));
 }
 
+/// The connected server whose source-control settings are on screen.
+pub(crate) fn source_control_backend(cx: &App) -> Option<(ServerKey, Backend)> {
+    let workspace = cx.try_global::<Links>()?.0.upgrade()?.read(cx);
+    if workspace.status() != Some(&ConnectionStatus::Connected) {
+        return None;
+    }
+    Some((
+        workspace.servers.active_key()?.clone(),
+        workspace.backend()?.clone(),
+    ))
+}
+
 /// What the menu of a link in the conversation offers.
 pub fn link_menu(href: &str, cx: &App) -> Vec<LinkItem> {
     cx.try_global::<Links>()
