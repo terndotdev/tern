@@ -120,6 +120,7 @@ mod terminals;
 mod thread_panel;
 mod threads;
 mod title_bar;
+mod work_board;
 pub use title_bar::TRAFFIC_LIGHT_POSITION;
 
 use dialogs::*;
@@ -358,6 +359,12 @@ pub struct Workspace {
     /// Looks for a sign-in or sign-out with the Claude Code CLI.
     _claude_sign_in: Task<()>,
     _google_sign_in: Task<()>,
+    /// The wide work board, while it shows in the panel, over the
+    /// conversation or in a window of its own.
+    work_board: Option<(
+        Entity<tern_work_board_view::panel::WorkBoardPanel>,
+        Subscription,
+    )>,
     /// The open GitHub issues of the project on screen, which the work
     /// board lists, and when to read them again.
     work_issues: tern_work_board::read::Reads<sidebar::IssuesKey>,
@@ -586,6 +593,7 @@ impl Workspace {
             work_issues: Default::default(),
             _work_issues: sidebar::watch_work_issues(cx),
             _work_issues_read: None,
+            work_board: None,
             issue_draft: None,
             claude: Default::default(),
             _clock: cx.spawn(async move |this, cx| {
@@ -1390,6 +1398,9 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The wide work board follows the thread list and the issues, and
+        // goes once it shows nowhere.
+        self.sync_work_board(cx);
         // The archive page takes the panel's place too.
         let right_panel = match self.archive {
             Some(_) => None,
