@@ -79,6 +79,7 @@ gpui_kit::assets::icon_assets!(
         PictureInPicture2,
         RadioTower,
         Pin,
+        Plug,
         Power,
         Redo2,
         Regex,

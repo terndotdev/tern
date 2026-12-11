@@ -6,6 +6,7 @@
 //! same calls the menu items use, so the page and the menus stay in step
 //! whichever one the user changes.
 
+mod mcp_servers;
 mod search;
 mod shortcuts;
 mod source_control;
@@ -64,6 +65,7 @@ enum Section {
     LocalServer,
     ScheduledTasks,
     Providers,
+    McpServers,
     Ai,
     UsageLimits,
     Shortcuts,
@@ -104,6 +106,8 @@ enum Item {
     ScheduledTasks,
     /// The provider cards, which the section draws itself.
     Providers,
+    /// The MCP servers, which the section draws itself.
+    McpServers,
     /// Claude Code's card draws these too.
     AutoSwitchClaude,
     ClaudeSwitchWhen,
@@ -115,7 +119,7 @@ enum Item {
 }
 
 impl Section {
-    const ALL: [Section; 14] = [
+    const ALL: [Section; 15] = [
         Section::Appearance,
         Section::Themes,
         Section::Sidebar,
@@ -127,6 +131,7 @@ impl Section {
         Section::LocalServer,
         Section::ScheduledTasks,
         Section::Providers,
+        Section::McpServers,
         Section::Ai,
         Section::UsageLimits,
         Section::Shortcuts,
@@ -146,6 +151,7 @@ impl Section {
             Section::LocalServer => t.section_local_server,
             Section::ScheduledTasks => scheduled_text(cx).section,
             Section::Providers => providers_text(cx).providers.section,
+            Section::McpServers => mcp_servers::text(cx).title,
             Section::Ai => t.section_ai,
             Section::UsageLimits => t.section_usage_limits,
             Section::Shortcuts => t.section_shortcuts,
@@ -166,6 +172,7 @@ impl Section {
             Section::LocalServer => Lucide::Server,
             Section::ScheduledTasks => Lucide::CalendarClock,
             Section::Providers => Lucide::Bot,
+            Section::McpServers => Lucide::Plug,
             Section::Ai => Lucide::Sparkles,
             Section::UsageLimits => Lucide::Gauge,
             Section::Shortcuts => Lucide::Keyboard,
@@ -186,6 +193,7 @@ impl Section {
             Section::LocalServer => t.section_local_server_help,
             Section::ScheduledTasks => scheduled_text(cx).section_help,
             Section::Providers => providers_text(cx).providers.section_help,
+            Section::McpServers => mcp_servers::text(cx).help,
             Section::Ai => t.section_ai_help,
             Section::UsageLimits => t.section_usage_limits_help,
             Section::Shortcuts => t.section_shortcuts_help,
@@ -223,6 +231,7 @@ impl Section {
                 Item::ClaudeStrategy,
                 Item::ClaudeReturnToHigher,
             ],
+            Section::McpServers => vec![Item::McpServers],
             Section::Ai => vec![Item::Suggestions, Item::SkillsInSlashMenu, Item::FollowUp],
             Section::UsageLimits => {
                 vec![
@@ -260,6 +269,7 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
                 Section::SourceControl,
                 Section::ScheduledTasks,
                 Section::Providers,
+                Section::McpServers,
                 Section::Ai,
                 Section::UsageLimits,
             ],
@@ -406,6 +416,10 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             providers_text(cx).providers.section_help,
             providers_text(cx).providers.keywords,
         ],
+        Item::McpServers => {
+            let t = mcp_servers::text(cx);
+            [t.title, t.help, t.keywords]
+        }
         Item::AutoSwitchClaude => [
             providers_text(cx).accounts.auto_switch,
             providers_text(cx).accounts.auto_switch_help,
@@ -525,6 +539,7 @@ pub struct SettingsPage {
     scheduled: Entity<ScheduledTasksView>,
     /// The providers section.
     providers: Entity<ProvidersView>,
+    mcp_servers: Entity<mcp_servers::McpServersView>,
     source_control: Entity<source_control::SourceControlView>,
     themes: Entity<themes::ThemesView>,
     /// Scrolls the shown section.
@@ -666,6 +681,7 @@ impl SettingsPage {
             _git_check_task: None,
             scheduled: cx.new(ScheduledTasksView::new),
             providers: cx.new(|cx| ProvidersView::new(accounts_at.clone(), window, cx)),
+            mcp_servers: cx.new(mcp_servers::McpServersView::new),
             source_control: cx.new(|cx| source_control::SourceControlView::new(window, cx)),
             themes: cx.new(themes::ThemesView::new),
             scroll,
@@ -1469,6 +1485,7 @@ impl SettingsPage {
             Item::Shortcut(_)
             | Item::ScheduledTasks
             | Item::Providers
+            | Item::McpServers
             | Item::SourceControl
             | Item::AutoSwitchClaude
             | Item::ClaudeSwitchWhen
@@ -1536,6 +1553,8 @@ impl Render for SettingsPage {
                     vec![self.source_control.clone().into_any_element()]
                 } else if section == Section::Providers {
                     vec![self.providers.clone().into_any_element()]
+                } else if section == Section::McpServers {
+                    vec![self.mcp_servers.clone().into_any_element()]
                 } else if section == Section::Shortcuts {
                     let found: Vec<usize> = items
                         .iter()
