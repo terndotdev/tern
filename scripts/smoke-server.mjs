@@ -1,33 +1,44 @@
-// Starts tern-server as tern.app starts it, on a scratch base folder with the packed provider
-// bridge, and checks that it answers: the bridge starts and passes the handshake, a client with
-// the app's session connects, and the provider registry answers `server.refreshProviders` with
-// its providers. CI runs it on the bundle it built (docs/ci.md).
+// Starts tern-server as tern.app starts it, on a scratch base folder with the packed Claude
+// adapter, and checks that it answers: a client with the app's session connects, and the provider
+// registry answers `server.refreshProviders` with its providers, among them Claude checked
+// through the adapter. CI runs it on the bundle it built (docs/ci.md).
+//
+// Claude's check runs `claude --version`, then a probe through the adapter's SDK, which starts
+// Claude Code and reads what it reports at start. `claude` here is the fake Claude Code the
+// adapter's tests use (`bridge/test/fixtures/fake-claude.mjs`), which never reaches a model, so the
+// Claude row shows the fake's account and command only if the adapter answered `initialize` and
+// ran the SDK.
 //
 // The server runs with `HOME`, `TMPDIR` and the base folder inside the scratch folder and a
-// `PATH` of only Node and the system tools, whose shell profiles set the same `PATH`, since the
-// bridge puts its login shell's `PATH` first: it never reaches the developer's own CLIs or data.
+// `PATH` of only Node, the fake `claude` and the system tools, whose shell profiles set the same
+// `PATH`, since the server puts its login shell's `PATH` first: it never reaches the developer's
+// own CLIs or data.
 //
-// usage: node scripts/smoke-server.mjs <tern-server> <packed bridge> <empty scratch folder>
-// with TERN_NODE naming the Node 26.13.1 that runs the bridge (default: this Node).
+// usage: node scripts/smoke-server.mjs <tern-server> <packed adapter> <empty scratch folder>
+// with TERN_NODE naming the Node that runs the adapter (default: this Node).
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
+import { fileURLToPath } from "node:url";
 
 const [server, bridge, scratchArg] = process.argv.slice(2);
 if (!server || !bridge || !scratchArg) {
-  console.error("usage: node scripts/smoke-server.mjs <tern-server> <packed bridge> <scratch>");
+  console.error("usage: node scripts/smoke-server.mjs <tern-server> <packed adapter> <scratch>");
   process.exit(2);
 }
 const node = process.env.TERN_NODE ?? process.execPath;
+const fakeClaude = fileURLToPath(new URL("../bridge/test/fixtures/fake-claude.mjs", import.meta.url));
 fs.mkdirSync(scratchArg, { recursive: true });
 const scratch = fs.realpathSync(scratchArg);
 if (fs.readdirSync(scratch).length > 0) throw new Error(`${scratch} must be empty`);
 const home = path.join(scratch, "home");
 const tmp = path.join(scratch, "tmp");
+const bin = path.join(scratch, "bin");
 const base = path.join(scratch, "base");
-for (const dir of [home, tmp]) fs.mkdirSync(dir, { recursive: true });
-const PATH = `${path.dirname(node)}:/usr/bin:/bin`;
+for (const dir of [home, tmp, bin]) fs.mkdirSync(dir, { recursive: true });
+fs.writeFileSync(path.join(bin, "claude"), `#!/bin/sh\nexec "${node}" "${fakeClaude}" "$@"\n`, { mode: 0o755 });
+const PATH = `${bin}:${path.dirname(node)}:/usr/bin:/bin`;
 for (const profile of [".zshenv", ".zprofile", ".zshrc", ".profile", ".bash_profile", ".bashrc"]) {
   fs.writeFileSync(path.join(home, profile), `export PATH="${PATH}"\n`);
 }
@@ -45,13 +56,6 @@ const child = spawn(
 );
 child.stderr.pipe(log);
 child.on("exit", (code, signal) => fail(`tern-server exited (${code ?? signal})`));
-// tern-server starts the bridge as it starts, and logs whether the handshake held.
-const bridgeStarted = new Promise((resolve) => {
-  readline.createInterface({ input: child.stderr }).on("line", (line) => {
-    if (line.includes("the bridge started")) resolve();
-    if (line.includes("the provider bridge did not start")) fail("the bridge did not start");
-  });
-});
 
 function fail(message) {
   console.error(`smoke: ${message}; the server's log:`);
@@ -100,8 +104,13 @@ async function check(address) {
   answered = true;
   const names = providers.map((provider) => provider.driver ?? provider.instanceId).join(", ");
   console.log(`smoke: the server answered in ${Date.now() - started} ms with ${providers.length} providers (${names})`);
-  await bridgeStarted;
-  console.log("smoke: the bridge started");
+  // The fake Claude Code's command reaches the row only through the adapter's probe.
+  const claude = providers.find((provider) => provider.driver === "claudeAgent");
+  const probed = claude?.slashCommands?.some((command) => command?.name === "fake");
+  if (!probed) {
+    fail(`Claude was not checked through the adapter: ${JSON.stringify(claude).slice(0, 2_000)}`);
+  }
+  console.log("smoke: the Claude adapter answered and ran the SDK");
   socket.close();
   clearTimeout(deadline);
   child.removeAllListeners("exit");
