@@ -72,6 +72,12 @@ pub struct Milestone {
     pub title: String,
     #[serde(default)]
     pub due_on: Option<String>,
+    /// How many of its issues are open and closed in all, the work board's
+    /// completion count. An older server sends neither.
+    #[serde(default)]
+    pub open_issues: Option<u64>,
+    #[serde(default)]
+    pub closed_issues: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

@@ -25,11 +25,14 @@ pub enum ToolTab {
     Device,
     /// The containers of the Docker engine on this Mac.
     Docker,
+    /// Where the project's threads stand and its open GitHub issues, the
+    /// sidebar's work board laid out wide.
+    WorkBoard,
 }
 
 impl ToolTab {
     /// Every tool, in the order the panel starts with.
-    pub const ALL: [ToolTab; 7] = [
+    pub const ALL: [ToolTab; 8] = [
         ToolTab::Explorer,
         ToolTab::Search,
         ToolTab::SourceControl,
@@ -37,6 +40,7 @@ impl ToolTab {
         ToolTab::PullRequest,
         ToolTab::Device,
         ToolTab::Docker,
+        ToolTab::WorkBoard,
     ];
 
     /// The name settings store.
@@ -49,6 +53,7 @@ impl ToolTab {
             ToolTab::PullRequest => "pull-request",
             ToolTab::Device => "device",
             ToolTab::Docker => "docker",
+            ToolTab::WorkBoard => "work-board",
         }
     }
 
@@ -657,7 +662,7 @@ mod tests {
         let mut layout = ToolLayout::default();
         layout.move_left(ToolTab::Explorer);
         assert_eq!(layout.order(), ToolTab::ALL);
-        layout.move_right(ToolTab::Docker);
+        layout.move_right(ToolTab::WorkBoard);
         assert_eq!(layout.order(), ToolTab::ALL);
         layout.move_right(ToolTab::Explorer);
         assert_eq!(
@@ -669,12 +674,51 @@ mod tests {
                 ToolTab::Changes,
                 ToolTab::PullRequest,
                 ToolTab::Device,
-                ToolTab::Docker
+                ToolTab::Docker,
+                ToolTab::WorkBoard
             ]
         );
         layout.hide(ToolTab::Device);
         layout.reset();
         assert_eq!(layout, ToolLayout::default());
+    }
+
+    #[test]
+    fn a_layout_saved_before_the_work_board_puts_it_last() {
+        let layout = ToolLayout::from_keys(
+            [
+                "explorer",
+                "search",
+                "source-control",
+                "changes",
+                "pull-request",
+                "device",
+                "docker",
+            ],
+            [],
+        );
+        assert_eq!(layout.order().last(), Some(&ToolTab::WorkBoard));
+        assert!(!layout.is_hidden(ToolTab::WorkBoard));
+        let mut tabs = tabs(&[file("a.rs")]);
+        assert!(tabs.open(tool(ToolTab::WorkBoard), &layout));
+        assert!(tabs.open(tool(ToolTab::Device), &layout));
+        assert_eq!(
+            tabs.tabs(),
+            [
+                tool(ToolTab::Device),
+                tool(ToolTab::WorkBoard),
+                file("a.rs")
+            ]
+        );
+        // Popping the board out closes its tab, and the tab it sat beside
+        // shows.
+        tabs.activate(&tool(ToolTab::WorkBoard));
+        assert!(tabs.close(&tool(ToolTab::WorkBoard)));
+        assert_eq!(tabs.active(), Some(&file("a.rs")));
+        // Docking it back opens it in its place.
+        assert!(tabs.open(tool(ToolTab::WorkBoard), &layout));
+        assert_eq!(tabs.tabs()[1], tool(ToolTab::WorkBoard));
+        assert_eq!(tabs.active(), Some(&tool(ToolTab::WorkBoard)));
     }
 
     #[test]
@@ -692,7 +736,8 @@ mod tests {
                 ToolTab::SourceControl,
                 ToolTab::Changes,
                 ToolTab::PullRequest,
-                ToolTab::Docker
+                ToolTab::Docker,
+                ToolTab::WorkBoard
             ]
         );
         assert_eq!(layout.hidden().collect::<Vec<_>>(), [ToolTab::PullRequest]);

@@ -289,13 +289,18 @@ fn row_actions(group: SharedString, buttons: Vec<Button>, cx: &App) -> Option<An
     )
 }
 
-/// The icon a state shows, in its color.
-fn state_icon(state: WorkState, cx: &App) -> AnyElement {
+/// The icon a state shows, in its color, 12px as the sidebar's rows draw it.
+pub(crate) fn state_icon(state: WorkState, cx: &App) -> AnyElement {
+    state_glyph(state, px(12.), cx)
+}
+
+/// The icon a state shows, in its color, `size` square.
+pub(crate) fn state_glyph(state: WorkState, size: Pixels, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let icon = |path: &'static str, color: Hsla| {
         Icon::empty()
             .path(path)
-            .size_3()
+            .size(size)
             .text_color(color)
             .into_any_element()
     };
@@ -304,17 +309,20 @@ fn state_icon(state: WorkState, cx: &App) -> AnyElement {
         WorkState::Failed => icon("icons/circle-alert.svg", theme.danger),
         WorkState::UsageLimit => icon("icons/gauge.svg", theme.warning),
         WorkState::WaitingForReview => icon("icons/eye.svg", theme.info),
-        WorkState::Working => Spinner::new().xsmall().color(theme.info).into_any_element(),
+        WorkState::Working => Spinner::new()
+            .with_size(size)
+            .color(theme.info)
+            .into_any_element(),
         WorkState::WaitingOnCi => icon("icons/circle-dashed.svg", theme.muted_foreground),
         WorkState::WaitingToMerge => icon("icons/git-merge.svg", theme.info),
         WorkState::Done => Icon::new(IconName::Check)
-            .size_3()
+            .size(size)
             .text_color(theme.success)
             .into_any_element(),
     }
 }
 
-fn state_color(state: WorkState, cx: &App) -> Hsla {
+pub(crate) fn state_color(state: WorkState, cx: &App) -> Hsla {
     let theme = cx.theme();
     match state {
         WorkState::NeedsInput | WorkState::UsageLimit => theme.warning,
@@ -703,7 +711,7 @@ fn issue_row(
 /// A label as upstream's label badge draws it: its GitHub color faint
 /// behind the name, and mixed into the text, 8% and 30% in light, 12% and
 /// 45% in dark. A label without a color reads as a plain badge.
-fn chip(label: &IssueLabel, cx: &App) -> AnyElement {
+pub(crate) fn chip(label: &IssueLabel, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let color = label
         .color
@@ -868,7 +876,7 @@ fn pull_request_line(mark: &PullRequestMark, text: &'static Text, cx: &App) -> D
 }
 
 /// A pull request's number and its checks' state.
-fn pull_request(mark: &PullRequestMark, text: &'static Text, cx: &App) -> AnyElement {
+pub(crate) fn pull_request(mark: &PullRequestMark, text: &'static Text, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (icon, color, _) = checks(mark, text, cx);
     h_flex()
@@ -882,7 +890,7 @@ fn pull_request(mark: &PullRequestMark, text: &'static Text, cx: &App) -> AnyEle
 }
 
 /// A pull request's number alone.
-fn pull_request_number(mark: &PullRequestMark, cx: &App) -> AnyElement {
+pub(crate) fn pull_request_number(mark: &PullRequestMark, cx: &App) -> AnyElement {
     h_flex()
         .flex_none()
         .gap_1()
@@ -894,7 +902,7 @@ fn pull_request_number(mark: &PullRequestMark, cx: &App) -> AnyElement {
 
 /// The icon, color and words of a pull request's checks, or of its state
 /// once it is merged or closed.
-fn checks(
+pub(crate) fn checks(
     mark: &PullRequestMark,
     text: &'static Text,
     cx: &App,

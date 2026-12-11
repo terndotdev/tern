@@ -7,6 +7,10 @@
 //! A screen also opens in a window of its own, as upstream's separate
 //! preview window: small, above other apps' windows, and on every Space. It
 //! stands apart from the panel and the player, and takes input as they do.
+//!
+//! The wide work board floats and pops out the same way, as a card of its
+//! own beside the thread's: it is the project's, so its card stays as the
+//! user moves between threads, and it shows in one place at a time.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -14,6 +18,8 @@ use std::rc::Rc;
 use tern_connections::servers::ServerThread;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::mini_player::{self, Edge, Players, Source};
+use tern_work_board::spot::Spot;
+use tern_work_board_view::panel::WorkBoardPanel;
 
 use super::right_panel::NoDragImage;
 use super::*;
@@ -24,6 +30,8 @@ pub(super) struct PlayerDrag;
 
 /// The group the player's parts show on hover in.
 const GROUP: &str = "mini-player";
+/// The same for the work board's card, apart from the thread's.
+const BOARD_GROUP: &str = "work-board-player";
 /// How far the resize handles reach past the player's edges.
 const HANDLE: f32 = 4.;
 /// The least space between the pill and the card's top right corner.
@@ -31,11 +39,18 @@ const PILL_INSET: f32 = 6.;
 /// How wide a separate window starts, and the smallest it gets.
 const WINDOW_WIDTH: f32 = 320.;
 const WINDOW_MIN: (f32, f32) = (240., 160.);
+/// The work board's card and window: as wide as tall by this, for a list
+/// that reads down.
+const BOARD_ASPECT: f32 = 0.75;
+/// How big the work board's window starts.
+const BOARD_WINDOW: (f32, f32) = (440., 640.);
 
 /// The players of the threads and what draws them.
 #[derive(Default)]
 pub(super) struct Floating {
     players: Players<ServerThread>,
+    /// The work board's card, the same for every thread.
+    pub(super) board: Players<()>,
     /// What draws the player's screen, its own view so that the screen's
     /// frames redraw it alone.
     view: Option<Entity<ScreenView>>,
@@ -81,6 +96,7 @@ pub(super) enum Screen {
     Device(Entity<DevicePanel>),
     #[cfg(target_os = "macos")]
     MacApp(Entity<tern_devices_view::mac_app_panel::MacAppPanel>),
+    WorkBoard(Entity<WorkBoardPanel>),
 }
 
 impl Screen {
@@ -89,6 +105,7 @@ impl Screen {
             Screen::Device(panel) => panel.entity_id(),
             #[cfg(target_os = "macos")]
             Screen::MacApp(panel) => panel.entity_id(),
+            Screen::WorkBoard(panel) => panel.entity_id(),
         }
     }
 
@@ -99,6 +116,7 @@ impl Screen {
             Screen::Device(panel) => Some(panel.read(cx).screen_aspect(bare, cx)),
             #[cfg(target_os = "macos")]
             Screen::MacApp(panel) => panel.read(cx).aspect(),
+            Screen::WorkBoard(_) => Some(BOARD_ASPECT),
         }
     }
 
@@ -109,6 +127,7 @@ impl Screen {
             Screen::Device(panel) => panel.read(cx).screen_radius(width, cx),
             #[cfg(target_os = "macos")]
             Screen::MacApp(_) => 0.,
+            Screen::WorkBoard(_) => 0.,
         }
     }
 
@@ -117,6 +136,27 @@ impl Screen {
             Screen::Device(panel) => panel.read(cx).name(),
             #[cfg(target_os = "macos")]
             Screen::MacApp(panel) => panel.read(cx).name(cx),
+            Screen::WorkBoard(_) => tern_work_board_view::text::t(cx).title.into(),
+        }
+    }
+
+    /// What its window is called: a screen's says it is a preview.
+    fn window_title(&self, cx: &App) -> SharedString {
+        match self {
+            Screen::WorkBoard(_) => self.title(cx),
+            _ => (t(cx).preview_window)(&self.title(cx)).into(),
+        }
+    }
+
+    /// How big its window starts: a screen as wide as a phone's window, the
+    /// work board as a list reads.
+    fn window_size(&self, cx: &App) -> gpui_kit::Size<Pixels> {
+        match self {
+            Screen::WorkBoard(_) => size(px(BOARD_WINDOW.0), px(BOARD_WINDOW.1)),
+            _ => {
+                let aspect = self.aspect(false, cx).unwrap_or(1.);
+                size(px(WINDOW_WIDTH), px((WINDOW_WIDTH / aspect).round()))
+            }
         }
     }
 
@@ -137,6 +177,8 @@ impl Screen {
             })),
             #[cfg(target_os = "macos")]
             Screen::MacApp(panel) => panel.update(cx, |panel, cx| panel.screen(place, cx)),
+            // The board draws itself; it shows in one place at a time.
+            Screen::WorkBoard(panel) => Some(panel.clone().into_any_element()),
         }
     }
 }
@@ -162,6 +204,10 @@ impl Workspace {
             Source::MacApp => self.mac_app.clone().map(Screen::MacApp),
             #[cfg(not(target_os = "macos"))]
             Source::MacApp => None,
+            Source::WorkBoard => self
+                .work_board
+                .as_ref()
+                .map(|(panel, _)| Screen::WorkBoard(panel.clone())),
         }
     }
 
@@ -173,6 +219,7 @@ impl Workspace {
                 .as_ref()
                 .map(|(device, _, _)| Source::Device(device.clone())),
             PanelTab::MacApp => Some(Source::MacApp),
+            PanelTab::Tool(ToolTab::WorkBoard) => Some(Source::WorkBoard),
             PanelTab::Tool(_)
             | PanelTab::File(_)
             | PanelTab::Preview(_)
@@ -186,6 +233,7 @@ impl Workspace {
         match source {
             Source::Device(_) => PanelTab::Tool(ToolTab::Device),
             Source::MacApp => PanelTab::MacApp,
+            Source::WorkBoard => PanelTab::Tool(ToolTab::WorkBoard),
         }
     }
 
@@ -195,7 +243,7 @@ impl Workspace {
     }
 
     /// Whether `source` shows in a window of its own.
-    fn in_window(&self, source: &Source) -> bool {
+    pub(super) fn in_window(&self, source: &Source) -> bool {
         self.floating
             .window
             .as_ref()
@@ -205,18 +253,27 @@ impl Workspace {
     /// Shows `source` in a window of its own, or closes that window when it
     /// is open. There is one such window at a time.
     pub(super) fn toggle_window(&mut self, source: Source, cx: &mut Context<Self>) {
+        if source == Source::WorkBoard {
+            let to = (!self.in_window(&source)).then_some(Spot::Window);
+            self.move_work_board(to, cx);
+            return;
+        }
         if self.in_window(&source) {
             self.close_window(cx);
             return;
         }
+        self.open_window(source, cx);
+    }
+
+    /// Shows `source` in a window of its own, in place of any other.
+    pub(super) fn open_window(&mut self, source: Source, cx: &mut Context<Self>) {
         let Some(screen) = self.screen_of(&source) else {
             return;
         };
         self.close_window(cx);
-        let aspect = screen.aspect(false, cx).unwrap_or(1.);
-        let size = size(px(WINDOW_WIDTH), px((WINDOW_WIDTH / aspect).round()));
+        let size = screen.window_size(cx);
         let display = self.floating.display;
-        let title: SharedString = (t(cx).preview_window)(&screen.title(cx)).into();
+        let title = screen.window_title(cx);
         let workspace = cx.weak_entity();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(display, size, cx))),
@@ -264,15 +321,17 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Forgets the separate window the user closed.
+    /// Forgets the separate window the user closed. The work board closed
+    /// so shows nowhere, and goes.
     fn window_closed(&mut self, cx: &mut Context<Self>) {
         self.floating.window = None;
         self.sync_window_label(cx);
+        self.sync_work_board(cx);
         cx.notify();
     }
 
     /// Closes the separate window, if one is open.
-    fn close_window(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_window(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = self.floating.window.take() {
             let _ = open
                 .window
@@ -299,6 +358,10 @@ impl Workspace {
     /// Floats `source` over the conversation and closes its tab, keeping
     /// what the tab drew, as upstream's device panel floats its device.
     pub(super) fn float(&mut self, source: Source, cx: &mut Context<Self>) {
+        if source == Source::WorkBoard {
+            self.move_work_board(Some(Spot::Floating), cx);
+            return;
+        }
         let Some(thread) = self.thread_key() else {
             return;
         };
@@ -344,6 +407,9 @@ impl Workspace {
 
     /// Whether the thread on screen floats `source` already.
     fn floats_now(&self, source: &Source) -> bool {
+        if source == &Source::WorkBoard {
+            return self.floating.board.get(&()).is_some();
+        }
         self.thread_key()
             .is_some_and(|thread| self.floating.players.floats(&thread, source))
     }
@@ -364,8 +430,13 @@ impl Workspace {
         }
     }
 
-    /// Puts the player away and shows its source in the panel again.
-    fn player_to_panel(&mut self, cx: &mut Context<Self>) {
+    /// Puts the player of `source` away and shows its source in the panel
+    /// again.
+    fn player_to_panel(&mut self, source: &Source, cx: &mut Context<Self>) {
+        if source == &Source::WorkBoard {
+            self.move_work_board(Some(Spot::Panel), cx);
+            return;
+        }
         let Some(thread) = self.thread_key() else {
             return;
         };
@@ -376,9 +447,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Puts the player away, and lets go of its source as closing its tab
-    /// would.
-    fn close_player(&mut self, cx: &mut Context<Self>) {
+    /// Puts the player of `source` away, and lets go of its source as
+    /// closing its tab would.
+    fn close_player(&mut self, source: &Source, cx: &mut Context<Self>) {
+        if source == &Source::WorkBoard {
+            self.move_work_board(None, cx);
+            return;
+        }
         let Some(thread) = self.thread_key() else {
             return;
         };
@@ -440,7 +515,7 @@ impl Workspace {
             Source::Device(device) => {
                 &thread.server == server && !now.contains(&(thread.id.clone(), device.clone()))
             }
-            Source::MacApp => false,
+            Source::MacApp | Source::WorkBoard => false,
         });
         if prefs::get(cx).auto_float {
             // A device the user opened shows in the panel, where they asked.
@@ -483,9 +558,8 @@ impl Workspace {
     /// once the pointer moved past the slop.
     pub(super) fn drag_player(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let area = self.player_area(cx);
-        let Some(thread) = self.thread_key() else {
-            return;
-        };
+        // The board's card is no thread's, so it moves with none on screen.
+        let thread = self.thread_key();
         let Some(gesture) = &mut self.floating.gesture else {
             return;
         };
@@ -497,18 +571,25 @@ impl Workspace {
             return;
         }
         gesture.moved = true;
-        let players = &mut self.floating.players;
-        match gesture.edge {
-            None => players.move_to(
-                &thread,
-                &gesture.source,
-                mini_player::drag(gesture.frame, delta, area),
-            ),
-            Some(edge) => players.resize(
-                &thread,
-                &gesture.source,
-                mini_player::resize(gesture.frame, edge, delta, gesture.aspect, area),
-            ),
+        let frame = match gesture.edge {
+            None => None,
+            Some(edge) => Some(mini_player::resize(
+                gesture.frame,
+                edge,
+                delta,
+                gesture.aspect,
+                area,
+            )),
+        };
+        let position = mini_player::drag(gesture.frame, delta, area);
+        let source = gesture.source.clone();
+        let floating = &mut self.floating;
+        match (&source, frame, &thread) {
+            (Source::WorkBoard, None, _) => floating.board.move_to(&(), &source, position),
+            (Source::WorkBoard, Some(frame), _) => floating.board.resize(&(), &source, frame),
+            (_, None, Some(thread)) => floating.players.move_to(thread, &source, position),
+            (_, Some(frame), Some(thread)) => floating.players.resize(thread, &source, frame),
+            (_, _, None) => {}
         }
         cx.notify();
     }
@@ -520,10 +601,16 @@ impl Workspace {
             return;
         };
         cx.notify();
-        let (Some(edge), Some(thread)) = (gesture.edge, self.thread_key()) else {
+        let Some(edge) = gesture.edge else {
             return;
         };
-        let Some(player) = self.floating.players.get(&thread).cloned() else {
+        let thread = self.thread_key();
+        let player = match (&gesture.source, &thread) {
+            (Source::WorkBoard, _) => self.floating.board.get(&()),
+            (_, Some(thread)) => self.floating.players.get(thread),
+            (_, None) => None,
+        };
+        let Some(player) = player.cloned() else {
             return;
         };
         let Some(aspect) = self
@@ -535,16 +622,24 @@ impl Workspace {
         let area = self.player_area(cx);
         let frame = mini_player::layout(&player, gesture.aspect, area);
         if let Some(settled) = mini_player::settle(frame, edge, gesture.aspect, aspect, area) {
-            self.floating
-                .players
-                .resize(&thread, &gesture.source, settled);
+            match (&gesture.source, &thread) {
+                (Source::WorkBoard, _) => self.floating.board.resize(&(), &gesture.source, settled),
+                (_, Some(thread)) => self
+                    .floating
+                    .players
+                    .resize(thread, &gesture.source, settled),
+                (_, None) => {}
+            }
         }
     }
 
     /// The conversation area with the player over it.
     pub(super) fn with_player(&mut self, main: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let player = self.render_player(cx);
+        let board = self.render_board_player(cx);
         let has_player = player.is_some()
+            || board.is_some()
+            || self.floating.board.get(&()).is_some()
             || self
                 .thread_key()
                 .is_some_and(|thread| self.floating.players.get(&thread).is_some());
@@ -577,7 +672,15 @@ impl Workspace {
                 .size_full(),
             )
             .children(player)
+            .children(board)
             .into_any_element()
+    }
+
+    /// The work board's card, while it floats.
+    fn render_board_player(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let player = self.floating.board.get(&())?.clone();
+        let screen = self.screen_of(&player.source)?;
+        self.render_player_card(player, screen, cx)
     }
 
     fn render_player(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -587,6 +690,17 @@ impl Workspace {
             return None;
         }
         let screen = self.screen_of(&player.source)?;
+        self.render_player_card(player, screen, cx)
+    }
+
+    /// A player's card: `screen` at `player`'s place and size, with its
+    /// pill and resize handles.
+    fn render_player_card(
+        &mut self,
+        player: mini_player::Player,
+        screen: Screen,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         // A resize keeps the shape it began with, should the screen turn.
         let aspect = match &self.floating.gesture {
             Some(gesture) if gesture.edge.is_some() && gesture.source == player.source => {
@@ -600,13 +714,19 @@ impl Workspace {
         }
         let frame = mini_player::layout(&player, aspect, area);
         let radius = mini_player::corner_radius(screen.radius(frame.width, cx));
-        let view = match &self.floating.view {
-            Some(view) if view.read(cx).screen.id() == screen.id() => view.clone(),
-            _ => {
-                let view = cx.new(|cx| ScreenView::new(screen, true, cx));
-                self.floating.view = Some(view.clone());
-                view
-            }
+        let view = match screen {
+            // The board draws itself, and its card is its own.
+            Screen::WorkBoard(panel) => panel.into_any_element(),
+            screen => match &self.floating.view {
+                Some(view) if view.read(cx).screen.id() == screen.id() => {
+                    view.clone().into_any_element()
+                }
+                _ => {
+                    let view = cx.new(|cx| ScreenView::new(screen, true, cx));
+                    self.floating.view = Some(view.clone());
+                    view.into_any_element()
+                }
+            },
         };
         let handles: Vec<_> = Edge::ALL
             .into_iter()
@@ -614,10 +734,14 @@ impl Workspace {
             .collect();
         let pill = self.render_pill(&player.source, frame, aspect, radius, cx);
         let theme = cx.theme();
+        let (id, group) = match player.source {
+            Source::WorkBoard => ("work-board-player", BOARD_GROUP),
+            _ => ("mini-player", GROUP),
+        };
         Some(
             div()
-                .id("mini-player")
-                .group(GROUP)
+                .id(id)
+                .group(group)
                 .absolute()
                 .left(px(frame.x))
                 .top(px(frame.y))
@@ -668,6 +792,13 @@ impl Workspace {
         let theme = cx.theme();
         let inset = px(PILL_INSET.max((radius * 0.3).round()));
         let started = source.clone();
+        let board = source == &Source::WorkBoard;
+        let group = if board { BOARD_GROUP } else { GROUP };
+        let close_label = if board {
+            tern_work_board_view::text::t(cx).close
+        } else {
+            t.close_floating
+        };
         let mark = div()
             .absolute()
             .top(inset + px(4.))
@@ -675,7 +806,7 @@ impl Workspace {
             .size_2()
             .rounded_full()
             .bg(theme.foreground.opacity(0.25))
-            .group_hover(GROUP, |this| this.invisible());
+            .group_hover(group, |this| this.invisible());
         let pill = h_flex()
             .id("mini-player-pill")
             .absolute()
@@ -692,7 +823,7 @@ impl Workspace {
             .shadow_md()
             .cursor_grab()
             .invisible()
-            .group_hover(GROUP, |this| this.visible())
+            .group_hover(group, |this| this.visible())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -720,10 +851,15 @@ impl Workspace {
                 h_flex()
                     .gap_0p5()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
+                    .child({
+                        let source = source.clone();
                         look::icon_button("mini-player-panel", Lucide::PanelRight, t.back_to_panel)
-                            .on_click(cx.listener(|this, _, _, cx| this.player_to_panel(cx))),
-                    )
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.player_to_panel(&source, cx)
+                                }),
+                            )
+                    })
                     .child({
                         let source = source.clone();
                         let label = if self.in_window(&source) {
@@ -737,10 +873,12 @@ impl Workspace {
                                 this.toggle_window(source.clone(), cx)
                             }))
                     })
-                    .child(
-                        look::icon_button("mini-player-close", Lucide::X, t.close_floating)
-                            .on_click(cx.listener(|this, _, _, cx| this.close_player(cx))),
-                    ),
+                    .child({
+                        let source = source.clone();
+                        look::icon_button("mini-player-close", Lucide::X, close_label).on_click(
+                            cx.listener(move |this, _, _, cx| this.close_player(&source, cx)),
+                        )
+                    }),
             );
         div()
             .absolute()
@@ -854,6 +992,7 @@ impl ScreenView {
             Screen::Device(panel) => cx.observe(panel, |_, _, cx| cx.notify()),
             #[cfg(target_os = "macos")]
             Screen::MacApp(panel) => cx.observe(panel, |_, _, cx| cx.notify()),
+            Screen::WorkBoard(panel) => cx.observe(panel, |_, _, cx| cx.notify()),
         };
         Self {
             screen,

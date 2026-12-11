@@ -121,6 +121,8 @@ pub fn issues() -> WorkBoardIssues {
             "milestone": milestone.map(|(number, title)| json!({
                 "number": number, "title": title,
                 "dueOn": (number == 1).then_some("2026-12-12T00:00:00Z"),
+                "openIssues": if number == 1 { 3 } else { 2 },
+                "closedIssues": if number == 1 { 9 } else { 1 },
             })),
         });
         if let (Value::Object(base), Value::Object(extra)) = (&mut base, extra) {

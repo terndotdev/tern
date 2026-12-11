@@ -27,7 +27,7 @@ const QUERY: &str = "query WorkBoardIssues($owner:String!,$name:String!,$first:I
     pageInfo{hasNextPage endCursor} \
     nodes{number title url updatedAt \
     labels(first:20){nodes{name color}} \
-    milestone{number title dueOn} \
+    milestone{number title dueOn openIssues:issues(states:OPEN){totalCount} closedIssues:issues(states:CLOSED){totalCount}} \
     assignees(first:10){nodes{login}} \
     closedByPullRequestsReferences(first:10 includeClosedPrs:true){nodes{number url state}}}}}}";
 
@@ -132,6 +132,8 @@ fn issues(pages: &[Value], truncated: bool) -> Value {
                 Some(json!({
                     "number": number, "title": title,
                     "dueOn": node["milestone"]["dueOn"].as_str(),
+                    "openIssues": node["milestone"]["openIssues"]["totalCount"].as_u64(),
+                    "closedIssues": node["milestone"]["closedIssues"]["totalCount"].as_u64(),
                 }))
             });
             let pull_requests: Vec<Value> = node["closedByPullRequestsReferences"]["nodes"]

@@ -146,8 +146,12 @@ impl Workspace {
             }
             // Source Control draws from the workspace's Git state.
             PanelTab::Tool(ToolTab::SourceControl) => {}
+            // The board goes below, once its tab is gone, unless it shows
+            // elsewhere.
+            PanelTab::Tool(ToolTab::WorkBoard) => {}
         }
         self.panel_tabs.close(tab);
+        self.sync_work_board(cx);
         cx.notify();
     }
 
@@ -348,6 +352,9 @@ impl Workspace {
                 self.mac_app.as_ref()?.clone().into_any_element()
             }
             PanelTab::Tool(ToolTab::Docker) => self.docker.clone()?.into_any_element(),
+            PanelTab::Tool(ToolTab::WorkBoard) => {
+                self.work_board.as_ref()?.0.clone().into_any_element()
+            }
             PanelTab::Preview(_) => self.preview(&active)?.into_any_element(),
             PanelTab::SideChat(side) => self.render_side_chat(side, cx),
             PanelTab::Tool(ToolTab::Search) => {
@@ -428,6 +435,7 @@ impl Workspace {
             this_mac: self.on_this_mac(),
             mac_apps: cfg!(target_os = "macos"),
             browser: tern_preview_view::host::SUPPORTED,
+            project: self.project_here().is_some(),
         }
     }
 
@@ -545,6 +553,7 @@ impl Workspace {
             ToolTab::Device => self.open_devices(window, cx),
             ToolTab::Docker => self.toggle_docker(cx),
             ToolTab::Explorer => self.open_files_tab(window, cx),
+            ToolTab::WorkBoard => self.open_work_board(window, cx),
         }
         cx.notify();
     }
@@ -613,6 +622,10 @@ impl Workspace {
             PanelTab::Tool(ToolTab::Explorer) => (
                 Icon::new(tern_ui::look::Lucide::Files),
                 tern_explorer_view::text::t(cx).files.into(),
+            ),
+            PanelTab::Tool(ToolTab::WorkBoard) => (
+                Icon::new(tern_ui::look::Lucide::ListTodo),
+                tern_work_board_view::text::t(cx).title.into(),
             ),
             PanelTab::Tool(ToolTab::Device) => (
                 gpui_kit::assets::IconName::Smartphone.into(),

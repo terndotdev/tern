@@ -467,7 +467,7 @@ impl Workspace {
     }
 
     /// The threads of the project on screen as the work board lists them.
-    fn work_rows(&self) -> Vec<WorkRow> {
+    pub(super) fn work_rows(&self) -> Vec<WorkRow> {
         // A debug build run with `TERN_FAKE_WORK_BOARD` set shows a thread
         // in each state, to see the board without a server that has them.
         #[cfg(debug_assertions)]
@@ -488,7 +488,7 @@ impl Workspace {
 
     /// The issues of the project on screen as the work board lists them,
     /// or `None` when it has no Issues section.
-    fn work_issues(&self, cx: &App) -> Option<Section> {
+    pub(super) fn work_issues(&self, cx: &App) -> Option<Section> {
         let filter = prefs::get(cx).work_board_filter;
         let started = self.started_threads(cx);
         #[cfg(debug_assertions)]
@@ -534,7 +534,8 @@ impl Workspace {
     /// a refresh asked for.
     pub(super) fn read_issues_when_due(&mut self, cx: &mut Context<Self>) {
         let key = self.issues_key();
-        let open = prefs::get(cx).work_board_open;
+        // The wide board reads on the same clock as the sidebar's.
+        let open = prefs::get(cx).work_board_open || self.work_board.is_some();
         let now = std::time::Instant::now();
         if !self.work_issues.due(key.as_ref(), open, now) {
             return;
@@ -571,7 +572,12 @@ impl Workspace {
 
     /// Starts a new thread in the project on screen from issue `number`,
     /// with its composer holding a request to resolve it.
-    fn start_from_issue(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_from_issue(
+        &mut self,
+        number: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(listing), Some(project)) = (
             self.work_issues.listing.as_ref(),
             self.project_here().map(|project| project.id.clone()),
@@ -1467,7 +1473,12 @@ pub(super) fn watch_work_issues(cx: &mut Context<Workspace>) -> Task<()> {
     cx.spawn(async move |this, cx| {
         loop {
             if this
-                .update(cx, |this, cx| this.read_issues_when_due(cx))
+                .update(cx, |this, cx| {
+                    this.read_issues_when_due(cx);
+                    // A card or a window of the wide board keeps up while
+                    // the main window, hidden behind others, draws nothing.
+                    this.sync_work_board(cx);
+                })
                 .is_err()
             {
                 break;
