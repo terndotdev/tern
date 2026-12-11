@@ -140,7 +140,7 @@ fn split_position<'a>(path: &'a str, hash: &str) -> (&'a str, Option<u32>) {
 }
 
 /// Undoes percent-encoding. `None` when it leaves something that is not text.
-fn decode(text: &str) -> Option<String> {
+pub(crate) fn decode(text: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(text.len());
     let mut input = text.bytes();
     while let Some(byte) = input.next() {
@@ -166,6 +166,8 @@ pub enum LinkItem {
     CopyPath,
     /// The path from the thread's folder.
     CopyRelativePath,
+    /// A thread an agent linked to, opened in place of this one.
+    OpenThread,
     /// A web page's address.
     CopyLink,
 }
