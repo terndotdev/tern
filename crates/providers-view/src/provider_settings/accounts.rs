@@ -20,7 +20,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use tern_providers::claude_accounts::{Account, AccountError};
 use tern_providers::claude_add::{Choice, Phase};
-use tern_providers::claude_switch::{Reason, Strategy, When};
+use tern_providers::claude_switch::{Mode, Reason};
 use tern_providers::provider_settings::{mask_email, mask_email_in};
 use tern_providers::usage_limits;
 
@@ -724,43 +724,23 @@ impl Render for ClaudeAccountsView {
             None,
             cx,
         );
-        // The order and the strategy apply to a switch the user makes from
-        // a menu too, so they show whether or not tern switches by itself.
-        let strategy = super::row(
-            at.strategy,
-            super::help_text(at.strategy_help, cx),
+        // The order and the mode apply to a switch the user makes from a
+        // menu too, which lists the account the mode picks first, so they
+        // show whether or not tern switches by itself.
+        let mode = super::row(
+            at.mode,
+            super::help_text(at.mode_help, cx),
             look::choices(
-                "claude-strategy",
-                Strategy::ALL.map(|strategy| {
-                    let label = match strategy {
-                        Strategy::MostRoom => at.strategy_most_room,
-                        Strategy::InOrder => at.strategy_in_order,
+                "claude-switch-mode",
+                Mode::ALL.map(|mode| {
+                    let label = match mode {
+                        Mode::InOrder => at.mode_in_order,
+                        Mode::Smart => at.mode_smart,
                     };
-                    (strategy, label)
+                    (mode, label)
                 }),
-                prefs.claude_strategy,
-                prefs::set_claude_strategy,
-                cx,
-            ),
-            None,
-            cx,
-        );
-        // Only tern's own switches wait for a threshold.
-        let switch_when = super::row(
-            at.switch_when,
-            super::help_text(at.switch_when_help, cx),
-            look::choices_enabled(
-                "claude-switch-when",
-                When::ALL.map(|when| {
-                    let label = match when {
-                        When::AtLimit => at.switch_when_at_limit,
-                        When::BeforeWarning => at.switch_when_before_warning,
-                    };
-                    (when, label)
-                }),
-                prefs.claude_switch_when,
-                prefs::set_claude_switch_when,
-                prefs.auto_switch_claude,
+                prefs.claude_switch_mode,
+                prefs::set_claude_switch_mode,
                 cx,
             ),
             None,
@@ -783,8 +763,7 @@ impl Render for ClaudeAccountsView {
             .anchor_scroll(Some(self.anchor.clone()))
             .child(self.render_accounts(&shown, accounts, cx))
             .child(auto_switch)
-            .child(switch_when)
-            .child(strategy)
+            .child(mode)
             .child(return_to_higher)
     }
 }
