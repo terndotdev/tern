@@ -1449,7 +1449,7 @@ impl ProvidersView {
             let input = self
                 .credentials
                 .entry(field.name.clone())
-                .or_insert_with(|| cx.new(|cx| InputState::new(window, cx)))
+                .or_insert_with(|| cx.new(|cx| InputState::new(window, cx).masked(field.secret)))
                 .clone();
             inputs.push((field.clone(), input));
         }
