@@ -133,8 +133,20 @@ fn items() -> Vec<(&'static str, Option<i64>, &'static str, Value)> {
     ]
 }
 
+/// `seconds` from now, as the projection writes times: the items fall beside the runs they
+/// belong to on whatever day the test runs, not on a fixed day that slides out of the week the
+/// settlement sweep leaves a quiet thread alone for.
+fn iso_in(seconds: i64) -> String {
+    jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + seconds)
+        .unwrap()
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
 /// Writes the items into the projection as `dynamic_tool` turn items of the thread's runs.
 fn seed_items(db: &Path) {
+    let started = iso_in(-1);
+    let completed = iso_in(0);
     let connection = Connection::open(db).unwrap();
     connection.busy_timeout(Duration::from_secs(5)).unwrap();
     for (index, (thread, ordinal, tool, output)) in items().into_iter().enumerate() {
@@ -152,9 +164,9 @@ fn seed_items(db: &Path) {
             "ordinal": 1000 + index,
             "status": "completed",
             "title": null,
-            "startedAt": "2026-12-05T09:00:00.000Z",
-            "completedAt": "2026-12-05T09:00:01.000Z",
-            "updatedAt": "2026-12-05T09:00:01.000Z",
+            "startedAt": started,
+            "completedAt": completed,
+            "updatedAt": completed,
             "type": "dynamic_tool",
             "toolName": tool,
             "input": {},
@@ -166,8 +178,15 @@ fn seed_items(db: &Path) {
                  run_id, node_id, provider_thread_id, provider_turn_id, parent_item_id, ordinal, \
                  type, status, updated_at, payload_json) \
                  VALUES (?1, ?2, ?3, NULL, NULL, NULL, NULL, ?4, 'dynamic_tool', 'completed', \
-                 '2026-12-05T09:00:01.000Z', ?5)",
-                rusqlite::params![id, thread, run, 1000 + index as i64, payload.to_string()],
+                 ?5, ?6)",
+                rusqlite::params![
+                    id,
+                    thread,
+                    run,
+                    1000 + index as i64,
+                    completed,
+                    payload.to_string()
+                ],
             )
             .unwrap();
     }
