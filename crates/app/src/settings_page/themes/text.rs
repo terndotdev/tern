@@ -46,7 +46,7 @@ pub(in crate::settings_page) fn every_language() -> [&'static Text; 2] {
 }
 
 const EN: Text = Text {
-    title: "Themes",
+    title: "Color themes",
     help: "Choose a palette for each appearance or create your own.",
     keywords: "custom themes import palette CSS VS Code colors",
     light: "Light",
@@ -76,7 +76,7 @@ const EN: Text = Text {
 };
 
 const KO: Text = Text {
-    title: "테마",
+    title: "색상 테마",
     help: "라이트 및 다크 모드의 색상 테마를 선택하거나 직접 만들 수 있어요.",
     keywords: "사용자 지정 테마 가져오기 팔레트 CSS VS Code 색상",
     light: "라이트",
