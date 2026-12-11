@@ -22,6 +22,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
@@ -129,9 +130,13 @@ struct State {
     runtime_lost: bool,
     /// The provider turn the terminal of a turn that failed to start names.
     failed_turn_id: String,
-    /// A terminal that failed on the usage limit was stored, so the instance reads its limits
-    /// again.
-    refresh_usage: bool,
+    /// A stored terminal calls for a new reading of the instance's limits.
+    refresh_usage: Option<UsageRefresh>,
+}
+
+enum UsageRefresh {
+    Completed,
+    LimitReached,
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -158,11 +163,19 @@ fn snapshot_key(event: &Value) -> Option<String> {
 
 /// Starts ingesting the session's events for `run`, from now on.
 pub(super) fn execute(turns: Arc<Turns>, session: Arc<Session>, run: Run, mode: Mode) {
+    let started = Instant::now();
     let events = session.hub.subscribe();
     session
         .consumers
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    tokio::spawn(consume(turns, session, Arc::new(run), mode, events));
+    tokio::spawn(consume(
+        turns,
+        session,
+        Arc::new(run),
+        mode,
+        events,
+        started,
+    ));
 }
 
 /// `routeEvent`: whether the run takes the event. A child another run took over stops counting
@@ -204,6 +217,7 @@ async fn consume(
     run: Arc<Run>,
     mode: Mode,
     mut events: tokio::sync::mpsc::UnboundedReceiver<Value>,
+    started: Instant,
 ) {
     let state = Arc::new(Mutex::new(State {
         latest_provider_thread: run.provider_thread.clone(),
@@ -225,7 +239,7 @@ async fn consume(
         children: Children::default(),
         runtime_lost: false,
         failed_turn_id: ids::failed_provider_turn(&session.driver, &run.attempt),
-        refresh_usage: false,
+        refresh_usage: None,
     }));
     let stream = turns.batcher.stream(Some(Priority {
         thread_id: run.thread_id.clone(),
@@ -310,10 +324,11 @@ async fn consume(
         }
         // Once the terminal is stored, as upstream's `ProviderEventIngestor` does, so the limits
         // show without waiting for the next provider check.
-        if std::mem::take(&mut lock(&state).refresh_usage)
+        if let Some(refresh) = lock(&state).refresh_usage.take()
             && let Some(providers) = turns.providers()
         {
-            tokio::spawn(providers.refresh_usage(&run.instance_id));
+            let since = matches!(refresh, UsageRefresh::Completed).then_some(started);
+            tokio::spawn(providers.refresh_usage(&run.instance_id, since));
         }
         if let Some(attempt) = started_attempt {
             turns.deliver_parked_steers(&run.thread_id, &attempt);
@@ -620,7 +635,7 @@ fn ingest_delivered(
         && delivered["status"] == "failed"
         && delivered["failure"]["class"] == "usage_limit"
     {
-        state.refresh_usage = true;
+        state.refresh_usage = Some(UsageRefresh::LimitReached);
     }
     let mut followed = ingest::follow_up(transaction, &run.input(), delivered, &events)?;
     if !followed.is_empty() {
@@ -857,6 +872,9 @@ fn finalize(
     ]);
     let writers = vec![Writer::default(); events.len()];
     write_events(transaction, batch, &mut events, &writers)?;
+    if status == "completed" {
+        state.refresh_usage = Some(UsageRefresh::Completed);
+    }
     if matches!(status, "completed" | "interrupted" | "cancelled") {
         let command_id = format!("command:effect:checkpoint.capture:{}", run.id());
         crate::threads::effects::enqueue(

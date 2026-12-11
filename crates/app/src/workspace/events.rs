@@ -43,6 +43,9 @@ impl Workspace {
                 if active && status == ConnectionStatus::Connecting {
                     self.thread_view.update(cx, ThreadView::reset);
                 }
+                if status != ConnectionStatus::Connected {
+                    server.limits_timer = None;
+                }
                 server.status = status;
                 self.sidebar_epoch += 1;
                 if active {
@@ -231,8 +234,7 @@ impl Workspace {
             }
             // A refresh ends on the server it ran on, whichever is on screen.
             Event::LimitsRefreshed(result) => {
-                let asked = server.limits_refresh.finish(std::time::Instant::now());
-                self.limits_refreshed(result, asked, active, cx);
+                self.limits_refreshed(from, result, active, cx);
                 return;
             }
             // The rest is about what the window works on, which is the

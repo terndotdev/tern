@@ -69,13 +69,14 @@ fn a_check_without_limits_keeps_the_ones_a_session_pushed_while_it_ran() {
         snapshot: current,
         usage_label: Some(Some("Claude Max".into())),
         checked: true,
+        last_usage_report: None,
     };
-    let (checked, label) = after_check(&state, ready("fake", "fake", "t1"), Some(&before));
+    let (checked, label) = after_check(&state, ready("fake", "fake", "t1"), Some(&before), false);
     assert_eq!(checked["usageLimits"], pushed);
     assert_eq!(checked["auth"]["label"], "Claude Max");
     assert_eq!(label, Some(Some("Claude Max".into())));
     // Limits pushed before the check began go with a check that read none.
-    let (checked, label) = after_check(&state, ready("fake", "fake", "t1"), Some(&pushed));
+    let (checked, label) = after_check(&state, ready("fake", "fake", "t1"), Some(&pushed), false);
     assert!(checked.get("usageLimits").is_none());
     assert_eq!(label, None);
 }
@@ -137,6 +138,59 @@ async fn a_usage_read_of_another_account_takes_its_limits_and_identity() {
     let after = snapshot.get();
     assert_eq!(after["auth"]["email"], "b@example.com");
     assert_eq!(after["usageLimits"]["windows"][0]["usedPercent"], 5);
+}
+
+#[tokio::test]
+async fn a_session_report_covers_the_turn_but_a_manual_read_still_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let driver =
+        FakeDriver::new("fake", |id, _| ready("fake", id, "t1")).with_usage(|_, read| UsageProbe {
+            limits: Some(usage_limits::make_usage_limits(
+                &format!("2026-12-10T00:0{read}:00.000Z"),
+                vec![
+                    json!({ "id": "session", "kind": "session", "label": "Session",
+                             "usedPercent": read * 10 }),
+                ],
+            )),
+            ..UsageProbe::default()
+        });
+    let instance = instance(&driver, dir.path()).await;
+    let snapshot = instance.snapshot();
+    snapshot.apply(true, false).await;
+    let used = || snapshot.get()["usageLimits"]["windows"][0]["usedPercent"].clone();
+
+    // Providers that did not stream their quotas still get an after-turn probe.
+    let started = Instant::now();
+    snapshot.refresh_usage_unless_reported(Some(started)).await;
+    assert_eq!(used(), 10);
+
+    // The turn's live report is authoritative over a fallback probe.
+    let started = Instant::now();
+    let earlier_read = snapshot.usage.lock().await;
+    let mut fallback = snapshot.refresh_usage_unless_reported(Some(started));
+    assert!(
+        std::future::Future::poll(
+            fallback.as_mut(),
+            &mut std::task::Context::from_waker(std::task::Waker::noop()),
+        )
+        .is_pending()
+    );
+    snapshot.apply_usage_limits(&Report {
+        checked_at: "2026-12-10T00:01:30.000Z".into(),
+        windows: vec![
+            json!({ "id": "session", "kind": "session", "label": "Session", "usedPercent": 42 }),
+        ],
+        ..Report::default()
+    });
+    snapshot.refresh_usage_unless_reported(Some(started)).await;
+    assert_eq!(used(), 42);
+
+    // A manual request promotes the queued fallback to a real read, even though the live
+    // report would make the fallback skip when it gets the lock.
+    snapshot.refresh_usage().await;
+    drop(earlier_read);
+    fallback.await;
+    assert_eq!(used(), 20);
 }
 
 #[tokio::test(start_paused = true)]

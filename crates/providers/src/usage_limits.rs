@@ -539,6 +539,8 @@ pub struct LimitsRefresh {
     running: Option<bool>,
     /// When one may start on its own again.
     automatic_after: Option<Instant>,
+    /// A reset owes a new reading, even if another read began before it.
+    reset_due: bool,
 }
 
 impl LimitsRefresh {
@@ -547,6 +549,9 @@ impl LimitsRefresh {
     pub fn start(&mut self) -> bool {
         let send = self.running.is_none();
         self.running = Some(true);
+        if send {
+            self.reset_due = false;
+        }
         send
     }
 
@@ -556,7 +561,18 @@ impl LimitsRefresh {
             return false;
         }
         self.running = Some(false);
+        self.reset_due = false;
         true
+    }
+
+    /// When the periodic timer should wake, with its first tick one interval out.
+    /// A running refresh will set the next deadline when it ends.
+    pub fn automatic_wait(&self, now: Instant) -> Option<Duration> {
+        self.running.is_none().then(|| {
+            self.automatic_after.map_or(AUTO_REFRESH_INTERVAL, |after| {
+                after.saturating_duration_since(now)
+            })
+        })
     }
 
     /// Notes the refresh out ending at `now`. Returns whether the user asked
@@ -566,11 +582,15 @@ impl LimitsRefresh {
         self.running.take().unwrap_or(false)
     }
 
-    /// Whether to send the refresh tern starts as a window resets, which
+    pub fn note_reset(&mut self) {
+        self.reset_due = true;
+    }
+
+    /// Whether to send the refresh owed by a reset, which
     /// does not wait out [`AUTO_REFRESH_INTERVAL`]: the numbers shown are
     /// wrong from that moment.
     pub fn start_at_reset(&mut self) -> bool {
-        if self.running.is_some() {
+        if self.running.is_some() || !std::mem::take(&mut self.reset_due) {
             return false;
         }
         self.running = Some(false);
@@ -596,6 +616,18 @@ pub fn next_reset(providers: &[ServerProvider], now: Timestamp) -> Option<Timest
         .filter_map(|window| window.resets_at.as_deref()?.parse::<Timestamp>().ok())
         .filter(|at| *at > now)
         .min()
+}
+
+/// Once a scheduled window crosses its boundary, a provider update during the
+/// grace period must not cancel the read that was due for that window.
+pub fn scheduled_reset(
+    providers: &[ServerProvider],
+    now: Timestamp,
+    scheduled: Option<Timestamp>,
+) -> Option<Timestamp> {
+    scheduled
+        .filter(|at| *at <= now)
+        .or_else(|| next_reset(providers, now))
 }
 
 /// Shows the windows of `providers` whose reset time has passed by `now` as
@@ -953,6 +985,29 @@ mod tests {
     }
 
     #[test]
+    fn each_connected_server_rearms_its_own_timer_after_a_read() {
+        let start = Instant::now();
+        let mut shown = LimitsRefresh::default();
+        let mut background = LimitsRefresh::default();
+        let first_tick = start + background.automatic_wait(start).unwrap();
+        assert!(shown.start());
+        assert!(shown.finish(start + Duration::from_secs(30)));
+        assert!(background.start_automatic(first_tick));
+        assert_eq!(background.automatic_wait(first_tick), None);
+        assert!(!shown.start_automatic(first_tick));
+        assert_eq!(
+            shown.automatic_wait(first_tick),
+            Some(Duration::from_secs(30))
+        );
+
+        let answered = first_tick + Duration::from_secs(2);
+        assert!(!background.finish(answered));
+        let next_tick = answered + background.automatic_wait(answered).unwrap();
+        assert_eq!(next_tick, answered + AUTO_REFRESH_INTERVAL);
+        assert!(background.start_automatic(next_tick));
+    }
+
+    #[test]
     fn the_user_can_refresh_at_any_time() {
         let start = Instant::now();
         let mut refresh = LimitsRefresh::default();
@@ -1204,13 +1259,42 @@ mod tests {
         let now = Instant::now();
         let mut refresh = LimitsRefresh::default();
         assert!(refresh.start_automatic(now));
-        refresh.finish(now);
-        // An automatic one waits; the one at a reset does not.
+        refresh.note_reset();
+        assert!(!refresh.start_at_reset());
+        assert!(!refresh.finish(now));
+        // Even an in-flight read that may have started before the reset does
+        // not lose the reset. It bypasses the periodic deadline once.
         assert!(!refresh.start_automatic(now));
         assert!(refresh.start_at_reset());
-        // One out answers for both.
         assert!(!refresh.start_at_reset());
         assert!(!refresh.start_automatic(now + AUTO_REFRESH_INTERVAL));
+        assert!(!refresh.finish(now));
+        assert!(!refresh.start_at_reset());
+    }
+
+    #[test]
+    fn a_provider_update_in_the_reset_grace_period_keeps_the_due_read() {
+        let reset: Timestamp = "2026-12-01T10:00:00Z".parse().unwrap();
+        let later: Timestamp = "2026-12-01T15:00:00Z".parse().unwrap();
+        let providers = [provider(
+            json!({"instanceId": "agy", "driver": "antigravity",
+                "usageLimits": { "checkedAt": reset.to_string(), "windows": [
+                    { "id": "gemini_5h", "kind": "session", "label": "Session · Gemini",
+                      "usedPercent": 5, "resetsAt": later.to_string() }
+                ] }
+            }),
+        )];
+        let midway = reset + Duration::from_secs(1);
+        assert_eq!(
+            scheduled_reset(&providers, midway, Some(reset)),
+            Some(reset)
+        );
+        assert_eq!(scheduled_reset(&providers, midway, None), Some(later));
+        let before = reset - Duration::from_secs(1);
+        assert_eq!(
+            scheduled_reset(&providers, before, Some(reset)),
+            Some(later)
+        );
     }
 
     #[test]

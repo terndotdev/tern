@@ -156,6 +156,7 @@ struct Server {
     setup_watched: Vec<String>,
     /// Refreshes of the server's usage limits.
     limits_refresh: usage_limits::LimitsRefresh,
+    limits_timer: Option<Task<()>>,
     /// When a window of its limits next resets, and the timer that reads
     /// them again then.
     reset_at: Option<Timestamp>,
@@ -818,6 +819,7 @@ impl Workspace {
                 provider_setup: Default::default(),
                 setup_watched: Vec::new(),
                 limits_refresh: Default::default(),
+                limits_timer: None,
                 reset_at: None,
                 _reset_timer: None,
                 _follow: follow,

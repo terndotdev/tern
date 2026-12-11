@@ -14,7 +14,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -39,6 +39,10 @@ pub trait Check: Send + Sync + 'static {
     /// A full check (`checkProvider`). `defer_failure` is true for a periodic check whose
     /// failure over a ready snapshot would be held back for a recheck.
     fn check(&self, defer_failure: bool) -> BoxFuture<'static, Value>;
+    /// Whether this status-only answer still represents the account whose limits are shown.
+    fn keeps_usage_after_check(&self, _checked: &Value) -> bool {
+        false
+    }
     /// Whether the driver reads usage limits on their own (`checkUsageLimits`).
     fn checks_usage(&self) -> bool {
         false
@@ -69,6 +73,16 @@ struct State {
     snapshot: Value,
     usage_label: UsageLabel,
     checked: bool,
+    last_usage_report: Option<Instant>,
+}
+
+impl State {
+    fn reported_usage_since(&self, since: Option<Instant>) -> bool {
+        matches!((self.last_usage_report, since), (Some(report), Some(since)) if report >= since)
+            && self.snapshot["usageLimits"]["windows"]
+                .as_array()
+                .is_some_and(|windows| !windows.is_empty())
+    }
 }
 
 pub struct ManagedSnapshot {
@@ -81,7 +95,7 @@ pub struct ManagedSnapshot {
     /// One usage read at a time.
     usage: tokio::sync::Mutex<()>,
     /// The usage read waiting for the one that runs, by its claim.
-    usage_queued: Mutex<Option<u64>>,
+    usage_queued: Mutex<Option<PendingUsage>>,
     next_claim: AtomicU64,
     recheck_pending: AtomicBool,
     interval_changed: Notify,
@@ -120,6 +134,7 @@ impl ManagedSnapshot {
                 snapshot: initial.clone(),
                 usage_label: None,
                 checked: false,
+                last_usage_report: None,
             }),
             refresh: tokio::sync::Mutex::new(()),
             usage: tokio::sync::Mutex::new(()),
@@ -226,9 +241,10 @@ impl ManagedSnapshot {
                 return now;
             }
         }
+        let keep_usage = self.check.keeps_usage_after_check(&probed);
         let next = {
             let mut state = lock(&self.state);
-            let next = after_check(&state, probed, usage_before.as_ref());
+            let next = after_check(&state, probed, usage_before.as_ref(), keep_usage);
             state.usage_label = next.1;
             state.snapshot = next.0.clone();
             state.checked = true;
@@ -242,6 +258,9 @@ impl ManagedSnapshot {
     /// changes anything.
     pub fn apply_usage_limits(&self, report: &Report) {
         let mut state = lock(&self.state);
+        if !report.windows.is_empty() {
+            state.last_usage_report = Some(Instant::now());
+        }
         let complete = report.complete && !report.windows.is_empty();
         let previous = usage_limits::limits_of(&state.snapshot).cloned();
         let limits = if complete {
@@ -294,30 +313,52 @@ impl ManagedSnapshot {
     /// Reads the usage limits again (`refreshUsage`): the driver's usage read, or a full check
     /// for a driver without one. A read already waiting behind a running one stands for this.
     pub fn refresh_usage(&self) -> BoxFuture<'_, ()> {
+        self.refresh_usage_unless_reported(None)
+    }
+
+    /// A successful turn only needs a read when no session has reported usage since it began.
+    pub(crate) fn refresh_usage_unless_reported(
+        &self,
+        since: Option<Instant>,
+    ) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            if !self.can_refresh_usage(&self.get()) {
-                return;
+            {
+                let state = lock(&self.state);
+                if !self.can_refresh_usage(&state.snapshot) || state.reported_usage_since(since) {
+                    return;
+                }
             }
             let claim = self.next_claim.fetch_add(1, Ordering::Relaxed);
             {
                 let mut queued = lock(&self.usage_queued);
-                if queued.is_some() {
+                if let Some(queued) = queued.as_mut() {
+                    // An explicit read always runs. Two fallbacks can share a report only
+                    // if it covers the more recent turn as well.
+                    queued.since = queued.since.zip(since).map(|(old, new)| old.max(new));
                     return;
                 }
-                *queued = Some(claim);
+                *queued = Some(PendingUsage { claim, since });
             }
             // Released once this read starts, or if it is dropped while it waits.
             let mut claimed = Claim {
                 queued: &self.usage_queued,
                 claim: Some(claim),
             };
-            if self.check.checks_usage() {
-                let _reading = self.usage.lock().await;
-                claimed.release();
-                self.apply_usage_probe().await;
+            let separate = self.check.checks_usage();
+            let _reading = if separate {
+                self.usage.lock().await
             } else {
-                let _refreshing = self.refresh.lock().await;
-                claimed.release();
+                self.refresh.lock().await
+            };
+            let Some(pending) = claimed.take() else {
+                return;
+            };
+            if lock(&self.state).reported_usage_since(pending.since) {
+                return;
+            }
+            if separate {
+                self.apply_usage_probe(pending.since).await;
+            } else {
                 self.check.invalidate_usage_cache().await;
                 self.apply(true, false).await;
             }
@@ -333,26 +374,33 @@ impl ManagedSnapshot {
     }
 }
 
+struct PendingUsage {
+    claim: u64,
+    /// None for a manual, periodic, reset or usage-limit failure read.
+    since: Option<Instant>,
+}
+
 /// A queued usage read's place, given up once it starts or is dropped.
 struct Claim<'a> {
-    queued: &'a Mutex<Option<u64>>,
+    queued: &'a Mutex<Option<PendingUsage>>,
     claim: Option<u64>,
 }
 
 impl Claim<'_> {
-    fn release(&mut self) {
-        if let Some(claim) = self.claim.take() {
-            let mut queued = lock(self.queued);
-            if *queued == Some(claim) {
-                *queued = None;
-            }
+    fn take(&mut self) -> Option<PendingUsage> {
+        let claim = self.claim.take()?;
+        let mut queued = lock(self.queued);
+        if queued.as_ref().is_some_and(|queued| queued.claim == claim) {
+            queued.take()
+        } else {
+            None
         }
     }
 }
 
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
-        self.release();
+        let _ = self.take();
     }
 }
 
@@ -376,14 +424,16 @@ pub(crate) fn set_auth_text(snapshot: &mut Value, key: &str, value: Option<&str>
 
 /// The snapshot a check leaves, and the usage label that survives it.
 ///
-/// A check that found another account takes its own limits. One that found none keeps the ones a
-/// session pushed while it ran; otherwise a failed read keeps the last good one
+/// A check that found another account takes its own limits. A status-only answer for the same
+/// account keeps its limits, as does a check that found none while a session pushed new ones.
+/// A failed read keeps the last good one
 /// (`resolveUsageLimitsAfterProbe`). The label a usage report set survives only with the
 /// reading it came with.
 fn after_check(
     state: &State,
     mut probed: Value,
     usage_before: Option<&Value>,
+    keep_usage: bool,
 ) -> (Value, UsageLabel) {
     let current = &state.snapshot;
     let switched = differs(
@@ -395,7 +445,7 @@ fn after_check(
     let probed_limits = usage_limits::limits_of(&probed).cloned();
     let (limits, from_probe) = if switched {
         (probed_limits.clone(), true)
-    } else if probed_limits.is_none() && published.as_ref() != usage_before {
+    } else if probed_limits.is_none() && (keep_usage || published.as_ref() != usage_before) {
         (published.clone(), false)
     } else {
         let resolved =

@@ -1,5 +1,7 @@
 //! A usage read applied to the snapshot (`applyUsageLimitsProbe`).
 
+use std::time::Instant;
+
 use serde_json::Value;
 
 use super::{
@@ -10,7 +12,7 @@ use crate::usage_limits;
 impl ManagedSnapshot {
     /// Reads the usage limits and applies them, unless the instance changed account, was turned
     /// off or signed out while they were read.
-    pub(super) async fn apply_usage_probe(&self) {
+    pub(super) async fn apply_usage_probe(&self, since: Option<Instant>) {
         let before = self.get();
         if !self.can_refresh_usage(&before) {
             return;
@@ -21,6 +23,9 @@ impl ManagedSnapshot {
         }
         let next = {
             let mut state = lock(&self.state);
+            if state.reported_usage_since(since) {
+                return;
+            }
             let Some((snapshot, label)) = after_usage_probe(&state, &before, &probe) else {
                 return;
             };

@@ -119,14 +119,23 @@ impl Registry {
     }
 
     /// `refreshUsageLimits`: reads the usage limits of instance `id`, or of every instance in
-    /// one shared pass.
-    pub fn refresh_usage<'a>(self: &'a Arc<Self>, id: Option<&'a str>) -> BoxFuture<'a, ()> {
+    /// one shared pass. A successful turn can defer to the session's own usage report.
+    pub fn refresh_usage<'a>(
+        self: &'a Arc<Self>,
+        id: Option<&'a str>,
+        unless_reported_since: Option<Instant>,
+    ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            let refresh = |registry: Arc<Registry>, id: String, instance: Arc<dyn Instance>| async move {
+            let refresh = move |registry: Arc<Registry>,
+                                id: String,
+                                instance: Arc<dyn Instance>| async move {
                 if instance.snapshot().get()["enabled"] != true {
                     return;
                 }
-                instance.snapshot().refresh_usage().await;
+                instance
+                    .snapshot()
+                    .refresh_usage_unless_reported(unless_reported_since)
+                    .await;
                 if let Some(row) = registry.row_of(&id, &instance) {
                     registry.sync_row(row);
                 }

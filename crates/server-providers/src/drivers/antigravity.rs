@@ -647,6 +647,10 @@ impl Check for CoreCheck {
         Box::pin(async move { core.check(defer_failure).await })
     }
 
+    fn keeps_usage_after_check(&self, checked: &Value) -> bool {
+        limits::keeps(&self.0, checked)
+    }
+
     fn checks_usage(&self) -> bool {
         limits::reads_usage(&self.0)
     }

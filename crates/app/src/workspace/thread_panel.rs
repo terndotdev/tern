@@ -72,7 +72,7 @@ impl Workspace {
 
     fn set_thread_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if open && !self.thread_panel_open {
-            self.limits_shown();
+            self.limits_shown(cx);
         }
         self.thread_panel_open = open;
         cx.notify();

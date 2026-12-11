@@ -16,6 +16,7 @@
 mod start;
 
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Instant;
 
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
@@ -304,7 +305,7 @@ impl Providers {
             {
                 return Ok(json!({ "providers": [] }));
             }
-            registry.refresh_usage(instance.as_deref()).await;
+            registry.refresh_usage(instance.as_deref(), None).await;
             return Ok(json!({ "providers": [] }));
         }
         if flag("workspaceSnapshotsOnDemand") {
@@ -503,12 +504,18 @@ impl Providers {
     }
 
     /// Reads an instance's usage limits again.
-    pub fn refresh_usage(&self, instance_id: &str) -> BoxFuture<'static, ()> {
+    fn refresh_usage(
+        &self,
+        instance_id: &str,
+        unless_reported_since: Option<Instant>,
+    ) -> BoxFuture<'static, ()> {
         let registry = self.registry().cloned();
         let id = instance_id.to_owned();
         Box::pin(async move {
             if let Some(registry) = registry {
-                registry.refresh_usage(Some(&id)).await;
+                registry
+                    .refresh_usage(Some(&id), unless_reported_since)
+                    .await;
             }
         })
     }
@@ -530,9 +537,13 @@ impl super::turns::ProviderRegistry for ForTurns {
         })
     }
 
-    fn refresh_usage(&self, instance_id: &str) -> BoxFuture<'static, ()> {
+    fn refresh_usage(
+        &self,
+        instance_id: &str,
+        unless_reported_since: Option<Instant>,
+    ) -> BoxFuture<'static, ()> {
         match self.0.upgrade() {
-            Some(providers) => providers.refresh_usage(instance_id),
+            Some(providers) => providers.refresh_usage(instance_id, unless_reported_since),
             None => Box::pin(async {}),
         }
     }

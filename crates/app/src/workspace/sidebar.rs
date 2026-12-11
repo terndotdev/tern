@@ -748,16 +748,6 @@ impl Workspace {
                 icon("sidebar-archive", IconName::Inbox.into(), archive_tooltip)
                     .disabled(!connected)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_archive(window, cx))),
-            )
-            .child(div().flex_1())
-            .child(
-                icon(
-                    "sidebar-refresh",
-                    IconName::RefreshCw.into(),
-                    t.refresh_usage,
-                )
-                .disabled(!connected || self.limits_refreshing())
-                .on_click(cx.listener(|this, _, _, cx| this.refresh_limits(cx))),
             );
         v_flex()
             .w_full()
