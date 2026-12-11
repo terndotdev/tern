@@ -84,6 +84,7 @@ pub struct Strings {
     pub reset_thread_sections: &'static str,
     pub thread_panel_empty: &'static str,
     pub limits_all_hidden: &'static str,
+    pub limits_order_save_failed: &'static str,
     /// The menu item that opens a provider's usage page.
     pub usage_page_of: fn(&str) -> String,
     pub section_workspace: &'static str,
@@ -349,6 +350,7 @@ pub static EN: Strings = Strings {
     reset_thread_sections: "Reset to Default",
     thread_panel_empty: "Nothing to show here.",
     limits_all_hidden: "Every agent is hidden. Right-click here to show them.",
+    limits_order_save_failed: "Could not save the usage limits order.",
     usage_page_of: |name| format!("Open {name} Usage Page"),
     section_workspace: "Workspace",
     section_git: "Git",
@@ -618,6 +620,7 @@ pub static KO: Strings = Strings {
     reset_thread_sections: "기본값으로 되돌리기",
     thread_panel_empty: "보여 줄 항목이 없어요.",
     limits_all_hidden: "모든 에이전트를 숨겼어요. 여기를 우클릭해서 다시 보이게 하세요.",
+    limits_order_save_failed: "사용량 한도를 표시할 순서를 저장하지 못했어요.",
     usage_page_of: |name| format!("{name} 사용량 페이지 열기"),
     section_workspace: "작업 공간",
     section_git: "Git",

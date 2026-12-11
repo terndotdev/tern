@@ -49,8 +49,8 @@ pub struct Prefs {
     pub thread_panel_pinned: bool,
     /// The thread panel's sections the user showed, hid or folded.
     pub thread_sections: SectionChoices,
-    /// The providers the user chose to show in the thread panel's limits or
-    /// hide from them.
+    /// The providers the user chose to show or hide in the thread panel's
+    /// limits, and the order they keep there.
     pub usage_providers: ProviderChoices,
     /// Whether tern switches to another Claude account on its own when the
     /// one signed in hits a usage limit.
@@ -407,6 +407,7 @@ fn parse(text: &str) -> Prefs {
         usage_providers: ProviderChoices::from_keys(
             strings(value.get("usageProvidersShown")),
             strings(value.get("usageProvidersHidden")),
+            strings(value.get("usageProviderOrder")),
         ),
         sidebar: value
             .as_object()
@@ -550,6 +551,7 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
             "usageProvidersHidden",
             json!(prefs.usage_providers.hidden()),
         ),
+        ("usageProviderOrder", json!(prefs.usage_providers.order())),
         ("workBoardOpen", json!(prefs.work_board_open)),
         ("deviceFrame", json!(prefs.device_frame)),
         ("autoShowFloatingPreview", json!(prefs.auto_float)),
@@ -717,6 +719,21 @@ pub fn set_xcode_path(path: Option<String>, cx: &mut App) {
 /// next launch.
 pub fn set_usage_provider(instance: &str, visible: bool, cx: &mut App) {
     update(cx, |prefs| prefs.usage_providers.set(instance, visible));
+}
+
+/// Moves a provider in the thread panel and saves the new order for the next launch.
+pub fn move_usage_provider(
+    providers: &[tern_protocol::server::ServerProvider],
+    from: &str,
+    to: &str,
+    cx: &mut App,
+) -> std::io::Result<()> {
+    let mut prefs = get(cx);
+    if prefs.usage_providers.move_provider(providers, from, to) {
+        save(&prefs)?;
+        install(prefs, cx);
+    }
+    Ok(())
 }
 
 /// Changes what the sidebar shows, and keeps it for the next launch.
@@ -972,6 +989,17 @@ mod tests {
     }
 
     #[test]
+    fn old_usage_visibility_choices_carry_over_without_setting_an_order() {
+        let prefs = parse(
+            r#"{"usageProvidersShown":["antigravity","codex"],"usageProvidersHidden":["claudeAgent"]}"#,
+        );
+        assert_eq!(prefs.usage_providers.shown(), ["antigravity", "codex"]);
+        assert_eq!(prefs.usage_providers.hidden(), ["claudeAgent"]);
+        assert!(prefs.usage_providers.order().is_empty());
+        assert_eq!(parse(&merged(None, &prefs)), prefs);
+    }
+
+    #[test]
     fn saving_keeps_fields_tern_does_not_know() {
         let prefs = Prefs {
             chat_width: ChatWidth::Full,
@@ -981,7 +1009,11 @@ mod tests {
             panel_tools: ToolLayout::from_keys(["device"], ["explorer"]),
             thread_panel_pinned: true,
             thread_sections: SectionChoices::from_keys(["tasks"], ["git"], ["limits"]),
-            usage_providers: ProviderChoices::from_keys(["grok"], ["codex"]),
+            usage_providers: ProviderChoices::from_keys(
+                ["grok"],
+                ["codex"],
+                ["antigravity", "claudeAgent", "codex", "grok"],
+            ),
             auto_switch_claude: true,
             claude_strategy: Strategy::InOrder,
             claude_switch_when: When::AtLimit,

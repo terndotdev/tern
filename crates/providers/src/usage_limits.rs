@@ -223,12 +223,15 @@ pub fn scoped_alert<'a>(windows: &[&'a UsageWindow]) -> Option<&'a UsageWindow> 
     }))
 }
 
-/// Which providers the user hid from the thread panel, or showed again, by
+const DEFAULT_PROVIDER_ORDER: [&str; 3] = ["codex", "claudeAgent", "antigravity"];
+
+/// Which providers the user shows in the thread panel and in what order, by
 /// instance id. Every connected provider shows unless the user hid it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProviderChoices {
     shown: Vec<String>,
     hidden: Vec<String>,
+    order: Vec<String>,
 }
 
 impl ProviderChoices {
@@ -236,6 +239,7 @@ impl ProviderChoices {
     pub fn from_keys<'a>(
         shown: impl IntoIterator<Item = &'a str>,
         hidden: impl IntoIterator<Item = &'a str>,
+        order: impl IntoIterator<Item = &'a str>,
     ) -> Self {
         let mut choices = Self::default();
         for instance in shown {
@@ -243,6 +247,9 @@ impl ProviderChoices {
         }
         for instance in hidden {
             choices.set(instance, false);
+        }
+        for instance in order {
+            choices.remember_position(instance);
         }
         choices
     }
@@ -255,6 +262,86 @@ impl ProviderChoices {
     /// The instances the user chose to hide.
     pub fn hidden(&self) -> &[String] {
         &self.hidden
+    }
+
+    /// The saved order, including instances that are absent or hidden.
+    pub fn order(&self) -> &[String] {
+        &self.order
+    }
+
+    /// Providers that can show in the panel, in the user's order. Instances
+    /// without a saved position follow the default driver order, then sort by id.
+    pub fn ordered_providers<'a>(
+        &self,
+        snapshots: &'a [ServerProvider],
+    ) -> Vec<ProviderLimits<'a>> {
+        let mut items = providers(snapshots);
+        items.sort_by_key(|item| self.order_key(item.instance_id, item.driver));
+        items
+    }
+
+    /// Drops one visible instance onto another in the panel. The dragged
+    /// instance takes the target's visible position, shifting the intervening
+    /// ones. Hidden and unavailable instances keep their slots.
+    pub fn move_provider(&mut self, snapshots: &[ServerProvider], from: &str, to: &str) -> bool {
+        if from == to {
+            return false;
+        }
+        let visible: Vec<_> = self
+            .ordered_providers(snapshots)
+            .into_iter()
+            .filter(|item| self.is_visible(item))
+            .map(|item| item.instance_id)
+            .collect();
+        let Some(source) = visible.iter().position(|id| *id == from) else {
+            return false;
+        };
+        let Some(target) = visible.iter().position(|id| *id == to) else {
+            return false;
+        };
+
+        // Reserve places for providers that cannot show right now, including
+        // built-in instances the server hasn't reported at all.
+        let mut known: Vec<_> = snapshots
+            .iter()
+            .map(|provider| (provider.instance_id.as_str(), provider.driver.as_deref()))
+            .chain(DEFAULT_PROVIDER_ORDER.map(|id| (id, Some(id))))
+            .collect();
+        known.sort_by_key(|&(id, driver)| self.order_key(id, driver));
+        for (id, _) in known {
+            self.remember_position(id);
+        }
+
+        let mut reordered = visible.clone();
+        let moved = reordered.remove(source);
+        reordered.insert(target, moved);
+        let mut reordered = reordered.into_iter();
+        for id in &mut self.order {
+            if visible.contains(&id.as_str())
+                && let Some(next) = reordered.next()
+            {
+                *id = next.to_owned();
+            }
+        }
+        true
+    }
+
+    fn remember_position(&mut self, id: &str) {
+        if !id.is_empty() && !self.order.iter().any(|saved| saved == id) {
+            self.order.push(id.to_owned());
+        }
+    }
+
+    fn order_key<'a>(&self, id: &'a str, driver: Option<&str>) -> (usize, usize, &'a str) {
+        let saved = self.order.iter().position(|saved| saved == id);
+        let default = DEFAULT_PROVIDER_ORDER
+            .iter()
+            .position(|known| *known == driver.unwrap_or(id));
+        (
+            saved.unwrap_or(self.order.len()),
+            default.unwrap_or(DEFAULT_PROVIDER_ORDER.len()),
+            id,
+        )
     }
 
     /// Whether `item` shows in the thread panel.
@@ -310,9 +397,6 @@ pub fn label(window: &UsageWindow, locale: Locale) -> String {
 
 /// The period alone when the window is shown under a model group heading.
 pub fn period_label(window: &UsageWindow, locale: Locale) -> String {
-    if window.kind == WindowKind::Session && window.window_duration_mins == Some(300) {
-        return duration(5 * HOUR, locale);
-    }
     kind_name(window.kind, locale).map_or_else(
         || {
             window
@@ -654,8 +738,8 @@ mod tests {
         assert_eq!(short_label(&session, Locale::Korean), "세션");
         let mut antigravity = window("gemini-5h", "session", "Session · Gemini");
         antigravity.window_duration_mins = Some(300);
-        assert_eq!(period_label(&antigravity, Locale::Korean), "5시간");
-        assert_eq!(period_label(&antigravity, Locale::English), "5h");
+        assert_eq!(period_label(&antigravity, Locale::Korean), "세션");
+        assert_eq!(period_label(&antigravity, Locale::English), "Session");
         let other = window("credits", "other", "Credits");
         assert_eq!(label(&other, Locale::Korean), "Credits");
     }
@@ -986,11 +1070,62 @@ mod tests {
     }
 
     fn visible(list: &[ServerProvider], choices: &ProviderChoices) -> Vec<String> {
-        providers(list)
+        choices
+            .ordered_providers(list)
             .iter()
             .filter(|item| choices.is_visible(item))
             .map(|item| item.instance_id.to_owned())
             .collect()
+    }
+
+    #[test]
+    fn default_order_uses_the_driver_then_the_instance_id() {
+        let mut codex = reporting("work-codex");
+        codex.driver = Some("codex".into());
+        let mut antigravity = reporting("google");
+        antigravity.driver = Some("antigravity".into());
+        let mut cursor = reporting("cursor");
+        cursor.driver = Some("cursor".into());
+        let mut list = [cursor, reporting("claudeAgent"), antigravity, codex];
+        let choices = ProviderChoices::default();
+        let expected = ["work-codex", "claudeAgent", "google", "cursor"];
+        assert_eq!(visible(&list, &choices), expected);
+        list.reverse();
+        assert_eq!(visible(&list, &choices), expected);
+    }
+
+    #[test]
+    fn moving_visible_providers_keeps_the_slots_of_missing_and_hidden_providers() {
+        let mut choices = ProviderChoices::default();
+        let mut codex = reporting("codex");
+        codex.driver = Some("codex".into());
+        let mut antigravity = reporting("antigravity");
+        antigravity.driver = Some("antigravity".into());
+        let mut other = reporting("cursor");
+        other.driver = Some("cursor".into());
+        choices.set("cursor", false);
+
+        let list = [antigravity.clone(), other.clone(), codex.clone()];
+        assert!(choices.move_provider(&list, "antigravity", "codex"));
+        assert_eq!(visible(&list, &choices), ["antigravity", "codex"]);
+        assert!(!choices.move_provider(&list, "codex", "claudeAgent"));
+        assert!(!choices.move_provider(&list, "codex", "cursor"));
+        assert!(!choices.move_provider(&list, "codex", "codex"));
+        let all = [other, codex, antigravity, reporting("claudeAgent")];
+        assert_eq!(
+            visible(&all, &choices),
+            ["antigravity", "claudeAgent", "codex"]
+        );
+
+        let mut signed_out = all.clone();
+        signed_out[3] = self::signed_out("claudeAgent");
+        assert!(choices.move_provider(&signed_out, "antigravity", "codex"));
+        assert_eq!(visible(&signed_out, &choices), ["codex", "antigravity"]);
+        choices.set("cursor", true);
+        assert_eq!(
+            visible(&all, &choices),
+            ["codex", "claudeAgent", "antigravity", "cursor"]
+        );
     }
 
     #[test]
@@ -1080,13 +1215,18 @@ mod tests {
 
     #[test]
     fn choices_keep_one_entry_per_instance() {
-        let choices = ProviderChoices::from_keys(["codex", "grok", "codex"], ["grok"]);
+        let choices = ProviderChoices::from_keys(
+            ["codex", "grok", "codex"],
+            ["grok"],
+            ["grok", "codex", "grok", ""],
+        );
         assert_eq!(choices.shown(), ["codex"]);
         assert_eq!(choices.hidden(), ["grok"]);
         let mut choices = choices;
         choices.set("grok", true);
         assert_eq!(choices.shown(), ["codex", "grok"]);
         assert!(choices.hidden().is_empty());
+        assert_eq!(choices.order(), ["grok", "codex"]);
     }
 
     #[test]
