@@ -1,0 +1,369 @@
+//! What both pages draw alike: the header, the toolbar's menus, the empty
+//! and failed states, the labels and the times rows show.
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use jiff::Timestamp;
+use tern_core::timestamps::Ago;
+use tern_listings::read::Problem;
+use tern_protocol::pull_request_list::PullRequestLabel;
+use tern_ui::github_label::github_label;
+use tern_ui::look;
+
+use crate::text::Text;
+
+/// The widest the list runs, as upstream's `WorkspacePageContainer`.
+pub(crate) const LIST_WIDTH: f32 = 960.;
+/// The labels a row shows; the detail shows them all.
+pub(crate) const ROW_LABELS: usize = 3;
+
+/// The page's top row: back to the threads, then the page's name, 48px as
+/// the archive's.
+pub(crate) fn header(id: &'static str, title: &'static str, text: &'static Text, cx: &App) -> Div {
+    let theme = cx.theme();
+    h_flex()
+        .flex_none()
+        .h(px(48.))
+        .px_3()
+        .gap_3()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(IconName::ArrowLeft)
+                .label(text.back_to_threads)
+                .on_click(|_, window, cx| crate::host::back(window, cx)),
+        )
+        .child(div().text_sm().font_medium().child(title))
+}
+
+/// A toolbar menu: an outlined button naming the choice, and its menu.
+pub(crate) fn menu_button(
+    id: impl Into<ElementId>,
+    icon: impl Into<Icon>,
+    label: impl Into<SharedString>,
+    menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+) -> AnyElement {
+    Button::new(id)
+        .outline()
+        .small()
+        .icon(icon)
+        .label(label)
+        .dropdown_caret(true)
+        .dropdown_menu_with_anchor(Anchor::TopRight, menu)
+        .into_any_element()
+}
+
+/// A menu item that is chosen when `checked`.
+pub(crate) fn choice(
+    label: impl Into<SharedString>,
+    checked: bool,
+    pick: impl Fn(&mut Window, &mut App) + 'static,
+) -> PopupMenuItem {
+    PopupMenuItem::new(label)
+        .checked(checked)
+        .on_click(move |_, window, cx| pick(window, cx))
+}
+
+/// The refresh button, turning while a read is out.
+pub(crate) fn refresh(
+    id: &'static str,
+    tooltip: &'static str,
+    loading: bool,
+    on: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    if loading {
+        return div()
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(look::Spinner::new().small())
+            .into_any_element();
+    }
+    Button::new(id)
+        .outline()
+        .small()
+        .icon(IconName::RotateCw)
+        .tooltip(tooltip)
+        .on_click(move |_, window, cx| on(window, cx))
+        .into_any_element()
+}
+
+/// A page's empty state: an icon, a line, a hint and its buttons, centered
+/// in the list.
+pub(crate) fn empty(
+    icon: impl Into<Icon>,
+    title: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+    buttons: Vec<AnyElement>,
+    cx: &App,
+) -> AnyElement {
+    v_flex()
+        .w_full()
+        .py(px(64.))
+        .items_center()
+        .gap_3()
+        .child(look::empty_state(icon, title, Some(hint.into()), cx).h_auto())
+        .when(!buttons.is_empty(), |this| {
+            this.child(h_flex().gap_2().justify_center().children(buttons))
+        })
+        .into_any_element()
+}
+
+/// A small outlined button for an empty state or a notice.
+pub(crate) fn small_button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    on: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    Button::new(id)
+        .outline()
+        .small()
+        .label(label)
+        .on_click(move |_, window, cx| on(window, cx))
+        .into_any_element()
+}
+
+/// Why a read gave nothing, as the page says it.
+pub(crate) fn problem_line(
+    problem: &Problem,
+    text: &'static Text,
+) -> (String, Option<&'static str>) {
+    match problem {
+        Problem::Unsupported => (text.unsupported.to_owned(), Some(text.unsupported_hint)),
+        Problem::Offline => (text.offline.to_owned(), None),
+        Problem::Failed(detail) => (detail.clone(), None),
+    }
+}
+
+/// A `warning` line over rows the page keeps from the last read.
+pub(crate) fn notice(
+    id: &'static str,
+    message: String,
+    text: &'static Text,
+    retry: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .w_full()
+        .gap_3()
+        .px_3()
+        .py_2()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(theme.warning.opacity(0.3))
+        .bg(theme.warning.opacity(0.08))
+        .text_xs()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child((text.showing_last)(&message)),
+        )
+        .child(small_button(id, text.retry, retry))
+        .into_any_element()
+}
+
+/// A group's heading: its name and how many rows it holds.
+pub(crate) fn group_heading(name: impl Into<SharedString>, count: usize, cx: &App) -> Div {
+    let theme = cx.theme();
+    h_flex()
+        .gap_2()
+        .px_1()
+        .pt_1()
+        .pb_0p5()
+        .text_xs()
+        .font_medium()
+        .text_color(theme.muted_foreground)
+        .child(name.into())
+        .child(
+            div()
+                .text_color(theme.muted_foreground.opacity(0.7))
+                .child(count.to_string()),
+        )
+}
+
+/// The first `max` labels as GitHub's pills, then `+N` for the rest.
+pub(crate) fn labels(labels: &[PullRequestLabel], max: usize, cx: &App) -> Div {
+    let more = labels.len().saturating_sub(max);
+    h_flex()
+        .min_w_0()
+        .gap_1()
+        .overflow_hidden()
+        .children(
+            labels.iter().take(max).map(|label| {
+                github_label(label.name.clone(), label.color.as_deref(), cx).flex_none()
+            }),
+        )
+        .when(more > 0, |this| {
+            this.child(div().flex_none().child(format!("+{more}")))
+        })
+}
+
+/// How long ago `at`, an ISO 8601 time, was: "5m ago", "3d ago".
+pub(crate) fn ago(at: &str, text: &'static Text) -> Option<String> {
+    let at = at.parse::<Timestamp>().ok()?;
+    Some(match Ago::between(at, Timestamp::now()) {
+        Ago::Now => text.just_now.to_owned(),
+        Ago::Minutes(count) => (text.minutes_ago)(count),
+        Ago::Hours(count) => (text.hours_ago)(count),
+        Ago::Days(count) => (text.days_ago)(count),
+    })
+}
+
+/// A row's frame: a full-width click target with the list's hover and
+/// selection, as upstream's `PULL_REQUEST_ROW_CLASS`.
+pub(crate) fn row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    h_flex()
+        .id(id)
+        .w_full()
+        .items_start()
+        .gap_2()
+        .px_2()
+        .py_1p5()
+        .rounded(theme.radius)
+        .cursor_pointer()
+        .map(|this| {
+            if selected {
+                this.bg(theme.accent)
+            } else {
+                this.hover(|this| this.bg(look::hover_fill(cx)))
+            }
+        })
+}
+
+/// A row's number, in the mono font, muted.
+pub(crate) fn number(text: impl Into<SharedString>, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex_none()
+        .font_family(theme.mono_font_family.clone())
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(text.into())
+}
+
+/// The detail panel's frame: beside the list, half the page, with its own
+/// header holding the item's number, Open on GitHub and Close.
+pub(crate) fn detail_frame(
+    id: &'static str,
+    heading: impl Into<SharedString>,
+    url: String,
+    text: &'static Text,
+    close: impl Fn(&mut Window, &mut App) + 'static,
+    body: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    v_flex()
+        .w(relative(0.5))
+        .min_w(px(360.))
+        .h_full()
+        .flex_none()
+        .border_l_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .child(
+            h_flex()
+                .flex_none()
+                .h(px(40.))
+                .px_3()
+                .gap_1()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(heading.into()),
+                )
+                .child(
+                    look::icon_button(
+                        SharedString::from(format!("{id}-github")),
+                        Icon::empty().path("icons/external-link.svg"),
+                        text.open_on_github,
+                    )
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+                .child(
+                    look::icon_button(
+                        SharedString::from(format!("{id}-close")),
+                        IconName::Close,
+                        text.close_detail,
+                    )
+                    .on_click(move |_, window, cx| close(window, cx)),
+                ),
+        )
+        .child(
+            div()
+                .id(id)
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(v_flex().p_4().gap_4().child(body)),
+        )
+        .into_any_element()
+}
+
+/// A section of the detail panel: a muted heading over its content.
+pub(crate) fn section(title: impl Into<SharedString>, content: impl IntoElement, cx: &App) -> Div {
+    v_flex()
+        .gap_1p5()
+        .child(
+            div()
+                .text_xs()
+                .font_medium()
+                .text_color(cx.theme().muted_foreground)
+                .child(title.into()),
+        )
+        .child(content)
+}
+
+/// A thread the detail links: its title, opening it on a click.
+pub(crate) fn thread_link(thread: &tern_protocol::shell::ThreadShell, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let id = thread.id.clone();
+    h_flex()
+        .id(SharedString::from(format!("listing-thread-{}", thread.id)))
+        .gap_2()
+        .px_2()
+        .py_1()
+        .rounded(theme.radius)
+        .cursor_pointer()
+        .hover(|this| this.bg(look::hover_fill(cx)))
+        .child(
+            Icon::empty()
+                .path("icons/message-circle.svg")
+                .size_3p5()
+                .text_color(theme.muted_foreground),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .child(thread.title.clone()),
+        )
+        .on_click(move |_, window, cx| crate::host::open_thread(id.clone(), window, cx))
+        .into_any_element()
+}
+
+/// Markdown as the detail shows a body or a comment.
+pub(crate) fn markdown(id: impl Into<SharedString>, body: &str, cx: &App) -> AnyElement {
+    let _ = cx;
+    gpui_kit::component::text::TextView::markdown(id.into(), SharedString::from(body.to_owned()))
+        .selectable(true)
+        .into_any_element()
+}
