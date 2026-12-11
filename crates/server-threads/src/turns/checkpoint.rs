@@ -101,13 +101,14 @@ fn target(
             row.get(0)
         })?
         .collect::<rusqlite::Result<_>>()?;
+    let side_chat = thread
+        .get("lineage")
+        .is_some_and(|lineage| lineage["sideChat"] == true);
     let stores = super::stores::for_thread(
         transaction,
         text(&thread, "projectId"),
         thread.get("worktreePath").and_then(Value::as_str),
-        thread
-            .get("lineage")
-            .is_some_and(|lineage| lineage["sideChat"] == true),
+        side_chat,
     )?;
     Ok(Some(CaptureInput {
         scope,
@@ -121,6 +122,7 @@ fn target(
         repository_scopes_with_baseline: with_baseline,
         thread: ThreadRef::from_value(&stores["thread"]),
         stores: ThreadStores::from_value(&stores["stores"]),
+        force_missing: side_chat,
     }))
 }
 
