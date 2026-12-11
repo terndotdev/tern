@@ -277,8 +277,10 @@ pub(crate) fn parse_usage(stdout: &str, checked_at: &str) -> Value {
             windows.push(entry);
         }
     }
+    // An agy that answers `usage --json` supports it; a reading with no bucket to show is a
+    // failed one, which keeps the last good limits instead of hiding them as unsupported.
     if windows.is_empty() {
-        return make_unavailable(checked_at, Unavailable::Unsupported, None);
+        return failed();
     }
     make_usage_limits(checked_at, windows)
 }

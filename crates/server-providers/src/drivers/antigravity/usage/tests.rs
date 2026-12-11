@@ -63,7 +63,14 @@ fn what_agy_answers_without_buckets_reads_as_a_reason() {
         reason(r#"{"command":{"data":"{oops"},"groups":[]}"#),
         "probeFailed"
     );
-    assert_eq!(reason(r#"{"groups":[]}"#), "unsupported");
+    // An agy that answers `usage --json` supports it, even with no bucket to show this time.
+    assert_eq!(reason(r#"{"groups":[]}"#), "probeFailed");
+    assert_eq!(
+        reason(
+            r#"{"groups":[{"name":"Gemini","buckets":[{"id":"a","disabled":true,"remaining_fraction":0.5}]}]}"#
+        ),
+        "probeFailed"
+    );
     assert_eq!(
         classify_failure("Error: unknown command \"usage\"", ""),
         Unavailable::Unsupported
@@ -114,4 +121,17 @@ async fn a_read_runs_on_a_copy_of_the_sign_in_and_refuses_another_account() {
         .filter(|entry| entry.file_name().to_string_lossy().starts_with("usage-"))
         .collect();
     assert!(left.is_empty());
+}
+
+#[test]
+fn a_reading_without_buckets_keeps_the_limits_read_before() {
+    let good = parse_usage(
+        r#"{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini_5h","window":"5 hours","remaining_fraction":0.5}]}]}"#,
+        AT,
+    );
+    let empty = parse_usage(r#"{"groups":[]}"#, "2026-12-11T09:00:00.000Z");
+    assert_eq!(
+        crate::usage_limits::resolve_after_probe(Some(&good), Some(&empty)),
+        Some(good)
+    );
 }
