@@ -168,7 +168,13 @@ async fn a_session_report_covers_the_turn_but_a_manual_read_still_runs() {
     let started = Instant::now();
     let earlier_read = snapshot.usage.lock().await;
     let mut fallback = snapshot.refresh_usage_unless_reported(Some(started));
-    assert!(futures_util::poll!(&mut fallback).is_pending());
+    assert!(
+        std::future::Future::poll(
+            fallback.as_mut(),
+            &mut std::task::Context::from_waker(std::task::Waker::noop()),
+        )
+        .is_pending()
+    );
     snapshot.apply_usage_limits(&Report {
         checked_at: "2026-12-10T00:01:30.000Z".into(),
         windows: vec![
