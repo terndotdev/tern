@@ -1,6 +1,6 @@
-//! Web links in the composer's text: the `http://` and `https://` addresses
-//! typed or pasted into it, drawn as the conversation draws a link, and the
-//! one under the pointer, which ⌘-click (Ctrl-click off macOS) opens. A
+//! Web and thread links typed or pasted into the composer, drawn as the
+//! conversation draws a link. ⌘-click (Ctrl-click off macOS) opens the
+//! link under the pointer. A
 //! plain click or drag still places the caret and selects, as in any text.
 //!
 //! An address ends at whitespace, at a character no address carries
@@ -16,29 +16,38 @@ use gpui_kit::component::input::{TextDecoration, TextareaState};
 use gpui_kit::{Bounds, HighlightStyle, Hsla, Pixels, Point, UnderlineStyle, px};
 use tern_composer::composer_attachments;
 use tern_composer::composer_menu;
+use tern_protocol::thread_links;
 
-/// The web links in `text`, in order: each address's bytes, without the
+/// The links in `text`, in order: each address's bytes, without the
 /// punctuation that closes the sentence or the brackets around it.
 pub fn url_spans(text: &str) -> Vec<Range<usize>> {
     let bytes = text.as_bytes();
     let mut spans = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
-        let Some(scheme) = scheme_len(&bytes[at..]) else {
+        let thread_scheme = thread_links::scheme_len(&bytes[at..]);
+        let Some(scheme) = thread_scheme.or_else(|| web_scheme_len(&bytes[at..])) else {
             at += 1;
             continue;
         };
         // `xhttp://` is a word that happens to hold a scheme, not a link.
         let joined = at > 0 && bytes[at - 1].is_ascii_alphanumeric();
         let host = at + scheme;
-        let mut end = host;
-        while end < bytes.len() && is_url_byte(bytes[end]) {
-            end += 1;
-        }
-        let end = trim_end(bytes, host, end);
-        // A link names a host: `https://` alone, or followed by `.`, is not one.
-        let names_host = end > host && (bytes[host].is_ascii_alphanumeric() || bytes[host] == b'[');
-        if !joined && names_host {
+        let (end, valid) = if thread_scheme.is_some() {
+            let end = thread_end(bytes, at, host);
+            (end, thread_links::parse(&text[at..end]).is_some())
+        } else {
+            let end = host
+                + bytes[host..]
+                    .iter()
+                    .take_while(|&&b| is_url_byte(b))
+                    .count();
+            let end = trim_end(bytes, host, end, b".,:;!?'*_~");
+            // A web link names a host: `https://` alone or followed by `.` is no link.
+            let valid = end > host && (bytes[host].is_ascii_alphanumeric() || bytes[host] == b'[');
+            (end, valid)
+        };
+        if !joined && valid {
             spans.push(at..end);
             at = end;
         } else {
@@ -48,9 +57,9 @@ pub fn url_spans(text: &str) -> Vec<Range<usize>> {
     spans
 }
 
-/// The web links in the composer's `text`, leaving out the file mentions
+/// The links in the composer's `text`, leaving out the file mentions
 /// and attachments, which show as chips and open as chips do.
-pub fn web_links(text: &str) -> Vec<Range<usize>> {
+fn composer_links(text: &str) -> Vec<Range<usize>> {
     let chips: Vec<Range<usize>> = composer_menu::file_mentions(text)
         .into_iter()
         .map(|mention| mention.range)
@@ -70,7 +79,7 @@ pub fn web_links(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// How the composer draws its web links: in the theme's `link` color with
+/// How the composer draws its links: in the theme's `link` color with
 /// the faint underline the conversation gives a link.
 pub fn decorations(text: &str, link: Hsla) -> Vec<TextDecoration> {
     let style = HighlightStyle {
@@ -82,7 +91,7 @@ pub fn decorations(text: &str, link: Hsla) -> Vec<TextDecoration> {
         }),
         ..Default::default()
     };
-    web_links(text)
+    composer_links(text)
         .into_iter()
         .map(|range| TextDecoration::new(range, style))
         .collect()
@@ -115,11 +124,11 @@ pub fn link_at(
         .cloned()
 }
 
-/// The address of the web link under `position` in the composer, as the
+/// The address of the link under `position` in the composer, as the
 /// window places it.
 pub fn link_under(state: &TextareaState, position: Point<Pixels>) -> Option<String> {
     let text = state.value();
-    let links = web_links(&text);
+    let links = composer_links(&text);
     if links.is_empty() {
         return None;
     }
@@ -130,7 +139,7 @@ pub fn link_under(state: &TextareaState, position: Point<Pixels>) -> Option<Stri
 }
 
 /// The length of the `http://` or `https://` that starts `bytes`, in any case.
-fn scheme_len(bytes: &[u8]) -> Option<usize> {
+fn web_scheme_len(bytes: &[u8]) -> Option<usize> {
     ["https://", "http://"].into_iter().find_map(|scheme| {
         bytes
             .get(..scheme.len())
@@ -144,10 +153,37 @@ fn is_url_byte(byte: u8) -> bool {
     byte.is_ascii_graphic() && !b"<>\"`{}|\\^".contains(&byte)
 }
 
+/// An explicit destination can end in punctuation that belongs to its ID.
+/// Otherwise a bare URL ends at sentence punctuation or a closing bracket.
+fn thread_end(bytes: &[u8], start: usize, body: usize) -> usize {
+    let angled = bytes[..start].ends_with(b"<");
+    let mut parens = 0usize;
+    let mut end = body;
+    for &b in &bytes[body..] {
+        if !is_url_byte(b) {
+            break;
+        }
+        if !angled {
+            match b {
+                b'(' => parens += 1,
+                b')' if parens > 0 => parens -= 1,
+                b')' | b']' => break,
+                _ => {}
+            }
+        }
+        end += 1;
+    }
+    if angled || bytes[..start].ends_with(b"](") {
+        end
+    } else {
+        trim_end(bytes, body, end, b".,;!?'*~")
+    }
+}
+
 /// Where the address in `bytes[host..end]` really ends: before the
 /// punctuation that closes a sentence, and before a closing bracket with no
 /// opening one inside the address, as in `(see https://example.com)`.
-fn trim_end(bytes: &[u8], host: usize, mut end: usize) -> usize {
+fn trim_end(bytes: &[u8], host: usize, mut end: usize, punctuation: &[u8]) -> usize {
     while end > host {
         let last = bytes[end - 1];
         let unopened = |open, close| {
@@ -155,7 +191,7 @@ fn trim_end(bytes: &[u8], host: usize, mut end: usize) -> usize {
             let count = |byte| span.iter().filter(|&&b| b == byte).count();
             last == close && count(open) < count(close)
         };
-        if b".,:;!?'*_~".contains(&last) || unopened(b'(', b')') || unopened(b'[', b']') {
+        if punctuation.contains(&last) || unopened(b'(', b')') || unopened(b'[', b']') {
             end -= 1;
         } else {
             break;
@@ -182,6 +218,28 @@ mod tests {
         assert_eq!(
             links("see https://example.com/a?b=1#c and HTTP://Example.org"),
             ["https://example.com/a?b=1#c", "HTTP://Example.org"]
+        );
+    }
+
+    #[test]
+    fn finds_bare_and_markdown_thread_links_in_both_schemes() {
+        let text = "See [Build \\[UI\\]](tern-thread://v2/lab/mcp:thread.)다음 +                    or T3-THREAD://v1/mcp%3Athread%20two, +                    then [legacy](<t3-thread://v1/mcp:x(y)>) +                    or tern-thread://v1/mcp:thread_한글";
+        assert_eq!(
+            links(text),
+            [
+                "tern-thread://v2/lab/mcp:thread.",
+                "T3-THREAD://v1/mcp%3Athread%20two",
+                "t3-thread://v1/mcp:x(y)",
+                "tern-thread://v1/mcp:thread_"
+            ]
+        );
+    }
+
+    #[test]
+    fn leaves_malformed_thread_links_as_text() {
+        assert!(
+            links("xtern-thread://v1/a t3-thread://v2//a tern-thread://v1/%ZZ tern-thread://v3/a")
+                .is_empty()
         );
     }
 
@@ -263,7 +321,7 @@ mod tests {
             "{mention} and ![shot.png](t3-context://v1/image/image_1) at https://example.com"
         );
         assert_eq!(
-            web_links(&text)
+            composer_links(&text)
                 .into_iter()
                 .map(|range| &text[range])
                 .collect::<Vec<_>>(),
@@ -289,7 +347,7 @@ mod tests {
     #[test]
     fn hit_testing_finds_the_link_under_the_pointer() {
         let text = "go https://a.example now\nand https://b.example";
-        let links = web_links(text);
+        let links = composer_links(text);
         let at = |x: f32, y: f32| {
             link_at(text, &links, point(px(x), px(y)), grid(text)).map(|range| &text[range])
         };
@@ -307,7 +365,7 @@ mod tests {
     #[test]
     fn hit_testing_skips_what_is_not_laid_out() {
         let text = "https://example.com";
-        let links = web_links(text);
+        let links = composer_links(text);
         let position = point(px(5.), px(5.));
         assert_eq!(link_at(text, &links, position, |_| None), None);
         // A character that wraps reports an inverted box.
@@ -323,7 +381,7 @@ mod tests {
     #[test]
     fn hit_testing_counts_bytes_after_korean_text() {
         let text = "한글 https://example.com";
-        let links = web_links(text);
+        let links = composer_links(text);
         assert_eq!(links, vec![7..26]);
         // `한글 ` is three characters, so the link starts at x = 30.
         let hit = link_at(text, &links, point(px(31.), px(5.)), grid(text));

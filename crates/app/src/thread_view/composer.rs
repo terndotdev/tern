@@ -325,7 +325,7 @@ impl ThreadView {
             .rounded(ButtonRounded::Size(px(16.)))
     }
 
-    /// Over the composer's text, the hand the pointer shows on a web link
+    /// Over the composer's text, the hand the pointer shows on a link
     /// while ⌘ is held. It lets every press through to the text.
     fn render_link_pointer(&self) -> impl IntoElement {
         let composer = self.composer.clone();
@@ -535,7 +535,7 @@ impl ThreadView {
                     .relative()
                     .ml(px(-4.5))
                     .pt_1()
-                    // ⌘-click opens a web link in the text, before the
+                    // ⌘-click opens a link in the text, before the
                     // text places the caret; any other click edits.
                     .capture_any_mouse_down({
                         let composer = self.composer.clone();

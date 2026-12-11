@@ -131,6 +131,7 @@ pub struct Strings {
     pub remove_ellipsis: &'static str,
     /// The Copy submenu of a thread's menu, and what it copies.
     pub copy_title: &'static str,
+    pub copy_thread_link: &'static str,
     pub copy_thread_id: &'static str,
     pub copy_session_id: &'static str,
     pub copy_folder_path: &'static str,
@@ -397,6 +398,7 @@ pub static EN: Strings = Strings {
     delete_ellipsis: "Delete…",
     remove_ellipsis: "Remove…",
     copy_title: "Title",
+    copy_thread_link: "Thread Link",
     copy_thread_id: "Thread ID",
     copy_session_id: "Provider Session ID",
     copy_folder_path: "Folder Path",
@@ -667,6 +669,7 @@ pub static KO: Strings = Strings {
     delete_ellipsis: "삭제…",
     remove_ellipsis: "제거…",
     copy_title: "제목",
+    copy_thread_link: "스레드 링크",
     copy_thread_id: "스레드 ID",
     copy_session_id: "에이전트 세션 ID",
     copy_folder_path: "폴더 경로",

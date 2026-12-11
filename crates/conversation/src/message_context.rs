@@ -182,6 +182,11 @@ fn fenced_code(text: &str) -> Vec<Range<usize>> {
 pub enum Part<'a> {
     Text(String),
     Chip(Chip<'a>),
+    /// A Markdown link that opens a thread via the workspace.
+    ThreadLink {
+        href: String,
+        label: String,
+    },
 }
 
 /// A chip in a user message's text.
@@ -220,7 +225,8 @@ impl Chip<'_> {
 /// A link becomes a chip only when the message's `records` name it with its
 /// own kind and, for an image or a file, the message carries the attachment
 /// its record names, as upstream's handlers check. Any other link shows as
-/// its label. Words next to each other form one part.
+/// its label. Markdown thread links pass through as links. Words next to
+/// each other form one part.
 pub fn parts<'a>(
     text: &'a str,
     records: &'a [ContextRecord],
@@ -229,10 +235,30 @@ pub fn parts<'a>(
     let mut parts = Vec::new();
     let mut words = String::new();
     let mut last = 0;
-    for reference in references(text) {
+    let mut thread_links = crate::markdown::thread_links(text).into_iter().peekable();
+    let references = references(text);
+    for reference in references.iter().map(Some).chain([None]) {
+        let until = reference.map_or(text.len(), |r| r.range.start);
+        while let Some(link) = thread_links.next_if(|link| link.range.start <= until) {
+            if link.range.start < last {
+                continue;
+            }
+            words.push_str(&text[last..link.range.start]);
+            if !words.is_empty() {
+                parts.push(Part::Text(std::mem::take(&mut words)));
+            }
+            last = link.range.end;
+            parts.push(Part::ThreadLink {
+                href: link.href,
+                label: link.label,
+            });
+        }
+        let Some(reference) = reference.filter(|r| r.range.start >= last) else {
+            continue;
+        };
         words.push_str(&text[last..reference.range.start]);
         last = reference.range.end;
-        match chip(&reference, records, attachments) {
+        match chip(reference, records, attachments) {
             Some(chip) => {
                 if !words.is_empty() {
                     parts.push(Part::Text(std::mem::take(&mut words)));
@@ -312,9 +338,23 @@ fn context_id(record: &ContextRecord) -> &str {
     }
 }
 
-/// Whether any part of `parts` is a chip.
-pub fn has_chips(parts: &[Part<'_>]) -> bool {
-    parts.iter().any(|part| matches!(part, Part::Chip(_)))
+/// Whether the message has any inline elements.
+pub fn has_inline_elements(parts: &[Part<'_>]) -> bool {
+    parts.iter().any(|part| !matches!(part, Part::Text(_)))
+}
+
+/// Serializes a validated thread href as an angle-bracket Markdown
+/// destination, retaining the href the link menu copies.
+pub fn thread_markdown(href: &str, label: &str) -> String {
+    let href = href
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\\', "&#92;")
+        .replace('\r', "&#13;")
+        .replace('\n', "&#10;");
+    let label = label.replace(['\r', '\n'], " ");
+    format!("[{}](<{href}>)", escape(&label, false))
 }
 
 /// `text` as Markdown that shows it as typed: its ASCII punctuation
@@ -372,6 +412,49 @@ fn middle_truncate(name: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tern_protocol::thread_links::{self, ThreadLink};
+
+    #[test]
+    fn a_copied_thread_link_keeps_its_literal_title_and_original_href() {
+        let href = "tern-thread://v2/lab/mcp:thread%20name";
+        let title = r"Build [UI] \ *plan* _v2_ &amp; `diff` <x>";
+        let link = thread_links::parse(href).unwrap();
+        let text = format!("Open {} after **planning**.", link.markdown(title));
+        assert_eq!(
+            parts(&text, &[], &[]),
+            [
+                Part::Text("Open ".into()),
+                Part::ThreadLink {
+                    href: href.into(),
+                    label: title.into()
+                },
+                Part::Text(" after **planning**.".into()),
+            ]
+        );
+        let legacy = "t3-thread://v1/mcp:thread?key=1&flag=on";
+        let text = thread_markdown(legacy, title);
+        assert_eq!(
+            parts(&text, &[], &[]),
+            [Part::ThreadLink {
+                href: legacy.into(),
+                label: title.into()
+            }]
+        );
+        assert_eq!(
+            thread_links::parse(legacy),
+            Some(ThreadLink {
+                environment: None,
+                thread: ThreadId("mcp:thread".into())
+            })
+        );
+    }
+
+    #[test]
+    fn only_link_markup_outside_code_becomes_a_thread_link() {
+        let text = "`[code](tern-thread://v1/mcp:thread)` [web](https://example.test) \
+                    ![image](tern-thread://v1/mcp:thread) [bad](t3-thread://v3/mcp:thread)";
+        assert_eq!(parts(text, &[], &[]), [Part::Text(text.into())]);
+    }
 
     fn image(context_id: &str, attachment: &str, name: &str) -> ContextRecord {
         ContextRecord::Image {
@@ -448,7 +531,7 @@ mod tests {
             shown,
             [Part::Text("see shot.png, notes.md and term 1-4".into())]
         );
-        assert!(!has_chips(&shown));
+        assert!(!has_inline_elements(&shown));
     }
 
     #[test]
@@ -518,7 +601,7 @@ mod tests {
         }
         // A fence left open does not hide the chip.
         let text = "```\n![a.png](t3-context://v1/image/image_1)";
-        assert!(has_chips(&parts(text, &records, &attachments)));
+        assert!(has_inline_elements(&parts(text, &records, &attachments)));
     }
 
     #[test]

@@ -25,7 +25,6 @@ pub mod own_tools;
 pub mod questions;
 pub mod rewind;
 mod thread;
-pub mod thread_links;
 pub mod timeline;
 pub mod tool_output;
 pub mod user_message;
