@@ -132,6 +132,8 @@ use menus::FileAction;
 pub const CONTEXT: &str = "Workspace";
 pub use archive_page::CONTEXT as ARCHIVE_CONTEXT;
 pub use file_saves::{close_when_saved, finish_file_saves, quit_when_saved};
+pub use mcp_sign_in::McpSignIns;
+pub(crate) use mcp_sign_in::{mcp_sign_in_request, sign_in_from_settings};
 pub use providers::install_providers;
 pub use scheduled::{install_scheduled, open_thread, thread_title};
 pub use tern_connections_view::front::finish_fronts;

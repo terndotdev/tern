@@ -18,7 +18,7 @@ use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::{self, Drafts};
 use tern_composer::relocate;
 use tern_composer_view::text as composer_text;
-use tern_conversation::mcp::{NoticeState, Notices};
+use tern_conversation::mcp::{NoticeState, Notices, sign_in_requests};
 use tern_conversation::questions::{self, Draft};
 use tern_conversation::timeline::{Detail, Tone, Work, WorkStatus};
 use tern_conversation::user_message::{self, Attribution, Fold, SteerMark};
@@ -39,6 +39,7 @@ use tern_protocol::thread::{
 
 use crate::l10n;
 use crate::prefs::{self, ChatWidth, Prefs, TextSize};
+use crate::workspace::McpSignIns;
 use tern_conversation_view::text::{self as conversation_text, t};
 use tern_ui::look::{self, Lucide, Spinner};
 use tern_ui::scroller::{Scroller, ScrollerState};
@@ -461,8 +462,8 @@ pub struct ThreadView {
     command_catalog: Option<CatalogSource>,
     /// The `@` and `/` menu over the composer.
     mention_menu: composer_menu::MenuState,
-    /// The sign-ins of the MCP notices, so each says where its sign-in is.
-    mcp_notices: Notices,
+    /// Redraws the MCP notices when a sign-in moves on.
+    _mcp_sign_ins: Subscription,
     /// The image viewer open over the window, with the focus to give back
     /// when it closes.
     viewer: Option<(
@@ -671,6 +672,11 @@ impl ThreadView {
                 cx.notify();
             }
         });
+        // Each notice says where its sign-in is, wherever it was started.
+        let mcp_sign_ins = cx.observe_global::<McpSignIns>(|this: &mut Self, cx| {
+            this.set_rows(cx);
+            cx.notify();
+        });
         Self {
             open: None,
             side_pane: false,
@@ -735,7 +741,7 @@ impl ThreadView {
             composer_controls: None,
             command_catalog: None,
             mention_menu: composer_menu::MenuState::default(),
-            mcp_notices: Notices::default(),
+            _mcp_sign_ins: mcp_sign_ins,
             viewer: None,
             find: None,
             menu: None,
