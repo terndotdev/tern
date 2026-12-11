@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
+use tern_server_provider::failure::terminal_failure;
 
 use super::{Answer, Threads, control, read_receipt, thread};
 use crate::turns::intake::Limit;
@@ -202,8 +203,14 @@ fn wait_outcome(
         && status == "completed"
         && run.contains_key("outputSchema")
         && !run.contains_key("output");
+    let mut result = run.clone();
+    if status == "failed" && !run.contains_key("failure") {
+        // Runs saved before this field was written may still have a diagnostic in their timeline.
+        let failure = control::root_failure(transaction, run)?.map_or(Value::Null, Value::Object);
+        result.insert("failure".into(), terminal_failure(&failure).into_owned());
+    }
     Ok(Ok(Outcome {
-        run: run.clone(),
+        run: result,
         settled: is_terminal(status) && !pending && !owes_output,
     }))
 }

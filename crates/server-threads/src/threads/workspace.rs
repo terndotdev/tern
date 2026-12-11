@@ -24,6 +24,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
+use tern_server_provider::failure::terminal_failure;
 use tern_server_terminals::scripts::{RunScriptInput, ScriptTrigger};
 use tern_server_text_generation::{Error as GenerationError, Operation};
 pub use tern_server_vcs::worktrees::is_temporary_branch;
@@ -331,6 +332,13 @@ fn fail(
              FROM orchestration_v2_projection_turn_items WHERE thread_id = ?1",
         )?
         .query_row([thread_id], |row| row.get(0))?;
+    let failure = terminal_failure(&json!({
+        "class": "validation_error",
+        "message": message,
+        "code": "workspace_preparation_failed",
+        "retryable": false,
+    }))
+    .into_owned();
     let error = schemas::ordered(&[
         (
             "id",
@@ -356,16 +364,10 @@ fn fail(
         ("completedAt", json!(now)),
         ("updatedAt", json!(now)),
         ("type", json!("error")),
-        (
-            "failure",
-            json!({
-                "class": "validation_error",
-                "message": message,
-                "code": "workspace_preparation_failed",
-                "retryable": false,
-            }),
-        ),
+        ("failure", failure.clone()),
     ]);
+    let mut run = failed(state.run.clone());
+    run.insert("failure".into(), failure);
     let event = |kind, payload| run_event(&state, thread_id, kind, &now, payload);
     Ok(Ok(Plan {
         events: vec![
@@ -373,7 +375,7 @@ fn fail(
             event("node.updated", failed(state.node.clone())),
             event("turn-item.updated", item),
             event("turn-item.updated", error),
-            event("run.updated", failed(state.run.clone())),
+            event("run.updated", run),
         ],
         ..Plan::default()
     }))

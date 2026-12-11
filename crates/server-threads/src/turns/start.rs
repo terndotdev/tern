@@ -18,6 +18,9 @@ use super::schemas::{self, PROVIDER_THREAD};
 use super::write::{self, Domain, Writer};
 use super::{Session, Turns};
 use crate::threads::thread::{self, iso};
+use tern_server_provider::failure::{
+    ProviderFailureInput, make_provider_failure, terminal_failure,
+};
 use tern_server_provider::{AdapterError, Operation};
 use tern_server_wire::schema::js_trim;
 
@@ -1386,7 +1389,7 @@ impl Turns {
                         item.push((key, value.clone()));
                     }
                 }
-                let item = schemas::ordered(&item);
+                let mut item = schemas::ordered(&item);
                 let settled = |mut payload: Map<String, Value>| {
                     payload.insert("status".into(), json!(settle.status));
                     if settle.started {
@@ -1410,9 +1413,26 @@ impl Turns {
                     payload,
                     ..Domain::default()
                 };
+                let mut run = settled(context.run.clone());
+                if settle.status == "failed" {
+                    let failure = if item.get("type").and_then(Value::as_str) == Some("compaction")
+                    {
+                        make_provider_failure(&ProviderFailureInput {
+                            class: Some("validation_error"),
+                            message: item.get("summary").and_then(Value::as_str),
+                            ..ProviderFailureInput::default()
+                        })
+                    } else {
+                        let failure = terminal_failure(item.get("failure").unwrap_or(&Value::Null))
+                            .into_owned();
+                        item.insert("failure".into(), failure.clone());
+                        failure
+                    };
+                    run.insert("failure".into(), failure);
+                }
                 let mut events = vec![
                     event("turn-item.updated", item),
-                    event("run.updated", settled(context.run.clone())),
+                    event("run.updated", run),
                     event("run-attempt.updated", settled(context.attempt.clone())),
                     event("node.updated", settled(context.root_node.clone())),
                 ];
@@ -1445,7 +1465,11 @@ impl Turns {
 /// `makeProviderFailure` for a turn that did not start, from a failure the adapter did not
 /// describe.
 fn failure(message: &str) -> Value {
-    json!({ "class": "provider_error", "message": message, "code": null, "retryable": null })
+    make_provider_failure(&ProviderFailureInput {
+        class: Some("provider_error"),
+        message: Some(message),
+        ..ProviderFailureInput::default()
+    })
 }
 
 /// An adapter's failure as the turn reports it: upstream's message first, then the causes and

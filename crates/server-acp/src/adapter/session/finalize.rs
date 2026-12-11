@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value, json};
 use tern_server_provider::event::{ProviderEvent, SelectionChange, TurnTerminal};
-use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
+use tern_server_provider::failure::terminal_failure;
 use tern_server_provider::ids;
 
 use super::state::{ActiveTurn, State};
@@ -351,12 +351,7 @@ impl Session {
         let failure_item_ordinal = failed
             .then(|| turn.item_ordinal(&format!("terminal-failure:{}", turn.provider_turn_id)));
         let failure = failed.then(|| {
-            let failure = failure.unwrap_or_else(|| {
-                make_provider_failure(&ProviderFailureInput {
-                    class: Some("provider_error"),
-                    ..ProviderFailureInput::default()
-                })
-            });
+            let failure = terminal_failure(failure.as_ref().unwrap_or(&Value::Null));
             schema::failure(&failure)
                 .as_object()
                 .cloned()

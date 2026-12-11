@@ -16,10 +16,12 @@ mod redact;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Map, Value};
+use tern_server_wire::{MISSING_TURN_FAILURE_MESSAGE, unknown_turn_failure};
 
 /// `DateTime.make(text)` and `DateTime.formatIso`, for other dates upstream reads as it reads a
 /// reset time.
@@ -152,6 +154,52 @@ pub fn make_provider_failure(input: &ProviderFailureInput<'_>) -> Value {
         failure.insert("verificationUrl".to_owned(), url.into());
     }
     Value::Object(failure)
+}
+
+/// Give a failed turn the standard failure shape even when its adapter omitted the details.
+pub fn terminal_failure(failure: &Value) -> Cow<'_, Value> {
+    let Some(fields) = failure.as_object() else {
+        return Cow::Owned(unknown_turn_failure());
+    };
+    let class = failure["class"].as_str().filter(|class| {
+        matches!(
+            *class,
+            "usage_limit"
+                | "provider_error"
+                | "transport_error"
+                | "permission_error"
+                | "validation_error"
+                | "unknown"
+        )
+    });
+    let message = failure["message"]
+        .as_str()
+        .filter(|message| !crate::js::js_trim(message).is_empty());
+    let code = failure.get("code");
+    let retryable = failure.get("retryable");
+    if class.is_some()
+        && message.is_some()
+        && code.is_some_and(|code| code.is_null() || code.is_string())
+        && retryable.is_some_and(|retry| retry.is_null() || retry.is_boolean())
+        && fields.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "class" | "message" | "code" | "retryable" | "resetAt" | "verificationUrl"
+            )
+        })
+    {
+        return Cow::Borrowed(failure);
+    }
+    // With no message, only keep the known class and typed retry/limit data. An arbitrary code,
+    // URL or other provider field is not a substitute for a diagnostic.
+    Cow::Owned(make_provider_failure(&ProviderFailureInput {
+        class,
+        message: message.or(Some(MISSING_TURN_FAILURE_MESSAGE)),
+        code: message.and_then(|_| code.and_then(Value::as_str)),
+        retryable: retryable.and_then(Value::as_bool),
+        reset_at: failure["resetAt"].as_str(),
+        ..ProviderFailureInput::default()
+    }))
 }
 
 /// The fields of a turn's failure row both item makers share.

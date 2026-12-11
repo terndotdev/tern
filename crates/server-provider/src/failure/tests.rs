@@ -14,6 +14,29 @@ fn message_of(cause: Value) -> String {
 }
 
 #[test]
+fn terminal_failure_keeps_limit_metadata_when_the_message_is_blank() {
+    let partial = json!({
+        "class": "usage_limit",
+        "message": "\u{feff} ",
+        "code": "untrusted-provider-detail",
+        "retryable": true,
+        "resetAt": "2099-01-01T00:00:00Z",
+        "verificationUrl": "https://accounts.google.com/signin/continue?token=synthetic",
+        "stderr": "untrusted provider output",
+    });
+    assert_eq!(
+        terminal_failure(&partial).into_owned(),
+        json!({
+            "class": "usage_limit",
+            "message": MISSING_TURN_FAILURE_MESSAGE,
+            "code": null,
+            "retryable": true,
+            "resetAt": "2099-01-01T00:00:00.000Z",
+        }),
+    );
+}
+
+#[test]
 fn redacts_credentials_and_url_secrets_from_provider_failures() {
     let failure = make_provider_failure(&ProviderFailureInput {
         message: Some(

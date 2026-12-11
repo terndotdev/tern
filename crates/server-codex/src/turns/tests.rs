@@ -126,13 +126,22 @@ fn snapshots_reuse_the_plan_and_a_turn_settles_once() {
 
 #[test]
 fn a_failed_turn_preserves_the_native_error_message() {
-    for (error, expected) in [
+    for (error, class, message) in [
         (
             json!({"message": "The requested model is unavailable."}),
+            "provider_error",
             "The requested model is unavailable.",
         ),
-        (Value::Null, "Codex turn failed."),
-        (json!({"message": "  "}), "Codex turn failed."),
+        (
+            Value::Null,
+            "unknown",
+            "The turn failed without an error message.",
+        ),
+        (
+            json!({"message": "  "}),
+            "unknown",
+            "The turn failed without an error message.",
+        ),
     ] {
         let events = event(
             &mut turn(),
@@ -140,7 +149,8 @@ fn a_failed_turn_preserves_the_native_error_message() {
             json!({"turn": {"id": "native-turn", "status": "failed", "error": error}}),
         );
         assert_eq!(events[1]["type"], "turn.terminal");
-        assert_eq!(events[1]["failure"]["message"], expected);
+        assert_eq!(events[1]["failure"]["class"], class);
+        assert_eq!(events[1]["failure"]["message"], message);
     }
 }
 
