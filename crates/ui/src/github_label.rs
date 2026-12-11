@@ -121,6 +121,8 @@ pub fn github_label(name: impl Into<SharedString>, color: Option<&str>, cx: &App
             border: theme.border,
         });
     div()
+        .flex()
+        .items_center()
         .flex_none()
         .min_w_0()
         .max_w(px(MAX_WIDTH))
@@ -130,10 +132,17 @@ pub fn github_label(name: impl Into<SharedString>, color: Option<&str>, cx: &App
         .border_1()
         .border_color(colors.border)
         .bg(colors.background)
-        .text_size(px(10.))
-        .line_height(px(HEIGHT - 2.))
-        .font_medium()
-        .text_color(colors.foreground)
-        .truncate()
-        .child(name.into())
+        .child(
+            div()
+                .min_w_0()
+                // The ink sits low in GPUI's centered line box at this size.
+                .relative()
+                .top(px(-1.))
+                .text_size(px(10.))
+                .line_height(px(HEIGHT - 2.))
+                .font_medium()
+                .text_color(colors.foreground)
+                .truncate()
+                .child(name.into()),
+        )
 }
