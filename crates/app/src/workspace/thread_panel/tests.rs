@@ -6,7 +6,8 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, TestAppContext, Window,
 };
 
-use super::PanelHover;
+use super::{PanelHover, heading_summary};
+use crate::thread_sections::Section;
 
 struct Inputs {
     hover: PanelHover,
@@ -65,4 +66,26 @@ fn only_an_input_inside_the_panel_guards_dismissal(cx: &mut TestAppContext) {
             );
         });
     }
+}
+
+#[test]
+fn the_usage_limits_heading_shows_no_usage() {
+    for folded in [true, false] {
+        assert_eq!(
+            heading_summary(Section::Limits, Some("Claude 42%".into()), folded),
+            None
+        );
+        assert_eq!(
+            heading_summary(Section::Git, Some("main".into()), folded),
+            Some("main".into())
+        );
+    }
+    assert_eq!(
+        heading_summary(Section::Workspace, Some("This Mac".into()), true),
+        Some("This Mac".into())
+    );
+    assert_eq!(
+        heading_summary(Section::Workspace, Some("This Mac".into()), false),
+        None
+    );
 }

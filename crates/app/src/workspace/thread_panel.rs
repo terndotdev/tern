@@ -22,6 +22,17 @@ mod context;
 mod tests;
 pub(super) use agents::PreviousAgents;
 
+/// The summary a section's heading shows: none for the usage limits, whose
+/// rows show every agent's windows, and the work space's only while folded,
+/// as its rows say the same.
+fn heading_summary(section: Section, summary: Option<String>, folded: bool) -> Option<String> {
+    summary.filter(|summary| {
+        !summary.is_empty()
+            && section != Section::Limits
+            && (folded || section != Section::Workspace)
+    })
+}
+
 /// How wide the card is, a little wider than upstream's 280px.
 pub(super) const CARD_WIDTH: f32 = 300.;
 /// The room around the pinned card, upstream's `THREAD_DETAILS_CARD_GAP`.
@@ -432,7 +443,7 @@ impl Workspace {
                         return Some((section, summary, body));
                     }
                     Section::Tasks => self.render_tasks_section(cx)?,
-                    Section::Limits => self.render_limits(cx)?,
+                    Section::Limits => (self.render_limits(cx)?, String::new()),
                     Section::Context => self.render_context_section(cx)?,
                 };
                 Some((section, Some(summary), body))
@@ -481,9 +492,7 @@ impl Workspace {
                     .child(section_title(section, cx)),
             )
             .when_some(
-                summary.filter(|summary| {
-                    !summary.is_empty() && (folded || section != Section::Workspace)
-                }),
+                heading_summary(section, summary, folded),
                 |heading, summary| {
                     heading.child(
                         div()

@@ -11,7 +11,6 @@ use gpui_kit::component::menu::ContextMenuExt as _;
 use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::{ResetOutcome, UsageLimits, UsageWindow};
 use tern_providers::usage_limits::{self, LimitsState};
-use tern_providers_interface::provider_status::instance_of;
 
 use super::*;
 use tern_providers_view::usage::{provider_icon, window_row};
@@ -62,10 +61,10 @@ impl Render for DraggedProvider {
 impl Workspace {
     /// The limits section: every agent that reports limits and that the
     /// user did not hide, each with its mark and name and a line per window.
-    /// The heading shows the selected agent's session usage. Right-clicking
-    /// reads the limits again, opens an agent's usage page, redeems a reset
-    /// credit and chooses which agents show.
-    pub(super) fn render_limits(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
+    /// The heading carries no usage, as the rows show every window.
+    /// Right-clicking reads the limits again, opens an agent's usage page,
+    /// redeems a reset credit and chooses which agents show.
+    pub(super) fn render_limits(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let server = self.servers.active_key()?;
         let config = self.servers.active()?.config.as_ref()?;
         let choices = prefs::get(cx).usage_providers;
@@ -77,19 +76,6 @@ impl Workspace {
             .iter()
             .filter(|item| choices.is_visible(item))
             .collect();
-        let mut summary = String::new();
-        if let Some(selection) = self.composer_selection()
-            && let Some(instance) = instance_of(&selection)
-            && let Some(own) = shown
-                .iter()
-                .find(|item| item.instance_id == instance || is_debug_stand_in(item, instance))
-        {
-            let model = selection.0.get("model").and_then(|model| model.as_str());
-            if let Some(window) = usage_limits::session_window(own, model) {
-                let percent = usage_limits::percent(window.used_percent);
-                summary = format!("{} {percent}%", own.name);
-            }
-        }
         let workspace = cx.weak_entity();
         let body = if shown.is_empty() {
             note(t(cx).limits_all_hidden.into(), cx)
@@ -122,7 +108,7 @@ impl Workspace {
             )
             .context_menu(move |menu_, window, cx| limits_menu(menu_, &menu, window, cx))
             .into_any_element();
-        Some((body, summary))
+        Some(body)
     }
 
     fn open_usage_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -274,13 +260,6 @@ impl Workspace {
                 }
             }))
             .into_any_element()
-    }
-
-    /// The provider and model the composer sends to.
-    fn composer_selection(&self) -> Option<ModelSelection> {
-        let target = self.settings_target()?;
-        let (selection, _, _) = self.current_settings(&target)?;
-        Some(selection)
     }
 
     /// Whether a provider's limits were checked under a minute ago, while
@@ -898,16 +877,6 @@ pub(super) fn watch_google_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
             }
         }
     })
-}
-
-/// Whether `item` holds the made-up limits `add_debug_limits` put in the
-/// place of the provider `instance`, under an id of their own.
-fn is_debug_stand_in(item: &usage_limits::ProviderLimits<'_>, instance: &str) -> bool {
-    cfg!(debug_assertions)
-        && item
-            .instance_id
-            .strip_prefix("debug-")
-            .is_some_and(|stood_in| stood_in == instance)
 }
 
 /// For a debug build run with `TERN_DEBUG_USAGE_LIMITS` set: providers with
