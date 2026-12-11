@@ -5,11 +5,12 @@
 //! context and then started. Each step's answer, every table, and the prompts the agent received
 //! are compared.
 //!
-//! The agent is `fixtures/fake-claude-agent-acp.mjs`, which logs each prompt in its home. The
-//! queued message waits behind a turn held open (HOLD-SUBAGENT) until the thread is stopped.
-//! Where a session's status (`provider-session.updated`) lands among Stop's events depends on
-//! timing, in upstream as in own mode (`own_subagents`), so the event log is compared with those
-//! events numbered apart.
+//! The agent is `fixtures/fake-acp-agent.mjs` on ACP v1, under a command name upstream gives no
+//! flavor, so own mode runs it on its Rust ACP adapter; it logs each prompt it receives. The
+//! queued message waits behind a turn held open (HOLD) until the thread is stopped. Where a
+//! session's status (`provider-session.updated`) lands among Stop's events depends on timing, in
+//! upstream as in own mode (`own_subagents`), so the event log is compared with those events
+//! numbered apart.
 //!
 //! ```sh
 //! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> \
@@ -38,7 +39,7 @@ const UPLOAD_URL: &str = "attachments.createUploadUrl";
 const INSTANCE: &str = "claudeFake";
 const AGENT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/fake-claude-agent-acp.mjs"
+    "/tests/fixtures/fake-acp-agent.mjs"
 );
 const PROJECTS: &[&str] = &["ctx", "launch", "queue"];
 
@@ -52,8 +53,8 @@ struct Server {
     port: u16,
     base: PathBuf,
     db: PathBuf,
-    /// Where its agent logs what it received.
-    agent_home: PathBuf,
+    /// Where its agent logs the prompts it received.
+    agent_log: PathBuf,
 }
 
 fn query(db: &Path, sql: &str) -> i64 {
@@ -391,7 +392,7 @@ async fn script(server: &Server) -> Vec<(String, Value)> {
         message(
             "t-queue",
             "queue-1",
-            "Survey HOLD-SUBAGENT",
+            "Survey HOLD",
             json!([]),
             json!({ "version": 1, "records": [] }),
         ),
@@ -399,9 +400,9 @@ async fn script(server: &Server) -> Vec<(String, Value)> {
     .await;
     until(
         &server.db,
-        "a running subagent",
-        "SELECT COUNT(*) FROM orchestration_v2_projection_turn_items \
-         WHERE thread_id = 't-queue' AND type = 'subagent' AND status = 'running'",
+        "the held turn running",
+        "SELECT COUNT(*) FROM orchestration_v2_projection_provider_turns \
+         WHERE thread_id = 't-queue' AND status = 'running'",
     )
     .await;
     // The held turn's frames end before the queue changes, so the events land in one order.
@@ -465,56 +466,30 @@ async fn script(server: &Server) -> Vec<(String, Value)> {
     run.steps
 }
 
-/// The prompts the fake agent received, in the order it received them per log: each prompt's
-/// blocks with an image's bytes reduced to their length.
-fn prompts(home: &Path) -> Vec<Value> {
-    let mut logs: Vec<PathBuf> = std::fs::read_dir(home)
-        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
-        .unwrap_or_default();
-    logs.retain(|path| {
-        path.file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("fake-claude-agent-acp-"))
-    });
-    let mut found = Vec::new();
-    for log in logs {
-        for line in std::fs::read_to_string(&log).unwrap().lines() {
-            let Some(frame) = line.strip_prefix("< ") else {
-                continue;
-            };
-            let Ok(frame) = serde_json::from_str::<Value>(frame) else {
-                continue;
-            };
-            if frame["method"] != "session/prompt" {
-                continue;
-            }
-            let blocks: Vec<Value> = frame["params"]["prompt"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|block| {
-                    let mut block = block.clone();
-                    if let Some(data) = block.get("data").and_then(Value::as_str) {
-                        block["data"] = json!(format!("<{} chars>", data.len()));
-                    }
-                    block
-                })
-                .collect();
-            found.push(json!({ "session": frame["params"]["sessionId"], "prompt": blocks }));
-        }
-    }
+/// The prompts the fake agent logged in `log`: each prompt's session and blocks, with an
+/// image's bytes reduced to their length, sorted.
+fn prompts(log: &Path) -> Vec<Value> {
+    let mut found: Vec<Value> = std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|record| record["event"] == "prompt")
+        .map(|record| json!({ "session": record["session"], "prompt": record["prompt"] }))
+        .collect();
     found.sort_by_key(Value::to_string);
     found
 }
 
-/// The fake agent's command, named as Claude Agent's ACP server is.
-fn agent_command(scratch: &Path, node: &Path) -> PathBuf {
-    let bin = scratch.join("agent-bin");
+/// The fake agent's command for one side, which logs its prompts into `log`.
+fn agent_command(scratch: &Path, node: &Path, side: &str, log: &Path) -> PathBuf {
+    let bin = scratch.join(format!("agent-bin-{side}"));
     std::fs::create_dir_all(&bin).unwrap();
-    let command = bin.join("claude-agent-acp");
+    let command = bin.join("fake-acp-agent");
     std::fs::write(
         &command,
         format!(
-            "#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
+            "#!/bin/sh\nFAKE_ACP_LOG='{}' exec '{}' '{}' \"$@\"\n",
+            log.display(),
             node.display(),
             Path::new(AGENT).display()
         ),
@@ -549,13 +524,17 @@ async fn servers(
 ) -> (Upstream, Server, Arc<Own>, Server) {
     let userdata = scratch.join("upstream/userdata");
     std::fs::create_dir_all(&userdata).unwrap();
+    let upstream_log = scratch.join("prompts-upstream.jsonl");
+    let own_log = scratch.join("prompts-own.jsonl");
+    let upstream_command = agent_command(scratch, node, "upstream", &upstream_log);
+    let own_command = agent_command(scratch, node, "own", &own_log);
     let settings = json!({
         "responseStreamingMode": "turn",
         "providerInstances": {
             INSTANCE: {
-                "displayName": "Claude (fake)",
+                "displayName": "ACP (fake)",
                 "driver": "acpRegistry",
-                "config": { "source": "local", "commandPath": agent_command(scratch, node), "commandArgs": [] },
+                "config": { "source": "local", "commandPath": upstream_command, "commandArgs": [] },
             },
         },
     });
@@ -579,11 +558,12 @@ async fn servers(
 
     let own_base = scratch.join("own");
     harness::copy_database(&upstream_db, &own_base.join("userdata"));
-    std::fs::write(
-        own_base.join("userdata/settings.json"),
-        settings_text(&upstream.base_dir).unwrap(),
-    )
-    .unwrap();
+    // Own mode's agent logs apart from upstream's.
+    let own_settings = settings_text(&upstream.base_dir).unwrap().replace(
+        &*upstream_command.to_string_lossy(),
+        &own_command.to_string_lossy(),
+    );
+    std::fs::write(own_base.join("userdata/settings.json"), own_settings).unwrap();
     let (own, own_address) = start_own(&own_base).await;
     own.attach_bridge(bridge_command(node, checkout, scratch));
     let own_port: u16 = own_address
@@ -600,43 +580,16 @@ async fn servers(
         port: upstream.port,
         base: upstream.base_dir.clone(),
         db: upstream_db,
-        agent_home: scratch.join("upstream-home"),
+        agent_log: upstream_log,
     };
     let own_server = Server {
         address: own_address,
         port: own_port,
         base: own_base,
         db: own.db.path().to_owned(),
-        agent_home: scratch.join("bridge-home"),
+        agent_log: own_log,
     };
     (upstream, upstream_server, own, own_server)
-}
-
-/// The event log with each session status's sequence and stream version taken out, and the
-/// other events numbered as if those were not there.
-fn status_apart(rows: Vec<String>) -> Vec<String> {
-    let mut events: Vec<Value> = rows
-        .iter()
-        .map(|row| serde_json::from_str(row).unwrap())
-        .collect();
-    events.sort_by_key(|event| event["sequence"].as_i64());
-    let mut sequence = 0;
-    let mut versions: BTreeMap<String, i64> = BTreeMap::new();
-    for event in &mut events {
-        if event["event_type"] == "provider-session.updated" {
-            event["sequence"] = Value::Null;
-            event["stream_version"] = Value::Null;
-            continue;
-        }
-        sequence += 1;
-        event["sequence"] = json!(sequence);
-        let version = versions
-            .entry(event["stream_id"].as_str().unwrap_or_default().to_owned())
-            .or_default();
-        *version += 1;
-        event["stream_version"] = json!(*version);
-    }
-    events.iter().map(Value::to_string).collect()
 }
 
 /// An answer as both servers would give it: a signed URL's token and a defect's wording, which
@@ -710,7 +663,7 @@ async fn differential() {
             .into_iter()
             .map(|(table, rows)| {
                 let rows = if table == "orchestration_events" {
-                    status_apart(rows)
+                    session_status_apart(rows)
                 } else {
                     rows
                 };
@@ -729,11 +682,14 @@ async fn differential() {
         &comparable_dump(&own_server),
     ));
 
-    let upstream_prompts: Vec<String> = prompts(&upstream_server.agent_home)
+    // The generic path's instructions name T3 Code in upstream's prompts where tern's name tern.
+    let upstream_prompts: Vec<String> = prompts(&upstream_server.agent_log)
         .iter()
-        .map(|prompt| comparable(&prompt.to_string(), &upstream_server, &root))
+        .map(|prompt| {
+            comparable(&prompt.to_string(), &upstream_server, &root).replace("T3 Code", "tern")
+        })
         .collect();
-    let own_prompts: Vec<String> = prompts(&own_server.agent_home)
+    let own_prompts: Vec<String> = prompts(&own_server.agent_log)
         .iter()
         .map(|prompt| comparable(&prompt.to_string(), &own_server, &root))
         .collect();

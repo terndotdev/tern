@@ -1,9 +1,11 @@
 //! The agent tools a thread's provider session gets, in own mode against upstream's: a new
 //! session, a second turn on it, and a session loaded again after the server restarted.
 //!
-//! The agent is `fixtures/fake-mcp-agent.mjs`, a local ACP registry instance that records the
-//! MCP servers each session opens or loads with and asks the thread's tool server for its tools
-//! (`initialize`, `tools/list`) with the credential it was handed, on each open and each prompt.
+//! The agent is `fixtures/fake-acp-agent.mjs` on ACP v1, a local ACP registry instance whose
+//! command upstream gives no flavor, so own mode runs it on its Rust ACP adapter. With
+//! `MCP_PROBE_LOG` set it records the MCP servers each session opens or loads with and asks the
+//! thread's tool server for its tools (`initialize`, `tools/list`) with the credential it was
+//! handed, on each open and each prompt.
 //! Both sides must hand every session the tool server, and every probe must list the tools: own
 //! mode exactly the ones it serves, upstream at least those.
 //!
@@ -29,7 +31,7 @@ const DISPATCH: &str = "orchestration.dispatchCommand";
 const INSTANCE: &str = "mcpFake";
 const AGENT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/fake-mcp-agent.mjs"
+    "/tests/fixtures/fake-acp-agent.mjs"
 );
 
 /// The tools own mode lists to a thread, the device tools among them as
@@ -58,7 +60,7 @@ const SERVED: &[&str] = &[
 fn agent_command(scratch: &Path, node: &Path, side: &str, log: &Path) -> PathBuf {
     let bin = scratch.join(format!("agent-bin-{side}"));
     std::fs::create_dir_all(&bin).unwrap();
-    let command = bin.join("fake-mcp-agent");
+    let command = bin.join("fake-acp-agent");
     std::fs::write(
         &command,
         format!(

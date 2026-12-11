@@ -5,9 +5,13 @@
 //! The Claude threads run on `fixtures/fake-claude.mjs`, a stand-in for the Claude Code CLI that
 //! upstream's Claude adapter drives through the Agent SDK: a turn stopped by a usage limit and
 //! resumed, then resumed again from the same run; a completed turn resumed; a long turn Stop
-//! interrupted, then resumed; a Resume that asks to queue. A thread on
-//! `fixtures/fake-vibe-acp.mjs`, whose ACP adapter cannot resume natively, is stopped by its
-//! usage limit and resumed too. No model runs.
+//! interrupted, then resumed; a Resume that asks to queue. A thread on `fixtures/fake-acp-agent.mjs`
+//! (ACP v1, on the generic ACP path, which cannot resume natively) has a held turn Stop
+//! interrupted and is resumed too. No model runs.
+//!
+//! No agent that tern keeps both fails on a usage limit and lacks a native resume, so the
+//! provider without one is resumed from Stop; the Resume of a usage limit stays covered by the
+//! Claude thread above.
 //!
 //! ```sh
 //! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> \
@@ -31,14 +35,14 @@ use harness::*;
 
 const DISPATCH: &str = "orchestration.dispatchCommand";
 const CLAUDE: &str = "claudeFake";
-const VIBE: &str = "vibeFake";
+const ACP: &str = "acpFake";
 const CLAUDE_AGENT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/fake-claude.mjs"
 );
-const VIBE_AGENT: &str = concat!(
+const ACP_AGENT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/fake-vibe-acp.mjs"
+    "/tests/fixtures/fake-acp-agent.mjs"
 );
 
 fn read_only(db: &Path) -> Connection {
@@ -52,7 +56,7 @@ fn agent_command(bin: &Path, name: &str, node: &Path, script: &str, log: &Path) 
     std::fs::write(
         &command,
         format!(
-            "#!/bin/sh\nFAKE_CLAUDE_LOG='{}' exec '{}' '{}' \"$@\"\n",
+            "#!/bin/sh\nFAKE_CLAUDE_LOG='{0}' FAKE_ACP_LOG='{0}' exec '{1}' '{2}' \"$@\"\n",
             log.display(),
             node.display(),
             script
@@ -64,7 +68,7 @@ fn agent_command(bin: &Path, name: &str, node: &Path, script: &str, log: &Path) 
     command
 }
 
-fn settings(claude: &Path, vibe: &Path, claude_home: &Path) -> Value {
+fn settings(claude: &Path, acp: &Path, claude_home: &Path) -> Value {
     json!({
         "responseStreamingMode": "turn",
         "providerInstances": {
@@ -73,10 +77,10 @@ fn settings(claude: &Path, vibe: &Path, claude_home: &Path) -> Value {
                 "driver": "claudeAgent",
                 "config": { "binaryPath": claude, "homePath": claude_home },
             },
-            VIBE: {
-                "displayName": "Vibe (fake)",
+            ACP: {
+                "displayName": "ACP (fake)",
                 "driver": "acpRegistry",
-                "config": { "source": "local", "commandPath": vibe, "commandArgs": [] },
+                "config": { "source": "local", "commandPath": acp, "commandArgs": [] },
             },
         },
     })
@@ -282,17 +286,26 @@ async fn script(address: &str, db: &Path) -> Vec<Value> {
     send(&mut socket, "resume t-stop", resume("t-stop", 0, 1)).await;
     quiet(db, "t-stop", 2).await;
 
-    // A provider that cannot resume natively.
-    send(&mut socket, "create t-vibe", create_thread("t-vibe", VIBE)).await;
+    // A provider that cannot resume natively: its turn holds, saying nothing, until Stop.
+    send(&mut socket, "create t-acp", create_thread("t-acp", ACP)).await;
     send(
         &mut socket,
-        "message to t-vibe",
-        message("t-vibe", 0, "Go on."),
+        "message to t-acp",
+        message("t-acp", 0, "Go on. HOLD"),
     )
     .await;
-    quiet(db, "t-vibe", 1).await;
-    send(&mut socket, "resume t-vibe", resume("t-vibe", 0, 1)).await;
-    quiet(db, "t-vibe", 2).await;
+    until(
+        db,
+        "never ran its turn",
+        "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_turns \
+           WHERE thread_id = ?1 AND status = 'running')",
+        "t-acp",
+    )
+    .await;
+    send(&mut socket, "stop t-acp", stop("t-acp")).await;
+    quiet(db, "t-acp", 1).await;
+    send(&mut socket, "resume t-acp", resume("t-acp", 0, 1)).await;
+    quiet(db, "t-acp", 2).await;
     replies
 }
 
@@ -367,16 +380,16 @@ async fn differential() {
         )
     };
     let upstream_claude = command("upstream", "claude", CLAUDE_AGENT, &upstream_log);
-    let upstream_vibe = command("upstream", "vibe-acp", VIBE_AGENT, &upstream_log);
+    let upstream_acp = command("upstream", "fake-acp-agent", ACP_AGENT, &upstream_log);
     let own_claude = command("own", "claude", CLAUDE_AGENT, &own_log);
-    let own_vibe = command("own", "vibe-acp", VIBE_AGENT, &own_log);
+    let own_acp = command("own", "fake-acp-agent", ACP_AGENT, &own_log);
     let claude_home = scratch.join("claude-home");
     std::fs::create_dir_all(&claude_home).unwrap();
     let userdata = scratch.join("upstream/userdata");
     std::fs::create_dir_all(&userdata).unwrap();
     std::fs::write(
         userdata.join("settings.json"),
-        settings(&upstream_claude, &upstream_vibe, &claude_home).to_string(),
+        settings(&upstream_claude, &upstream_acp, &claude_home).to_string(),
     )
     .unwrap();
     // Upstream runs its providers with only Node and the system tools on its path, as own mode's
@@ -404,10 +417,7 @@ async fn differential() {
             &*upstream_claude.to_string_lossy(),
             &own_claude.to_string_lossy(),
         )
-        .replace(
-            &*upstream_vibe.to_string_lossy(),
-            &own_vibe.to_string_lossy(),
-        );
+        .replace(&*upstream_acp.to_string_lossy(), &own_acp.to_string_lossy());
     std::fs::write(own_base.join("userdata/settings.json"), own_settings).unwrap();
 
     let upstream_replies = script(&upstream_address, &upstream_db).await;
@@ -482,9 +492,11 @@ async fn differential() {
             .any(|record| record["event"] == "resume"),
         "upstream resumed no turn: {upstream_records:?}"
     );
+    // The generic ACP path's instructions name T3 Code in upstream's prompts where tern's name
+    // tern.
     if upstream_records
         .iter()
-        .map(|record| normalize(&record.to_string(), &root))
+        .map(|record| normalize(&record.to_string(), &root).replace("T3 Code", "tern"))
         .ne(own_records
             .iter()
             .map(|record| normalize(&record.to_string(), &root)))
