@@ -224,6 +224,7 @@ mod tests {
             email: None,
             organization: None,
             oauth_account: json!({}),
+            comparison_limits: None,
             limits: Some(KnownLimits {
                 checked_at: NOW.to_owned(),
                 windows: session

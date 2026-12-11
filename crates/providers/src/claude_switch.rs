@@ -653,6 +653,7 @@ mod tests {
             email: Some(format!("{id}@example.com")),
             organization: None,
             oauth_account: json!({ "accountUuid": id }),
+            comparison_limits: None,
             limits: (!windows.is_empty()).then(|| KnownLimits {
                 checked_at: BEFORE.to_owned(),
                 windows: windows

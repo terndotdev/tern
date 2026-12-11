@@ -147,7 +147,7 @@ pub fn google_instance(
 
 /// Whether a saved instance runs Antigravity's agent from the ACP registry,
 /// as upstream's `isConfiguredAcpRegistryAgent`.
-fn is_antigravity_agent(instance: Option<&Value>) -> bool {
+pub(crate) fn is_antigravity_agent(instance: Option<&Value>) -> bool {
     if driver_of(instance) != Some(ACP_REGISTRY) {
         return false;
     }
