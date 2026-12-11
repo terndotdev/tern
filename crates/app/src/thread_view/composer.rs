@@ -454,14 +454,8 @@ impl ThreadView {
 
     /// The button that stops the run under way.
     fn render_stop_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("stop")
-            .secondary()
-            .icon(Icon::new(Lucide::Square).size_3p5())
-            .tooltip(composer_text::t(cx).stop)
-            .disabled(self.stopping)
+        look::stop_button("stop", composer_text::t(cx).stop, self.stopping, cx)
             .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-            .size_8()
-            .rounded(ButtonRounded::Size(px(16.)))
     }
 
     /// Over the composer's text, the hand the pointer shows on a link

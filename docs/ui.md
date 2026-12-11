@@ -92,13 +92,14 @@ The type, spacing, corners and controls below are T3 Code's too, from the same `
   - `ghost` for toolbar and inline actions, usually an icon with a tooltip
   - `outline` or `secondary` for the other actions beside a main one
   - `danger` only for the confirm of a destructive action, such as delete, remove or rewind
+  - The composer's Stop is upstream's `StopGenerationButton`: `look::stop_button`, a solid `danger` disc at 90% (full under the pointer) with a filled `danger_foreground` square, faded to 64% while the stop is on its way
   - A toggle is `ghost` with `selected` while on, not `primary`.
 - **Colors:** only theme colors, never a literal color in a crate's code. Status comes from `success`, `warning` and `danger`. The few colors that are not theme colors, such as a provider's brand mark, live in `crates/ui/src/theme.rs`. CI runs `scripts/check-colors.sh`, which fails on a color literal anywhere else.
 - **Text:** `foreground` for primary text, `muted_foreground` for secondary text.
 
 ### Shared controls
 
-`crates/ui/src/look.rs` holds the controls the screens share: `icon_button`, `row_icon_button`, `empty_state`, `loading_state`, `panel_header`, the segmented control the settings draw for a choice of a few (`choices`), the surfaces (`hover_fill`, `code_surface`, `message_surface`) and the radii below.
+`crates/ui/src/look.rs` holds the controls the screens share: `icon_button`, `row_icon_button`, `stop_button`, `empty_state`, `loading_state`, `panel_header`, the segmented control the settings draw for a choice of a few (`choices`), the surfaces (`hover_fill`, `code_surface`, `message_surface`) and the radii below.
 
 ### Type
 
@@ -332,7 +333,7 @@ One card holds everything, as chat apps draw it:
 - **Controls row,** along the bottom inside the card:
   - **left:** `+` to attach, then a shield for the permission mode, which opens the mode menu
   - **right:** the provider's mark, the model's short name ("Opus 5.5") and its effort in muted text, with a bolt while Fast is on and a workflow mark while Ultracode is, as one control that opens the model picker; then the context ring; then a round 32px send button with an up arrow
-  - **send:** a gray disc while there is nothing to send, `primary` once there is, and a stop button while a run goes and the field is empty. With the field empty, nothing running and a queue a stop held, it is upstream's Resume thread, a play mark that lets the queue go on. While a queued message is edited, it is Update queued message, a check mark.
+  - **send:** a gray disc while there is nothing to send, `primary` once there is, and the red stop button (`look::stop_button`) while a run goes and the field is empty. With the field empty, nothing running and a queue a stop held, it is upstream's Resume thread, a play mark that lets the queue go on. While a queued message is edited, it is Update queued message, a check mark.
   - **during a run:** the send button shows what a click does, as upstream's `ComposerPrimaryActions`: a corner-up-right arrow to steer the run, or a list-plus to queue the message after it, and it shows the other while ⌘ is held. The tooltip says both: "클릭하면 지금 보내요. ⌘ 키를 누른 채 클릭하거나 ⌘↩ 키를 누르면 실행이 끝난 뒤 보내요", or the reverse. Which a click does is the Follow-up behavior setting (steer by default); a click with ⌘ held and the "반대로 보내기" shortcut (⌘↩, in the shortcuts list) do the other. A run that cannot take a steer, such as one Stop has reached, one in a `/compact` or a compaction the provider stops for a steer, takes the message as queued either way (`Thread::can_steer`, `dispatch::resolve`). With the composer empty, the alternate shortcut that steers sends the first queued message in, as upstream's.
 - **While approvals wait:** the placeholder says that a message declines them, "메시지를 보내면 승인을 거절하고 방향을 바꿔요". Sending one, either way, declines the approvals shown first and then sends the message, one after the other, as upstream's `useComposerSend`.
 - **Sending:** a message shows the moment it is sent, as upstream's optimistic messages: in the conversation with its images and "작업 중" under it, or in the queue for one that waits for the run, with "저장 중" in place of its actions until the server has it. A new thread's first message shows before the server starts the thread. The server's copy takes its place without a flicker, its images showing the sent previews until their own load. A message the server refuses leaves, goes back to its composer unless something was typed there since, and the reason shows above the card.
