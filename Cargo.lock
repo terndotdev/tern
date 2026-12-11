@@ -8321,6 +8321,7 @@ dependencies = [
 name = "tern-devices-view"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
  "block2 0.6.2",
  "dispatch2",
  "gpui-kit",

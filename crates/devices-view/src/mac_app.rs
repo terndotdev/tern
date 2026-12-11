@@ -37,8 +37,11 @@ use objc2_core_video::{CVPixelBuffer, kCVPixelFormatType_420YpCbCr8BiPlanarFullR
 use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSNumber, NSPoint, NSRect, NSSize, NSString, NSURL,
 };
+use tern_devices::mac_app::agent::{Held, Pointer, Step};
 use tern_devices::mac_app::permissions::{Permission, Permissions};
 use tern_devices::mac_app::windows::{AppWindow, Frame};
+
+use tern_protocol::mac_app::MouseButton;
 
 use objc2_screen_capture_kit::{
     SCContentFilter, SCFrameStatus, SCShareableContent, SCStream, SCStreamConfiguration,
@@ -414,7 +417,14 @@ fn post(target: &Target, event: &CGEvent, at: Option<(f64, f64)>) {
 }
 
 /// Sends a mouse event at `at`, in the window's points from its top left.
-pub fn mouse(target: &Target, kind: Mouse, at: (f64, f64), clicks: i64, modifiers: Modifiers) {
+/// `false` when CoreGraphics could not make the event, so nothing was sent.
+pub fn mouse(
+    target: &Target,
+    kind: Mouse,
+    at: (f64, f64),
+    clicks: i64,
+    modifiers: Modifiers,
+) -> bool {
     let (event_type, button) = match kind {
         Mouse::Move => (CGEventType::MouseMoved, CGMouseButton::Left),
         Mouse::Down(Button::Left) => (CGEventType::LeftMouseDown, CGMouseButton::Left),
@@ -426,7 +436,7 @@ pub fn mouse(target: &Target, kind: Mouse, at: (f64, f64), clicks: i64, modifier
     };
     let global = CGPoint::new(target.frame.x + at.0, target.frame.y + at.1);
     let Some(event) = CGEvent::new_mouse_event(None, event_type, global, button) else {
-        return;
+        return false;
     };
     CGEvent::set_flags(Some(&event), modifiers.flags());
     CGEvent::set_integer_value_field(
@@ -435,10 +445,13 @@ pub fn mouse(target: &Target, kind: Mouse, at: (f64, f64), clicks: i64, modifier
         clicks.max(1),
     );
     post(target, &event, Some(at));
+    true
 }
 
-/// Scrolls by `delta` points, right and down, at `at` in the window.
-pub fn scroll(target: &Target, at: (f64, f64), delta: (f64, f64), modifiers: Modifiers) {
+/// Scrolls by `delta` points at `at` in the window, as the scroll wheel
+/// posts it: positive moves the content down and right. `false` when
+/// CoreGraphics could not make the event.
+pub fn scroll(target: &Target, at: (f64, f64), delta: (f64, f64), modifiers: Modifiers) -> bool {
     let Some(event) = CGEvent::new_scroll_wheel_event2(
         None,
         CGScrollEventUnit::Pixel,
@@ -447,7 +460,7 @@ pub fn scroll(target: &Target, at: (f64, f64), delta: (f64, f64), modifiers: Mod
         delta.0.round() as i32,
         0,
     ) else {
-        return;
+        return false;
     };
     CGEvent::set_location(
         Some(&event),
@@ -455,17 +468,19 @@ pub fn scroll(target: &Target, at: (f64, f64), delta: (f64, f64), modifiers: Mod
     );
     CGEvent::set_flags(Some(&event), modifiers.flags());
     post(target, &event, Some(at));
+    true
 }
 
 /// Presses and lets go of the key with virtual key code `code`, typing
-/// `text` when given, whatever keyboard layout the app reads.
-pub fn key(target: &Target, code: u16, text: Option<&str>, modifiers: Modifiers) {
+/// `text` when given, whatever keyboard layout the app reads. `false` when
+/// CoreGraphics could not make the events, and none or only the press went.
+pub fn key(target: &Target, code: u16, text: Option<&str>, modifiers: Modifiers) -> bool {
     let text: Vec<u16> = text
         .map(|text| text.encode_utf16().collect())
         .unwrap_or_default();
     for down in [true, false] {
         let Some(event) = CGEvent::new_keyboard_event(None, code, down) else {
-            return;
+            return false;
         };
         CGEvent::set_flags(Some(&event), modifiers.flags());
         if !text.is_empty() {
@@ -476,7 +491,60 @@ pub fn key(target: &Target, code: u16, text: Option<&str>, modifiers: Modifiers)
         }
         post(target, &event, None);
     }
+    true
 }
+
+/// Posts an agent's `steps` to the target, in order. It blocks while
+/// pointer events wait a moment apart. Stops at the first event CoreGraphics
+/// could not make, and says how far it got.
+pub fn perform(target: &Target, steps: &[Step]) -> Result<(), String> {
+    let modifiers = |held: Held| Modifiers {
+        command: held.command,
+        shift: held.shift,
+        option: held.option,
+        control: held.control,
+    };
+    let button = |button: MouseButton| match button {
+        MouseButton::Left => Button::Left,
+        MouseButton::Right => Button::Right,
+    };
+    for (index, step) in steps.iter().enumerate() {
+        let posted = match step {
+            Step::Pointer {
+                kind,
+                at,
+                clicks,
+                held,
+            } => {
+                let kind = match *kind {
+                    Pointer::Move => Mouse::Move,
+                    Pointer::Down(pressed) => Mouse::Down(button(pressed)),
+                    Pointer::Drag(pressed) => Mouse::Drag(button(pressed)),
+                    Pointer::Up(pressed) => Mouse::Up(button(pressed)),
+                };
+                mouse(target, kind, *at, i64::from(*clicks), modifiers(*held))
+            }
+            Step::Scroll { at, delta } => scroll(target, *at, *delta, Modifiers::default()),
+            Step::Key { code, text, held } => key(target, *code, text.as_deref(), modifiers(*held)),
+        };
+        if !posted {
+            return Err(format!(
+                "macOS could not make input event {} of {}, so the action stopped there.",
+                index + 1,
+                steps.len()
+            ));
+        }
+        // Keys go one after another, as typed text does from the tab.
+        if !matches!(step, Step::Key { .. }) {
+            std::thread::sleep(STEP_GAP);
+        }
+    }
+    Ok(())
+}
+
+/// The pause after each of an agent's pointer events, as a person's come
+/// apart, so a drag travels and a double click reads as one.
+const STEP_GAP: std::time::Duration = std::time::Duration::from_millis(8);
 
 // MARK: Apps
 
@@ -592,14 +660,33 @@ pub fn reveal_in_finder(path: &Path) {
     NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_slice(&[&*url]));
 }
 
+/// How long `screencapture` may take before tern gives up on it.
+const SCREENSHOT_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// Takes a picture of window `id` as it is now, at its full size, without
-/// its shadow, as a PNG. It runs `screencapture`, so it blocks.
+/// its shadow, as a PNG. It runs `screencapture`, so it blocks, for at most
+/// [`SCREENSHOT_LIMIT`].
 pub fn screenshot(id: u32, to: &Path) -> Result<Vec<u8>, String> {
-    let status = std::process::Command::new("/usr/sbin/screencapture")
+    let mut child = std::process::Command::new("/usr/sbin/screencapture")
         .args(["-x", "-o", &format!("-l{id}")])
         .arg(to)
-        .status()
+        .spawn()
         .map_err(|error| error.to_string())?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            break status;
+        }
+        if started.elapsed() > SCREENSHOT_LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "screencapture took longer than {} seconds",
+                SCREENSHOT_LIMIT.as_secs()
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
     if !status.success() {
         return Err(status.to_string());
     }
