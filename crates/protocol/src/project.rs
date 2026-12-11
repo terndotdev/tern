@@ -1,6 +1,6 @@
 //! Changes to the projects a server keeps.
 //!
-//! Ported from `ProjectMutation`, `ProjectReadFile*`, `ProjectFileFailure`,
+//! Ported from `ProjectMutation`, `ProjectReadFile*`, `ProjectWriteFile*`, `ProjectFileFailure`,
 //! `ProjectSearchEntries*`, `ProjectListEntries*` and `ProjectSearchContents*` in
 //! `upstream/packages/contracts/src/project.ts`.
 //! Only the mutations and fields tern sends are here.
@@ -28,6 +28,10 @@ pub struct ReadFileResult {
     pub contents: String,
     /// Whether the server cut the contents short.
     pub truncated: bool,
+    /// Whether the file lies outside the folder it was read from, through a
+    /// link or by its absolute path, so the server will not write it.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 /// Why the server could not read a file, from `ProjectFileFailure`.
@@ -64,6 +68,33 @@ impl ReadFileError {
             .and_then(|failure| ReadFileFailure::deserialize(failure).ok());
         Self { failure, message }
     }
+}
+
+/// Takes a [`WriteFileInput`] and returns a [`WriteFileResult`]. A failure
+/// is a `ProjectWriteFileError`, which carries the same reasons as a read's
+/// ([`ReadFileError::from_server`] reads them).
+pub const WRITE_FILE: &str = "projects.writeFile";
+
+/// The longest path the server writes, in UTF-16 units
+/// (`PROJECT_WRITE_FILE_PATH_MAX_LENGTH`).
+pub const WRITE_FILE_PATH_MAX_LENGTH: usize = 512;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteFileInput {
+    /// A folder the server knows: a project's, one it tracks, or a
+    /// worktree.
+    pub cwd: String,
+    /// A path inside `cwd`, relative to it.
+    pub relative_path: String,
+    /// The whole file. A file that started with a byte order mark keeps it.
+    pub contents: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteFileResult {
+    pub relative_path: String,
 }
 
 /// Takes a [`SearchEntriesInput`] and returns a [`SearchEntriesResult`].
