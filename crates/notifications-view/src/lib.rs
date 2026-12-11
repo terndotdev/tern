@@ -5,6 +5,8 @@
 
 #[cfg(target_os = "macos")]
 mod dock;
+#[cfg(target_os = "macos")]
+mod front;
 pub mod mutes;
 pub mod notify;
 pub mod prefs;

@@ -24,10 +24,11 @@ tokio.workspace = true
 workspace = true
 
 # Notifications go through UserNotifications, their sounds through NSSound,
-# and the badge through the Dock tile.
+# the badge through the Dock tile, and whether tern is in front through
+# NSApplication and NSRunningApplication.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSSound"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSRunningApplication", "NSSound"] }
 objc2-foundation = { version = "0.3", features = ["NSBundle", "NSData", "NSError", "NSString"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "bitflags", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNUserNotificationCenter"] }

@@ -1,7 +1,8 @@
 //! Shows macOS notifications through `UNUserNotificationCenter` and hands
 //! clicks on them back to the app.
 //!
-//! Hearing of a click takes an Objective-C class that conforms to
+//! Hearing of a click, and keeping a notification back while tern is in
+//! front, take an Objective-C class that conforms to
 //! `UNUserNotificationCenterDelegate`, and declaring one is `unsafe` in objc2,
 //! so this module is one of the places in tern that needs it. Every block
 //! states what it relies on.
@@ -20,9 +21,9 @@ use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AllocAnyThread, define_class, msg_send};
 use objc2_foundation::{NSBundle, NSError, NSString};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent,
-    UNNotificationRequest, UNNotificationResponse, UNNotificationSettings,
-    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
+    UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
+    UNNotificationSettings, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -70,8 +71,24 @@ define_class!(
     // SAFETY: NSObjectProtocol has no requirements beyond NSObject's.
     unsafe impl NSObjectProtocol for Delegate {}
 
-    // SAFETY: the method below has the signature the protocol declares.
+    // SAFETY: the methods below have the signatures the protocol declares.
     unsafe impl UNUserNotificationCenterDelegate for Delegate {
+        /// macOS asks here before it shows a notification while tern runs.
+        /// tern hands macOS one only while no window of it is in front, but
+        /// the user can come back before macOS shows it, or while a
+        /// notification waits for their answer about notifications. tern in
+        /// front then shows none, as the rules in `docs/notifications.md`
+        /// say.
+        #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+        fn will_present(
+            &self,
+            _center: &UNUserNotificationCenter,
+            _notification: &UNNotification,
+            completion_handler: &block2::DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
+        ) {
+            completion_handler.call((presentation_options(crate::front::is_active()),));
+        }
+
         #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
         fn did_receive(
             &self,
@@ -88,6 +105,19 @@ define_class!(
         }
     }
 );
+
+/// How macOS shows a notification of tern's: as a banner and in
+/// Notification Center while another app is in front, and not at all while
+/// tern is, where the user sees for themselves. tern's notifications make no
+/// sound of their own and tern badges its Dock icon itself, so neither is
+/// asked for.
+fn presentation_options(tern_in_front: bool) -> UNNotificationPresentationOptions {
+    if tern_in_front {
+        UNNotificationPresentationOptions::empty()
+    } else {
+        UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List
+    }
+}
 
 impl Delegate {
     fn new() -> Retained<Self> {
@@ -181,7 +211,8 @@ pub fn request() -> Option<oneshot::Receiver<bool>> {
 
 /// Asks macOS for leave to show alerts and badge the Dock icon, then shows
 /// the notifications that waited for the answer and hands the answer to
-/// those who wait.
+/// those who wait. If the user is back in tern by then, those show nothing,
+/// as macOS asks the delegate first.
 ///
 /// It asks for no sound, as tern's notifications make none of their own:
 /// [`crate::sound`] plays tern's. Asking for more later would not ask the
@@ -273,5 +304,23 @@ fn add(center: &UNUserNotificationCenter, pending: &Pending) {
 pub fn clear() {
     if let Some(center) = center() {
         center.removeAllDeliveredNotifications();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tern_in_front_shows_no_notification() {
+        assert!(presentation_options(true).is_empty());
+    }
+
+    #[test]
+    fn another_app_in_front_shows_a_banner_and_keeps_it_in_notification_center() {
+        let options = presentation_options(false);
+        assert!(options.contains(UNNotificationPresentationOptions::Banner));
+        assert!(options.contains(UNNotificationPresentationOptions::List));
+        assert!(!options.contains(UNNotificationPresentationOptions::Sound));
     }
 }
