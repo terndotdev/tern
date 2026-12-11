@@ -5,9 +5,7 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use gpui_kit::component::button::{
-    Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _,
-};
+use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, IconNamed as _, Sizable, Size,
     StyledExt as _, h_flex, resolve_icon_path,
@@ -95,72 +93,27 @@ pub fn row_icon_button(
     Button::new(id).ghost().xsmall().icon(icon).tooltip(tooltip)
 }
 
-/// The colors of [`stop_button`], from the theme's `danger` and
-/// `danger_foreground`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct StopLook {
-    /// The disc at rest, upstream's `bg-destructive/90`.
-    disc: Hsla,
-    /// The disc under the pointer, upstream's `hover:bg-destructive`.
-    hover: Hsla,
-    /// The square, upstream's `text-white`.
-    mark: Hsla,
-    /// The whole button's opacity: upstream's `disabled:opacity-64` while a
-    /// stop is on its way, so the disc stays red and the square white.
-    opacity: f32,
-}
-
-fn stop_look(danger: Hsla, danger_foreground: Hsla, stopping: bool) -> StopLook {
-    StopLook {
-        disc: danger.opacity(0.9),
-        hover: danger,
-        mark: danger_foreground,
-        opacity: if stopping { 0.64 } else { 1. },
-    }
-}
-
-/// The 32px round button that stops a run, as upstream's
-/// `StopGenerationButton`: a red disc with a filled white square, in light
-/// and dark alike. While `stopping` it fades and takes no clicks.
+/// The 32px round button that stops a run. Its danger tint deepens on hover.
+/// While `stopping` it fades and takes no clicks.
 pub fn stop_button(
     id: impl Into<ElementId>,
     tooltip: impl Into<SharedString>,
     stopping: bool,
     cx: &App,
 ) -> Button {
-    let theme = cx.theme();
-    let look = stop_look(theme.danger, theme.danger_foreground, stopping);
+    // The palette's red is darker in light mode and lighter in dark mode,
+    // keeping the small square legible against the danger tint.
+    let mark = cx.theme().red.opacity(if stopping { 0.8 } else { 1. });
     let tooltip = tooltip.into();
     Button::new(id)
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .color(look.hover)
-                .foreground(look.mark)
-                .hover(look.hover)
-                .active(look.hover)
-                .shadow(true),
-        )
-        // The disc's color at rest, kept while disabled too: the button's
-        // own disabled style would turn it into a faint tint.
-        .bg(look.disc)
-        .opacity(look.opacity)
+        .danger()
         .accessibility_label(tooltip.clone())
         .tooltip(tooltip)
         .disabled(stopping)
         .size_8()
         .p_0()
         .rounded(ButtonRounded::Size(px(16.)))
-        .child(stop_mark(look.mark))
-}
-
-/// The filled stop square: upstream's 12px box holding an 8px square with
-/// 1.5px corners (`<rect x="2" y="2" width="8" height="8" rx="1.5" />`).
-fn stop_mark(color: Hsla) -> Div {
-    div()
-        .flex_none()
-        .size_3()
-        .p(px(2.))
-        .child(div().size_full().rounded(px(1.5)).bg(color))
+        .child(div().flex_none().size_2().rounded(px(1.5)).bg(mark))
 }
 
 /// A small outline button with `icon` and `label`, as tall as a step row's
@@ -617,34 +570,43 @@ pub fn choices_enabled<T: Copy + PartialEq + 'static, const N: usize>(
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::Hsla;
+    use gpui_kit::{
+        Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div,
+        point, px,
+    };
 
-    use super::{Mark, help_marks, stop_look};
+    use super::{Mark, help_marks, stop_button};
 
-    #[test]
-    fn stop_button_stays_red_and_white_while_stopping() {
-        let danger = Hsla {
-            h: 0.99,
-            s: 0.96,
-            l: 0.58,
-            a: 1.,
-        };
-        let white = Hsla {
-            h: 0.,
-            s: 0.,
-            l: 1.,
-            a: 1.,
-        };
-        let at_rest = stop_look(danger, white, false);
-        assert_eq!(at_rest.disc, danger.opacity(0.9));
-        assert_eq!(at_rest.hover, danger);
-        assert_eq!(at_rest.mark, white);
-        assert_eq!(at_rest.opacity, 1.);
+    #[gpui_kit::test]
+    fn stop_button_takes_no_second_click_while_stopping(cx: &mut TestAppContext) {
+        #[derive(Default)]
+        struct Composer {
+            stops: usize,
+        }
 
-        let stopping = stop_look(danger, white, true);
-        assert_eq!(stopping.disc, at_rest.disc);
-        assert_eq!(stopping.mark, white);
-        assert_eq!(stopping.opacity, 0.64);
+        impl Render for Composer {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().flex().items_start().child(
+                    stop_button("stop", "Stop", self.stops > 0, cx).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.stops += 1;
+                            cx.notify();
+                        },
+                    )),
+                )
+            }
+        }
+
+        cx.update(gpui_kit::component::init);
+        let (composer, cx) = cx.add_window_view(|_, _| Composer::default());
+        let button_center = point(px(16.), px(16.));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(button_center, Default::default());
+        assert_eq!(composer.read_with(cx, |composer, _| composer.stops), 1);
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(button_center, Default::default());
+        assert_eq!(composer.read_with(cx, |composer, _| composer.stops), 1);
     }
 
     /// The marked parts of `text` as (part, mark), with what is left.
