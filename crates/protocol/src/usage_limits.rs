@@ -157,13 +157,20 @@ impl RefreshProvidersInput {
         }
     }
 
-    /// A full check of one provider instance whose sign-in changed outside
-    /// the server, past what the server cached of it.
-    pub fn sign_in(instance_id: String) -> Self {
+    /// A full check of one provider instance past what the server cached of
+    /// it, such as Claude's probe, which it otherwise keeps for a few
+    /// minutes.
+    pub fn past_cache(instance_id: String) -> Self {
         Self {
             refresh_models: true,
             ..Self::status(Some(instance_id))
         }
+    }
+
+    /// A full check of one provider instance whose sign-in changed outside
+    /// the server, past what the server cached of it.
+    pub fn sign_in(instance_id: String) -> Self {
+        Self::past_cache(instance_id)
     }
 }
 
