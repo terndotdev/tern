@@ -29,6 +29,7 @@ serde = { version = "1", features = ["derive"] }
 # `--workspace` builds see the same `serde_json::Map` (see docs/crates.md).
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 tern-backend = { path = "crates/backend" }
+tern-listings = { path = "crates/listings" }
 tern-work-board = { path = "crates/work-board" }
 tern-work-board-view = { path = "crates/work-board-view" }
 tern-command-output = { path = "crates/command-output" }

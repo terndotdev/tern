@@ -1,0 +1,25 @@
+[package]
+name = "tern-listings"
+description = "The workspace's Pull Requests and Issues pages: their searches, reads, order and the threads on each row"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md.
+[package.metadata.tern]
+layer = "feature"
+feature = "listings"
+part = "logic"
+
+[features]
+# Fake pull requests, issues and threads for the pages' example.
+testing = []
+
+[dependencies]
+serde_json.workspace = true
+tern-core.workspace = true
+tern-protocol.workspace = true
+
+[lints]
+workspace = true
