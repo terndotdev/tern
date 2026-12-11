@@ -61,6 +61,7 @@ GROUPS = {
         "own_projects::differential",
         "own_threads::differential",
         "own_imports::differential",
+        "own_side_chats::differential",
     ),
     "thread & shell reads": (
         "own_thread_reads::differential",
@@ -116,6 +117,7 @@ TAKES = {
     "own_scheduled_tasks::differential": 60,
     "own_steering::differential": 54,
     "own_forks::differential": 52,
+    "own_side_chats::differential": 34,
     "own_restart_note::differential": 52,
     "own_recovery::differential": 51,
     "own_requests::differential": 50,
