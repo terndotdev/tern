@@ -234,6 +234,7 @@ impl Session {
             sender_thread_id: None,
             root_node_id: &root_node_id,
             role: "assistant",
+            workflow_script: None,
             text: &text,
             ordinal,
             now: &at,
@@ -444,7 +445,6 @@ impl Session {
             Some(subagent) => subagent,
             None => {
                 let ids = subagent_ids(turn.provider_thread_id(), update.task_id);
-                turn.subagent_count += 1;
                 let now = now();
                 let instance_id = turn.input["modelSelection"]["instanceId"].clone();
                 let task = tern_server_provider::schema::object(json!({
@@ -515,6 +515,10 @@ impl Session {
             .map(str::to_owned);
         let now = now();
         let mut subagent = previous;
+        // The turn under way knows the subagent from here on (`subagentsByTaskId.set`).
+        if let Some(turn) = state.active_turn.as_mut() {
+            turn.subagent_task_ids.insert(update.task_id.to_owned());
+        }
         let turn = state.active_turn.as_ref();
         let moves_to_current_run = update.reopen && update.status == "running" && !is_new;
         if reopen {
@@ -629,7 +633,7 @@ impl Session {
                     .unwrap_or_default(),
                 task["title"].as_str(),
                 task["prompt"].as_str().unwrap_or_default(),
-                turn.subagent_count,
+                turn.subagent_task_ids.len(),
             );
             let child = subagent_child_thread(ChildThread {
                 parent_thread: &turn.input["appThread"],
@@ -727,6 +731,9 @@ impl Session {
                 root_node_id: &subagent.child_root_node_id,
                 role: "user",
                 text: task["prompt"].as_str().unwrap_or_default(),
+                // A new subagent's prompt says whether it is a workflow's script, which clients
+                // collapse; tern runs no workflows yet, so none is. A resumed one's says nothing.
+                workflow_script: is_new.then_some(false),
                 ordinal,
                 now: &now,
             });
@@ -782,6 +789,7 @@ impl Session {
                 sender_thread_id: None,
                 root_node_id: &subagent.child_root_node_id,
                 role: "assistant",
+                workflow_script: None,
                 text: result,
                 ordinal,
                 now: &now,
@@ -831,6 +839,7 @@ impl Session {
             native_item_ref: native_ref(input.native_item_id, "strong"),
             role: input.role,
             text: input.text,
+            workflow_script: input.workflow_script,
             ordinal: input.ordinal as i64,
             now: input.now,
         });
@@ -850,6 +859,7 @@ struct Conversation<'a> {
     root_node_id: &'a str,
     role: &'a str,
     text: &'a str,
+    workflow_script: Option<bool>,
     ordinal: u64,
     now: &'a str,
 }

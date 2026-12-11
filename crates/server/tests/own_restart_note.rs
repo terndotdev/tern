@@ -1,12 +1,14 @@
 //! Own mode's recovery of background work a restart cut against upstream's
 //! (`RestartBackgroundNote.ts`), compared table by table and by the prompts the agent received.
 //!
-//! The agent is `fixtures/fake-claude-agent-acp.mjs`. A scratch upstream runs two threads and is
-//! killed: `t-roster` has a turn holding a native subagent (HOLD-SUBAGENT) while a shell an
-//! earlier turn started is still listed on its provider thread, and `t-awaited` finished its
-//! turn while a background task it waits on is still listed. The provider threads' task lists
-//! are written into the killed server's database, as the Claude adapter reports them, since the
-//! fake agent speaks ACP, which reports none. Upstream starts again on that database and own mode
+//! The agent is `fixtures/fake-claude.mjs`, a stand-in for the Claude Code CLI that upstream's
+//! Claude adapter drives through the Agent SDK and own mode's Claude adapter through its Node
+//! pipe, which logs the prompts it receives. A scratch upstream runs two threads and is killed:
+//! `t-roster` has a turn holding a native subagent (HOLD-SUBAGENT) while a shell an earlier turn
+//! started is still listed on its provider thread, and `t-awaited` finished its turn while a
+//! background task it waits on is still listed. The provider threads' task lists are written
+//! into the killed server's database, as the Claude adapter reports them, since the fake CLI
+//! starts no such work in these turns. Upstream starts again on that database and own mode
 //! recovers a copy; then each thread gets a message. It runs with continuing a cut turn
 //! (`continueThreadsAfterServerUpdate`) off, where the next turn carries the note, and on, where
 //! the continuation does.
@@ -19,7 +21,7 @@
 
 mod harness;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -35,7 +37,7 @@ const DISPATCH: &str = "orchestration.dispatchCommand";
 const INSTANCE: &str = "claudeFake";
 const AGENT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/fake-claude-agent-acp.mjs"
+    "/tests/fixtures/fake-claude.mjs"
 );
 
 /// What upstream's text says where tern's names no product.
@@ -54,6 +56,12 @@ const UPSTREAM_WORDS: [(&str, &str); 3] = [
 /// Values that differ between two runs of one turn: how long a plan step took.
 static DURATION: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r#"(\\?"durationMs\\?":)\d+"#).unwrap());
+
+/// The prompt bytes Claude's attachment budget counted. Upstream's note says "the T3 server
+/// restarted" where tern's says "the server restarted", three bytes shorter, so every count after
+/// the note differs by those three; the prompts themselves are compared word for word.
+static BYTES_USED: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r#"(\\?"bytesUsed\\?":)\d+"#).unwrap());
 
 /// Both threads continue at once when continuing is on, so where their events land among each
 /// other's in the log depends on timing; each thread's stream keeps its order.
@@ -136,7 +144,7 @@ fn create_thread(thread: &str) -> Value {
         "title": format!("Thread {thread}"),
         "createdBy": "user",
         "creationSource": "web",
-        "modelSelection": { "instanceId": INSTANCE, "model": "default" },
+        "modelSelection": { "instanceId": INSTANCE, "model": "claude-sonnet-4-6" },
         "runtimeMode": "full-access",
         "interactionMode": "default",
         "branch": null,
@@ -228,53 +236,37 @@ fn list_tasks(db: &Path) {
     }
 }
 
-/// The prompts the fake agent received in logs under `home` other than `skip`, sorted.
-fn prompts(home: &Path, skip: &BTreeSet<PathBuf>) -> Vec<String> {
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(home).unwrap().flatten() {
-        let path = entry.path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if !name.starts_with("fake-claude-agent-acp-") || skip.contains(&path) {
-            continue;
-        }
-        for line in std::fs::read_to_string(&path).unwrap().lines() {
-            let Some(frame) = line.strip_prefix("< ") else {
-                continue;
-            };
-            let Ok(frame) = serde_json::from_str::<Value>(frame) else {
-                continue;
-            };
-            if frame["method"] != "session/prompt" {
-                continue;
-            }
-            let text: Vec<&str> = frame["params"]["prompt"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|block| block["text"].as_str())
-                .collect();
-            found.push(upstream_words(&text.join("\n")));
-        }
-    }
+/// The fake CLI's records in `log`, one per line.
+fn records(log: &Path) -> Vec<Value> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+/// The prompts the fake CLI logged in `log` after its first `skip` records, sorted.
+fn prompts(log: &Path, skip: usize) -> Vec<String> {
+    let mut found: Vec<String> = records(log)
+        .into_iter()
+        .skip(skip)
+        .filter(|record| record["event"] == "prompt")
+        .map(|record| upstream_words(record["text"].as_str().unwrap_or_default()))
+        .collect();
     found.sort();
     found
 }
 
-fn logs(home: &Path) -> BTreeSet<PathBuf> {
-    std::fs::read_dir(home)
-        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
-        .unwrap_or_default()
-}
-
-/// The fake agent's command, named as Claude Agent's ACP server is.
-fn agent_command(scratch: &Path, node: &Path) -> PathBuf {
-    let bin = scratch.join("agent-bin");
+/// The fake Claude Code for one side, as its Claude instance's binary, logging into `log`.
+fn agent_command(scratch: &Path, node: &Path, side: &str, log: &Path) -> PathBuf {
+    let bin = scratch.join(format!("agent-bin-{side}"));
     std::fs::create_dir_all(&bin).unwrap();
-    let command = bin.join("claude-agent-acp");
+    let command = bin.join("claude");
     std::fs::write(
         &command,
         format!(
-            "#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
+            "#!/bin/sh\nFAKE_CLAUDE_LOG='{}' exec '{}' '{}' \"$@\"\n",
+            log.display(),
             node.display(),
             Path::new(AGENT).display()
         ),
@@ -307,14 +299,20 @@ async fn compare(checkout: &Path, node: &Path, scratch: &Path, continues: bool) 
     let root = scratch.join("workspace");
     let userdata = scratch.join("upstream/userdata");
     std::fs::create_dir_all(&userdata).unwrap();
+    let upstream_log = scratch.join("agent-upstream.jsonl");
+    let own_log = scratch.join("agent-own.jsonl");
+    let upstream_command = agent_command(scratch, node, "upstream", &upstream_log);
+    let own_command = agent_command(scratch, node, "own", &own_log);
+    let claude_home = scratch.join("claude-home");
+    std::fs::create_dir_all(&claude_home).unwrap();
     let settings = json!({
         "responseStreamingMode": "turn",
         "continueThreadsAfterServerUpdate": continues,
         "providerInstances": {
             INSTANCE: {
                 "displayName": "Claude (fake)",
-                "driver": "acpRegistry",
-                "config": { "source": "local", "commandPath": agent_command(scratch, node), "commandArgs": [] },
+                "driver": "claudeAgent",
+                "config": { "binaryPath": upstream_command, "homePath": claude_home },
             },
         },
     });
@@ -338,16 +336,16 @@ async fn compare(checkout: &Path, node: &Path, scratch: &Path, continues: bool) 
     // Killed as a crash would end it: nothing reconciles before it ends.
     drop(upstream);
     list_tasks(&upstream_db);
-    let upstream_home = scratch.join("upstream-home");
-    let before = logs(&upstream_home);
+    let before = records(&upstream_log).len();
 
     let own_base = scratch.join("own");
     harness::copy_database(&upstream_db, &own_base.join("userdata"));
-    std::fs::write(
-        own_base.join("userdata/settings.json"),
-        settings_text(&scratch.join("upstream")).unwrap(),
-    )
-    .unwrap();
+    // Own mode's fake CLI logs apart from upstream's.
+    let own_settings = settings_text(&scratch.join("upstream")).unwrap().replace(
+        &*upstream_command.to_string_lossy(),
+        &own_command.to_string_lossy(),
+    );
+    std::fs::write(own_base.join("userdata/settings.json"), own_settings).unwrap();
 
     let upstream = start_upstream(checkout, node, scratch);
     recovered(scratch).await;
@@ -380,11 +378,17 @@ async fn compare(checkout: &Path, node: &Path, scratch: &Path, continues: bool) 
             // the order concurrent messages were indexed in.
             .filter(|(table, _)| !table.contains("_search_"))
             .map(|(table, rows)| {
+                let rows = if table == "orchestration_events" {
+                    session_status_apart(rows)
+                } else {
+                    rows
+                };
                 let rows = rows
                     .into_iter()
                     .filter(|row| !row.contains(r#""projection_name":"event-log-prune-mark""#))
                     .map(|row| {
                         let row = ENCODED_TIME.replace_all(&row, "<time>");
+                        let row = BYTES_USED.replace_all(&row, "${1}<bytes>");
                         let row = upstream_words(&DURATION.replace_all(&row, "${1}<ms>"));
                         if continues {
                             POSITION.replace_all(&row, "${1}<n>").into_owned()
@@ -401,8 +405,8 @@ async fn compare(checkout: &Path, node: &Path, scratch: &Path, continues: bool) 
         &comparable_dump(&upstream_db),
         &comparable_dump(own.db.path()),
     );
-    let upstream_prompts = prompts(&upstream_home, &before);
-    let own_prompts = prompts(&scratch.join("bridge-home"), &BTreeSet::new());
+    let upstream_prompts = prompts(&upstream_log, before);
+    let own_prompts = prompts(&own_log, 0);
     let noted = upstream_prompts
         .iter()
         .filter(|prompt| prompt.contains("Note: the server restarted"))

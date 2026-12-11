@@ -119,7 +119,7 @@ impl Session {
             "turnTokenUsage".into(),
             tokens::turn_token_usage(
                 result,
-                false,
+                !turn.subagent_task_ids.is_empty(),
                 status.as_str(),
                 &turn.steered_segment_usage,
                 &observed,

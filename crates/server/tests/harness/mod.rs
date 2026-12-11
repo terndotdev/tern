@@ -378,6 +378,58 @@ pub fn order_delivered_handoffs(events: &mut [serde_json::Map<String, Value>]) {
     }
 }
 
+/// The event log's rows (`orchestration_events` of a [`dump`]) with each session status's
+/// sequence and stream version taken out, and the other events numbered as if those were not
+/// there.
+///
+/// A session's status (`provider-session.updated`) is written by its pump as it arrives, while
+/// the runs write the events around it on their own tasks, in upstream as in own mode, so where
+/// it lands among them depends on timing; a Claude session reports itself ready while its first
+/// turn's provider thread is written. A subagent's event that stores its prompt by reference
+/// (`promptSequence`) names the event that holds it, which is renumbered the same way.
+pub fn session_status_apart(rows: Vec<String>) -> Vec<String> {
+    let mut events: Vec<Value> = rows
+        .iter()
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    events.sort_by_key(|event| event["sequence"].as_i64());
+    let mut sequence = 0;
+    let mut versions: BTreeMap<String, i64> = BTreeMap::new();
+    let mut renumbered: BTreeMap<i64, i64> = BTreeMap::new();
+    for event in &mut events {
+        if event["event_type"] == "provider-session.updated" {
+            event["sequence"] = Value::Null;
+            event["stream_version"] = Value::Null;
+            continue;
+        }
+        sequence += 1;
+        if let Some(raw) = event["sequence"].as_i64() {
+            renumbered.insert(raw, sequence);
+        }
+        event["sequence"] = json!(sequence);
+        let version = versions
+            .entry(event["stream_id"].as_str().unwrap_or_default().to_owned())
+            .or_default();
+        *version += 1;
+        event["stream_version"] = json!(*version);
+    }
+    for event in &mut events {
+        if let Some(payload) = renumbered_prompt(&event["payload_json"], &renumbered) {
+            event["payload_json"] = json!(payload);
+        }
+    }
+    events.iter().map(Value::to_string).collect()
+}
+
+/// An event's payload (`payload_json`) with the event its `promptSequence` names renumbered by
+/// `renumbered`, or `None` when it names none.
+pub fn renumbered_prompt(payload: &Value, renumbered: &BTreeMap<i64, i64>) -> Option<String> {
+    let mut payload: Value = serde_json::from_str(payload.as_str()?).ok()?;
+    let raw = payload.get("promptSequence")?.as_i64()?;
+    payload["promptSequence"] = json!(renumbered.get(&raw).copied());
+    Some(payload.to_string())
+}
+
 /// Every row in one dump and not the other, by table.
 pub fn table_differences(
     upstream: &BTreeMap<String, Vec<String>>,

@@ -319,7 +319,7 @@ impl Session {
                 permission_mode: query_policy.permission_mode.clone(),
                 plan_ids: Default::default(),
                 held_plans: Default::default(),
-                subagent_count: 0,
+                subagent_task_ids: Default::default(),
                 ignored_task_ids: Default::default(),
                 wake_started: false,
                 app_context_offered: None,

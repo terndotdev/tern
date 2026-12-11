@@ -524,6 +524,7 @@ impl Session {
             native_item_ref: self.native_ref(&prompt_item_id, "weak"),
             role: "user",
             text: &update.prompt,
+            workflow_script: None,
             ordinal: 100,
             now,
         });
@@ -756,6 +757,7 @@ impl Session {
             native_item_ref: self.native_ref(native_item_id, "weak"),
             role: "assistant",
             text: &text,
+            workflow_script: None,
             ordinal,
             now: &now(),
         });

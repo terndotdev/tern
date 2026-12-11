@@ -1,12 +1,23 @@
-// A stand-in for an ACP agent (on ACP v2) for the own_mcp_sessions harness: it records the MCP
-// servers each session opens or loads with and, as an agent's client would, asks the thread's
-// tool server for its tools with the credential it was handed, as a session opens and on each
-// prompt. Every record is a line of JSON in the file `MCP_PROBE_LOG` names.
+// A stand-in for an ACP agent on ACP v1, under a command name upstream gives no flavor of its
+// own, so both servers run it on their generic ACP path (own mode on its Rust adapter). No model
+// runs.
+//
+// - Each prompt is a line of JSON in the file `FAKE_ACP_LOG` names, when it is set: the session,
+//   the prompt's blocks with an image's bytes reduced to their length, and its text.
+// - With `MCP_PROBE_LOG` set, it records the MCP servers each session opens or loads with and,
+//   as an agent's client would, asks the thread's tool server for its tools with the credential
+//   it was handed, as a session opens and on each prompt (`own_mcp_sessions`).
+// - A prompt that says HOLD holds its turn, saying nothing, until the client cancels it, as Stop
+//   does; any other answers once and ends. One reply a turn, as docs/ci.md says why.
+//
+// Session ids follow the session's folder, so both servers store the same ones.
 import * as Readline from "node:readline";
 import * as Fs from "node:fs";
+import * as Path from "node:path";
 
+const PROMPT_LOG = process.env.FAKE_ACP_LOG;
 const PROBE_LOG = process.env.MCP_PROBE_LOG;
-const record = (entry) => Fs.appendFileSync(PROBE_LOG, `${JSON.stringify(entry)}\n`);
+const append = (file, entry) => Fs.appendFileSync(file, `${JSON.stringify(entry)}\n`);
 
 const sessions = new Map();
 let created = 0;
@@ -57,7 +68,7 @@ const listTools = async ({ endpoint, authorization }) => {
       params: {
         protocolVersion: "2025-06-18",
         capabilities: {},
-        clientInfo: { name: "fake-mcp-agent", version: "1.0.0" },
+        clientInfo: { name: "fake-acp-agent", version: "1.0.0" },
       },
     });
     if (initialized.status !== 200) return { status: initialized.status };
@@ -90,8 +101,9 @@ const listTools = async ({ endpoint, authorization }) => {
 };
 
 const probe = async (event, sessionId) => {
+  if (PROBE_LOG === undefined) return;
   const server = sessions.get(sessionId)?.server;
-  record({
+  append(PROBE_LOG, {
     event,
     sessionId,
     hasToolServer: server !== undefined,
@@ -104,6 +116,7 @@ const open = async (event, sessionId, params) => {
   sessions.set(sessionId, {
     prompts: known?.prompts ?? (event === "session/new" ? 0 : 100),
     server: toolServer(params.mcpServers),
+    cancel: undefined,
   });
   await probe(event, sessionId);
 };
@@ -113,18 +126,22 @@ async function handle(message) {
   switch (message.method) {
     case "initialize":
       return {
-        protocolVersion: 2,
-        info: { name: "fake-mcp-agent", version: "1.0.0" },
-        capabilities: { session: {} },
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          promptCapabilities: { image: true, audio: false, embeddedContext: true },
+          mcpCapabilities: { http: true, sse: false },
+        },
         authMethods: [],
+        agentInfo: { name: "fake-acp-agent", version: "1.0.0" },
       };
     case "session/new": {
       created += 1;
-      const sessionId = `session-${process.pid}-${created}`;
+      const cwd = typeof params.cwd === "string" ? params.cwd : process.cwd();
+      const sessionId = `session-${Path.basename(cwd)}-${created}`;
       await open("session/new", sessionId, params);
       return { sessionId };
     }
-    case "session/resume":
     case "session/load": {
       const sessionId = String(params.sessionId);
       await open(message.method, sessionId, params);
@@ -138,26 +155,36 @@ async function handle(message) {
       const ordinal = session.prompts;
       const blocks = Array.isArray(params.prompt) ? params.prompt : [];
       const text = blocks.map((block) => (block?.type === "text" ? block.text : "")).join("\n");
-      update(sessionId, {
-        sessionUpdate: "user_message",
-        messageId: `user-${ordinal}`,
-        content: [{ type: "text", text }],
-      });
+      if (PROMPT_LOG !== undefined) {
+        append(PROMPT_LOG, {
+          event: "prompt",
+          session: sessionId,
+          prompt: blocks.map((block) =>
+            typeof block?.data === "string"
+              ? { ...block, data: `<${block.data.length} chars>` }
+              : block,
+          ),
+        });
+      }
       await probe("session/prompt", sessionId);
-      setTimeout(() => {
-        update(sessionId, { sessionUpdate: "state_update", state: "running" });
+      if (!text.includes("HOLD")) {
         update(sessionId, {
           sessionUpdate: "agent_message_chunk",
-          messageId: `reply-${ordinal}`,
-          content: { type: "text", text: "Done." },
+          content: { type: "text", text: `Done (${ordinal}).` },
         });
-        update(sessionId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
-      }, 15);
-      return { messageId: `user-${ordinal}` };
+        return { stopReason: "end_turn" };
+      }
+      // A held turn sends nothing, so what Stop finds does not depend on when it lands.
+      await new Promise((resolve) => (session.cancel = resolve));
+      session.cancel = undefined;
+      return { stopReason: "cancelled" };
     }
-    case "session/close":
-      sessions.delete(String(params.sessionId));
+    case "session/close": {
+      const sessionId = String(params.sessionId);
+      sessions.get(sessionId)?.cancel?.();
+      sessions.delete(sessionId);
       return {};
+    }
     default:
       return {};
   }
@@ -172,7 +199,11 @@ input.on("line", (line) => {
   } catch {
     return;
   }
-  if (message.method === undefined || message.id === undefined || message.id === null) return;
+  if (message.method === undefined) return;
+  if (message.id === undefined || message.id === null) {
+    if (message.method === "session/cancel") sessions.get(String(message.params?.sessionId))?.cancel?.();
+    return;
+  }
   handle(message).then(
     (result) => send({ id: message.id, result }),
     (error) => send({ id: message.id, error: { code: -32603, message: error.message } }),

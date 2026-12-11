@@ -106,6 +106,8 @@ pub struct ConversationArtifacts<'a> {
     /// `user` or `assistant`.
     pub role: &'a str,
     pub text: &'a str,
+    /// On a user message, whether its prompt is a workflow's script; `None` leaves it out.
+    pub workflow_script: Option<bool>,
     pub ordinal: i64,
     pub now: &'a str,
 }
@@ -122,6 +124,9 @@ pub fn subagent_conversation_artifacts(
     // In `OrchestrationV2ConversationMessage`'s order, as the bridge encodes it.
     if user && let Some(sender) = input.sender_thread_id {
         message.insert("senderThreadId".into(), json!(sender));
+    }
+    if user && let Some(script) = input.workflow_script {
+        message.insert("workflowScript".into(), json!(script));
     }
     message.insert("id".into(), json!(input.message_id));
     message.insert("threadId".into(), json!(input.thread_id));
@@ -157,6 +162,9 @@ pub fn subagent_conversation_artifacts(
         item.insert("type".into(), json!("user_message"));
         if let Some(sender) = input.sender_thread_id {
             item.insert("senderThreadId".into(), json!(sender));
+        }
+        if let Some(script) = input.workflow_script {
+            item.insert("workflowScript".into(), json!(script));
         }
         item.insert("inputIntent".into(), json!("turn_start"));
         item.insert("attachments".into(), json!([]));
