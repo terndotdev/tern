@@ -5,11 +5,11 @@ use super::*;
 use crate::db::Database;
 
 const AT: &str = "2026-12-10T16:00:00.000Z";
-const COORDINATOR: &str = "coordinator";
+pub(crate) const COORDINATOR: &str = "coordinator";
 const WORKER: &str = "worker";
 
 /// A provider that steers a running turn as it runs, as Claude, Codex and Antigravity 1.5 do.
-fn steers() -> Value {
+pub(crate) fn steers() -> Value {
     json!({
         "supportsInterrupt": true,
         "supportsActiveSteering": true,
@@ -29,7 +29,7 @@ fn restarts() -> Value {
     })
 }
 
-struct Claude;
+pub(crate) struct Claude;
 
 impl Providers for Claude {
     fn driver(&self, _: &str) -> Result<String, String> {
@@ -37,14 +37,14 @@ impl Providers for Claude {
     }
 }
 
-struct Thread {
+pub(crate) struct Thread {
     _dir: tempfile::TempDir,
-    db: Database,
+    pub(crate) db: Database,
 }
 
 /// The coordinator's thread with run `r1` in `run_status`, whose root provider turn is
 /// `turn_status`, on a session whose turns can do `turns`.
-fn coordinator(turns: Value, run_status: &str, turn_status: &str) -> Thread {
+pub(crate) fn coordinator(turns: Value, run_status: &str, turn_status: &str) -> Thread {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(dir.path()).unwrap();
     let selection = json!({ "instanceId": "claude", "model": "claude-opus" });

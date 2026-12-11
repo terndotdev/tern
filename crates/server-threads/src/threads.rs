@@ -19,6 +19,7 @@ pub(crate) mod command;
 mod continuations;
 pub mod control;
 pub(crate) mod decide;
+pub mod delegation;
 pub(crate) mod effects;
 pub mod launch;
 pub mod legacy_worktrees;
