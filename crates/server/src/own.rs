@@ -258,6 +258,13 @@ impl Own {
         // A No project copied from another base dir moves into this one's scratch before
         // anything runs in it.
         projects.repair_scratch(&base_dir);
+        // Threads copied from T3 Code that work in its worktrees get copies in this server's
+        // worktrees folder; T3 Code's are only read.
+        if let Some(home) = std::env::home_dir() {
+            let current = settings.current();
+            let setting = current["worktreesDirectory"].as_str().unwrap_or_default();
+            threads.copy_legacy_worktrees(&home.join(".t3").join("worktrees"), setting);
+        }
         let shell = shell::Shell::new(db.clone(), legacy.clone(), enrichment);
         let vcs = vcs::Vcs::new(db.clone(), settings.clone(), source_control.clone());
         let scheduled_tasks =

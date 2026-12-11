@@ -131,7 +131,18 @@ impl Threads {
     /// server dispatches it), unless the thread is deleted or works elsewhere by now. It only
     /// writes the database; the folder's files are the caller's.
     pub fn repoint_worktree(&self, thread_id: &str, from: &str, to: &str) -> Result<(), String> {
-        let command_id = format!("server:scratch-folder:{}", uuid::Uuid::new_v4());
+        self.repoint_folder("scratch-folder", thread_id, from, to)
+    }
+
+    /// [`Self::repoint_worktree`] under a command id that says which repair moved it.
+    pub(super) fn repoint_folder(
+        &self,
+        repair: &str,
+        thread_id: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<(), String> {
+        let command_id = format!("server:{repair}:{}", uuid::Uuid::new_v4());
         self.db
             .write(|transaction| {
                 let plan = repoint(transaction, thread_id, from, to)?;

@@ -21,6 +21,7 @@ pub mod control;
 pub(crate) mod decide;
 pub(crate) mod effects;
 pub mod launch;
+pub mod legacy_worktrees;
 pub mod limit_recovery;
 mod opens;
 pub mod pull_requests;
