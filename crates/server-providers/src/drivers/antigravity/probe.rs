@@ -36,6 +36,9 @@ pub(crate) struct LocalAuth {
     pub label: Option<String>,
     /// The token file it came from; none when it came from the Keychain.
     pub token_path: Option<PathBuf>,
+    /// A digest of the stored sign-in, which tells a new `agy acp --login` apart from a sign-in
+    /// agy refused; never the token itself.
+    pub stored: Option<String>,
 }
 
 fn non_empty(value: &Value) -> Option<String> {
@@ -44,6 +47,14 @@ fn non_empty(value: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_owned)
+}
+
+/// The SHA-256 of `text`, in hex.
+fn hex_digest(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// `parseStoredToken`: a sign-in agy stored, as the account it is; never its token.
@@ -67,18 +78,14 @@ pub(crate) fn parse_stored_token(raw: &str) -> Option<LocalAuth> {
         non_empty(&token["refresh_token"]).or_else(|| non_empty(&token["access_token"]))?;
     let email = non_empty(&record["id_token_email"]);
     // The CLI can leave the email out; the login still needs an identity.
-    let account_key = email.clone().unwrap_or_else(|| {
-        Sha256::digest(credential.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    });
+    let account_key = email.clone().unwrap_or_else(|| hex_digest(&credential));
     Some(LocalAuth {
         authenticated: true,
         account_key: Some(account_key),
         email,
         label: non_empty(&record["tier_display_name"]).or_else(|| non_empty(&record["user_tier"])),
         token_path: None,
+        stored: Some(hex_digest(trimmed)),
     })
 }
 

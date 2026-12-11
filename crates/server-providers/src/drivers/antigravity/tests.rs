@@ -527,3 +527,59 @@ async fn the_users_agy_is_never_asked_to_sign_in_by_background_work() {
     instance.close();
     snapshot.close();
 }
+
+#[tokio::test]
+async fn a_sign_in_agy_refuses_is_not_tried_again_until_the_user_signs_in_again() {
+    let fixture = Fixture::with_settings(&json!({"providerHealthRefreshInterval": 100}));
+    fixture.sign_in("expired");
+    fixture.host.background.report("fixture", 1, &json!({
+        "clientId": "fixture", "visible": true, "focused": true, "recentlyInteracted": false,
+        "scopes": [{"type": "provider-status"}],
+    })).unwrap();
+    let instance = fixture.instance(json!({ "setupMode": "existing" })).await;
+    let snapshot = instance.snapshot().clone();
+    snapshot.start();
+    until(&snapshot, |current| {
+        current["auth"]["status"] == "unauthenticated" && fixture.count("acp:session/new") == 1
+    })
+    .await;
+    // Checks go on, and none of them starts agy on the refused sign-in again.
+    let checks = fixture.count("--version");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while fixture.count("--version") < checks + 5 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the checks go on");
+    let refused = snapshot.get();
+    assert_eq!(refused["auth"]["status"], "unauthenticated");
+    assert_eq!(refused["message"], LOCAL_SIGN_IN);
+    assert_eq!(
+        fixture.count("acp:session/new"),
+        1,
+        "{:?}",
+        fixture.agy_log()
+    );
+    // A refresh the user asks for tries it once more, and says what to do.
+    let error = instance.refresh_models().unwrap().await.unwrap_err();
+    assert_eq!(error, LOCAL_SIGN_IN);
+    assert_eq!(
+        fixture.count("acp:session/new"),
+        2,
+        "{:?}",
+        fixture.agy_log()
+    );
+    // `agy acp --login` in a terminal stores a new sign-in, which the next check loads.
+    fixture.sign_in("r");
+    let loaded = until(&snapshot, |current| !model_slugs(current).is_empty()).await;
+    assert_eq!(loaded["auth"]["status"], "authenticated");
+    assert_eq!(
+        fixture.count("acp:authenticate"),
+        0,
+        "{:?}",
+        fixture.agy_log()
+    );
+    instance.close();
+    snapshot.close();
+}
