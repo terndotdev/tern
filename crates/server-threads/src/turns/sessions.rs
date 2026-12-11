@@ -926,7 +926,7 @@ mod tests {
         assert!(
             turns
                 .adapters
-                .set(Arc::new(Registry::new(provider.clone())))
+                .set(Arc::new(Registry::new().route("codex", provider.clone())))
                 .is_ok()
         );
         turns.set_session_idle_timeout(Duration::from_millis(1));

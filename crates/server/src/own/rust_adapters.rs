@@ -1,6 +1,7 @@
-//! Routes ACP, Antigravity, Claude and Codex to their Rust adapters and the remaining drivers
-//! to the bridge. The adapters ask the provider registry (`providers`) for what it keeps: Claude's
-//! model catalog and usage, Codex's launches and account, Antigravity's managed spawns.
+//! Routes ACP, Antigravity, Claude and Codex to their Rust adapters; an instance of any other
+//! driver is refused (`tern_server_provider::registry::Unsupported`). The adapters ask the
+//! provider registry (`providers`) for what it keeps: Claude's model catalog and usage, Codex's
+//! launches and account, Antigravity's managed spawns.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -15,7 +16,6 @@ use tern_server_claude::pipe::ClaudeSdk;
 use tern_server_claude::usage::limits::ScopedLimitNames;
 use tern_server_codex::{CodexAdapter, CodexHost};
 use tern_server_provider::mcp_sessions::{McpSessionConfig, McpSessions};
-use tern_server_provider::registry::BUILT_IN_DRIVERS;
 use tern_server_provider::{EventSink, ProviderAdapter, Registry};
 use tern_server_providers::drivers::claude::ClaudeInstance;
 use tern_server_providers::drivers::codex::adapter_hooks;
@@ -23,19 +23,17 @@ use tern_server_providers::drivers::codex::adapter_hooks;
 use super::providers::Started;
 use super::{Own, bridge};
 
-/// The adapters for the bridge started with `command`, whose adapter is `bridge_adapter`, on the
-/// provider registry `started`.
+/// The adapters, on the provider registry `started`, whose agents start in `environment`.
 pub(super) fn registry(
     own: &Arc<Own>,
-    command: &bridge::Command,
+    environment: &HashMap<String, String>,
     started: &Started,
-    bridge_adapter: Arc<dyn ProviderAdapter>,
     sink: EventSink,
 ) -> Registry {
     let acp: Arc<dyn ProviderAdapter> =
-        AcpAdapter::new(acp_host(own, command, started), sink.clone());
+        AcpAdapter::new(acp_host(own, environment, started), sink.clone());
     let claude: Arc<dyn ProviderAdapter> =
-        ClaudeAdapter::new(claude_host(own, command, started), sink.clone());
+        ClaudeAdapter::new(claude_host(own, environment, started), sink.clone());
     let settings = Arc::downgrade(&own.settings);
     let attachments_dir = own.assets.attachments_dir().to_owned();
     let hooks = adapter_hooks(Arc::downgrade(&started.registry));
@@ -47,7 +45,7 @@ pub(super) fn registry(
                     .get(instance)
                     .cloned()
             }),
-            environment: bridge_environment(command),
+            environment: environment.clone(),
             version: crate::store::baseline::SERVER_VERSION.to_owned(),
             prepare_existing: hooks.prepare_existing,
             resolve_attachment: Arc::new(move |attachment| {
@@ -73,24 +71,20 @@ pub(super) fn registry(
             })
         }));
     own.providers.attach_codex(&adapter);
-    routes(bridge_adapter, acp, claude, adapter)
+    routes(acp, claude, adapter)
 }
 
-/// The bridge supplies the fallback for drivers without their own Rust adapter.
+/// The rows of the drivers tern runs.
 fn routes(
-    bridge_adapter: Arc<dyn ProviderAdapter>,
     acp: Arc<dyn ProviderAdapter>,
     claude: Arc<dyn ProviderAdapter>,
     codex: Arc<dyn ProviderAdapter>,
 ) -> Registry {
-    let registry = BUILT_IN_DRIVERS
-        .into_iter()
-        .fold(Registry::new(bridge_adapter.clone()), |registry, driver| {
-            registry.route(driver, bridge_adapter.clone())
-        });
     ACP_ROWS
         .into_iter()
-        .fold(registry, |registry, row| registry.route(row, acp.clone()))
+        .fold(Registry::new(), |registry, row| {
+            registry.route(row, acp.clone())
+        })
         .route(tern_server_claude::adapter::instance::DRIVER, claude)
         .route("codex", codex)
 }
@@ -98,7 +92,7 @@ fn routes(
 /// The registry rows the ACP adapter takes.
 const ACP_ROWS: [&str; 2] = ["acpRegistry", "antigravity"];
 
-fn acp_host(own: &Arc<Own>, command: &bridge::Command, started: &Started) -> AcpHost {
+fn acp_host(own: &Arc<Own>, environment: &HashMap<String, String>, started: &Started) -> AcpHost {
     let settings = Arc::downgrade(&own.settings);
     let attachments_dir = own.assets.attachments_dir().to_owned();
     AcpHost {
@@ -110,7 +104,7 @@ fn acp_host(own: &Arc<Own>, command: &bridge::Command, started: &Started) -> Acp
                 .filter(|entry| !entry.is_null())
                 .cloned()
         }),
-        environment: bridge_environment(command),
+        environment: environment.clone(),
         // Agents reach the thread's MCP server through `tern-server acp-mcp-bridge`.
         invocation: SelfInvocation {
             command: own.server_program().display().to_string(),
@@ -128,11 +122,11 @@ fn acp_host(own: &Arc<Own>, command: &bridge::Command, started: &Started) -> Acp
     }
 }
 
-/// What the Claude adapter is lent: its SDK runs in the bridge's program, as its own
-/// `claude-adapter` process, which the registry's Claude checks share.
+/// What the Claude adapter is lent: its SDK runs in the Node program's `claude-adapter`
+/// process, which the registry's Claude checks share.
 fn claude_host(
     own: &Arc<Own>,
-    command: &bridge::Command,
+    environment: &HashMap<String, String>,
     started: &Started,
 ) -> Arc<dyn ClaudeHost> {
     Arc::new(OwnClaude {
@@ -141,7 +135,7 @@ fn claude_host(
         mcp: Arc::new(ThreadMcp {
             mcp: Arc::downgrade(&own.turns.mcp),
         }),
-        environment: bridge_environment(command),
+        environment: environment.clone(),
         sdk: started.claude.clone(),
         attachments_dir: own.assets.attachments_dir().into(),
     })
@@ -293,10 +287,10 @@ fn snapshot_catalog(providers: &Value, instance_id: &str) -> ModelCatalog {
     ModelCatalog { models }
 }
 
-/// The environment the bridge runs with, which the agents it starts inherit: tern-server's with
-/// what the login shell sets, as the bridge reads it again at its start (`fixPath`), so the
-/// user's own agy in `/opt/homebrew/bin` is found when tern starts from Finder.
-pub(super) fn bridge_environment(command: &bridge::Command) -> HashMap<String, String> {
+/// The environment agents start in: tern-server's with what the login shell sets (`fixPath`),
+/// so the user's own agy in `/opt/homebrew/bin` is found when tern starts from Finder, and with
+/// what the Node program's `command` sets over it, as a test's scratch `HOME`.
+pub(super) fn agent_environment(command: &bridge::Command) -> HashMap<String, String> {
     let mut environment: HashMap<String, String> = if command.clear_env {
         HashMap::new()
     } else {
@@ -354,7 +348,6 @@ mod tests {
     #[test]
     fn routes_the_native_adapters_by_default() {
         let registry = routes(
-            Arc::new(Named("bridge")),
             Arc::new(Named("acp")),
             Arc::new(Named("claude")),
             Arc::new(Named("codex")),
@@ -364,7 +357,7 @@ mod tests {
         assert_eq!(row("antigravity"), "acp");
         assert_eq!(row("claudeAgent"), "claude");
         assert_eq!(row("codex"), "codex");
-        assert_eq!(row("cursor"), "bridge");
+        assert_eq!(row("cursor"), tern_server_provider::registry::UNSUPPORTED);
     }
 
     #[test]

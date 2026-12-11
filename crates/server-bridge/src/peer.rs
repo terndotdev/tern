@@ -244,7 +244,7 @@ async fn read<R: AsyncRead + Unpin>(
             Ok(_) => {}
         }
         let Ok(text) = std::str::from_utf8(&line) else {
-            tracing::warn!("the bridge wrote a line that is not UTF-8");
+            tracing::warn!("the program wrote a line that is not UTF-8");
             continue;
         };
         let text = text.trim_end_matches(['\n', '\r']);
@@ -254,7 +254,7 @@ async fn read<R: AsyncRead + Unpin>(
         let message = match Message::decode(text) {
             Ok(message) => message,
             Err(error) => {
-                tracing::warn!(%error, "the bridge wrote a line that is not JSON-RPC");
+                tracing::warn!(%error, "the program wrote a line that is not JSON-RPC");
                 continue;
             }
         };

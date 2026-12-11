@@ -1,10 +1,9 @@
-//! A stand-in for the provider bridge, for tests. It speaks the bridge's
-//! framing and handshake but hosts no provider; each method exercises one
-//! thing the Rust side must handle.
+//! A program for the process and peer tests (`tests/bridge.rs`). It speaks
+//! the framing and handshake of `tern-server-bridge` and nothing else; each
+//! method exercises one thing the Rust side must handle.
 //!
-//! - `initialize` answers with `FAKE_PROTOCOL` (default the real version) and
-//!   `FAKE_BASELINE` (default the baseline it was sent). `FAKE_INIT=hang`
-//!   never answers it, `FAKE_INIT=fail` fails it.
+//! - `initialize` answers with `FAKE_PROTOCOL` (default the version it was
+//!   sent). `FAKE_INIT=hang` never answers it, `FAKE_INIT=fail` fails it.
 //! - `initialized` returns the params `initialize` came with.
 //! - `echo` returns its params; `fail` fails with them as `data`.
 //! - `slow {tag, ms}` answers `tag` after `ms` (default a minute);
@@ -24,7 +23,7 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tern_server::bridge::{CallError, Handler, PROTOCOL_VERSION, Peer, RpcError};
+use tern_server::bridge::{CallError, Handler, Peer, RpcError};
 use tokio::sync::mpsc;
 
 #[derive(Default)]
@@ -73,14 +72,10 @@ impl Handler for Answers {
                     }
                     *fake.init.lock().unwrap() = params.clone();
                     let protocol = env("FAKE_PROTOCOL")
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or(PROTOCOL_VERSION);
-                    let baseline = env("FAKE_BASELINE")
-                        .map(Value::String)
-                        .unwrap_or_else(|| params["baseline"].clone());
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .map_or_else(|| params["protocolVersion"].clone(), Value::from);
                     Ok(json!({
                         "protocolVersion": protocol,
-                        "baseline": baseline,
                         "pid": std::process::id(),
                     }))
                 }

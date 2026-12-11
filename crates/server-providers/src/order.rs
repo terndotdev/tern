@@ -30,18 +30,9 @@ pub fn locale_compare(left: &str, right: &str) -> Ordering {
         .then_with(|| left.cmp(right))
 }
 
-/// Where a driver's providers come in the list.
+/// Where a driver's providers come in the list: upstream's order of the drivers tern runs.
 fn driver_rank(driver: &str) -> usize {
-    const ORDER: [&str; 8] = [
-        "codex",
-        "claudeAgent",
-        "cursor",
-        "grok",
-        "opencode",
-        "antigravity",
-        "fx",
-        "kiro",
-    ];
+    const ORDER: [&str; 3] = ["codex", "claudeAgent", "antigravity"];
     ORDER
         .iter()
         .position(|known| *known == driver)

@@ -48,10 +48,6 @@ pub fn provider_icon(driver: Option<&str>, size: f32, cx: &App) -> AnyElement {
                 .object_fit(ObjectFit::Contain)
                 .into_any_element();
         }
-        Some("cursor") => (
-            include_bytes!("../assets/providers/cursor.svg"),
-            theme.foreground,
-        ),
         _ => {
             return Icon::new(IconName::Bot)
                 .size(px(size))

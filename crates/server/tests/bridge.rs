@@ -1,4 +1,4 @@
-//! The bridge supervisor against a fake bridge process
+//! The process and peer handling (`tern-server-bridge`) against a fake program
 //! (`src/bin/tern-fake-bridge.rs`): requests both ways, notifications,
 //! cancellation, the handshake, a crash and the start after it, and shutdown.
 
@@ -9,8 +9,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_server::bridge::{
-    BASELINE, Bridge, BridgeError, CallError, Command, Event, Handler, Options, PROTOCOL_VERSION,
-    RpcError, StartError,
+    Bridge, BridgeError, CallError, Command, Event, Handler, Options, RpcError, StartError,
 };
 use tokio::sync::mpsc;
 
@@ -50,6 +49,9 @@ impl Handler for Server {
     }
 }
 
+/// The protocol the tests speak, which the fake answers with unless `FAKE_PROTOCOL` says otherwise.
+const PROTOCOL_VERSION: u64 = 7;
+
 fn command(env: &[(&str, &str)]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tern-fake-bridge"));
     for (key, value) in env {
@@ -59,7 +61,7 @@ fn command(env: &[(&str, &str)]) -> Command {
 }
 
 fn options(command: Command, server: Arc<Server>) -> Options {
-    let mut options = Options::new(command, server);
+    let mut options = Options::new(command, server, PROTOCOL_VERSION);
     options.startup_timeout = Duration::from_secs(10);
     options.shutdown_timeout = Duration::from_millis(500);
     options.restart_delay = Duration::from_millis(10);
@@ -90,7 +92,6 @@ async fn starts_on_first_use_and_answers_requests() {
     let client = bridge.running().await.expect("running");
     assert_eq!(client.generation, 1);
     assert_eq!(client.info["protocolVersion"], json!(PROTOCOL_VERSION));
-    assert_eq!(client.info["baseline"], json!(BASELINE));
     bridge.shutdown().await;
 }
 
@@ -246,7 +247,6 @@ async fn a_crash_loses_its_sessions_and_the_next_use_starts_again() {
     let init = second.request("initialized", json!({})).await.unwrap();
     assert_eq!(init["settings"], json!({ "version": 2 }));
     assert_eq!(init["protocolVersion"], json!(PROTOCOL_VERSION));
-    assert_eq!(init["baseline"], json!(BASELINE));
     // The old handle stays dead rather than reaching the new process.
     assert_eq!(
         first.request("echo", json!({})).await,
@@ -256,33 +256,20 @@ async fn a_crash_loses_its_sessions_and_the_next_use_starts_again() {
 }
 
 #[tokio::test]
-async fn a_bridge_from_another_baseline_or_protocol_is_refused_and_stopped() {
-    for (env, expected) in [
-        (
-            ("FAKE_BASELINE", "0000000"),
-            StartError::Incompatible {
-                protocol_version: Some(PROTOCOL_VERSION),
-                baseline: Some("0000000".into()),
-                expected: (PROTOCOL_VERSION, Some(BASELINE.into())),
-            },
-        ),
-        (
-            ("FAKE_PROTOCOL", "99"),
-            StartError::Incompatible {
-                protocol_version: Some(99),
-                baseline: Some(BASELINE.into()),
-                expected: (PROTOCOL_VERSION, Some(BASELINE.into())),
-            },
-        ),
-    ] {
-        let (bridge, mut events, _) = start(&[env]);
-        assert_eq!(bridge.client().await.err(), Some(expected));
-        assert!(matches!(
-            next(&mut events).await,
-            Event::Exited { generation: 1, .. }
-        ));
-        assert!(bridge.running().await.is_none());
-    }
+async fn a_program_speaking_another_protocol_is_refused_and_stopped() {
+    let (bridge, mut events, _) = start(&[("FAKE_PROTOCOL", "99")]);
+    assert_eq!(
+        bridge.client().await.err(),
+        Some(StartError::Incompatible {
+            protocol_version: Some(99),
+            expected: PROTOCOL_VERSION,
+        })
+    );
+    assert!(matches!(
+        next(&mut events).await,
+        Event::Exited { generation: 1, .. }
+    ));
+    assert!(bridge.running().await.is_none());
 }
 
 #[tokio::test]

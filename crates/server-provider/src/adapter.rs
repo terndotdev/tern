@@ -72,7 +72,8 @@ impl Operation {
         Self::McpSignIn,
     ];
 
-    /// Its name in the bridge's protocol (`operations` in `bridge/src/main.ts`).
+    /// Its name, as an adapter's failure names it (the method the provider bridge's protocol
+    /// gave it).
     pub const fn method(self) -> &'static str {
         match self {
             Self::EnsureThread => "thread.ensure",
@@ -97,13 +98,6 @@ impl Operation {
             Self::UploadFeedback => "feedback.upload",
             Self::McpSignIn => "session.mcpSignIn",
         }
-    }
-
-    /// The operation the bridge's method names.
-    pub fn from_method(method: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|operation| operation.method() == method)
     }
 
     /// Every session runtime has it: upstream's members that are not optional.

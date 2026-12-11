@@ -57,7 +57,6 @@ use self::batch::Batcher;
 use crate::db::Database;
 use crate::reads::Viewers;
 use crate::settings::Settings;
-use tern_server_bridge::{self as bridge, Bridge, RpcError};
 use tern_server_provider::event::OfferGuard;
 use tern_server_provider::{AdapterError, ProviderAdapter, Registry, SessionEvent, SessionRuntime};
 use tern_server_terminals::manager::{CloseInput, TerminalManager};
@@ -159,8 +158,8 @@ pub type EffectsRunner = Box<dyn Fn(&str) + Send + Sync>;
 /// Dispatches a command the server sends itself, as a client's is dispatched.
 pub type CommandSender = Box<dyn Fn(Value) -> BoxFuture<'static, ()> + Send + Sync>;
 
-/// Takes a continuation a provider offered (`continuation.offer`).
-pub type ContinuationHandler = Box<dyn Fn(&Value, Option<OfferGuard>) + Send + Sync>;
+/// Takes a continuation an adapter offered: the request, with its callbacks.
+pub type ContinuationHandler = Box<dyn Fn(&Value, OfferGuard) + Send + Sync>;
 
 /// A message that may be a provider's account command, such as Antigravity's `/logout`.
 pub struct PromptCommand {
@@ -193,9 +192,6 @@ pub struct Turns {
     db: Arc<Database>,
     settings: Arc<Settings>,
     batcher: Arc<Batcher>,
-    /// The bridge, for what has not moved to Rust yet besides the adapters: workspaces,
-    /// handoffs, terminals and devices, titles and continuations.
-    bridge: OnceLock<Arc<Bridge>>,
     /// Git checkpoints (`tern-server-vcs`), run directly in Rust.
     checkpoints: Arc<crate::vcs::checkpoints::Checkpoints>,
     /// Terminal sessions (`tern-server-terminals`), run directly in Rust.
@@ -236,7 +232,6 @@ impl Turns {
             batcher: Batcher::new(db.clone(), viewers),
             db,
             settings,
-            bridge: OnceLock::new(),
             checkpoints: crate::vcs::checkpoints::Checkpoints::new(),
             terminals: OnceLock::new(),
             device_service: OnceLock::new(),
@@ -308,14 +303,13 @@ impl Turns {
 
     /// Runs turns on the adapters `adapters` routes each instance to, and routes what their
     /// sessions report (`events`) to the sessions. An adapter that exits ends every session it
-    /// held. `bridge` serves what has not moved out of it besides the adapters.
+    /// held.
     pub fn attach(
         self: &Arc<Self>,
-        bridge: Arc<Bridge>,
         adapters: Arc<Registry>,
         mut events: mpsc::Receiver<SessionEvent>,
     ) {
-        if self.bridge.set(bridge).is_err() || self.adapters.set(adapters).is_err() {
+        if self.adapters.set(adapters).is_err() {
             return;
         }
         let turns = Arc::downgrade(self);
@@ -368,15 +362,9 @@ impl Turns {
 
     async fn route(&self, event: SessionEvent) {
         let (session_id, event) = match event {
-            SessionEvent::ContinuationOffer(params) => {
-                if let Some(handle) = self.continuations.get() {
-                    handle(&params, None);
-                }
-                return;
-            }
             SessionEvent::GuardedContinuationOffer { request, guard } => {
                 if let Some(handle) = self.continuations.get() {
-                    handle(&json!({ "request": request, "guarded": true }), Some(guard));
+                    handle(&request, guard);
                 }
                 return;
             }
@@ -571,9 +559,9 @@ impl Turns {
         }
     }
 
-    /// The bridge, once one is attached.
-    fn bridge(&self) -> Option<&Arc<Bridge>> {
-        self.bridge.get()
+    /// Whether the adapters are attached, which they are once the provider registry started.
+    pub(crate) fn adapters_attached(&self) -> bool {
+        self.adapters.get().is_some()
     }
 
     /// The adapter that runs the instance: its driver's row of the registry, once the adapters
@@ -588,7 +576,7 @@ impl Turns {
                     .contains(&instance_id)
                     .then_some(instance_id)
             });
-        Some(adapters.adapter(driver).clone())
+        Some(adapters.adapter(driver))
     }
 
     /// `getCapabilities` of the instance's adapter.
@@ -605,38 +593,6 @@ impl Turns {
     ) -> Result<Value, AdapterError> {
         let adapter = self.adapter(instance_id).ok_or_else(not_attached)?;
         adapter.plan_selection_transition(instance_id, input).await
-    }
-
-    /// A notification to the bridge only while it runs.
-    pub(crate) async fn notify_running_bridge(&self, method: &str, params: Value) {
-        let Some(bridge) = self.bridge() else {
-            return;
-        };
-        if let Some(client) = bridge.running().await
-            && let Err(error) = client.notify(method, params)
-        {
-            tracing::warn!(method, %error, "a notification did not reach the provider bridge");
-        }
-    }
-
-    /// One request to the bridge only while it runs: `None` when it does not, since a bridge
-    /// that is not running holds no terminals.
-    pub async fn ask_running_bridge(
-        &self,
-        method: &str,
-        params: Value,
-    ) -> Result<Option<Value>, String> {
-        let Some(bridge) = self.bridge() else {
-            return Ok(None);
-        };
-        let Some(client) = bridge.running().await else {
-            return Ok(None);
-        };
-        client
-            .request(method, params)
-            .await
-            .map(Some)
-            .map_err(|error| error.to_string())
     }
 
     /// Stops every terminal of the thread and deletes their history
@@ -713,8 +669,12 @@ impl Turns {
 
 /// Why there is no adapter to ask: none is attached.
 fn not_attached() -> AdapterError {
-    AdapterError::Unavailable("the provider bridge is not running".to_owned())
+    AdapterError::Unavailable(NOT_ATTACHED.to_owned())
 }
+
+/// What a turn asked before the provider registry started reads.
+pub(crate) const NOT_ATTACHED: &str =
+    "tern-server has not started its providers yet. Try again in a moment.";
 
 /// `sessionScopedArtifactThreadId`: the thread of an event that belongs to the session rather
 /// than to a turn, which the session pump ingests itself.
@@ -761,55 +721,37 @@ fn continues_after_restart(settings: &Value, project_id: &str) -> bool {
 
 impl intake::Providers for Turns {
     fn driver(&self, instance_id: &str) -> Result<String, String> {
-        if self.bridge().is_none() {
-            return Err("a turn without the provider bridge (set TERN_NODE)".into());
-        }
+        let Some(adapters) = self.adapters.get() else {
+            return Err("a turn before the providers started (try again in a moment)".into());
+        };
         let settings = self.settings.current();
         let instance = &settings["providerInstances"][instance_id];
         if instance["enabled"] == false {
             return Err(format!("a turn on the disabled provider {instance_id}"));
         }
-        match instance["driver"].as_str() {
-            Some(driver) => Ok(driver.to_owned()),
-            // Every built-in driver but the ACP registry has an instance named after it that the
-            // settings need not list (`deriveProviderInstanceConfigMap`).
-            None if DEFAULT_INSTANCE_DRIVERS.contains(&instance_id) => Ok(instance_id.to_owned()),
-            None => Err(format!(
-                "a turn on {instance_id}, which the settings do not list"
-            )),
-        }
-    }
-}
-
-/// The built-in drivers that have a default instance, whose id is the driver's
-/// (`BUILT_IN_DRIVERS` in `provider/builtInDrivers.ts`, `defaultInstanceIdForDriver`).
-const DEFAULT_INSTANCE_DRIVERS: [&str; 10] = [
-    "codex",
-    "claudeAgent",
-    "cursor",
-    "grok",
-    "fx",
-    "opencode",
-    "antigravity",
-    "kiro",
-    "pi",
-    "muse",
-];
-
-/// Answers the bridge's questions: own mode stores no credentials and holds no wakes yet.
-pub struct Questions;
-
-impl bridge::Handler for Questions {
-    fn request(&self, method: String, _: Value) -> BoxFuture<'static, Result<Value, RpcError>> {
-        Box::pin(async move {
-            match method.as_str() {
-                "credentials.get" => Ok(json!({ "value": null })),
-                "thread.hasPendingWake" => Ok(json!(false)),
-                _ => Err(RpcError::method_not_found(&method)),
+        let driver = match instance["driver"].as_str() {
+            Some(driver) => driver,
+            // Each built-in driver tern runs but the ACP registry has an instance named after it
+            // that the settings need not list (`deriveProviderInstanceConfigMap`).
+            None if DEFAULT_INSTANCE_DRIVERS.contains(&instance_id) => instance_id,
+            None => {
+                return Err(format!(
+                    "a turn on {instance_id}, which the settings do not list"
+                ));
             }
-        })
+        };
+        if !adapters.runs(driver) {
+            return Err(format!(
+                "a turn on {instance_id} ({driver} is a provider tern does not run; choose another provider for this thread)"
+            ));
+        }
+        Ok(driver.to_owned())
     }
 }
+
+/// The built-in drivers tern runs that have a default instance, whose id is the driver's
+/// (`BUILT_IN_DRIVERS` in `provider/builtInDrivers.ts`, `defaultInstanceIdForDriver`).
+pub(crate) const DEFAULT_INSTANCE_DRIVERS: [&str; 3] = ["codex", "claudeAgent", "antigravity"];
 
 /// Writes events the server records with no command, as upstream's services write through
 /// `EventSink` (a notice on a run): positions, rows, the touches and the projected sequence.

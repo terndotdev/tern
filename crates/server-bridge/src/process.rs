@@ -1,9 +1,10 @@
-//! Starts, checks, restarts and stops the bridge process.
+//! Starts, checks, restarts and stops a program that speaks the framing over its stdin and
+//! stdout, such as the Node program that runs the Claude agent SDK ([`Bridge`]).
 //!
-//! The bridge starts the first time something asks for it. When it exits,
+//! The program starts the first time something asks for it. When it exits,
 //! every session it held counts as lost ([`Event::Exited`]) and the next ask
 //! starts a new one. Starts are spaced by [`Options::restart_delay`], so a
-//! bridge that keeps crashing does not spin.
+//! program that keeps crashing does not spin.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -18,9 +19,8 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::peer::{CallError, Handler, Peer};
-use super::{BASELINE, PROTOCOL_VERSION};
 
-/// How to run the bridge.
+/// How to run the program.
 #[derive(Debug, Clone)]
 pub struct Command {
     pub program: PathBuf,
@@ -56,21 +56,16 @@ impl Command {
 
 pub struct Options {
     pub command: Command,
-    /// What `initialize` carries besides the protocol version and the
-    /// baseline. Read at every start, so a restarted bridge gets the
-    /// settings as they are then.
+    /// What `initialize` carries besides the protocol version. Read at every
+    /// start, so a restarted program gets what holds then.
     pub initialize: Box<dyn Fn() -> Value + Send + Sync>,
-    /// Answers the bridge's own requests.
+    /// Answers the program's own requests.
     pub handler: Arc<dyn Handler>,
-    /// The protocol version `initialize` sends and the process must answer with:
-    /// [`PROTOCOL_VERSION`] for the bridge, its own for another program on the same framing
-    /// (the Claude adapter's pipe, `tern-server-claude`).
+    /// The protocol version `initialize` sends and the program must answer with, such as the
+    /// Claude adapter's (`tern-server-claude`'s pipe).
     pub protocol_version: u64,
-    /// The upstream commit the process must be built from, sent in `initialize` and checked in
-    /// its answer; `None` for a program that runs no upstream code.
-    pub baseline: Option<String>,
-    /// How long the bridge gets to answer `initialize`. Run from source it
-    /// loads upstream's TypeScript, which takes seconds.
+    /// How long the program gets to answer `initialize`. Run from source,
+    /// Node strips TypeScript first, which takes seconds.
     pub startup_timeout: Duration,
     /// How long `shutdown` and the exit after it may take before the
     /// process is killed.
@@ -80,13 +75,13 @@ pub struct Options {
 }
 
 impl Options {
-    pub fn new(command: Command, handler: Arc<dyn Handler>) -> Self {
+    /// How to run `command`, which speaks `protocol_version`, with `handler` answering it.
+    pub fn new(command: Command, handler: Arc<dyn Handler>, protocol_version: u64) -> Self {
         Self {
             command,
             initialize: Box::new(|| json!({})),
             handler,
-            protocol_version: PROTOCOL_VERSION,
-            baseline: Some(BASELINE.to_owned()),
+            protocol_version,
             startup_timeout: Duration::from_secs(60),
             shutdown_timeout: Duration::from_secs(5),
             restart_delay: Duration::from_secs(1),
@@ -94,36 +89,34 @@ impl Options {
     }
 }
 
-/// What the bridge reports, in order.
+/// What the program reports, in order.
 #[derive(Debug)]
 pub enum Event {
     Notification {
-        /// Which start of the bridge sent it.
+        /// Which start of the program sent it.
         generation: u64,
         method: String,
         params: Value,
     },
-    /// The bridge started `generation` exited. Its sessions are lost.
+    /// The program started `generation` exited. Its sessions are lost.
     Exited {
         generation: u64,
         status: Option<ExitStatus>,
     },
 }
 
-/// Why the bridge is not available.
+/// Why the program is not available.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StartError {
     /// The process did not start.
     Spawn(String),
     /// It did not answer `initialize` in time, or failed it.
     Initialize(String),
-    /// It speaks another protocol version or was built from another
-    /// upstream commit.
+    /// It speaks another protocol version.
     Incompatible {
         protocol_version: Option<u64>,
-        baseline: Option<String>,
-        /// What tern-server needs: the protocol version and the baseline, if any.
-        expected: (u64, Option<String>),
+        /// The protocol version tern-server needs.
+        expected: u64,
     },
     /// [`Bridge::shutdown`] was called.
     ShutDown,
@@ -132,25 +125,17 @@ pub enum StartError {
 impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Spawn(error) => write!(f, "the bridge did not start: {error}"),
-            Self::Initialize(error) => write!(f, "the bridge did not initialize: {error}"),
+            Self::Spawn(error) => write!(f, "the program did not start: {error}"),
+            Self::Initialize(error) => write!(f, "the program did not initialize: {error}"),
             Self::Incompatible {
                 protocol_version,
-                baseline,
-                expected: (expected_version, expected_baseline),
-            } => match expected_baseline {
-                Some(expected_baseline) => write!(
-                    f,
-                    "the bridge speaks protocol {protocol_version:?} from upstream {baseline:?}; \
-                     tern-server needs protocol {expected_version} from {expected_baseline}"
-                ),
-                None => write!(
-                    f,
-                    "the process speaks protocol {protocol_version:?}; tern-server needs \
-                     protocol {expected_version}"
-                ),
-            },
-            Self::ShutDown => f.write_str("the bridge was shut down"),
+                expected,
+            } => write!(
+                f,
+                "the program speaks protocol {protocol_version:?}; tern-server needs \
+                 protocol {expected}"
+            ),
+            Self::ShutDown => f.write_str("the program was shut down"),
         }
     }
 }
@@ -382,7 +367,7 @@ impl Bridge {
             if let Some(bridge) = me.upgrade() {
                 bridge.forget(generation).await;
             }
-            tracing::info!(generation, ?status, "the bridge exited");
+            tracing::info!(generation, ?status, "the program exited");
             let _ = events.send(Event::Exited { generation, status }).await;
         });
 
@@ -401,9 +386,6 @@ impl Bridge {
                 "protocolVersion".into(),
                 json!(self.options.protocol_version),
             );
-            if let Some(baseline) = &self.options.baseline {
-                fields.insert("baseline".into(), json!(baseline));
-            }
         }
         let answer = tokio::time::timeout(
             self.options.startup_timeout,
@@ -425,15 +407,10 @@ impl Bridge {
             }
         };
         let protocol_version = info.get("protocolVersion").and_then(Value::as_u64);
-        let baseline = info.get("baseline").and_then(Value::as_str);
-        let expected_baseline = self.options.baseline.as_deref();
-        if protocol_version != Some(self.options.protocol_version)
-            || (expected_baseline.is_some() && baseline != expected_baseline)
-        {
+        if protocol_version != Some(self.options.protocol_version) {
             let error = StartError::Incompatible {
                 protocol_version,
-                baseline: baseline.map(ToOwned::to_owned),
-                expected: (self.options.protocol_version, self.options.baseline.clone()),
+                expected: self.options.protocol_version,
             };
             stop(&mut running).await;
             return Err(error);
@@ -442,7 +419,7 @@ impl Bridge {
             generation,
             pid,
             startup_ms = %crate::millis(started),
-            "the bridge started",
+            "the program started",
         );
         running.client.info = info;
         Ok(running)

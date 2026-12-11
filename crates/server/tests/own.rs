@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tern_server::bridge::{Bridge, Command, NoRequests};
 use tern_server::own::{self, Own};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
@@ -224,51 +223,6 @@ async fn interrupts_unknown_methods_and_pings_read_as_upstreams() {
     let exit = receive(&mut socket).await;
     assert_eq!(exit["exit"]["_tag"], "Success");
     assert!(exit["exit"]["value"]["serverTime"].is_string());
-}
-
-#[tokio::test]
-async fn the_bridge_starts_with_the_current_settings_and_follows_changes() {
-    let (_dir, own, _address) = start().await;
-    let command = Command::new(env!("CARGO_BIN_EXE_tern-fake-bridge"));
-    let mut options = own.bridge_options(command, Arc::new(NoRequests));
-    options.restart_delay = Duration::from_millis(10);
-    let (bridge, _events) = Bridge::new(options);
-    own.follow_settings(bridge.clone());
-
-    // A change while no bridge runs reaches it when it starts.
-    own.settings
-        .update(&json!({ "patch": { "promptSuggestionsEnabled": true } }))
-        .await
-        .unwrap();
-    let client = bridge.client().await.unwrap();
-    let init = client.request("initialized", json!({})).await.unwrap();
-    assert_eq!(init["settings"], own.settings.current());
-    assert_eq!(init["paths"]["baseDir"], json!(own.base_dir()));
-
-    own.settings
-        .update(&json!({ "patch": { "promptSuggestionsEnabled": false } }))
-        .await
-        .unwrap();
-    // Every notification is a settings change, and the last one holds the
-    // settings as they are now.
-    let current =
-        json!({ "method": "settings.changed", "params": { "settings": own.settings.current() } });
-    let mut received = Value::Null;
-    for _ in 0..200 {
-        received = client.request("notifications", json!({})).await.unwrap();
-        if received.as_array().and_then(|list| list.last()) == Some(&current) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let received = received.as_array().unwrap();
-    assert_eq!(received.last(), Some(&current));
-    assert!(
-        received
-            .iter()
-            .all(|notification| notification["method"] == "settings.changed")
-    );
-    bridge.shutdown().await;
 }
 
 #[test]

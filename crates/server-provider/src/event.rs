@@ -20,8 +20,6 @@ pub enum SessionEvent {
         session_id: String,
         error: Option<Value>,
     },
-    /// A provider offers to continue a thread on its own (`continuation.offer`).
-    ContinuationOffer(Value),
     /// An adapter in Rust offers to continue a thread, and keeps the offer's callbacks itself:
     /// `request` is `ProviderContinuationRequest` without them.
     GuardedContinuationOffer { request: Value, guard: OfferGuard },

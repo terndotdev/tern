@@ -41,9 +41,10 @@ Antigravity agent runs in place of a browser while it signs in.
 
 Once it listens, it prints `tern-server listening on http://<address:port>` to standard output.
 
-TERN_NODE names the Node that runs the provider bridge. The bridge is the packed one in
-TERN_BRIDGE, else the one beside tern-server in tern.app, else, with TERN_UPSTREAM_DIR (an
-installed upstream checkout), the bridge's source in this repository.
+TERN_NODE names the Node that runs the Claude agent SDK through tern's Node program, the packed
+one in TERN_BRIDGE, else the one beside tern-server in tern.app, else, with TERN_UPSTREAM_DIR (an
+installed upstream checkout), its source in this repository. Without them every other provider
+runs, and Claude shows that Node is missing.
 
 Set RUST_LOG=tern_server=debug to log each RPC and how long it took.";
 
@@ -459,9 +460,9 @@ impl ShutdownSignals {
     }
 }
 
-/// The provider bridge own mode runs, from the environment: the packed bridge in `TERN_BRIDGE`,
-/// else the one beside tern-server in `tern.app`, else the source with `TERN_UPSTREAM_DIR`. All
-/// run with `TERN_NODE`.
+/// The Node program whose `claude-adapter` subcommand runs the Claude agent SDK, from the
+/// environment: the packed one in `TERN_BRIDGE`, else the one beside tern-server in `tern.app`,
+/// else the source with `TERN_UPSTREAM_DIR`. All run with `TERN_NODE`.
 fn bridge_command() -> Option<tern_server::bridge::Command> {
     let node = PathBuf::from(std::env::var_os("TERN_NODE")?);
     let packed = std::env::var_os("TERN_BRIDGE")
@@ -474,7 +475,12 @@ fn bridge_command() -> Option<tern_server::bridge::Command> {
     if let Some(folder) = packed {
         return Some(own::packed_bridge(&node, &folder));
     }
-    let upstream = std::env::var_os("TERN_UPSTREAM_DIR")?;
+    let Some(upstream) = std::env::var_os("TERN_UPSTREAM_DIR") else {
+        tracing::warn!(
+            "TERN_NODE is set, but no Node program for Claude was found: set TERN_BRIDGE to its folder"
+        );
+        return None;
+    };
     Some(own::source_bridge(&node, upstream.as_ref()))
 }
 
@@ -543,8 +549,7 @@ async fn run_own(
         return ExitCode::FAILURE;
     };
     tracing::info!(%listen, base_dir = %dir.display(), "serving the base folder itself");
-    // The provider registry runs here either way; turns, and everything else upstream's code
-    // runs, go through the provider bridge.
+    // The provider registry and the adapters run here either way; Node runs only Claude's SDK.
     match bridge {
         Some(bridge) => own.attach_bridge(bridge),
         None => own.start_providers(),

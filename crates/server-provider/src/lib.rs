@@ -1,5 +1,5 @@
-//! The adapter seam (`docs/bridge-to-rust.md`, step 18a): what every provider adapter, Rust or
-//! Node, sits behind.
+//! The adapter seam (`docs/bridge-to-rust.md`, step 18a): what every provider adapter sits
+//! behind.
 //!
 //! - [`adapter`]: the [`ProviderAdapter`] and [`SessionRuntime`] traits, ported from
 //!   `ProviderAdapter.ts`.
@@ -19,13 +19,12 @@
 //!   [`subagent_projection`] and
 //!   [`model_options`] (a model selection against its options); [`js`] reads strings as
 //!   JavaScript does, and [`semver`] compares versions as upstream does.
-//! - [`registry`]: which adapter runs each instance; [`bridge`]: the adapter that reaches
-//!   upstream's adapters in the bridge.
+//! - [`registry`]: which adapter runs each instance, and the one that refuses a driver tern does
+//!   not run.
 
 pub mod adapter;
 pub mod adapter_error;
 pub mod attachment_prompt;
-pub mod bridge;
 pub mod cli_args;
 pub mod error;
 pub mod event;
@@ -52,7 +51,6 @@ pub mod tool_activity;
 pub mod tool_output;
 
 pub use adapter::{Answer, Opened, Operation, ProviderAdapter, SessionRuntime};
-pub use bridge::BridgeAdapter;
 pub use error::AdapterError;
 pub use event::{EventSink, ProviderEvent, SessionEvent};
 pub use registry::Registry;

@@ -239,7 +239,7 @@ impl Sessions for ThreadSessions {
     }
 }
 
-/// Claude's SDK when no Node runs the bridge: every call fails with what is missing, so Claude's
+/// Claude's SDK when no Node runs it: every call fails with what is missing, so Claude's
 /// check shows it as the instance's status.
 pub(crate) fn claude_sdk_without_node() -> Arc<dyn ClaudeSdk> {
     Arc::new(WithoutNode)

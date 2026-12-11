@@ -1,5 +1,5 @@
 //! Own mode: `tern-server --own <base dir>` serves a base folder itself, with
-//! the provider bridge running upstream's provider adapters
+//! the provider adapters in Rust and Node only for the Claude agent SDK
 //! (`docs/server-orchestration.md`, "Phase 2: own mode"). A folder with no
 //! database starts with an empty one.
 //!
@@ -8,8 +8,7 @@
 //! on upstream's schema (`db`).
 //!
 //! What it serves so far: `server.probe`, the settings file with
-//! `server.updateSettings` and `subscribeServerConfig`, the provider
-//! bridge's settings, `projects.mutate` (`projects`), the thread commands
+//! `server.updateSettings` and `subscribeServerConfig`, `projects.mutate` (`projects`), the thread commands
 //! of `orchestration.dispatchCommand` (`threads`), and
 //! `orchestration.subscribeThread` with the thread history route (`reads`,
 //! `http`), each importing a pending V1 transcript first (`legacy`), and
@@ -72,7 +71,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -298,7 +297,7 @@ impl Own {
     }
 
     /// Starts the pull request sync and watches (`PullRequestSyncReactor`,
-    /// `PullRequestWatchReactor`), which read linked pull requests through the bridge.
+    /// `PullRequestWatchReactor`), which read linked pull requests from GitHub.
     pub fn follow_pull_requests(&self) {
         self.threads
             .follow_pull_requests(self.source_control.clone());
@@ -318,27 +317,6 @@ impl Own {
         state_dir(&self.base_dir)
     }
 
-    /// What the provider bridge starts with: the folders and the settings as
-    /// they are at that moment, so a restarted bridge gets the current ones.
-    pub fn bridge_options(
-        self: &Arc<Self>,
-        command: bridge::Command,
-        handler: Arc<dyn bridge::Handler>,
-    ) -> bridge::Options {
-        let mut options = bridge::Options::new(command, handler);
-        let own = self.clone();
-        options.initialize = Box::new(move || {
-            json!({
-                "paths": { "cwd": own.cwd, "baseDir": own.base_dir },
-                "settings": own.settings.for_bridge(&own.settings.current()),
-            })
-        });
-        options
-    }
-
-    /// Runs turns through a provider bridge started with `command`, which gets each settings
-    /// change and is every provider instance's adapter (`tern-server-provider`'s registry). It starts now, as upstream loads its adapters when it starts, so the first turn
-    /// does not wait for it.
     /// Names the `tern-server` program agents run for its subcommands (`acp-mcp-bridge`), for a
     /// server that runs inside another program, such as a test.
     pub fn set_server_program(&self, program: PathBuf) {
@@ -354,179 +332,45 @@ impl Own {
             .unwrap_or_else(|| PathBuf::from("tern-server"))
     }
 
-    /// Starts the provider registry without a bridge: provider CLIs start in the server's
-    /// environment with what the login shell sets, and Claude, whose SDK runs in the bridge's
-    /// Node, shows that Node is missing. [`Own::attach_bridge`] starts it otherwise.
+    /// Starts the provider registry and the adapters without Node: provider CLIs start in the
+    /// server's environment with what the login shell sets, and Claude, whose SDK runs in Node,
+    /// shows that Node is missing. [`Own::attach_bridge`] starts them with Node.
     pub fn start_providers(self: &Arc<Self>) {
-        self.providers.start(
-            self,
+        self.run_providers(
             login_shell::process_environment(),
             providers::claude_sdk_without_node(),
         );
     }
 
+    /// Starts the provider registry and the adapters with `command`, the Node program whose
+    /// `claude-adapter` subcommand runs the Claude agent SDK. Agents start in the login shell's
+    /// environment with what `command` sets over it.
     pub fn attach_bridge(self: &Arc<Self>, command: bridge::Command) {
         // The registry's Claude checks and the adapter's sessions share one SDK process.
         let claude: Arc<dyn tern_server_claude::pipe::ClaudeSdk> = Arc::new(
             tern_server_claude::pipe::node::NodePipe::spawn(command.clone().arg("claude-adapter")),
         );
-        self.providers
-            .start(self, rust_adapters::bridge_environment(&command), claude);
+        self.run_providers(rust_adapters::agent_environment(&command), claude);
+    }
+
+    /// Starts the provider registry, then runs turns on the adapters that take each driver's
+    /// instances (`rust_adapters`).
+    fn run_providers(
+        self: &Arc<Self>,
+        environment: std::collections::HashMap<String, String>,
+        claude: Arc<dyn tern_server_claude::pipe::ClaudeSdk>,
+    ) {
+        self.providers.start(self, environment.clone(), claude);
         let Some(started) = self.providers.started() else {
             return;
         };
-        let options = self.bridge_options(
-            command.clone(),
-            Arc::new(Requests {
-                own: Arc::downgrade(self),
-            }),
-        );
-        let (bridge, turn_events) = bridge::Bridge::new(options);
-        // Every instance's adapter is the bridge's, but for the drivers that run on a Rust
-        // adapter (`rust_adapters`).
-        let (sink, adapter_events) = tokio::sync::mpsc::channel(256);
-        let adapter: Arc<dyn tern_server_provider::ProviderAdapter> =
-            tern_server_provider::BridgeAdapter::new(bridge.clone(), turn_events, sink.clone());
-        let adapters = rust_adapters::registry(self, &command, started, adapter, sink);
-        self.turns
-            .attach(bridge.clone(), Arc::new(adapters), adapter_events);
-        self.follow_settings(bridge.clone());
-        tokio::spawn(async move {
-            if let Err(error) = bridge.client().await {
-                tracing::warn!(%error, "the provider bridge did not start");
-            }
-        });
-    }
-
-    /// Sends each settings change to the bridge while it runs. A bridge that
-    /// is not running gets the settings when it starts.
-    pub fn follow_settings(self: &Arc<Self>, bridge: Arc<bridge::Bridge>) {
-        let mut changes = self.settings.subscribe();
-        let own = Arc::downgrade(self);
-        tokio::spawn(async move {
-            loop {
-                match changes.recv().await {
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                }
-                let Some(own) = own.upgrade() else { return };
-                // The settings as they are now: a change queued from before
-                // the bridge started must not send it older ones.
-                let settings = own.settings.for_bridge(&own.settings.current());
-                if let Some(client) = bridge.running().await {
-                    let _ = client.notify("settings.changed", json!({ "settings": settings }));
-                }
-            }
-        });
-    }
-}
-
-/// What the bridge asks own mode: the turns' questions, and the project shells upstream's
-/// `PullRequestService` reads through `ProjectService`.
-struct Requests {
-    own: std::sync::Weak<Own>,
-}
-
-impl bridge::Handler for Requests {
-    fn request(
-        &self,
-        method: String,
-        params: Value,
-    ) -> futures_util::future::BoxFuture<'static, Result<Value, bridge::RpcError>> {
-        let own = self.own.clone();
-        Box::pin(async move {
-            let own = own.upgrade().ok_or_else(|| {
-                bridge::RpcError::new(bridge::RpcError::INTERNAL, "own mode stopped")
-            })?;
-            let failed = |error: String| bridge::RpcError::new(bridge::RpcError::FAILED, error);
-            let joined = |error: tokio::task::JoinError| {
-                bridge::RpcError::new(bridge::RpcError::INTERNAL, error.to_string())
-            };
-            match method.as_str() {
-                // The providers the client sees, which the bridge's text generation routes by.
-                "providers.list" => Ok(own.providers.current()),
-                "projects.shells" => {
-                    let ids: Option<Vec<String>> = params
-                        .get("projectIds")
-                        .and_then(|ids| serde_json::from_value(ids.clone()).ok());
-                    tokio::task::spawn_blocking(move || own.shell.project_shells(ids.as_deref()))
-                        .await
-                        .map_err(joined)?
-                        .map_err(failed)
-                }
-                method if method.starts_with("credentials.") || method.starts_with("secrets.") => {
-                    let method = method.to_owned();
-                    let secrets_dir = secrets::dir(&own.state_dir());
-                    tokio::task::spawn_blocking(move || {
-                        secret_request(&secrets_dir, &method, &params)
-                    })
-                    .await
-                    .map_err(joined)?
-                }
-                // What the Git actions read and dispatch (`bridge/src/sourceControl.ts`).
-                "threads.project" => {
-                    let thread_id = params["threadId"].as_str().unwrap_or_default().to_owned();
-                    let db = own.db.clone();
-                    let project =
-                        tokio::task::spawn_blocking(move || thread_project(&db, &thread_id))
-                            .await
-                            .map_err(joined)?
-                            .map_err(|error| failed(error.to_string()))?;
-                    Ok(project.map_or(Value::Null, |id| json!({ "projectId": id })))
-                }
-                "projects.byWorkspaceRoot" => {
-                    let root = params["workspaceRoot"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned();
-                    let db = own.db.clone();
-                    let project = tokio::task::spawn_blocking(move || project_at(&db, &root))
-                        .await
-                        .map_err(joined)?
-                        .map_err(|error| failed(error.to_string()))?;
-                    Ok(project.map_or(Value::Null, |id| json!({ "projectId": id })))
-                }
-                // A guarded continuation's dispatch, which its adapter found still current
-                // (`threads::continuations`).
-                "continuation.run" => {
-                    let offer_id = params["offerId"].as_str().unwrap_or_default();
-                    agent_answer(own.threads.run_guarded_continuation(offer_id).await)
-                }
-                "environment.id" => {
-                    let state = own.state_dir();
-                    let id =
-                        tokio::task::spawn_blocking(move || environment::environment_id(&state))
-                            .await
-                            .map_err(joined)?
-                            .map_err(|error| failed(error.to_string()))?;
-                    Ok(json!({ "id": id }))
-                }
-                _ => turns::Questions.request(method, params).await,
-            }
-        })
+        let (sink, events) = tokio::sync::mpsc::channel(256);
+        let adapters = rust_adapters::registry(self, &environment, started, sink);
+        self.turns.attach(Arc::new(adapters), events);
     }
 }
 
 /// The project of a thread that is not deleted (`getThreadShell`'s `projectId`).
-/// A thread request's answer to the bridge: the value, or an RPC error whose data is the error
-/// upstream answers, so the bridge raises it as upstream's own.
-/// A store read's answer, its error as the RPC error's data.
-fn agent_answer(answer: threads::Answer) -> Result<Value, bridge::RpcError> {
-    match answer {
-        threads::Answer::Exit(Ok(value)) => Ok(value),
-        threads::Answer::Exit(Err(error)) => {
-            let message = error["message"].as_str().unwrap_or("refused").to_owned();
-            let mut failure = bridge::RpcError::new(bridge::RpcError::FAILED, message);
-            failure.data = Some(error);
-            Err(failure)
-        }
-        threads::Answer::Defect(defect) => Err(bridge::RpcError::new(
-            bridge::RpcError::INVALID_PARAMS,
-            defect,
-        )),
-    }
-}
-
 fn thread_project(db: &db::Database, thread_id: &str) -> rusqlite::Result<Option<String>> {
     use rusqlite::OptionalExtension;
     db.read(|transaction| {
@@ -558,9 +402,8 @@ fn project_at(db: &db::Database, workspace_root: &str) -> rusqlite::Result<Optio
     })
 }
 
-/// A thread's worktree, as the shell has it (`getThreadShell`), for the terminals the bridge
-/// opens; `None` for a thread without one, deleted or missing.
-/// included (`ProjectService.workspaceScanDirectory`).
+/// A thread's worktree, as the shell has it (`getThreadShell`), for the terminals it opens;
+/// `None` for a thread without one, deleted or missing.
 fn thread_worktree(db: &db::Database, thread_id: &str) -> rusqlite::Result<Option<String>> {
     use rusqlite::OptionalExtension;
     db.read(|transaction| {
@@ -623,65 +466,9 @@ async fn run_workspace_script(own: &Own, params: Value) -> Result<Value, bridge:
     .map_err(failed)
 }
 
-/// The bridge's `credentials.*` and `secrets.*`, on own mode's secret store. Values cross as
-/// unpadded base64url; a missing secret reads as `null`.
-fn secret_request(
-    secrets_dir: &Path,
-    method: &str,
-    params: &Value,
-) -> Result<Value, bridge::RpcError> {
-    let failed =
-        |error: std::io::Error| bridge::RpcError::new(bridge::RpcError::FAILED, error.to_string());
-    let invalid = || {
-        bridge::RpcError::new(
-            bridge::RpcError::INVALID_PARAMS,
-            format!("{method}: bad params"),
-        )
-    };
-    let text = |key: &str| params.get(key).and_then(Value::as_str);
-    let name = match method.split_once('.') {
-        Some(("credentials", _)) => secrets::credential_name(
-            text("namespace").ok_or_else(invalid)?,
-            text("bindingId").ok_or_else(invalid)?,
-        ),
-        _ => text("name").ok_or_else(invalid)?.to_owned(),
-    };
-    let value = || {
-        text("value")
-            .and_then(crate::auth::encoding::base64url)
-            .ok_or_else(invalid)
-    };
-    let encoded =
-        |bytes: Vec<u8>| json!({ "value": crate::auth::encoding::base64url_encode(&bytes) });
-    match method
-        .split_once('.')
-        .map_or("", |(_, operation)| operation)
-    {
-        "get" => Ok(match secrets::get(secrets_dir, &name).map_err(failed)? {
-            Some(bytes) => encoded(bytes),
-            None => json!({ "value": null }),
-        }),
-        "set" => secrets::set(secrets_dir, &name, &value()?)
-            .map(|()| Value::Null)
-            .map_err(failed),
-        "create" => secrets::create(secrets_dir, &name, &value()?)
-            .map(|()| Value::Null)
-            .map_err(failed),
-        "remove" => secrets::remove(secrets_dir, &name)
-            .map(|()| Value::Null)
-            .map_err(failed),
-        "getOrCreateRandom" => {
-            let bytes = params["bytes"].as_u64().ok_or_else(invalid)? as usize;
-            secrets::get_or_create(secrets_dir, &name, bytes)
-                .map(encoded)
-                .map_err(failed)
-        }
-        _ => Err(bridge::RpcError::method_not_found(method)),
-    }
-}
-
-/// The provider bridge run from source (`bridge/` in this repository) with `node`, hosting the
-/// adapters of the installed upstream checkout `upstream`.
+/// The Node program run from source (`bridge/` in this repository) with `node`, which loads the
+/// installed upstream checkout `upstream`; its `claude-adapter` subcommand runs the Claude
+/// agent SDK.
 pub fn source_bridge(node: &Path, upstream: &Path) -> bridge::Command {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bridge/src");
     bridge::Command::new(node)
@@ -691,16 +478,15 @@ pub fn source_bridge(node: &Path, upstream: &Path) -> bridge::Command {
         .env("TERN_UPSTREAM_DIR", upstream)
 }
 
-/// The entry of the packed bridge, in the folder `scripts/bundle-bridge.sh` writes.
+/// The entry of the packed Node program, in the folder `scripts/bundle-bridge.sh` writes.
 pub const PACKED_BRIDGE_ENTRY: &str = "bin.mjs";
 
-/// The packed provider bridge in `folder` (`tern.app/Contents/Resources/bridge`), run with
-/// `node`.
+/// The packed Node program in `folder` (`tern.app/Contents/Resources/bridge`), run with `node`.
 pub fn packed_bridge(node: &Path, folder: &Path) -> bridge::Command {
     bridge::Command::new(node).arg(folder.join(PACKED_BRIDGE_ENTRY))
 }
 
-/// The packed bridge that ships beside the executable `exe`, in `tern.app`:
+/// The packed Node program that ships beside the executable `exe`, in `tern.app`:
 /// `Contents/MacOS/tern-server` and `Contents/Resources/bridge`.
 pub fn packed_bridge_beside(exe: &Path) -> Option<PathBuf> {
     let folder = exe.parent()?.parent()?.join("Resources/bridge");
