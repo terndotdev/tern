@@ -84,8 +84,6 @@ fn native_families(driver: Option<&str>) -> &'static [&'static str] {
     match driver {
         Some("codex") => &["GPT-", "GPT "],
         Some("claudeAgent") => &["Claude "],
-        Some("cursor" | "grok") => &["Grok "],
-        Some("muse") => &["Muse "],
         Some("antigravity") => &["Gemini "],
         _ => &[],
     }

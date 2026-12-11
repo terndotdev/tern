@@ -9,17 +9,12 @@ use serde_json::Value;
 use super::AGENT_THREAD_ENV;
 use super::shell::normalize_lexical;
 
+/// The default instances of the built-in drivers tern runs (upstream's, without the drivers
+/// tern dropped).
 const BUILTIN_DEFAULT_INSTANCES: &[(&str, &str)] = &[
     ("codex", "codex"),
     ("claudeAgent", "claudeAgent"),
-    ("cursor", "cursor"),
-    ("opencode", "opencode"),
-    ("pi", "pi"),
-    ("grok", "grok"),
-    ("kiro", "kiro"),
-    ("fx", "fx"),
     ("antigravity", "antigravity"),
-    ("muse", "muse"),
 ];
 
 const TERMINAL_ENV_BLOCKLIST: &[&str] = &[
@@ -49,7 +44,7 @@ pub fn expand_home_path(value: &str, home: &Path) -> String {
 }
 
 fn expand_home_variable(name: &str, value: &str, home: &Path) -> String {
-    if matches!(name, "CODEX_HOME" | "CLAUDE_CONFIG_DIR" | "GROK_HOME") {
+    if matches!(name, "CODEX_HOME" | "CLAUDE_CONFIG_DIR") {
         expand_home_path(value, home)
     } else {
         value.to_owned()

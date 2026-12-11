@@ -1417,10 +1417,7 @@ pub fn message(
     };
     // `goalDriverFor`: these drivers track a goal the command sets or ends.
     if super::commands::is_goal(text, &message.attachments)
-        && matches!(
-            driver.as_str(),
-            "codex" | "claudeAgent" | "opencode" | "antigravity"
-        )
+        && matches!(driver.as_str(), "codex" | "claudeAgent" | "antigravity")
     {
         return Ok(Err(not_applied(
             "a /goal command to a provider that tracks goals",

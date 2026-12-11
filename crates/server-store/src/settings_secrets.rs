@@ -649,8 +649,8 @@ fn destination(url: &Value) -> Value {
 }
 
 /// `withoutRedirectedSecrets`: a kept secret is cleared when the address it is sent to changed,
-/// for the slots that name one (OpenCode's server, usage limit sources, text generators, Simlock
-/// hosts).
+/// for the slots that name one (usage limit sources, text generators, Simlock hosts). OpenCode's
+/// server is one upstream also checks; tern dropped OpenCode and sends its password nowhere.
 fn without_redirected(current: &Value, next: &Value) -> Value {
     let kept = |secret: &Value, saved: &Value| {
         secret == SECRET_REDACTED
@@ -679,23 +679,6 @@ fn without_redirected(current: &Value, next: &Value) -> Value {
         }
     };
     let mut next = next.clone();
-    if let Some(Value::Object(instances)) = next.get_mut("providerInstances") {
-        for (id, instance) in instances.iter_mut() {
-            let previous = &current["providerInstances"][id];
-            if instance["driver"] != "opencode" || previous["driver"] != "opencode" {
-                continue;
-            }
-            if !instance["config"].is_object() || !previous["config"].is_object() {
-                continue;
-            }
-            rebound(
-                &mut instance["config"],
-                Some(&previous["config"]),
-                "serverPassword",
-                "serverUrl",
-            );
-        }
-    }
     for (key, secret, url) in [
         ("usageLimitSources", "managementKey", "url"),
         ("textGenerators", "apiKey", "baseUrl"),
