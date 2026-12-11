@@ -274,13 +274,13 @@ async fn script(address: &str, db: &Path) -> Vec<Value> {
     .await;
     until(
         db,
-        "never ran its turn",
-        "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_turns \
-           WHERE thread_id = ?1 AND status = 'running')",
+        "never recorded the held turn's answer",
+        "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items \
+           WHERE thread_id = ?1 AND type = 'assistant_message' AND status = 'completed' \
+           AND json_extract(payload_json, '$.text') = 'WORKING')",
         "t-stop",
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
     send(&mut socket, "stop t-stop", stop("t-stop")).await;
     quiet(db, "t-stop", 1).await;
     send(&mut socket, "resume t-stop", resume("t-stop", 0, 1)).await;
@@ -310,6 +310,7 @@ async fn script(address: &str, db: &Path) -> Vec<Value> {
 }
 
 const SESSION_STATUS: &str = "provider-session.updated";
+const BACKGROUND_SETTLE: &str = "thread.background-work.settle";
 
 /// Each event's sequence and stream version counted without the sessions' status events, which
 /// land among a run's events by timing.
@@ -317,10 +318,11 @@ const SESSION_STATUS: &str = "provider-session.updated";
 struct Apart {
     sequences: BTreeMap<i64, Option<i64>>,
     versions: BTreeMap<i64, Option<i64>>,
+    before_session_status: BTreeMap<i64, i64>,
 }
 
-fn apart(db: &Path) -> Apart {
-    let rows: Vec<(i64, String, String)> = read_only(db)
+fn apart(db: &Connection) -> Apart {
+    let rows: Vec<(i64, String, String)> = db
         .prepare(
             "SELECT sequence, event_type, stream_id FROM orchestration_events ORDER BY sequence",
         )
@@ -332,13 +334,18 @@ fn apart(db: &Path) -> Apart {
     let mut apart = Apart::default();
     let mut next = 1;
     let mut versions: BTreeMap<String, i64> = BTreeMap::new();
+    let mut latest_by_stream = BTreeMap::new();
     for (sequence, kind, stream) in rows {
         if kind == SESSION_STATUS {
             apart.sequences.insert(sequence, None);
             apart.versions.insert(sequence, None);
+            if let Some(&latest) = latest_by_stream.get(&stream) {
+                apart.before_session_status.insert(sequence, latest);
+            }
             continue;
         }
         apart.sequences.insert(sequence, Some(next));
+        latest_by_stream.insert(stream.clone(), next);
         next += 1;
         let version = versions.entry(stream).or_insert(0);
         apart.versions.insert(sequence, Some(*version));
@@ -358,6 +365,59 @@ fn events_apart(rows: Vec<String>, apart: &Apart) -> Vec<String> {
             row.to_string()
         })
         .collect()
+}
+
+/// An empty settlement records the latest event on its thread. The Claude session can
+/// report its next startup phase on either side of that write. Compare the receipt at
+/// its position among the other events on the thread, as with the event log itself.
+fn receipts_apart(rows: Vec<String>, apart: &Apart) -> Vec<String> {
+    rows.into_iter()
+        .map(|row| {
+            let mut receipt: Value = serde_json::from_str(&row).unwrap();
+            if receipt["command_type"] == BACKGROUND_SETTLE && receipt["status"] == "accepted" {
+                let raw = receipt["result_sequence"].as_i64().unwrap();
+                let sequence = apart.sequences[&raw]
+                    .or_else(|| apart.before_session_status.get(&raw).copied())
+                    .expect("settlement receipt has no event on its thread");
+                receipt["result_sequence"] = json!(sequence);
+                return receipt.to_string();
+            }
+            row
+        })
+        .collect()
+}
+
+#[test]
+fn settlement_receipt_keeps_its_position_among_run_events() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE orchestration_events (sequence INTEGER, event_type TEXT, stream_id TEXT);
+         INSERT INTO orchestration_events VALUES
+           (129, 'node.updated', 't-stop'),
+           (130, 'provider-thread.updated', 't-stop'),
+           (131, 'run.updated', 'other-thread'),
+           (132, 'provider-session.updated', 't-stop'),
+           (133, 'checkpoint.captured', 't-stop');",
+    )
+    .unwrap();
+    let apart = apart(&db);
+    let comparable_receipt = |raw| {
+        receipts_apart(
+            vec![
+                json!({
+                    "command_type": BACKGROUND_SETTLE,
+                    "status": "accepted",
+                    "result_sequence": raw,
+                })
+                .to_string(),
+            ],
+            &apart,
+        )
+    };
+    assert_eq!(comparable_receipt(130), comparable_receipt(132));
+    assert_ne!(comparable_receipt(129), comparable_receipt(132));
+    assert_ne!(comparable_receipt(131), comparable_receipt(132));
+    assert_ne!(comparable_receipt(133), comparable_receipt(132));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -438,8 +498,8 @@ async fn differential() {
     own.attach_bridge(bridge_command(&node, &scratch));
     let own_replies = script(&own_address, own.db.path()).await;
 
-    let upstream_apart = apart(&upstream_db);
-    let own_apart = apart(own.db.path());
+    let upstream_apart = apart(&read_only(&upstream_db));
+    let own_apart = apart(&read_only(own.db.path()));
     let comparable_dump = |db: &Path, apart: &Apart| -> BTreeMap<String, Vec<String>> {
         dump(db, &root, None)
             .into_iter()
@@ -450,10 +510,10 @@ async fn differential() {
                     .into_iter()
                     .filter(|row| !row.contains(r#""projection_name":"event-log-prune-mark""#))
                     .collect();
-                let mut rows = if table == "orchestration_events" {
-                    events_apart(rows, apart)
-                } else {
-                    rows
+                let mut rows = match table.as_str() {
+                    "orchestration_events" => events_apart(rows, apart),
+                    "orchestration_command_receipts" => receipts_apart(rows, apart),
+                    _ => rows,
                 };
                 rows.sort();
                 (table, rows)
