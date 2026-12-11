@@ -627,7 +627,6 @@ impl ThreadView {
             // The send button shows what a click does with ⌘ held.
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()));
         self.menu_keys(column, cx)
-            .children(self.render_queued(cx))
             .children(parts.notice)
             .when_some(self.queue_notice.clone(), |this, notice| {
                 this.child(

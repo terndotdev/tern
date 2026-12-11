@@ -8,6 +8,9 @@ use crate::keymap;
 use tern_composer::command;
 use tern_composer_view::text::t;
 
+#[cfg(test)]
+mod tests;
+
 /// A longer queue shows its first messages and a button that shows the
 /// rest, as upstream's `QUEUE_VISIBLE_ROWS`.
 const QUEUE_VISIBLE_ROWS: usize = 3;
@@ -91,6 +94,7 @@ impl ThreadView {
             composer.set_selected_range(end..end, cx);
         });
         self.composer.focus_handle(cx).focus(window, cx);
+        self.remeasure_queue(cx);
         cx.notify();
     }
 
@@ -98,6 +102,7 @@ impl ThreadView {
     pub(super) fn cancel_queued_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(edit) = self.queued_edit.take() {
             self.restore_stash(edit.stash);
+            self.remeasure_queue(cx);
             cx.notify();
         }
     }
@@ -124,6 +129,7 @@ impl ThreadView {
             }
         }
         self.restore_stash(edit.stash);
+        self.remeasure_queue(cx);
         cx.notify();
     }
 
@@ -231,16 +237,36 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// The messages sent during the run, which wait for it to end: upstream's
-    /// `QueuedRunsControl`.
-    pub(super) fn render_queued(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub(super) fn has_queued_rows(&self) -> bool {
+        self.outbox.queued(self.shown_thread()).next().is_some()
+            || !self.thread.queued_messages().is_empty()
+    }
+
+    /// Local changes to the queue can change the footer's height before the
+    /// next server update.
+    fn remeasure_queue(&self, cx: &mut Context<Self>) {
+        if matches!(self.rows.last(), Some(Row::Queue)) {
+            let end = self.rows.len();
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(end - 1..end, cx);
+            });
+        }
+    }
+
+    /// The messages waiting behind the run in the timeline footer.
+    pub(super) fn render_queued(
+        &self,
+        view: &Entity<Self>,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
         let queued = self.thread.queued_messages();
         // Those just sent show at once, without their actions until the
         // server has them, as upstream's pending queued rows.
         let sending: Vec<_> = self.outbox.queued(self.shown_thread()).collect();
         let total = queued.len() + sending.len();
         if total == 0 {
-            return None;
+            return div().into_any_element();
         }
         let collapsible = total > QUEUE_VISIBLE_ROWS;
         let visible = if collapsible && !self.queue_show_all {
@@ -261,7 +287,8 @@ impl ThreadView {
             }
             let run = message.run.clone();
             let is_editing = editing.as_ref() == Some(&run);
-            let thumbnails = self.render_queued_images(run.as_str(), &message.attachments, cx);
+            let thumbnails =
+                self.render_queued_images(run.as_str(), &message.attachments, view, cx);
             let theme = cx.theme();
             // Upstream's `ghost-muted` buttons.
             let muted = theme.muted_foreground;
@@ -288,26 +315,29 @@ impl ThreadView {
                         .icon(Icon::new(Lucide::ArrowUp).size_3p5())
                         .label(t.send_now)
                         .tooltip(tooltip)
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.send_queued_now(&run, cx)),
-                        ),
+                        .on_click(window.listener_for(view, move |this, _, _, cx| {
+                            this.send_queued_now(&run, cx)
+                        })),
                 );
             }
             if is_editing {
-                controls = controls
-                    .child(
-                        div()
-                            .px_1()
-                            .text_color(theme.foreground)
-                            .child(t.editing_in_composer),
-                    )
-                    .child(
-                        Button::new("cancel-queued-edit")
-                            .ghost()
-                            .xsmall()
-                            .label(t.cancel)
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_queued_edit(cx))),
-                    );
+                controls =
+                    controls
+                        .child(
+                            div()
+                                .px_1()
+                                .text_color(theme.foreground)
+                                .child(t.editing_in_composer),
+                        )
+                        .child(
+                            Button::new("cancel-queued-edit")
+                                .ghost()
+                                .xsmall()
+                                .label(t.cancel)
+                                .on_click(window.listener_for(view, |this, _, _, cx| {
+                                    this.cancel_queued_edit(cx)
+                                })),
+                        );
             } else {
                 let shortcut = (index == last)
                     .then_some(edit_shortcut.as_deref())
@@ -327,7 +357,7 @@ impl ThreadView {
                             .icon(Icon::new(Lucide::Pencil).size_3p5())
                             .disabled(blocked.is_some())
                             .tooltip(tooltip)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(window.listener_for(view, move |this, _, window, cx| {
                                 this.begin_queued_edit(edit_run.clone(), window, cx)
                             })),
                     )
@@ -338,62 +368,66 @@ impl ThreadView {
                             .text_color(muted)
                             .icon(Icon::new(Lucide::X).size_3p5())
                             .tooltip(t.remove_from_queue)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(window.listener_for(view, move |this, _, _, cx| {
                                 this.cancel_queued(remove_run.clone(), cx)
                             })),
                     );
             }
-            // A schedule's prompt or another agent's message folds to one
-            // line, as upstream's queued `FoldedMessageHeader`.
-            let fold = user_message::fold(message.attribution, message.scheduled_task.is_some())
-                .map(|fold| {
-                    let open = self.queue_open.contains(&run);
-                    let sender_title = message.sender.and_then(|sender| {
-                        rows::sender_title(
-                            sender.thread,
-                            sender
-                                .title
-                                .map(|title| SharedString::from(title.to_owned())),
-                            sender.linked,
-                            cx,
-                        )
-                    });
-                    let toggle = run.clone();
-                    let header = rows::fold_header(
-                        SharedString::from(format!("queued-fold-{}", run.as_str())),
-                        fold,
-                        sender_title,
-                        message.scheduled_task,
-                        message.text,
-                        open,
+            // A queued message from another sender folds as a sent one does.
+            let fold = user_message::fold(
+                message.attribution,
+                message.scheduled_task.is_some(),
+                message.text,
+            )
+            .map(|fold| {
+                let open = self.queue_open.contains(&run);
+                let sender_title = message.sender.and_then(|sender| {
+                    rows::sender_title(
+                        sender.thread,
+                        sender
+                            .title
+                            .map(|title| SharedString::from(title.to_owned())),
+                        sender.linked,
                         cx,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.queue_open.remove(&toggle) {
-                            this.queue_open.insert(toggle.clone());
-                        }
-                        cx.notify();
-                    }));
-                    let source = rows::fold_source(
-                        SharedString::from(format!("queued-source-{}", run.as_str())),
-                        fold,
-                        message
-                            .sender
-                            .map(|sender| (sender.thread.clone(), sender.linked)),
-                        cx,
-                    );
-                    QueuedFold {
-                        header: header.into_any_element(),
-                        open,
-                        source,
-                    }
                 });
+                let toggle = run.clone();
+                let header = rows::fold_header(
+                    SharedString::from(format!("queued-fold-{}", run.as_str())),
+                    fold,
+                    sender_title,
+                    message.scheduled_task,
+                    message.text,
+                    open,
+                    cx,
+                )
+                .on_click(window.listener_for(view, move |this, _, _, cx| {
+                    if !this.queue_open.remove(&toggle) {
+                        this.queue_open.insert(toggle.clone());
+                    }
+                    this.remeasure_queue(cx);
+                    cx.notify();
+                }));
+                let source = rows::fold_source(
+                    SharedString::from(format!("queued-source-{}", run.as_str())),
+                    fold,
+                    message
+                        .sender
+                        .map(|sender| (sender.thread.clone(), sender.linked)),
+                    cx,
+                );
+                QueuedFold {
+                    header: header.into_any_element(),
+                    open,
+                    source,
+                }
+            });
             items.push(queued_item(
                 run.as_str(),
                 message.text,
                 thumbnails,
                 is_editing,
-                message.attribution == Some(Attribution::Server),
+                message.attribution == Some(Attribution::Server) && fold.is_none(),
                 fold,
                 controls.into_any_element(),
                 cx,
@@ -404,7 +438,7 @@ impl ThreadView {
                 break;
             }
             let attachments = sent.sent_attachments();
-            let thumbnails = self.render_queued_images(&sent.message.0, &attachments, cx);
+            let thumbnails = self.render_queued_images(&sent.message.0, &attachments, view, cx);
             let theme = cx.theme();
             let saving = h_flex()
                 .flex_none()
@@ -454,19 +488,18 @@ impl ThreadView {
                     })
                     .size_3p5(),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(window.listener_for(view, |this, _, _, cx| {
                     this.queue_show_all = !this.queue_show_all;
+                    this.remeasure_queue(cx);
                     cx.notify();
                 }))
         });
-        Some(
-            v_flex()
-                .w_full()
-                .gap_2()
-                .pb_2()
-                .child(v_flex().w_full().items_end().gap_3().children(items))
-                .children(toggle),
-        )
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(v_flex().w_full().items_end().gap_3().children(items))
+            .children(toggle)
+            .into_any_element()
     }
 
     /// A queued message's images, as upstream's `QueuedRunsControl`: 32px
@@ -475,7 +508,8 @@ impl ThreadView {
         &self,
         key: &str,
         attachments: &[tern_conversation::SentAttachment<'_>],
-        cx: &mut Context<Self>,
+        view: &Entity<Self>,
+        cx: &App,
     ) -> Option<AnyElement> {
         let refs: Vec<attach::SentImageRef> = attachments
             .iter()
@@ -490,7 +524,7 @@ impl ThreadView {
         }
         let theme = cx.theme();
         let (border, background, muted) = (theme.border, theme.background, theme.muted);
-        let view = cx.weak_entity();
+        let view = view.downgrade();
         let cache = self.sent_images.borrow();
         let ready: Vec<usize> = (0..refs.len())
             .filter(|&index| {

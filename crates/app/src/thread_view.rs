@@ -147,6 +147,8 @@ enum Row {
         options: Vec<tern_protocol::thread::ApprovalOption>,
         can_respond: bool,
     },
+    /// The queued runs and their controls, after the conversation.
+    Queue,
     /// What a turn changed in the files, after its last row.
     Changes {
         id: SharedString,
@@ -262,6 +264,7 @@ impl Row {
     /// Identifies the row across updates, as the id of its first item.
     fn id(&self) -> &SharedString {
         static WORKING: SharedString = SharedString::new_static("working");
+        static QUEUE: SharedString = SharedString::new_static("queued-runs-footer");
         match self {
             Self::Message { id, .. }
             | Self::Plan { id, .. }
@@ -270,6 +273,7 @@ impl Row {
             | Self::Turn { id, .. } => id,
             Self::Work(group) => &group.id,
             Self::Working { .. } => &WORKING,
+            Self::Queue => &QUEUE,
         }
     }
 }
