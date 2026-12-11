@@ -230,7 +230,9 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         "server.discoverSourceControl"
         | "sourceControl.signInStart"
         | "sourceControl.signInWait"
-        | "sourceControl.signInCancel" => {
+        | "sourceControl.signInCancel"
+        | "sourceControl.starred"
+        | "sourceControl.star" => {
             let method = tag.to_owned();
             let input = payload
                 .and_then(|payload| serde_json::from_str(payload.get()).ok())

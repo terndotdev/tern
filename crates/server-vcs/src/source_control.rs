@@ -64,6 +64,9 @@ impl SourceControl {
         })?;
         match method {
             "server.discoverSourceControl" => Ok(reads.client.discovery().await),
+            "sourceControl.starred" | "sourceControl.star" => {
+                reads.client.star_call(method, input).await
+            }
             _ => reads.client.app_sign_in(method, input).await,
         }
     }
