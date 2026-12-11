@@ -104,7 +104,7 @@ impl Workspace {
                     ),
                 )
             }
-            (None, None) => (None, None, None),
+            (None, None) => (self.opened_subagent_title.clone(), None, None),
         };
         let panel_toggles = self.render_panel_toggles(cx);
         let (middle_toggles, panel_part) = if panel_open {

@@ -12,6 +12,9 @@ use tern_scheduled_view::host::ScheduledState;
 use super::*;
 use crate::thread_sections::Section;
 
+mod agents;
+pub(super) use agents::PreviousAgents;
+
 /// How wide the card is, a little wider than upstream's 280px.
 pub(super) const CARD_WIDTH: f32 = 300.;
 /// The room around the pinned card, upstream's `THREAD_DETAILS_CARD_GAP`.
@@ -28,7 +31,9 @@ impl Workspace {
     fn thread_panel_available(&self) -> bool {
         self.settings.is_none()
             && self.archive.is_none()
-            && (self.draft.is_some() || self.selected_thread().is_some())
+            && (self.draft.is_some()
+                || self.selected_thread().is_some()
+                || self.opened_subagent_title.is_some())
     }
 
     /// Whether the conversation has room for the pinned card beside it.
@@ -550,32 +555,6 @@ impl Workspace {
         Some((body, tasks.len().to_string()))
     }
 
-    /// The agents that ran the thread before the one that runs it now.
-    fn render_agents_section(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
-        let thread = self.selected_thread().filter(|_| self.draft.is_none())?;
-        let providers = self
-            .servers
-            .active()
-            .and_then(|server| server.config.as_ref())
-            .map(|config| config.providers.as_slice())
-            .unwrap_or_default();
-        let agents = tern_sidebar::hover_card::handed_off_from(thread, providers);
-        if agents.is_empty() {
-            return None;
-        }
-        let summary = agents.len().to_string();
-        let body = v_flex()
-            .children(agents.into_iter().map(|name| {
-                row(
-                    Icon::empty().path("icons/bot.svg"),
-                    SharedString::from(name),
-                    cx,
-                )
-            }))
-            .into_any_element();
-        Some((body, summary))
-    }
-
     /// The agent's newest task list, each task marked done, under way or
     /// to do, as the conversation's task row lists them.
     fn render_tasks_section(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
@@ -672,7 +651,7 @@ fn section_title(section: Section, cx: &App) -> &'static str {
         Section::Workspace => t.section_workspace,
         Section::Git => t.section_git,
         Section::Automations => t.section_automations,
-        Section::Agents => t.section_agents,
+        Section::Agents => agents::lineage_title(cx),
         Section::Tasks => t.section_tasks,
         Section::Limits => t.usage_limits,
         Section::Context => t.section_context,

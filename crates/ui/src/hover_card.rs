@@ -165,7 +165,27 @@ pub fn hover_card_on(
     card: impl FnOnce(&App) -> Option<AnyElement>,
     cx: &App,
 ) -> Stateful<Div> {
-    let id = id.into();
+    hover_card_on_side(row, id.into(), on_rest, card, false, cx)
+}
+
+/// Gives a row at the right edge of the window room for its card on the left.
+pub fn hover_card_on_left(
+    row: Stateful<Div>,
+    id: impl Into<ElementId>,
+    card: impl FnOnce(&App) -> Option<AnyElement>,
+    cx: &App,
+) -> Stateful<Div> {
+    hover_card_on_side(row, id.into(), None, card, true, cx)
+}
+
+fn hover_card_on_side(
+    row: Stateful<Div>,
+    id: ElementId,
+    on_rest: Option<OnRest>,
+    card: impl FnOnce(&App) -> Option<AnyElement>,
+    left: bool,
+    cx: &App,
+) -> Stateful<Div> {
     let card = is_open(&id, cx).then(|| card(cx)).flatten();
     let hover_id = id.clone();
     row.on_hover(move |hovered, window, cx| {
@@ -178,13 +198,17 @@ pub fn hover_card_on(
     .on_mouse_down(MouseButton::Right, |_, window, cx| dismiss(window, cx))
     .on_scroll(|_, window, cx| dismiss(window, cx))
     .children(card.map(|card| {
-        // A point at the row's top right corner, which the card's top
-        // left corner sits beside. Drawn last, over the rest of the
-        // window and outside the list's clip.
-        div().absolute().top_0().right_0().child(
+        let (edge, anchor, offset) = if left {
+            (div().left_0(), Anchor::TopRight, -SIDE_OFFSET)
+        } else {
+            (div().right_0(), Anchor::TopLeft, SIDE_OFFSET)
+        };
+        // Drawn over the rest of the window and outside the list's clip.
+        edge.absolute().top_0().child(
             deferred(
                 anchored()
-                    .offset(point(px(SIDE_OFFSET), px(0.)))
+                    .anchor(anchor)
+                    .offset(point(px(offset), px(0.)))
                     .snap_to_window_with_margin(px(8.))
                     .child(
                         div()

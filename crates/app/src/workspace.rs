@@ -173,6 +173,8 @@ pub struct Workspace {
     servers: Servers<Server>,
     /// A thread of the active server.
     selected: Option<ThreadId>,
+    /// A child opened from Lineage can be omitted from the shell.
+    opened_subagent_title: Option<SharedString>,
     /// The active server's threads picked with Command-click and
     /// Shift-click, for one action on all of them.
     picked: Selection,
@@ -251,6 +253,7 @@ pub struct Workspace {
     /// Whether the thread panel is open, pinned beside the conversation or
     /// as a popover under the top bar's button.
     thread_panel_open: bool,
+    previous_agents: thread_panel::PreviousAgents,
     /// Where the conversation and the pinned card beside it were last laid
     /// out, in window coordinates, to tell whether the card fits.
     thread_panel_area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -522,6 +525,7 @@ impl Workspace {
             connect_form,
             servers: Servers::default(),
             selected: None,
+            opened_subagent_title: None,
             picked: Selection::default(),
             draft: None,
             launched: None,
@@ -557,6 +561,7 @@ impl Workspace {
             sidebar_hidden: false,
             providers_refreshing: false,
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
+            previous_agents: Default::default(),
             thread_panel_area: std::rc::Rc::default(),
             settings: None,
             focus_before_settings: None,
@@ -624,7 +629,11 @@ impl Workspace {
                         // the seconds since the providers' limits were
                         // checked.
                         let checking = this.thread_panel_shows() && this.limits_checked_lately();
-                        if working || checking || ticks.is_multiple_of(30) {
+                        if working
+                            || checking
+                            || this.thread_panel_agent_clock(cx)
+                            || ticks.is_multiple_of(30)
+                        {
                             cx.notify();
                         }
                     });
@@ -960,6 +969,8 @@ impl Workspace {
         }
         self.draft = None;
         self.selected = thread.clone();
+        self.opened_subagent_title = None;
+        self.previous_agents = Default::default();
         self.visits = VisitTracker::default();
         self._pending_visit = None;
         let folder = self.thread_folder();
@@ -1271,7 +1282,7 @@ impl Workspace {
                         .map(|line| in_column(line, inset, cx)),
                 );
         }
-        if self.selected_thread().is_some() {
+        if self.selected_thread().is_some() || self.opened_subagent_title.is_some() {
             return main
                 .child(div().flex_1().min_h_0().child(self.cached_thread_view()))
                 .children(drawer);
