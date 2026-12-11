@@ -116,7 +116,7 @@ fn card(source: &Source, now: Timestamp, zone: &TimeZone, cx: &App) -> Div {
                                 .child(email::text_with(&source.name, email)),
                         )
                         .when(source.active, |row| {
-                            row.child(badge(words.accounts.in_use, theme.success))
+                            row.child(badge(words.accounts.in_use, theme.success, cx))
                         }),
                 )
                 .children(
@@ -157,7 +157,7 @@ fn checked(
         .gap_2()
         .flex_wrap()
         .when(cached, |row| {
-            row.child(badge(words.cached, cx.theme().muted_foreground))
+            row.child(badge(words.cached, cx.theme().muted_foreground, cx))
         })
         .child(muted(
             at.map(|at| (words.checked)(&date(at, now, zone)))
@@ -223,7 +223,7 @@ fn window_row(window: &UsageWindow, now: Timestamp, zone: &TimeZone, cx: &App) -
                 .child(if elapsed {
                     muted(format!("{}%", usage_limits::percent(used)), cx)
                 } else {
-                    usage::percent_text(used, cx)
+                    usage::percent_text(used, cx).text_color(theme.foreground)
                 }),
         )
         .child(
@@ -238,17 +238,17 @@ fn window_row(window: &UsageWindow, now: Timestamp, zone: &TimeZone, cx: &App) -
                         .unwrap_or_else(|| words.reset_unknown.to_owned()),
                     cx,
                 ))
-                .child(badge(status, color)),
+                .child(badge(status, color, cx)),
         )
 }
 
-fn badge(label: &'static str, color: Hsla) -> Div {
+fn badge(label: &'static str, color: Hsla, cx: &App) -> Div {
     div()
         .flex_none()
         .px_1p5()
         .rounded(px(4.))
         .bg(color.opacity(0.12))
-        .text_color(color)
+        .text_color(cx.theme().foreground)
         .text_xs()
         .child(label)
 }
