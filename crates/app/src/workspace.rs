@@ -167,6 +167,9 @@ struct Server {
     provider_setup: std::collections::HashMap<String, tern_providers_view::host::SetupState>,
     /// The instances whose setup the backend follows.
     setup_watched: Vec<String>,
+    /// The provider instances a card's refresh is checking, until the
+    /// server answers.
+    card_refreshing: std::collections::HashSet<String>,
     /// Refreshes of the server's usage limits.
     limits_refresh: usage_limits::LimitsRefresh,
     limits_timer: Option<Task<()>>,
@@ -911,6 +914,7 @@ impl Workspace {
                 scheduled: ScheduledState::Loading,
                 provider_setup: Default::default(),
                 setup_watched: Vec::new(),
+                card_refreshing: Default::default(),
                 limits_refresh: Default::default(),
                 limits_timer: None,
                 reset_at: None,
