@@ -412,8 +412,11 @@ impl Workspace {
     }
 
     /// The sections that show and have something to show, in order, each
-    /// with the summary its folded line carries.
-    fn thread_sections(&self, cx: &mut Context<Self>) -> Vec<(Section, String, AnyElement)> {
+    /// with the summary its heading carries when it has one.
+    fn thread_sections(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Vec<(Section, Option<String>, AnyElement)> {
         let choices = prefs::get(cx).thread_sections;
         Section::ALL
             .into_iter()
@@ -423,12 +426,16 @@ impl Workspace {
                     Section::Workspace => self.render_workspace_section(cx)?,
                     Section::Git => self.render_git_section(cx)?,
                     Section::Automations => self.render_automations_section(cx)?,
-                    Section::Agents => self.render_agents_section(cx)?,
+                    Section::Agents => {
+                        let (body, summary) =
+                            self.render_agents_section(choices.is_folded(section), cx)?;
+                        return Some((section, summary, body));
+                    }
                     Section::Tasks => self.render_tasks_section(cx)?,
                     Section::Limits => self.render_limits(cx)?,
                     Section::Context => self.render_context_section(cx)?,
                 };
-                Some((section, summary, body))
+                Some((section, Some(summary), body))
             })
             .collect()
     }
@@ -439,7 +446,7 @@ impl Workspace {
     fn render_section(
         &self,
         section: Section,
-        summary: String,
+        summary: Option<String>,
         body: AnyElement,
         folded: bool,
         divided: bool,
@@ -447,6 +454,7 @@ impl Workspace {
     ) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, hover) = (theme.muted_foreground, theme.border, theme.accent);
+        let show_heading = summary.is_some();
         let heading = h_flex()
             .id(ElementId::Name(
                 format!("thread-section-{}", section.key()).into(),
@@ -472,9 +480,11 @@ impl Workspace {
                     .font_medium()
                     .child(section_title(section, cx)),
             )
-            .when(
-                !summary.is_empty() && (folded || section != Section::Workspace),
-                |heading| {
+            .when_some(
+                summary.filter(|summary| {
+                    !summary.is_empty() && (folded || section != Section::Workspace)
+                }),
+                |heading, summary| {
                     heading.child(
                         div()
                             .flex_1()
@@ -495,7 +505,7 @@ impl Workspace {
             .when(divided, |this| {
                 this.border_t_1().border_color(border).pt_1()
             })
-            .child(heading)
+            .when(show_heading, |this| this.child(heading))
             .when(!folded, |this| this.child(body))
             .into_any_element()
     }
@@ -803,7 +813,7 @@ fn section_title(section: Section, cx: &App) -> &'static str {
         Section::Workspace => t.section_workspace,
         Section::Git => t.section_git,
         Section::Automations => t.section_automations,
-        Section::Agents => agents::lineage_title(cx),
+        Section::Agents => t.section_agents,
         Section::Tasks => t.section_tasks,
         Section::Limits => t.usage_limits,
         Section::Context => t.section_context,
