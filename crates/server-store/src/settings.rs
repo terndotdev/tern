@@ -23,6 +23,7 @@ use tokio::sync::broadcast;
 
 use super::{secrets, settings_secrets};
 
+mod mcp_servers;
 mod source_control;
 
 const DEFAULTS: &str = include_str!("baseline/settings-defaults.json");
@@ -41,6 +42,7 @@ const APPLIED: &[&str] = &[
     "sourceControlHosts",
     "sourceControlWritingStyle",
     "sourceControlWriterModelSelection",
+    "mcpServers",
 ];
 /// The keys of `APPLIED` that are booleans written as they come (`device.configure` writes them).
 const FLAGS: &[&str] = &[
@@ -322,6 +324,12 @@ impl Settings {
             );
         }
 
+        if let Some(patch) = input.patch.get("mcpServers") {
+            let servers = mcp_servers::servers(&current["mcpServers"], patch)
+                .map_err(|cause| invalid(&cause))?;
+            self.set(&mut file, "mcpServers", servers);
+        }
+
         if let Some(enabled) = input.patch.get("promptSuggestionsEnabled") {
             self.set(&mut file, "promptSuggestionsEnabled", enabled.clone());
         }
@@ -384,7 +392,9 @@ impl Settings {
         }
 
         // Credentials move to the secret store; the file keeps only that one is saved.
-        let (stored, changes) = settings_secrets::persist(&current, &Value::Object(file));
+        let (stored, mut changes) = settings_secrets::persist(&current, &Value::Object(file));
+        let (stored, mcp_changes) = settings_secrets::persist_mcp(&current, &stored);
+        changes.extend(mcp_changes);
         let Value::Object(file) = stored else {
             unreachable!("settings stay an object")
         };
@@ -520,6 +530,15 @@ impl Settings {
                 settings_secrets::Change::Write { value, .. } => {
                     secrets::set(&self.secrets_dir, name, value.as_bytes())
                         .map_err(|error| ("write-secret", error.to_string()))
+                }
+                settings_secrets::Change::Copy { from, .. } => {
+                    match secrets::get(&self.secrets_dir, from) {
+                        Ok(Some(value)) => secrets::set(&self.secrets_dir, name, &value)
+                            .map_err(|error| ("write-secret", error.to_string())),
+                        // Nothing to carry over: the variable reads as empty, as upstream's does.
+                        Ok(None) => Ok(()),
+                        Err(error) => Err(("read-secret", error.to_string())),
+                    }
                 }
                 settings_secrets::Change::Remove { .. } => secrets::remove(&self.secrets_dir, name)
                     .map_err(|error| ("remove-secret", error.to_string())),
@@ -931,6 +950,63 @@ mod tests {
 
     fn file(settings: &Settings) -> Value {
         serde_json::from_str(&std::fs::read_to_string(settings.path()).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn mcp_server_secrets_stay_out_of_the_file_and_follow_a_rename() {
+        let (_dir, settings) = settings();
+        let server = |token: Value| {
+            json!({"transport": {"type": "http", "url": "https://mcp.example/a", "headers": [
+                token, {"name": "X-Team", "value": "core"},
+            ]}})
+        };
+        let typed = json!({"name": "Authorization", "value": "fake-bearer", "sensitive": true});
+        let after = settings
+            .update(&json!({"patch": {"mcpServers": {"linear": server(typed)}}}))
+            .await
+            .unwrap();
+        let shown = settings.for_client(&after);
+        assert_eq!(
+            shown["mcpServers"]["linear"]["transport"]["headers"][0],
+            json!({"name": "Authorization", "value": "", "sensitive": true, "valueRedacted": true})
+        );
+        assert!(
+            !std::fs::read_to_string(settings.path())
+                .unwrap()
+                .contains("fake-bearer")
+        );
+        let header = |settings: &Settings, name: &str| {
+            settings.for_bridge(&settings.current())["mcpServers"][name]["transport"]["headers"][0]
+                ["value"]
+                .clone()
+        };
+        assert_eq!(header(&settings, "linear"), json!("fake-bearer"));
+
+        // Renamed, as the settings page sends it: the old name goes, and the secret moves.
+        let kept = json!({"name": "Authorization", "value": "", "sensitive": true,
+            "valueRedacted": true, "storedAs": {"server": "linear", "variable": "Authorization"}});
+        let after = settings
+            .update(&json!({"patch": {"mcpServers": {"linear": null, "issues": server(kept)}}}))
+            .await
+            .unwrap();
+        assert!(after["mcpServers"].get("linear").is_none());
+        assert!(file(&settings).to_string().find("storedAs").is_none());
+        assert_eq!(header(&settings, "issues"), json!("fake-bearer"));
+
+        // Off, then gone: the secret goes with it.
+        let after = settings
+            .update(&json!({"patch": {"mcpServers": {"issues": null}}}))
+            .await
+            .unwrap();
+        assert_eq!(after["mcpServers"], json!({}));
+        assert!(
+            settings
+                .update(
+                    &json!({"patch": {"mcpServers": {"t3-code": server(json!({"name": "A"}))}}})
+                )
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
