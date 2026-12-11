@@ -1357,7 +1357,10 @@ pub fn message(
     // which the delegation tools record; own mode does not record follow-ups yet.
     let delegated_child = lineage["relationshipToParent"] == "subagent"
         && super::ids::is_delegated_task_thread(thread_id);
+    // A server's wake that reports the child's own delegated tasks is not a follow-up: a
+    // delegated agent may delegate in turn, and its results must reach it.
     if delegated_child
+        && message.delegated_completion.is_none()
         && transaction
             .prepare_cached("SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ?1")?
             .exists([thread_id])?

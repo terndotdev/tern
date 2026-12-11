@@ -27,7 +27,7 @@ fn now() -> String {
 }
 
 /// The wake that reports a delivery's tasks, as the continuation service dispatches it.
-fn wake_message(
+pub(super) fn wake_message(
     message_id: String,
     parent_run_id: &str,
     generation: &Value,

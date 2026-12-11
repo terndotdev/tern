@@ -997,6 +997,41 @@ mod tests {
     }
 
     #[test]
+    fn a_delegated_child_takes_the_wake_of_its_own_tasks_but_no_follow_up() {
+        let parent = coordinator(steers(), "running", "running");
+        parent
+            .db
+            .write(|transaction| write(transaction, &request("c1"), &settings(), &Claude))
+            .unwrap()
+            .unwrap();
+        let child_id = ids::delegated_task_thread("c1");
+        let dispatch = |message: intake::Message| {
+            parent
+                .db
+                .write(|transaction| {
+                    intake::message(transaction, &child_id, "c2", &message, &Claude, 0)
+                })
+                .unwrap()
+        };
+        // The wake of a task the child delegated is checked against the child's cohort, which
+        // has no delivery here, rather than refused as a follow-up.
+        let wake = super::follow::wake_message("m-wake".to_owned(), "r-child", &json!(1), &[]);
+        match dispatch(wake.clone()) {
+            Err(Refusal::Dispatch(message)) => {
+                assert!(message.contains("no longer dispatchable"), "{message}");
+            }
+            _ => panic!("the wake is checked against the child's cohort"),
+        }
+        let follow_up = intake::Message {
+            delegated_completion: None,
+            created_by: "user".to_owned(),
+            queue: false,
+            ..wake
+        };
+        assert!(dispatch(follow_up).is_err(), "a follow-up stays refused");
+    }
+
+    #[test]
     fn a_delegation_needs_an_active_parent_run_and_an_enabled_instance() {
         let parent = coordinator(steers(), "completed", "completed");
         let refused = parent
