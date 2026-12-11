@@ -46,6 +46,8 @@ use tern_ui::look::{self, Lucide, choices};
 /// The page's key context, where Esc goes back to the app.
 pub const CONTEXT: &str = "Settings";
 
+const GITHUB_STAR_REPOSITORY: &str = "https://github.com/terndotdev/tern";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Appearance,
@@ -1438,6 +1440,9 @@ impl Render for SettingsPage {
                         .collect()
                 };
                 let theme = cx.theme();
+                let show_star_prompt = section == Section::Appearance
+                    && query.trim().is_empty()
+                    && !prefs::get(cx).github_star_prompt_dismissed;
                 (
                     Some(section.title(cx)),
                     v_flex()
@@ -1461,6 +1466,9 @@ impl Render for SettingsPage {
                                 ),
                         )
                         .children(body)
+                        .when(show_star_prompt, |column| {
+                            column.child(github_star_prompt(cx))
+                        })
                         .into_any_element(),
                 )
             }
@@ -1549,6 +1557,60 @@ impl Render for SettingsPage {
 
 /// The widest the settings column gets, as Orca's `max-w-[784px]`.
 const CONTENT_WIDTH: f32 = 784.;
+
+fn github_star_prompt(cx: &App) -> impl IntoElement {
+    let t = t(cx);
+    let theme = cx.theme();
+    h_flex()
+        .mt_4()
+        .w_full()
+        .flex_wrap()
+        .gap_x_4()
+        .gap_y_2()
+        .rounded(px(look::RADIUS_LG))
+        .border_1()
+        .border_color(theme.border)
+        .p_3()
+        .child(
+            v_flex()
+                .flex_1()
+                .flex_basis(px(200.))
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .child(t.github_star_prompt_title),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t.github_star_prompt_help),
+                ),
+        )
+        .child(
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .child(
+                    Button::new("dismiss-github-star-prompt")
+                        .ghost()
+                        .small()
+                        .label(t.dismiss)
+                        .on_click(|_, _, cx| prefs::dismiss_github_star_prompt(cx)),
+                )
+                .child(
+                    Button::new("open-github-star-repository")
+                        .outline()
+                        .small()
+                        .icon(Icon::new(Lucide::Star).size_3p5())
+                        .label(t.github_star_prompt_open)
+                        .on_click(|_, _, cx| cx.open_url(GITHUB_STAR_REPOSITORY)),
+                ),
+        )
+}
 
 /// A setting that points tern at a tool: its path as typed, how to choose
 /// it or go back to finding it, and what checking it found.

@@ -221,6 +221,9 @@ pub struct Strings {
     pub setting_text_size_help: &'static str,
     pub setting_text_size_keywords: &'static str,
     pub text_size_choice: fn(u8, bool) -> String,
+    pub github_star_prompt_title: &'static str,
+    pub github_star_prompt_help: &'static str,
+    pub github_star_prompt_open: &'static str,
     pub setting_open_files: &'static str,
     pub setting_open_files_help: &'static str,
     pub setting_open_files_keywords: &'static str,
@@ -493,6 +496,9 @@ pub static EN: Strings = Strings {
             format!("{pixels} px")
         }
     },
+    github_star_prompt_title: "Support tern",
+    github_star_prompt_help: "A GitHub star helps others discover tern.",
+    github_star_prompt_open: "Star on GitHub",
     setting_open_files: "Open files",
     setting_open_files_help: "Where files named in the conversation open.",
     setting_open_files_keywords: "viewer finder browser app",
@@ -758,6 +764,9 @@ pub static KO: Strings = Strings {
             format!("{pixels}px")
         }
     },
+    github_star_prompt_title: "tern 응원하기",
+    github_star_prompt_help: "GitHub에서 스타를 누르면 더 많은 사람이 tern을 알 수 있어요.",
+    github_star_prompt_open: "GitHub에서 스타 누르기",
     setting_open_files: "파일 열기",
     setting_open_files_help: "대화 속 파일 링크를 누르면 열 곳을 정해요.",
     setting_open_files_keywords: "뷰어 Finder 브라우저 앱",
