@@ -44,8 +44,12 @@ impl AgentTools<'_> {
                     .then_with(|| text(left, "id").cmp(text(right, "id")))
             });
             candidates.retain(|thread| {
-                (filter["includeSubagents"] != false
-                    || thread["lineage"]["relationshipToParent"] != "subagent")
+                // Side chats are never listed (`isListedThreadLineage`).
+                let lineage = &thread["lineage"];
+                lineage["sideChat"] != true
+                    && (filter["includeSubagents"] != false
+                        || (lineage["relationshipToParent"] != "subagent"
+                            && lineage["workflowStep"] != true))
                     && filter["settled"]
                         .as_bool()
                         .is_none_or(|value| value == settled(thread))
