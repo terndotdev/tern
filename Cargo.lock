@@ -8420,6 +8420,15 @@ name = "tern-l10n"
 version = "0.0.0"
 
 [[package]]
+name = "tern-listings"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "tern-core",
+ "tern-protocol",
+]
+
+[[package]]
 name = "tern-notifications"
 version = "0.0.0"
 dependencies = [

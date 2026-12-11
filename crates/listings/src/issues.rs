@@ -1,0 +1,204 @@
+//! The Issues page: what it asks the server for, and how it groups what
+//! comes back.
+//!
+//! Ported from `IssuesPage.tsx` and `issueListPreferences.ts` in
+//! `upstream/apps/web/src/components/issue/`.
+
+use std::collections::{BTreeMap, HashSet};
+
+use tern_protocol::ids::ProjectId;
+use tern_protocol::issue_list::{
+    IssueInvolvement, IssueListEntry, IssueListInput, IssueListResult, IssueListSort,
+    IssueListState, IssueRef,
+};
+
+use crate::query::issue_search;
+use crate::read::ViewMode;
+
+/// What the page shows: its menus and its search.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct IssuesQuery {
+    pub state: IssueListState,
+    pub involvement: IssueInvolvement,
+    pub sort: IssueListSort,
+    pub mode: ViewMode,
+    /// One project, or every one.
+    pub project: Option<ProjectId>,
+    /// The search field as typed.
+    pub search: String,
+}
+
+impl IssuesQuery {
+    /// The listing to ask for, carrying on from `cursors` when it loads more.
+    pub fn input(&self, cursors: Option<BTreeMap<String, String>>) -> IssueListInput {
+        let search = issue_search(&self.search);
+        IssueListInput {
+            state: self.state,
+            involvement: Some(self.involvement),
+            project_id: self.project.clone(),
+            cursors,
+            query: (!search.text.is_empty()).then_some(search.text),
+            labels: search.labels,
+            assignee: search.assignee,
+            sort: Some(self.sort),
+            ..IssueListInput::default()
+        }
+    }
+
+    /// Whether anything narrows the list past its defaults.
+    pub fn filtered(&self) -> bool {
+        let search = issue_search(&self.search);
+        self.state != IssueListState::Open
+            || self.involvement != IssueInvolvement::All
+            || self.project.is_some()
+            || !search.labels.is_empty()
+            || search.assignee.is_some()
+    }
+}
+
+/// Names an issue across hosts and repositories.
+pub type Key = (String, String, String);
+
+pub fn key(entry: &IssueListEntry) -> Key {
+    (
+        entry.host.to_ascii_lowercase(),
+        entry.scope.to_ascii_lowercase(),
+        entry.key.clone(),
+    )
+}
+
+/// The reference the detail reads `entry` by.
+pub fn reference(entry: &IssueListEntry) -> IssueRef {
+    IssueRef {
+        project_id: entry.project_id.clone(),
+        tracker: entry.tracker.clone(),
+        host: Some(entry.host.clone()),
+        scope: entry.scope.clone(),
+        key: entry.key.clone(),
+    }
+}
+
+/// The issues read so far.
+#[derive(Debug, Clone, Default)]
+pub struct Issues {
+    pub result: Option<IssueListResult>,
+}
+
+impl Issues {
+    /// Takes a listing in: the first page in place of what was read, a next
+    /// page after it, each issue once.
+    pub fn take(&mut self, result: IssueListResult, more: bool) {
+        match (&mut self.result, more) {
+            (Some(held), true) => {
+                let known: HashSet<Key> = held.entries.iter().map(key).collect();
+                held.entries.extend(
+                    result
+                        .entries
+                        .into_iter()
+                        .filter(|entry| !known.contains(&key(entry))),
+                );
+                held.errors.extend(result.errors);
+                held.viewers.extend(result.viewers);
+                held.next_cursors = result.next_cursors;
+            }
+            _ => self.result = Some(result),
+        }
+    }
+
+    pub fn entries(&self) -> &[IssueListEntry] {
+        self.result.as_ref().map_or(&[], |result| &result.entries)
+    }
+
+    /// Whether the server has more past what was read.
+    pub fn has_more(&self) -> bool {
+        self.result
+            .as_ref()
+            .is_some_and(|result| !result.next_cursors.is_empty())
+    }
+
+    /// The rows as the page shows them: by project, the projects by title,
+    /// or one list, each newest first by the sort asked for.
+    pub fn groups(&self, query: &IssuesQuery) -> Vec<(Option<String>, Vec<IssueListEntry>)> {
+        let field = |entry: &IssueListEntry| match query.sort {
+            IssueListSort::Updated => entry.updated_at.clone(),
+            IssueListSort::Created => entry.created_at.clone(),
+        };
+        let mut rows = self.entries().to_vec();
+        rows.sort_by_key(|row| std::cmp::Reverse(field(row)));
+        match query.mode {
+            ViewMode::List => vec![(None, rows)],
+            ViewMode::Grouped => {
+                let mut groups: BTreeMap<(String, String), Vec<IssueListEntry>> = BTreeMap::new();
+                for row in rows {
+                    groups
+                        .entry((row.project_title.to_lowercase(), row.project_id.to_string()))
+                        .or_default()
+                        .push(row);
+                }
+                groups
+                    .into_values()
+                    .map(|rows| (Some(rows[0].project_title.clone()), rows))
+                    .collect()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing;
+
+    #[test]
+    fn grouped_issues_sit_under_their_project_by_title() {
+        let mut issues = Issues::default();
+        issues.take(testing::issues(), false);
+        let groups = issues.groups(&IssuesQuery::default());
+        let shape: Vec<(Option<&str>, Vec<&str>)> = groups
+            .iter()
+            .map(|(title, rows)| {
+                (
+                    title.as_deref(),
+                    rows.iter().map(|row| row.key.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (Some("demo"), vec!["7"]),
+                (Some("tern"), vec!["636", "620", "590"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_sort_orders_by_the_date_it_names() {
+        let mut issues = Issues::default();
+        issues.take(testing::issues(), false);
+        let query = IssuesQuery {
+            mode: ViewMode::List,
+            sort: IssueListSort::Created,
+            ..IssuesQuery::default()
+        };
+        let keys: Vec<String> = issues.groups(&query)[0]
+            .1
+            .iter()
+            .map(|row| row.key.clone())
+            .collect();
+        assert_eq!(keys, ["7", "636", "620", "590"]);
+    }
+
+    #[test]
+    fn typed_labels_and_assignee_go_out_as_filters() {
+        let query = IssuesQuery {
+            search: "label:bug assignee:me slow start".into(),
+            ..IssuesQuery::default()
+        };
+        let input = query.input(None);
+        assert_eq!(input.labels, ["bug"]);
+        assert_eq!(input.assignee.as_deref(), Some("me"));
+        assert_eq!(input.query.as_deref(), Some("slow start"));
+        assert!(query.filtered());
+    }
+}
