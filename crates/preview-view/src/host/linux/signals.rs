@@ -8,11 +8,9 @@ use gtk::prelude::*;
 use tern_preview::failure::Failure;
 use tern_preview::host::{HostEvent, HostEvents, Navigation};
 use tern_preview::navigation::{Decision, decide};
-use webkit2gtk::{
-    DownloadExt as _, LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt as _,
-    NetworkError, PermissionRequestExt as _, PolicyDecision, PolicyDecisionExt as _,
-    PolicyDecisionType, PolicyError, ResponsePolicyDecision, ResponsePolicyDecisionExt as _,
-    URIRequestExt as _, WebContext, WebContextExt as _, WebView, WebViewExt as _,
+use webkit6::{
+    LoadEvent, NavigationPolicyDecision, NetworkError, NetworkSession, PolicyDecision,
+    PolicyDecisionType, PolicyError, ResponsePolicyDecision, WebView, prelude::*,
 };
 
 use super::files::Files;
@@ -27,7 +25,7 @@ pub(super) struct State {
 impl State {
     pub(super) fn connect(
         view: &WebView,
-        context: &WebContext,
+        network: &NetworkSession,
         files: Rc<Files>,
         events: HostEvents,
     ) -> Rc<Self> {
@@ -82,8 +80,8 @@ impl State {
             request.deny();
             true
         });
-        context.connect_download_started(|_, download| download.cancel());
-        view.connect_context_menu(|_, _, _, _| true);
+        network.connect_download_started(|_, download| download.cancel());
+        view.connect_context_menu(|_, _, _| true);
         state
     }
 
@@ -151,7 +149,7 @@ impl State {
             return true;
         }
 
-        let Some(action) = decision
+        let Some(mut action) = decision
             .downcast_ref::<NavigationPolicyDecision>()
             .and_then(|navigation| navigation.navigation_action())
         else {

@@ -1,7 +1,5 @@
-//! The offscreen GTK widget and its GPUI surface, with lifetime and frame
+//! The GTK widget snapshot and its GPUI surface, with lifetime and frame
 //! updates tied to the browser tab.
-
-#![allow(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -13,15 +11,21 @@ use tern_preview::host::Frame;
 use tern_preview::session::Session;
 use tokio::sync::mpsc::{Receiver, Sender};
 
+use super::display::{Command, Display};
 use super::input;
+use super::options::Options;
 
 const MAX_SIZE: i32 = 4096;
 
 pub(super) struct Surface {
-    pub view: webkit2gtk::WebView,
-    window: gtk::OffscreenWindow,
+    pub view: webkit6::WebView,
+    window: gtk::Window,
+    paintable: gtk::WidgetPaintable,
+    pub options: Rc<Options>,
+    pub display: Display,
     damage: Sender<()>,
     size: Cell<(i32, i32)>,
+    scale: Cell<f32>,
     shown: Cell<bool>,
     window_visible: Cell<bool>,
     focused: Cell<bool>,
@@ -29,23 +33,35 @@ pub(super) struct Surface {
 }
 
 impl Surface {
-    pub fn new(view: webkit2gtk::WebView, damage: Sender<()>) -> Self {
-        let window = gtk::OffscreenWindow::new();
-        window.add(&view);
-        view.show();
+    pub fn new(view: webkit6::WebView, display: Display, damage: Sender<()>) -> Self {
+        let overlay = gtk::Overlay::builder().child(&view).build();
+        let options = Options::new(&overlay, &view);
+        let window = gtk::Window::builder()
+            .display(&display.gtk)
+            .decorated(false)
+            .child(&overlay)
+            .build();
+        let paintable = gtk::WidgetPaintable::new(Some(&overlay));
         let redraw = damage.clone();
-        window.connect_damage_event(move |_, _| {
+        paintable.connect_invalidate_contents(move |_| {
             let _ = redraw.try_send(());
-            false
+        });
+        let redraw = damage.clone();
+        paintable.connect_invalidate_size(move |_| {
+            let _ = redraw.try_send(());
         });
         Self {
             view,
             window,
+            paintable,
+            options,
+            display,
             damage,
             size: Cell::default(),
-            shown: Cell::new(false),
-            window_visible: Cell::new(false),
-            focused: Cell::new(false),
+            scale: Cell::new(1.),
+            shown: Cell::default(),
+            window_visible: Cell::default(),
+            focused: Cell::default(),
             pressed_button: Cell::default(),
         }
     }
@@ -54,8 +70,23 @@ impl Surface {
         let dimension = |value: f32| (value.ceil() as i32).clamp(1, MAX_SIZE);
         let size = (dimension(frame.width), dimension(frame.height));
         if self.size.replace(size) != size {
-            self.view.set_size_request(size.0, size.1);
-            self.window.resize(size.0, size.1);
+            self.window.set_default_size(size.0, size.1);
+            self.display.send(Command::Resize(size.0, size.1));
+        }
+    }
+
+    fn set_scale(&self, scale: f32) {
+        if self.scale.replace(scale) != scale {
+            let _ = self.damage.try_send(());
+        }
+    }
+
+    pub fn set_dark(&self, dark: bool) {
+        set_dark(&gtk::Settings::for_display(&self.display.gtk), dark);
+        // WebKit observes the app's default GTK settings for page media
+        // queries. The private display settings above style the tab widgets.
+        if let Some(settings) = gtk::Settings::default() {
+            set_dark(&settings, dark);
         }
     }
 
@@ -65,14 +96,14 @@ impl Surface {
     }
 
     fn sync_window(&self) {
-        if self.shown.get() && self.window_visible.get() {
+        if self.visible() {
             if !self.window.is_visible() {
-                self.window.show();
-                self.view.queue_draw();
+                self.window.present();
+                let _ = self.damage.try_send(());
             }
         } else if self.window.is_visible() {
             self.focus(false);
-            self.window.hide();
+            self.window.set_visible(false);
             let _ = self.damage.try_send(());
         }
     }
@@ -90,45 +121,77 @@ impl Surface {
             self.view.grab_focus();
         } else {
             self.pressed_button.set(None);
+            self.options.close();
         }
-        input::focus(&self.view, focus);
+        self.display.send(Command::Focus(focus));
+    }
+
+    pub fn focused(&self) -> bool {
+        self.focused.get()
     }
 
     fn image(&self) -> Option<Arc<RenderImage>> {
-        if !self.visible() {
+        if !self.visible() || !self.view.is_mapped() {
             return None;
         }
-        let pixbuf = self.window.pixbuf()?;
-        let bytes = pixbuf.read_pixel_bytes();
-        let (width, height) = (pixbuf.width() as u32, pixbuf.height() as u32);
-        let row = (width * pixbuf.n_channels() as u32) as usize;
-        let stride = pixbuf.rowstride() as usize;
-        let mut bgra = Vec::with_capacity((width * height * 4) as usize);
-        for scanline in bytes.as_ref().chunks(stride).take(height as usize) {
-            for pixel in scanline
-                .get(..row)?
-                .chunks_exact(pixbuf.n_channels() as usize)
-            {
-                bgra.extend([
-                    pixel[2],
-                    pixel[1],
-                    pixel[0],
-                    pixel.get(3).copied().unwrap_or(255),
-                ]);
-            }
+        let width = self.view.width() as f32;
+        let height = self.view.height() as f32;
+        if width < 1. || height < 1. {
+            return None;
         }
+        let scale = self.scale.get().min(MAX_SIZE as f32 / width.max(height));
+        let pixels =
+            gtk::graphene::Rect::new(0., 0., (width * scale).ceil(), (height * scale).ceil());
+        let snapshot = gtk::Snapshot::new();
+        snapshot.scale(scale, scale);
+        self.paintable
+            .snapshot(&snapshot, f64::from(width), f64::from(height));
+        let texture = self
+            .window
+            .renderer()?
+            .render_texture(&snapshot.to_node()?, Some(&pixels));
+        let mut downloader = gtk::gdk::TextureDownloader::new(&texture);
+        downloader.set_format(gtk::gdk::MemoryFormat::B8g8r8a8);
+        let (bytes, stride) = downloader.download_bytes();
+        let (width, height) = (texture.width() as u32, texture.height() as u32);
+        let row = width as usize * 4;
+        let bgra = if stride == row {
+            bytes.as_ref().to_vec()
+        } else {
+            let mut bgra = Vec::with_capacity(row * height as usize);
+            for scanline in bytes.as_ref().chunks(stride).take(height as usize) {
+                bgra.extend_from_slice(scanline.get(..row)?);
+            }
+            bgra
+        };
         let image = image::RgbaImage::from_raw(width, height, bgra)?;
         Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
     }
 }
 
+fn set_dark(settings: &gtk::Settings, dark: bool) {
+    const COLOR_SCHEME: &str = "gtk-interface-color-scheme";
+    let scheme = if dark { "dark" } else { "light" };
+    if let Some(value) = settings
+        .find_property(COLOR_SCHEME)
+        .and_then(|property| gtk::glib::EnumClass::with_type(property.value_type()))
+        .and_then(|values| values.to_value_by_nick(scheme))
+    {
+        settings.set_property_from_value(COLOR_SCHEME, &value);
+        // Older WebKitGTK 2.54 releases read the new property but still
+        // listen for changes on the theme name.
+        settings.notify("gtk-theme-name");
+    } else {
+        settings.set_gtk_application_prefer_dark_theme(dark);
+    }
+}
+
 impl Drop for Surface {
     fn drop(&mut self) {
-        use webkit2gtk::WebViewExt as _;
+        use webkit6::prelude::WebViewExt as _;
+        self.options.close();
         self.view.stop_loading();
-        // SAFETY: the tab owns this offscreen widget tree. Listeners only
-        // hold a Weak<Surface>, and no widget is used after destruction.
-        unsafe { self.window.destroy() };
+        self.window.destroy();
     }
 }
 
@@ -151,7 +214,7 @@ impl Page {
         &mut self,
         window: &mut Window,
         cx: &mut Context<T>,
-    ) -> (Task<()>, [Subscription; 2]) {
+    ) -> (Task<()>, [Subscription; 3]) {
         let mut invalidated = self.invalidated.take().expect("one surface per tab");
         let surface = self.surface.clone();
         let image = self.image.clone();
@@ -179,13 +242,21 @@ impl Page {
         if let Some(surface) = self.surface.upgrade() {
             surface.window_visible.set(window.is_visible());
         }
+        let surface = self.surface.clone();
+        let activation = cx.observe_window_activation(window, move |_, window, _| {
+            if !window.is_window_active()
+                && let Some(surface) = surface.upgrade()
+            {
+                surface.focus(false);
+            }
+        });
         let image = self.image.clone();
         let release = cx.on_release(move |_, cx| {
             if let Some(old) = image.take() {
                 cx.drop_image(old, None);
             }
         });
-        (damage, [visibility, release])
+        (damage, [visibility, activation, release])
     }
 
     #[cfg(test)]
@@ -193,13 +264,24 @@ impl Page {
         self.image.borrow().clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_options_shown(&self) -> bool {
+        self.surface
+            .upgrade()
+            .is_some_and(|surface| surface.options.is_shown())
+    }
+
     pub(crate) fn element(&self, session: Rc<RefCell<Session>>, focus: FocusHandle) -> AnyElement {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let place = bounds.clone();
         let image = self.image.clone();
+        let surface = self.surface.clone();
         let page = canvas(
             move |rect, window, _| {
                 place.set(rect);
+                if let Some(surface) = surface.upgrade() {
+                    surface.set_scale(window.scale_factor());
+                }
                 let clip = rect.intersect(&window.content_mask().bounds);
                 session.borrow_mut().set_frame(Some(Frame {
                     x: f32::from(rect.origin.x),

@@ -45,7 +45,7 @@ macOS를 기준으로 만들고, Linux와 Windows 데스크톱에서도 돌아�
 Rust 버전은 `rust-toolchain.toml`을 따라 rustup이 맞춰 줘요. OS마다 필요한 것이 하나씩 더 있어요.
 
 - **macOS**: Xcode(Metal 셰이더 컴파일러 포함)
-- **Linux**: GPUI, GTK 3, WebKitGTK 4.1 개발 라이브러리. Debian과 Ubuntu 패키지 이름으로 `scripts/ci-gpui-packages.sh`의 `packages`에 적혀 있어요.
+- **Linux**: GPUI, GTK 4.10 이상(Wayland 백엔드 포함), WebKitGTK 6.0(2.40 이상) 개발 라이브러리. Debian과 Ubuntu 패키지 이름은 `scripts/ci-gpui-packages.sh`의 `packages`에 적혀 있어요.
 
 클론한 뒤 서버를 먼저 빌드하고 앱을 실행해요.
 
