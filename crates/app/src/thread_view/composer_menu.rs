@@ -207,12 +207,13 @@ impl ThreadView {
         }
     }
 
-    /// Moves the highlight with Up and Down while the menu is open. The
-    /// composer gets the keys otherwise.
-    pub(super) fn menu_move(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// The open menu gets Up and Down before message history or caret movement.
+    fn composer_arrow(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(trigger) = self.active_trigger(window, cx) else {
+            self.recall_message(down, window, cx);
             return;
         };
+        cx.stop_propagation();
         let count = self.menu_rows(&trigger, cx).len();
         if count == 0 {
             return;
@@ -226,7 +227,6 @@ impl ThreadView {
         self.mention_menu
             .scroll
             .scroll_to_item(self.mention_menu.highlighted);
-        cx.stop_propagation();
         cx.notify();
     }
 
@@ -446,10 +446,10 @@ impl ThreadView {
     pub(super) fn menu_keys(&self, element: Div, cx: &mut Context<Self>) -> Div {
         element
             .capture_action(
-                cx.listener(|this, _: &MoveUp, window, cx| this.menu_move(false, window, cx)),
+                cx.listener(|this, _: &MoveUp, window, cx| this.composer_arrow(false, window, cx)),
             )
             .capture_action(
-                cx.listener(|this, _: &MoveDown, window, cx| this.menu_move(true, window, cx)),
+                cx.listener(|this, _: &MoveDown, window, cx| this.composer_arrow(true, window, cx)),
             )
             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
                 if !action.shift && !action.secondary {
