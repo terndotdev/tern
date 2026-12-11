@@ -176,8 +176,13 @@ pub trait ProviderRegistry: Send + Sync {
     /// adapter reads its launch from.
     fn ready(&self) -> BoxFuture<'static, ()>;
 
-    /// Reads the instance's usage limits again, as upstream does once a turn failed on them.
-    fn refresh_usage(&self, instance_id: &str) -> BoxFuture<'static, ()>;
+    /// Reads limits after a turn. On success, a session report since `unless_reported_since`
+    /// already covers the turn. A failure on the limit always asks for another read.
+    fn refresh_usage(
+        &self,
+        instance_id: &str,
+        unless_reported_since: Option<std::time::Instant>,
+    ) -> BoxFuture<'static, ()>;
 
     /// `tryHandlePromptCommand`: whether the message was the instance's sign-out command, which
     /// then ran. `Err` says, in words for the person, why it could not.
