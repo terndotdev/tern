@@ -175,11 +175,13 @@ run_one() {
 		git_dates=(GIT_AUTHOR_DATE=2026-12-01T00:00:00Z GIT_COMMITTER_DATE=2026-12-01T00:00:00Z)
 	fi
 	rm -rf "$dir"
-	mkdir -p "$dir"
+	mkdir -p "$dir"/{home,config,data,cache,state,t3}
 	# Only what a harness needs reaches it: a runner's own environment (an Android SDK, a
 	# proxy, a forge host, its time zone's name) would reach upstream and not own mode's
 	# bridge, or the other way.
-	if env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=C.UTF-8 TZ=Asia/Seoul \
+	if env -i HOME="$dir/home" XDG_CONFIG_HOME="$dir/config" XDG_DATA_HOME="$dir/data" \
+		XDG_CACHE_HOME="$dir/cache" XDG_STATE_HOME="$dir/state" T3CODE_HOME="$dir/t3" \
+		PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=C.UTF-8 TZ=Asia/Seoul \
 		USER="${USER:-runner}" TERN_UPSTREAM_DIR="$upstream" TERN_NODE="$node" \
 		TERN_HARNESS_DIR="$dir/scratch" T3CODE_PROVIDER_COMMIT_BATCHING=false TERN_KEYCHAIN=off "${git_dates[@]}" \
 		"$executable" --ignored --exact "$test" --nocapture > "$log" 2>&1; then

@@ -100,6 +100,15 @@ pub fn acp_content_block_display_text(content: &Value) -> Option<String> {
     }
 }
 
+/// Display text of a complete message, with a newline between its displayable blocks.
+pub(crate) fn joined_display_text(content: &[Value]) -> String {
+    content
+        .iter()
+        .filter_map(acp_content_block_display_text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -169,12 +178,4 @@ mod tests {
         }));
         assert_eq!(unknown.as_deref(), Some("[Unsupported ACP content: chart]"));
     }
-}
-/// Display text of a complete message, with a newline between its displayable blocks.
-pub(crate) fn joined_display_text(content: &[Value]) -> String {
-    content
-        .iter()
-        .filter_map(acp_content_block_display_text)
-        .collect::<Vec<_>>()
-        .join("\n")
 }
