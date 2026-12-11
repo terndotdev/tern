@@ -9,7 +9,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 - **App**, `crates/app` (`tern`): the GPUI app, which composes the features. UI comes from `gpui-kit`, which bundles a Zed GPUI snapshot and `gpui-component`.
 - **Feature**, `crates/<feature>`, `<feature>-view` and `<feature>-interface`: one feature each: its GPUI-free logic, with fakes behind a `testing` feature where other crates need them; its views and text, with an example where it can run alone (`cargo run -p tern-<feature>-view --example <name>`); and what other features use of it.
 - **Core**, `crates/core`, `backend` and `command-output`: the connection to a server and the state kept from it, ported from `upstream/packages/client-runtime`, and the small types several features share.
-- **Foundation**, `crates/protocol`, `text` and `ui`: wire types ported from `upstream/packages/contracts`, the languages tern speaks, and the design system.
+- **Foundation**, `crates/protocol`, `l10n` and `ui`: wire types ported from `upstream/packages/contracts`, the languages tern speaks, and the design system.
 - `crates/server` and `crates/server-<area>`: the Rust port of `upstream/apps/server`, the server tern runs on this Mac on its own database, split by area into crates with tiers of their own (`docs/crates.md`); how tern runs it and the plan are in `docs/server.md`.
 - `bridge/`: tern's Claude adapter, the Node program on the Claude Agent SDK that `tern-server` runs for Claude, with no upstream code. How it runs and ships is in `docs/server-orchestration.md` ("Provider bridge"); how the bridge moved into Rust is `docs/bridge-to-rust.md`.
 - `UPSTREAM_REF`: the `opficdev/t3code` commit SHA that is the porting baseline.
@@ -61,12 +61,13 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 
 ## Git
 
-- `main` takes changes through PRs only, merged by squash. The PR title becomes the commit title.
+- `main` takes changes through PRs only, squashed in through the merge queue. The PR title becomes the commit title.
 - Split a PR's commits into logical steps. See `docs/git.md`.
 - The rules every PR follows, for people and agents, are in `CONTRIBUTING.md`.
 - Branches: `feat/...`, `fix/...`, `chore/...`.
 - PR titles follow Conventional Commits with a crate scope, like upstream: `feat(app): ...`, `fix(protocol): ...`.
 - Issues take the same titles, with layer and kind labels and a release milestone. The rules are in `CONTRIBUTING.md` ("Issues").
+- Write `@codex` only in a `@codex review` comment, never in a PR or issue title, body or other comment.
 - Commit `Cargo.lock`. CI builds with `--locked`.
 - Do not create remote repositories, push, or change repository settings unless explicitly asked.
 

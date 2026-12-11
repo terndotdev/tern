@@ -8,15 +8,15 @@ A feature usually splits like this:
 
 1. Wire types in `crates/protocol`.
 2. Logic and its tests in `crates/core`, or in the feature's own crate (`docs/crates.md`).
-3. The UI in `crates/app`.
-4. English and Korean text in the feature's `text.rs`, or in `crates/app/src/l10n.rs` for a view the app draws, when the UI step does not already carry it.
+3. The UI in the feature's view crate (`crates/<feature>-view`), and its wiring in `crates/app`, which only composes.
+4. English and Korean text in the view crate's `src/text.rs`, or in `crates/app/src/l10n.rs` for a view the app draws, when the UI step does not already carry it ([l10n](l10n.md)).
 
-A server change, such as a step that moves a group from the bridge to Rust, usually splits like this:
+A server change, such as a new method or a change to an agent's adapter, usually splits like this:
 
 1. Refactors, renames and moves it needs.
 2. Wire, projection and schema changes (`crates/protocol`, `crates/server-wire`, `crates/server-projection`, `crates/server-store`).
 3. The Rust logic and its unit tests in the crate that owns it (`crates/server-<area>`).
-4. Wiring it into its callers (`crates/server`, `crates/server-threads`) and, in a switch, removing the bridge's side with the `PROTOCOL_VERSION` bump (`bridge/`, `crates/server-bridge`).
+4. Wiring it into its callers (`crates/server`, `crates/server-threads`). A change to what `tern-server-claude` and the Claude adapter say to each other changes both sides in one commit, `crates/server-claude/src/pipe.rs` and `bridge/src/claude/`, and bumps `PROTOCOL_VERSION` in `pipe.rs` and `CLAUDE_PROTOCOL_VERSION` in `bridge/src/claude/protocol.ts` together.
 5. Differential harnesses (`crates/server/tests/`, `scripts/harness-groups.py`) and docs (`docs/`).
 
 A single commit of several hundred lines across many crates usually hides more than one of these steps.
@@ -46,5 +46,26 @@ A feature larger than that becomes several pull requests, stacked, each on the l
 
 ## Opening and updating a pull request
 
-See [CONTRIBUTING.md](../CONTRIBUTING.md#flow) for the pull request, push, and review flow.
+See [CONTRIBUTING.md](../CONTRIBUTING.md#flow) for the pull request, push, and review flow, and [CONTRIBUTING.md](../CONTRIBUTING.md#issues) for the issue it starts from.
+
+- Codex reviews when the pull request is marked ready, and again on a `@codex review` comment. That comment is the only place `@codex` goes: written in a title, a body or another comment, it asks Codex for a cloud task, which answers that it needs an environment, and no review starts.
+- Ask for a review once the stack's rebases are done and the head is the commit that will merge, since each review reads the whole diff and a new head after it needs a new one ([CI](ci.md)).
+
+## Screenshots
+
+A pull request that changes what the UI shows carries screenshots of it in light and in dark, so the coordinator can compare them with T3 Code before it merges ([CI](ci.md#what-stays-manual)).
+
+- Attach them at full resolution (2x on a Retina display), not scaled down, with a 1:1 crop of the part that changed beside each.
+- Take them from the app built from the pull request's head, on a scratch `HOME` with `TERN_KEYCHAIN=off`, never on your own data.
+- A change you can only judge by using it, such as scrolling or an animation, is tried in the app before the pull request is marked ready.
+- A patch made only to take screenshots, such as one that renders a window to an image, stays out of the pull request.
+
+## After merging
+
+Once the pull request shows as merged:
+
+- Remove its local branch and worktree. GitHub deletes the branch on GitHub.
+- Remove the target folder you built it in (`CARGO_TARGET_DIR`), unless another worktree still uses it, and any scratch `HOME` or base folder you ran it on.
+- Drop temporary patches and stashes you made for it.
+- If the pull request had an upper one in its stack, rebase that on `main` and mark it ready ([Size](#size)).
 

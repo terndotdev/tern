@@ -4,7 +4,7 @@ tern is an unofficial desktop client derived from T3 Code, for macOS first and f
 
 This page holds the rules every issue and pull request follows, whether a person or an agent writes it. The details live in the docs it links:
 
-- [docs/git.md](docs/git.md): commits, size and stacks.
+- [docs/git.md](docs/git.md): commits, size, stacks, merging and cleaning up after.
 - [docs/ci.md](docs/ci.md): what CI checks.
 - [docs/crates.md](docs/crates.md): where code goes.
 - [SECURITY.md](SECURITY.md): credentials and trust boundaries.
@@ -13,11 +13,11 @@ This page holds the rules every issue and pull request follows, whether a person
 
 - **Rust:** rustup picks the version from `rust-toolchain.toml`.
 - **macOS:** Xcode, for the Metal shader compiler. macOS is the reference platform: CI checks the whole workspace there, and `tern.app` is built there.
-- **Linux:** the app, the server crates and the harnesses build and run, as CI does, with the system libraries GPUI links against. `scripts/ci-gpui-packages.sh` lists them by their Debian and Ubuntu names. Desktop parity and packaging are #487 and #490.
+- **Linux:** the app, the server crates and the harnesses build and run, as CI does, with the system libraries GPUI links against. `scripts/ci-gpui-packages.sh` lists them by their Debian and Ubuntu names. The preview tab uses WebKitGTK there. Desktop parity and packaging are #490.
 - **Windows:** does not build yet. The build and a `windows-latest` CI job are #489, and desktop parity is #488 and #491.
 - **Platform code:** OS-specific APIs stay behind platform modules ([CLAUDE.md](CLAUDE.md#code)).
-- **upstream:** fetch the reference checkout with `./scripts/fetch-upstream.sh`. Treat `upstream/` as read-only.
-- **Claude adapter:** `bridge/` needs Node 22.18 or later and npm to run from source and to check: `npm ci --omit=optional` in `bridge/`, then `scripts/check-bridge.sh`. It needs no upstream.
+- **upstream:** fetch the reference checkout with `./scripts/fetch-upstream.sh` when you port or run the harnesses. Treat `upstream/` as read-only. Building, checking and bundling tern need none of it: since step 18p the Claude adapter holds no upstream code.
+- **Claude adapter:** `bridge/` needs Node 22.18 or later and npm to run from source and to check: `npm ci --omit=optional` in `bridge/`, then `scripts/check-bridge.sh`. The packed adapter that `tern.app` carries runs on Node 18.14 or later, the Claude Agent SDK's floor, and CI checks the pack there.
 - **Harnesses:** the differential harnesses also need, in `upstream/`, Node 26.13.1 and pnpm 12.14.0 (`pnpm install --frozen-lockfile`), and the Claude adapter's packages, since own mode runs it from source.
 
 ## Build machine
@@ -87,6 +87,8 @@ Split commits into logical steps, refactors first. Each commit builds and passes
 - **Body:** fill in the [template](.github/pull_request_template.md).
   - Every slice of a stack except the last says `Part of #<issue>`; the last says `Closes #<issue>`.
   - Write pull request text in English.
+  - For a change to what the UI shows, attach light and dark screenshots at full resolution (2x), with a crop at 1:1 of the part that changed ([Git](docs/git.md#screenshots)).
+  - Never write `@codex` in a title, body or comment other than the `@codex review` comment in the flow below. Anywhere else, it asks for a cloud task instead of a review, and no review starts.
 - **Assignee:** open the pull request with `--assignee @me`. For an agent's pull request, that is the account it runs as.
 
 ### Flow
@@ -98,7 +100,8 @@ Split commits into logical steps, refactors first. Each commit builds and passes
 5. On each thread, reply with the fixing commit's link and resolve the thread.
 6. Comment `@codex review` once.
 7. Repeat until the review is clean.
-8. Run `gh pr merge --auto`. The merge queue merges the pull request once CI passes again on top of the ones queued ahead of it ([Git](docs/git.md#merging)).
+8. Run `gh pr merge --auto`, without `--delete-branch`, which the merge queue refuses. The queue merges the pull request once CI passes again on top of the ones queued ahead of it ([Git](docs/git.md#merging)).
+9. Once it shows as merged, clean up what you made for it: its local branch and worktree, its target folder, and any scratch folders and temporary patches, such as one for taking screenshots ([Git](docs/git.md#after-merging)).
 
 Merging needs `check` and `codex-review`. `main` merges by squash only, through the merge queue: `gh pr merge --auto` queues the pull request once both pass, and it merges after CI passes again on top of the pull requests ahead of it ([Git](docs/git.md#merging)).
 
@@ -111,9 +114,14 @@ Merging needs `check` and `codex-review`. `main` merges by squash only, through 
 cargo fmt --all
 cargo clippy --workspace --all-targets --locked -- -D warnings
 HOME=<scratch dir> TERN_KEYCHAIN=off cargo test --workspace --locked
+./scripts/check-colors.sh                  # when a view changes: colors come from the theme
 ./scripts/check-layers.py                  # when a crate or dependency changes
-python3 scripts/harness-groups.py --check  # when a harness changes
+./scripts/harness-groups.py --check        # when a harness changes
+python3 -B -m unittest discover -s scripts -p 'test_*.py'  # when a script changes
+./scripts/check-bridge.sh                  # when bridge/ changes
 ```
+
+CI's `lint` job runs the format check, the colors, the layers, the harness groups and the scripts' tests on every change that needs it. Its `bridge` job also packs the Claude adapter, starts `tern-server` with the pack, and checks the pack on Node 18.14.0 ([docs/ci.md](docs/ci.md)). Run `actionlint` when a workflow changes.
 
 The `own_*` differential harnesses compare tern's server with a scratch upstream server. Run them with `scripts/run-harnesses.sh <name>`. They are `#[ignore]` tests, so plain `cargo test` skips them.
 

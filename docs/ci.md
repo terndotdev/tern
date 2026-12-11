@@ -66,7 +66,7 @@ A push to `main` runs every job in `ci.yml` but **macos**: the merge queue alrea
 
 | The change touches | Jobs |
 | --- | --- |
-| `docs/`, Markdown files, `LICENSE`, `scripts/bundle-macos.sh` | none; `check` passes at once |
+| `docs/`, Markdown files (the issue and pull request templates too), `LICENSE`, `.github/dependabot.yml`, `.gitignore`, `scripts/bundle-macos.sh` | none; `check` passes at once |
 | `crates/server`, `crates/server-*` | lint, server, macos, bridge, harnesses |
 | any other crate | lint, client-clippy, client-test, macos |
 | `bridge/` | bridge, harnesses |
@@ -116,7 +116,7 @@ Locally, `./scripts/run-harnesses.sh --list-groups` shows the groups and estimat
 
 ## What stays manual
 
-- **How the UI looks.** CI runs the views' logic, not their pixels. The coordinator compares light and dark screenshots with T3 Code before a UI pull request merges.
+- **How the UI looks.** CI runs the views' logic, not their pixels. The coordinator compares the pull request's light and dark screenshots ([Git](git.md#screenshots)) with T3 Code before a UI pull request merges.
 - **The harnesses' `measure` tests**, which time own mode and upstream in release builds and compare nothing, and runs with `TERN_RECORD`, which rewrite fixtures.
 - **The two tests that write fixtures to `TERN_SEED_DIR`** (`crates/server-files/tests/reads.rs` and `refs.rs`), which record a seed rather than check one.
 - **Recorded sessions** (`own_recorded`), which replay the user's own provider sessions and so run only on the user's Mac ([Recorded sessions](bridge-to-rust.md#recorded-sessions)).
