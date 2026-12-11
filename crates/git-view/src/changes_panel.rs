@@ -5,22 +5,29 @@
 //! Ported from `DiffPanel` in `upstream/apps/web/src/components`, with its
 //! turn scopes and a unified view. The patch is indexed off the UI thread,
 //! a file's lines are read when it shows, and only the lines in view draw.
+//! Cmd-F finds text in the file that shows, with the bar the terminal
+//! finds with.
 
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_git::changes::{Scope, TurnChanges};
-use tern_git::diff::{FileDiff, FileStatus, Line, LineKind, Patch};
+use tern_git::diff::{self, FileDiff, FileStatus, Line, LineKind, LineMatch, Patch};
 use tern_git::stash::Action;
 use tern_protocol::diff::TurnDiff;
 use tern_protocol::ids::ThreadId;
+use tern_ui::find_bar;
 use tern_ui::look::{self, Lucide};
 
 use crate::text::t;
+
+/// The key context of the tab, which keeps Cmd-F for its own find.
+pub const CONTEXT: &str = "ChangesPanel";
 
 /// How tall a changed file's row is, and the most rows the list shows
 /// before it scrolls.
@@ -82,16 +89,29 @@ pub struct ChangesPanel {
     scroll: UniformListScrollHandle,
     files_scroll: UniformListScrollHandle,
     _indexing: Option<Task<()>>,
+    focus: FocusHandle,
+    /// Find in the file that shows, while its bar is open.
+    find: Option<Find>,
 }
 
-impl Default for ChangesPanel {
-    fn default() -> Self {
-        Self::new()
+/// Find in the file that shows: the query, and where it occurs.
+struct Find {
+    input: Entity<InputState>,
+    _input_events: Subscription,
+    /// The query the matches are for.
+    query: String,
+    found: Rc<[LineMatch]>,
+    selected: Option<usize>,
+}
+
+impl Focusable for ChangesPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
 impl ChangesPanel {
-    pub fn new() -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             thread: None,
             stash: None,
@@ -106,6 +126,99 @@ impl ChangesPanel {
             scroll: UniformListScrollHandle::new(),
             files_scroll: UniformListScrollHandle::new(),
             _indexing: None,
+            focus: cx.focus_handle(),
+            find: None,
+        }
+    }
+
+    /// Opens find over the file that shows, or brings the open one forward
+    /// with its query selected, as Cmd-F does. With no file showing there
+    /// is nothing to find in, and it does nothing.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.patch().is_none_or(|patch| patch.files().is_empty()) {
+            return;
+        }
+        if self.find.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(t(cx).find_in_changes));
+            let events = cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => this.query_changed(cx),
+                InputEvent::PressEnter { shift, .. } => {
+                    this.find_step(if *shift { -1 } else { 1 }, cx)
+                }
+                _ => {}
+            });
+            self.find = Some(Find {
+                input,
+                _input_events: events,
+                query: String::new(),
+                found: Rc::from([]),
+                selected: None,
+            });
+        }
+        if let Some(find) = &self.find {
+            find.input.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.select_all(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Closes find and gives the keys back to the tab.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Finds the query anew once its text changes. The field reports a
+    /// change for keys that leave the text as it was, such as Return, and
+    /// those keep the match selected.
+    fn query_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        let query = find.input.read(cx).value().to_string();
+        if query != find.query {
+            find.query = query;
+            self.refind(cx);
+        }
+    }
+
+    /// Finds the query again in the lines that show, selecting the first
+    /// match and bringing it into view.
+    fn refind(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        find.found = match &self.load {
+            Load::Loaded(patch) => patch.find(&self.lines, &find.query).into(),
+            _ => Rc::from([]),
+        };
+        find.selected = (!find.found.is_empty()).then_some(0);
+        self.reveal_match();
+        cx.notify();
+    }
+
+    /// Selects the match `delta` away, going round at either end.
+    fn find_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        find.selected = find_bar::step(find.selected, find.found.len(), delta);
+        self.reveal_match();
+        cx.notify();
+    }
+
+    fn reveal_match(&self) {
+        if let Some(found) = self
+            .find
+            .as_ref()
+            .and_then(|find| find.selected.and_then(|selected| find.found.get(selected)))
+        {
+            self.scroll
+                .scroll_to_item(found.line, ScrollStrategy::Center);
         }
     }
 
@@ -285,6 +398,10 @@ impl ChangesPanel {
         self.lines = Rc::from([]);
         self.widest = None;
         self.digits = 1;
+        if let Some(find) = &mut self.find {
+            find.found = Rc::from([]);
+            find.selected = None;
+        }
     }
 
     /// Shows the file at `index`, reading its lines.
@@ -303,6 +420,8 @@ impl ChangesPanel {
             .unwrap_or(1);
         self.digits = largest.to_string().len();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        // An open find looks through the file that shows now.
+        self.refind(cx);
         cx.notify();
     }
 
@@ -454,9 +573,16 @@ impl ChangesPanel {
                 .into_any_element()
         } else {
             let (patch, lines, digits) = (patch.clone(), self.lines.clone(), self.digits);
+            let (found, selected) = match &self.find {
+                Some(find) => (find.found.clone(), find.selected),
+                None => (Rc::from([]), None),
+            };
             uniform_list("diff-lines", lines.len(), move |range, _, cx| {
                 range
-                    .map(|index| line_row(&patch, &lines[index], digits, cx))
+                    .map(|index| {
+                        let marks = line_marks(&found, selected, index);
+                        line_row(&patch, &lines[index], digits, &marks, cx)
+                    })
                     .collect()
             })
             .track_scroll(&self.scroll)
@@ -469,8 +595,40 @@ impl ChangesPanel {
             .flex_1()
             .min_h_0()
             .child(header)
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .children(self.render_find(cx)),
+            )
             .into_any_element()
+    }
+
+    /// The find bar over the file's lines, while find is open.
+    fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let find = self.find.as_ref()?;
+        let (step, close) = (cx.weak_entity(), cx.weak_entity());
+        Some(
+            find_bar::find_bar(
+                "changes-find",
+                &find.input,
+                find.selected,
+                find.found.len(),
+                move |delta, _, cx| {
+                    let _ = step.update(cx, |this, cx| this.find_step(delta, cx));
+                },
+                move |window, cx| {
+                    let _ = close.update(cx, |this, cx| this.close_find(window, cx));
+                },
+                cx,
+            )
+            .absolute()
+            .top_2()
+            .right_3()
+            .into_any_element(),
+        )
     }
 
     fn render_note(&self, text: impl Into<SharedString>, color: Hsla) -> AnyElement {
@@ -524,6 +682,8 @@ impl Render for ChangesPanel {
             }
         };
         v_flex()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
             .size_full()
             .child(self.render_header(cx))
             .child(v_flex().flex_1().min_h_0().child(body))
@@ -628,7 +788,29 @@ fn file_row(
 
 /// One line of a file's diff: its numbers before and after, and its text on
 /// the color of what happened to it.
-fn line_row(patch: &Patch, line: &Line, digits: usize, cx: &App) -> AnyElement {
+/// The matches find marks in the line at `index`: each range, and whether
+/// it is the selected match.
+fn line_marks(
+    found: &[LineMatch],
+    selected: Option<usize>,
+    index: usize,
+) -> Vec<(std::ops::Range<usize>, bool)> {
+    let start = found.partition_point(|found| found.line < index);
+    found[start..]
+        .iter()
+        .enumerate()
+        .take_while(|(_, found)| found.line == index)
+        .map(|(offset, found)| (found.range.clone(), selected == Some(start + offset)))
+        .collect()
+}
+
+fn line_row(
+    patch: &Patch,
+    line: &Line,
+    digits: usize,
+    marks: &[(std::ops::Range<usize>, bool)],
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let (sign, background, color) = match line.kind {
         LineKind::Added => ("+", Some(theme.success.opacity(0.14)), theme.foreground),
@@ -637,12 +819,28 @@ fn line_row(patch: &Patch, line: &Line, digits: usize, cx: &App) -> AnyElement {
         LineKind::NoNewline => ("", None, theme.muted_foreground),
         LineKind::Context => (" ", None, theme.foreground),
     };
-    let text = patch.text(line);
-    // A tab draws as nothing, so it takes the width git shows it with.
-    let text: SharedString = if text.contains('\t') {
-        text.replace('\t', "    ").into()
+    let text: SharedString = diff::shown_text(patch.text(line)).into_owned().into();
+    let text = if marks.is_empty() {
+        StyledText::new(text)
     } else {
-        text.to_owned().into()
+        let colors = look::find_match(cx);
+        let highlights: Vec<_> = marks
+            .iter()
+            .map(|(range, selected)| {
+                let (fill, color) = if *selected {
+                    (colors.active_fill, colors.active_text)
+                } else {
+                    (colors.fill, colors.text)
+                };
+                let style = HighlightStyle {
+                    color: Some(color),
+                    background_color: Some(fill),
+                    ..Default::default()
+                };
+                (range.clone(), style)
+            })
+            .collect();
+        StyledText::new(text).with_highlights(highlights)
     };
     let width = px(digits as f32 * 7. + 12.);
     let number = |number: Option<u32>| {
@@ -669,7 +867,32 @@ fn line_row(patch: &Patch, line: &Line, digits: usize, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::format_line_count;
+    use super::{format_line_count, line_marks};
+    use tern_git::diff::LineMatch;
+
+    #[test]
+    fn a_line_marks_its_own_matches_and_the_selected_one() {
+        let found = [
+            LineMatch {
+                line: 1,
+                range: 0..2,
+            },
+            LineMatch {
+                line: 3,
+                range: 0..1,
+            },
+            LineMatch {
+                line: 3,
+                range: 4..5,
+            },
+        ];
+        assert!(line_marks(&found, None, 0).is_empty());
+        assert_eq!(line_marks(&found, Some(0), 1), [(0..2, true)]);
+        assert_eq!(
+            line_marks(&found, Some(2), 3),
+            [(0..1, false), (4..5, true)]
+        );
+    }
 
     #[test]
     fn line_counts_group_digits_by_thousands() {

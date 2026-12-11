@@ -187,7 +187,7 @@ impl Workspace {
     /// Shows the Changes tab, at `scope` when one is given.
     pub(super) fn open_changes(&mut self, scope: Option<Scope>, cx: &mut Context<Self>) {
         if self.changes.is_none() {
-            let panel = cx.new(|_| ChangesPanel::new());
+            let panel = cx.new(ChangesPanel::new);
             let events = cx.subscribe(&panel, |this, _, event, cx| this.changes_event(event, cx));
             self.changes = Some((panel, events));
         }
