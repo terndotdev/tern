@@ -37,6 +37,7 @@ const AGENT: &str = concat!(
 /// The tools own mode lists to a thread, the device tools among them as
 /// upstream lists them to every thread.
 const SERVED: &[&str] = &[
+    "delegate_task",
     "device_close",
     "device_list",
     "device_open",
@@ -44,12 +45,14 @@ const SERVED: &[&str] = &[
     "link_pull_request",
     "link_pull_requests",
     "list_thread_pull_requests",
+    "orchestrator_capabilities",
     "t3_thread_launch",
     "t3_thread_list",
     "t3_thread_organize",
     "t3_thread_read",
     "t3_thread_send",
     "t3_thread_wait",
+    "task_status",
     "unlink_pull_request",
     "unlink_pull_requests",
     "unwatch_pull_request",
