@@ -23,7 +23,9 @@ use tokio::task::AbortHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Outcome, Own, config, providers, reads, scopes, shell, terminals, threads, turns};
+use super::{
+    Outcome, Own, config, editors, providers, reads, scopes, shell, terminals, threads, turns,
+};
 use crate::auth::Verified;
 use crate::envelope::{self, RequestKey};
 use crate::orchestration::shell::stream;
@@ -298,7 +300,12 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                     Ok(Err(crate::own::assets::Failure::Defect(defect))) => {
                         socket.finish_defect(&id, &defect).await;
                     }
-                    Err(_) => {}
+                    // The launch panicked: say so rather than leave the
+                    // request open.
+                    Err(error) => {
+                        let defect = format!("shell.openInEditor failed: {error}");
+                        socket.finish_defect(&id, &defect).await;
+                    }
                 }
             })
             .await;
@@ -780,6 +787,34 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                     stream_config(&socket, &id, acks.expect("a stream has acks")).await;
                 },
             )
+            .await;
+        }
+        "shell.openInEditor" => {
+            let host = editors::Host::current();
+            let input = payload
+                .as_deref()
+                .and_then(|payload| editors::decode(payload.get(), &host));
+            start(socket, id, None, |socket, id, _| async move {
+                let Some(input) = input else {
+                    socket
+                        .finish_defect(&id, "shell.openInEditor payload does not match its schema")
+                        .await;
+                    return;
+                };
+                // `open -R` is waited for, so the launch runs off the
+                // socket's thread.
+                let launched =
+                    tokio::task::spawn_blocking(move || editors::launch(input, &host)).await;
+                match launched {
+                    Ok(Ok(())) => socket.finish(&id, Ok(Value::Null)).await,
+                    Ok(Err(error)) => {
+                        tracing::info!(error = %error.message(), "could not open an editor");
+                        let error = serde_json::to_value(&error).unwrap_or(Value::Null);
+                        socket.finish(&id, Err(error)).await;
+                    }
+                    Err(_) => {}
+                }
+            })
             .await;
         }
         other => {

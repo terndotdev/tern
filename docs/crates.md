@@ -332,6 +332,7 @@ Six small edges pointed the wrong way, and each step moved the item they named d
 
 - **`Own`, the socket, the HTTP routes, the config stream, the environment descriptor and the runtime file** compose every area, which is the app tier's job (rule 3).
 - **The `/mcp` route** (`own/mcp.rs`) reads `Own` for the access and the environment; it calls `tern-server-mcp`'s checks, which became `pub`, and re-exports the crate where the module was.
+- **The editors** (`own/editors.rs`): which editors this machine can open files in, which the config stream reports, and `shell.openInEditor`, which launches one. It is one module that only the config stream and the socket read, too small for a crate.
 - **The device hub proxy** (`own/devices.rs`) is an HTTP route over `Own` and the routes' helpers in `own/http.rs`.
 - **The provider registry's pass-through** (`own/providers.rs`, 433 lines) passes RPCs to the provider registry and keeps the registry's last list for the config stream; it reads `Turns` and is small enough that a crate would cost more than it saves.
 - **The scheduled tasks' tests that open `Own`** (`own/scheduled_tasks_tests.rs`) run beside it; the one that does not (`a_task_without_a_mode_continues_a_thread_it_is_given`) stays in `tern-server-scheduled`, so `Upsert` stays private.

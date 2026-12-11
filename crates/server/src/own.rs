@@ -30,6 +30,7 @@ pub use tern_server_command_output as command_output;
 mod config;
 pub use tern_server_store::db;
 pub mod devices;
+pub mod editors;
 pub mod environment;
 pub use tern_server_projects::folders;
 mod http;

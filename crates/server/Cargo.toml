@@ -30,6 +30,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+tern-protocol.workspace = true
 tern-server-acp.workspace = true
 tern-server-assets.workspace = true
 tern-server-auth.workspace = true
