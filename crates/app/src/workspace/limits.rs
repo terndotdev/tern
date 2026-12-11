@@ -4,7 +4,7 @@
 //! the section reads them again, opens a usage page, redeems a reset and
 //! chooses which agents show.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::component::menu::ContextMenuExt as _;
 
@@ -275,10 +275,12 @@ impl Workspace {
 
     /// Reads the limits again as their details come up, unless that was done
     /// a short while ago, as upstream's usage page does when it opens.
-    pub(super) fn limits_shown(&mut self) {
+    pub(super) fn limits_shown(&mut self, cx: &App) {
         if let Some(server) = self.servers.active_mut()
             && server.status == ConnectionStatus::Connected
-            && server.limits_refresh.start_automatic(Instant::now())
+            && server
+                .limits_refresh
+                .start_automatic(cx.background_executor().now())
         {
             server.backend.refresh_limits();
         }
@@ -289,6 +291,7 @@ impl Workspace {
     /// true, and readies a refresh for the moment the next one resets.
     pub(super) fn limits_arrived(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
         self.claude_limits_arrived(from, cx);
+        self.schedule_limits_refresh(from, cx);
         let now = Timestamp::now();
         let Some(server) = self.servers.get_mut(from) else {
             return;
@@ -297,7 +300,7 @@ impl Workspace {
             return;
         };
         usage_limits::clear_passed_resets(&mut config.providers, now);
-        let next = usage_limits::next_reset(&config.providers, now);
+        let next = usage_limits::scheduled_reset(&config.providers, now, server.reset_at);
         if server.reset_at == next {
             return;
         }
@@ -320,11 +323,51 @@ impl Workspace {
             return;
         };
         server.reset_at = None;
-        if server.status == ConnectionStatus::Connected && server.limits_refresh.start_at_reset() {
-            server.backend.refresh_limits();
-        }
+        server._reset_timer = None;
+        server.limits_refresh.note_reset();
         self.limits_arrived(from, cx);
         cx.notify();
+    }
+
+    /// Reads after a reset as soon as the connection and any earlier read allow.
+    /// Otherwise arms this server's periodic refresh, even while it is off screen.
+    fn schedule_limits_refresh(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
+        let Some(server) = self.servers.get_mut(from) else {
+            return;
+        };
+        if server.status != ConnectionStatus::Connected {
+            return;
+        }
+        if server.limits_refresh.start_at_reset() {
+            server.limits_timer = None;
+            server.backend.refresh_limits();
+        } else if server.config.is_some()
+            && server.limits_timer.is_none()
+            && let Some(wait) = server
+                .limits_refresh
+                .automatic_wait(cx.background_executor().now())
+        {
+            let from = from.clone();
+            server.limits_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| this.periodic_limits_refresh(&from, cx));
+            }));
+        }
+    }
+
+    fn periodic_limits_refresh(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
+        let Some(server) = self.servers.get_mut(from) else {
+            return;
+        };
+        server.limits_timer = None;
+        if server.status == ConnectionStatus::Connected
+            && server
+                .limits_refresh
+                .start_automatic(cx.background_executor().now())
+        {
+            server.backend.refresh_limits();
+        }
+        self.schedule_limits_refresh(from, cx);
     }
 
     /// The Claude Code CLI on this Mac signed in or out, or to another
@@ -404,8 +447,10 @@ impl Workspace {
     }
 
     /// Asks the active server to read every provider's limits again.
-    pub(super) fn refresh_limits(&mut self, cx: &mut Context<Self>) {
-        if let Some(server) = self.servers.active_mut() {
+    fn refresh_limits(&mut self, cx: &mut Context<Self>) {
+        if let Some(server) = self.servers.active_mut()
+            && server.status == ConnectionStatus::Connected
+        {
             if server.limits_refresh.start() {
                 server.backend.refresh_limits();
             }
@@ -413,30 +458,30 @@ impl Workspace {
         }
     }
 
-    /// Whether the active server is reading its usage limits again because
-    /// the user asked.
-    pub(super) fn limits_refreshing(&self) -> bool {
-        self.servers
-            .active()
-            .is_some_and(|server| server.limits_refresh.is_shown())
-    }
-
     /// Takes in how a refresh of the limits ended. Only a failure of one the
     /// user asked for shows.
     pub(super) fn limits_refreshed(
         &mut self,
+        from: &ServerKey,
         result: Result<(), String>,
-        asked: bool,
         active: bool,
         cx: &mut Context<Self>,
     ) {
+        let Some(server) = self.servers.get_mut(from) else {
+            return;
+        };
+        let asked = server.limits_refresh.finish(cx.background_executor().now());
+        server.limits_timer = None;
+        self.schedule_limits_refresh(from, cx);
         if let Err(error) = result
             && asked
             && active
         {
             self.error = Some(error.into());
         }
-        cx.notify();
+        if asked && active {
+            cx.notify();
+        }
     }
 
     /// Takes in what redeeming a reset credit did.
@@ -529,12 +574,10 @@ fn limits_menu(
     let Some(this) = workspace.upgrade() else {
         return menu;
     };
-    let Some(config) = this
-        .read(cx)
-        .servers
-        .active()
-        .and_then(|server| server.config.as_ref())
-    else {
+    let Some(server) = this.read(cx).servers.active() else {
+        return menu;
+    };
+    let Some(config) = server.config.as_ref() else {
         return menu;
     };
     let t = t(cx);
@@ -544,9 +587,13 @@ fn limits_menu(
 
     let refresh = workspace.clone();
     let mut menu = menu.item(
-        PopupMenuItem::new(t.refresh_usage).on_click(move |_, _, cx| {
-            let _ = refresh.update(cx, |this, cx| this.refresh_limits(cx));
-        }),
+        PopupMenuItem::new(t.refresh_usage)
+            .disabled(
+                server.status != ConnectionStatus::Connected || server.limits_refresh.is_shown(),
+            )
+            .on_click(move |_, _, cx| {
+                let _ = refresh.update(cx, |this, cx| this.refresh_limits(cx));
+            }),
     );
 
     // Each shown agent's usage page and banked resets.

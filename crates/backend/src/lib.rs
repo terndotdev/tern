@@ -94,6 +94,8 @@ mod route;
 pub use route::Route;
 
 const RETRY_DELAY: Duration = Duration::from_secs(2);
+/// A server that leaves a quota read unanswered must not stop later refreshes.
+const LIMITS_TIMEOUT: Duration = Duration::from_mins(2);
 /// How long a page of older history may take, as upstream allows.
 const HISTORY_TIMEOUT: Duration = Duration::from_secs(6);
 /// The most a page of older history may hold. The server stops a page at
@@ -1210,11 +1212,14 @@ async fn session(
                     let connection = connection.clone();
                     let events = events.clone();
                     tokio::spawn(async move {
-                        let result = connection
-                            .call::<serde_json::Value>(REFRESH_PROVIDERS, RefreshProvidersInput::limits())
-                            .await
-                            .map(drop)
-                            .map_err(|error| error.to_string());
+                        let call = connection.call::<serde_json::Value>(
+                            REFRESH_PROVIDERS,
+                            RefreshProvidersInput::limits(),
+                        );
+                        let result = match tokio::time::timeout(LIMITS_TIMEOUT, call).await {
+                            Ok(answer) => answer.map(drop).map_err(|error| error.to_string()),
+                            Err(_) => Err("Refreshing usage limits timed out.".to_owned()),
+                        };
                         let _ = events.send(Event::LimitsRefreshed(result));
                     });
                 }

@@ -283,9 +283,11 @@ Upstream's thread details panel (`ThreadDetailsPanel.tsx`): the thread's session
 
 ### Usage limits
 
+- **Periodic refresh:** each connected server's limits refresh every five minutes, including for a server whose thread is off screen.
 - **At a reset:** when a window's reset time passes, the thread panel shows it reset, with nothing used, and tern reads the server's limits again 2 seconds later, without waiting out the 5 minutes between the refreshes it starts on its own.
 - **Sign-in:** for a server on this Mac, tern looks at Claude Code's account in `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) every 2 seconds and, when the account or its organization changes, asks the server to check its Claude providers again past what it cached (`refreshModels`).
 - **During a run:** the rate limits a running session reports reach the thread panel as the server's provider updates.
+- **After a turn:** the server reads the instance's limits again after a completed turn or a failure caused by a usage limit.
 - **Claude accounts:** the Claude card ends with "계정 전환" or "계정 추가…", or says why a remote server cannot switch. The accounts and switching are in `docs/accounts.md`.
 
 ### Settings
