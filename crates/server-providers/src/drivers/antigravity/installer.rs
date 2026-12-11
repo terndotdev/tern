@@ -727,6 +727,13 @@ impl Drop for Staging {
 }
 
 impl Installer for ManagedInstaller {
+    fn admit(&self, config: &Value) -> Result<(), String> {
+        if config["setupMode"] == "existing" {
+            return Err("This instance uses the existing agy CLI. Switch to the managed runtime to manage installation in tern.".into());
+        }
+        Ok(())
+    }
+
     fn state(&self) -> Value {
         self.state.borrow().clone()
     }

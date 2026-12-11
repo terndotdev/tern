@@ -224,18 +224,17 @@ pub enum GoogleMode {
     Managed,
 }
 
-/// Google's mode in its saved settings. Saved instances without `setupMode`
-/// stay `Managed`, keeping compatibility with existing ACP instances and
-/// remote upstream servers.
-pub fn google_mode(saved: Option<&Value>) -> GoogleMode {
+/// Google's explicit mode, or the provider's effective mode when the setting is omitted.
+/// An older server with no mode in its status keeps the managed default.
+pub fn google_mode(saved: Option<&Value>, provider: Option<&ServerProvider>) -> GoogleMode {
     let mode = saved
         .and_then(|saved| saved.get("config"))
         .and_then(|config| config.get("setupMode"))
-        .and_then(Value::as_str);
-    if mode == Some("existing") {
-        GoogleMode::Existing
-    } else {
-        GoogleMode::Managed
+        .and_then(Value::as_str)
+        .or_else(|| provider.and_then(|provider| provider.setup_mode.as_deref()));
+    match mode {
+        Some("existing") => GoogleMode::Existing,
+        _ => GoogleMode::Managed,
     }
 }
 
@@ -2014,16 +2013,16 @@ mod tests {
 
     #[test]
     fn google_mode_switches_between_local_agy_cli_and_managed_runtime() {
-        assert_eq!(google_mode(None), GoogleMode::Managed);
+        assert_eq!(google_mode(None, None), GoogleMode::Managed);
         let (id, existing) = google_to_add_in(GoogleMode::Existing);
         assert_eq!(id, "antigravity");
-        assert_eq!(google_mode(Some(&existing)), GoogleMode::Existing);
+        assert_eq!(google_mode(Some(&existing), None), GoogleMode::Existing);
         assert!(is_enabled(Some(&existing), "antigravity"));
 
         let managed = with_google_mode(Some(&existing), GoogleMode::Managed);
-        assert_eq!(google_mode(Some(&managed)), GoogleMode::Managed);
+        assert_eq!(google_mode(Some(&managed), None), GoogleMode::Managed);
         let back = with_google_mode(Some(&managed), GoogleMode::Existing);
-        assert_eq!(google_mode(Some(&back)), GoogleMode::Existing);
+        assert_eq!(google_mode(Some(&back), None), GoogleMode::Existing);
 
         let cli_provider = provider(
             "antigravity",
@@ -2054,5 +2053,27 @@ mod tests {
             GoogleMode::Existing,
             &remote_provider,
         ));
+    }
+
+    #[test]
+    fn google_reads_the_servers_default_without_saving_it_on_edits() {
+        let cli = provider(
+            "antigravity",
+            "antigravity",
+            json!({ "setupMode": "existing" }),
+        );
+        let (_, saved) = google_to_add();
+        assert_eq!(google_mode(Some(&saved), Some(&cli)), GoogleMode::Existing);
+
+        let disabled = with_enabled(Some(&saved), "antigravity", false);
+        let edited = with_binary_path(Some(&disabled), "antigravity", Some("/path/to/agy"));
+        assert!(edited["config"].get("setupMode").is_none());
+        assert_eq!(google_mode(Some(&edited), Some(&cli)), GoogleMode::Existing);
+        assert_eq!(google_mode(Some(&edited), None), GoogleMode::Managed);
+
+        let managed = with_google_mode(Some(&edited), GoogleMode::Managed);
+        assert_eq!(google_mode(Some(&managed), Some(&cli)), GoogleMode::Managed);
+        let existing = with_google_mode(Some(&edited), GoogleMode::Existing);
+        assert_eq!(google_mode(Some(&existing), None), GoogleMode::Existing);
     }
 }

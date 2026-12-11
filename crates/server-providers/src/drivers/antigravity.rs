@@ -2,8 +2,8 @@
 //! `bridge/src/antigravityLocal.ts`): an instance's status, models, usage limits and the
 //! registry's side of its sessions.
 //!
-//! - **Existing mode** (`setupMode: "existing"`, what a saved instance without settings gets
-//!   from tern's client): the user's own `agy` on `PATH` or at `binaryPath`, signed in as the
+//! - **Existing mode** (`setupMode: "existing"`, the default on the desktop-owned server):
+//!   the user's own `agy` on `PATH` or at `binaryPath`, signed in as the
 //!   user is in a terminal, with the user's `~/.gemini`. Each check reads `agy --version` and
 //!   the user's sign-in.
 //! - **Managed mode**: tern's profile under `<base>/userdata/providers/antigravity/<key>`, its
@@ -327,6 +327,7 @@ impl Core {
     fn stamp_local(&self, mut base: Value) -> Value {
         let setup = json!({ "canAuthenticate": false, "canInstall": false });
         base["setup"] = setup;
+        base["setupMode"] = json!("existing");
         if base["enabled"] != true || base["installed"] != true {
             return base;
         }

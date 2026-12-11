@@ -2,6 +2,7 @@
 """A local ACP agent whose Gemini quota changes when it answers a prompt."""
 
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -36,6 +37,8 @@ elif args[:1] == ["acp"]:
         elif method == "session/set_config_option":
             result = {"configOptions": models}
         elif method == "session/prompt":
+            profile = os.environ.get("GEMINI_HOME") or str(Path.home() / ".gemini")
+            state.with_suffix(".profile").write_text(profile)
             quota = json.loads(state.read_text())
             quota["groups"][0]["buckets"][0]["remaining_fraction"] = 0.65
             updated = state.with_suffix(".tmp")

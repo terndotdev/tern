@@ -242,6 +242,15 @@ impl Registry {
             .collect()
     }
 
+    /// The effective entries, including built-in instances the settings leave out.
+    pub(crate) fn configured_instances(&self, settings: &Value) -> Vec<(String, Value)> {
+        let mut entries = config::instances(settings, &self.default_instances());
+        for (_, entry) in &mut entries {
+            self.host.settings.apply_provider_defaults(entry);
+        }
+        entries
+    }
+
     /// Builds the instances again from the settings now; `rebuild` names instances to build
     /// again even when their entries did not change.
     pub fn rebuild<'a>(&'a self, rebuild: &'a [String]) -> BoxFuture<'a, ()> {
@@ -251,7 +260,7 @@ impl Registry {
     /// `reconcile`: the live and unavailable instances made to match `settings`.
     async fn reconcile(&self, settings: &Value, boot: bool, rebuild: &[String]) {
         let _reconciling = self.reconciling.lock().await;
-        let wanted = config::instances(settings, &self.default_instances());
+        let wanted = self.configured_instances(settings);
         // Instances that leave or change go first, so no instance runs twice; the ones that stay
         // stay reachable while the others are built.
         let (replaced, previous_unavailable) = {

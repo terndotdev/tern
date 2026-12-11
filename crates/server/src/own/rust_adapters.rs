@@ -99,10 +99,12 @@ fn acp_host(own: &Arc<Own>, environment: &HashMap<String, String>, started: &Sta
         instance: Arc::new(move |instance_id| {
             let settings = settings.upgrade()?;
             let current = settings.for_bridge(&settings.current());
-            current["providerInstances"]
+            let mut entry = current["providerInstances"]
                 .get(instance_id)
                 .filter(|entry| !entry.is_null())
-                .cloned()
+                .cloned()?;
+            settings.apply_provider_defaults(&mut entry);
+            Some(entry)
         }),
         environment: environment.clone(),
         // Agents reach the thread's MCP server through `tern-server acp-mcp-bridge`.

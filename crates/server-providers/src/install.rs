@@ -18,7 +18,6 @@ use serde_json::Value;
 use tern_server_provider::instance_environment::merge_instance_environment;
 
 use crate::auth::SetupError;
-use crate::instances::config;
 use crate::registry::Registry;
 
 /// A failed installation step: what it was doing, and what went wrong in words for the person.
@@ -102,10 +101,8 @@ impl Installation {
 
     /// The instances' entries as the settings now give them.
     fn entries(&self) -> Vec<(String, Value)> {
-        config::instances(
-            &self.registry.host().settings(),
-            &self.registry.default_instances(),
-        )
+        self.registry
+            .configured_instances(&self.registry.host().settings())
     }
 
     /// `requireInstance`: the installer of `instance_id`'s driver, when its config lets it use
@@ -271,7 +268,7 @@ impl Installation {
                 .find(|(entry_id, _)| *entry_id == id)
                 .map(|(_, entry)| entry["config"].clone())
                 .unwrap_or(Value::Null);
-            if installer.custom_executable(&config) {
+            if installer.admit(&config).is_err() || installer.custom_executable(&config) {
                 continue;
             }
             let Some(refresh) = instance.refresh_models() else {

@@ -505,7 +505,12 @@ async fn run_own(
     let signals = ShutdownSignals::catch();
     let bridge = bridge_command();
     let cwd = std::env::current_dir().unwrap_or_else(|_| dir.clone());
-    let own = match own::Own::open(&dir, cwd) {
+    let opened = if sessions.app {
+        own::Own::open_for_app(&dir, cwd)
+    } else {
+        own::Own::open(&dir, cwd)
+    };
+    let own = match opened {
         Ok(own) => own,
         Err(error) => {
             eprintln!("{error}");
