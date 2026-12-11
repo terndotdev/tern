@@ -218,6 +218,14 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// Puts `text` in the composer of the new thread on screen, over what it
+    /// held, and focuses it.
+    pub fn fill_draft(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore = Some(text);
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
     /// Takes the provider's guess at the next prompt of `thread`.
     pub fn set_suggestion(
         &mut self,

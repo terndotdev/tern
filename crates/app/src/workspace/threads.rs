@@ -202,6 +202,7 @@ impl Workspace {
         self.select(None, cx);
         self.leave_archive();
         self.draft = Some(project);
+        self.issue_draft = None;
         // A draft has no terminals of its own.
         self.sync_panel_terminals();
         self.draft_overrides = new_thread::Overrides::default();
@@ -241,6 +242,8 @@ impl Workspace {
             });
             return;
         };
+        // The issue on the work board this thread was started from, if any.
+        let issue = self.issue_draft.clone();
         match new_thread::launch(
             self.shell(),
             project,
@@ -251,6 +254,9 @@ impl Workspace {
             has_images,
         ) {
             Some(mut launch) => {
+                if let Some(started) = issue {
+                    prefs::note_started_thread(thread.clone(), started, cx);
+                }
                 launch.thread_id = thread;
                 launch.initial_message.message_id = message;
                 backend.launch(launch, images)
