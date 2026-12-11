@@ -454,12 +454,27 @@ mod tests {
     /// A stand-in for the server: runs `script`, which prints what the server
     /// would, and stops when its standard input closes, as
     /// `--exit-with-stdin` does.
+    ///
+    /// The tests run in parallel threads, and a thread that spawns a process
+    /// forks a copy of every descriptor this process holds. Were the stand-in
+    /// written here, a fork taken while it was open for writing would keep it
+    /// open until that child execs, and running the stand-in meanwhile fails
+    /// with `ETXTBSY`. So the script is written to a file that is never run,
+    /// and `cp` makes the stand-in in a process of its own: once it exits, no
+    /// process holds the stand-in open for writing.
     fn stand_in(name: &str, script: &str) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = std::env::temp_dir().join(format!("tern-front-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("stand-in.sh");
+        std::fs::write(&source, format!("#!/bin/sh\n{script}\n")).unwrap();
         let binary = dir.join(BINARY);
-        std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let copied = Command::new("/bin/cp")
+            .arg(&source)
+            .arg(&binary)
+            .status()
+            .unwrap();
+        assert!(copied.success(), "cp {copied}");
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         (binary, dir.join("tern-server.log"))
     }
