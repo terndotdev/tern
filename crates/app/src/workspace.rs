@@ -507,9 +507,10 @@ impl Workspace {
         });
         let window_activation = cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
-            // A drag whose release went to another window ends here.
             if !this.window_active {
+                // A drag whose release went to another window ends here.
                 this.end_player_drag(cx);
+                tern_ui::hover_card::dismiss_window(window, cx);
             }
             if this.window_active {
                 // Back in tern, the user sees for themselves, and may have
@@ -1371,6 +1372,7 @@ impl Render for Workspace {
         v_flex()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
+            .child(tern_ui::hover_card::window_exit_listener())
             .child(self.presence.pointer_listener())
             .on_action(cx.listener(|this, _: &NewThread, _, cx| this.new_thread_here(cx)))
             .on_action(cx.listener(|this, _: &file_panel::CopyFilePath, _, cx| {
