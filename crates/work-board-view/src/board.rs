@@ -140,7 +140,11 @@ fn summary(rows: &[WorkRow], cx: &App) -> Vec<AnyElement> {
         WorkState::UsageLimit,
         WorkState::WaitingForReview,
     ]);
-    let working = count(&[WorkState::Working, WorkState::WaitingOnCi]);
+    let working = count(&[
+        WorkState::Working,
+        WorkState::WaitingOnCi,
+        WorkState::WaitingToMerge,
+    ]);
     let tally = |n: usize, color: Hsla| {
         (n > 0).then(|| {
             h_flex()
@@ -191,6 +195,7 @@ fn state_icon(state: WorkState, cx: &App) -> AnyElement {
         WorkState::WaitingForReview => icon("icons/eye.svg", theme.info),
         WorkState::Working => Spinner::new().xsmall().color(theme.info).into_any_element(),
         WorkState::WaitingOnCi => icon("icons/circle-dashed.svg", theme.muted_foreground),
+        WorkState::WaitingToMerge => icon("icons/git-merge.svg", theme.info),
         WorkState::Done => Icon::new(IconName::Check)
             .size_3()
             .text_color(theme.success)
@@ -203,7 +208,7 @@ fn state_color(state: WorkState, cx: &App) -> Hsla {
     match state {
         WorkState::NeedsInput | WorkState::UsageLimit => theme.warning,
         WorkState::Failed => theme.danger,
-        WorkState::WaitingForReview | WorkState::Working => theme.info,
+        WorkState::WaitingForReview | WorkState::Working | WorkState::WaitingToMerge => theme.info,
         WorkState::WaitingOnCi => theme.muted_foreground,
         WorkState::Done => theme.success,
     }

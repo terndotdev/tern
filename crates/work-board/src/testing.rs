@@ -59,6 +59,12 @@ pub fn threads(now: Timestamp) -> Vec<ThreadShell> {
             ),
         ),
         thread(
+            "board-merge",
+            PROJECT,
+            "Show pull requests waiting to merge",
+            ran(-7, json!({"pullRequests": [auto_merge_pull_request(204)]})),
+        ),
+        thread(
             "board-limit",
             PROJECT,
             "Record new protocol fixtures",
@@ -173,6 +179,12 @@ pub fn pull_request(number: u64, state: &str, checks: Option<&str>) -> Value {
             "checksState": checks,
         },
     })
+}
+
+pub(crate) fn auto_merge_pull_request(number: u64) -> Value {
+    let mut link = pull_request(number, "open", Some("passing"));
+    link["snapshot"]["autoMergeEnabled"] = json!(true);
+    link
 }
 
 /// A thread as the server sends it, with `extra`'s fields over the base.

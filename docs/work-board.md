@@ -15,10 +15,11 @@ Each thread of the project that is not settled, archived or kept out of the side
 | Usage limit hit | The run failed on a usage limit (`lastErrorClass` is `usage_limit`). |
 | Failed | The run failed for another reason, or the checks of its open pull request failed. |
 | Waiting on CI | No run goes, and the checks of its open pull request are pending, or the server has not read the pull request yet. |
-| Waiting for review | No run goes, and its open pull request passed its checks or has none. |
+| Waiting to merge | No run goes, and its open pull request passed its checks with auto-merge enabled. |
+| Waiting for review | No run goes, and its open pull request passed its checks without auto-merge enabled, or it has no checks. |
 | Done | The thread ran, and nothing is open: no run, and its pull request merged or closed, or it has none. |
 
-The pull request is the one the Pull Request tab shows (`tern_git::pull_request::current`). The board lists the threads that need the user first (needs input, failed, usage limit, waiting for review), then those at work (working, waiting on CI), then those done, and the one changed last first within a state.
+The pull request is the one the Pull Request tab shows (`tern_git::pull_request::current`). The board lists the threads that need the user first (needs input, failed, usage limit, waiting for review), then those at work (working, waiting on CI, waiting to merge), then those done. Within each state, the most recently changed thread comes first.
 
 Resting the pointer on a row opens the thread's hover card, the one its sidebar row shows, with the whole title, and under it a section with its state and its pull request's number and checks.
 
