@@ -1,6 +1,6 @@
 //! The providers' usage limits: reading them again, at a reset and when
 //! the user asks, and the thread panel's limits section, which shows every
-//! agent that reports them, the one the thread sends to first. Right-clicking
+//! agent that reports them in the user's order. Right-clicking
 //! the section reads them again, opens a usage page, redeems a reset and
 //! chooses which agents show.
 
@@ -17,53 +17,63 @@ use tern_providers_interface::provider_status::instance_of;
 use super::*;
 use tern_providers_view::usage::{provider_icon, window_row};
 
-impl Workspace {
-    /// The providers of the active server that report limits and that the
-    /// user did not hide, by instance id.
-    pub(super) fn shown_limits(&self, cx: &App) -> Vec<String> {
-        let Some(config) = self
-            .servers
-            .active()
-            .and_then(|server| server.config.as_ref())
-        else {
-            return Vec::new();
-        };
-        let choices = prefs::get(cx).usage_providers;
-        usage_limits::providers(&config.providers)
-            .iter()
-            .filter(|item| choices.is_visible(item))
-            .map(|item| item.instance_id.to_owned())
-            .collect()
-    }
+/// The provider card being dragged, and the label shown beside the pointer.
+#[derive(Clone)]
+struct DraggedProvider {
+    server: ServerKey,
+    instance: String,
+    name: SharedString,
+    driver: Option<String>,
+}
 
+impl Render for DraggedProvider {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .relative()
+            .right(px(134.))
+            .w(px(128.))
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded(px(look::RADIUS_LG))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.foreground)
+            .text_xs()
+            .shadow_lg()
+            .cursor_grabbing()
+            .child(provider_icon(self.driver.as_deref(), 14., cx))
+            .child(div().truncate().child(self.name.clone()))
+    }
+}
+
+impl Workspace {
     /// The limits section: every agent that reports limits and that the
-    /// user did not hide, the one the thread sends to first, each with its
-    /// mark and name and a line per window. The heading shows the selected
-    /// agent's session usage. Right-clicking the section reads the limits
-    /// again, opens an agent's usage page, redeems a reset credit and chooses
-    /// which agents show.
+    /// user did not hide, each with its mark and name and a line per window.
+    /// The heading shows the selected agent's session usage. Right-clicking
+    /// reads the limits again, opens an agent's usage page, redeems a reset
+    /// credit and chooses which agents show.
     pub(super) fn render_limits(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
+        let server = self.servers.active_key()?;
         let config = self.servers.active()?.config.as_ref()?;
-        let items = usage_limits::providers(&config.providers);
+        let choices = prefs::get(cx).usage_providers;
+        let items = choices.ordered_providers(&config.providers);
         if items.is_empty() {
             return None;
         }
-        let mut shown: Vec<&usage_limits::ProviderLimits<'_>> = {
-            let ids = self.shown_limits(cx);
-            items
-                .iter()
-                .filter(|item| ids.iter().any(|id| id == item.instance_id))
-                .collect()
-        };
+        let shown: Vec<_> = items
+            .iter()
+            .filter(|item| choices.is_visible(item))
+            .collect();
         let mut summary = String::new();
         if let Some(selection) = self.composer_selection()
             && let Some(instance) = instance_of(&selection)
-            && let Some(index) = shown
+            && let Some(own) = shown
                 .iter()
-                .position(|item| item.instance_id == instance || is_debug_stand_in(item, instance))
+                .find(|item| item.instance_id == instance || is_debug_stand_in(item, instance))
         {
-            let own = shown.remove(index);
-            shown.insert(0, own);
             let model = selection.0.get("model").and_then(|model| model.as_str());
             if let Some(window) = usage_limits::session_window(own, model) {
                 let percent = usage_limits::percent(window.used_percent);
@@ -74,12 +84,13 @@ impl Workspace {
         let body = if shown.is_empty() {
             note(t(cx).limits_all_hidden.into(), cx)
         } else {
+            let reorder_on = (shown.len() > 1).then_some(server);
             v_flex()
                 .gap_1()
                 .children(
                     shown
                         .iter()
-                        .map(|item| self.provider_limits(item, &workspace, cx)),
+                        .map(|item| self.provider_limits(item, &workspace, reorder_on, cx)),
                 )
                 .into_any_element()
         };
@@ -100,6 +111,7 @@ impl Workspace {
         &self,
         item: &usage_limits::ProviderLimits<'_>,
         workspace: &WeakEntity<Workspace>,
+        reorder_on: Option<&ServerKey>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let locale = text::locale(cx);
@@ -167,7 +179,72 @@ impl Workspace {
             cx,
         )
         .children(switch);
-        v_flex().child(heading).children(lines).into_any_element()
+        let card = v_flex().id(SharedString::from(format!(
+            "usage-provider-{}",
+            item.instance_id
+        )));
+        let Some(server) = reorder_on else {
+            return card.child(heading).children(lines).into_any_element();
+        };
+        let dragged = DraggedProvider {
+            server: server.clone(),
+            instance: item.instance_id.to_owned(),
+            name: item.name.to_owned().into(),
+            driver: item.driver.map(str::to_owned),
+        };
+        let handle = h_flex()
+            .id("reorder-usage-provider")
+            .size_6()
+            .flex_none()
+            .justify_center()
+            .items_center()
+            .rounded(px(look::RADIUS_LG))
+            .text_color(cx.theme().muted_foreground)
+            .hover(|this| this.bg(cx.theme().accent).text_color(cx.theme().foreground))
+            .child(Icon::new(Lucide::GripHorizontal).size_3p5())
+            .cursor_grab()
+            .tooltip(|window, cx| {
+                Tooltip::new(tern_providers_view::text::t(cx).accounts.drag_to_reorder)
+                    .build(window, cx)
+            })
+            .on_drag(dragged.clone(), |dragged, _, _, cx| {
+                cx.new(|_| dragged.clone())
+            });
+
+        let target = dragged.instance;
+        let origin = dragged.server;
+        let can_drop_on = target.clone();
+        card.rounded(px(look::RADIUS_LG))
+            .child(heading.child(handle))
+            .children(lines)
+            .can_drop(move |value, _, _| {
+                value
+                    .downcast_ref::<DraggedProvider>()
+                    .is_some_and(|dragged| {
+                        dragged.server == origin && dragged.instance != can_drop_on
+                    })
+            })
+            .drag_over::<DraggedProvider>(|style, _, _, cx| style.bg(cx.theme().info.opacity(0.12)))
+            .on_drop(cx.listener(move |this, dragged: &DraggedProvider, _, cx| {
+                if this.servers.active_key() == Some(&dragged.server)
+                    && let Some(config) = this
+                        .servers
+                        .active()
+                        .and_then(|server| server.config.as_ref())
+                {
+                    if let Err(error) = prefs::move_usage_provider(
+                        &config.providers,
+                        &dragged.instance,
+                        &target,
+                        cx,
+                    ) {
+                        let message = l10n::t(cx).limits_order_save_failed;
+                        this.error = Some(format!("{message} {error}").into());
+                    }
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
     }
 
     /// The provider and model the composer sends to.
@@ -463,7 +540,7 @@ fn limits_menu(
     let t = t(cx);
     let locale = text::locale(cx);
     let choices = prefs::get(cx).usage_providers;
-    let items = usage_limits::providers(&config.providers);
+    let items = choices.ordered_providers(&config.providers);
 
     let refresh = workspace.clone();
     let mut menu = menu.item(
