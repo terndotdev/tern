@@ -4,10 +4,12 @@
 use tern_core::panel::launcher::{self, Offer, Place, Surface};
 use tern_core::panel::{PanelTab, ToolTab};
 
+use crate::prefs::panels::{Dock, PanelMode, Surface as DockSurface};
+
 use super::*;
 
-/// What a drag on the panel's edge carries.
-pub(super) struct PanelResize;
+#[cfg(test)]
+struct PanelResize;
 
 /// What shows under the pointer while the panel's edge is dragged: nothing,
 /// as the edge itself moves.
@@ -286,32 +288,7 @@ impl Workspace {
             .close_where(|tab| matches!(tab, PanelTab::File(_)));
     }
 
-    /// How wide the panel is drawn: as it is being dragged, else as saved.
-    pub(super) fn panel_width(&self, cx: &App) -> Pixels {
-        px(self
-            .dragged_panel_width
-            .unwrap_or_else(|| prefs::get(cx).panel_width)
-            .pixels())
-    }
-
-    /// Follows a drag on the panel's edge, keeping room for the
-    /// conversation.
-    pub(super) fn drag_panel_edge(&mut self, x: Pixels, window: &Window, cx: &mut Context<Self>) {
-        let right = window.bounds().size.width;
-        let width = f32::from(right - x).min(f32::from(right) - MIN_MAIN_WIDTH);
-        self.dragged_panel_width = Some(prefs::PanelWidth::clamped(width));
-        cx.notify();
-    }
-
-    /// Keeps the width a drag on the panel's edge left, where it was let go.
-    pub(super) fn end_panel_drag(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.drag_panel_edge(window.mouse_position().x, window, cx);
-        if let Some(width) = self.dragged_panel_width.take() {
-            prefs::set_panel_width(width, cx);
-        }
-    }
-
-    pub(super) fn render_right_panel(
+    pub(super) fn render_tool_panel(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -324,7 +301,7 @@ impl Workspace {
             let offers = self.launcher_offers(cx);
             self.panel_launcher
                 .update(cx, |launcher, _| launcher.set_offers(offers));
-            return Some(self.panel_column(self.panel_launcher.clone().into_any_element(), cx));
+            return Some(self.panel_launcher.clone().into_any_element());
         };
         let content = match &active {
             PanelTab::File(path) => {
@@ -366,35 +343,47 @@ impl Workspace {
             #[cfg(not(target_os = "macos"))]
             PanelTab::MacApp => return None,
         };
-        Some(self.panel_column(content, cx))
+        Some(content)
     }
 
-    /// The panel around what it shows, with its edge to resize it. Its tabs
-    /// are in the top bar, over it.
-    fn panel_column(&self, content: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
+    pub(super) fn panel_with_header(
+        &self,
+        content: AnyElement,
+        in_title_bar: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         v_flex()
-            .relative()
-            .w(self.panel_width(cx))
-            .flex_none()
-            .h_full()
-            .border_l_1()
-            .border_color(theme.border)
-            .child(div().flex_1().min_h_0().child(content))
-            .child(
-                // The panel's left edge, dragged to resize it.
-                resize_edge("panel-edge", self.dragged_panel_width.is_some(), cx)
-                    .left(px(-3.))
-                    .on_drag(PanelResize, |_, _, _, cx| cx.new(|_| NoDragImage))
-                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                        if event.click_count() == 2 {
-                            this.dragged_panel_width = None;
-                            prefs::set_panel_width(prefs::PanelWidth::DEFAULT, cx);
-                            cx.notify();
-                        }
-                    })),
-            )
+            .size_full()
+            .when(!in_title_bar, |this| {
+                this.child(
+                    h_flex()
+                        .flex_none()
+                        .h(px(look::TAB_STRIP_HEIGHT))
+                        .px_2()
+                        .gap_1()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(self.render_panel_tabs(cx))
+                        .child(self.render_dock_buttons(DockSurface::Tools, cx)),
+                )
+            })
+            .child(div().flex_1().min_h_0().overflow_hidden().child(content))
             .into_any_element()
+    }
+
+    /// Opening a tool also shows its panel. Keep that visibility across
+    /// launches, including when the last tab closes on its own.
+    pub(super) fn remember_panel_visibility(&self, cx: &mut App) {
+        let mode = prefs::get(cx).panels.tools.mode;
+        let shown = self.panel_tabs.is_shown();
+        if shown == (mode == PanelMode::Collapsed) {
+            let mode = if shown {
+                PanelMode::Expanded
+            } else {
+                PanelMode::Collapsed
+            };
+            prefs::update_panels(|panels| panels.set_mode(DockSurface::Tools, mode), cx);
+        }
     }
 
     /// Puts the panel away with its tabs, or brings it back. With no tab
@@ -407,6 +396,7 @@ impl Workspace {
             Some((_, terminals::Refocus::Panel))
         );
         self.panel_tabs.toggle_collapsed();
+        self.remember_panel_visibility(cx);
         // Putting the panel away keeps a live device in view.
         if self.panel_tabs.is_collapsed() {
             self.float_on_put_away(cx);
@@ -419,8 +409,7 @@ impl Workspace {
             window.focus(&self.focus_handle, cx);
         } else if terminal_had_focus && self.panel_tabs.is_collapsed() {
             // Keys typed next go to the conversation, not a terminal put away.
-            self.thread_view
-                .update(cx, |view, cx| view.focus_composer(window, cx));
+            self.focus_after_collapse(window, cx);
         }
         cx.notify();
     }
@@ -670,34 +659,50 @@ impl Workspace {
     }
 }
 
-/// The narrowest the conversation gets as the panel widens.
-const MIN_MAIN_WIDTH: f32 = 360.;
-
 /// An edge to drag to resize what it borders: a few pixels wide, showing
 /// the resize cursor, with a thin line while the pointer is on it or it is
 /// dragged. A double-click on it goes back to the default width.
 pub(super) fn resize_edge(id: &'static str, dragging: bool, cx: &App) -> Stateful<Div> {
+    resize_handle(id, dragging, Dock::Right, cx)
+}
+
+pub(super) fn resize_row_edge(id: &'static str, dragging: bool, cx: &App) -> Stateful<Div> {
+    resize_handle(id, dragging, Dock::Bottom, cx)
+}
+
+fn resize_handle(id: &'static str, dragging: bool, dock: Dock, cx: &App) -> Stateful<Div> {
+    let side = dock == Dock::Right;
     let line = cx.theme().primary.opacity(0.6);
     div()
         .id(id)
         .group(id)
         .absolute()
-        .top_0()
-        .w(px(6.))
-        .h_full()
         .flex()
         .justify_center()
-        .cursor_col_resize()
-        // Keep presses on the 3px overlap from reaching an editor, input, or
-        // selectable text behind the edge (where they would start a text
-        // selection during the resize drag). GPUI runs `on_drag`/`on_click`'s
-        // pending-press listener before this bubble listener on the same
-        // element, so drag-to-resize and double-click-to-reset still fire.
+        .map(|this| {
+            if side {
+                this.top_0().w(px(6.)).h_full().cursor_col_resize()
+            } else {
+                this.left_0()
+                    .top(px(-3.))
+                    .h(px(6.))
+                    .w_full()
+                    .flex_col()
+                    .cursor_row_resize()
+            }
+        })
+        // Keep presses on the overlap from reaching selectable text behind
+        // the edge. The drag and double-click listeners still get the press.
         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
         .child(
             div()
-                .w(px(2.))
-                .h_full()
+                .map(|this| {
+                    if side {
+                        this.w(px(2.)).h_full()
+                    } else {
+                        this.h(px(2.)).w_full()
+                    }
+                })
                 .when(dragging, |this| this.bg(line))
                 .group_hover(id, |this| this.bg(line)),
         )

@@ -202,8 +202,8 @@ impl Render for Launcher {
                 let theme = cx.theme();
                 root.size_full()
                     .flex()
+                    .flex_col()
                     .items_center()
-                    .justify_center()
                     .overflow_y_scroll()
                     .px_6()
                     // Centered in the panel with its tabs' row above it.
@@ -214,6 +214,8 @@ impl Render for Launcher {
                     )
                     .child(
                         div()
+                            .flex_none()
+                            .my_auto()
                             .w_full()
                             .max_w(px(320.))
                             .py_6()

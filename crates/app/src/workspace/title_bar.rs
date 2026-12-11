@@ -3,6 +3,8 @@
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_ui::look::TOP_BAR_HEIGHT;
 
+use crate::prefs::panels::{Dock, Surface};
+
 use super::*;
 
 /// The width of the border between the sidebar and the main area.
@@ -29,7 +31,7 @@ impl Workspace {
     /// sits in the top bar's row.
     pub(super) fn render_title_bar(
         &self,
-        panel_open: bool,
+        side_panel_width: Option<Pixels>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -107,10 +109,10 @@ impl Workspace {
             (None, None) => (self.opened_subagent_title.clone(), None, None),
         };
         let panel_toggles = self.render_panel_toggles(cx);
-        let (middle_toggles, panel_part) = if panel_open {
+        let (middle_toggles, panel_part) = if let Some(width) = side_panel_width {
             let part = h_flex()
                 .flex_none()
-                .w(self.panel_width(cx))
+                .w(width)
                 .h_full()
                 .pl_2()
                 .pr_2()
@@ -118,6 +120,7 @@ impl Workspace {
                 .border_l_1()
                 .border_color(cx.theme().border)
                 .child(self.render_panel_tabs(cx))
+                .child(self.render_dock_buttons(Surface::Tools, cx))
                 .child(panel_toggles);
             (None, Some(part))
         } else {
@@ -206,7 +209,7 @@ impl Workspace {
                                     })
                                     .child(
                                         div()
-                                            .flex_shrink_0()
+                                            .min_w_0()
                                             .max_w(px(TITLE_WIDTH))
                                             .truncate()
                                             .children(title),
@@ -236,18 +239,18 @@ impl Workspace {
     fn render_panel_toggles(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = t(cx);
         let changes = PanelTab::Tool(ToolTab::Changes);
-        let (icon, tooltip) = if !self.panel_tabs.is_shown() {
-            (Lucide::PanelRightOpen, t.show_right_panel)
-        } else {
-            (Lucide::PanelRightClose, t.hide_right_panel)
+        let panel_open = self.panel_tabs.is_shown();
+        let icon = match (prefs::get(cx).panels.tools.dock, panel_open) {
+            (Dock::Right, false) => Lucide::PanelRightOpen,
+            (Dock::Right, true) => Lucide::PanelRightClose,
+            (Dock::Bottom, _) => Lucide::PanelBottom,
         };
-        let terminal_open = self.selected.as_ref().is_some_and(|thread| {
-            self.draft.is_none()
-                && self
-                    .servers
-                    .active()
-                    .is_some_and(|server| server.terminals.is_open(thread))
-        });
+        let tooltip = if panel_open {
+            t.hide_right_panel
+        } else {
+            t.show_right_panel
+        };
+        let terminal_open = self.drawer_is_open();
         h_flex()
             .flex_none()
             .gap_1()
@@ -280,6 +283,7 @@ impl Workspace {
             .child(
                 look::icon_button("toggle-right-panel", icon, tooltip)
                     .size(px(BAR_BUTTON))
+                    .selected(panel_open)
                     .on_click(
                         cx.listener(|this, _, window, cx| this.toggle_right_panel(window, cx)),
                     ),

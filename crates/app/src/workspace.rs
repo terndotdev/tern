@@ -80,7 +80,6 @@ use tern_sidebar_interface::{
     JumpToThread7, JumpToThread8, JumpToThread9,
 };
 use tern_sidebar_view::text::t as sidebar_text;
-use tern_terminal_view::drawer::{DrawerHeight, TerminalResize};
 use tern_terminal_view::{
     CloseTerminal, NewTerminal, NextTerminal, PreviousTerminal, ToggleTerminal,
 };
@@ -93,6 +92,7 @@ mod connect;
 mod devices;
 mod dialogs;
 mod docker;
+mod docks;
 mod events;
 mod file_saves;
 mod files;
@@ -291,8 +291,8 @@ pub struct Workspace {
     /// The edits of files on their way to the server, by file.
     file_saves:
         std::collections::HashMap<tern_conversation::file_save::SaveTarget, file_saves::FileSave>,
-    /// The terminal drawer's height.
-    terminal_height: DrawerHeight,
+    /// Restore the prior drawer only when its first existing terminal is available.
+    restore_drawer_on_launch: bool,
     /// Set when the terminal on screen ended, so the next frame gives focus
     /// to the tab beside it or the conversation.
     refocus_after_terminal: Option<terminals::Refocus>,
@@ -324,8 +324,9 @@ pub struct Workspace {
     files_pending: Option<(String, String)>,
     /// Whether the edge of the Files tab's tree is being dragged.
     files_pane_dragged: bool,
-    /// The panel's width while its edge is dragged, until the drag ends.
-    dragged_panel_width: Option<prefs::PanelWidth>,
+    /// The last layout and the size previewed during a splitter drag.
+    docks: Option<docks::Layout>,
+    dragged_dock: Option<docks::DraggedExtent>,
     /// The provider instances that cannot rewind a conversation.
     no_rewind: std::collections::HashSet<String>,
     /// The device the selected thread has open, in the panel.
@@ -442,6 +443,11 @@ impl Workspace {
         let model_picker = model_picker::ModelPicker::new(window, cx);
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
+        let saved_panels = prefs::get(cx).panels;
+        let mut panel_tabs = tern_core::panel::Tabs::default();
+        if saved_panels.tools.mode != prefs::panels::PanelMode::Collapsed {
+            panel_tabs.toggle_collapsed();
+        }
         let panel_launcher = cx.new(|cx| launcher::Launcher::new(launcher::Style::Empty, cx));
         let add_menu = cx.new(|cx| launcher::Launcher::new(launcher::Style::Menu, cx));
         let launcher_events = [&panel_launcher, &add_menu].map(|launcher| {
@@ -561,14 +567,15 @@ impl Workspace {
             sidebar_epoch: 0,
             dragged_sidebar_width: None,
             message_search: None,
-            panel_tabs: Default::default(),
+            panel_tabs,
             panel_launcher,
             add_menu,
             add_menu_open: false,
             _launcher_events: launcher_events,
             files: Default::default(),
             file_saves: Default::default(),
-            terminal_height: Default::default(),
+            restore_drawer_on_launch: saved_panels.terminal.mode
+                != prefs::panels::PanelMode::Collapsed,
             refocus_after_terminal: None,
             changes: None,
             pull_request: None,
@@ -582,7 +589,8 @@ impl Workspace {
             files_preview: None,
             files_pending: None,
             files_pane_dragged: false,
-            dragged_panel_width: None,
+            docks: None,
+            dragged_dock: None,
             no_rewind: Default::default(),
             device: None,
             devices: None,
@@ -1365,7 +1373,7 @@ impl Workspace {
             .cached(StyleRefinement::default().size_full())
     }
 
-    fn render_main(&self, drawer: Option<AnyElement>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let main = v_flex().flex_1().min_w_0().h_full();
         if self.servers.is_empty() {
             return main
@@ -1389,9 +1397,7 @@ impl Workspace {
                 );
         }
         if self.selected_thread().is_some() || self.opened_subagent_title.is_some() {
-            return main
-                .child(div().flex_1().min_h_0().child(self.cached_thread_view()))
-                .children(drawer);
+            return main.child(div().flex_1().min_h_0().child(self.cached_thread_view()));
         }
         let t = t(cx);
         let shell = self.shell();
@@ -1413,31 +1419,33 @@ impl Render for Workspace {
         // The wide work board follows the thread list and the issues, and
         // goes once it shows nowhere.
         self.sync_work_board(cx);
-        // The archive page takes the panel's place too.
-        let right_panel = match self.archive {
-            Some(_) => None,
-            None => self.render_right_panel(window, cx),
-        };
-        let drawer = match self.archive {
-            Some(_) => None,
-            None => self.render_terminal_drawer(window, cx),
-        };
-        // A browser tab's page shows only while the panel is laid out.
-        let panel_on_screen =
-            right_panel.is_some() && self.settings.is_none() && self.archive.is_none();
-        self.sync_previews(panel_on_screen, window, cx);
-        let title_bar = self.render_title_bar(right_panel.is_some(), window, cx);
+        let show_workspace = self.settings.is_none() && self.archive.is_none();
+        self.remember_panel_visibility(cx);
+        if show_workspace {
+            self.restore_terminal_drawer();
+            if let Some(place) = self.refocus_after_terminal.take() {
+                self.refocus_terminal(place, window, cx);
+            }
+        }
+        let tools = show_workspace
+            .then(|| self.render_tool_panel(window, cx))
+            .flatten();
+        let drawer = (show_workspace && self.selected_thread().is_some())
+            .then(|| self.render_terminal_drawer(cx))
+            .flatten();
+        self.sync_previews(tools.is_some(), window, cx);
+        let layout = self.arrange_docks(tools.is_some(), drawer.is_some(), window, cx);
+        let title_tabs = layout.title_tabs_width();
+        let conversation_visible = layout.fill.is_none();
+        let title_bar = self.render_title_bar(title_tabs, window, cx);
         let sidebar = (self.settings.is_none() && !self.sidebar_hidden)
             .then(|| self.render_sidebar(window, cx));
         let sidebar_edge = (self.settings.is_none() && !self.sidebar_hidden)
             .then(|| self.render_sidebar_edge(window, cx));
         // A separate window opens on the main window's display.
         self.floating.display = window.display(cx).map(|display| display.id());
-        // The conversation, with the thread's floating player over it and
-        // the terminal drawer under both, so the player stays above it.
-        let main = (self.settings.is_none() && self.archive.is_none()).then(|| {
-            let drawer = drawer.filter(|_| self.selected_thread().is_some());
-            let main = self.render_main(None, cx).into_any_element();
+        let conversation = (show_workspace && conversation_visible).then(|| {
+            let main = self.render_main(cx).into_any_element();
             let conversation = self.with_player(main, cx);
             // The pinned thread card sits in the conversation's top right
             // corner, and the conversation keeps room for it.
@@ -1447,6 +1455,7 @@ impl Render for Workspace {
                 .relative()
                 .flex()
                 .flex_1()
+                .size_full()
                 .min_w_0()
                 .min_h_0()
                 .child(
@@ -1470,12 +1479,12 @@ impl Render for Workspace {
                     .size_full(),
                 )
                 .children(card);
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(conversation)
-                .children(drawer)
+            conversation.into_any_element()
+        });
+        let main = show_workspace.then(|| {
+            let tools =
+                tools.map(|content| self.panel_with_header(content, title_tabs.is_some(), cx));
+            self.compose_docks(layout, conversation, tools, drawer, cx)
         });
         v_flex()
             .key_context(CONTEXT)
@@ -1656,36 +1665,28 @@ impl Render for Workspace {
                         .children(sidebar)
                         .map(|this| match &self.archive {
                             Some(archive) => this.child(self.render_archive_page(archive, cx)),
-                            None => this.children(main).children(right_panel),
+                            None => this.children(main.map(|main| {
+                                div().flex_1().min_w_0().min_h_0().h_full().child(main)
+                            })),
                         })
                         .children(sidebar_edge)
                         .on_drag_move(cx.listener(
-                            |this, event: &DragMoveEvent<right_panel::PanelResize>, window, cx| {
-                                this.drag_panel_edge(event.event.position.x, window, cx)
+                            |this, event: &DragMoveEvent<docks::DockResize>, _, cx| {
+                                this.drag_dock_edge(event, cx)
                             },
                         ))
-                        .on_drop(
-                            cx.listener(|this, _: &right_panel::PanelResize, window, cx| {
-                                this.end_panel_drag(window, cx)
-                            }),
-                        )
+                        .on_drop(cx.listener(|this, drag: &docks::DockResize, window, cx| {
+                            this.end_dock_drag(*drag, window, cx)
+                        }))
                         .on_drag_move(cx.listener(
-                            |this, event: &DragMoveEvent<files::FilesPaneResize>, window, cx| {
-                                this.drag_files_pane(event.event.position.x, window, cx)
+                            |this, event: &DragMoveEvent<files::FilesPaneResize>, _, cx| {
+                                this.drag_files_pane(event.event.position.x, cx)
                             },
                         ))
                         .on_drop(cx.listener(|this, _: &files::FilesPaneResize, _, cx| {
                             this.files_pane_dragged = false;
                             this.keep_files_tab(cx);
                             cx.notify();
-                        }))
-                        .on_drag_move(cx.listener(
-                            |this, event: &DragMoveEvent<TerminalResize>, window, cx| {
-                                this.drag_terminal_edge(event.event.position.y, window, cx)
-                            },
-                        ))
-                        .on_drop(cx.listener(|this, _: &TerminalResize, window, cx| {
-                            this.end_terminal_drag(window, cx)
                         }))
                         .on_drag_move(cx.listener(
                             |this, event: &DragMoveEvent<sidebar::SidebarResize>, window, cx| {
