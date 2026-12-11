@@ -94,6 +94,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-work-board` | Feature, logic | The work board: where each thread of a project stands (`work`), the open GitHub issues of its repository matched to threads and grouped by milestone (`issues`), when to read them (`read`), the wide board's counts (`summary`), and where the wide board shows (`spot`). Fake threads and issues behind `testing`, and in a debug build. |
 | `tern-work-board-view` | Feature, view | The work board at the top of the sidebar, its rows' hover cards, the wide board a right panel tab, a floating card or a window shows (`panel`), and their text. A thread's card comes from the app (`ThreadCard`), so the board needs no other feature. Examples `board` and `panel`. |
 | `tern-listings` | Feature, logic | The workspace's Pull Requests and Issues pages without their views: the search box's qualifiers (`query`), the pull requests' order and groups with their sizes read later (`pulls`), the issues' pages and groups (`issues`), when a read is current and what a failed one says (`read`), and the threads a row links (`links`). Fake pull requests, issues and threads behind `testing`, and in a debug build. |
+| `tern-listings-view` | Feature, view | The workspace's Pull Requests page (`pulls_page`) with its search, menus, rows and a pull request's detail beside them (`pull_detail`), the key context and `ClosePage` Esc sends, the functions the app hands it (`host::Host`), and the pages' text. Example `pages`. |
 | `tern-core` | Core | The connection to a server and the shell state kept from it, ported from `upstream/packages/client-runtime`, and the small types and commands several features share. |
 | `tern-backend` | Core | Runs the connection off the UI thread, with a generic call and subscribe a feature sends its own calls and streams through, and work on the connection at its start (`on_connect`) or at once (`with_connection`). It dials where its `Route` leads, at the server's address or at the server tern runs on this Mac, and moves the connection when the route changes. |
 | `tern-command-output` | Core | Command output, which the conversation and the Docker tab both show: the ANSI parsing and the styled lines, with GPUI highlights behind its `view` feature. |
@@ -163,6 +164,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-work-board` | |
 | | `tern-work-board-view` | `tern-work-board` |
 | | `tern-listings` | |
+| | `tern-listings-view` | `tern-listings`, `tern-backend` |
 | | `tern-search` | |
 | | `tern-search-view` | `tern-search`, `tern-sidebar-interface`, `tern-backend`, `tern-sidebar` (dev) |
 | | `tern-sidebar` | |
