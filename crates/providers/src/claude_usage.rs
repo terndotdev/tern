@@ -116,9 +116,10 @@ pub fn token(sign_in: &Map<String, Value>, now: Timestamp) -> Result<&str, Check
         .map(str::trim)
         .filter(|token| !token.is_empty())
         .ok_or(CheckFailure::Missing)?;
-    // The CLI keeps the expiry in milliseconds since the epoch.
-    if let Some(expires) = oauth.get("expiresAt").and_then(Value::as_i64) {
-        let expired = Timestamp::from_millisecond(expires)
+    // The CLI keeps the expiry in milliseconds since the epoch, which a
+    // writer may have kept as a float.
+    if let Some(expires) = oauth.get("expiresAt").and_then(Value::as_f64) {
+        let expired = Timestamp::from_millisecond(expires as i64)
             .map_or(true, |expires| expires <= now + EXPIRY_MARGIN);
         if expired {
             return Err(CheckFailure::Expired);
@@ -187,7 +188,10 @@ pub fn refreshed(
         .get("access_token")
         .and_then(Value::as_str)
         .filter(|token| !token.trim().is_empty())?;
-    let expires_in = answer.get("expires_in").and_then(Value::as_i64)?;
+    let expires_in = answer
+        .get("expires_in")
+        .and_then(Value::as_f64)
+        .filter(|secs| secs.is_finite() && *secs > 0.)? as i64;
     let mut sign_in = sign_in.clone();
     let Some(Value::Object(oauth)) = sign_in.get_mut("claudeAiOauth") else {
         return None;
@@ -531,6 +535,10 @@ mod tests {
         assert_eq!(token(&soon, now), Err(CheckFailure::Expired));
         let gone = sign_in(json!({ "accessToken": "t", "expiresAt": now.as_millisecond() - 1 }));
         assert_eq!(token(&gone, now), Err(CheckFailure::Expired));
+        // An expiry kept as a float reads the same.
+        let float =
+            sign_in(json!({ "accessToken": "t", "expiresAt": (now.as_millisecond() - 1) as f64 }));
+        assert_eq!(token(&float, now), Err(CheckFailure::Expired));
         // No expiry kept: tried, and Anthropic says.
         assert_eq!(token(&sign_in(json!({ "accessToken": "t" })), now), Ok("t"));
         assert_eq!(
