@@ -43,6 +43,7 @@ gpui_kit::assets::icon_assets!(
         FolderOpen,
         FolderPlus,
         FolderTree,
+        GalleryHorizontalEnd,
         Gauge,
         GitBranch,
         GitBranchPlus,

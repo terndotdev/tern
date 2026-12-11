@@ -122,6 +122,8 @@ pub struct Text {
 /// `DeviceControlsRail` labels it.
 pub struct RailStrings {
     pub home: &'static str,
+    /// iOS's App Switcher button, below Home.
+    pub app_switcher: &'static str,
     pub back: &'static str,
     pub recents: &'static str,
     pub rotate: &'static str,
@@ -158,6 +160,7 @@ pub struct RailStrings {
 
 static EN_RAIL: RailStrings = RailStrings {
     home: "Home",
+    app_switcher: "App Switcher",
     back: "Back",
     recents: "Recents",
     rotate: "Rotate device",
@@ -190,6 +193,7 @@ static EN_RAIL: RailStrings = RailStrings {
 
 static KO_RAIL: RailStrings = RailStrings {
     home: "홈",
+    app_switcher: "앱 전환기",
     back: "뒤로",
     recents: "최근 앱",
     rotate: "기기 회전",
