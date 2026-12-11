@@ -226,7 +226,7 @@ pub enum OptionValue {
 }
 
 impl OptionValue {
-    fn from_json(value: &Value) -> Option<Self> {
+    pub(crate) fn from_json(value: &Value) -> Option<Self> {
         match value {
             Value::String(choice) => Some(Self::Choice(choice.clone())),
             Value::Bool(flag) => Some(Self::Flag(*flag)),
@@ -234,7 +234,7 @@ impl OptionValue {
         }
     }
 
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         match self {
             Self::Choice(choice) => Value::String(choice.clone()),
             Self::Flag(flag) => Value::Bool(*flag),
@@ -244,7 +244,7 @@ impl OptionValue {
 
 /// The options `selection` sets, by id. Servers send them as a list of
 /// `{ id, value }`, and older ones as an object of id to value.
-fn set_options(selection: &ModelSelection) -> Vec<(String, Value)> {
+pub(crate) fn set_options(selection: &ModelSelection) -> Vec<(String, Value)> {
     match selection.0.get("options") {
         Some(Value::Array(options)) => options
             .iter()

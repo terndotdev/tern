@@ -16,7 +16,9 @@ use tern_conversation::file_links::OpenWith;
 use tern_core::panel::{ToolLayout, ToolTab};
 use tern_l10n::Locale;
 use tern_notifications::mode::NotificationMode;
+use tern_protocol::shell::ModelSelection;
 use tern_providers::claude_switch::{Strategy, When};
+use tern_providers::model_options::RememberedOptions;
 use tern_providers::usage_limits::ProviderChoices;
 use tern_sidebar::{SidebarSettings, width};
 use tern_ui::text;
@@ -98,6 +100,9 @@ pub struct Prefs {
     pub dismissed_local: BTreeSet<String>,
     /// The keyboard shortcuts the user changed from tern's defaults.
     pub keybindings: Overrides,
+    /// The options, such as reasoning effort and fast mode, the user last
+    /// chose for each model, which picking it again brings back.
+    pub model_options: RememberedOptions,
 }
 
 impl Default for Prefs {
@@ -134,6 +139,7 @@ impl Default for Prefs {
             node_path: None,
             dismissed_local: BTreeSet::new(),
             keybindings: Overrides::default(),
+            model_options: RememberedOptions::default(),
         }
     }
 }
@@ -458,6 +464,7 @@ fn parse(text: &str) -> Prefs {
             .map(str::to_owned)
             .collect(),
         keybindings: Overrides::read(value.get("keybindings"), crate::keymap::commands()),
+        model_options: RememberedOptions::read(value.get("modelOptionsByModel")),
     }
 }
 
@@ -570,6 +577,14 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
         Some(path) => object.insert("xcodePath".to_owned(), json!(path)),
         None => object.remove("xcodePath"),
     };
+    if prefs.model_options.is_empty() {
+        object.remove("modelOptionsByModel");
+    } else {
+        object.insert(
+            "modelOptionsByModel".to_owned(),
+            prefs.model_options.write(),
+        );
+    }
     // Left out while every shortcut is tern's default.
     if prefs.keybindings.is_empty() {
         object.remove("keybindings");
@@ -678,6 +693,18 @@ pub fn set_skills_in_slash_menu(on: bool, cx: &mut App) {
 /// next launch.
 pub fn set_follow_up(choice: FollowUp, cx: &mut App) {
     update(cx, |prefs| prefs.follow_up = choice);
+}
+
+/// Remembers the options `selection` sets for its model, so picking the
+/// model again brings them back, and keeps them for the next launch.
+pub fn remember_model_options(selection: &ModelSelection, cx: &mut App) {
+    let mut prefs = get(cx);
+    // Saved only when they change, as a pick that sets nothing new is
+    // common.
+    if prefs.model_options.remember(selection) {
+        let _ = save(&prefs);
+        install(prefs, cx);
+    }
 }
 
 /// Sets the Xcode to read simulator art from, or `None` to find it as

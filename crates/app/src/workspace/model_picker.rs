@@ -230,8 +230,8 @@ impl Workspace {
     }
 
     /// Moves the thread or new thread to the model at `index` of the
-    /// models, and the keyboard to its options, as upstream's docked picker
-    /// does.
+    /// models, with the options last chosen for it, and the keyboard to its
+    /// options, as upstream's docked picker does.
     fn pick_model(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(choice) = self.models.get(index) else {
             return;
@@ -239,7 +239,11 @@ impl Workspace {
         let Some(target) = self.settings_target() else {
             return;
         };
-        let selection = choice.selection();
+        // The options last chosen for the model come back with it.
+        let current = self.picked().map(|(_, selection, _)| selection);
+        let selection = prefs::get(cx)
+            .model_options
+            .selection(choice, current.as_ref());
         self.set_model(target, selection, cx);
         self.model_picker.column = Column::Options;
         self.model_picker.option_row = None;
@@ -382,6 +386,7 @@ impl Workspace {
             return;
         };
         let next = models::with_option(&selection, id, value);
+        prefs::remember_model_options(&next, cx);
         self.set_model(target, next, cx);
     }
 
