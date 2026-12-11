@@ -375,7 +375,7 @@ fn main() {
             TooltipDefaults::new()
                 .with_move_transition(false)
                 .install(cx);
-            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_action(|_: &Quit, cx| workspace::quit_when_saved(cx));
             // Heard wherever focus is. Deferred, because a shortcut runs while
             // its window is borrowed, and the settings open in that window.
             cx.on_action(|_: &OpenSettings, cx| cx.defer(open_settings));
@@ -449,8 +449,9 @@ fn main() {
                 .detach();
             }
             set_menus(cx);
-            // tern's server stops with it.
+            // tern's server stops with it, after the last file edits.
             cx.on_app_quit(|cx| {
+                workspace::finish_file_saves(cx);
                 workspace::finish_fronts(cx);
                 async {}
             })
@@ -497,6 +498,8 @@ fn main() {
                         }
                     })
                     .detach();
+                // Closing it quits, once the files the user edited are saved.
+                window.on_window_should_close(cx, |_, cx| workspace::close_when_saved(cx));
                 let workspace = cx.new(|cx| Workspace::new(servers, window, cx));
                 workspace.update(cx, |_, cx| window_state::track(window, cx));
                 cx.set_global(workspace::Links(workspace.downgrade()));

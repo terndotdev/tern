@@ -55,6 +55,20 @@ pub struct Text {
     pub picture_cut_short: &'static str,
     pub picture_too_large: &'static str,
     pub picture_broken: &'static str,
+    pub show_markdown_source: &'static str,
+    pub show_rendered_markdown: &'static str,
+    pub enable_word_wrap: &'static str,
+    pub disable_word_wrap: &'static str,
+    pub copy_contents: &'static str,
+    pub save_file: &'static str,
+    /// An edit the server would not write, with its reason.
+    pub could_not_save_changes: fn(&str, &str) -> String,
+    /// Why the server would not write an edit.
+    pub save_refused_folder: &'static str,
+    pub save_refused_link: &'static str,
+    pub save_refused_write: &'static str,
+    /// A copy of the file the user chose to save on this Mac.
+    pub could_not_save_file: fn(&str, &str) -> String,
 
     // The notice that a file could not open.
     pub could_not_open_file: fn(&str) -> String,
@@ -255,6 +269,17 @@ pub static EN: Text = Text {
     picture_cut_short: "The server cut this SVG short. Its code shows instead.",
     picture_too_large: "This SVG is too large to preview. Its code shows instead.",
     picture_broken: "This SVG can't be drawn. Its code shows instead.",
+    show_markdown_source: "Show markdown source",
+    show_rendered_markdown: "Show rendered markdown",
+    enable_word_wrap: "Enable word wrap",
+    disable_word_wrap: "Disable word wrap",
+    copy_contents: "Copy contents",
+    save_file: "Save file",
+    could_not_save_changes: |name, reason| format!("Couldn't save changes to {name}. {reason}"),
+    could_not_save_file: |name, reason| format!("Couldn't save {name}. {reason}"),
+    save_refused_folder: "This server doesn't save files in this folder.",
+    save_refused_link: "Its path leads outside the folder or into Git's own files.",
+    save_refused_write: "The file can't be written. Check its permissions and free space.",
 
     could_not_open_file: |name| format!("Couldn't open {name}"),
     dismiss_notice: "Dismiss",
@@ -429,6 +454,19 @@ pub static KO: Text = Text {
     picture_cut_short: "서버에서 잘린 SVG라 코드로 보여요.",
     picture_too_large: "SVG가 너무 커서 코드로 보여요.",
     picture_broken: "그릴 수 없는 SVG라 코드로 보여요.",
+    show_markdown_source: "마크다운 코드 보기",
+    show_rendered_markdown: "마크다운 미리 보기",
+    enable_word_wrap: "자동 줄바꿈 켜기",
+    disable_word_wrap: "자동 줄바꿈 끄기",
+    copy_contents: "내용 복사",
+    save_file: "파일 저장",
+    could_not_save_changes: |name, reason| {
+        format!("{name}의 변경 사항을 저장하지 못했어요. {reason}")
+    },
+    could_not_save_file: |name, reason| format!("{name} 파일을 저장하지 못했어요. {reason}"),
+    save_refused_folder: "이 서버는 이 폴더의 파일을 저장하지 않아요.",
+    save_refused_link: "경로가 폴더 밖이나 Git 내부 파일을 가리켜요.",
+    save_refused_write: "파일에 쓸 수 없어요. 권한과 남은 공간을 확인하세요.",
 
     could_not_open_file: |name| format!("{name} 파일을 열지 못했어요"),
     dismiss_notice: "닫기",

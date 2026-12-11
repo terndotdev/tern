@@ -39,7 +39,9 @@ impl Workspace {
         let Some(file) = self.take_files_preview(&path, file, cx) else {
             return;
         };
-        self.files.insert(path.clone(), file);
+        if let Some(old) = self.files.insert(path.clone(), file) {
+            self.flush_file(old.save_target(), cx);
+        }
         self.panel_tabs
             .open(PanelTab::File(path), &prefs::get(cx).panel_tools);
     }
@@ -53,7 +55,22 @@ impl Workspace {
             _ => None,
         };
         if let Some(file) = file {
-            file.toggle_preview();
+            if let Some(rendered) = file.toggle_preview() {
+                prefs::set_render_markdown(rendered, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Wraps the long lines of the file in the tab that shows, or stops.
+    pub(super) fn toggle_word_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let file = match self.panel_tabs.active() {
+            Some(PanelTab::File(path)) => self.files.get_mut(path),
+            Some(PanelTab::Tool(ToolTab::Explorer)) => self.files_preview.as_mut(),
+            _ => None,
+        };
+        if let Some(file) = file {
+            file.toggle_word_wrap(window, cx);
             cx.notify();
         }
     }
@@ -101,7 +118,10 @@ impl Workspace {
                 return;
             }
             PanelTab::File(path) => {
-                self.files.remove(path);
+                // Its last edits are written as it closes.
+                if let Some(file) = self.files.remove(path) {
+                    self.flush_file(file.save_target(), cx);
+                }
             }
             // Dropping the tab takes its page off the window and frees it.
             PanelTab::Preview(id) => self.drop_preview(*id),
@@ -119,7 +139,9 @@ impl Workspace {
             PanelTab::Tool(ToolTab::Search) => self.drop_project_search(),
             PanelTab::Tool(ToolTab::Explorer) => {
                 self.files_tab = None;
-                self.files_preview = None;
+                if let Some(file) = self.files_preview.take() {
+                    self.flush_file(file.save_target(), cx);
+                }
                 self.files_pending = None;
             }
             // Source Control draws from the workspace's Git state.
@@ -252,7 +274,9 @@ impl Workspace {
     }
 
     /// Lets go of the files open in the panel.
-    pub(super) fn close_files(&mut self) {
+    pub(super) fn close_files(&mut self, cx: &mut Context<Self>) {
+        // Their last edits still go to the server that read them.
+        self.flush_files(cx);
         self.files.clear();
         self.panel_tabs
             .close_where(|tab| matches!(tab, PanelTab::File(_)));
@@ -607,12 +631,29 @@ impl Workspace {
                 cx.stop_propagation();
                 this.close_panel_tab(&closing, cx);
             }));
-        look::pill_tab(("panel-tab", index), icon, label, active, close, cx)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.panel_tabs.activate(&shown);
-                cx.notify();
-            }))
-            .into_any_element()
+        let pending = match tab {
+            PanelTab::File(path) => {
+                self.file_pending(self.files.get(path).and_then(FilePanel::save_target))
+            }
+            PanelTab::Tool(ToolTab::Explorer) => {
+                self.file_pending(self.files_preview.as_ref().and_then(FilePanel::save_target))
+            }
+            _ => false,
+        };
+        look::pill_tab_marked(
+            ("panel-tab", index),
+            icon,
+            label,
+            active,
+            pending,
+            close,
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.panel_tabs.activate(&shown);
+            cx.notify();
+        }))
+        .into_any_element()
     }
 }
 

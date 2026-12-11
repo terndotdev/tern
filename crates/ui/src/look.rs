@@ -392,7 +392,26 @@ pub fn pill_tab(
     close: Button,
     cx: &App,
 ) -> Stateful<Div> {
+    pill_tab_marked(id, icon, label, active, false, close, cx)
+}
+
+/// [`pill_tab`] with a dot on its icon while `pending`, as upstream marks a
+/// file tab whose edits are not saved yet.
+pub fn pill_tab_marked(
+    id: impl Into<ElementId>,
+    icon: impl Into<Icon>,
+    label: SharedString,
+    active: bool,
+    pending: bool,
+    close: Button,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = cx.theme();
+    let dot = if active {
+        theme.foreground
+    } else {
+        theme.muted_foreground
+    };
     let id = id.into();
     let group = SharedString::from(format!("pill-tab-{id:?}"));
     let icon = icon.into().size_3();
@@ -429,8 +448,20 @@ pub fn pill_tab(
                 .justify_center()
                 .child(
                     div()
+                        .relative()
                         .group_hover(group.clone(), |style| style.invisible())
-                        .child(icon),
+                        .child(icon)
+                        .when(pending, |this| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .right(px(-2.))
+                                    .bottom(px(-2.))
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(dot),
+                            )
+                        }),
                 )
                 .child(
                     div()

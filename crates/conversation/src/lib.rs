@@ -12,6 +12,7 @@ pub mod context;
 pub mod file_links;
 pub mod file_open;
 pub mod file_preview;
+pub mod file_save;
 pub mod find;
 pub mod folder_changes;
 pub mod image_viewer;

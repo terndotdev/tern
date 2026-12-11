@@ -167,6 +167,8 @@ pub enum Event {
     /// A file the server read, with the line the link named, or why it could
     /// not.
     FileRead {
+        /// The folder it was read from.
+        cwd: String,
         path: String,
         line: Option<u32>,
         result: Result<ReadFileResult, ReadFileError>,
@@ -1186,7 +1188,7 @@ async fn session(
                     let events = events.clone();
                     tokio::spawn(async move {
                         let input = ReadFileInput {
-                            cwd,
+                            cwd: cwd.clone(),
                             relative_path: path.clone(),
                         };
                         let result = connection
@@ -1204,7 +1206,12 @@ async fn session(
                                     },
                                 }
                             });
-                        let _ = events.send(Event::FileRead { path, line, result });
+                        let _ = events.send(Event::FileRead {
+                            cwd,
+                            path,
+                            line,
+                            result,
+                        });
                     });
                 }
                 Request::TurnDiff(thread, range) => {

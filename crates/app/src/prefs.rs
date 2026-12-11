@@ -119,6 +119,8 @@ pub struct Prefs {
     /// What the Files tab keeps: the folders each tree had open, and the
     /// tree beside a file.
     pub files: Kept,
+    /// Whether a markdown file opens rendered rather than as its code.
+    pub render_markdown: bool,
 }
 
 impl Default for Prefs {
@@ -160,6 +162,7 @@ impl Default for Prefs {
             keybindings: Overrides::default(),
             model_options: RememberedOptions::default(),
             files: Kept::default(),
+            render_markdown: false,
         }
     }
 }
@@ -513,6 +516,10 @@ fn parse(text: &str) -> Prefs {
         keybindings: Overrides::read(value.get("keybindings"), crate::keymap::commands()),
         model_options: RememberedOptions::read(value.get("modelOptionsByModel")),
         files: Kept::read(value.get("filesExplorer")),
+        render_markdown: value
+            .get("renderMarkdown")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
     }
 }
 
@@ -628,6 +635,7 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
         ("deviceFrame", json!(prefs.device_frame)),
         ("autoShowFloatingPreview", json!(prefs.auto_float)),
         ("showSkillsInSlashMenu", json!(prefs.skills_in_slash_menu)),
+        ("renderMarkdown", json!(prefs.render_markdown)),
         ("followUpBehavior", json!(prefs.follow_up.key())),
         ("dockerCliPath", json!(prefs.docker_cli)),
         ("gitCliPath", json!(prefs.git_cli)),
@@ -845,6 +853,12 @@ pub fn toggle_group(key: &str, cx: &mut App) {
             prefs.collapsed_groups.insert(key.to_owned());
         }
     });
+}
+
+/// Opens markdown files rendered, or as their code, and keeps it for the
+/// next launch.
+pub fn set_render_markdown(rendered: bool, cx: &mut App) {
+    update(cx, |prefs| prefs.render_markdown = rendered);
 }
 
 /// Keeps what the Files tab keeps for the next launch, when it changed.

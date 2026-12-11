@@ -1,16 +1,21 @@
 //! A file named in the conversation, shown in a tab of the panel beside it.
 //! An SVG shows as the picture it draws, with its code a toggle away.
 
+use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::process::Command as Process;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::input::{self, Editor, EditorState, Position};
+use gpui_kit::component::input::{self, Editor, EditorState, InputEvent, Position};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_conversation::file_preview::{self, Preview, Unavailable};
+use tern_conversation::file_save::SaveTarget;
+use tern_ui::copy_feedback::CopyButton;
+use tern_ui::look::Lucide;
 
 gpui_kit::actions!(
     file_panel,
@@ -25,10 +30,17 @@ gpui_kit::actions!(
         RevealFile,
         /// Opens the file in the app macOS opens it with.
         OpenFileWithDefaultApp,
-        /// Switches a picture between how it looks and its code.
+        /// Switches a picture or markdown between how it looks and its code.
         ToggleFilePreview,
+        /// Wraps long lines of the file's text, or stops wrapping them.
+        ToggleWordWrap,
+        /// Saves a copy of the file on this Mac, where the user chooses.
+        SaveFileCopy,
     ]
 );
+
+/// What saves an edit: the app's save queue for the file.
+pub type Saver = Rc<dyn Fn(&SaveTarget, String, &mut App)>;
 
 /// The key context around a file the panel shows, which Cmd-F finds in.
 pub const CONTEXT: &str = "FilePanel";
@@ -50,35 +62,114 @@ pub struct FilePanel {
     pub truncated: bool,
     contents: Option<String>,
     editor: Option<Entity<EditorState>>,
+    /// The editor every open panel of the same file shows, so an edit in one
+    /// is the others' too and none writes back text the others replaced.
+    shared: Rc<RefCell<Option<Entity<EditorState>>>>,
     /// How the file shows when it opens.
     preview: Preview,
     /// The SVG to draw, when the file is one the panel can draw.
     picture: Option<SvgSource>,
     /// Whether the picture shows rather than its code.
     showing_picture: bool,
+    /// Whether the file is markdown the panel can show rendered.
+    markdown: bool,
+    /// Whether the markdown shows rendered rather than as its code.
+    showing_markdown: bool,
+    /// Whether long lines wrap.
+    word_wrap: bool,
+    /// Where an edit is saved, when the file can be: the user may edit it.
+    save: Option<(SaveTarget, Saver)>,
+    /// Why the last edit could not be saved, while it is not saved.
+    save_failure: Option<String>,
+    _changes: Option<Subscription>,
 }
 
 impl FilePanel {
     pub fn new(path: String, line: Option<u32>, contents: String, truncated: bool) -> Self {
         let preview = file_preview::preview(&path, contents.len(), truncated);
         let picture = (preview == Preview::Picture).then(|| SvgSource::new(&contents));
+        let markdown = !truncated && file_preview::is_markdown(&path);
         Self {
             path: path.into(),
             line,
             truncated,
             contents: Some(contents),
             editor: None,
+            shared: Rc::default(),
             preview,
             picture,
             // A link to a line opens on that line of the code.
             showing_picture: line.is_none(),
+            markdown,
+            showing_markdown: false,
+            word_wrap: false,
+            save: None,
+            save_failure: None,
+            _changes: None,
         }
     }
 
-    /// Switches a picture between how it looks and its code.
-    pub fn toggle_preview(&mut self) {
+    /// Lets the user edit the file, each edit going to `saver` for
+    /// `target`.
+    pub fn editable(mut self, target: SaveTarget, saver: Saver) -> Self {
+        self.save = Some((target, saver));
+        self
+    }
+
+    /// Where an edit is saved, when the user may edit the file.
+    pub fn save_target(&self) -> Option<&SaveTarget> {
+        self.save.as_ref().map(|(target, _)| target)
+    }
+
+    /// Shows the same editor as `other`, an open panel of the same file.
+    /// When neither has drawn its editor yet, both start from this panel's
+    /// text, the newer read.
+    pub fn share_editor(&mut self, other: &mut FilePanel) {
+        if other.shared.borrow().is_none() {
+            other.contents.clone_from(&self.contents);
+        }
+        self.shared = other.shared.clone();
+    }
+
+    /// Says why the last edit could not be saved, or that it was.
+    pub fn set_save_failure(&mut self, failure: Option<String>) {
+        self.save_failure = failure;
+    }
+
+    /// Shows markdown rendered, as the user last chose, unless a link
+    /// points at one of its lines.
+    pub fn show_rendered(mut self, rendered: bool) -> Self {
+        self.showing_markdown = self.markdown && rendered && self.line.is_none();
+        self
+    }
+
+    /// Switches a picture or markdown between how it looks and its code.
+    /// For markdown, says which shows now, to keep for the next file.
+    pub fn toggle_preview(&mut self) -> Option<bool> {
+        if self.markdown {
+            self.showing_markdown = !self.showing_markdown;
+            return Some(self.showing_markdown);
+        }
         if self.picture.is_some() {
             self.showing_picture = !self.showing_picture;
+        }
+        None
+    }
+
+    /// Wraps long lines, or stops wrapping them.
+    pub fn toggle_word_wrap(&mut self, window: &mut Window, cx: &mut App) {
+        self.word_wrap = !self.word_wrap;
+        if let Some(editor) = &self.editor {
+            let wrap = self.word_wrap;
+            editor.update(cx, |editor, cx| editor.set_soft_wrap(wrap, window, cx));
+        }
+    }
+
+    /// The file's text as it is now, with the user's edits.
+    pub fn text(&self, cx: &App) -> String {
+        match self.editor.clone().or_else(|| self.shared.borrow().clone()) {
+            Some(editor) => editor.read(cx).value().to_string(),
+            None => self.contents.clone().unwrap_or_default(),
         }
     }
 
@@ -89,7 +180,7 @@ impl FilePanel {
         let Some(editor) = &self.editor else {
             return;
         };
-        if self.showing_picture && self.picture.is_some() {
+        if (self.showing_picture && self.picture.is_some()) || self.showing_markdown {
             return;
         }
         editor.update(cx, |editor, cx| {
@@ -104,17 +195,44 @@ impl FilePanel {
         Some(editor.read(cx).cursor_position().line + 1)
     }
 
-    /// The read-only editor that shows the file, made at the first render,
-    /// which has the window it needs.
+    /// The editor that shows the file, made at the first render, which has
+    /// the window it needs. Each edit goes to the save queue, when the file
+    /// can be saved.
     fn editor(&mut self, window: &mut Window, cx: &mut App) -> Entity<EditorState> {
         if let Some(editor) = &self.editor {
             return editor.clone();
         }
+        let shared = self.shared.borrow().clone();
+        let editor = match shared {
+            Some(editor) => {
+                let wrap = self.word_wrap;
+                editor.update(cx, |editor, cx| editor.set_soft_wrap(wrap, window, cx));
+                editor
+            }
+            None => self.new_editor(window, cx),
+        };
+        if let Some((target, saver)) = self.save.clone() {
+            self._changes = Some(cx.subscribe(&editor, move |editor, event, cx| {
+                if let InputEvent::Change = event {
+                    let text = editor.read(cx).value().to_string();
+                    saver(&target, text, cx);
+                }
+            }));
+        }
+        *self.shared.borrow_mut() = Some(editor.clone());
+        self.editor = Some(editor.clone());
+        editor
+    }
+
+    /// A new editor over the file's text, on the line the link named.
+    fn new_editor(&mut self, window: &mut Window, cx: &mut App) -> Entity<EditorState> {
         let contents = self.contents.take().unwrap_or_default();
         let language = language(&self.path);
-        let line = self.line;
-        let editor = cx.new(|cx| {
-            let mut editor = EditorState::new(window, cx).default_value(contents);
+        let (line, wrap) = (self.line, self.word_wrap);
+        cx.new(|cx| {
+            let mut editor = EditorState::new(window, cx)
+                .soft_wrap(wrap)
+                .default_value(contents);
             if let Some(language) = language {
                 editor = editor.language(language);
             }
@@ -123,9 +241,7 @@ impl FilePanel {
                 editor.set_cursor_position(Position::new(line.saturating_sub(1), 0), window, cx);
             }
             editor
-        });
-        self.editor = Some(editor.clone());
-        editor
+        })
     }
 
     /// The name its tab shows.
@@ -195,16 +311,69 @@ impl FilePanel {
             _ => None,
         };
         let picture = self.showing_picture && self.picture.is_some() && unavailable.is_none();
-        let toggle = (self.picture.is_some() && unavailable.is_none()).then(|| {
-            let (icon, tooltip) = if picture {
-                ("icons/code-xml.svg", t.show_source)
+        let editor = self.editor(window, cx);
+        let toggle = if self.markdown {
+            let (icon, tooltip) = if self.showing_markdown {
+                ("icons/code-xml.svg", t.show_markdown_source)
             } else {
-                ("icons/eye.svg", t.show_preview)
+                ("icons/eye.svg", t.show_rendered_markdown)
             };
-            tern_ui::look::icon_button("file-preview-toggle", Icon::empty().path(icon), tooltip)
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleFilePreview), cx))
+            Some(
+                file_action(
+                    "file-preview-toggle",
+                    Icon::empty().path(icon),
+                    tooltip,
+                    ToggleFilePreview,
+                )
+                .selected(self.showing_markdown)
+                .into_any_element(),
+            )
+        } else {
+            (self.picture.is_some() && unavailable.is_none()).then(|| {
+                let (icon, tooltip) = if picture {
+                    ("icons/code-xml.svg", t.show_source)
+                } else {
+                    ("icons/eye.svg", t.show_preview)
+                };
+                file_action(
+                    "file-preview-toggle",
+                    Icon::empty().path(icon),
+                    tooltip,
+                    ToggleFilePreview,
+                )
                 .into_any_element()
+            })
+        };
+        let source = !picture && !self.showing_markdown;
+        let wrap = source.then(|| {
+            let tooltip = if self.word_wrap {
+                t.disable_word_wrap
+            } else {
+                t.enable_word_wrap
+            };
+            file_action(
+                "file-word-wrap",
+                Icon::new(Lucide::TextWrap),
+                tooltip,
+                ToggleWordWrap,
+            )
+            .selected(self.word_wrap)
+            .into_any_element()
         });
+        let copied = editor.clone();
+        let copy =
+            CopyButton::with_action("file-copy-contents", t.copy_contents, move |_, _, cx| {
+                let text = copied.read(cx).value().to_string();
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            })
+            .into_any_element();
+        let save = file_action(
+            "file-save-copy",
+            Icon::new(Lucide::Download),
+            t.save_file,
+            SaveFileCopy,
+        )
+        .into_any_element();
         let size = match &drawn {
             Some(Ok(drawn)) if picture => {
                 let (width, height) = drawn.natural;
@@ -219,7 +388,7 @@ impl FilePanel {
             }
             _ => None,
         };
-        let notice = unavailable.map(|why| {
+        let notice_line = |text: String, color: Hsla| {
             div()
                 .flex_none()
                 .px_3()
@@ -227,24 +396,38 @@ impl FilePanel {
                 .border_b_1()
                 .border_color(border)
                 .text_xs()
-                .text_color(muted)
-                .child(match why {
+                .text_color(color)
+                .child(text)
+                .into_any_element()
+        };
+        let notice = match (&self.save_failure, unavailable) {
+            (Some(why), _) => Some(notice_line(
+                (t.could_not_save_changes)(&self.name(), why),
+                cx.theme().danger,
+            )),
+            (None, Some(why)) => Some(notice_line(
+                match why {
                     Unavailable::CutShort => t.picture_cut_short,
                     Unavailable::TooLarge => t.picture_too_large,
                     Unavailable::Broken => t.picture_broken,
-                })
-                .into_any_element()
-        });
+                }
+                .to_owned(),
+                muted,
+            )),
+            (None, None) => None,
+        };
         let body = if picture {
             match drawn {
                 Some(Ok(drawn)) => picture_view(drawn),
                 _ => tern_ui::look::loading_state(t.loading, cx).into_any_element(),
             }
+        } else if self.showing_markdown {
+            let text = file_preview::mask_front_matter(&editor.read(cx).value());
+            markdown_view(&self.path, text, cx)
         } else {
-            let editor = self.editor(window, cx);
             let menu_editor = editor.clone();
             Editor::new(&editor)
-                .readonly(true)
+                .readonly(self.save.is_none())
                 .bordered(false)
                 .h_full()
                 .context_menu(move |menu, _, cx| {
@@ -254,11 +437,58 @@ impl FilePanel {
                 .into_any_element()
         };
         FileParts {
-            actions: size.into_iter().chain(toggle).collect(),
+            actions: size
+                .into_iter()
+                .chain(toggle)
+                .chain(wrap)
+                .chain([copy, save])
+                .collect(),
             notice,
             body,
         }
     }
+}
+
+/// A button of the file's header that dispatches `action`, as upstream's
+/// `FileSurfaceAction`.
+fn file_action(
+    id: &'static str,
+    icon: Icon,
+    tooltip: &'static str,
+    action: impl Action + Clone,
+) -> gpui_kit::component::button::Button {
+    tern_ui::look::icon_button(id, icon, tooltip)
+        .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+}
+
+/// The markdown at `path`, rendered as the conversation renders it, in a
+/// centered column that scrolls, as upstream's `FileMarkdownPreview`.
+fn markdown_view(path: &SharedString, text: String, cx: &App) -> AnyElement {
+    let id = SharedString::from(format!("file-markdown:{path}"));
+    let foreground = cx.theme().foreground;
+    let code_id = id.clone();
+    let view = base::text::TextView::markdown(id, text)
+        .selectable(true)
+        .style(crate::markdown_style::chat_style(foreground, cx))
+        .list_style(StyleRefinement::default().text_color(foreground))
+        .markdown_block_parser(crate::code_block::parse)
+        .markdown_block_renderer(crate::code_block::NAME, move |node, window, cx| {
+            crate::code_block::render(&code_id, node, None, None, window, cx)
+        });
+    div()
+        .id("file-markdown")
+        .size_full()
+        .overflow_y_scroll()
+        .child(
+            div()
+                .mx_auto()
+                .max_w(rems(56.))
+                .px_6()
+                .py_5()
+                .text_sm()
+                .child(view),
+        )
+        .into_any_element()
 }
 
 /// A file panel's pieces: see [`FilePanel::render_parts`].

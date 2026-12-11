@@ -64,8 +64,8 @@ impl Workspace {
             panel.set_mutation(change, cx);
             panel.previewing()
         });
-        if !previewing {
-            self.files_preview = None;
+        if !previewing && let Some(file) = self.files_preview.take() {
+            self.flush_file(file.save_target(), cx);
         }
     }
 
@@ -103,9 +103,11 @@ impl Workspace {
         if absolute != path {
             return Some(file);
         }
-        let relative = relative.clone();
+        let (panel, relative) = (panel.clone(), relative.clone());
         self.files_pending = None;
-        self.files_preview = Some(file);
+        if let Some(old) = self.files_preview.replace(file) {
+            self.flush_file(old.save_target(), cx);
+        }
         panel.update(cx, |panel, cx| panel.show_file(&relative, cx));
         self.panel_tabs.open(
             PanelTab::Tool(ToolTab::Explorer),
@@ -287,7 +289,9 @@ impl Workspace {
                 self.open_in_tern(file, Some(folder), window, cx);
             }
             FilesEvent::Folder => {
-                self.files_preview = None;
+                if let Some(file) = self.files_preview.take() {
+                    self.flush_file(file.save_target(), cx);
+                }
                 cx.notify();
             }
             FilesEvent::Kept => self.keep_files_tab(cx),

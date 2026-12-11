@@ -94,6 +94,7 @@ mod devices;
 mod dialogs;
 mod docker;
 mod events;
+mod file_saves;
 mod files;
 mod find;
 mod git;
@@ -128,6 +129,7 @@ use menus::FileAction;
 /// The workspace's key context, for shortcuts a focused field should win.
 pub const CONTEXT: &str = "Workspace";
 pub use archive_page::CONTEXT as ARCHIVE_CONTEXT;
+pub use file_saves::{close_when_saved, finish_file_saves, quit_when_saved};
 pub use providers::install_providers;
 pub use scheduled::{install_scheduled, open_thread, thread_title};
 pub use tern_connections_view::front::finish_fronts;
@@ -284,6 +286,9 @@ pub struct Workspace {
     _launcher_events: [Subscription; 2],
     /// The files open in the panel, by the path the server read them at.
     files: std::collections::HashMap<String, FilePanel>,
+    /// The edits of files on their way to the server, by file.
+    file_saves:
+        std::collections::HashMap<tern_conversation::file_save::SaveTarget, file_saves::FileSave>,
     /// The terminal drawer's height.
     terminal_height: DrawerHeight,
     /// Set when the terminal on screen ended, so the next frame gives focus
@@ -554,6 +559,7 @@ impl Workspace {
             add_menu_open: false,
             _launcher_events: launcher_events,
             files: Default::default(),
+            file_saves: Default::default(),
             terminal_height: Default::default(),
             refocus_after_terminal: None,
             changes: None,
@@ -916,7 +922,7 @@ impl Workspace {
         self.error = None;
         self.message_search = None;
         self._search_wait = None;
-        self.close_files();
+        self.close_files(cx);
         self.providers_refreshing = false;
         self.thread_view.update(cx, ThreadView::reset);
         self.side_view.update(cx, ThreadView::reset);
@@ -1487,6 +1493,14 @@ impl Render for Workspace {
                 cx.listener(|this, _: &file_panel::ToggleFilePreview, _, cx| {
                     this.toggle_file_preview(cx)
                 }),
+            )
+            .on_action(
+                cx.listener(|this, _: &file_panel::ToggleWordWrap, window, cx| {
+                    this.toggle_word_wrap(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &file_panel::SaveFileCopy, _, cx| this.save_file_copy(cx)),
             )
             .on_action(cx.listener(|this, _: &AddServer, window, cx| add_server(this, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
