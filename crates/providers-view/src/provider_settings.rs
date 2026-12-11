@@ -699,7 +699,7 @@ impl ProvidersView {
             _ => theme.muted_foreground,
         };
 
-        let google_mode = settings::google_mode(saved);
+        let google_mode = settings::google_mode(saved, provider);
         let show_via_acp = instance.via.is_some()
             && !(service == Service::Google
                 && google_mode == GoogleMode::Existing

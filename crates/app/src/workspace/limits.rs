@@ -411,6 +411,7 @@ impl Workspace {
                             .settings
                             .provider_instances
                             .get(&provider.instance_id),
+                        Some(provider),
                     ) == GoogleMode::Existing
             })
         })
@@ -438,6 +439,7 @@ impl Workspace {
                             .settings
                             .provider_instances
                             .get(&provider.instance_id),
+                        Some(provider),
                     ) == GoogleMode::Existing
             }) {
                 server.backend.recheck_sign_in(provider.instance_id.clone());

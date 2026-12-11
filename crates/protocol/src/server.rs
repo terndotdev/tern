@@ -259,6 +259,9 @@ pub struct ServerProvider {
     /// server too old to set providers up.
     #[serde(default)]
     pub setup: Option<ProviderSetup>,
+    /// The effective setup mode, when the provider reports it separately from saved settings.
+    #[serde(default)]
+    pub setup_mode: Option<String>,
     /// The runtime modes the provider can run in. `None` or empty means all.
     #[serde(default)]
     pub supported_runtime_modes: Option<Vec<String>>,

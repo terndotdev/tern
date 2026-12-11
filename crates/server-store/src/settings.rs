@@ -70,6 +70,7 @@ pub struct Settings {
     /// Upstream's secret store beside the file, which holds the credentials settings name.
     secrets_dir: PathBuf,
     defaults: Map<String, Value>,
+    local_provider_defaults: bool,
     /// The file as last read. `Err` holds why it could not be read, and
     /// then the defaults are served and writes are refused, as upstream does.
     file: Mutex<Result<Map<String, Value>, String>>,
@@ -118,6 +119,14 @@ struct FavoriteChange {
 impl Settings {
     /// Reads the file at `path`, which may not exist yet.
     pub fn open(path: impl Into<PathBuf>) -> Arc<Self> {
+        Self::open_with_local_provider_defaults(path, false)
+    }
+
+    /// Desktop-owned servers use the user's agy when a Google instance leaves its mode unset.
+    pub fn open_with_local_provider_defaults(
+        path: impl Into<PathBuf>,
+        local_provider_defaults: bool,
+    ) -> Arc<Self> {
         let path = path.into();
         let defaults = match serde_json::from_str(DEFAULTS) {
             Ok(Value::Object(defaults)) => defaults,
@@ -129,6 +138,7 @@ impl Settings {
             path,
             secrets_dir,
             defaults,
+            local_provider_defaults,
             file: Mutex::new(file),
             last: Mutex::new(Value::Null),
             changes: broadcast::channel(16).0,
@@ -137,6 +147,21 @@ impl Settings {
         settings.move_inline_secrets();
         *settings.last.lock().expect("last lock") = settings.current();
         settings
+    }
+
+    /// Applies the startup default to an effective provider entry, including built-in entries
+    /// synthesized by the registry. The saved file keeps the settings the user supplied.
+    pub fn apply_provider_defaults(&self, instance: &mut Value) {
+        if self.local_provider_defaults
+            && instance["driver"] == "antigravity"
+            && instance["config"].get("setupMode").is_none()
+        {
+            let config = &mut instance["config"];
+            if !config.is_object() {
+                *config = json!({});
+            }
+            config["setupMode"] = json!("existing");
+        }
     }
 
     /// Moves credentials the file holds inline to the secret store and writes the file without
@@ -1025,6 +1050,42 @@ mod tests {
         assert_eq!(current["favorites"], Value::Null);
         assert_eq!(current["providerInstances"], json!({}));
         assert_eq!(current, Value::Object(settings.defaults.clone()));
+    }
+
+    #[test]
+    fn only_the_desktop_server_defaults_an_omitted_google_mode_to_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let saved = json!({"providerInstances": {
+            "antigravity": {"driver": "antigravity"},
+            "custom": {"driver": "antigravity", "config": {"binaryPath": "~/bin/agy"}},
+            "managed": {"driver": "antigravity", "config": {"setupMode": "managed"}},
+            "existing": {"driver": "antigravity", "config": {"setupMode": "existing"}},
+            "invalid": {"driver": "antigravity", "config": {"setupMode": "invalid"}},
+            "codex": {"driver": "codex"}
+        }});
+        let saved_text = saved.to_string();
+        std::fs::write(&path, &saved_text).unwrap();
+
+        for local in [true, false] {
+            let settings = Settings::open_with_local_provider_defaults(&path, local);
+            assert_eq!(
+                settings.current()["providerInstances"],
+                saved["providerInstances"]
+            );
+            let mut effective = saved["providerInstances"].clone();
+            for instance in effective.as_object_mut().unwrap().values_mut() {
+                settings.apply_provider_defaults(instance);
+            }
+            let mut expected = saved["providerInstances"].clone();
+            if local {
+                for id in ["antigravity", "custom"] {
+                    expected[id]["config"]["setupMode"] = json!("existing");
+                }
+            }
+            assert_eq!(effective, expected);
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved_text);
     }
 
     #[tokio::test]

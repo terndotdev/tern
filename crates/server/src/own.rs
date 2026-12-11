@@ -149,6 +149,14 @@ impl Own {
         Self::open_with(base_dir, cwd, identity::Tools::system())
     }
 
+    /// Opens the server started by the desktop app, with its local provider defaults.
+    pub fn open_for_app(
+        base_dir: impl Into<PathBuf>,
+        cwd: impl Into<PathBuf>,
+    ) -> Result<Arc<Self>, OpenError> {
+        Self::open_with_local_devices(base_dir, cwd, identity::Tools::system(), true)
+    }
+
     /// [`open`](Self::open), with the Git and ssh that look up repository identities, so tests
     /// can give them a scratch home.
     pub fn open_with(
@@ -156,15 +164,30 @@ impl Own {
         cwd: impl Into<PathBuf>,
         tools: identity::Tools,
     ) -> Result<Arc<Self>, OpenError> {
-        Self::open_with_device_service(base_dir, cwd, tools, |settings, base, cwd| {
-            // Devices find node, adb and the Android SDK where the user's shell does.
-            tern_server_devices::DeviceService::local_with_environment(
-                settings,
-                base,
-                cwd,
-                login_shell::hydrated(),
-            )
-        })
+        Self::open_with_local_devices(base_dir, cwd, tools, false)
+    }
+
+    fn open_with_local_devices(
+        base_dir: impl Into<PathBuf>,
+        cwd: impl Into<PathBuf>,
+        tools: identity::Tools,
+        local_provider_defaults: bool,
+    ) -> Result<Arc<Self>, OpenError> {
+        Self::open_with_device_service(
+            base_dir,
+            cwd,
+            tools,
+            local_provider_defaults,
+            |settings, base, cwd| {
+                // Devices find node, adb and the Android SDK where the user's shell does.
+                tern_server_devices::DeviceService::local_with_environment(
+                    settings,
+                    base,
+                    cwd,
+                    login_shell::hydrated(),
+                )
+            },
+        )
     }
 
     /// Build own mode with a supplied device service, including its settings store.
@@ -172,6 +195,7 @@ impl Own {
         base_dir: impl Into<PathBuf>,
         cwd: impl Into<PathBuf>,
         tools: identity::Tools,
+        local_provider_defaults: bool,
         make_devices: impl FnOnce(Arc<Settings>, &Path, &Path) -> tern_server_devices::DeviceService,
     ) -> Result<Arc<Self>, OpenError> {
         let base_dir = base_dir.into();
@@ -180,7 +204,10 @@ impl Own {
         let lock = lock::acquire(&state).map_err(OpenError::Lock)?;
         let db = Arc::new(db::Database::open(&state).map_err(OpenError::Database)?);
         turns::write::forget_prompt_hints(&db);
-        let settings = Settings::open(state.join("settings.json"));
+        let settings = Settings::open_with_local_provider_defaults(
+            state.join("settings.json"),
+            local_provider_defaults,
+        );
         let access = access::Access::new(db.clone(), &state);
         let legacy = legacy::Legacy::new(db.clone());
         let reads = reads::Reads::new(db.clone(), legacy.clone());

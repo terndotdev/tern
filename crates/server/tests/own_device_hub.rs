@@ -327,6 +327,7 @@ impl Harness {
             scratch.path(),
             scratch.path(),
             tern_server::orchestration::identity::Tools::system(),
+            false,
             |settings, _, _| DeviceService::new(settings, hosts),
         )
         .unwrap();

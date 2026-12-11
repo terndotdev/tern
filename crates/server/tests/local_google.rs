@@ -1,0 +1,360 @@
+//! Google setup defaults follow the server's startup role, including for saved instances.
+
+#![cfg(unix)]
+
+mod harness;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
+use tokio::process::{Child, Command};
+
+use harness::{Socket, Streamed, call, collect, connect, replay, start_stream};
+
+const PATIENCE: Duration = Duration::from_secs(30);
+const SAVED: &str = "antigravity";
+const NEW: &str = "agy-new";
+const EXISTING: &str = "agy-existing";
+const MANAGED: &str = "agy-managed";
+const NEW_EXISTING: &str = "agy-new-existing";
+const NEW_MANAGED: &str = "agy-new-managed";
+// The managed profile's name is SHA-256 of its instance id, "antigravity".
+const SAVED_PROFILE: &str = "ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32";
+
+fn google(config: Value) -> Value {
+    json!({"driver": "antigravity", "enabled": true, "config": config})
+}
+
+struct Fixture {
+    root: PathBuf,
+    home: PathBuf,
+    state: PathBuf,
+    settings: String,
+    managed_profile: PathBuf,
+}
+
+impl Fixture {
+    fn new(root: &Path) -> Self {
+        let root = root.canonicalize().unwrap();
+        let home = root.join("home");
+        let state = root.join("server/userdata");
+        let managed_profile = state.join("providers/antigravity").join(SAVED_PROFILE);
+        for name in ["bin", "config", "cache", "data", "runtime", "state", "t3"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        let agy = root.join("bin/agy");
+        fs::write(&agy, include_str!("fixtures/fake-agy-usage.py")).unwrap();
+        fs::set_permissions(&agy, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(
+            agy.with_extension("json"),
+            r#"{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini_5h","window":"5 hours","remaining_fraction":0.875}]}]}"#,
+        )
+        .unwrap();
+        let token = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
+        fs::create_dir_all(token.parent().unwrap()).unwrap();
+        fs::write(
+            token,
+            r#"{"token":{"refresh_token":"fake"},"id_token_email":"fixture@example.invalid"}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(&managed_profile).unwrap();
+        fs::write(managed_profile.join("saved-profile"), "synthetic profile").unwrap();
+        let settings = json!({
+            "enableProviderUpdateChecks": false,
+            "providerInstances": {
+                "codex": {"driver": "codex", "enabled": false},
+                "claudeAgent": {"driver": "claudeAgent", "enabled": false},
+                SAVED: google(json!({})),
+                EXISTING: google(json!({"setupMode": "existing"})),
+                MANAGED: google(json!({"setupMode": "managed"})),
+            }
+        })
+        .to_string();
+        fs::write(state.join("settings.json"), &settings).unwrap();
+        Self {
+            root,
+            home,
+            state,
+            settings,
+            managed_profile,
+        }
+    }
+
+    async fn start(&self, local: bool) -> (Child, Socket) {
+        let path = std::env::join_paths([self.root.join("bin"), "/usr/bin".into(), "/bin".into()])
+            .unwrap();
+        fs::write(
+            self.home.join(".zshenv"),
+            "export PATH=\"$FAKE_AGY_PATH\"\n",
+        )
+        .unwrap();
+        fs::write(
+            self.home.join(".bash_profile"),
+            "export PATH=\"$FAKE_AGY_PATH\"\n",
+        )
+        .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tern-server"));
+        command
+            .args(["--listen", "127.0.0.1:0", "--exit-with-stdin", "--own"])
+            .arg(self.state.parent().unwrap())
+            .current_dir(&self.root)
+            .env_clear()
+            .env("PATH", &path)
+            .env("FAKE_AGY_PATH", path)
+            .env("HOME", &self.home)
+            .env("SHELL", harness::login_shell())
+            .env("XDG_CONFIG_HOME", self.root.join("config"))
+            .env("XDG_CACHE_HOME", self.root.join("cache"))
+            .env("XDG_DATA_HOME", self.root.join("data"))
+            .env("XDG_STATE_HOME", self.root.join("state"))
+            .env("XDG_RUNTIME_DIR", self.root.join("runtime"))
+            .env("T3CODE_HOME", self.root.join("t3"))
+            .env("TMPDIR", &self.root)
+            .env("TERN_KEYCHAIN", "off")
+            .env("TERN_NODE", "/usr/bin/false")
+            .env("RUST_LOG", "off")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if local {
+            command.args(["--app-session", "--no-dev-session"]);
+        }
+        let mut child = command.spawn().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
+        let token = if local {
+            read_prefix(&mut stdout, "tern-server session ").await
+        } else {
+            read_prefix(&mut stderr, "TERN_SERVER=")
+                .await
+                .split_once(" TERN_TOKEN=")
+                .unwrap()
+                .1
+                .to_owned()
+        };
+        let address = read_prefix(&mut stdout, "tern-server listening on http://").await;
+        let socket = tokio::time::timeout(PATIENCE, connect(&format!("ws://{address}/ws"), &token))
+            .await
+            .expect("the server accepts connections");
+        (child, socket)
+    }
+}
+
+async fn read_prefix<R: AsyncBufRead + Unpin>(
+    lines: &mut tokio::io::Lines<R>,
+    prefix: &str,
+) -> String {
+    tokio::time::timeout(PATIENCE, async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if let Some(value) = line.strip_prefix(prefix) {
+                return value.to_owned();
+            }
+        }
+        panic!("server stopped before {prefix}");
+    })
+    .await
+    .expect("the server starts in time")
+}
+
+async fn success(socket: &mut Socket, id: u64, method: &str, payload: Value) -> Value {
+    let reply = call(socket, id, method, &payload).await;
+    assert_eq!(reply["_tag"], "Success", "{method}: {reply}");
+    reply["value"].clone()
+}
+
+async fn save_provider(socket: &mut Socket, operation: &str, id: &str, instance: Value) -> Value {
+    success(socket, 3, "server.updateSettings", json!({
+        "providerInstanceMutation": {"operation": operation, "instanceId": id, "instance": instance}
+    })).await
+}
+
+async fn assert_modes(socket: &mut Socket, local: bool) {
+    let mut stream = Streamed::default();
+    start_stream(socket, 7, "subscribeServerConfig", &json!({})).await;
+    let registered = |items: &[Value]| {
+        items.iter().any(|item| {
+            let providers = match item["type"].as_str() {
+                Some("snapshot") => &item["config"]["providers"],
+                _ => &item["payload"]["providers"],
+            };
+            providers.as_array().is_some_and(|rows| {
+                [NEW, NEW_EXISTING, NEW_MANAGED]
+                    .into_iter()
+                    .all(|id| rows.iter().any(|row| row["instanceId"] == id))
+            })
+        })
+    };
+    collect(socket, 7, &mut stream, registered, PATIENCE).await;
+    assert!(
+        registered(&stream.items),
+        "new Google instance was not published"
+    );
+
+    let result = success(socket, 1, "server.refreshProviders", json!({"fresh": true})).await;
+    let providers = result["providers"].as_array().unwrap();
+    for (id, existing) in [
+        (SAVED, local),
+        (NEW, local),
+        (EXISTING, true),
+        (MANAGED, false),
+        (NEW_EXISTING, true),
+        (NEW_MANAGED, false),
+    ] {
+        let provider = providers
+            .iter()
+            .find(|row| row["instanceId"] == id)
+            .unwrap();
+        assert_eq!(provider["installed"], true, "{id}: {provider}");
+        assert_eq!(
+            provider["setup"]["canAuthenticate"], !existing,
+            "{id}: {provider}"
+        );
+        assert_eq!(
+            provider["setup"]["canInstall"], !existing,
+            "{id}: {provider}"
+        );
+        if existing {
+            assert_eq!(provider["setupMode"], "existing", "{id}: {provider}");
+            assert_eq!(provider["version"], "1.5.12", "{id}: {provider}");
+            assert_eq!(provider["auth"]["email"], "fixture@example.invalid");
+        } else {
+            assert!(provider.get("setupMode").is_none(), "{id}: {provider}");
+            assert_eq!(provider["auth"]["status"], "unknown", "{id}: {provider}");
+        }
+        // A synthetic cancellation is harmless and exercises managed install admission.
+        let cancel = call(
+            socket,
+            2,
+            "provider.install.cancel",
+            &json!({"instanceId": id, "operationId": "expired-test-operation"}),
+        )
+        .await;
+        let detail = if existing {
+            "uses the existing agy CLI"
+        } else {
+            "no longer current"
+        };
+        assert_eq!(cancel["_tag"], "Failure", "{id}: {cancel}");
+        assert!(cancel.to_string().contains(detail), "{id}: {cancel}");
+    }
+}
+
+#[tokio::test]
+async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_new_instances() {
+    for local in [true, false] {
+        let scratch = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new(scratch.path());
+        let (mut child, mut socket) = fixture.start(local).await;
+        let settings_path = fixture.state.join("settings.json");
+        assert_eq!(
+            fs::read_to_string(&settings_path).unwrap(),
+            fixture.settings
+        );
+
+        // Edit the snapshot as the desktop does, by copying the instance and changing its path.
+        let mut config = Streamed::default();
+        start_stream(&mut socket, 8, "subscribeServerConfig", &json!({})).await;
+        collect(
+            &mut socket,
+            8,
+            &mut config,
+            |items| !items.is_empty(),
+            PATIENCE,
+        )
+        .await;
+        let mut edited = config.items[0]["config"]["settings"]["providerInstances"][SAVED].clone();
+        assert_eq!(edited["driver"], "antigravity");
+        assert!(edited["config"].get("setupMode").is_none());
+        let agy = fixture.root.join("bin/agy");
+        edited["config"]["binaryPath"] = json!(agy);
+        let updated = save_provider(&mut socket, "upsert", SAVED, edited).await;
+        assert_eq!(
+            updated["providerInstances"][SAVED]["config"]["binaryPath"],
+            json!(agy)
+        );
+
+        let updated = save_provider(&mut socket, "create", NEW, google(json!({}))).await;
+        for id in [SAVED, NEW] {
+            assert!(
+                updated["providerInstances"][id]["config"]
+                    .get("setupMode")
+                    .is_none()
+            );
+        }
+        let stored: Value = serde_json::from_slice(&fs::read(settings_path).unwrap()).unwrap();
+        for id in [SAVED, NEW] {
+            assert!(
+                stored["providerInstances"][id]["config"]
+                    .get("setupMode")
+                    .is_none()
+            );
+        }
+        for (id, mode) in [(NEW_EXISTING, "existing"), (NEW_MANAGED, "managed")] {
+            let updated = save_provider(
+                &mut socket,
+                "create",
+                id,
+                google(json!({"setupMode": mode})),
+            )
+            .await;
+            assert_eq!(
+                updated["providerInstances"][id]["config"]["setupMode"],
+                mode
+            );
+        }
+        assert_modes(&mut socket, local).await;
+
+        success(
+            &mut socket,
+            4,
+            "projects.mutate",
+            json!({
+                "type": "project.create", "commandId": "p", "projectId": "p-main",
+                "title": "Google fixture", "workspaceRoot": fixture.root,
+            }),
+        )
+        .await;
+        let mut thread = replay::create_thread("t-google-mode", "default");
+        thread["modelSelection"] = json!({"instanceId": SAVED, "model": "gemini-flash"});
+        success(&mut socket, 5, "orchestration.dispatchCommand", thread).await;
+        success(
+            &mut socket,
+            6,
+            "orchestration.dispatchCommand",
+            replay::message("t-google-mode", 0),
+        )
+        .await;
+        tokio::time::timeout(
+            PATIENCE,
+            replay::settle(&fixture.state.join("statev2.sqlite"), "t-google-mode", 1),
+        )
+        .await
+        .expect("the fake turn settles");
+        let launched_profile = fs::read_to_string(fixture.root.join("bin/agy.profile")).unwrap();
+        let expected = if local {
+            fixture.home.join(".gemini")
+        } else {
+            fixture.managed_profile.clone()
+        };
+        assert_eq!(Path::new(&launched_profile), expected);
+        assert_eq!(
+            fs::read_to_string(fixture.managed_profile.join("saved-profile")).unwrap(),
+            "synthetic profile"
+        );
+        drop(socket);
+        drop(child.stdin.take());
+        assert!(
+            tokio::time::timeout(PATIENCE, child.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
+    }
+}
