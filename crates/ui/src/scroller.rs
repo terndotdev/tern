@@ -29,6 +29,7 @@ const JUMP_BUTTON_TRANSITION: Duration = Duration::from_millis(200);
 /// keep told of every change.
 pub struct ScrollerState {
     list_state: ListState,
+    space_above_rows: Pixels,
     /// A row to bring `margin` below the top once the row before it is
     /// measured, and the frames left to wait for that.
     pending: Option<(usize, Pixels, u8)>,
@@ -50,8 +51,24 @@ impl ScrollerState {
         });
         Self {
             list_state,
+            space_above_rows: px(0.),
             pending: None,
         }
+    }
+
+    /// The empty space above a conversation that fits without scrolling.
+    fn measure_space_above_rows(&self, height: Pixels) -> Pixels {
+        let top = self.list_state.logical_scroll_top();
+        if top.item_ix != 0 || top.offset_in_item != px(0.) {
+            return px(0.);
+        }
+        let last = self
+            .item_count()
+            .checked_sub(1)
+            .and_then(|last| self.item_bounds(last));
+        last.map_or(px(0.), |last| {
+            (height - (last.bottom() - self.viewport().top())).max(px(0.))
+        })
     }
 
     pub fn item_count(&self) -> usize {
@@ -339,9 +356,13 @@ impl RenderOnce for Scroller {
         if self.state.update(cx, |state, _| state.settle()) {
             window.request_animation_frame();
         }
-        let (list_state, scrolled_up) = {
+        let (list_state, space_above_rows, scrolled_up) = {
             let state = self.state.read(cx);
-            (state.list_state.clone(), state.is_scrolled_up())
+            (
+                state.list_state.clone(),
+                state.space_above_rows,
+                state.is_scrolled_up(),
+            )
         };
         let jump_visibility = transition(
             (id.clone(), "jump-button-visibility"),
@@ -373,7 +394,22 @@ impl RenderOnce for Scroller {
         .size_full()
         .min_h_0();
         let tokens = cx.theme().semantic_tokens();
+        let view = window.current_view();
+        let state = self.state.clone();
         div()
+            .on_children_prepainted(move |children, _, cx| {
+                let Some(viewport) = children.first() else {
+                    return;
+                };
+                // Use the row heights after layout at the actual message width.
+                state.update(cx, |state, cx| {
+                    let space = state.measure_space_above_rows(viewport.size.height);
+                    if state.space_above_rows != space {
+                        state.space_above_rows = space;
+                        crate::redraw::after_frame(view, cx);
+                    }
+                });
+            })
             .id(id.clone())
             .relative()
             .size_full()
@@ -386,6 +422,7 @@ impl RenderOnce for Scroller {
                     .size_full()
                     .min_h_0()
                     .min_w_0()
+                    .pt(space_above_rows)
                     .child(list),
             )
             .when(jump_visibility > 0., |this| {
@@ -532,8 +569,37 @@ mod tests {
         open(8, cx);
         assert_eq!(reading(&rows, cx), Some(7));
         assert!(scroller.read_with(cx, |state, _| state.is_following_tail()));
-        // A short one shows whole, so the reader is at its end.
+        // A short thread ends at the bottom of the viewport.
         open(2, cx);
         assert_eq!(reading(&rows, cx), Some(1));
+        let last_bottom = |cx: &mut VisualTestContext| {
+            scroller.read_with(cx, |state, _| {
+                state.item_bounds(state.item_count() - 1).unwrap().bottom()
+            })
+        };
+        assert_eq!(last_bottom(cx), px(400.));
+
+        cx.simulate_resize(size(px(600.), px(150.)));
+        cx.run_until_parked();
+        assert_eq!(last_bottom(cx), px(150.));
+        assert_eq!(
+            scroller.read_with(cx, |state, _| state.viewport().top()),
+            px(0.)
+        );
+
+        cx.simulate_resize(size(px(600.), px(400.)));
+        cx.run_until_parked();
+        open(1, cx);
+        assert_eq!(last_bottom(cx), px(400.));
+
+        open(50, cx);
+        assert_eq!(reading(&rows, cx), Some(49));
+        scroller.update(cx, |state, cx| state.scroll_to_item(0, cx));
+        cx.run_until_parked();
+        assert_eq!(reading(&rows, cx), Some(0));
+        assert_eq!(
+            scroller.read_with(cx, |state, _| state.viewport().top()),
+            px(0.)
+        );
     }
 }
