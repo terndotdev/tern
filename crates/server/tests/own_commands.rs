@@ -3,6 +3,11 @@
 //! and a command sent as a steer to a running turn, which queues and is then promoted, compared
 //! table by table once the threads settled.
 //!
+//! The running turn is the holding Replay agent's (`fixtures/hold-replay-agent.mjs`), held at its
+//! plan until a Stop after the promote ends it, and the queue is then resumed: the Replay agent's
+//! next frame comes 250 ms after the plan, and whether the steer landed before or after it
+//! changed the order of the stored events.
+//!
 //! ```sh
 //! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> \
 //! TERN_HARNESS_DIR=<scratch dir> T3CODE_PROVIDER_COMMIT_BATCHING=false \
@@ -159,7 +164,14 @@ async fn script(address: &str, db: &Path) -> Vec<Value> {
         )
         .await,
     );
-    replies.push(send(&mut socket, "message t-queue", message("t-queue", 0)).await);
+    replies.push(
+        send(
+            &mut socket,
+            "message t-queue",
+            held(message("t-queue", 0), HOLD_AFTER_PLAN),
+        )
+        .await,
+    );
     let mut queued = message("t-queue", 1);
     queued["dispatchMode"] = json!({ "type": "queue_after_active" });
     queued.as_object_mut().unwrap().remove("deliveryIntent");
@@ -176,6 +188,15 @@ async fn script(address: &str, db: &Path) -> Vec<Value> {
         "targetRunId": "run:thread:t-queue:ordinal:1",
     });
     replies.push(send(&mut socket, "promote t-queue", promote).await);
+    // A promoted command still only queues, so Stop ends the held turn and resuming the queue
+    // runs the command first.
+    let stop =
+        json!({ "type": "thread.stop", "commandId": "s-t-queue-stop", "threadId": "t-queue" });
+    replies.push(send(&mut socket, "stop t-queue", stop).await);
+    quiet(db).await;
+    let resume =
+        json!({ "type": "queue.resume", "commandId": "s-t-queue-resume", "threadId": "t-queue" });
+    replies.push(send(&mut socket, "resume t-queue", resume).await);
     quiet(db).await;
     replies
 }
@@ -206,7 +227,7 @@ async fn differential() {
     std::fs::create_dir_all(root.join("main")).unwrap();
     let userdata = scratch.join("upstream/userdata");
     std::fs::create_dir_all(&userdata).unwrap();
-    let mut settings = settings(&node, &checkout);
+    let mut settings = holding_settings(&node, &checkout);
     settings["responseStreamingMode"] = json!("turn");
     std::fs::write(userdata.join("settings.json"), settings.to_string()).unwrap();
     let upstream = start_upstream(&checkout, &node, &scratch);
