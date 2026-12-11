@@ -52,7 +52,6 @@ mod wakes;
 mod watchdog;
 
 pub(crate) use prompt::image_mime_type_from_bytes;
-pub(crate) use reads::blocking_in_place;
 
 #[cfg(test)]
 mod tests;

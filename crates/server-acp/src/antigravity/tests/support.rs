@@ -15,12 +15,16 @@ use crate::rpc::AcpError;
 fn serves_t3_code_from_the_release_that_opened_model_access() {
     // The model manifest accepts the same `v` and `agy_acp_server_` prefixes.
     for (version, serves) in [
-        ("1.5.0", false),
-        ("v1.5.0", false),
-        ("agy_acp_server_1.5.0", false),
-        ("1.5.1", true),
-        ("agy_acp_server_1.5.12", true),
-        ("custom", true),
+        ("1.5.0", Some(false)),
+        ("v1.5.0", Some(false)),
+        ("agy_acp_server_1.5.0", Some(false)),
+        ("1.5.1", Some(true)),
+        ("agy_acp_server_1.5.12", Some(true)),
+        (" v1.5.12-beta+build ", Some(true)),
+        ("1.5.12 (packaged)", Some(true)),
+        ("custom", None),
+        ("1.5.12custom", None),
+        ("", None),
     ] {
         assert_eq!(antigravity_serves_t3_code(version), serves, "{version}");
     }
@@ -207,6 +211,18 @@ fn runs_only_server_qualified_t3_mcp_calls_unasked() {
                 ..base.clone()
             };
             assert_eq!(disposition(&on_request), AcpPermissionDisposition::Ask);
+            for explicit in [json!("untrusted"), json!("always"), json!(null), json!(9)] {
+                let policy = AcpRuntimePolicy {
+                    approval_policy: Some(explicit),
+                    ..base.clone()
+                };
+                assert_eq!(disposition(&policy), AcpPermissionDisposition::Ask);
+            }
+            let never = AcpRuntimePolicy {
+                approval_policy: Some(json!("never")),
+                ..base.clone()
+            };
+            assert_eq!(disposition(&never), AcpPermissionDisposition::Allow);
             let read_only = AcpRuntimePolicy {
                 sandbox_policy: Some(json!({ "type": "readOnly" })),
                 ..base.clone()

@@ -29,10 +29,9 @@ use super::native::launches::{
 };
 use super::native::{AppDataDir, activity, child_work, turn_outcome};
 use super::{
-    ANTIGRAVITY_DEFAULT_MODEL, AntigravityModelSelection, AntigravityReadRepair, AntigravitySignIn,
-    AntigravitySubagentCall, AntigravityUpdateStepsPlans, DiskAttachments,
-    antigravity_appends_system_prompt, antigravity_approval_options,
-    antigravity_command_outlives_prompt, antigravity_model_selection,
+    ANTIGRAVITY_DEFAULT_MODEL, AntigravityReadRepair, AntigravitySignIn, AntigravitySubagentCall,
+    AntigravityUpdateStepsPlans, DiskAttachments, antigravity_appends_system_prompt,
+    antigravity_approval_options, antigravity_command_outlives_prompt, antigravity_model_selection,
     antigravity_permission_disposition, antigravity_permission_mode,
     antigravity_runtime_mode_for_session_mode, antigravity_runtime_options,
     antigravity_session_meta, antigravity_session_mode, antigravity_steers_with_prompt,
@@ -54,7 +53,6 @@ use crate::elicitation::ElicitationQuestionForm;
 use crate::model::{AcpParsedSessionEvent, AcpToolCallState, AcpToolCallStatus};
 use crate::policy::{AcpPermissionDisposition, AcpRuntimePolicy};
 use crate::rpc::AcpError;
-use crate::runtime::config::{ConfigValue, WriteOptions};
 use crate::runtime::{
     AcpRuntime, CancelBehavior, Options, ResumeMethod, RuntimeEvent, StartResult,
 };
@@ -441,9 +439,7 @@ impl Flavor for Antigravity {
         tool_call: AcpToolCallState,
         files: ToolCallFiles<'_>,
     ) -> AcpToolCallState {
-        normalize_antigravity_tool_call_with(tool_call, &|path| {
-            files.read(path, read_antigravity_pre_edit_file)
-        })
+        normalize_antigravity_tool_call_with(tool_call, &|path| files.read(path))
     }
 
     fn tool_call_files(&self, notification: &Value) -> Vec<String> {
@@ -708,30 +704,9 @@ impl Flavor for Antigravity {
             let model = selection["model"]
                 .as_str()
                 .filter(|model| *model != ANTIGRAVITY_DEFAULT_MODEL);
-            match antigravity_model_selection(
-                &runtime.config_options(),
-                model,
-                default_model.as_deref(),
-            )? {
-                AntigravityModelSelection::Keep(current) => Ok(current),
-                AntigravityModelSelection::SetModel(model) => {
-                    runtime.set_model(&model).await?;
-                    Ok(Some(model))
-                }
-                AntigravityModelSelection::SetLegacy { value, family } => {
-                    runtime
-                        .set_config_option(
-                            "model",
-                            ConfigValue::Text(value),
-                            WriteOptions {
-                                allow_unlisted_value: true,
-                                ..WriteOptions::default()
-                            },
-                        )
-                        .await?;
-                    Ok(Some(family))
-                }
-            }
+            antigravity_model_selection(&runtime.config_options(), model, default_model.as_deref())?
+                .apply(&runtime)
+                .await
         })
     }
 

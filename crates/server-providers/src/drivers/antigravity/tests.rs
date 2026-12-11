@@ -215,6 +215,35 @@ fn model_slugs(snapshot: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn existing_mode_distinguishes_old_unknown_and_absent_version_reports() {
+    for (output, rejection) in [
+        ("v1.5.0", Some("only serves allowlisted editors")),
+        ("agy_acp_server_1.5.12 (fixture)", None),
+        (
+            "unrecognized",
+            Some("Could not verify the Antigravity version"),
+        ),
+        ("", None),
+    ] {
+        let fixture = Fixture::new();
+        let script = FAKE_AGY.replace("\"1.5.12 (fake)\"", &json!(output).to_string());
+        write_executable(&fixture.agy(), &script);
+        let instance = fixture.instance(json!({ "setupMode": "existing" })).await;
+        let snapshot = instance.snapshot().clone();
+        let checked = snapshot.refresh().await;
+        if let Some(rejection) = rejection {
+            assert!(checked["message"].as_str().unwrap().contains(rejection));
+        } else {
+            assert_eq!(checked["auth"]["status"], "unauthenticated");
+            assert_eq!(checked["message"], LOCAL_SIGN_IN);
+        }
+        assert_eq!(fixture.count("acp:authenticate"), 0);
+        instance.close();
+        snapshot.close();
+    }
+}
+
+#[tokio::test]
 async fn an_instance_without_settings_runs_the_users_agy_and_lists_its_models_and_limits() {
     let fixture = Fixture::new();
     let token = fixture

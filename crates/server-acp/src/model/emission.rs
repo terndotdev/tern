@@ -33,8 +33,9 @@ pub struct AcpToolCallEmitDecision {
     pub skipped_since_emit: usize,
 }
 
-fn tool_call_output_unchanged(previous: &AcpToolCallState, next: &AcpToolCallState) -> bool {
-    previous.same_content(next) && previous.same_raw_output(next)
+fn tool_call_output_changed(previous: &AcpToolCallState, next: &AcpToolCallState) -> bool {
+    previous.data.get("content") != next.data.get("content")
+        || previous.data.get("rawOutput") != next.data.get("rawOutput")
 }
 
 /// How far a tool call's output has come (`toolCallProgressLength`): the longest of its detail,
@@ -67,42 +68,19 @@ pub fn tool_call_progress_length(state: &AcpToolCallState) -> usize {
         .max(raw_output_chars)
 }
 
-fn tool_call_content_texts(state: &AcpToolCallState) -> String {
-    let Some(Value::Array(content)) = state.data.get("content") else {
-        return String::new();
-    };
-    content
-        .iter()
-        .map(|entry| {
-            if entry.is_object() {
-                tool_call_content_text(entry).unwrap_or("")
-            } else {
-                ""
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\u{0}")
-}
-
-/// `JSON.stringify(value)`: `None` for `undefined`.
-fn stringify(value: Option<&Value>) -> Option<String> {
-    value.map(Value::to_string)
-}
-
 fn tool_call_locations_changed(previous: &AcpToolCallState, next: &AcpToolCallState) -> bool {
-    stringify(previous.data.get("locations")) != stringify(next.data.get("locations"))
+    previous.data.get("locations") != next.data.get("locations")
 }
 
 /// Whether anything a card shows of the output changed (`toolCallVisibleOutputChanged`): the
-/// detail, the locations, the content text or the raw output.
+/// detail, the locations, or its normalized content and raw output.
 pub fn tool_call_visible_output_changed(
     previous: &AcpToolCallState,
     next: &AcpToolCallState,
 ) -> bool {
     previous.detail != next.detail
         || tool_call_locations_changed(previous, next)
-        || tool_call_content_texts(previous) != tool_call_content_texts(next)
-        || stringify(previous.data.get("rawOutput")) != stringify(next.data.get("rawOutput"))
+        || tool_call_output_changed(previous, next)
 }
 
 /// Whether to send a tool call update on (`decideToolCallUpdateEmission`): always when the call
@@ -133,7 +111,7 @@ pub fn decide_tool_call_update_emission(
     {
         return emit;
     }
-    if previous.detail == next.detail && tool_call_output_unchanged(previous, next) {
+    if previous.detail == next.detail && !tool_call_output_changed(previous, next) {
         return AcpToolCallEmitDecision {
             emit: false,
             skipped_since_emit,

@@ -276,7 +276,7 @@ fn names_same_paths(sent: &Value, kept: &[Value]) -> bool {
 /// `withSentRawInputPaths`: the bounded raw input with each path the agent sent put back, or
 /// blanked when it is too long.
 fn with_sent_raw_input_paths(sent: &Value, bounded: Option<Value>) -> Option<Value> {
-    if !is_object(Some(sent)) || !is_object(bounded.as_ref()) {
+    if !sent.is_object() || !bounded.as_ref().is_some_and(Value::is_object) {
         return bounded;
     }
     let bounded = bounded?;
@@ -343,10 +343,10 @@ pub fn normalize_antigravity_session_update(notification: Value) -> Value {
             sanitize_antigravity_tool_payload(raw_output),
         );
     }
-    if let Some(content) = sent.get("content") {
+    if let Some(content) = sent.get("content").and_then(Value::as_array) {
         let mut budget = Budget::content();
         let mut kept_content = Vec::new();
-        for entry in content.as_array().map_or(&[][..], Vec::as_slice) {
+        for entry in content {
             let kept: Vec<Value> = sanitize_tool_value(entry, &mut budget, 0, None)
                 .and_then(|sanitized| decode_tool_call_content(&sanitized))
                 .into_iter()
@@ -358,6 +358,12 @@ pub fn normalize_antigravity_session_update(notification: Value) -> Value {
             if !same {
                 kept_content.push(unread_tool_content());
             }
+        }
+        if budget.exhausted_text {
+            kept_content.push(json!({
+                "type": "content",
+                "content": { "type": "text", "text": "[Additional tool output truncated]" },
+            }));
         }
         update.insert("content".to_owned(), Value::Array(kept_content));
     }

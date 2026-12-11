@@ -239,6 +239,60 @@ async fn the_agents_error_fails_the_turn_with_its_message() {
     assert_eq!(terminal["status"], "failed");
     assert_eq!(terminal["failure"]["code"], "-32000");
     assert_eq!(terminal["failure"]["message"], "Model overloaded");
+    assert_eq!(terminal["failure"].get("retryable"), Some(&Value::Null));
+}
+
+#[tokio::test]
+async fn complete_updates_replace_streamed_text_in_the_projected_turn() {
+    let mut harness = plain("full-access").await;
+    let (prompt, _) = start(&mut harness, "hi", "full-access").await;
+    for (kind, id, text) in [
+        ("agent_thought", "reason", "Final reason"),
+        ("agent_message", "answer", "Final reply"),
+    ] {
+        harness
+            .agent
+            .update(
+                "s1",
+                json!({
+                    "sessionUpdate": format!("{kind}_chunk"), "messageId": id,
+                    "content": { "type": "text", "text": "Partial" }
+                }),
+            )
+            .await;
+        harness
+            .agent
+            .update(
+                "s1",
+                json!({
+                    "sessionUpdate": kind, "messageId": id,
+                    "content": [{ "type": "text", "text": text }]
+                }),
+            )
+            .await;
+    }
+    harness
+        .agent
+        .answer(&prompt, json!({ "stopReason": "end_turn" }))
+        .await;
+    let mut completed = Vec::new();
+    while let Some(SessionEvent::Event { event, .. }) = harness.events.recv().await {
+        if event["type"] == "turn.terminal" {
+            assert_eq!(event["status"], "completed");
+            break;
+        }
+        if event["type"] == "turn_item.updated" {
+            let item = &event["turnItem"];
+            if matches!(
+                item["type"].as_str(),
+                Some("reasoning" | "assistant_message")
+            ) && item["status"] == "completed"
+            {
+                completed.push(item["text"].clone());
+            }
+        }
+    }
+    assert_eq!(completed, [json!("Final reason"), json!("Final reply")]);
 }
 
 #[tokio::test]

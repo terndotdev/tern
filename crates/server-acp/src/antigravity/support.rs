@@ -9,12 +9,13 @@ use regex::Regex;
 use serde_json::{Value, json};
 use tern_server_provider::t3_mcp_tools::is_t3_mcp_tool;
 
-use crate::model::AcpSessionModeState;
 use crate::model::js::js_trim;
+use crate::model::{AcpSessionModeState, find_model_config_option};
 use crate::policy::{
     AcpPermissionDisposition, AcpRuntimePolicy, acp_permission_disposition, unknown_record,
 };
 use crate::rpc::AcpError;
+use crate::runtime::{AcpRuntime, config::WriteOptions};
 
 /// `ANTIGRAVITY_DEFAULT_MODEL`: the selection that leaves the model to the agent.
 pub const ANTIGRAVITY_DEFAULT_MODEL: &str = "antigravity-default";
@@ -29,7 +30,8 @@ pub const OPEN_MODEL_ACCESS_RELEASE: [f64; 3] = [1.0, 5.0, 1.0];
 const PROMPT_STEERING_RELEASE: [f64; 3] = [1.0, 5.0, 0.0];
 
 static VERSION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:v|agy_acp_server_)?([0-9]+)\.([0-9]+)\.([0-9]+)").expect("valid regex")
+    Regex::new(r"^(?:v|agy_acp_server_)?([0-9]+)\.([0-9]+)\.([0-9]+)(?:$|[+\-\s_(])")
+        .expect("valid regex")
 });
 
 /// `parseAntigravityVersion`. Parts are JavaScript numbers, so a long one rounds as upstream's
@@ -37,7 +39,8 @@ static VERSION: LazyLock<Regex> = LazyLock::new(|| {
 fn parse_version(version: Option<&str>) -> Option<[f64; 3]> {
     let captures = VERSION.captures(js_trim(version.unwrap_or("")))?;
     let part = |index: usize| captures[index].parse::<f64>().unwrap_or(f64::INFINITY);
-    Some([part(1), part(2), part(3)])
+    let parts = [part(1), part(2), part(3)];
+    parts.iter().all(|part| part.is_finite()).then_some(parts)
 }
 
 fn at_least(version: [f64; 3], release: [f64; 3]) -> bool {
@@ -56,10 +59,10 @@ pub fn antigravity_steers_with_prompt(initialize: &Value) -> bool {
         .is_some_and(|version| at_least(version, PROMPT_STEERING_RELEASE))
 }
 
-/// `antigravityServesT3Code`: whether a runtime that reported its version serves tern, not only
-/// allowlisted editors. A version it cannot read is taken to.
-pub fn antigravity_serves_t3_code(version: &str) -> bool {
-    parse_version(Some(version)).is_none_or(|version| at_least(version, OPEN_MODEL_ACCESS_RELEASE))
+/// Whether the reported version opened model access to all clients. An unrecognized report
+/// gives no evidence either way.
+pub fn antigravity_serves_t3_code(version: &str) -> Option<bool> {
+    parse_version(Some(version)).map(|version| at_least(version, OPEN_MODEL_ACCESS_RELEASE))
 }
 
 /// `antigravityAppendsSystemPrompt`: whether the agent takes text appended to its system prompt.
@@ -258,12 +261,13 @@ pub fn antigravity_permission_disposition(
     }
 }
 
-/// The session's `model` select option.
+/// The live model option, with legacy agy's uncategorized `model` option as a fallback.
 fn model_config(config_options: &[Value]) -> Option<&Value> {
-    config_options
-        .iter()
-        .find(|option| option["id"] == "model")
-        .filter(|option| option["type"] == "select")
+    find_model_config_option(Some(config_options)).or_else(|| {
+        config_options
+            .iter()
+            .find(|option| option["id"] == "model" && option["type"] == "select")
+    })
 }
 
 /// `antigravityModelOptions`: the model choices, flattened out of their groups.
@@ -319,12 +323,34 @@ pub enum AntigravityModelSelection {
     Keep(Option<String>),
     /// `setModel` with the model.
     SetModel(String),
-    /// `setConfigOption("model", value, { allowUnlistedValue: true })` with a model id saved on
-    /// runtime 1.3, which then runs as `family`.
+    /// A model id saved on runtime 1.3, sent to the live model option as an unlisted value.
     SetLegacy { value: String, family: String },
 }
 
 impl AntigravityModelSelection {
+    /// Apply the selection to the live session and return the model it runs.
+    pub async fn apply(self, runtime: &AcpRuntime) -> Result<Option<String>, AcpError> {
+        match self {
+            Self::Keep(model) => Ok(model),
+            Self::SetModel(model) => {
+                runtime.set_model(&model).await?;
+                Ok(Some(model))
+            }
+            Self::SetLegacy { value, family } => {
+                runtime
+                    .set_model_with_options(
+                        &value,
+                        WriteOptions {
+                            allow_unlisted_value: true,
+                            ..WriteOptions::default()
+                        },
+                    )
+                    .await?;
+                Ok(Some(family))
+            }
+        }
+    }
+
     /// The model the session runs once it is applied.
     pub fn model(&self) -> Option<&str> {
         match self {

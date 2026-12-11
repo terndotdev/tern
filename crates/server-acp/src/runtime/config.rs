@@ -43,10 +43,47 @@ impl AcpRuntime {
         value: ConfigValue,
         options: WriteOptions,
     ) -> Result<Value, AcpError> {
-        self.validate_config_option_value(config_id, &value, options.allow_unlisted_value)?;
-        let started = self.started()?;
+        self.write_config_option(Some(config_id), value, options)
+            .await
+    }
+
+    async fn write_config_option(
+        &self,
+        config_id: Option<&str>,
+        value: ConfigValue,
+        options: WriteOptions,
+    ) -> Result<Value, AcpError> {
         let inner = self.inner();
-        let config_options = inner.config_options.borrow().clone();
+        inner.ensure_connected()?;
+        let (started, config_options, updates_before) = {
+            let state = inner.lock();
+            let started = state
+                .started
+                .clone()
+                .ok_or_else(|| AcpError::transport("ACP session runtime has not been started"))?;
+            (
+                started,
+                inner.config_options.borrow().clone(),
+                state.config_option_updates,
+            )
+        };
+        let config_id = config_id.unwrap_or_else(|| {
+            model::find_model_config_option(Some(&config_options))
+                .or_else(|| {
+                    model::find_session_config_option(Some(&config_options), "model")
+                        .filter(|option| option["type"] == "select")
+                })
+                .and_then(|option| option["id"].as_str())
+                .map(js_trim)
+                .or(started.model_config_id.as_deref())
+                .unwrap_or("model")
+        });
+        self.validate_config_option_value(
+            &config_options,
+            config_id,
+            &value,
+            options.allow_unlisted_value,
+        )?;
         if let Some(existing) = model::find_session_config_option(Some(&config_options), config_id)
             && !options.resend_current_value
             && current_value_matches(existing, &value)
@@ -66,7 +103,6 @@ impl AcpRuntime {
                 "value": value,
             }),
         };
-        let updates_before = inner.lock().config_option_updates;
         let response = inner
             .session_write("session/set_config_option", payload)
             .await?;
@@ -94,12 +130,12 @@ impl AcpRuntime {
     /// `validateConfigOptionValue`.
     fn validate_config_option_value(
         &self,
+        config_options: &[Value],
         config_id: &str,
         value: &ConfigValue,
         allow_unlisted_value: bool,
     ) -> Result<(), AcpError> {
-        let config_options = self.inner().config_options.borrow().clone();
-        let Some(option) = model::find_session_config_option(Some(&config_options), config_id)
+        let Some(option) = model::find_session_config_option(Some(config_options), config_id)
         else {
             return Ok(());
         };
@@ -130,7 +166,7 @@ impl AcpRuntime {
         if allow_unlisted_value || allowed.iter().any(|allowed| allowed == text) {
             return Ok(());
         }
-        let is_model_option = model::find_model_config_option(Some(&config_options))
+        let is_model_option = model::find_model_config_option(Some(config_options))
             .is_some_and(|model_option| model_option["id"] == option["id"]);
         if is_model_option && self.inner().options.custom_models.contains(text) {
             return Ok(());
@@ -213,20 +249,20 @@ impl AcpRuntime {
             .await
     }
 
-    /// `setModel`: the model option, `model` when the session names none.
+    /// `setModel`: the live model option, falling back to setup or the legacy `model` id.
     pub async fn set_model(&self, model: &str) -> Result<(), AcpError> {
-        let started = self.started()?;
-        // The id comes from the session's setup, not the live options, as in upstream's
-        // `setModel`, on purpose: the runtime matches the bridge until the 18k switch. Revisit
-        // after it.
-        let config_id = started.model_config_id.as_deref().unwrap_or("model");
-        self.set_config_option(
-            config_id,
-            ConfigValue::Text(model.to_owned()),
-            WriteOptions::default(),
-        )
-        .await
-        .map(drop)
+        self.set_model_with_options(model, WriteOptions::default())
+            .await
+    }
+
+    pub(crate) async fn set_model_with_options(
+        &self,
+        model: &str,
+        options: WriteOptions,
+    ) -> Result<(), AcpError> {
+        self.write_config_option(None, ConfigValue::Text(model.to_owned()), options)
+            .await
+            .map(drop)
     }
 }
 

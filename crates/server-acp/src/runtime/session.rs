@@ -22,6 +22,31 @@ pub(crate) struct LateLoad {
     pub(crate) generation: u64,
 }
 
+/// Metadata can arrive before the response names the new root.
+pub(crate) struct PendingAdoption {
+    /// A resume names its target. A fork can only identify its target from the response.
+    pub(crate) target: Option<String>,
+    pub(crate) metadata: Vec<Value>,
+}
+
+struct Adoption<'a>(&'a super::Inner);
+
+impl<'a> Adoption<'a> {
+    fn begin(inner: &'a super::Inner, target: Option<&str>) -> Self {
+        inner.lock().adoption = Some(PendingAdoption {
+            target: target.map(str::to_owned),
+            metadata: Vec::new(),
+        });
+        Self(inner)
+    }
+}
+
+impl Drop for Adoption<'_> {
+    fn drop(&mut self) {
+        self.0.lock().adoption = None;
+    }
+}
+
 impl AcpRuntime {
     /// `loadSession`: `session/load` of another session, adopted as the root.
     pub async fn load_session(
@@ -29,7 +54,9 @@ impl AcpRuntime {
         session_id: &str,
         activation: Option<&Activation>,
     ) -> Result<StartResult, AcpError> {
-        let started = self.start().await?;
+        self.start().await?;
+        let _activation = self.inner().session_activation.lock().await;
+        let started = self.started()?;
         let payload = activation_payload(
             self.inner(),
             session_id,
@@ -48,7 +75,10 @@ impl AcpRuntime {
         session_id: &str,
         activation: Option<&Activation>,
     ) -> Result<StartResult, AcpError> {
-        let started = self.start().await?;
+        self.start().await?;
+        let inner = self.inner();
+        let _activation = inner.session_activation.lock().await;
+        let started = self.started()?;
         self.cancel_late_load();
         let payload = activation_payload(
             self.inner(),
@@ -56,10 +86,8 @@ impl AcpRuntime {
             &started.initialize_result,
             activation,
         );
-        // Metadata the agent sends for the new root before this answer is dropped, as in
-        // upstream's `resumeSession` and `forkSession`, on purpose: the runtime matches the bridge
-        // until the 18k switch. Revisit after it.
-        let response = self.inner().call("session/resume", payload, None).await?;
+        let _pending = Adoption::begin(inner, Some(session_id));
+        let response = inner.call("session/resume", payload, None).await?;
         self.adopt_session(session_id, response)
     }
 
@@ -70,7 +98,10 @@ impl AcpRuntime {
         activation: Option<&Activation>,
         meta: Option<Value>,
     ) -> Result<StartResult, AcpError> {
-        let started = self.start().await?;
+        self.start().await?;
+        let inner = self.inner();
+        let _activation = inner.session_activation.lock().await;
+        let started = self.started()?;
         self.cancel_late_load();
         let mut payload = activation_payload(
             self.inner(),
@@ -81,11 +112,12 @@ impl AcpRuntime {
         if let Some(meta) = meta {
             payload["_meta"] = meta;
         }
-        // Unbuffered as in `resume_session`, on purpose until the 18k switch.
-        let response = self.inner().call("session/fork", payload, None).await?;
+        let _pending = Adoption::begin(inner, None);
+        let response = inner.call("session/fork", payload, None).await?;
         let fork_id = response["sessionId"]
             .as_str()
-            .unwrap_or_default()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| AcpError::call("session/fork", "ACP fork returned no session ID"))?
             .to_owned();
         self.adopt_session(&fork_id, response)
     }
@@ -101,15 +133,20 @@ impl AcpRuntime {
 
     /// `adoptSession`: another session's setup becomes the root's.
     fn adopt_session(&self, session_id: &str, setup: Value) -> Result<StartResult, AcpError> {
-        let current = self.started()?;
         let inner = self.inner();
+        inner.ensure_connected()?;
+        let mut state = inner.lock();
+        let current = state
+            .started
+            .as_ref()
+            .ok_or_else(|| AcpError::transport("ACP session runtime has not been started"))?;
+        let initialize_result = current.initialize_result.clone();
         let synthetic_replay_idle = setup["_meta"]["t3SessionLoadReady"] == "replay_idle";
         let model_config_id = model::extract_model_config_id(&setup).or_else(|| {
             synthetic_replay_idle
                 .then(|| current.model_config_id.clone())
                 .flatten()
         });
-        let mut state = inner.lock();
         match model::parse_session_mode_state(&setup) {
             Some(modes) => state.mode_state = Some(modes),
             None if !synthetic_replay_idle => state.mode_state = None,
@@ -123,15 +160,22 @@ impl AcpRuntime {
         }
         let next = StartResult {
             session_id: session_id.to_owned(),
-            initialize_result: current.initialize_result,
+            initialize_result,
             session_setup_result: setup,
             model_config_id,
         };
         state.tool_calls.clear();
-        // Segment indices start over, as in upstream's `adoptSession`, on purpose: the runtime
-        // matches the bridge until the 18k switch. Revisit after it.
-        state.assistant_segment.reset();
+        updates::close_assistant_segment(&mut state, &inner.events);
         state.started = Some(next.clone());
+        // A write sent to the old root cannot change this root's configuration.
+        state.config_option_updates += 1;
+        if let Some(pending) = state.adoption.take() {
+            for notification in pending.metadata {
+                if notification["sessionId"].as_str() == Some(session_id) {
+                    updates::process(inner, &mut state, &notification);
+                }
+            }
+        }
         Ok(next)
     }
 
@@ -235,7 +279,6 @@ pub(crate) async fn run_load_with_replay_idle(
     initialize_result: &Value,
 ) -> Result<Value, AcpError> {
     let inner = runtime.inner().clone();
-    let _permit = inner.session_load.lock().await;
     *inner.load_gate() = Some(model::SessionLoadGate {
         active: true,
         session_id: payload["sessionId"].as_str().unwrap_or_default().to_owned(),

@@ -56,4 +56,4 @@ pub use session_update::{
 pub use terminal::{
     AcpAgentTerminalState, MAX_AGENT_TERMINAL_OUTPUT_CHARS, apply_acp_agent_terminal_update,
 };
-pub use tool_call::{AcpToolCallState, AcpToolCallStatus, OutputIdentity, merge_tool_call_state};
+pub use tool_call::{AcpToolCallState, AcpToolCallStatus, merge_tool_call_state};

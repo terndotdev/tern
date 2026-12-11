@@ -5,7 +5,7 @@
 use serde_json::{Map, Value};
 
 use super::config::parse_session_mode_state_parts;
-use super::content::acp_content_block_display_text;
+use super::content::{acp_content_block_display_text, joined_display_text};
 use super::js::{bounded_trimmed, js_prefix, js_trim, str_field};
 use super::tool_call::{AcpToolCallState, AcpToolCallStatus, ToolCallInput, make_tool_call_state};
 
@@ -116,8 +116,21 @@ pub enum AcpParsedSessionEvent {
         text: String,
         raw_payload: Value,
     },
+    /// The complete assistant text replaces any deltas for this item.
+    ContentCompleted {
+        item_id: Option<String>,
+        message_id: Option<String>,
+        text: String,
+        raw_payload: Value,
+    },
     /// Reasoning text arrived.
     ThoughtDelta { text: String, raw_payload: Value },
+    /// The complete reasoning text replaces the streamed text for this message.
+    ThoughtCompleted {
+        message_id: Option<String>,
+        text: String,
+        raw_payload: Value,
+    },
     /// Context usage changed: a `ThreadTokenUsageSnapshot` with `usedTokens`, and `maxTokens` and
     /// `cost` when known.
     UsageUpdated {
@@ -422,9 +435,28 @@ pub fn parse_session_update_event(params: &Value) -> ParsedSessionUpdate {
                 });
             }
         }
-        // Complete `agent_message` and `agent_thought` updates give no events, as in upstream's
-        // `parseSessionUpdateEvent`, on purpose: the Rust adapter matches the bridge until the
-        // 18k switch. Revisit after it.
+        kind @ ("agent_message" | "agent_thought") => {
+            if let Some(content) = update["content"].as_array() {
+                let text = joined_display_text(content);
+                let message_id = str_field(Some(update), "messageId")
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+                events.push(if kind == "agent_message" {
+                    AcpParsedSessionEvent::ContentCompleted {
+                        item_id: None,
+                        message_id,
+                        text,
+                        raw_payload: raw_payload(),
+                    }
+                } else {
+                    AcpParsedSessionEvent::ThoughtCompleted {
+                        message_id,
+                        text,
+                        raw_payload: raw_payload(),
+                    }
+                });
+            }
+        }
         "agent_message_chunk" => {
             let text = update
                 .get("content")

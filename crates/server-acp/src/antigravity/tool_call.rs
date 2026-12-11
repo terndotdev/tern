@@ -16,7 +16,7 @@ use super::text::{
     bound_command_text,
 };
 use crate::model::js::{js_trim, utf16_len};
-use crate::model::{AcpToolCallState, AcpToolCallStatus, OutputIdentity};
+use crate::model::{AcpToolCallState, AcpToolCallStatus};
 
 // agy keeps its own `schedule` call in progress until the wake fires, then replies by itself.
 const SCHEDULE_TITLES: [&str; 2] = ["Run schedule", "Running schedule"];
@@ -385,7 +385,6 @@ pub fn normalize_antigravity_tool_call_with(
         data,
         // The bounded data is a new copy, so it is never the very content or output the call
         // held before, as upstream's copy is not.
-        output_identity: OutputIdentity::fresh(),
         ..tool_call
     };
     normalize_swarm_tool_presentation(normalized)

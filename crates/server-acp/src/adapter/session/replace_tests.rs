@@ -244,3 +244,50 @@ async fn a_fork_needs_the_agents_session_fork() {
     open(&session, &mut agents[0], json!({})).await;
     assert!(session.fork_thread(fork(None)).await.is_err());
 }
+
+#[tokio::test]
+async fn complete_messages_replace_chunks_in_a_loaded_snapshot() {
+    let (session, mut agents) = session(input(None), 1);
+    let agent = &mut agents[0];
+    open(&session, agent, json!({ "loadSession": true })).await;
+    let reading = tokio::spawn({
+        let session = session.clone();
+        let mut thread = provider_thread();
+        thread["nativeThreadRef"]["nativeId"] = json!("s2");
+        async move {
+            session
+                .read_thread_snapshot(json!({ "providerThread": thread }))
+                .await
+        }
+    });
+    let load = agent.expect("session/load").await;
+    for (kind, text) in [
+        ("agent_message", "Final reply"),
+        ("agent_thought", "Final thought"),
+    ] {
+        for update in [
+            json!({
+                "sessionUpdate": format!("{kind}_chunk"), "messageId": kind,
+                "content": { "type": "text", "text": "Draft" }
+            }),
+            json!({
+                "sessionUpdate": kind, "messageId": kind,
+                "content": [{ "type": "text", "text": text }]
+            }),
+        ] {
+            agent
+                .send(json!({
+                    "jsonrpc": "2.0", "method": "session/update",
+                    "params": { "sessionId": "s2", "_meta": { "isReplay": true }, "update": update }
+                }))
+                .await;
+        }
+    }
+    agent.answer(&load, json!({})).await;
+    let snapshot = reading.await.unwrap().unwrap();
+    let messages = snapshot["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["text"], "Final reply");
+    assert_eq!(messages[1]["text"], "Final thought");
+    assert_eq!(snapshot["reasoningMessageIds"], json!([messages[1]["id"]]));
+}

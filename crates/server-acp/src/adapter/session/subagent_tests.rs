@@ -286,6 +286,44 @@ async fn subagents_still_working_go_idle_when_the_turn_completes() {
 }
 
 #[tokio::test]
+async fn a_subagent_first_seen_as_completed_reads_its_transcript_off_the_worker() {
+    let flavor = Arc::new(Tasks::default());
+    let mut harness = opened(&flavor).await;
+    let (prompt, _) = start(&mut harness, "review", "full-access").await;
+    *flavor.transcript.lock().unwrap() = vec![TranscriptEntry {
+        item_id: "final".into(),
+        kind: TranscriptKind::AssistantMessage {
+            text: "Transcript reply.".into(),
+        },
+        created_at: None,
+        child_key: None,
+    }];
+    task(&mut harness, "tool_call", "completed", Value::Null).await;
+    task(&mut harness, "tool_call_update", "completed", Value::Null).await;
+    let events = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        until(&mut harness, |event| {
+            event["subagent"]["result"] == "Transcript reply."
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["message"]["text"] == "Transcript reply.")
+    );
+    let reads = flavor.reads_on_worker.lock().unwrap().clone();
+    assert!(!reads.is_empty() && reads.iter().all(|on_worker| !on_worker));
+
+    harness
+        .agent
+        .answer(&prompt, json!({ "stopReason": "end_turn" }))
+        .await;
+    assert_eq!(harness.next("turn.terminal").await["status"], "completed");
+}
+
+#[tokio::test]
 async fn a_subagent_the_turn_idles_shows_its_last_transcript_before_its_end() {
     let flavor = Arc::new(Tasks {
         idle_on_completion: true,

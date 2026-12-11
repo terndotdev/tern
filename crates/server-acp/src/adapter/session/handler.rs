@@ -85,6 +85,7 @@ impl ClientHandler for Handler {
                     if let Some(updates) = updates {
                         let _permit = permit.lock().await;
                         if let Some(update) = updates.read_attempted(&path, read.is_ok()) {
+                            let _reads = session.read_update(&update).await;
                             Self::project(&session, generation, update);
                         }
                     }

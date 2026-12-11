@@ -362,9 +362,7 @@ impl Session {
             self.adopt_child_session(state, key, &child_session_id);
         }
         if update.status.is_terminal() {
-            self.stop_transcript_followers(state, key);
-            self.drain_transcript(state, key, true);
-            self.start_trailing_transcript_drain(state, key, update.status);
+            self.finish_transcript(state, key, update.status);
         }
         self.flush_subagent_assistant(state, key);
         let Some(subagent) = state.subagents.get(key) else {

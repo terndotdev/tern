@@ -238,9 +238,6 @@ pub(crate) fn tool_output_text(tool_call: &AcpToolCallState) -> String {
 }
 
 /// `setToolOutputText`: the tool call with `{ type: "Text", text }` as its raw output.
-///
-/// Upstream makes a new object, which `===` tells apart from the old one; the caller refreshes
-/// `output_identity` where that matters, since its raw output token is private to the model.
 pub(crate) fn set_tool_output_text(
     mut tool_call: AcpToolCallState,
     text: &str,

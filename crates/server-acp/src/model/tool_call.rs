@@ -3,7 +3,6 @@
 //! one merges into it (`mergeToolCallState`).
 
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -51,38 +50,6 @@ impl AcpToolCallStatus {
     }
 }
 
-/// Which notification put the values at `data.content` and `data.rawOutput`, standing in for the
-/// JavaScript object identity upstream compares with `===` when it decides whether a tool call's
-/// output changed. Every notification that carries one gets a new token, and a merge keeps the
-/// token of the value it keeps. It never takes part in equality.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct OutputIdentity {
-    content: Option<u64>,
-    raw_output: Option<u64>,
-}
-
-impl PartialEq for OutputIdentity {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl OutputIdentity {
-    /// New tokens for both values, for a state whose data was copied: a copy is never the very
-    /// value another state holds, as a JavaScript copy is not.
-    pub fn fresh() -> Self {
-        Self {
-            content: Some(fresh_identity()),
-            raw_output: Some(fresh_identity()),
-        }
-    }
-}
-
-fn fresh_identity() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
 /// An ACP tool call as tern keeps it (`AcpToolCallState`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AcpToolCallState {
@@ -103,8 +70,6 @@ pub struct AcpToolCallState {
     /// Every path any notification of this call named, as sent, or unknown; `None` when none did.
     /// It only grows: `data.locations` is what the card shows and a later update replaces it.
     pub changed_paths: Option<AcpChangedPaths>,
-    /// Where `data.content` and `data.rawOutput` came from; see [`OutputIdentity`].
-    pub output_identity: OutputIdentity,
 }
 
 impl AcpToolCallState {
@@ -132,42 +97,6 @@ impl AcpToolCallState {
             out.insert("changedPaths".to_owned(), changed_paths.to_json());
         }
         Value::Object(out)
-    }
-
-    /// Whether `data.content` is the very value `other` holds, as JavaScript's `===` reads it.
-    pub fn same_content(&self, other: &Self) -> bool {
-        js_identical(
-            self.data.get("content"),
-            self.output_identity.content,
-            other.data.get("content"),
-            other.output_identity.content,
-        )
-    }
-
-    /// Whether `data.rawOutput` is the very value `other` holds, as JavaScript's `===` reads it.
-    pub fn same_raw_output(&self, other: &Self) -> bool {
-        js_identical(
-            self.data.get("rawOutput"),
-            self.output_identity.raw_output,
-            other.data.get("rawOutput"),
-            other.output_identity.raw_output,
-        )
-    }
-}
-
-fn js_identical(
-    left: Option<&Value>,
-    left_id: Option<u64>,
-    right: Option<&Value>,
-    right_id: Option<u64>,
-) -> bool {
-    match (left, right) {
-        (None, None) => true,
-        (Some(Value::Object(_) | Value::Array(_)), _)
-        | (_, Some(Value::Object(_) | Value::Array(_))) => left_id.is_some() && left_id == right_id,
-        (Some(Value::Number(left)), Some(Value::Number(right))) => left.as_f64() == right.as_f64(),
-        (Some(left), Some(right)) => left == right,
-        _ => false,
     }
 }
 
@@ -429,12 +358,8 @@ pub fn make_tool_call_state(
         // goose, qwen, and claude-acp may identify MCP calls only in metadata.
         data.insert("meta".to_owned(), meta.clone());
     }
-    let mut output_identity = OutputIdentity::default();
     if let Some(raw_output) = input.raw_output {
         let (bounded, _) = bound_tool_call_raw_output(raw_output);
-        if bounded.is_object() || bounded.is_array() {
-            output_identity.raw_output = Some(fresh_identity());
-        }
         data.insert("rawOutput".to_owned(), bounded);
     }
     if let Some(Value::Array(content)) = input.content {
@@ -443,7 +368,6 @@ pub fn make_tool_call_state(
             "content".to_owned(),
             Value::Array(sanitize_acp_tool_call_content(entries)),
         );
-        output_identity.content = Some(fresh_identity());
     }
     if let Some(locations) = locations_from_tool_call_input(&input) {
         data.insert("locations".to_owned(), Value::Array(locations));
@@ -486,7 +410,6 @@ pub fn make_tool_call_state(
         kind,
         data,
         changed_paths: changed_paths.is_worth_keeping().then_some(changed_paths),
-        output_identity,
     })
 }
 
@@ -531,26 +454,20 @@ pub fn merge_tool_call_state(
         .or_else(|| previous.and_then(|previous| previous.detail.clone()));
     let previous_data = previous.map(|previous| Value::Object(previous.data.clone()));
     let next_data = Value::Object(next.data.clone());
-    let data = merge_tool_activity_data(previous_data.as_ref(), Some(&next_data))
+    let mut data = merge_tool_activity_data(previous_data.as_ref(), Some(&next_data))
         .unwrap_or_else(|| next.data.clone());
-    let kept = |key: &str, next_id: Option<u64>, previous_id: Option<u64>| match next.data.get(key)
-    {
+    // The shared card merge treats input as a record. ACP agents can also send an ordered list.
+    let array_input = match next.data.get("rawInput") {
+        Some(input @ Value::Array(_)) => Some(input),
         Some(Value::Null) => None,
-        Some(_) => next_id,
-        None => previous_id,
+        Some(Value::Object(input)) if !input.is_empty() => None,
+        _ => previous
+            .and_then(|previous| previous.data.get("rawInput"))
+            .filter(|input| input.is_array()),
     };
-    let output_identity = OutputIdentity {
-        content: kept(
-            "content",
-            next.output_identity.content,
-            previous.and_then(|previous| previous.output_identity.content),
-        ),
-        raw_output: kept(
-            "rawOutput",
-            next.output_identity.raw_output,
-            previous.and_then(|previous| previous.output_identity.raw_output),
-        ),
-    };
+    if let Some(input) = array_input {
+        data.insert("rawInput".to_owned(), input.clone());
+    }
     let changed_paths = merge_acp_changed_paths(
         previous.and_then(|previous| previous.changed_paths.as_ref()),
         next.changed_paths.as_ref(),
@@ -564,7 +481,6 @@ pub fn merge_tool_call_state(
         detail: detail.filter(|detail| !detail.is_empty()),
         data,
         changed_paths: changed_paths.is_worth_keeping().then_some(changed_paths),
-        output_identity,
     }
 }
 

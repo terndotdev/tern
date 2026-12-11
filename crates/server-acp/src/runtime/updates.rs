@@ -39,13 +39,11 @@ pub(crate) struct TrackedToolCall {
     skipped_since_emit: usize,
 }
 
-/// The open tool calls, and the ones already shown. `shown` is runtime-wide and outlives an
-/// adopted session, as upstream's `shownToolCallIds` in `AcpSessionRuntime.ts` does, on purpose:
-/// the runtime matches the bridge until the 18k switch. Revisit after it.
+/// The open calls of the root and a bounded history of shown calls keyed by session.
 #[derive(Debug, Default)]
 pub(crate) struct ToolCalls {
     open: HashMap<String, TrackedToolCall>,
-    shown: VecDeque<String>,
+    shown: VecDeque<(String, String)>,
 }
 
 impl ToolCalls {
@@ -59,12 +57,7 @@ impl ToolCalls {
 pub(crate) struct AssistantSegment {
     next_segment_index: u64,
     active_item_id: Option<String>,
-}
-
-impl AssistantSegment {
-    pub(crate) fn reset(&mut self) {
-        *self = Self::default();
-    }
+    active_message_id: Option<String>,
 }
 
 /// The callback on `session/update`: replays and startup metadata are held back, a loading
@@ -111,15 +104,12 @@ async fn apply(inner: &Inner, notification: &Value) {
     }
     if state.starting {
         if is_startup_metadata_update(&kind) {
-            state.startup_metadata.retain(|previous| {
-                previous["sessionId"].as_str() != Some(&session_id) || update_kind(previous) != kind
-            });
-            state.startup_metadata.push(notification.clone());
-            let excess = state
-                .startup_metadata
-                .len()
-                .saturating_sub(MAX_STARTUP_METADATA_UPDATES);
-            state.startup_metadata.drain(..excess);
+            buffer_metadata(
+                &mut state.startup_metadata,
+                &session_id,
+                &kind,
+                notification,
+            );
         }
         return;
     }
@@ -134,15 +124,28 @@ async fn apply(inner: &Inner, notification: &Value) {
     }
     drop(load_gate);
     // One runtime projects one root session; a child session's updates never mix into it.
-    let root = state
+    let is_root = state
         .started
         .as_ref()
-        .map(|started| started.session_id.clone());
-    if root.as_deref() != Some(session_id.as_str()) {
+        .is_some_and(|started| started.session_id == session_id);
+    if is_startup_metadata_update(&kind)
+        && let Some(adoption) = state.adoption.as_mut()
+        && adoption
+            .target
+            .as_deref()
+            .map_or(!is_root, |target| target == session_id)
+    {
+        buffer_metadata(&mut adoption.metadata, &session_id, &kind, notification);
+        return;
+    }
+    if !is_root {
         return;
     }
     if !state.assistant_updates_open
-        && (kind == "agent_message_chunk" || kind == "agent_thought_chunk")
+        && matches!(
+            kind.as_str(),
+            "agent_message_chunk" | "agent_thought_chunk" | "agent_message" | "agent_thought"
+        )
     {
         return;
     }
@@ -243,11 +246,9 @@ fn handle(inner: &Inner, state: &mut State, params: &Value) {
                 if !decision.emit {
                     continue;
                 }
-                if !state.tool_calls.shown.contains(&merged.tool_call_id) {
-                    state
-                        .tool_calls
-                        .shown
-                        .push_back(merged.tool_call_id.clone());
+                let shown = (session_id.to_owned(), merged.tool_call_id.clone());
+                if !state.tool_calls.shown.contains(&shown) {
+                    state.tool_calls.shown.push_back(shown);
                     if state.tool_calls.shown.len() > MAX_SHOWN_TOOL_CALL_IDS {
                         state.tool_calls.shown.pop_front();
                     }
@@ -274,6 +275,7 @@ fn handle(inner: &Inner, state: &mut State, params: &Value) {
                     events,
                     session_id,
                     &inner.assistant_item_runtime_id,
+                    message_id.as_deref(),
                 );
                 let _ = events.send(RuntimeEvent::Parsed(ParsedEvent::ContentDelta {
                     item_id: Some(item_id),
@@ -281,6 +283,27 @@ fn handle(inner: &Inner, state: &mut State, params: &Value) {
                     text,
                     raw_payload,
                 }));
+            }
+            ParsedEvent::ContentCompleted {
+                message_id,
+                text,
+                raw_payload,
+                ..
+            } => {
+                let item_id = ensure_assistant_segment(
+                    state,
+                    events,
+                    session_id,
+                    &inner.assistant_item_runtime_id,
+                    message_id.as_deref(),
+                );
+                let _ = events.send(RuntimeEvent::Parsed(ParsedEvent::ContentCompleted {
+                    item_id: Some(item_id),
+                    message_id,
+                    text,
+                    raw_payload,
+                }));
+                close_assistant_segment(state, events);
             }
             event => {
                 let _ = events.send(RuntimeEvent::Parsed(event));
@@ -309,7 +332,19 @@ fn ensure_assistant_segment(
     events: &mpsc::UnboundedSender<RuntimeEvent>,
     session_id: &str,
     runtime_id: &str,
+    message_id: Option<&str>,
 ) -> String {
+    if let Some(message_id) = message_id {
+        if state
+            .assistant_segment
+            .active_message_id
+            .as_deref()
+            .is_some_and(|active| active != message_id)
+        {
+            close_assistant_segment(state, events);
+        }
+        state.assistant_segment.active_message_id = Some(message_id.to_owned());
+    }
     if let Some(item_id) = &state.assistant_segment.active_item_id {
         return item_id.clone();
     }
@@ -330,6 +365,7 @@ pub(crate) fn close_assistant_segment(
     state: &mut State,
     events: &mpsc::UnboundedSender<RuntimeEvent>,
 ) {
+    state.assistant_segment.active_message_id = None;
     if let Some(item_id) = state.assistant_segment.active_item_id.take() {
         let _ = events.send(RuntimeEvent::Parsed(ParsedEvent::AssistantItemCompleted {
             item_id,
@@ -342,6 +378,15 @@ fn is_startup_metadata_update(kind: &str) -> bool {
         kind,
         "current_mode_update" | "config_option_update" | "available_commands_update"
     )
+}
+
+fn buffer_metadata(metadata: &mut Vec<Value>, session_id: &str, kind: &str, notification: &Value) {
+    metadata.retain(|previous| {
+        previous["sessionId"].as_str() != Some(session_id) || update_kind(previous) != kind
+    });
+    metadata.push(notification.clone());
+    let excess = metadata.len().saturating_sub(MAX_STARTUP_METADATA_UPDATES);
+    metadata.drain(..excess);
 }
 
 pub(crate) fn update_kind(notification: &Value) -> &str {

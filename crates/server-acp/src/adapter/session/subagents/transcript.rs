@@ -15,7 +15,6 @@ use tern_server_provider::subagent_projection::{
 };
 use tokio::sync::watch;
 
-use super::super::reads::blocking_in_place;
 use super::super::state::State;
 use super::super::{NativeIds, Session, now};
 use super::SubagentKey;
@@ -394,37 +393,34 @@ impl Session {
         changed
     }
 
-    /// `drainSubagentTranscript` where it is called: the last read of a child that ended,
-    /// before its end shows. The read was made off the lock beforehand
-    /// ([`Session::read_final_transcript_keys`]) unless something changed since; a change no
-    /// caller read ahead for reads here, off the async worker but under the lock.
-    pub(crate) fn drain_transcript(
+    /// Apply a child's last prepared read, or queue a fresh read if replay or a concurrent
+    /// update left no matching snapshot. Idle and completed children can still write a reply.
+    pub(crate) fn finish_transcript(
         &self,
         state: &mut State,
         key: SubagentKey,
-        finalize: bool,
-    ) -> bool {
+        status: SubagentStatus,
+    ) {
         if !self.flavor.reads_subagent_transcripts() {
-            return false;
+            return;
         }
-        let Some(request) = self.transcript_request(state, key, finalize) else {
-            return false;
-        };
-        let shown_reads = state
-            .subagents
-            .get(key)
-            .map(|subagent| subagent.shown_reads);
-        let entries = match state.final_transcripts.remove(&key) {
-            Some(read) if read.request == request && Some(read.shown_reads) == shown_reads => {
-                read.entries
+        self.stop_transcript_followers(state, key);
+        let read_missed = if let Some(request) = self.transcript_request(state, key, true) {
+            let shown_reads = state
+                .subagents
+                .get(key)
+                .map(|subagent| subagent.shown_reads);
+            match state.final_transcripts.remove(&key) {
+                Some(read) if read.request == request && Some(read.shown_reads) == shown_reads => {
+                    self.apply_transcript(state, key, &read.entries, true);
+                    false
+                }
+                _ => true,
             }
-            _ => blocking_in_place(|| {
-                self.flavor
-                    .read_subagent_transcript(&request)
-                    .unwrap_or_default()
-            }),
+        } else {
+            false
         };
-        self.apply_transcript(state, key, &entries, finalize)
+        self.start_trailing_transcript_drain(state, key, status, read_missed);
     }
 
     /// [`Session::read_final_transcript_keys`] for a turn's end, which ends the turn's
@@ -522,7 +518,7 @@ impl Session {
     }
 
     /// Reads the last transcript of each subagent `pick` names off the lock and the async
-    /// worker, for a change that may end them to show (`drain_transcript`); upstream reads it
+    /// worker, for a change that may end them to show (`finish_transcript`); upstream reads it
     /// where the end is projected, in the same fiber. Returns those read, for the change's
     /// [`super::super::reads::Reads`] to drop once it is done.
     pub(crate) async fn read_final_transcript_keys(
@@ -599,9 +595,13 @@ impl Session {
         session: &Arc<Session>,
         key: SubagentKey,
         finalize: bool,
+        stopped: &watch::Receiver<bool>,
     ) -> bool {
         let (request, serial) = {
             let state = session.lock();
+            if *stopped.borrow() {
+                return false;
+            }
             let Some(request) = session.transcript_request(&state, key, finalize) else {
                 return false;
             };
@@ -624,7 +624,9 @@ impl Session {
             .subagents
             .get(key)
             .is_some_and(|subagent| subagent.drain_serial == serial);
-        current && session.apply_transcript(&mut state, key, &entries, finalize)
+        current
+            && !*stopped.borrow()
+            && session.apply_transcript(&mut state, key, &entries, finalize)
     }
 
     /// `stopSubagentTranscriptFollower`: stops the follower and the trailing read.
@@ -635,43 +637,61 @@ impl Session {
         // A read a follower has under way is dropped too, as upstream's interrupted fiber
         // drops it.
         subagent.drain_serial += 1;
-        for stop in [&subagent.follower, &subagent.trailing_drain]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(stop) = &subagent.follower {
             stop.send_replace(true);
+        }
+        if let Some(stop) = subagent.trailing_drain.take() {
+            stop.send_replace(true);
+            state.trailing_transcript_drains.remove(&key);
         }
     }
 
     /// `startSubagentTrailingTranscriptDrain`: reads on for the reply a child that went idle or
     /// completed may still write. It starts before the end shows, so the run never sees the end
     /// without this read pending.
-    pub(crate) fn start_trailing_transcript_drain(
+    fn start_trailing_transcript_drain(
         &self,
         state: &mut State,
         key: SubagentKey,
         status: SubagentStatus,
+        read_missed: bool,
     ) {
-        if !self.flavor.reads_subagent_transcripts()
-            || !matches!(status, SubagentStatus::Idle | SubagentStatus::Completed)
-        {
+        let follow_reply = matches!(status, SubagentStatus::Idle | SubagentStatus::Completed);
+        if state.closed || (!read_missed && !follow_reply) {
             return;
         }
-        let Some(subagent) = state.subagents.get_mut(key) else {
-            return;
-        };
-        if subagent.trailing_drain.is_some() || subagent.transcript_replies_settled() {
-            return;
-        }
-        let (stop, mut stopped) = watch::channel(false);
-        subagent.trailing_drain = Some(stop);
-        state.trailing_transcript_drains.insert(key);
         let Some(session) = self.me.upgrade() else {
             return;
         };
+        let Some(subagent) = state.subagents.get_mut(key) else {
+            return;
+        };
+        if subagent.trailing_drain.is_some()
+            || (!read_missed && subagent.transcript_replies_settled())
+        {
+            return;
+        }
+        let (stop, mut stopped) = watch::channel(false);
+        subagent.trailing_drain = Some(stop.clone());
+        state.trailing_transcript_drains.insert(key);
         tokio::spawn(async move {
-            for millis in TRAILING_POLL_MS {
-                if wait_or_stop(&mut stopped, millis).await {
+            let owns_drain = |subagent: &super::ActiveSubagent| {
+                subagent
+                    .trailing_drain
+                    .as_ref()
+                    .is_some_and(|active| active.same_channel(&stop))
+            };
+            let delayed = if follow_reply {
+                TRAILING_POLL_MS.as_slice()
+            } else {
+                &[]
+            };
+            for millis in read_missed
+                .then_some(0)
+                .into_iter()
+                .chain(delayed.iter().copied())
+            {
+                if *stopped.borrow() || (millis != 0 && wait_or_stop(&mut stopped, millis).await) {
                     break;
                 }
                 let settled = |state: &State| {
@@ -682,12 +702,17 @@ impl Session {
                         )
                     })
                 };
-                if settled(&session.lock()) {
+                if millis != 0 && settled(&session.lock()) {
                     break;
                 }
-                let changed = Session::drain_transcript_in_task(&session, key, true).await;
+                let changed =
+                    Session::drain_transcript_in_task(&session, key, true, &stopped).await;
                 let mut state = session.lock();
-                let Some(subagent) = state.subagents.get_mut(key) else {
+                let Some(subagent) = state
+                    .subagents
+                    .get_mut(key)
+                    .filter(|subagent| owns_drain(subagent))
+                else {
                     break;
                 };
                 if changed && subagent.task.result.is_none() && !subagent.assistant_text.is_empty()
@@ -706,11 +731,17 @@ impl Session {
             }
             // Showing the settled subagent again makes the run check its pending work again.
             let mut state = session.lock();
-            state.trailing_transcript_drains.remove(&key);
-            if let Some(subagent) = state.subagents.get(key) {
+            if let Some(subagent) = state
+                .subagents
+                .get_mut(key)
+                .filter(|subagent| owns_drain(subagent))
+            {
+                subagent.trailing_drain = None;
+                let record = subagent.task.record();
+                state.trailing_transcript_drains.remove(&key);
                 session.emit(ProviderEvent::SubagentUpdated {
                     driver: session.driver.into(),
-                    subagent: subagent.task.record(),
+                    subagent: record,
                 });
             }
         });
@@ -742,7 +773,8 @@ impl Session {
         tokio::spawn(async move {
             let mut idle_step = 0;
             while works(&session) {
-                let changed = Session::drain_transcript_in_task(&session, key, false).await;
+                let changed =
+                    Session::drain_transcript_in_task(&session, key, false, &stopped).await;
                 idle_step = if changed {
                     0
                 } else {
