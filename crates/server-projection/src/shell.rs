@@ -53,9 +53,10 @@ pub fn threads(snapshot: &Snapshot<'_>, filter: &Filter<'_>) -> rusqlite::Result
     let mut order: Vec<String> = Vec::new();
     let mut by_id: HashMap<String, ThreadRow> = HashMap::new();
     for row in targets {
-        // Rows are keyed by id, so a later row with the same id replaces the earlier one.
-        if by_id.insert(row.thread_id.clone(), row.clone()).is_none() {
-            order.push(row.thread_id);
+        // Keep the first position and replace the row on each repeat of the id.
+        let id = row.thread_id.clone();
+        if by_id.insert(id.clone(), row).is_none() {
+            order.push(id);
         }
     }
     let mut pending_sources: Vec<String> = order
