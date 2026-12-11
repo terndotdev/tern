@@ -360,7 +360,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             start(socket, id, None, |socket, id, _| async move {
                 let own = socket.own.clone();
-                let worktrees_dir = own.worktrees_dir();
+                let server = own.server_paths();
                 let home = std::env::home_dir()
                     .map(|home| home.display().to_string())
                     .unwrap_or_default();
@@ -368,7 +368,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 let answer = tokio::task::spawn_blocking(move || {
                     let input = input?;
                     let cwd = input.get("cwd")?.as_str()?.trim().to_owned();
-                    let written = projects.write_file(&input, &worktrees_dir, &home)?;
+                    let written = projects.write_file(&input, &server, &home)?;
                     Some((cwd, written))
                 })
                 .await;
