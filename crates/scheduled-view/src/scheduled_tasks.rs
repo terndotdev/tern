@@ -1170,8 +1170,11 @@ impl Render for TaskForm {
             .id("task-form")
             .max_h(height)
             .overflow_y_scroll()
+            // Room for a focused field's ring, which the scroll clips, with the
+            // fields still lined up with the dialog's title.
+            .m(px(-4.))
+            .p_1()
             .gap_3()
-            .pr_1()
             .when(read_only, |this| {
                 this.child(
                     div()
