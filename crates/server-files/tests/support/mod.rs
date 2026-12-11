@@ -14,6 +14,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 /// Text files, by path under the seed folder.
 const TEXT: &[(&str, &str)] = &[
@@ -126,10 +127,21 @@ pub fn seed(root: &Path) -> PathBuf {
     demo
 }
 
+/// When every seeded file was last modified. fff ranks files that score alike newest first, so
+/// a seed that crossed a second while writing (`big.txt` is over a megabyte) put its last files
+/// ahead of the order upstream recorded.
+const MODIFIED: Duration = Duration::from_secs(1_796_083_200); // 2026-12-01T00:00:00Z
+
 fn write(root: &Path, path: &str, contents: &[u8]) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
+    fs::write(&path, contents).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + MODIFIED)
+        .unwrap();
 }
 
 fn link(target: &str, at: &Path) {
