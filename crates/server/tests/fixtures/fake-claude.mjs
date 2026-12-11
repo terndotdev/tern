@@ -19,6 +19,10 @@
 // - `DELEGATE`: delegates `SLOW child task` through the thread's `delegate_task` tool, reads it
 //   with `task_status`, delegates it again with the same `clientRequestId` (a retry), records
 //   each answer, then keeps its turn running as `SLOW` does, so the parent run stays active.
+// - `DELEGATE-WAKE`: delegates `LATER child task` and ends the turn (DELEGATED). The child
+//   answers CHILD_DONE two seconds later, and the task's completion wakes this thread.
+// - `LATER`: answers CHILD_DONE after two seconds.
+// - a delegated task's wake (`Delegated task <id> ...`): answers ACK.
 // - `RATE <percent>`: reports the session window's use in a `rate_limit_event`, as the CLI does
 //   before it answers, then answers OK.
 //
@@ -148,6 +152,12 @@ const result = (text, extra = {}) =>
     ...extra,
     ...base(),
   });
+
+/**
+ * Lets the server record that the turn runs before a delegation tool writes to the thread: either
+ * may land first otherwise, and a delegated task records the turn it came from.
+ */
+const turnRecorded = () => new Promise((resolve) => setTimeout(resolve, 300));
 
 /** `initialize`, then `tools/call`: the tool's answer, or what refused it. */
 const callTool = async (name, toolArgs) => {
@@ -434,6 +444,29 @@ const turn = async (message) => {
     result("Surveyed.", { num_turns: 2 });
     return;
   }
+  if (/^Delegated task \S+/.test(text)) {
+    assistant([{ type: "text", text: "ACK" }]);
+    result("ACK");
+    return;
+  }
+  if (text.includes("DELEGATE-WAKE")) {
+    await turnRecorded();
+    const answer = await callTool("delegate_task", {
+      task: "Work on the child task. LATER",
+      title: "Child",
+      clientRequestId: "delegate-wake",
+    });
+    record({ event: "tool", tool: "delegate_task", answer });
+    assistant([{ type: "text", text: "DELEGATED" }]);
+    result("DELEGATED");
+    return;
+  }
+  if (text.includes("LATER")) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    assistant([{ type: "text", text: "CHILD_DONE" }]);
+    result("CHILD_DONE");
+    return;
+  }
   if (text.includes("DELEGATE")) {
     const delegation = { task: "Work on the child task. SLOW", title: "Child", clientRequestId: "delegate-1" };
     const tool = async (name, toolArgs) => {
@@ -441,6 +474,7 @@ const turn = async (message) => {
       record({ event: "tool", tool: name, answer });
       return answer;
     };
+    await turnRecorded();
     const delegated = await tool("delegate_task", delegation);
     const taskId = (() => {
       try {
