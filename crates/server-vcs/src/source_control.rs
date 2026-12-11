@@ -2,14 +2,19 @@
 //! CLI holds for each host.
 
 pub mod github;
+mod issue_detail;
+mod issue_list;
 mod issues;
 mod links;
 mod materialize;
 mod process;
+mod pull_list;
 pub(crate) mod pull_write;
 pub(crate) use materialize::PullHead;
 mod pulls;
 mod repository;
+mod search;
+mod workspace;
 
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
@@ -104,6 +109,42 @@ impl SourceControl {
     ) -> Option<tern_server_wire::Answer> {
         let (github, _) = self.github.get()?;
         Some(github.work_board_issues(db, input).await)
+    }
+
+    pub(crate) async fn github_pull_request_list(
+        &self,
+        db: Arc<tern_server_store::db::Database>,
+        input: Option<Value>,
+    ) -> Option<tern_server_wire::Answer> {
+        let (github, _) = self.github.get()?;
+        Some(github.pull_request_list(db, input).await)
+    }
+
+    pub(crate) async fn github_pull_request_list_stats(
+        &self,
+        db: Arc<tern_server_store::db::Database>,
+        input: Option<Value>,
+    ) -> Option<tern_server_wire::Answer> {
+        let (github, _) = self.github.get()?;
+        Some(github.pull_request_list_stats(db, input).await)
+    }
+
+    pub(crate) async fn github_issue_list(
+        &self,
+        db: Arc<tern_server_store::db::Database>,
+        input: Option<Value>,
+    ) -> Option<tern_server_wire::Answer> {
+        let (github, _) = self.github.get()?;
+        Some(github.issue_list(db, input).await)
+    }
+
+    pub(crate) async fn github_issue_detail(
+        &self,
+        db: Arc<tern_server_store::db::Database>,
+        input: Option<Value>,
+    ) -> Option<tern_server_wire::Answer> {
+        let (github, _) = self.github.get()?;
+        Some(github.issue_detail(db, input).await)
     }
 
     pub(crate) async fn github_resolve(
