@@ -26,15 +26,15 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 use tern_server_terminals::scripts::{RunScriptInput, ScriptTrigger};
 use tern_server_text_generation::{Error as GenerationError, Operation};
-use tern_server_vcs::worktrees;
 pub use tern_server_vcs::worktrees::is_temporary_branch;
+use tern_server_vcs::{checkpoints::folders::ProjectTrackedFolder, worktrees};
 
 use super::decide::{Event, Plan, Refusal};
 use super::launch::{self, Failure, Launch, Strategy, commit_internal, record};
 use super::thread::{self, iso};
 use super::{Answer, Threads};
 use crate::turns::intake::WORKSPACE_PREPARATION_INPUT;
-use crate::turns::{ids, schemas, write};
+use crate::turns::{ids, schemas, stores, write};
 
 /// The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT: Duration = Duration::from_secs(20);
@@ -46,7 +46,7 @@ pub struct Project {
     title: String,
     root: String,
     scripts: Value,
-    tracks_folders: bool,
+    tracked_folders: Vec<ProjectTrackedFolder>,
 }
 
 impl Project {
@@ -81,7 +81,7 @@ impl Project {
 pub fn read_project(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<Project>> {
     transaction
         .prepare_cached(
-            "SELECT title, workspace_root, scripts_json, tracked_folders_json != '[]' \
+            "SELECT title, workspace_root, scripts_json, tracked_folders_json \
              FROM projection_projects WHERE project_id = ?1 AND deleted_at IS NULL",
         )?
         .query_row([id], |row| {
@@ -90,7 +90,9 @@ pub fn read_project(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result
                 title: row.get(0)?,
                 root: row.get(1)?,
                 scripts: serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or(json!([])),
-                tracks_folders: row.get(3)?,
+                tracked_folders: ProjectTrackedFolder::from_list(
+                    &serde_json::from_str(&row.get::<_, String>(3)?).unwrap_or_default(),
+                ),
             })
         })
         .optional()
@@ -399,6 +401,7 @@ fn worktree_base(strategy: &Strategy) -> Option<worktrees::Base<'_>> {
             base_ref,
             branch,
             start_from_origin,
+            ..
         } => Some(worktrees::Base {
             base_ref,
             branch: branch.as_deref(),
@@ -446,10 +449,7 @@ fn agent_may_run_project_commands(
 }
 
 impl Threads {
-    /// `checkWorktreeBase`, before a launch into a new worktree writes anything: a project that
-    /// tracks other folders is refused, since upstream gives its worktree threads a task folder
-    /// (`TaskFolders.create`), which own mode does not lay out; then the base and the branch are
-    /// checked.
+    /// `checkWorktreeBase`, before a launch into a new worktree writes anything.
     pub(super) async fn check_worktree_base(&self, launch: &Launch) -> Result<(), Answer> {
         self.check_base(
             &launch.project_id,
@@ -498,25 +498,37 @@ impl Threads {
                 "cause": cause,
             })))
         };
-        if project.tracks_folders {
-            let failure = Failure::new(
-                "provision-worktree",
-                "tern-server does not lay out a task folder for a worktree of a project that tracks other folders yet.",
-            );
-            return Err(wrap(
-                json!("Failed to launch thread"),
-                json!({
-                    "name": "ThreadLaunchError",
-                    "message": format!("Thread launch {command_id} failed during {}.", failure.operation),
-                    "cause": failure.cause,
-                }),
-            ));
+        let checked = async {
+            let plan = self.task_plan(&project, strategy).await?;
+            if plan.is_some_and(|plan| !plan.project_is_repository()) {
+                // Each Git repository in a plain project folder has its own base.
+                return Ok(());
+            }
+            self.worktrees.check_base(&project.vcs(), &base).await
         }
-        match self.worktrees.check_base(&project.vcs(), &base).await {
+        .await;
+        match checked {
             Ok(()) => Ok(()),
             Err(error) if command_id.is_empty() => Err(Answer::Exit(Err(error.tagged()))),
             Err(error) => Err(wrap(json!(error.message), error.cause())),
         }
+    }
+
+    async fn task_plan(
+        &self,
+        project: &Project,
+        strategy: &Strategy,
+    ) -> Result<Option<worktrees::TaskFolderPlan>, worktrees::Error> {
+        let Strategy::Worktree { repositories, .. } = strategy else {
+            return Ok(None);
+        };
+        self.worktrees
+            .plan_task_folder(
+                &project.vcs(),
+                &project.tracked_folders,
+                repositories.as_deref(),
+            )
+            .await
     }
 
     /// `prepareInBackground`: the workspace prepared and recorded, then the run, if any,
@@ -609,15 +621,34 @@ impl Threads {
         } = preparation;
         let db = self.db.clone();
         let id = project_id.clone();
-        let project = tokio::task::spawn_blocking(move || {
-            db.read(|transaction| read_project(transaction, &id))
+        let thread = thread_id.clone();
+        let workspace_command = format!("{command_id}:workspace");
+        let new_worktree = matches!(strategy, Strategy::Worktree { .. });
+        let (project, resumed_task_path) = tokio::task::spawn_blocking(move || {
+            db.read(|transaction| {
+                let project = read_project(transaction, &id)?;
+                let mut resumed_task_path = None;
+                if new_worktree
+                    && super::read_receipt(transaction, &workspace_command)?
+                        .is_some_and(|receipt| receipt.status == "accepted")
+                    && let Some(Ok(thread)) = thread::read(transaction, &thread)?
+                    && let Some(path) = thread.text("worktreePath")
+                    && let Some(task) = stores::containing(transaction, path)?
+                    && task["projectId"] == id
+                    && task["projectPath"] == path
+                {
+                    resumed_task_path = Some(path.to_owned());
+                }
+                Ok::<_, rusqlite::Error>((project, resumed_task_path))
+            })
         })
         .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten()
-        .ok_or_else(|| Failure::new("resolve-project", "Project no longer exists."))?;
+        .map_err(|error| Failure::new("resolve-project", error.to_string()))?
+        .map_err(|error| Failure::new("resolve-project", error.to_string()))?;
+        let project =
+            project.ok_or_else(|| Failure::new("resolve-project", "Project no longer exists."))?;
         let update = |failure: String| Failure::new("update-thread", failure);
+        let mut task_folder = None;
 
         // Where the thread works, the branch it records, and whether that branch is a
         // temporary one to rename.
@@ -648,6 +679,9 @@ impl Threads {
                 let renamed = branch.clone().filter(|branch| is_temporary_branch(branch));
                 (Some(worktree_path.clone()), recorded, renamed, None)
             }
+            Strategy::Worktree { .. } if resumed_task_path.is_some() => {
+                (resumed_task_path.clone(), None, None, None)
+            }
             Strategy::Worktree { .. } => {
                 if let Some(run_id) = run_id {
                     let (thread, run) = (thread_id.clone(), run_id.clone());
@@ -661,26 +695,50 @@ impl Threads {
                     .map_err(update)?;
                 }
                 let base = worktree_base(strategy).expect("a new worktree's strategy");
-                let worktrees::Created {
-                    path,
-                    branch,
-                    temporary,
-                } = self
-                    .worktrees
-                    .create(&project.vcs(), &base, &self.turns.settings())
+                let plan = self
+                    .task_plan(&project, strategy)
                     .await
                     .map_err(|error| Failure::new("provision-worktree", error.describe()))?;
-                let renamed = (temporary || is_temporary_branch(&branch)).then(|| branch.clone());
-                (
-                    Some(path.clone()),
-                    Some(branch.clone()),
-                    renamed,
-                    Some((path, branch)),
-                )
+                if let Some(plan) = plan {
+                    let created = self
+                        .worktrees
+                        .create_task_folder(&project.vcs(), &plan, &base, &self.turns.settings())
+                        .await
+                        .map_err(|error| Failure::new("provision-worktree", error.describe()))?;
+                    let branch = created.branch.clone();
+                    let path = created.record.project_path.clone();
+                    let renamed =
+                        (created.temporary || is_temporary_branch(&branch)).then(|| branch.clone());
+                    task_folder = Some(created);
+                    (Some(path), Some(branch), renamed, None)
+                } else {
+                    let worktrees::Created {
+                        path,
+                        branch,
+                        temporary,
+                    } = self
+                        .worktrees
+                        .create(&project.vcs(), &base, &self.turns.settings())
+                        .await
+                        .map_err(|error| Failure::new("provision-worktree", error.describe()))?;
+                    let renamed =
+                        (temporary || is_temporary_branch(&branch)).then(|| branch.clone());
+                    (
+                        Some(path.clone()),
+                        Some(branch.clone()),
+                        renamed,
+                        Some((path, branch)),
+                    )
+                }
             }
         };
 
-        let recorded = {
+        let recorded = if let Some(task) = &task_folder {
+            self.record_task_workspace(preparation, &project, task)
+                .await
+        } else if resumed_task_path.is_some() {
+            Ok(())
+        } else {
             let (thread, branch, path) = (
                 thread_id.clone(),
                 recorded_branch.clone(),
@@ -701,12 +759,18 @@ impl Threads {
                 },
             )
             .await
+            .map(drop)
         };
         if let Err(error) = recorded {
             // Not recorded, so nothing will use the worktree: it goes with its branch.
             if let Some((path, branch)) = created {
                 self.remove_worktree(command_id, thread_id, &project.root, &path, &branch)
                     .await;
+            }
+            if let Some(task) = &task_folder
+                && let Err(error) = self.worktrees.abandon_task_folder(task).await
+            {
+                tracing::warn!(error = %error.message, path = task.record.root, "an abandoned task folder was not removed");
             }
             return Err(update(error));
         }
@@ -720,14 +784,21 @@ impl Threads {
                 let path = path.clone();
                 // Upstream names a new worktree's branch while it makes the worktree, so the
                 // name is generated in the project's folder.
-                let generation_cwd = match &created {
-                    Some(_) => project.root.clone(),
-                    None => path.clone(),
+                let generation_cwd = match (&created, &task_folder) {
+                    (None, None) => path.clone(),
+                    _ => project.root.clone(),
                 };
                 let message = message.clone();
                 Some(tokio::spawn(async move {
-                    this.rename_branch(&preparation, &path, &generation_cwd, &old, &message)
-                        .await;
+                    this.rename_branch(
+                        &preparation,
+                        &path,
+                        &generation_cwd,
+                        &old,
+                        &message,
+                        task_folder.as_ref(),
+                    )
+                    .await;
                 }))
             }
             _ => None,
@@ -804,6 +875,80 @@ impl Threads {
         Ok(())
     }
 
+    async fn record_task_workspace(
+        &self,
+        preparation: &Preparation,
+        project: &Project,
+        task: &worktrees::CreatedTaskFolder,
+    ) -> Result<(), String> {
+        let db = self.db.clone();
+        let preparation = preparation.clone();
+        let project_root = project.root.clone();
+        let task = task.clone();
+        tokio::task::spawn_blocking(move || {
+            db.write(|transaction| {
+                let Preparation {
+                    command_id,
+                    thread_id,
+                    project_id,
+                    run_id,
+                    ..
+                } = preparation;
+                let command = format!("{command_id}:workspace");
+                if super::read_receipt(transaction, &command)?.is_some() {
+                    return Ok(Err("The launch workspace was already decided.".to_owned()));
+                }
+                let can_bind = thread::read(transaction, &thread_id)?
+                    .and_then(Result::ok)
+                    .is_some_and(|thread| {
+                        thread.text("projectId") == Some(&project_id)
+                            && !thread.has("archivedAt")
+                            && thread.settled_override() != Some("settled")
+                    });
+                if !can_bind
+                    || read_project(transaction, &project_id)?
+                        .is_none_or(|project| project.root != project_root)
+                {
+                    return Ok(Err(
+                        "The launch's thread or project changed while preparing its workspace."
+                            .to_owned(),
+                    ));
+                }
+                if let Some(run_id) = &run_id
+                    && preparing(transaction, run_id)?.is_none()
+                {
+                    return Ok(Err(format!(
+                        "Run {run_id} is no longer awaiting workspace preparation."
+                    )));
+                }
+                let plan = metadata_update(
+                    transaction,
+                    &thread_id,
+                    Some(&task.branch),
+                    Some(&task.record.project_path),
+                    &Expected {
+                        worktree_path: Some(None),
+                        ..Expected::default()
+                    },
+                )?;
+                if plan.is_ok() {
+                    stores::insert_task_folder(transaction, &task.record)?;
+                }
+                commit_internal(
+                    transaction,
+                    &command,
+                    &thread_id,
+                    "thread.metadata.update",
+                    plan,
+                )
+                .map(|result| result.map(drop))
+            })
+            .map_err(|error: rusqlite::Error| error.to_string())?
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
     /// Removes an abandoned worktree and its branch, then clears the thread's
     /// (`<command id>:cancel-workspace`).
     async fn remove_worktree(
@@ -849,16 +994,17 @@ impl Threads {
         generation_cwd: &str,
         old: &str,
         (text, attachments): &(String, Vec<Value>),
+        task: Option<&worktrees::CreatedTaskFolder>,
     ) {
         let renamed = match self
             .branch_name(&preparation.project_id, generation_cwd, text, attachments)
             .await
         {
-            Ok((name, exact)) => self
-                .worktrees
-                .rename_branch(path, old, &name, exact)
-                .await
-                .map_err(|error| error.message),
+            Ok((name, exact)) => match task {
+                Some(task) => self.worktrees.rename_task_branch(task, &name, exact).await,
+                None => self.worktrees.rename_branch(path, old, &name, exact).await,
+            }
+            .map_err(|error| error.message),
             Err(error) => Err(error),
         };
         match renamed {

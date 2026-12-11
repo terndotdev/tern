@@ -14,8 +14,8 @@
 //! out there), in a worktree another thread made (`existing_worktree`), or in a new worktree
 //! (`worktree`), which the preparation makes through the bridge, with the project's setup script
 //! after it (`workspace`). A launch into the No project works in a new folder of the thread's
-//! own in this base dir's `scratch` (`scratch`). Task folders (a worktree that names
-//! `repositories`, or of a project that tracks other folders) are refused. A first message's
+//! own in this base dir's `scratch` (`scratch`). Tracked repositories can share a task folder
+//! and branch. A first message's
 //! composer context names the uploads it claims (`composer_context`). A launch that fails is
 //! logged with the step and why.
 //!
@@ -35,6 +35,7 @@ use super::thread::{self, iso};
 use super::{Answer, Threads, commit, insert_receipt, read_receipt, records};
 use crate::assets::claims;
 use crate::turns::intake::{self, Create, Message, WORKSPACE_PREPARATION_INPUT};
+use tern_server_vcs::checkpoints::folders::TRACKED_FOLDERS_MAX;
 use tern_server_wire::schema::js_trim;
 
 /// The schema's literals.
@@ -62,6 +63,7 @@ pub enum Strategy {
         base_ref: String,
         branch: Option<String>,
         start_from_origin: Option<bool>,
+        repositories: Option<Vec<String>>,
     },
 }
 
@@ -91,12 +93,20 @@ impl Strategy {
                 base_ref,
                 branch,
                 start_from_origin,
+                repositories,
             } => {
                 object.insert("type".into(), json!("worktree"));
                 object.insert("baseRef".into(), json!(base_ref));
                 branch_of(&mut object, branch);
                 if let Some(start) = start_from_origin {
                     object.insert("startFromOrigin".into(), json!(start));
+                }
+                if let Some(repositories) = repositories {
+                    let entries: Vec<_> = repositories
+                        .iter()
+                        .map(|path| json!({ "path": path }))
+                        .collect();
+                    object.insert("repositories".into(), json!(entries));
                 }
             }
         }
@@ -219,13 +229,27 @@ pub fn decode_strategy(strategy: &Map<String, Value>) -> Result<Strategy, Option
                 .map_err(invalid)?
                 .ok_or(None)?;
             let start_from_origin = optional_bool(strategy, "startFromOrigin").map_err(invalid)?;
-            if strategy.contains_key("repositories") {
-                return Err(Some("a worktree for chosen tracked folders".to_owned()));
-            }
+            let repositories = match strategy.get("repositories") {
+                Some(repositories) => {
+                    let entries = repositories
+                        .as_array()
+                        .filter(|list| list.len() <= TRACKED_FOLDERS_MAX)
+                        .ok_or(None)?;
+                    Some(
+                        entries
+                            .iter()
+                            .map(|entry| trimmed(entry.as_object()?, "path"))
+                            .collect::<Option<Vec<_>>>()
+                            .ok_or(None)?,
+                    )
+                }
+                None => None,
+            };
             Strategy::Worktree {
                 base_ref,
                 branch: ref_name(strategy, "branch").map_err(invalid)?,
                 start_from_origin,
+                repositories,
             }
         }
         _ => return Err(None),
@@ -1550,20 +1574,27 @@ mod tests {
     }
 
     #[test]
-    fn task_folders_are_not_applied_and_reused_threads_are() {
+    fn worktree_repository_selection_is_optional_and_kept_in_preparation() {
         let mut task_folder = input();
         task_folder["workspaceStrategy"] =
             json!({ "type": "worktree", "baseRef": "main", "repositories": [] });
-        assert!(matches!(
-            decode(&task_folder),
-            Err(Undecoded::NotApplied { .. })
-        ));
+        assert_eq!(
+            decode(&task_folder).unwrap().strategy.encode(),
+            task_folder["workspaceStrategy"]
+        );
+        task_folder["workspaceStrategy"]["repositories"] = json!([{ "path": " /project/repo " }]);
+        assert_eq!(
+            decode(&task_folder).unwrap().strategy.encode()["repositories"],
+            json!([{ "path": "/project/repo" }])
+        );
         let mut reused = input();
         reused["reuseExistingThread"] = json!(true);
         assert!(decode(&reused).unwrap().reuse);
         for strategy in [
             json!({ "type": "elsewhere" }),
             json!({ "type": "worktree", "baseRef": "  " }),
+            json!({ "type": "worktree", "baseRef": "main", "repositories": [{ "path": " " }] }),
+            json!({ "type": "worktree", "baseRef": "main", "repositories": null }),
             json!({ "type": "existing_worktree" }),
         ] {
             let mut input = input();
