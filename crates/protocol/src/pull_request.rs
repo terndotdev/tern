@@ -87,6 +87,9 @@ pub struct PullRequestSnapshot {
     pub review_decision: Option<ReviewDecision>,
     #[serde(default)]
     pub checks_state: Option<ChecksState>,
+    /// Whether the host reports auto-merge enabled for the pull request.
+    #[serde(default)]
+    pub auto_merge_enabled: Option<bool>,
     #[serde(default)]
     pub additions: Option<u64>,
     #[serde(default)]

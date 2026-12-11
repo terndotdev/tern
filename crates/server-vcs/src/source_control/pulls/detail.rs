@@ -16,7 +16,7 @@ const SUMMARY: &str =
     repository(owner:$owner name:$name){
         pullRequest(number:$number){
             number title url state isDraft mergeable reviewDecision additions deletions changedFiles
-            updatedAt mergedAt closedAt headRefName baseRefName
+            updatedAt mergedAt closedAt headRefName baseRefName autoMergeRequest{mergeMethod}
             author { __typename login avatarUrl ... on User { name } }
             latestReviews(first:20){nodes{state isMinimized author{login}}}
             commits(last:1){nodes{commit{statusCheckRollup{state}}}}
@@ -198,9 +198,6 @@ impl Reads {
         if !merged_by.is_null() {
             detail["mergedBy"] = merged_by;
         }
-        if let Some(request) = row.get("autoMergeRequest") {
-            detail["autoMergeEnabled"] = json!(!request.is_null());
-        }
         if let Some(method) = text(&row["autoMergeRequest"], "mergeMethod") {
             detail["autoMergeMethod"] = json!(method.to_ascii_lowercase());
         }
@@ -237,6 +234,9 @@ fn common(project: &str, repo: &Repository, row: &Value, observed_at: i64) -> Re
         if let Some(value) = row[field].as_u64() {
             common[field] = json!(value);
         }
+    }
+    if let Some(request) = row.get("autoMergeRequest") {
+        common["autoMergeEnabled"] = json!(!request.is_null());
     }
     Ok(common)
 }

@@ -294,6 +294,7 @@ const PULL_REQUEST_SNAPSHOT: Kind = Kind::Struct(&[
         "checksState",
         Kind::Literal(&["passing", "failing", "pending"]),
     ),
+    optional("autoMergeEnabled", BOOLEAN),
     optional(
         "mergeability",
         Kind::Literal(&["mergeable", "conflicting", "unknown"]),
@@ -651,6 +652,22 @@ mod tests {
         });
         let encoded = encode(&PULL_REQUEST_LINK, &link).unwrap();
         assert_eq!(encoded["watch"]["passedChecks"], json!([]));
+    }
+
+    #[test]
+    fn a_pull_request_snapshot_keeps_its_optional_auto_merge_flag() {
+        let mut snapshot = json!({
+            "state": "open", "title": "Add a feature", "headBranch": "feat/a",
+            "baseBranch": "main", "isDraft": false, "updatedAt": null,
+            "syncedAt": "2026-12-01T00:00:00.000Z",
+        });
+        let encoded = encode(&PULL_REQUEST_SNAPSHOT, &snapshot).unwrap();
+        assert!(encoded.get("autoMergeEnabled").is_none());
+        for enabled in [true, false] {
+            snapshot["autoMergeEnabled"] = json!(enabled);
+            let encoded = encode(&PULL_REQUEST_SNAPSHOT, &snapshot).unwrap();
+            assert_eq!(encoded["autoMergeEnabled"], enabled);
+        }
     }
 
     #[test]
