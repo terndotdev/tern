@@ -1,7 +1,7 @@
 //! The composer: what it holds between messages and threads, the images and
 //! files it attaches, the `@` `/` `$` menu, how a message goes to a run under
-//! way, starting a new thread and moving one to another project, and the
-//! commands it sends.
+//! way, starting a new thread and moving one to another project, `/side`, and
+//! the commands it sends.
 
 pub mod attachments;
 pub mod command;
@@ -11,3 +11,4 @@ pub mod dispatch;
 pub mod drafts;
 pub mod new_thread;
 pub mod relocate;
+pub mod side_chat;
