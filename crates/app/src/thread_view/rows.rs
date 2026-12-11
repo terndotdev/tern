@@ -19,10 +19,13 @@ impl ThreadView {
         self.end_stale_queued_edit(cx);
         self.context = self.thread.context_usage();
         let rewinds = self.thread.rewind_targets(self.rewind_supported);
+        // The Changes tab shows the turns of the thread on screen, so the
+        // side chat pane offers no card that opens it.
         let summaries = self
             .thread
             .projection
             .as_ref()
+            .filter(|_| !self.side_pane)
             .map(|projection| {
                 let turns = changes::turns(&projection.checkpoints);
                 changes::after_items(&projection.visible_turn_items, &turns)

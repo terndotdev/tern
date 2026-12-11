@@ -110,6 +110,18 @@ pub fn delete_thread(thread: ThreadId) -> Command {
     Command::ThreadDelete {
         command_id: new_id(),
         thread_id: thread,
+        only_if_unused: false,
+    }
+}
+
+/// The command that deletes `thread` only if no message was ever sent to
+/// it, as closing a side chat that never ran does. The server leaves one
+/// that has a message.
+pub fn delete_thread_if_unused(thread: ThreadId) -> Command {
+    Command::ThreadDelete {
+        command_id: new_id(),
+        thread_id: thread,
+        only_if_unused: true,
     }
 }
 

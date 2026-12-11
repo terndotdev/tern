@@ -25,9 +25,11 @@ impl Workspace {
         match self.panel_tabs.active()? {
             PanelTab::File(path) => self.files.get(path),
             PanelTab::Tool(ToolTab::Explorer) => self.files_preview.as_ref(),
-            PanelTab::Tool(_) | PanelTab::MacApp | PanelTab::Preview(_) | PanelTab::Terminal(_) => {
-                None
-            }
+            PanelTab::Tool(_)
+            | PanelTab::MacApp
+            | PanelTab::Preview(_)
+            | PanelTab::Terminal(_)
+            | PanelTab::SideChat(_) => None,
         }
     }
 
@@ -93,6 +95,11 @@ impl Workspace {
     /// stays closed until the thread opens another.
     pub(super) fn let_go(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
         match tab {
+            // Closing a side chat's tab throws away one that never ran.
+            PanelTab::SideChat(side) => {
+                self.close_side_chat(side, cx);
+                return;
+            }
             PanelTab::File(path) => {
                 self.files.remove(path);
             }
@@ -318,6 +325,7 @@ impl Workspace {
             }
             PanelTab::Tool(ToolTab::Docker) => self.docker.clone()?.into_any_element(),
             PanelTab::Preview(_) => self.preview(&active)?.into_any_element(),
+            PanelTab::SideChat(side) => self.render_side_chat(side, cx),
             PanelTab::Tool(ToolTab::Search) => {
                 self.project_search.as_ref()?.0.clone().into_any_element()
             }
@@ -554,6 +562,10 @@ impl Workspace {
                     || tern_preview_view::text::t(cx).browser.into(),
                     |panel| panel.read(cx).title(cx),
                 ),
+            ),
+            PanelTab::SideChat(side) => (
+                Icon::new(tern_ui::look::Lucide::MessagesSquare),
+                self.side_chat_title(side, cx),
             ),
             PanelTab::Tool(ToolTab::Changes) => {
                 (IconName::FileText.into(), git_text(cx).changes.into())

@@ -137,6 +137,17 @@ impl ThreadView {
         self.mention_menu = MenuState::default();
     }
 
+    /// Whether the `/` menu offers `/side` and `/btw`: in the main view, on
+    /// a thread that can start a side chat.
+    fn offers_side_chat(&self) -> bool {
+        !self.side_pane
+            && self.shell_thread.as_ref().is_some_and(|shell| {
+                Some(&shell.id) == self.open.as_ref()
+                    && tern_conversation::side_chat::blocked(Some(shell), self.side_chat_support)
+                        .is_none()
+            })
+    }
+
     /// The rows the menu lists for `trigger`.
     fn menu_rows(&self, trigger: &Trigger, cx: &mut App) -> Vec<MenuRow> {
         match trigger.kind {
@@ -163,6 +174,10 @@ impl ThreadView {
                     whole_message: text[trigger.range.end..].trim().is_empty()
                         && self.attachments.is_empty(),
                     skills: prefs::get(cx).skills_in_slash_menu,
+                    side_chat: self.offers_side_chat().then(|| {
+                        let t = t(cx);
+                        [t.side_command, t.btw_command]
+                    }),
                 };
                 let catalog = composer_menu::Catalog {
                     commands: &catalog.commands,

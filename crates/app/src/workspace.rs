@@ -55,7 +55,9 @@ use tern_sidebar::{ShellSidebar as _, archive, pin_order, search, snooze};
 use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
-use crate::thread_view::{CommandCatalog, ComposerParts, ThreadView, ThreadViewEvent};
+use crate::thread_view::{
+    CommandCatalog, ComposerParts, SideChatDraft, ThreadView, ThreadViewEvent,
+};
 use crate::{
     AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread, NextThread,
     OpenPullRequestInNewThread, PreviousThread, RegenerateTitle, StashChanges, SteerQueued,
@@ -111,6 +113,7 @@ mod pull_requests;
 mod right_panel;
 mod scheduled;
 mod settings;
+mod side_chat;
 mod sidebar;
 mod stash;
 mod terminals;
@@ -370,6 +373,15 @@ pub struct Workspace {
     /// The connect form, shown while no server is connected.
     connect_form: ConnectForm,
     _thread_view_events: Subscription,
+    /// The conversation of the side chat open beside the thread, in the
+    /// panel.
+    side_view: Entity<ThreadView>,
+    _side_view_events: Subscription,
+    /// The side chat open beside each thread, and the one on its way, with
+    /// the message to send it first.
+    side_chats: tern_conversation::side_chat::SideChats<SideChatDraft>,
+    /// Gives up on a side chat the shell does not list in time.
+    _side_chat_wait: Option<Task<()>>,
     /// Keeps the Changes tab on the thread's turns as they end.
     _thread_view_changes: Subscription,
     /// Draws the conversation again whenever the workspace changes, since
@@ -440,67 +452,23 @@ impl Workspace {
                 cx.notify();
             }
         });
-        let thread_view_events = cx.subscribe_in(
-            &thread_view,
-            window,
-            |this, _, event, window, cx| match event {
-                ThreadViewEvent::Dispatch(command) => this.send(command.clone(), cx),
-                ThreadViewEvent::Send(command, images, before) => {
-                    if let Some(backend) = this.backend() {
-                        backend.dispatch_after(before.clone(), command.clone(), images.clone());
-                    }
-                }
-                ThreadViewEvent::StartThread(text, images, thread, message) => {
-                    this.start_thread(text, images.clone(), thread.clone(), message.clone(), cx)
-                }
-                ThreadViewEvent::Answer(command, attached) => {
-                    if let Some(backend) = this.backend() {
-                        backend.answer(command.clone(), attached.clone());
-                    }
-                }
-                ThreadViewEvent::LoadAttachment(id) => {
-                    if let Some(backend) = this.backend() {
-                        backend.load_attachment(id.clone());
-                    }
-                }
-                ThreadViewEvent::OpenAttachment(id, name) => {
-                    if let Some(backend) = this.backend() {
-                        backend.load_attachment(id.clone());
-                        this.opening_attachments.insert(id.clone(), name.clone());
-                    }
-                }
-                ThreadViewEvent::FollowOutput(thread, item) => {
-                    if let Some(backend) = this.backend() {
-                        backend.follow_output(thread.clone(), item.clone());
-                    }
-                }
-                ThreadViewEvent::Fork(thread, run) => this.fork(thread.clone(), run.clone(), cx),
-                ThreadViewEvent::RunInTerminal(command) => {
-                    this.run_in_terminal(command, window, cx)
-                }
-                ThreadViewEvent::LoadOlder(thread, cursor) => {
-                    if let Some(backend) = this.backend() {
-                        backend.load_older(thread.clone(), cursor.clone());
-                    }
-                }
-                ThreadViewEvent::FetchItem(thread, item) => {
-                    if let Some(backend) = this.backend() {
-                        backend.get_turn_item(thread.clone(), item.clone());
-                    }
-                }
-                ThreadViewEvent::ShowChanges(turn_count) => {
-                    this.open_changes(Some(Scope::Turn(*turn_count)), cx)
-                }
-                ThreadViewEvent::SearchFiles(query) => {
-                    if let (Some(backend), Some(cwd)) = (this.backend(), this.composer_folder()) {
-                        backend.search_entries(cwd, query.clone());
-                    }
-                }
-                ThreadViewEvent::McpSignIn(target, notice_at) => {
-                    this.open_mcp_sign_in(target.clone(), notice_at.clone(), window, cx)
-                }
-            },
-        );
+        let thread_view_events = cx.subscribe_in(&thread_view, window, Self::thread_view_event);
+        // The side chat pane's conversation, in the panel beside the thread.
+        let side_view = cx.new(|cx| {
+            let mut view = ThreadView::new(window, cx);
+            view.set_side_pane();
+            view
+        });
+        let side_catalog_workspace = cx.weak_entity();
+        side_view.update(cx, |view, _| {
+            view.set_command_catalog(std::rc::Rc::new(move |cx: &mut App| {
+                side_catalog_workspace
+                    .upgrade()
+                    .map(|workspace| workspace.read(cx).command_catalog())
+                    .unwrap_or_default()
+            }));
+        });
+        let side_view_events = cx.subscribe_in(&side_view, window, Self::thread_view_event);
         let thread_view_changes = cx.observe(&thread_view, |this, _, cx| {
             this.sync_changes(cx);
             this.sync_files_changes(cx);
@@ -655,6 +623,10 @@ impl Workspace {
                 }
             }),
             _thread_view_events: thread_view_events,
+            side_view,
+            _side_view_events: side_view_events,
+            side_chats: Default::default(),
+            _side_chat_wait: None,
             _thread_view_changes: thread_view_changes,
             _thread_view_follows: thread_view_follows,
             locale,
@@ -743,6 +715,79 @@ impl Workspace {
         self.servers.keys().cloned().zip(names).collect()
     }
 
+    /// Does what a conversation, the thread's or the side chat's, asks.
+    fn thread_view_event(
+        &mut self,
+        view: &Entity<ThreadView>,
+        event: &ThreadViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = self;
+        let side_pane = view == &this.side_view;
+        match event {
+            ThreadViewEvent::Dispatch(command) => this.send(command.clone(), cx),
+            ThreadViewEvent::Send(command, images, before) => {
+                if let Some(backend) = this.backend() {
+                    backend.dispatch_after(before.clone(), command.clone(), images.clone());
+                }
+            }
+            ThreadViewEvent::StartThread(text, images, thread, message) => {
+                this.start_thread(text, images.clone(), thread.clone(), message.clone(), cx)
+            }
+            ThreadViewEvent::Answer(command, attached) => {
+                if let Some(backend) = this.backend() {
+                    backend.answer(command.clone(), attached.clone());
+                }
+            }
+            ThreadViewEvent::LoadAttachment(id) => {
+                if let Some(backend) = this.backend() {
+                    backend.load_attachment(id.clone());
+                }
+            }
+            ThreadViewEvent::OpenAttachment(id, name) => {
+                if let Some(backend) = this.backend() {
+                    backend.load_attachment(id.clone());
+                    this.opening_attachments.insert(id.clone(), name.clone());
+                }
+            }
+            ThreadViewEvent::FollowOutput(thread, item) => {
+                if let Some(backend) = this.backend() {
+                    backend.follow_output(thread.clone(), item.clone());
+                }
+            }
+            ThreadViewEvent::Fork(thread, run) => this.fork(thread.clone(), run.clone(), cx),
+            ThreadViewEvent::RunInTerminal(command) => this.run_in_terminal(command, window, cx),
+            ThreadViewEvent::LoadOlder(thread, cursor) => {
+                if let Some(backend) = this.backend() {
+                    backend.load_older(thread.clone(), cursor.clone());
+                }
+            }
+            ThreadViewEvent::FetchItem(thread, item) => {
+                if let Some(backend) = this.backend() {
+                    backend.get_turn_item(thread.clone(), item.clone());
+                }
+            }
+            // The side chat pane offers none: the Changes tab shows the
+            // turns of the thread on screen, which are not the side chat's.
+            ThreadViewEvent::ShowChanges(_) if side_pane => {}
+            ThreadViewEvent::ShowChanges(turn_count) => {
+                this.open_changes(Some(Scope::Turn(*turn_count)), cx)
+            }
+            ThreadViewEvent::SearchFiles(query) => {
+                if let (Some(backend), Some(cwd)) = (this.backend(), this.composer_folder()) {
+                    backend.search_entries(cwd, query.clone());
+                }
+            }
+            ThreadViewEvent::McpSignIn(target, notice_at) => {
+                this.open_mcp_sign_in(target.clone(), notice_at.clone(), window, cx)
+            }
+            ThreadViewEvent::SideChat(parent, message) => {
+                this.start_side_chat(parent.clone(), message.clone(), cx)
+            }
+        }
+    }
+
     /// Redraws in the language the setting names, when it changed.
     fn relocalize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let locale = text::locale(cx);
@@ -803,6 +848,7 @@ impl Workspace {
                         this.receive(&from, event, cx);
                     }
                     this.thread_view.update(cx, |view, cx| view.flush_rows(cx));
+                    this.side_view.update(cx, |view, cx| view.flush_rows(cx));
                 });
                 if updated.is_err() {
                     // The window is gone. Dropping `events` stops the backend.
@@ -851,6 +897,10 @@ impl Workspace {
     /// Lets go of what the window shows of the active server, whose ids mean
     /// nothing to another.
     fn leave_server(&mut self, cx: &mut Context<Self>) {
+        // Side chats are the server's threads, and their ids mean nothing to
+        // another.
+        self.side_chats.clear();
+        self._side_chat_wait = None;
         self.select(None, cx);
         self.picked.clear();
         self.draft = None;
@@ -869,6 +919,7 @@ impl Workspace {
         self.close_files();
         self.providers_refreshing = false;
         self.thread_view.update(cx, ThreadView::reset);
+        self.side_view.update(cx, ThreadView::reset);
     }
 
     /// Shows what the active server sent.
@@ -904,6 +955,20 @@ impl Workspace {
         }
         self.show_providers(cx);
         self.sync_rewind(cx);
+        // `/side` asks the server to fork a side chat, which not every
+        // server can.
+        let side_chats = self
+            .servers
+            .active()
+            .and_then(|server| server.config.as_ref())
+            .map(|config| {
+                config
+                    .environment
+                    .as_ref()
+                    .is_some_and(|environment| environment.capabilities.side_chats)
+            });
+        self.thread_view
+            .update(cx, |view, _| view.set_side_chat_support(side_chats));
     }
 
     /// Takes in the active server's providers: the models they offer and
@@ -996,6 +1061,7 @@ impl Workspace {
             backend.open_thread(thread);
         }
         self.track_visit(cx);
+        self.sync_side_chats(cx);
         self.follow_device(cx);
         self.sync_player(cx);
         self.sync_rewind(cx);

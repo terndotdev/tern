@@ -42,6 +42,7 @@ impl Workspace {
                 // The next connection sends the open thread again from a snapshot.
                 if active && status == ConnectionStatus::Connecting {
                     self.thread_view.update(cx, ThreadView::reset);
+                    self.side_view.update(cx, ThreadView::reset);
                 }
                 if status != ConnectionStatus::Connected {
                     server.limits_timer = None;
@@ -93,6 +94,7 @@ impl Workspace {
                     self.prune_picked();
                     self.sync_shell_thread(cx);
                     self.open_launched(cx);
+                    self.sync_side_chats(cx);
                     self.settle_regenerations();
                     self.track_visit(cx);
                     self.sync_pull_request(cx);
@@ -227,6 +229,11 @@ impl Workspace {
                 }
                 // The composer's `@` menu asked for the folder on screen.
                 if active && self.composer_folder().as_ref() == Some(&cwd) {
+                    if self.side_view.read(cx).open_thread().is_some() {
+                        self.side_view.update(cx, |view, cx| {
+                            view.receive_files(query.clone(), result.clone(), cx)
+                        });
+                    }
                     self.thread_view
                         .update(cx, |view, cx| view.receive_files(query, result, cx));
                 }
@@ -243,23 +250,24 @@ impl Workspace {
             event => event,
         };
         match event {
-            // The conversation redraws itself. The panel also reads agent records.
+            // The conversation redraws itself. The panel also reads agent
+            // records. Each conversation takes its own thread's.
             Event::Thread(thread, item) => {
                 let lineage_changed = self.selected.as_ref() == Some(&thread)
                     && self.thread_panel_shows()
                     && (matches!(&item, ThreadStreamItem::Snapshot { .. })
                         || matches!(&item, ThreadStreamItem::Event { event, .. }
                             if matches!(&event.change, ThreadChange::Subagent(_))));
-                self.thread_view
-                    .update(cx, |view, cx| view.apply(&thread, item, cx));
+                let view = self.view_of(&thread, cx);
+                view.update(cx, |view, cx| view.apply(&thread, item, cx));
                 if lineage_changed {
                     cx.notify();
                 }
                 return;
             }
             Event::ThreadClosed(thread, reason) => {
-                self.thread_view
-                    .update(cx, |view, cx| view.close(&thread, reason, cx));
+                let view = self.view_of(&thread, cx);
+                view.update(cx, |view, cx| view.close(&thread, reason, cx));
                 return;
             }
             Event::ProvidersRefreshed(result) => self.providers_refreshed(result, cx),
@@ -300,7 +308,8 @@ impl Workspace {
                 }
             }
             Event::CommandOutput(thread, item, frame) => {
-                self.thread_view.update(cx, |view, cx| {
+                let view = self.view_of(&thread, cx);
+                view.update(cx, |view, cx| {
                     view.command_output(&thread, item, &frame, cx)
                 });
                 return;
@@ -326,22 +335,28 @@ impl Workspace {
                 cursor,
                 result,
             } => {
-                self.thread_view
-                    .update(cx, |view, cx| view.older_page(&thread, &cursor, result, cx));
+                let view = self.view_of(&thread, cx);
+                view.update(cx, |view, cx| view.older_page(&thread, &cursor, result, cx));
                 return;
             }
             Event::AttachmentBytes(id, result) => {
                 if let Some(name) = self.opening_attachments.remove(&id) {
                     self.attachment_opened(name, result, cx);
                 } else {
+                    // Either conversation may show the image.
+                    if self.side_view.read(cx).open_thread().is_some() {
+                        self.side_view.update(cx, |view, cx| {
+                            view.attachment_bytes(id.clone(), result.clone(), cx)
+                        });
+                    }
                     self.thread_view
                         .update(cx, |view, cx| view.attachment_bytes(id, result, cx));
                     return;
                 }
             }
             Event::TurnItem(thread, item) => {
-                self.thread_view
-                    .update(cx, |view, cx| view.fetched(&thread, *item, cx));
+                let view = self.view_of(&thread, cx);
+                view.update(cx, |view, cx| view.fetched(&thread, *item, cx));
                 return;
             }
             Event::Refs(cwd, result) => self.receive_refs(cwd, result),
@@ -384,6 +399,8 @@ impl Workspace {
                 // such as a move's, fails as any command does.
                 let shown = self.thread_view.update(cx, |view, cx| {
                     view.send_failed(&message, reason.clone(), cx)
+                }) || self.side_view.update(cx, |view, cx| {
+                    view.send_failed(&message, reason.clone(), cx)
                 });
                 if !shown {
                     self.moving_from = None;
@@ -395,6 +412,9 @@ impl Workspace {
             Event::CommandFailed(reason) => {
                 // A move whose new thread failed to start leaves the old one as it was.
                 self.moving_from = None;
+                // So does a side chat whose fork failed, whose question goes
+                // back to its composer.
+                self.side_chat_refused(reason.clone(), cx);
                 self.error = Some(reason.clone().into());
                 cx.notify();
                 self.thread_view

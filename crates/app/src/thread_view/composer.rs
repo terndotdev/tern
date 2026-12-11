@@ -53,10 +53,23 @@ impl ThreadView {
         if self.attachments.preparing() {
             return;
         }
+        let typed = self.composer.read(cx).value().to_string();
         // While a queued message is edited, sending saves the edit, as
-        // upstream's Update queued message.
+        // upstream's Update queued message. A queued message stays in its
+        // thread, so one that says `/side` is not saved.
         if self.queued_edit.is_some() {
+            if tern_composer::side_chat::parse(&typed).is_some() {
+                self.command_error = Some(t(cx).side_chat_not_queued.into());
+                cx.notify();
+                return;
+            }
             self.save_queued_edit(cx);
+            return;
+        }
+        // `/side` goes to a new side chat, even while a question waits, as
+        // upstream's: the question stays for the thread.
+        if let Some(question) = tern_composer::side_chat::parse(&typed) {
+            self.start_side_chat(question.to_owned(), window, cx);
             return;
         }
         // While a question waits, sending moves on to the next one, or
@@ -66,7 +79,6 @@ impl ThreadView {
             return;
         }
         let mode = self.dispatch_mode(alternate, cx);
-        let typed = self.composer.read(cx).value().to_string();
         if typed.trim().is_empty() && !self.attachments.any_ready() {
             if alternate && mode == DispatchMode::Steer {
                 self.steer_next(cx);
@@ -148,6 +160,124 @@ impl ThreadView {
             cx,
         );
         cx.emit(event);
+        cx.notify();
+    }
+
+    /// Asks `question`, what followed `/side` or `/btw`, in a new side chat
+    /// beside the thread on screen, or says why the thread cannot start one
+    /// and leaves the composer as it is.
+    fn start_side_chat(&mut self, question: String, window: &mut Window, cx: &mut Context<Self>) {
+        use tern_conversation::side_chat::{self, Blocked};
+        let t = t(cx);
+        let blocked = if self.side_pane {
+            Some(Blocked::SideChat)
+        } else {
+            // A thread the shell does not list yet, such as a new one, has
+            // nothing to fork.
+            side_chat::blocked(
+                self.shell_thread
+                    .as_ref()
+                    .filter(|shell| Some(&shell.id) == self.open.as_ref()),
+                self.side_chat_support,
+            )
+        };
+        let (Some(parent), None) = (self.open.clone(), blocked) else {
+            let reason = match blocked {
+                Some(Blocked::SideChat) => t.side_chat_in_side_chat,
+                Some(Blocked::Subagent) => t.side_chat_in_subagent,
+                Some(Blocked::NotReady) => t.side_chat_not_ready,
+                Some(Blocked::Unsupported) => t.side_chat_unsupported,
+                Some(Blocked::NotStarted) | None => t.side_chat_before_first_message,
+            };
+            self.command_error = Some(reason.into());
+            cx.notify();
+            return;
+        };
+        let Some(place) = self.place.clone() else {
+            return;
+        };
+        // What the composer held, to give back should the side chat not
+        // start or its first message not go.
+        let items = self.attachments.items().to_vec();
+        let (text, outgoing) = self.attachments.outgoing(&question);
+        let message = (!text.trim().is_empty() || !outgoing.is_empty()).then_some((text, outgoing));
+        let typed = self.composer.read(cx).value().to_string();
+        let draft = SideChatDraft {
+            place,
+            typed,
+            question,
+            items,
+            message,
+        };
+        self.composer_history = None;
+        self.composer
+            .update(cx, |composer, cx| composer.set_value("", window, cx));
+        self.command_error = None;
+        self.attach_error = None;
+        cx.emit(ThreadViewEvent::SideChat(parent, draft));
+        cx.notify();
+    }
+
+    /// Gives a `/side` question whose side chat did not start back to the
+    /// composer it was typed in, and says why.
+    pub fn side_chat_failed(
+        &mut self,
+        draft: SideChatDraft,
+        reason: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.command_error = Some(reason.into());
+        let SideChatDraft {
+            place,
+            typed,
+            items,
+            ..
+        } = draft;
+        self.give_back(
+            place,
+            drafts::Draft {
+                text: typed,
+                attachments: items,
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Sends a `/side` question as the first message of its side chat,
+    /// `thread`, as any message goes: it shows at once, and one the server
+    /// refuses comes back to the side chat's composer.
+    pub fn send_side_chat_question(
+        &mut self,
+        thread: ThreadId,
+        draft: SideChatDraft,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((text, outgoing)) = draft.message else {
+            return;
+        };
+        let mode = DispatchMode::Auto;
+        let Some(command) =
+            command::send_message(thread.clone(), &text, !outgoing.is_empty(), mode)
+        else {
+            return;
+        };
+        let Command::MessageDispatch { message_id, .. } = &command else {
+            unreachable!("a message goes as a message dispatch");
+        };
+        let chips = outgoing.iter().map(|sent| sent.chip.clone()).collect();
+        self.show_sent_at(
+            Place::Thread(thread.clone()),
+            thread,
+            message_id.clone(),
+            text,
+            draft.question,
+            draft.items,
+            chips,
+            sending::intent(mode),
+            cx,
+        );
+        cx.emit(ThreadViewEvent::Send(command, outgoing, Vec::new()));
         cx.notify();
     }
 
@@ -867,3 +997,6 @@ fn format_share(percent: f64) -> String {
     let shown = format!("{percent:.1}");
     format!("{}%", shown.strip_suffix(".0").unwrap_or(&shown))
 }
+
+#[cfg(test)]
+mod side_chat_tests;

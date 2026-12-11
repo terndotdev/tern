@@ -176,7 +176,8 @@ impl Workspace {
             PanelTab::Tool(_)
             | PanelTab::File(_)
             | PanelTab::Preview(_)
-            | PanelTab::Terminal(_) => None,
+            | PanelTab::Terminal(_)
+            | PanelTab::SideChat(_) => None,
         }
     }
 

@@ -377,6 +377,7 @@ pub enum SettledOverride {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadLineage {
+    /// The thread it came from, such as the one a side chat opened beside.
     #[serde(default)]
     pub parent_thread_id: Option<ThreadId>,
     pub relationship_to_parent: Option<RelationshipToParent>,
@@ -394,6 +395,20 @@ impl ThreadLineage {
         self.relationship_to_parent != Some(RelationshipToParent::Subagent)
             && self.side_chat != Some(true)
             && self.workflow_step != Some(true)
+    }
+
+    /// The thread a side chat opened beside, or `None` for any other
+    /// thread. A side chat always has one, as upstream's `sideThreadKindOf`
+    /// requires.
+    pub fn side_chat_parent(&self) -> Option<&ThreadId> {
+        self.parent_thread_id
+            .as_ref()
+            .filter(|_| self.side_chat == Some(true))
+    }
+
+    /// Whether the thread is a subagent's.
+    pub fn is_subagent(&self) -> bool {
+        self.relationship_to_parent == Some(RelationshipToParent::Subagent)
     }
 }
 

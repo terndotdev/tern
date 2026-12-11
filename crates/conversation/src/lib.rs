@@ -2,7 +2,7 @@
 //! timeline and work log, messages, tool output, MCP notices, Markdown,
 //! rewinds, questions, the chips in a user message's text, finding text in it, the messages on their way to the server, the context meter, the message rail, the image
 //! viewer, links to files and where they open, links to threads, which files show as a picture, when the agent may
-//! have changed the thread's files, and the commands
+//! have changed the thread's files, side chats, and the commands
 //! the conversation sends.
 //!
 //! It knows nothing about the UI, so its tests run without GPUI.
@@ -24,6 +24,7 @@ pub mod outbox;
 pub mod own_tools;
 pub mod questions;
 pub mod rewind;
+pub mod side_chat;
 mod thread;
 pub mod thread_links;
 pub mod timeline;

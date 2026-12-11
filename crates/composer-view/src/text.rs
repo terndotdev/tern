@@ -26,6 +26,9 @@ pub struct Text {
     // The `@` `/` `$` menu.
     /// What `/model` in the composer's command menu does.
     pub model_command: &'static str,
+    /// What `/side` and `/btw` do.
+    pub side_command: &'static str,
+    pub btw_command: &'static str,
     /// What a provider's command does, when it does not say.
     pub provider_command: &'static str,
     pub no_matching_commands: &'static str,
@@ -111,6 +114,8 @@ static EN: Text = Text {
     suggestion_keys: "→ to use, Esc to dismiss",
 
     model_command: "Switch the model for this thread",
+    side_command: "Ask a side question in a new side chat",
+    btw_command: "Same as /side",
     provider_command: "Run the provider's command",
     no_matching_commands: "No matching commands.",
     no_matching_skills: "No skills found. Try / to browse provider commands.",
@@ -190,6 +195,8 @@ static KO: Text = Text {
     suggestion_keys: "→ 키로 사용, Esc로 닫기",
 
     model_command: "이 스레드의 모델 바꾸기",
+    side_command: "새 사이드 채팅에서 곁가지 질문하기",
+    btw_command: "/side와 같아요",
     provider_command: "에이전트 명령 실행",
     no_matching_commands: "일치하는 명령이 없어요.",
     no_matching_skills: "일치하는 스킬이 없어요. /를 입력하면 에이전트 명령을 볼 수 있어요.",

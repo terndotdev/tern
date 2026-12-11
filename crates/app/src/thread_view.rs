@@ -319,6 +319,12 @@ fn share(old: Option<&SharedString>, text: &str) -> SharedString {
 pub struct ThreadView {
     /// The thread on screen. Stream items of any other thread are stale.
     open: Option<ThreadId>,
+    /// Whether the view shows a side chat in the panel, which cannot start
+    /// side chats of its own.
+    side_pane: bool,
+    /// Whether the server forks side chats, `None` until its config
+    /// arrives.
+    side_chat_support: Option<bool>,
     /// Where the composer and what shows above it were last drawn, in
     /// window coordinates, for the floating player to keep clear of.
     composer_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -517,6 +523,23 @@ enum Place {
     New(SharedString),
 }
 
+/// A `/side` question on its way to a new side chat, with what the composer
+/// held, to give back should it not get there.
+#[derive(Clone)]
+pub struct SideChatDraft {
+    /// Where it was typed.
+    place: Place,
+    /// The whole message, `/side` included.
+    typed: String,
+    /// What followed `/side`, as typed.
+    question: String,
+    /// The attachments the composer held.
+    items: Vec<Staged<attach::Preview>>,
+    /// The text and attachments that go, or `None` for `/side` alone, which
+    /// opens the side chat empty.
+    message: Option<(String, Vec<Outgoing>)>,
+}
+
 /// What the view asks of the workspace.
 pub enum ThreadViewEvent {
     /// A command for the backend to send.
@@ -547,6 +570,9 @@ pub enum ThreadViewEvent {
     FollowOutput(ThreadId, TurnItemId),
     /// A new thread to fork from a thread at the end of a run.
     Fork(ThreadId, RunId),
+    /// A side chat to start beside the thread, with the question `/side`
+    /// asked, to send it first.
+    SideChat(ThreadId, SideChatDraft),
     /// A code block's shell command to run in a terminal of the thread on
     /// screen.
     RunInTerminal(String),
@@ -645,6 +671,8 @@ impl ThreadView {
         });
         Self {
             open: None,
+            side_pane: false,
+            side_chat_support: None,
             composer_bounds: Rc::default(),
             composer_link_hover: Rc::default(),
             draft: None,
@@ -710,6 +738,22 @@ impl ThreadView {
             find: None,
             menu: None,
         }
+    }
+
+    /// Makes the view the side chat pane's, which starts no side chats.
+    pub fn set_side_pane(&mut self) {
+        self.side_pane = true;
+    }
+
+    /// Says whether the server forks side chats, `None` until its config
+    /// arrives.
+    pub fn set_side_chat_support(&mut self, supported: Option<bool>) {
+        self.side_chat_support = supported;
+    }
+
+    /// The thread on screen, if any.
+    pub fn open_thread(&self) -> Option<&ThreadId> {
+        self.open.as_ref()
     }
 
     pub fn set_composer_controls(&mut self, controls: ComposerControls) {

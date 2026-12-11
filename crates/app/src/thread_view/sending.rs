@@ -54,6 +54,26 @@ impl ThreadView {
         let Some(place) = self.place.clone() else {
             return;
         };
+        self.show_sent_at(
+            place, thread, message, text, typed, items, chips, intent, cx,
+        );
+    }
+
+    /// Shows the message going to `thread` at once, as [`Self::show_sent`]
+    /// does, giving what it held back to `place` should it not go.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn show_sent_at(
+        &mut self,
+        place: Place,
+        thread: ThreadId,
+        message: MessageId,
+        text: String,
+        typed: String,
+        items: Vec<Staged<attach::Preview>>,
+        chips: Vec<Option<ChipRecord>>,
+        intent: Intent,
+        cx: &mut Context<Self>,
+    ) {
         let mut attachments = Vec::new();
         let mut context = Vec::new();
         {
@@ -162,6 +182,21 @@ impl ThreadView {
         }
         self.command_error = Some(reason.into());
         let Restore { place, draft } = sent.restore;
+        self.give_back(place, draft, cx);
+        self.set_rows(cx);
+        cx.notify();
+        true
+    }
+
+    /// Gives `draft` back to the composer of `place`: to the composer on
+    /// screen unless something was typed there since, or to the drafts the
+    /// place keeps while another shows.
+    pub(super) fn give_back(
+        &mut self,
+        place: Place,
+        draft: drafts::Draft<Staged<attach::Preview>>,
+        cx: &App,
+    ) {
         if self.place.as_ref() == Some(&place) {
             let empty = self.restore.is_none()
                 && self.composer.read(cx).value().trim().is_empty()
@@ -173,9 +208,6 @@ impl ThreadView {
         } else {
             self.drafts.put_back(place, draft);
         }
-        self.set_rows(cx);
-        cx.notify();
-        true
     }
 }
 

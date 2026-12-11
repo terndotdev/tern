@@ -246,6 +246,9 @@ pub enum Event {
 enum Request {
     /// Follow this thread instead of the one followed so far, if any.
     Open(Option<ThreadId>),
+    /// Follow this side chat beside the open thread, instead of the one
+    /// followed so far, if any.
+    OpenSide(Option<ThreadId>),
     /// A command, a message's attachments to store first, and the commands
     /// to send before it, each once the one before it went through.
     Dispatch(Command, Vec<Outgoing>, Vec<Command>),
@@ -456,6 +459,14 @@ impl Backend {
     pub fn open_thread(&self, thread: Option<ThreadId>) {
         // A send fails only once the backend thread is gone, and it outlives the UI.
         let _ = self.requests.send(Request::Open(thread));
+    }
+
+    /// Follows `thread`, a side chat, beside the open thread, or none for
+    /// `None`. Its items arrive as [`Event::Thread`] too, and its stream
+    /// starts with a snapshot.
+    pub fn open_side_thread(&self, thread: Option<ThreadId>) {
+        // A send fails only once the backend thread is gone, and it outlives the UI.
+        let _ = self.requests.send(Request::OpenSide(thread));
     }
 
     /// Sends `command` to the server. A failure arrives as
@@ -856,8 +867,9 @@ async fn run(
     requests: &mut mpsc::UnboundedReceiver<Request>,
     presence: &mut watch::Receiver<Presence>,
 ) {
-    // Kept across connections, so a reconnect picks the thread up again.
+    // Kept across connections, so a reconnect picks the threads up again.
     let mut open = None;
+    let mut side = None;
     let mut features = Features::default();
     let mut follows = Vec::new();
     let mut connects = Vec::new();
@@ -875,6 +887,7 @@ async fn run(
                     events,
                     requests,
                     &mut open,
+                    &mut side,
                     &mut features,
                     &mut follows,
                     &mut connects,
@@ -945,6 +958,7 @@ async fn session(
     events: &mpsc::UnboundedSender<Event>,
     requests: &mut mpsc::UnboundedReceiver<Request>,
     open: &mut Option<ThreadId>,
+    side: &mut Option<ThreadId>,
     features: &mut Features,
     follows: &mut Vec<Follow>,
     connects: &mut Vec<Connect>,
@@ -961,6 +975,10 @@ async fn session(
         Err(error) => return error.to_string(),
     };
     let mut thread = match follow(&connection, open.as_ref()) {
+        Ok(thread) => thread,
+        Err(error) => return error.to_string(),
+    };
+    let mut side_thread = match follow(&connection, side.as_ref()) {
         Ok(thread) => thread,
         Err(error) => return error.to_string(),
     };
@@ -1005,24 +1023,13 @@ async fn session(
                 None => return "the server ended the shell stream".to_owned(),
             },
             item = next(&mut thread) => {
-                let Some(id) = open.clone() else { continue };
-                match item {
-                    Some(Ok(item)) => {
-                        let _ = events.send(Event::Thread(id, item));
-                    }
-                    Some(Err(RpcError::Decode(error))) => eprintln!("skipped a thread item: {error}"),
-                    Some(Err(error @ RpcError::Closed(_))) => return error.to_string(),
-                    // The server refused or ended this one stream, as it does for
-                    // a thread that no longer exists. The connection is fine.
-                    Some(Err(error)) => {
-                        thread = None;
-                        let _ = events.send(Event::ThreadClosed(id, error.to_string()));
-                    }
-                    None => {
-                        thread = None;
-                        let reason = "the server ended the thread stream".to_owned();
-                        let _ = events.send(Event::ThreadClosed(id, reason));
-                    }
+                if let Err(reason) = forward_thread_item(open.as_ref(), item, &mut thread, events) {
+                    return reason;
+                }
+            },
+            item = next(&mut side_thread) => {
+                if let Err(reason) = forward_thread_item(side.as_ref(), item, &mut side_thread, events) {
+                    return reason;
                 }
             },
             Some(work) = followed.next() => work(features, &connection, endpoint, &feature_events),
@@ -1089,6 +1096,14 @@ async fn session(
                     };
                     _suggestions = follow_suggestions(&connection, events, id.as_ref());
                     *open = id;
+                }
+                Request::OpenSide(id) => {
+                    // Dropping the old subscription interrupts its stream on the server.
+                    side_thread = match follow(&connection, id.as_ref()) {
+                        Ok(thread) => thread,
+                        Err(error) => return error.to_string(),
+                    };
+                    *side = id;
                 }
                 Request::FollowOutput(thread, item) => {
                     let input = SubscribeCommandOutputInput {
@@ -2044,6 +2059,38 @@ fn follow(
             connection.subscribe(SUBSCRIBE_THREAD, input)
         })
         .transpose()
+}
+
+/// Hands an item of `id`'s stream to the UI. A stream the server refused or
+/// ended closes alone, as it does for a thread that no longer exists, and
+/// `Err` says why the whole connection ended.
+fn forward_thread_item(
+    id: Option<&ThreadId>,
+    item: Option<Result<ThreadStreamItem, RpcError>>,
+    stream: &mut Option<Subscription<ThreadStreamItem>>,
+    events: &mpsc::UnboundedSender<Event>,
+) -> Result<(), String> {
+    let Some(id) = id.cloned() else {
+        return Ok(());
+    };
+    match item {
+        Some(Ok(item)) => {
+            let _ = events.send(Event::Thread(id, item));
+        }
+        Some(Err(RpcError::Decode(error))) => eprintln!("skipped a thread item: {error}"),
+        Some(Err(error @ RpcError::Closed(_))) => return Err(error.to_string()),
+        // The connection is fine.
+        Some(Err(error)) => {
+            *stream = None;
+            let _ = events.send(Event::ThreadClosed(id, error.to_string()));
+        }
+        None => {
+            *stream = None;
+            let reason = "the server ended the thread stream".to_owned();
+            let _ = events.send(Event::ThreadClosed(id, reason));
+        }
+    }
+    Ok(())
 }
 
 /// The next item of the open thread's stream. Waits forever while no thread
