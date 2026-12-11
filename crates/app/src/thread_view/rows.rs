@@ -15,6 +15,7 @@ impl ThreadView {
     pub(super) fn set_rows(&mut self, cx: &mut Context<Self>) {
         let _span = crate::perf::span("rows");
         self.rows_stale = false;
+        let mcp_notices = self.mcp_sign_ins(cx);
         self.settle_outbox();
         self.end_stale_queued_edit(cx);
         let usage = self.thread.context_usage();
@@ -128,7 +129,7 @@ impl ThreadView {
                 shown,
                 &rewinds,
                 &closing,
-                &self.mcp_notices,
+                &mcp_notices,
                 retry.as_ref(),
                 self.locale,
             );
@@ -281,16 +282,32 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// Changes where the MCP sign-ins are, and redraws the notices that
-    /// asked for them.
-    pub fn update_mcp_notices(
-        &mut self,
-        change: impl FnOnce(&mut Notices),
-        cx: &mut Context<Self>,
-    ) {
-        change(&mut self.mcp_notices);
-        self.set_rows(cx);
-        cx.notify();
+    /// The MCP sign-ins, with this thread's notices that ask for one kept as
+    /// the latest for their servers, which the settings sign in from.
+    fn mcp_sign_ins(&self, cx: &mut Context<Self>) -> Notices {
+        let mut notices = cx
+            .try_global::<McpSignIns>()
+            .map(|sign_ins| sign_ins.0.clone())
+            .unwrap_or_default();
+        let items = self
+            .thread
+            .projection
+            .as_ref()
+            .map(|projection| projection.visible_turn_items.as_slice())
+            .unwrap_or_default();
+        let mut changed = false;
+        for request in sign_in_requests(items) {
+            changed |= notices.ask(request);
+        }
+        #[cfg(debug_assertions)]
+        for request in sign_in_requests(debug_mcp::items()) {
+            changed |= notices.ask(request);
+        }
+        // Only a change is told, so the redraw it brings settles here.
+        if changed {
+            cx.set_global(McpSignIns(notices.clone()));
+        }
+        notices
     }
 
     /// Keeps a parsed text for each answer and plan in the rows and lets go
@@ -2497,6 +2514,11 @@ pub(super) mod debug_mcp {
                 "project",
             ),
         ]
+    }
+
+    /// The made-up rows, for the notices they hold.
+    pub fn items() -> &'static [ProjectedTurnItem] {
+        &ROWS
     }
 
     pub fn entries(locale: Locale) -> Vec<Entry<'static>> {

@@ -417,13 +417,34 @@ pub fn map_secret_values(settings: &Value, map: &mut dyn FnMut(&Value, &str) -> 
     settings
 }
 
-/// Where an MCP server variable sits, and its secret's name (`mcpServerSecretName`).
+/// Where an MCP server variable sits: its owner (`env` or `project-<id>`), its kind (`env` or
+/// `header`) and its secret's name.
+struct McpSite {
+    owner: String,
+    kind: &'static str,
+    secret: String,
+}
+
+/// `mcpServerSecretName`.
+fn mcp_secret_name(owner: &str, server: &str, kind: &str, variable: &str) -> String {
+    format!("mcp-{owner}-{}-{kind}-{}", encode(server), encode(variable))
+}
+
+/// Each MCP server variable, with its secret's name.
 fn mcp_variables(settings: &mut Value, map: &mut dyn FnMut(&str, &mut Map<String, Value>)) {
+    mcp_variables_with_site(settings, &mut |site, variable| map(&site.secret, variable));
+}
+
+/// Each MCP server variable, with where it sits.
+fn mcp_variables_with_site(
+    settings: &mut Value,
+    map: &mut dyn FnMut(&McpSite, &mut Map<String, Value>),
+) {
     fn entry(
         owner: &str,
         server: &str,
         entry: &mut Value,
-        map: &mut dyn FnMut(&str, &mut Map<String, Value>),
+        map: &mut dyn FnMut(&McpSite, &mut Map<String, Value>),
     ) {
         let Some(transport) = entry.get_mut("transport").and_then(Value::as_object_mut) else {
             return;
@@ -444,8 +465,12 @@ fn mcp_variables(settings: &mut Value, map: &mut dyn FnMut(&str, &mut Map<String
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let secret = format!("mcp-{owner}-{}-{kind}-{}", encode(server), encode(name));
-            map(&secret, variable);
+            let site = McpSite {
+                owner: owner.to_owned(),
+                kind,
+                secret: mcp_secret_name(owner, server, kind, name),
+            };
+            map(&site, variable);
         }
     }
     if let Some(Value::Object(servers)) = settings.get_mut("mcpServers") {
@@ -596,14 +621,24 @@ pub fn move_inline(settings: &Value, store: &mut dyn FnMut(&str, &str) -> bool) 
 /// One change `persist` makes to the store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
-    Write { name: String, value: String },
-    Remove { name: String },
+    Write {
+        name: String,
+        value: String,
+    },
+    /// Copies what `from` holds to `name`, as an MCP server renamed keeps its secrets.
+    Copy {
+        name: String,
+        from: String,
+    },
+    Remove {
+        name: String,
+    },
 }
 
 impl Change {
     pub fn name(&self) -> &str {
         match self {
-            Self::Write { name, .. } | Self::Remove { name } => name,
+            Self::Write { name, .. } | Self::Copy { name, .. } | Self::Remove { name } => name,
         }
     }
 }
@@ -703,8 +738,7 @@ fn without_redirected(current: &Value, next: &Value) -> Value {
 /// `persistSettingsSecrets` for a write from `current` to `next`: the settings to store, with
 /// each new value moved out, and the store changes that go with them. A row a write leaves
 /// redacted keeps its stored secret, a cleared or no longer sensitive row drops it, and so does a
-/// slot no row names any more. The MCP server half (`planMcpServerSecrets`) is not ported: own
-/// mode applies no change to MCP servers yet, so their stored secrets stay as they are.
+/// slot no row names any more. MCP server variables are planned apart, by [`persist_mcp`].
 pub fn persist(current: &Value, next: &Value) -> (Value, Vec<Change>) {
     let next = without_redirected(current, &with_echoed_references(current, next));
     let mut previous: Vec<Secret> = Vec::new();
@@ -791,6 +825,84 @@ pub fn persist(current: &Value, next: &Value) -> (Value, Vec<Change>) {
     changes.retain(|change| {
         matches!(change, Change::Write { .. }) || !kept_names.contains(change.name())
     });
+    (settings, changes)
+}
+
+/// `planMcpServerSecrets` for a write from `current` to `next`: the settings to store, and the
+/// store changes that go with them. A sensitive variable with a typed value has it moved to the
+/// store; one sent back redacted keeps its secret, moved when `storedAs` names where it was before
+/// a rename, or taken from a value typed into the file by hand; one cleared or no longer sensitive
+/// drops it, and so does a variable no server names any more.
+pub fn persist_mcp(current: &Value, next: &Value) -> (Value, Vec<Change>) {
+    let mut stored: HashMap<String, (String, bool)> = HashMap::new();
+    let mut current = current.clone();
+    mcp_variables(&mut current, &mut |name, variable| {
+        if flag(variable, "sensitive") {
+            stored.insert(
+                name.to_owned(),
+                (
+                    text(variable, "value").to_owned(),
+                    flag(variable, "valueRedacted"),
+                ),
+            );
+        }
+    });
+    let mut changes = Vec::new();
+    let mut kept = HashSet::new();
+    let mut settings = next.clone();
+    mcp_variables_with_site(&mut settings, &mut |site, variable| {
+        let stored_as = variable.shift_remove("storedAs");
+        let redacted = flag(variable, "valueRedacted");
+        variable.shift_remove("valueRedacted");
+        if !flag(variable, "sensitive") {
+            return;
+        }
+        let value = text(variable, "value").to_owned();
+        if !value.is_empty() {
+            kept.insert(site.secret.clone());
+            changes.push(Change::Write {
+                name: site.secret.clone(),
+                value,
+            });
+            variable.insert("value".into(), json!(""));
+            variable.insert("valueRedacted".into(), json!(true));
+            return;
+        }
+        if !redacted {
+            return;
+        }
+        let from = match &stored_as {
+            Some(stored_as) => mcp_secret_name(
+                &site.owner,
+                stored_as["server"].as_str().unwrap_or_default(),
+                site.kind,
+                stored_as["variable"].as_str().unwrap_or_default(),
+            ),
+            None => site.secret.clone(),
+        };
+        let Some((previous, previous_redacted)) = stored.get(&from) else {
+            return;
+        };
+        kept.insert(site.secret.clone());
+        if !previous_redacted && !previous.is_empty() {
+            changes.push(Change::Write {
+                name: site.secret.clone(),
+                value: previous.clone(),
+            });
+        } else if from != site.secret {
+            changes.push(Change::Copy {
+                name: site.secret.clone(),
+                from,
+            });
+        }
+        variable.insert("valueRedacted".into(), json!(true));
+    });
+    let mut gone: Vec<&String> = stored.keys().filter(|name| !kept.contains(*name)).collect();
+    gone.sort();
+    changes.extend(
+        gone.into_iter()
+            .map(|name| Change::Remove { name: name.clone() }),
+    );
     (settings, changes)
 }
 

@@ -1,11 +1,11 @@
-//! Signing an agent's MCP server in, from the notice that says it needs it:
-//! the dialog that opens the approval page and takes back the address the
-//! browser landed on.
+//! Signing an agent's MCP server in, from the notice that says it needs it or
+//! from the server's row in the settings: the dialog that opens the approval
+//! page and takes back the address the browser landed on.
 //!
 //! Ported from `McpSignInAction` in
 //! `upstream/apps/web/src/components/chat/McpSignInAction.tsx`.
 
-use tern_conversation::mcp::{Attempt, Outcome, Phase, SignIn};
+use tern_conversation::mcp::{Asked, Attempt, NoticeState, Notices, Outcome, Phase, SignIn};
 use tern_conversation_view::text as conversation_text;
 use tern_protocol::mcp::{
     McpSignInCompleteInput, McpSignInCompleteResult, McpSignInStartInput, McpSignInStartResult,
@@ -27,10 +27,8 @@ impl Workspace {
         let Some(backend) = self.backend().cloned() else {
             return;
         };
-        let thread_view = self.thread_view.downgrade();
-        let dialog = cx.new(|cx| {
-            McpSignInDialog::new(target.clone(), notice_at, backend, thread_view, window, cx)
-        });
+        let dialog =
+            cx.new(|cx| McpSignInDialog::new(target.clone(), notice_at, backend, window, cx));
         dialog.update(cx, |dialog, cx| dialog.begin(window, cx));
         let title =
             SharedString::from((conversation_text::t(cx).mcp_sign_in_title)(&target.server));
@@ -74,6 +72,52 @@ impl Workspace {
                 )
         });
     }
+
+    /// The latest notice on this server's threads that asked `server` to
+    /// sign in, and where its sign-in is.
+    fn mcp_sign_in_request(&self, server: &str, cx: &App) -> Option<(Asked, NoticeState)> {
+        let (asked, state) = cx.try_global::<McpSignIns>()?.0.request(server)?;
+        let thread = &asked.target.thread_id;
+        #[cfg(debug_assertions)]
+        let made_up = asked.target.provider_thread_id.as_str()
+            == crate::thread_view::DEBUG_MCP_PROVIDER_THREAD;
+        #[cfg(not(debug_assertions))]
+        let made_up = false;
+        // A notice on another server's thread cannot sign in through this one.
+        let here = made_up || self.shell().threads.iter().any(|row| &row.id == thread);
+        here.then(|| (asked.clone(), state))
+    }
+}
+
+/// The MCP sign-ins this run of tern has seen, shared by the conversation's
+/// notices and the settings' rows, so each says where a sign-in is wherever
+/// it was started.
+#[derive(Default)]
+pub struct McpSignIns(pub Notices);
+
+impl Global for McpSignIns {}
+
+/// Changes where the MCP sign-ins are. The notices and the settings redraw.
+pub(crate) fn update_mcp_notices(cx: &mut App, change: impl FnOnce(&mut Notices)) {
+    cx.update_default_global::<McpSignIns, _>(|sign_ins, _| change(&mut sign_ins.0));
+}
+
+/// The latest notice on the active server's threads that asked `server` to
+/// sign in, and where its sign-in is, for the settings.
+pub(crate) fn mcp_sign_in_request(server: &str, cx: &App) -> Option<(Asked, NoticeState)> {
+    let workspace = cx.try_global::<Links>()?.0.upgrade()?;
+    workspace.read(cx).mcp_sign_in_request(server, cx)
+}
+
+/// Opens the sign-in `request` asked for, from the settings.
+pub(crate) fn sign_in_from_settings(request: Asked, window: &mut Window, cx: &mut App) {
+    let Some(Links(workspace)) = cx.try_global::<Links>() else {
+        return;
+    };
+    let workspace = workspace.clone();
+    let _ = workspace.update(cx, |workspace, cx| {
+        workspace.open_mcp_sign_in(request.target, request.at, window, cx)
+    });
 }
 
 /// The dialog's content: where the sign-in is, the page to approve on, and
@@ -83,7 +127,6 @@ struct McpSignInDialog {
     /// ISO 8601, the server's time: when the notice was raised.
     notice_at: Option<String>,
     backend: Backend,
-    thread_view: WeakEntity<ThreadView>,
     flow: SignIn,
     input: Entity<InputState>,
     _task: Option<Task<()>>,
@@ -95,7 +138,6 @@ impl McpSignInDialog {
         target: McpSignInStartInput,
         notice_at: Option<String>,
         backend: Backend,
-        thread_view: WeakEntity<ThreadView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -109,18 +151,14 @@ impl McpSignInDialog {
         });
         // Putting the dialog away tells the notice the sign-in stopped.
         let (thread, server) = (target.thread_id.clone(), target.server.clone());
-        let view = thread_view.clone();
         cx.on_release(move |_, cx| {
-            let _ = view.update(cx, |view, cx| {
-                view.update_mcp_notices(|notices| notices.closed(&thread, &server), cx)
-            });
+            update_mcp_notices(cx, |notices| notices.closed(&thread, &server))
         })
         .detach();
         Self {
             target,
             notice_at,
             backend,
-            thread_view,
             flow: SignIn::default(),
             input,
             _task: None,
@@ -176,11 +214,8 @@ impl McpSignInDialog {
             Some(Outcome::SignedIn(at)) => {
                 let (thread, server) = (&self.target.thread_id, &self.target.server);
                 let notice_at = self.notice_at.as_deref();
-                let _ = self.thread_view.update(cx, |view, cx| {
-                    view.update_mcp_notices(
-                        |notices| notices.signed_in(thread, server, at.as_deref(), notice_at),
-                        cx,
-                    )
+                update_mcp_notices(cx, |notices| {
+                    notices.signed_in(thread, server, at.as_deref(), notice_at)
                 });
                 window.close_dialog(cx);
             }
@@ -196,14 +231,9 @@ impl McpSignInDialog {
             Some(Phase::Failed { message, .. }) => Some(message.as_str()),
             _ => None,
         };
-        let _ = self.thread_view.update(cx, |view, cx| {
-            view.update_mcp_notices(
-                |notices| match failure {
-                    Some(message) => notices.failed(thread, server, message),
-                    None => notices.started(thread, server),
-                },
-                cx,
-            )
+        update_mcp_notices(cx, |notices| match failure {
+            Some(message) => notices.failed(thread, server, message),
+            None => notices.started(thread, server),
         });
     }
 }

@@ -10,7 +10,8 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use tern_protocol::ids::ThreadId;
-use tern_protocol::mcp::{McpSignInCompleteResult, McpSignInStartResult};
+use tern_protocol::mcp::{McpSignInCompleteResult, McpSignInStartInput, McpSignInStartResult};
+use tern_protocol::thread::{ProjectedTurnItem, TurnItemContent};
 
 /// The server and tool of an MCP tool call, from Claude's
 /// `mcp__<server>__<tool>`.
@@ -254,16 +255,79 @@ pub enum NoticeState {
     SignedIn,
 }
 
-/// The sign-ins of the notices on screen: those under way or failed, and
-/// when each server last signed in.
+/// The sign-ins of the notices the user has seen: those under way or failed,
+/// when each server last signed in, and the latest notice that asked for
+/// each server, which the settings offer a sign-in from.
 #[derive(Debug, Clone, Default)]
 pub struct Notices {
     signed_in: SignedIn,
     /// Sign-ins under way, `None`, or failed, with why.
     open: HashMap<(ThreadId, String), Option<String>>,
+    /// The latest notice asking each MCP server, by its name, to sign in.
+    asked: HashMap<String, Asked>,
+}
+
+/// A notice that asked an MCP server to sign in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    /// What signing in from it sends.
+    pub target: McpSignInStartInput,
+    /// ISO 8601, the server's time: when the notice was raised.
+    pub at: Option<String>,
+}
+
+/// The notices among `items` that ask an MCP server to sign in.
+pub fn sign_in_requests(items: &[ProjectedTurnItem]) -> impl Iterator<Item = Asked> + '_ {
+    items.iter().filter_map(|projected| {
+        let item = &projected.item;
+        match (&item.content, &item.provider_thread_id) {
+            (
+                TurnItemContent::SystemNotice {
+                    mcp_sign_in: Some(notice),
+                    ..
+                },
+                Some(provider_thread),
+            ) => Some(Asked {
+                target: McpSignInStartInput {
+                    thread_id: item.thread_id.clone(),
+                    provider_thread_id: provider_thread.clone(),
+                    server: notice.server.clone(),
+                },
+                at: item.updated_at.clone(),
+            }),
+            _ => None,
+        }
+    })
+}
+
+fn time(at: Option<&str>) -> Option<Timestamp> {
+    at.and_then(|at| at.parse().ok())
 }
 
 impl Notices {
+    /// Keeps `request` as the one to sign in from for its server when it is
+    /// the latest yet. Returns whether that changed anything.
+    pub fn ask(&mut self, request: Asked) -> bool {
+        match self.asked.get(&request.target.server) {
+            Some(kept) if *kept == request => false,
+            Some(kept) if time(kept.at.as_deref()) > time(request.at.as_deref()) => false,
+            _ => {
+                self.asked.insert(request.target.server.clone(), request);
+                true
+            }
+        }
+    }
+
+    /// The latest notice that asked `server` to sign in, and what it shows.
+    pub fn request(&self, server: &str) -> Option<(&Asked, NoticeState)> {
+        let asked = self.asked.get(server)?;
+        let target = &asked.target;
+        Some((
+            asked,
+            self.state(&target.thread_id, &target.server, asked.at.as_deref()),
+        ))
+    }
+
     /// A sign-in of `server` for `thread` started, or started over.
     pub fn started(&mut self, thread: &ThreadId, server: &str) {
         self.open.insert((thread.clone(), server.to_owned()), None);
@@ -516,5 +580,31 @@ mod tests {
         notices.started(&thread, "notion");
         notices.signed_in(&thread, "notion", None, at);
         assert_eq!(notices.state(&thread, "notion", at), NoticeState::SignedIn);
+    }
+
+    #[test]
+    fn the_settings_sign_in_from_the_latest_notice_for_each_server() {
+        let asked = |thread: &str, at: Option<&str>| Asked {
+            target: McpSignInStartInput {
+                thread_id: ThreadId(thread.into()),
+                provider_thread_id: tern_protocol::ids::ProviderThreadId("p".into()),
+                server: "notion".into(),
+            },
+            at: at.map(str::to_owned),
+        };
+        let mut notices = Notices::default();
+        assert!(notices.request("notion").is_none());
+        assert!(notices.ask(asked("a", Some("2026-12-01T09:00:00Z"))));
+        // The same notice again, or an older one, changes nothing.
+        assert!(!notices.ask(asked("a", Some("2026-12-01T09:00:00Z"))));
+        assert!(!notices.ask(asked("b", Some("2026-12-01T08:00:00Z"))));
+        assert!(notices.ask(asked("b", Some("2026-12-01T10:00:00Z"))));
+        let (request, state) = notices.request("notion").unwrap();
+        assert_eq!(request.target.thread_id, ThreadId("b".into()));
+        assert_eq!(state, NoticeState::Needed);
+
+        let thread = ThreadId("b".into());
+        notices.signed_in(&thread, "notion", Some("2026-12-01T10:30:00Z"), None);
+        assert_eq!(notices.request("notion").unwrap().1, NoticeState::SignedIn);
     }
 }
