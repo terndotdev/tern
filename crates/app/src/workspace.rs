@@ -1758,6 +1758,16 @@ pub fn on_local_server(cx: &App) -> bool {
         })
 }
 
+/// The backend of this Mac's server while tern is connected to it, whichever
+/// server is on screen. This Mac's server is the one tern runs here, on the
+/// user's own account, apart from the saved servers on other computers.
+pub(crate) fn local_backend(cx: &App) -> Option<Backend> {
+    let workspace = cx.try_global::<Links>()?.0.upgrade()?.read(cx);
+    let local = ServerKey(tern_connections_view::local::local_origin(cx));
+    let server = workspace.servers.get(&local)?;
+    (server.status == ConnectionStatus::Connected).then(|| server.backend.clone())
+}
+
 /// Changes the server's settings, from outside the main window.
 pub fn update_server_settings(patch: SettingsPatch, cx: &mut App) {
     let Some(Links(workspace)) = cx.try_global::<Links>() else {

@@ -6,6 +6,7 @@
 //! same calls the menu items use, so the page and the menus stay in step
 //! whichever one the user changes.
 
+mod github_star;
 mod mcp_servers;
 mod search;
 mod shortcuts;
@@ -49,8 +50,6 @@ use tern_ui::look::{self, Lucide, choices};
 
 /// The page's key context, where Esc goes back to the app.
 pub const CONTEXT: &str = "Settings";
-
-const GITHUB_STAR_REPOSITORY: &str = "https://github.com/terndotdev/tern";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -572,7 +571,10 @@ pub struct SettingsPage {
     /// Where the Claude accounts are in the providers section.
     accounts_at: ScrollAnchor,
     usage_clock: Option<Task<()>>,
-    _changes: [Subscription; 12],
+    /// Looks again now and then while the GitHub star card waits for this
+    /// Mac's server.
+    star_watch: Option<Task<()>>,
+    _changes: [Subscription; 13],
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -621,6 +623,8 @@ impl SettingsPage {
         let server = cx.observe_global::<ServerSettingsShown>(|_, cx| cx.notify());
         let usage_providers = cx.observe_global::<ProvidersShown>(|_, cx| cx.notify());
         let accounts = cx.observe_global::<AccountsShown>(|_, cx| cx.notify());
+        github_star::init(cx);
+        let star = cx.observe_global::<github_star::GithubStar>(|_, cx| cx.notify());
         // Whether macOS lets tern notify, which the user may have changed.
         tern_notifications_view::notify::refresh_permission(cx);
         let asking = cx.observe_global::<NotificationPermission>(|_, cx| cx.notify());
@@ -712,6 +716,7 @@ impl SettingsPage {
             scroll,
             accounts_at,
             usage_clock: None,
+            star_watch: None,
             _changes: [
                 typing,
                 prefs,
@@ -725,6 +730,7 @@ impl SettingsPage {
                 asking,
                 usage_providers,
                 accounts,
+                star,
             ],
         };
         page.check_docker(window, cx);
@@ -1004,6 +1010,40 @@ impl SettingsPage {
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
+    }
+
+    /// Shows the source control settings, where GitHub is connected. The
+    /// GitHub star card asks again when it shows next.
+    pub fn show_source_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_theme_editor(cx);
+        self.cancel_recording(cx);
+        self.chosen = Section::SourceControl;
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        github_star::forget(cx);
+        cx.notify();
+    }
+
+    /// While the GitHub star card shows without this Mac's server, draws the
+    /// page again every few seconds, so the card finds the server once it is
+    /// connected: tern does not tell the page when another server's
+    /// connection changes.
+    fn watch_for_local_server(&mut self, waiting: bool, cx: &mut Context<Self>) {
+        if !waiting {
+            self.star_watch = None;
+        } else if self.star_watch.is_none() {
+            self.star_watch = Some(cx.spawn(async |page, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(5))
+                        .await;
+                    if page.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
     }
 
     fn keep_usage_times_current(&mut self, shown: bool, cx: &mut Context<Self>) {
@@ -1650,10 +1690,15 @@ impl Render for SettingsPage {
                         .map(|item| self.render_item(item, cx))
                         .collect()
                 };
-                let theme = cx.theme();
                 let show_star_prompt = section == Section::Appearance
                     && query.trim().is_empty()
                     && !prefs::get(cx).github_star_prompt_dismissed;
+                self.watch_for_local_server(
+                    show_star_prompt && workspace::local_backend(cx).is_none(),
+                    cx,
+                );
+                let star_card = show_star_prompt.then(|| github_star::card(cx));
+                let theme = cx.theme();
                 (
                     Some(section.title(cx)),
                     v_flex()
@@ -1677,9 +1722,7 @@ impl Render for SettingsPage {
                                 ),
                         )
                         .children(body)
-                        .when(show_star_prompt, |column| {
-                            column.child(github_star_prompt(cx))
-                        })
+                        .children(star_card)
                         .into_any_element(),
                 )
             }
@@ -1769,60 +1812,6 @@ impl Render for SettingsPage {
 
 /// The widest the settings column gets, as Orca's `max-w-[784px]`.
 const CONTENT_WIDTH: f32 = 784.;
-
-fn github_star_prompt(cx: &App) -> impl IntoElement {
-    let t = t(cx);
-    let theme = cx.theme();
-    h_flex()
-        .mt_4()
-        .w_full()
-        .flex_wrap()
-        .gap_x_4()
-        .gap_y_2()
-        .rounded(px(look::RADIUS_LG))
-        .border_1()
-        .border_color(theme.border)
-        .p_3()
-        .child(
-            v_flex()
-                .flex_1()
-                .flex_basis(px(200.))
-                .min_w_0()
-                .gap_0p5()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_medium()
-                        .child(t.github_star_prompt_title),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(t.github_star_prompt_help),
-                ),
-        )
-        .child(
-            h_flex()
-                .flex_wrap()
-                .gap_1()
-                .child(
-                    Button::new("dismiss-github-star-prompt")
-                        .ghost()
-                        .small()
-                        .label(t.dismiss)
-                        .on_click(|_, _, cx| prefs::dismiss_github_star_prompt(cx)),
-                )
-                .child(
-                    Button::new("open-github-star-repository")
-                        .outline()
-                        .small()
-                        .icon(Icon::new(Lucide::Star).size_3p5())
-                        .label(t.github_star_prompt_open)
-                        .on_click(|_, _, cx| cx.open_url(GITHUB_STAR_REPOSITORY)),
-                ),
-        )
-}
 
 /// A setting that points tern at a tool: its path as typed, how to choose
 /// it or go back to finding it, and what checking it found.

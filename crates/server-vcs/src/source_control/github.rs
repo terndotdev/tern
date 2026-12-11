@@ -6,6 +6,7 @@ mod credentials;
 mod discovery;
 mod http;
 mod response;
+mod star;
 
 use std::sync::Arc;
 

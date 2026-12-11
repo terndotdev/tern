@@ -26,13 +26,13 @@ When a PR moves a method, it changes the row's class to Rust. When tern starts c
 
 | Class | Methods | tern calls |
 | :-- | --: | --: |
-| Rust | 21 | 12 |
+| Rust | 23 | 14 |
 | Cutover | 53 | 52 |
 | Stateless | 0 | 0 |
-| Not ported | 188 | 0 |
-| **Total** | **262** | **64** |
+| Not ported | 186 | 0 |
+| **Total** | **262** | **66** |
 
-- tern calls 64 methods. Twelve are in Rust already; four other Rust methods (`server.probe`, `server.getHostResources`, `filesystem.getMetadata`, `projects.listIgnoredFiles`) serve upstream's web client, which the done checklist in `docs/server.md` uses, and five (`pullRequests.list`, `pullRequests.listStats`, `pullRequests.detail`, `issues.list`, `issues.detail`) are answered for the workspace's Pull Requests and Issues pages (#636) before tern calls them.
+- tern calls 66 methods. Fourteen are in Rust already; four other Rust methods (`server.probe`, `server.getHostResources`, `filesystem.getMetadata`, `projects.listIgnoredFiles`) serve upstream's web client, which the done checklist in `docs/server.md` uses, and five (`pullRequests.list`, `pullRequests.listStats`, `pullRequests.detail`, `issues.list`, `issues.detail`) are answered for the workspace's Pull Requests and Issues pages (#636) before tern calls them.
 - Every method tern calls that is not in Rust touches state the upstream server owns. None is stateless, so **the cutover needs no throwaway upstream.** The stateless examples the plan named (speech, HTML rendering) are methods and routes tern does not call.
 - The 52 cutover methods spread over the PRs the tables name. Seven HTTP routes and the `t3` CLI are in [their own table](#http-routes-and-the-cli).
 
@@ -391,8 +391,8 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `sourceControl.signInCancel` | unary | `settings:write` | web | Source control provider and the server's credential | Not ported | — |
 | `sourceControl.signInStart` | unary | `settings:write` | web | Source control provider and the server's credential | Not ported | — |
 | `sourceControl.signInWait` | unary | `settings:write` | web | Source control provider and the server's credential | Not ported | — |
-| `sourceControl.star` | unary | `source-control:write` | web | Source control provider and the server's credential | Not ported | — |
-| `sourceControl.starred` | unary | `orchestration:read` | web | Source control provider and the server's credential | Not ported | — |
+| `sourceControl.star` | unary | `source-control:write` | tern (app), web | Stars a repository with the server's GitHub credential | Rust | — |
+| `sourceControl.starred` | unary | `orchestration:read` | tern (app), web | Reads whether the server's GitHub account starred a repository | Rust | — |
 | `subscribeProjectClones` | stream | `orchestration:read` | web, MCP: project (`t3_project_clone`) | Clones a repository and writes a project | Not ported | — |
 
 ### Peer links and sharing
