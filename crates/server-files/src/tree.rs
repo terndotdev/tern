@@ -1,0 +1,116 @@
+//! Copies a folder for the server's repairs of a database copied from another base dir: the
+//! source is only read, and the copy is a new folder of this base's.
+
+use std::io;
+use std::path::Path;
+
+/// Copies `from`'s tree to a new folder `to`, reading `from` only. Links are copied as links,
+/// modes are kept, and sockets and pipes are left out. `skip` names entries directly in `from`
+/// that stay behind.
+pub fn copy(from: &Path, to: &Path, skip: &[&str]) -> io::Result<()> {
+    std::fs::create_dir(to)?;
+    copy_into(from, to, skip)
+}
+
+/// [`copy`] into the folder `to` that is there already, which takes `from`'s mode.
+pub fn copy_into(from: &Path, to: &Path, skip: &[&str]) -> io::Result<()> {
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        if skip.iter().any(|name| entry.file_name() == **name) {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        if kind.is_dir() {
+            copy(&source, &target, &[])?;
+        } else if kind.is_symlink() {
+            copy_link(&source, &target)?;
+        } else if kind.is_file() {
+            // A clone on APFS, so a large folder costs little.
+            std::fs::copy(&source, &target)?;
+        }
+    }
+    std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())
+}
+
+#[cfg(unix)]
+fn copy_link(source: &Path, target: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(std::fs::read_link(source)?, target)
+}
+
+#[cfg(windows)]
+fn copy_link(source: &Path, target: &Path) -> io::Result<()> {
+    let link = std::fs::read_link(source)?;
+    // Windows tells a folder's link from a file's; a link to nothing is made as a file's.
+    let resolved = source.parent().unwrap_or(source).join(&link);
+    if resolved.is_dir() {
+        std::os::windows::fs::symlink_dir(link, target)
+    } else {
+        std::os::windows::fs::symlink_file(link, target)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn copy_link(source: &Path, _target: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!(
+            "{} is a link, and this platform has no way to copy one",
+            source.display()
+        ),
+    ))
+}
+
+/// Writes `contents` to `path` through a file beside it that is renamed into place, so a crash
+/// leaves the old contents or the new ones, never part of either.
+pub fn write_whole(path: &Path, contents: &str) -> io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let partial = path.with_file_name(format!(".{name}.tern-write"));
+    std::fs::write(&partial, contents)?;
+    std::fs::rename(&partial, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&partial);
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn a_copy_keeps_links_and_modes_and_leaves_skipped_entries_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        std::fs::create_dir_all(from.join("src")).unwrap();
+        std::fs::write(from.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(from.join("run.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(from.join("run.sh"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        std::os::unix::fs::symlink("src/main.rs", from.join("main")).unwrap();
+        std::fs::write(from.join(".git"), "gitdir: /elsewhere\n").unwrap();
+        // Only an entry directly in `from` is skipped.
+        std::fs::write(from.join("src/.git"), "gitdir: /nested\n").unwrap();
+
+        let to = dir.path().join("to");
+        copy(&from, &to, &[".git"]).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(to.join("src/main.rs")).unwrap(),
+            "fn main() {}\n"
+        );
+        assert_eq!(
+            std::fs::read_link(to.join("main")).unwrap(),
+            Path::new("src/main.rs")
+        );
+        let mode = std::fs::metadata(to.join("run.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755);
+        assert!(!to.join(".git").exists());
+        assert!(to.join("src/.git").exists());
+        // The destination must be new.
+        assert!(copy(&from, &to, &[]).is_err());
+    }
+}

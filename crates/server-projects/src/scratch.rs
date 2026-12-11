@@ -95,26 +95,6 @@ fn thread_folders(transaction: &Transaction<'_>) -> rusqlite::Result<Vec<(String
         .collect()
 }
 
-/// Copies `from`'s tree to a new folder `to`, reading `from` only. Links are copied as links,
-/// and sockets and pipes are left out.
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::create_dir(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let (source, target) = (entry.path(), to.join(entry.file_name()));
-        if kind.is_dir() {
-            copy_tree(&source, &target)?;
-        } else if kind.is_symlink() {
-            std::os::unix::fs::symlink(std::fs::read_link(&source)?, &target)?;
-        } else if kind.is_file() {
-            // A clone on APFS, so a large folder costs little.
-            std::fs::copy(&source, &target)?;
-        }
-    }
-    std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())
-}
-
 /// Puts `from`'s files at `to`, which only appears once they are all there: they are copied
 /// beside it first. Without them, `to` starts empty, as upstream recreates a missing No project
 /// folder (`restoreMissingWorktree`).
@@ -135,7 +115,9 @@ fn bring(from: &Path, to: &Path) -> io::Result<Files> {
     if std::fs::symlink_metadata(&partial).is_ok() {
         std::fs::remove_dir_all(&partial)?;
     }
-    match copy_tree(from, &partial).and_then(|()| std::fs::rename(&partial, to)) {
+    match tern_server_files::tree::copy(from, &partial, &[])
+        .and_then(|()| std::fs::rename(&partial, to))
+    {
         Ok(()) => Ok(Files::Copied),
         Err(error) => {
             let _ = std::fs::remove_dir_all(&partial);
