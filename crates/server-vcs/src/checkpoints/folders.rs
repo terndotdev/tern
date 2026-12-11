@@ -11,10 +11,11 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tern_server_files::{json, node};
 
-const TRACKED_FOLDERS_MAX: usize = 128;
+pub const TRACKED_FOLDERS_MAX: usize = 128;
 const FOLDER_NAME_MAX: usize = 128;
 const THREAD_SUBMODULES_MAX: usize = 32;
 const CODE_WORKSPACE_EXTENSION: &str = ".code-workspace";
@@ -28,6 +29,25 @@ pub struct ProjectTrackedFolder {
     pub discovered: bool,
 }
 
+impl ProjectTrackedFolder {
+    /// Reads the saved entries that have both a path and a name.
+    pub fn from_list(value: &Value) -> Vec<Self> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(TRACKED_FOLDERS_MAX)
+            .filter_map(|item| {
+                Some(Self {
+                    path: item.get("path")?.as_str()?.to_owned(),
+                    name: item.get("name")?.as_str()?.to_owned(),
+                    discovered: item.get("discovered").and_then(Value::as_bool) == Some(true),
+                })
+            })
+            .collect()
+    }
+}
+
 /// The project record `WorkspaceFolders` reads (`ProjectStoreV2.get`).
 #[derive(Debug, Clone)]
 pub struct ProjectRecord {
@@ -37,7 +57,8 @@ pub struct ProjectRecord {
 }
 
 /// One repository checkout recorded on a task folder.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TaskFolderRepository {
     pub name: String,
     pub repository_path: String,
@@ -124,22 +145,9 @@ impl ThreadStores {
             .and_then(|obj| {
                 let id = obj.get("id")?.as_str()?.to_owned();
                 let workspace_root = obj.get("workspaceRoot")?.as_str()?.to_owned();
-                let tracked_folders = obj
-                    .get("trackedFolders")
-                    .and_then(Value::as_array)
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(|item| {
-                                Some(ProjectTrackedFolder {
-                                    path: item.get("path")?.as_str()?.to_owned(),
-                                    name: item.get("name")?.as_str()?.to_owned(),
-                                    discovered: item.get("discovered").and_then(Value::as_bool)
-                                        == Some(true),
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let tracked_folders = ProjectTrackedFolder::from_list(
+                    obj.get("trackedFolders").unwrap_or(&Value::Null),
+                );
                 Some(ProjectRecord {
                     id,
                     workspace_root,
@@ -467,7 +475,7 @@ fn submodules_below(
     }
 }
 
-fn project_folders(project: &ProjectRecord) -> Vec<ProjectTrackedFolder> {
+pub(crate) fn project_folders(project: &ProjectRecord) -> Vec<ProjectTrackedFolder> {
     merge_project_folders(
         &discover_folders(&project.workspace_root),
         &project.tracked_folders,

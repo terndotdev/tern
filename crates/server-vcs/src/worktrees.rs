@@ -23,6 +23,7 @@ mod remove;
 mod rename;
 mod run;
 mod submodules;
+mod task_folders;
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -35,6 +36,7 @@ use crate::checkpoints::process::VcsProcess;
 
 pub use create::Created;
 pub use run::Error;
+pub use task_folders::{CreatedTaskFolder, TaskFolderPlan};
 
 /// The project a launch prepares in.
 #[derive(Clone, Copy, Debug)]
@@ -82,6 +84,7 @@ pub struct Worktrees {
     /// `withSharedConfigLock`: one lock per repository's common Git folder, held by every write
     /// to the config that worktrees share and by a rename's choice of a free name.
     config_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    task_folders: tokio::sync::Mutex<()>,
 }
 
 impl Worktrees {
@@ -91,6 +94,7 @@ impl Worktrees {
             worktrees_dir: worktrees_dir.into(),
             home: home.into(),
             config_locks: Mutex::new(HashMap::new()),
+            task_folders: tokio::sync::Mutex::new(()),
         }
     }
 

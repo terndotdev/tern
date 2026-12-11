@@ -234,3 +234,151 @@ async fn a_temporary_branch_is_renamed_to_a_free_name() {
         None
     );
 }
+
+#[tokio::test]
+async fn concurrent_tasks_keep_independent_branches_and_remove_only_their_own_checkouts() {
+    let scratch = tempfile::tempdir().unwrap();
+    let first_repo = repository(scratch.path(), "project/groups/first");
+    let second_repo = repository(scratch.path(), "external");
+    let project_root = scratch.path().join("project").canonicalize().unwrap();
+    let second = Path::new(&second_repo);
+    std::fs::write(project_root.join("notes"), "source notes").unwrap();
+    // The non-project directory is reachable only through explicit project configuration.
+    let tracked = [crate::checkpoints::folders::ProjectTrackedFolder {
+        name: "external".into(),
+        path: second_repo.clone(),
+        discovered: false,
+    }];
+    let manager = worktrees(scratch.path());
+    let project = project(project_root.to_str().unwrap());
+    let untracked = repository(scratch.path(), "untracked");
+    let request = [untracked];
+    assert!(
+        manager
+            .plan_task_folder(&project, &tracked, Some(&request))
+            .await
+            .is_err()
+    );
+    let plan = manager
+        .plan_task_folder(&project, &tracked, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let base = base("branch-not-in-either-repository", Some("task"), false);
+    let settings = json!({});
+    let (left, right) = tokio::join!(
+        manager.create_task_folder(&project, &plan, &base, &settings),
+        manager.create_task_folder(&project, &plan, &base, &settings),
+    );
+    let left = left.unwrap();
+    let right = right.unwrap();
+    assert_eq!(left.branch, "task");
+    assert_eq!(right.branch, "task-2");
+    assert_ne!(left.record.root, right.record.root);
+    assert_eq!(left.record.repositories.len(), 2);
+    assert!(!left.record.project_is_worktree);
+    let notes = Path::new(&left.record.project_path).join("notes");
+    assert_eq!(
+        std::fs::read_link(notes).unwrap(),
+        project_root.join("notes")
+    );
+    for repo in &left.record.repositories {
+        assert_eq!(
+            git(
+                Path::new(&repo.worktree_path),
+                &["branch", "--show-current"]
+            ),
+            "task"
+        );
+    }
+
+    // A rename collision in the second repository undoes the first rename.
+    let last_repo = Path::new(&left.record.repositories[1].repository_path);
+    git(last_repo, &["branch", "occupied"]);
+    assert!(
+        manager
+            .rename_task_branch(&left, "occupied", true)
+            .await
+            .is_err()
+    );
+    for repo in &left.record.repositories {
+        assert_eq!(
+            git(
+                Path::new(&repo.worktree_path),
+                &["branch", "--show-current"]
+            ),
+            "task"
+        );
+    }
+
+    manager.abandon_task_folder(&left).await.unwrap();
+    assert!(!Path::new(&left.record.root).exists());
+    assert!(Path::new(&right.record.project_path).exists());
+    assert_eq!(
+        std::fs::read_to_string(project_root.join("notes")).unwrap(),
+        "source notes"
+    );
+    for repo in [Path::new(&first_repo), second] {
+        assert_eq!(git(repo, &["branch", "--list", "task"]), "");
+        assert_eq!(git(repo, &["branch", "--list", "task-2"]), "+ task-2");
+    }
+    assert_eq!(
+        git(last_repo, &["branch", "--list", "occupied"]),
+        "occupied"
+    );
+    manager.abandon_task_folder(&right).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_task_checkout_rolls_back_the_project_and_earlier_repositories() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project_root = repository(scratch.path(), "project");
+    let first_repo = repository(scratch.path(), "project/a");
+    let failing_repo = repository(scratch.path(), "project/z");
+    let repo = Path::new(&failing_repo);
+    std::fs::write(
+        repo.join("t3.json"),
+        r#"{"worktreeSparsePatternsPath":"missing-patterns"}"#,
+    )
+    .unwrap();
+    git(repo, &["add", "t3.json"]);
+    git(repo, &["commit", "-qm", "Missing patterns"]);
+    let manager = worktrees(scratch.path());
+    let project = project(&project_root);
+    let plan = manager
+        .plan_task_folder(&project, &[], None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(plan.project_is_repository());
+    let denied = manager
+        .create_task_folder(
+            &project,
+            &plan,
+            &base("main", Some("attempt"), false),
+            &json!({}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        denied.message.to_lowercase().contains("sparse"),
+        "{denied:?}"
+    );
+    for path in [&project_root, &first_repo, &failing_repo] {
+        let repo = Path::new(path);
+        assert_eq!(git(repo, &["branch", "--list", "attempt"]), "");
+        assert_eq!(
+            git(repo, &["worktree", "list", "--porcelain"])
+                .lines()
+                .filter(|line| line.starts_with("worktree "))
+                .count(),
+            1
+        );
+    }
+    assert_eq!(
+        std::fs::read_dir(scratch.path().join("worktrees/project"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
