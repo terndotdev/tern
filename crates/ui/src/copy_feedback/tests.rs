@@ -41,7 +41,7 @@ fn copy_button_writes_its_text_for_each_activation(cx: &mut TestAppContext) {
 
     impl Render for Buttons {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().flex().gap_2().px_1().children([
+            div().flex().items_start().gap_2().px_1().children([
                 div()
                     .debug_selector(|| "message-copy".into())
                     .child(CopyButton::new("copy-message", "Copy message", "A message")),
