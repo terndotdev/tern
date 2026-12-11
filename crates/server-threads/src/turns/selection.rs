@@ -149,9 +149,12 @@ impl Turns {
             if !self.adapters_attached() {
                 return Err(super::NOT_ATTACHED.to_owned());
             }
-            if let Err(error) = self.capabilities(instance).await
-                && error.to_string().contains("no provider instance")
-            {
+            // Upstream's adapter registry holds an adapter for every instance the settings list
+            // and each built-in one they need not list; any other is not registered.
+            let settings = self.settings.current();
+            let registered = settings["providerInstances"].get(instance).is_some()
+                || super::DEFAULT_INSTANCE_DRIVERS.contains(&instance);
+            if !registered {
                 return Ok(Some(Plan {
                     transition: Transition::Reject(String::new()),
                     has_current: true,

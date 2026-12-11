@@ -751,7 +751,7 @@ impl intake::Providers for Turns {
 
 /// The built-in drivers tern runs that have a default instance, whose id is the driver's
 /// (`BUILT_IN_DRIVERS` in `provider/builtInDrivers.ts`, `defaultInstanceIdForDriver`).
-const DEFAULT_INSTANCE_DRIVERS: [&str; 3] = ["codex", "claudeAgent", "antigravity"];
+pub(crate) const DEFAULT_INSTANCE_DRIVERS: [&str; 3] = ["codex", "claudeAgent", "antigravity"];
 
 /// Writes events the server records with no command, as upstream's services write through
 /// `EventSink` (a notice on a run): positions, rows, the touches and the projected sequence.
