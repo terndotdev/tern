@@ -9,6 +9,52 @@ pub const DISCOVER: &str = "server.discoverSourceControl";
 pub const SIGN_IN_START: &str = "sourceControl.signInStart";
 pub const SIGN_IN_WAIT: &str = "sourceControl.signInWait";
 pub const SIGN_IN_CANCEL: &str = "sourceControl.signInCancel";
+/// Whether the server's forge account has starred a repository: `true` or `false` when the forge
+/// says so. tern's server fails with a [`StarError`] when it cannot say, where upstream answers
+/// `false`.
+pub const STARRED: &str = "sourceControl.starred";
+/// Stars a repository as the server's forge account: `true` once it is starred. tern's server
+/// fails with a [`StarError`] when it is not, where upstream answers `false`.
+pub const STAR: &str = "sourceControl.star";
+
+/// Which repository [`STARRED`] and [`STAR`] are about, as upstream's
+/// `SourceControlStarredInput`.
+#[derive(Debug, Serialize)]
+pub struct StarredInput {
+    pub provider: &'static str,
+    pub host: &'static str,
+    /// `owner/name`.
+    pub repository: &'static str,
+}
+
+impl StarredInput {
+    /// tern's own repository.
+    pub const TERN: Self = Self {
+        provider: "github",
+        host: "github.com",
+        repository: "terndotdev/tern",
+    };
+}
+
+/// Why tern's server could not say whether a repository is starred, or could not star it, as its
+/// `SourceControlStarError` says.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StarError {
+    /// One of the `STAR_*` reasons; another is a failure this version of tern does not know.
+    pub reason: String,
+    /// What went wrong, in English, for the log.
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// The server holds no credential for the host.
+pub const STAR_SIGNED_OUT: &str = "signed-out";
+/// The forge refused the credential, or the credential may not star.
+pub const STAR_NOT_ALLOWED: &str = "not-allowed";
+/// The forge's rate limit is used up for now.
+pub const STAR_RATE_LIMITED: &str = "rate-limited";
+/// The server could not reach the forge.
+pub const STAR_OFFLINE: &str = "offline";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
