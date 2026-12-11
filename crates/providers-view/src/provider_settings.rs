@@ -1380,7 +1380,7 @@ impl ProvidersView {
             }));
         let mut extra: Vec<AnyElement> = Vec::new();
         if let Some(AuthInteraction::Credentials { id, fields }) = &account.step {
-            extra.push(self.credentials_form(instance, id, fields, busy, window, cx));
+            extra.push(self.credentials_form(service, instance, id, fields, busy, window, cx));
         }
         let theme = cx.theme();
         if let Some(AuthInteraction::Terminal { output, .. }) = &account.step {
@@ -1432,6 +1432,7 @@ impl ProvidersView {
     #[allow(clippy::too_many_arguments)]
     fn credentials_form(
         &mut self,
+        service: Service,
         instance: &str,
         interaction: &str,
         fields: &[CredentialField],
@@ -1448,7 +1449,7 @@ impl ProvidersView {
             let input = self
                 .credentials
                 .entry(field.name.clone())
-                .or_insert_with(|| cx.new(|cx| InputState::new(window, cx)))
+                .or_insert_with(|| cx.new(|cx| InputState::new(window, cx).masked(field.secret)))
                 .clone();
             inputs.push((field.clone(), input));
         }
@@ -1498,6 +1499,14 @@ impl ProvidersView {
                 };
                 this.run(SetupCall::Respond(input), cx);
             }));
+        if service == Service::Google && fields.len() == 1 {
+            return h_flex()
+                .items_end()
+                .gap_2()
+                .child(div().flex_1().min_w_0().children(fields_shown))
+                .child(div().flex_none().child(send))
+                .into_any_element();
+        }
         v_flex()
             .gap_2()
             .children(fields_shown)
