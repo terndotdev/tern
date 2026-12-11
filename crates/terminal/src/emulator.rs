@@ -13,9 +13,10 @@ use std::sync::Arc;
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::vte::ansi::{
     Color as AnsiColor, CursorShape as AnsiCursorShape, NamedColor, Processor, Rgb as AnsiRgb,
@@ -334,6 +335,55 @@ impl Emulator {
             .filter(|text| !text.is_empty())
     }
 
+    /// Finds `query` in the history and on screen, ignoring case, and
+    /// selects a match, scrolling the view to it. `step` 0 selects the
+    /// match nearest the bottom, as a search starts from the latest output;
+    /// -1 and 1 select the one above or below the match selected now, going
+    /// round at either end. Returns the selected match's index among the
+    /// matches, top to bottom, and how many there are. With none, the
+    /// selection stays as it was.
+    pub fn find(&mut self, query: &str, step: isize) -> (Option<usize>, usize) {
+        let found = self.find_all(query);
+        let total = found.len();
+        if total == 0 {
+            return (None, 0);
+        }
+        let current = self
+            .term
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.to_range(&self.term))
+            .and_then(|range| found.iter().position(|found| *found.start() == range.start));
+        let index = match current {
+            Some(current) if step != 0 => {
+                (current as isize + step).rem_euclid(total as isize) as usize
+            }
+            None if step > 0 => 0,
+            _ => total - 1,
+        };
+        let found = &found[index];
+        let mut selection = Selection::new(SelectionType::Simple, *found.start(), Side::Left);
+        selection.update(*found.end(), Side::Right);
+        self.term.selection = Some(selection);
+        self.term.scroll_to_point(*found.start());
+        self.frame = None;
+        (Some(index), total)
+    }
+
+    /// Where `query` occurs, top to bottom.
+    fn find_all(&self, query: &str) -> Vec<Match> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let Ok(mut regex) = RegexSearch::new(&format!("(?i){}", escape(query))) else {
+            return Vec::new();
+        };
+        let grid = self.term.grid();
+        let start = Point::new(grid.topmost_line(), Column(0));
+        let end = Point::new(grid.bottommost_line(), grid.last_column());
+        RegexIter::new(start, end, Direction::Right, &self.term, &mut regex).collect()
+    }
+
     /// What the terminal shows now. It is made again only after a change.
     pub fn frame(&mut self) -> Arc<Frame> {
         if let Some(frame) = &self.frame {
@@ -564,6 +614,18 @@ fn xterm_256(index: u8) -> Rgb {
     [channel(cube / 36), channel(cube / 6 % 6), channel(cube % 6)]
 }
 
+/// `text` as a pattern that matches it as written.
+fn escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,5 +771,30 @@ mod tests {
         screen.replay("new");
         assert!(!screen.key_modes().app_cursor);
         assert_eq!(row_text(&screen.frame(), 0), [(0, "new".into())]);
+    }
+
+    #[test]
+    fn find_starts_at_the_latest_match_and_steps_round() {
+        let mut emulator = emulator(20, 3);
+        // More lines than the screen, so the first match is in the history.
+        emulator.feed("Alpha one\r\nbeta\r\ngamma\r\nalpha two\r\nlast");
+        assert_eq!(emulator.find("ALPHA", 0), (Some(1), 2));
+        assert_eq!(emulator.selected_text().as_deref(), Some("alpha"));
+        assert_eq!(emulator.find("alpha", -1), (Some(0), 2));
+        assert_eq!(emulator.selected_text().as_deref(), Some("Alpha"));
+        // The view scrolled up to the match in the history.
+        assert!(emulator.frame().scrolled);
+        assert_eq!(emulator.find("alpha", -1), (Some(1), 2));
+        assert_eq!(emulator.find("alpha", 1), (Some(0), 2));
+    }
+
+    #[test]
+    fn find_takes_the_query_as_written() {
+        let mut emulator = emulator(20, 3);
+        emulator.feed("a.b axb (x)");
+        assert_eq!(emulator.find("a.b", 0), (Some(0), 1));
+        assert_eq!(emulator.find("(x)", 0), (Some(0), 1));
+        assert_eq!(emulator.find("nowhere", 0), (None, 0));
+        assert_eq!(emulator.find("", 0), (None, 0));
     }
 }
