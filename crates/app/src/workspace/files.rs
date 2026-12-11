@@ -194,14 +194,12 @@ impl Workspace {
         )
     }
 
-    /// The tree's edge, dragged to `x`: the tree spans from there to the
-    /// window's right edge, where the panel ends.
-    pub(super) fn drag_files_pane(&mut self, x: Pixels, window: &Window, cx: &mut Context<Self>) {
-        let Some((panel, _)) = &self.files_tab else {
+    /// The tree spans from the drag position to the tool panel's right edge.
+    pub(super) fn drag_files_pane(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let (Some((panel, _)), Some(layout)) = (&self.files_tab, &self.docks) else {
             return;
         };
-        let right = window.viewport_size().width;
-        let available = self.panel_width(cx);
+        let (right, available) = layout.tools_right_and_width();
         self.files_pane_dragged = true;
         panel.update(cx, |panel, cx| {
             panel.set_pane_width(right - x, available, cx)

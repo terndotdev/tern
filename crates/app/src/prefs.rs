@@ -3,7 +3,10 @@
 //! They live in `~/Library/Application Support/tern/settings.json`, beside
 //! the saved server.
 
+pub mod panels;
 pub mod themes;
+
+use panels::PanelLayouts;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -54,8 +57,8 @@ pub struct Prefs {
     pub chat_width: ChatWidth,
     /// The size of tern's text, which everything measured in rems follows.
     pub text_size: TextSize,
-    /// How wide the panel beside the conversation is.
-    pub panel_width: PanelWidth,
+    /// How the tool panel and terminal drawer are laid out.
+    pub panels: PanelLayouts,
     /// The order of the panel's tools, and which the user hid.
     pub panel_tools: ToolLayout,
     /// Whether the thread panel stays beside the conversation, where there
@@ -144,7 +147,7 @@ impl Default for Prefs {
             notification_mode: NotificationMode::default(),
             chat_width: ChatWidth::default(),
             text_size: TextSize::default(),
-            panel_width: PanelWidth::default(),
+            panels: PanelLayouts::default(),
             panel_tools: ToolLayout::default(),
             thread_panel_pinned: false,
             thread_sections: SectionChoices::default(),
@@ -252,44 +255,6 @@ impl TextSize {
 }
 
 impl Default for TextSize {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// How wide the panel beside the conversation is, in whole pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PanelWidth(u16);
-
-impl PanelWidth {
-    /// Wide enough for a device's picture and its margins.
-    pub const MIN: u16 = 360;
-    pub const MAX: u16 = 1200;
-    pub const DEFAULT: PanelWidth = PanelWidth(520);
-
-    /// The width nearest `pixels` that the panel can take.
-    pub fn clamped(pixels: f32) -> Self {
-        Self(
-            pixels
-                .round()
-                .clamp(f32::from(Self::MIN), f32::from(Self::MAX)) as u16,
-        )
-    }
-
-    /// The width of `pixels`, if the panel can take it.
-    fn new(pixels: u64) -> Option<Self> {
-        let pixels = u16::try_from(pixels).ok()?;
-        (Self::MIN..=Self::MAX)
-            .contains(&pixels)
-            .then_some(PanelWidth(pixels))
-    }
-
-    pub fn pixels(self) -> f32 {
-        f32::from(self.0)
-    }
-}
-
-impl Default for PanelWidth {
     fn default() -> Self {
         Self::DEFAULT
     }
@@ -409,11 +374,7 @@ fn parse(text: &str) -> Prefs {
             .and_then(serde_json::Value::as_u64)
             .and_then(TextSize::new)
             .unwrap_or_default(),
-        panel_width: value
-            .get("panelWidth")
-            .and_then(serde_json::Value::as_u64)
-            .and_then(PanelWidth::new)
-            .unwrap_or_default(),
+        panels: PanelLayouts::read(&value),
         panel_tools: ToolLayout::from_keys(
             strings(value.get("panelToolOrder")),
             strings(value.get("panelToolsHidden")),
@@ -581,7 +542,6 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
         ("notificationMode", json!(prefs.notification_mode.key())),
         ("chatWidth", json!(prefs.chat_width.key())),
         ("textSize", json!(prefs.text_size.get())),
-        ("panelWidth", json!(prefs.panel_width.0)),
         (
             "panelToolOrder",
             json!(
@@ -663,6 +623,7 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
     for (name, value) in fields {
         object.insert(name.to_owned(), value);
     }
+    prefs.panels.write(&mut object);
     prefs.sidebar.write(&mut object);
     object.insert(
         "sidebarCollapsedGroups".to_owned(),
@@ -933,11 +894,13 @@ pub fn set_text_size(choice: TextSize, cx: &mut App) {
     apply_text_size(cx);
 }
 
-/// Sets how wide the panel beside the conversation is, and keeps it for
-/// the next launch.
-pub fn set_panel_width(width: PanelWidth, cx: &mut App) {
-    if get(cx).panel_width != width {
-        update(cx, |prefs| prefs.panel_width = width);
+/// Keeps the panel and drawer layout for the next launch.
+pub fn update_panels(change: impl FnOnce(&mut PanelLayouts), cx: &mut App) {
+    let current = get(cx).panels;
+    let mut panels = current;
+    change(&mut panels);
+    if panels != current {
+        update(cx, |prefs| prefs.panels = panels);
     }
 }
 
@@ -1133,15 +1096,65 @@ mod tests {
     }
 
     #[test]
-    fn panel_widths_stay_in_range() {
-        assert_eq!(PanelWidth::clamped(100.), PanelWidth(PanelWidth::MIN));
-        assert_eq!(PanelWidth::clamped(5000.), PanelWidth(PanelWidth::MAX));
-        assert_eq!(PanelWidth::clamped(640.4).pixels(), 640.);
-        assert_eq!(parse(r#"{"panelWidth": 700}"#).panel_width.pixels(), 700.);
+    fn old_prefs_keep_the_right_panel_width_and_default_drawer_layout() {
+        use panels::{Dock, PanelMode};
+
+        let layouts = parse(r#"{"panelWidth":700}"#).panels;
+        assert_eq!(layouts.tools.dock, Dock::Right);
+        assert_eq!(layouts.tools.mode, PanelMode::Collapsed);
+        assert_eq!(layouts.tools.extent(Dock::Right), 700.);
+        assert_eq!(layouts.terminal, PanelLayouts::default().terminal);
         assert_eq!(
-            parse(r#"{"panelWidth": 2000}"#).panel_width,
-            PanelWidth::DEFAULT
+            parse(&merged(None, &parse(r#"{"panelWidth":700}"#))).panels,
+            layouts
         );
+    }
+
+    #[test]
+    fn invalid_panel_prefs_default_individually() {
+        use panels::{Dock, PanelMode};
+
+        let layouts = parse(
+            r#"{"panelWidth":2000,"panelPosition":"left","panelMode":"maximized",
+                "panelHeight":540,"terminalDrawerMode":"maximized","terminalDrawerWidth":-1,
+                "terminalDrawerHeight":null,"terminalDrawerPosition":"right"}"#,
+        )
+        .panels;
+        assert_eq!(layouts.tools.dock, Dock::Right);
+        assert_eq!(layouts.tools.extent(Dock::Right), 520.);
+        assert_eq!(layouts.tools.extent(Dock::Bottom), 540.);
+        assert_eq!(layouts.tools.mode, PanelMode::Maximized);
+        assert_eq!(layouts.terminal.dock, Dock::Right);
+        assert_eq!(layouts.terminal.mode, PanelMode::Expanded);
+        assert_eq!(layouts.terminal.extent(Dock::Right), 420.);
+        assert_eq!(layouts.terminal.extent(Dock::Bottom), 300.);
+    }
+
+    #[test]
+    fn both_panel_positions_modes_and_sizes_round_trip() {
+        use panels::{Dock, PanelMode, Surface};
+
+        let mut prefs = Prefs::default();
+        let layouts = &mut prefs.panels;
+        layouts.move_to(Surface::Tools, Dock::Bottom);
+        layouts.move_to(Surface::Terminal, Dock::Right);
+        for (surface, width, height) in [
+            (Surface::Tools, 640.4, 480.),
+            (Surface::Terminal, 560., 220.),
+        ] {
+            layouts.resize(surface, Dock::Right, width);
+            layouts.resize(surface, Dock::Bottom, height);
+        }
+        layouts.set_mode(Surface::Tools, PanelMode::Maximized);
+        layouts.set_mode(Surface::Terminal, PanelMode::Maximized);
+        assert_eq!(layouts.tools.mode, PanelMode::Expanded);
+        assert_eq!(layouts.tools.extent(Dock::Right), 640.);
+        assert_eq!(layouts.tools.extent(Dock::Bottom), 480.);
+        assert_eq!(parse(&merged(None, &prefs)).panels, prefs.panels);
+        prefs
+            .panels
+            .set_mode(Surface::Terminal, PanelMode::Collapsed);
+        assert_eq!(parse(&merged(None, &prefs)).panels, prefs.panels);
     }
 
     #[test]
@@ -1207,7 +1220,6 @@ mod tests {
             chat_width: ChatWidth::Full,
             text_size: TextSize::new(18).unwrap(),
             notification_mode: NotificationMode::Sound,
-            panel_width: PanelWidth::clamped(640.),
             panel_tools: ToolLayout::from_keys(["device"], ["explorer"]),
             thread_panel_pinned: true,
             thread_sections: SectionChoices::from_keys(["tasks"], ["git"], ["limits"]),

@@ -1,6 +1,5 @@
-//! The terminal drawer under the conversation, as upstream's thread
-//! terminal drawer and Orca's terminal pane sit: the thread's terminals as
-//! tabs, the one on screen below them, and a top edge dragged to resize it.
+//! The terminal drawer docks beside or below the conversation. It shows
+//! the thread's terminal tabs and the active terminal under them.
 //!
 //! Terminals belong to their thread and keep running while another thread
 //! shows, so switching back shows them as they were.
@@ -16,9 +15,8 @@ use tern_core::panel::PanelTab;
 use tern_protocol::terminal::{AttachEvent, MetadataEvent};
 use tern_terminal::{Label, Sessions, Toggled};
 
-use super::right_panel::NoDragImage;
 use super::*;
-use tern_terminal_view::drawer::{self, TerminalResize};
+use crate::prefs::panels::{Dock, PanelMode, Surface};
 use tern_terminal_view::{TerminalEvent, TerminalView};
 
 /// A server's terminals: which each thread has, and the views of those
@@ -36,6 +34,26 @@ impl ServerTerminals {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{ServerTerminals, ThreadId, Toggled};
+
+    #[test]
+    fn restore_drawer_reuses_a_session_and_waits_when_none_exists() {
+        let mut terminals = ServerTerminals::default();
+        let thread = ThreadId("synthetic-thread".into());
+        assert!(!terminals.restore_drawer(&thread));
+        assert!(terminals.sessions.tabs(&thread).is_empty());
+
+        let id = terminals.sessions.open_new(&thread);
+        assert_eq!(terminals.sessions.toggle(&thread), Toggled::Closed);
+        assert!(terminals.restore_drawer(&thread));
+        assert!(terminals.restore_drawer(&thread));
+        assert_eq!(terminals.sessions.active(&thread), Some(id.as_str()));
+        assert_eq!(terminals.sessions.tabs(&thread).len(), 1);
+    }
+}
+
 /// Where a terminal that ended showed, so the next frame gives focus to
 /// what took its place there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +63,15 @@ pub(super) enum Refocus {
 }
 
 impl Workspace {
+    pub(super) fn drawer_is_open(&self) -> bool {
+        self.draft.is_none()
+            && self
+                .selected
+                .as_ref()
+                .zip(self.servers.active())
+                .is_some_and(|(thread, server)| server.terminals.is_open(thread))
+    }
+
     fn terminals_mut(&mut self) -> Option<&mut ServerTerminals> {
         self.servers
             .active_mut()
@@ -65,9 +92,10 @@ impl Workspace {
         };
         match terminals.sessions.toggle(&thread) {
             Toggled::Opened { .. } => self.show_terminal(window, cx),
-            Toggled::Closed => self.thread_view.update(cx, |view, cx| {
-                view.focus_composer(window, cx);
-            }),
+            Toggled::Closed => {
+                self.remember_drawer_closed(cx);
+                self.focus_after_collapse(window, cx);
+            }
         }
         cx.notify();
     }
@@ -118,6 +146,7 @@ impl Workspace {
         };
         terminals.sessions.open_for_command(&thread);
         if let Some(view) = self.ensure_terminal_view(cx) {
+            self.remember_drawer_open(cx);
             view.update(cx, |view, cx| {
                 view.type_command(command, cx);
                 view.focus(window, cx);
@@ -207,12 +236,18 @@ impl Workspace {
         let Some(entry) = self.servers.get_mut(server) else {
             return;
         };
+        let drawer_open = entry.terminals.is_open(thread);
         entry.terminals.sessions.close(thread, id);
+        let drawer_closed = drawer_open && !entry.terminals.is_open(thread);
         entry
             .terminals
             .views
             .remove(&(thread.clone(), id.to_owned()));
         tern_terminal::server::close(&entry.backend, thread.clone(), id.to_owned());
+        if drawer_closed && self.selected.as_ref() == Some(thread) && self.servers.is_active(server)
+        {
+            self.remember_drawer_closed(cx);
+        }
         self.sync_panel_terminals();
         cx.notify();
     }
@@ -268,7 +303,11 @@ impl Workspace {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
+        let empty_launcher = self.panel_tabs.is_empty() && self.panel_tabs.is_shown();
         self.panel_tabs.show_terminals(&panel);
+        if empty_launcher && self.panel_tabs.is_empty() {
+            self.panel_tabs.toggle_collapsed();
+        }
     }
 
     /// Starts a terminal in the selected thread as a panel tab, as
@@ -320,6 +359,9 @@ impl Workspace {
         if !terminals.sessions.move_to_panel(&thread, id) {
             return;
         }
+        if !terminals.is_open(&thread) {
+            self.remember_drawer_closed(cx);
+        }
         self.sync_panel_terminals();
         self.show_panel_terminal(id, window, cx);
     }
@@ -367,10 +409,11 @@ impl Workspace {
     /// has none yet, and gives it focus.
     fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.ensure_terminal_view(cx) {
-            Some(view) => view.update(cx, |view, cx| view.focus(window, cx)),
-            None => self
-                .thread_view
-                .update(cx, |view, cx| view.focus_composer(window, cx)),
+            Some(view) => {
+                self.remember_drawer_open(cx);
+                view.update(cx, |view, cx| view.focus(window, cx));
+            }
+            None => self.focus_after_collapse(window, cx),
         }
     }
 
@@ -498,30 +541,43 @@ impl Workspace {
         }
     }
 
-    pub(super) fn drag_terminal_edge(
-        &mut self,
-        y: Pixels,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.terminal_height.drag_to(y, window);
-        cx.notify();
+    fn remember_drawer_open(&mut self, cx: &mut App) {
+        self.restore_drawer_on_launch = false;
+        if prefs::get(cx).panels.terminal.mode == PanelMode::Collapsed {
+            prefs::update_panels(
+                |panels| panels.set_mode(Surface::Terminal, PanelMode::Expanded),
+                cx,
+            );
+        }
     }
 
-    pub(super) fn end_terminal_drag(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.terminal_height.end_drag(window);
-        cx.notify();
+    fn remember_drawer_closed(&mut self, cx: &mut App) {
+        self.restore_drawer_on_launch = false;
+        prefs::update_panels(
+            |panels| panels.set_mode(Surface::Terminal, PanelMode::Collapsed),
+            cx,
+        );
+    }
+
+    /// Wait for the server's terminal list before restoring an open drawer
+    /// for the selected thread.
+    pub(super) fn restore_terminal_drawer(&mut self) {
+        if !self.restore_drawer_on_launch || self.draft.is_some() || self.thread_folder().is_none()
+        {
+            return;
+        }
+        let Some(thread) = self.selected.clone() else {
+            return;
+        };
+        if let Some(terminals) = self.terminals_mut()
+            && terminals.restore_drawer(&thread)
+        {
+            self.restore_drawer_on_launch = false;
+        }
     }
 
     /// The drawer of the selected thread, while it is open.
-    pub(super) fn render_terminal_drawer(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if let Some(place) = self.refocus_after_terminal.take() {
-            self.refocus_terminal(place, window, cx);
-        }
+    pub(super) fn render_terminal_drawer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let thread = self.selected.clone()?;
         if self.draft.is_some() {
             return None;
@@ -572,14 +628,20 @@ impl Workspace {
             })
             .collect();
         let moving = active.clone();
+        let destination = match prefs::get(cx).panels.tools.dock {
+            Dock::Right => Lucide::PanelRight,
+            Dock::Bottom => Lucide::PanelBottom,
+        };
         let buttons = h_flex()
+            .flex_none()
             .gap_1()
+            .child(self.render_dock_buttons(Surface::Terminal, cx))
             .child(
                 Button::new("move-terminal-to-panel")
                     .ghost()
                     .small()
-                    .icon(Lucide::PanelRight)
-                    .tooltip(t.move_to_panel)
+                    .icon(destination)
+                    .tooltip(crate::l10n::t(cx).terminal_to_tools)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(id) = &moving {
                             this.move_terminal_to_panel(id, window, cx);
@@ -604,30 +666,12 @@ impl Workspace {
             )
             .into_any_element();
         let strip = look::tab_strip("terminal-tabs", strip_tabs, Some(buttons), cx);
-        let height = self.terminal_height.height();
-        let theme = cx.theme();
         Some(
             v_flex()
-                .relative()
-                .flex_none()
-                .h(px(height))
-                .border_t_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .child(self.terminal_height.track_bottom())
+                .size_full()
+                .bg(cx.theme().background)
                 .child(strip)
                 .child(div().flex_1().min_h_0().child(view))
-                .child(
-                    // The drawer's top edge, dragged to resize it.
-                    drawer::resize_edge(self.terminal_height.is_dragging(), cx)
-                        .on_drag(TerminalResize, |_, _, _, cx| cx.new(|_| NoDragImage))
-                        .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                            if event.click_count() == 2 {
-                                this.terminal_height.reset();
-                                cx.notify();
-                            }
-                        })),
-                )
                 .into_any_element(),
         )
     }
@@ -661,6 +705,10 @@ impl Workspace {
         let folder = self.thread_folder().unwrap_or_default();
         let t = tern_terminal_view::text::t(cx);
         let moving = id.to_owned();
+        let destination = match prefs::get(cx).panels.terminal.dock {
+            Dock::Right => Lucide::PanelRight,
+            Dock::Bottom => Lucide::PanelBottom,
+        };
         let theme = cx.theme();
         let header = look::panel_header(cx)
             .child(
@@ -687,8 +735,8 @@ impl Workspace {
                 Button::new("move-terminal-to-drawer")
                     .ghost()
                     .small()
-                    .icon(Lucide::PanelBottom)
-                    .tooltip(t.move_to_drawer)
+                    .icon(destination)
+                    .tooltip(crate::l10n::t(cx).terminal_to_drawer)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.move_terminal_to_drawer(&moving, window, cx)
                     })),
@@ -705,6 +753,19 @@ impl Workspace {
 }
 
 impl ServerTerminals {
+    fn restore_drawer(&mut self, thread: &ThreadId) -> bool {
+        if self.is_open(thread) {
+            return true;
+        }
+        if self.sessions.drawer_tabs(thread).is_empty() {
+            return false;
+        }
+        matches!(
+            self.sessions.toggle(thread),
+            Toggled::Opened { created: None }
+        )
+    }
+
     /// Whether `thread` shows its drawer.
     pub(super) fn is_open(&self, thread: &ThreadId) -> bool {
         self.sessions.is_open(thread)
