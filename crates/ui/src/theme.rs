@@ -94,6 +94,12 @@ pub fn device_glass() -> Hsla {
     rgb(0x141820).into()
 }
 
+/// A GitHub label's name on its solid color in light: white on a dark
+/// label, black on a light one, as GitHub writes it whatever the theme.
+pub fn label_ink(on_dark: bool) -> Hsla {
+    if on_dark { white() } else { black() }
+}
+
 /// The shadow under a hover card, upstream's `shadow-black/25`, in either
 /// theme.
 pub fn hover_card_shadow() -> Hsla {

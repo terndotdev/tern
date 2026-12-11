@@ -16,6 +16,7 @@ use gpui_kit::*;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::pull_request::{ChecksState, PullRequestState};
 use tern_protocol::work_board::IssueLabel;
+use tern_ui::github_label::github_label;
 use tern_ui::hover_card::{HoverCard, hover_card_on, line};
 use tern_ui::look::{self, Spinner};
 use tern_work_board::issues::{Filter, IssueRow, Section};
@@ -708,44 +709,11 @@ fn issue_row(
     .into_any_element()
 }
 
-/// A label as upstream's label badge draws it: its GitHub color faint
-/// behind the name, and mixed into the text, 8% and 30% in light, 12% and
-/// 45% in dark. A label without a color reads as a plain badge.
+/// A label as GitHub draws it, a pill in its own color
+/// (`tern_ui::github_label`), where upstream draws its label badge.
 pub(crate) fn chip(label: &IssueLabel, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let color = label
-        .color
-        .as_deref()
-        .map(str::trim)
-        .filter(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-        .and_then(|hex| Rgba::try_from(format!("#{hex}").as_str()).ok())
-        .map(Hsla::from);
-    let (back, ink) = match color {
-        Some(color) => {
-            let (back, mix) = if theme.is_dark() {
-                (0.12, 0.45)
-            } else {
-                (0.08, 0.3)
-            };
-            (
-                color.opacity(back),
-                theme.foreground.blend(color.opacity(mix)),
-            )
-        }
-        None => (theme.secondary, theme.secondary_foreground),
-    };
-    div()
-        .flex_none()
+    github_label(label.name.clone(), label.color.as_deref(), cx)
         .max_w(px(120.))
-        .h(px(16.))
-        .px(px(3.))
-        .rounded(px(4.))
-        .bg(back)
-        .text_size(px(10.))
-        .line_height(px(16.))
-        .text_color(ink)
-        .truncate()
-        .child(label.name.clone())
         .into_any_element()
 }
 
