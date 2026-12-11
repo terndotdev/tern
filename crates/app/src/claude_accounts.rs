@@ -16,10 +16,14 @@ use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
+use jiff::Timestamp;
 use serde_json::{Map, Value};
 pub use tern_providers::claude_accounts::AccountError;
-use tern_providers::claude_accounts::{self as logic, Accounts, CredentialError, Identity};
+use tern_providers::claude_accounts::{
+    self as logic, Account, Accounts, CredentialError, Identity,
+};
 use tern_providers::claude_sign_in;
 
 use tern_connections::saved::{self, TokenStore};
@@ -236,19 +240,71 @@ fn list_path() -> Option<PathBuf> {
     Some(saved::dir()?.join("claude-accounts.json"))
 }
 
+static ACCOUNT_WRITES: Mutex<()> = Mutex::new(());
+
+fn read_accounts(path: &Path) -> Option<Accounts> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
 /// The accounts tern keeps. A list it cannot read is an empty one.
 pub fn load() -> Accounts {
     list_path()
-        .and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|path| read_accounts(&path))
         .unwrap_or_default()
 }
 
 pub fn save(accounts: &Accounts) -> Result<(), AccountError> {
     let path = list_path().ok_or_else(|| AccountError::Failed("HOME is not set".to_owned()))?;
+    let _write = ACCOUNT_WRITES.lock().unwrap_or_else(|err| err.into_inner());
+    let mut accounts = accounts.clone();
+    if let Some(saved) = read_accounts(&path) {
+        for account in &mut accounts.accounts {
+            if let Some(previous) = saved.get(&account.id) {
+                account.merge_comparison(previous);
+            }
+        }
+    }
+    write_accounts(&path, &accounts)
+}
+
+/// Merges a background reading into the saved account as it is now.
+pub fn save_usage(reading: &Account) -> Result<(), AccountError> {
+    let path = list_path().ok_or_else(|| AccountError::Failed("HOME is not set".to_owned()))?;
+    let _write = ACCOUNT_WRITES.lock().unwrap_or_else(|err| err.into_inner());
+    let Some(mut accounts) = read_accounts(&path) else {
+        return Ok(());
+    };
+    let Some(account) = accounts
+        .accounts
+        .iter_mut()
+        .find(|account| account.id == reading.id)
+    else {
+        return Ok(());
+    };
+    let at = |account: &Account| {
+        account
+            .limits
+            .as_ref()?
+            .checked_at
+            .parse::<Timestamp>()
+            .ok()
+    };
+    if at(reading) >= at(account) {
+        account.limits.clone_from(&reading.limits);
+    }
+    account.merge_comparison(reading);
+    write_accounts(&path, &accounts)
+}
+
+fn write_accounts(path: &Path, accounts: &Accounts) -> Result<(), AccountError> {
     let text =
         serde_json::to_string_pretty(accounts).map_err(|e| AccountError::Failed(e.to_string()))?;
-    Ok(saved::write_private(&path, &text)?)
+    let dir = path.parent().expect("the accounts file has a parent");
+    fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(text.as_bytes())?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 fn keep_sign_in(id: &str, part: &Map<String, Value>) -> Result<(), AccountError> {

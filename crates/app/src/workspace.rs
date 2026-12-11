@@ -149,6 +149,8 @@ struct Server {
     limited_runs: tern_providers::claude_accounts::LimitedRuns,
     /// What the server can run, once it said.
     config: Option<ServerConfig>,
+    /// Provider readings before the thread summary clears expired windows.
+    usage_reports: tern_providers::usage_comparison::Reports,
     /// The server's devices and which thread has which open.
     device_state: DeviceServiceState,
     /// Whether the server sent its devices yet.
@@ -888,6 +890,7 @@ impl Workspace {
                 notifier: Notifier::default(),
                 limited_runs: Default::default(),
                 config: None,
+                usage_reports: Default::default(),
                 device_state: DeviceServiceState::default(),
                 device_state_loaded: false,
                 terminals: Default::default(),

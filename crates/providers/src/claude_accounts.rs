@@ -266,6 +266,14 @@ pub struct KnownLimits {
     pub windows: Vec<KnownWindow>,
 }
 
+/// The last successful reading for a saved account, including model windows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonLimits {
+    pub checked_at: String,
+    pub windows: Vec<UsageWindow>,
+}
+
 /// A Claude account tern keeps. Its credential lives in tern's Keychain
 /// items, by [`Account::id`]; this holds only what the list shows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -283,6 +291,8 @@ pub struct Account {
     pub oauth_account: Value,
     #[serde(default)]
     pub limits: Option<KnownLimits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison_limits: Option<ComparisonLimits>,
 }
 
 /// An account's name as tern shows it, and whether that name is the
@@ -302,6 +312,17 @@ impl ShownName {
 }
 
 impl Account {
+    /// Retains a newer comparison reading while an account edit is applied.
+    pub fn merge_comparison(&mut self, other: &Self) {
+        let Some(reading) = &other.comparison_limits else {
+            return;
+        };
+        let at = |reading: &ComparisonLimits| reading.checked_at.parse::<Timestamp>().ok();
+        if at(reading) > self.comparison_limits.as_ref().and_then(at) {
+            self.comparison_limits = Some(reading.clone());
+        }
+    }
+
     /// What the list calls it: the user's name for it, its email, its
     /// organization, or its id.
     pub fn name(&self) -> &str {
@@ -392,6 +413,7 @@ impl Accounts {
             organization: identity.organization.clone(),
             oauth_account: identity.oauth_account.clone(),
             limits: None,
+            comparison_limits: None,
         });
         true
     }
@@ -448,6 +470,36 @@ impl Accounts {
             return false;
         }
         account.limits = Some(known);
+        true
+    }
+
+    /// Saves a reading attributed to this account for the comparison view.
+    pub fn record_comparison(&mut self, id: &str, limits: &UsageLimits) -> bool {
+        let Some(account) = self.accounts.iter_mut().find(|a| a.id == id) else {
+            return false;
+        };
+        let Ok(checked_at) = limits.checked_at.parse::<Timestamp>() else {
+            return false;
+        };
+        if limits.windows.is_empty()
+            || limits.unavailable.is_some()
+            || limits.needs_usage_access == Some(true)
+            || account
+                .comparison_limits
+                .as_ref()
+                .and_then(|saved| saved.checked_at.parse::<Timestamp>().ok())
+                .is_some_and(|saved| saved > checked_at)
+        {
+            return false;
+        }
+        let known = ComparisonLimits {
+            checked_at: limits.checked_at.clone(),
+            windows: limits.windows.clone(),
+        };
+        if account.comparison_limits.as_ref() == Some(&known) {
+            return false;
+        }
+        account.comparison_limits = Some(known);
         true
     }
 }
@@ -746,6 +798,7 @@ mod tests {
             email: Some(format!("{id}@example.com")),
             organization: None,
             oauth_account: json!({ "accountUuid": id }),
+            comparison_limits: None,
             limits: (!windows.is_empty()).then(|| KnownLimits {
                 checked_at: "2026-12-01T11:00:00Z".to_owned(),
                 windows: windows

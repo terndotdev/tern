@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use gpui_kit::component::menu::ContextMenuExt as _;
 
-#[cfg(debug_assertions)]
 use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::{ResetOutcome, UsageLimits, UsageWindow};
 use tern_providers::usage_limits::{self, LimitsState};
@@ -16,6 +15,17 @@ use tern_providers_interface::provider_status::instance_of;
 
 use super::*;
 use tern_providers_view::usage::{provider_icon, window_row};
+
+impl Server {
+    pub(super) fn remember_usage(&mut self, providers: &[ServerProvider]) {
+        self.usage_reports = providers
+            .iter()
+            .filter_map(|provider| {
+                Some((provider.instance_id.clone(), provider.usage_limits.clone()?))
+            })
+            .collect();
+    }
+}
 
 /// The provider card being dragged, and the label shown beside the pointer.
 #[derive(Clone)]
@@ -95,13 +105,32 @@ impl Workspace {
                 .into_any_element()
         };
         let menu = workspace.clone();
+        let label = tern_providers_view::text::t(cx).comparison.open;
         let body = div()
             .id("thread-limits")
             .pb_1()
             .child(body)
+            .child(
+                Button::new("compare-account-usage")
+                    .ghost()
+                    .xsmall()
+                    .label(label)
+                    .on_click(move |_, window, cx| {
+                        let _ =
+                            workspace.update(cx, |this, cx| this.open_usage_comparison(window, cx));
+                    }),
+            )
             .context_menu(move |menu_, window, cx| limits_menu(menu_, &menu, window, cx))
             .into_any_element();
         Some((body, summary))
+    }
+
+    fn open_usage_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_thread_popover(cx);
+        self.open_settings(window, cx);
+        if let Some((page, _)) = &self.settings {
+            page.update(cx, |page, cx| page.show_usage_comparison(window, cx));
+        }
     }
 
     /// An agent's limits in the section: its mark and name, with Claude's

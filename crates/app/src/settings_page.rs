@@ -37,8 +37,10 @@ use tern_docker_view::text::t as docker_text;
 use tern_git_view::text::t as git_text;
 use tern_notifications_view::notify::{self, NotificationPermission, Permission};
 use tern_notifications_view::text::t as notifications_text;
+use tern_providers_view::host::{AccountsShown, ProvidersShown};
 use tern_providers_view::provider_settings::ProvidersView;
 use tern_providers_view::text::t as providers_text;
+use tern_providers_view::usage_comparison;
 use tern_scheduled_view::scheduled_tasks::ScheduledTasksView;
 use tern_scheduled_view::text::t as scheduled_text;
 use tern_sidebar_view::text::{Text as SidebarText, t as sidebar_text};
@@ -91,6 +93,7 @@ enum Item {
     Suggestions,
     SkillsInSlashMenu,
     FollowUp,
+    UsageComparison,
     AutoResumeLimited,
     SnoozeLimited,
     GitCli,
@@ -221,7 +224,13 @@ impl Section {
                 Item::ClaudeReturnToHigher,
             ],
             Section::Ai => vec![Item::Suggestions, Item::SkillsInSlashMenu, Item::FollowUp],
-            Section::UsageLimits => vec![Item::AutoResumeLimited, Item::SnoozeLimited],
+            Section::UsageLimits => {
+                vec![
+                    Item::UsageComparison,
+                    Item::AutoResumeLimited,
+                    Item::SnoozeLimited,
+                ]
+            }
             Section::Shortcuts => (0..crate::keymap::SHORTCUTS.len())
                 .map(Item::Shortcut)
                 .collect(),
@@ -358,6 +367,10 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             composer_text(cx).setting_follow_up_help,
             composer_text(cx).setting_follow_up_keywords,
         ],
+        Item::UsageComparison => {
+            let usage = providers_text(cx).comparison;
+            [usage.title, usage.help, usage.open]
+        }
         Item::AutoResumeLimited => [
             t.setting_auto_resume_limited,
             t.setting_auto_resume_limited_help,
@@ -518,7 +531,8 @@ pub struct SettingsPage {
     scroll: ScrollHandle,
     /// Where the Claude accounts are in the providers section.
     accounts_at: ScrollAnchor,
-    _changes: [Subscription; 10],
+    usage_clock: Option<Task<()>>,
+    _changes: [Subscription; 12],
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -565,6 +579,8 @@ impl SettingsPage {
             cx.notify();
         });
         let server = cx.observe_global::<ServerSettingsShown>(|_, cx| cx.notify());
+        let usage_providers = cx.observe_global::<ProvidersShown>(|_, cx| cx.notify());
+        let accounts = cx.observe_global::<AccountsShown>(|_, cx| cx.notify());
         // Whether macOS lets tern notify, which the user may have changed.
         tern_notifications_view::notify::refresh_permission(cx);
         let asking = cx.observe_global::<NotificationPermission>(|_, cx| cx.notify());
@@ -654,6 +670,7 @@ impl SettingsPage {
             themes: cx.new(themes::ThemesView::new),
             scroll,
             accounts_at,
+            usage_clock: None,
             _changes: [
                 typing,
                 prefs,
@@ -665,6 +682,8 @@ impl SettingsPage {
                 shortcut_typing,
                 git_typing,
                 asking,
+                usage_providers,
+                accounts,
             ],
         };
         page.check_docker(window, cx);
@@ -936,6 +955,33 @@ impl SettingsPage {
         cx.notify();
     }
 
+    pub fn show_usage_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_theme_editor(cx);
+        self.cancel_recording(cx);
+        self.chosen = Section::UsageLimits;
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    fn keep_usage_times_current(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if !shown {
+            self.usage_clock = None;
+        } else if self.usage_clock.is_none() {
+            self.usage_clock = Some(cx.spawn(async |page, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(30))
+                        .await;
+                    if page.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
     /// Takes focus, so Esc reaches the page.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus_handle.focus(window, cx);
@@ -1116,6 +1162,15 @@ impl SettingsPage {
         let prefs = prefs::get(cx);
         let [label, help, _] = item_texts(item, cx);
         let control = match item {
+            Item::UsageComparison => {
+                let sources = cx
+                    .try_global::<workspace::Links>()
+                    .and_then(|workspace::Links(link)| link.upgrade())
+                    .map_or_else(Vec::new, |workspace| {
+                        workspace.read(cx).usage_comparison(cx)
+                    });
+                return usage_comparison::render(&sources, cx);
+            }
             Item::CustomThemes => return self.themes.clone().into_any_element(),
             Item::Theme => choices(
                 "theme",
@@ -1442,6 +1497,7 @@ impl Render for SettingsPage {
             .collect();
         let found = search::find(&query, &searchable);
         let shown = search::shown(self.chosen, &found);
+        self.keep_usage_times_current(shown == Some(Section::UsageLimits), cx);
         let sections = self.render_sections(&found, shown, cx);
 
         let (title, content) = match shown {

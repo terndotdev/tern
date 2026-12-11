@@ -18,4 +18,5 @@ pub mod models;
 pub mod provider_settings;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod usage_comparison;
 pub mod usage_limits;

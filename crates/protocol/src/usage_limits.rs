@@ -34,7 +34,7 @@ pub struct UsageLimits {
 }
 
 /// One limit that fills as the provider is used and empties when it resets.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageWindow {
     /// Stays the same from check to check.
@@ -54,7 +54,7 @@ pub struct UsageWindow {
     pub window_duration_mins: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WindowKind {
     Session,
