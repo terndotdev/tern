@@ -3,9 +3,13 @@
 //! They live in `~/Library/Application Support/tern/settings.json`, beside
 //! the saved server.
 
+pub mod themes;
+
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::keybindings::Overrides;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
@@ -37,6 +41,8 @@ pub struct Prefs {
     pub open_files_with: OpenWith,
     /// Light or dark.
     pub appearance: Appearance,
+    /// Saved custom palettes and the choice for each appearance.
+    pub themes: Arc<themes::Library>,
     /// The language tern's own text is in.
     pub language: Language,
     /// Whether the user dismissed the GitHub star invitation in Settings.
@@ -126,6 +132,7 @@ impl Default for Prefs {
         Self {
             open_files_with: OpenWith::default(),
             appearance: Appearance::default(),
+            themes: Arc::default(),
             language: Language::default(),
             github_star_prompt_dismissed: false,
             // macOS still asks the user before the first one shows.
@@ -369,6 +376,7 @@ fn parse(text: &str) -> Prefs {
         appearance: key("appearance")
             .and_then(Appearance::from_key)
             .unwrap_or_default(),
+        themes: Arc::new(themes::Library::from_json(&value["themes"])),
         language: key("language")
             .and_then(Language::from_key)
             .unwrap_or_default(),
@@ -550,6 +558,7 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
     let fields = [
         ("openFilesWith", json!(prefs.open_files_with.key())),
         ("appearance", json!(prefs.appearance.key())),
+        ("themes", prefs.themes.to_json()),
         ("language", json!(prefs.language.key())),
         (
             "githubStarPromptDismissed",
@@ -674,13 +683,34 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
     serde_json::Value::Object(object).to_string()
 }
 
-fn save(prefs: &Prefs) -> std::io::Result<()> {
-    let path = path().ok_or_else(|| std::io::Error::other("HOME is not set"))?;
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let existing = fs::read_to_string(&path).ok();
-    fs::write(path, merged(existing.as_deref(), prefs))
+fn save(prefs: &Prefs) -> io::Result<()> {
+    let path = path().ok_or_else(|| io::Error::other("HOME is not set"))?;
+    save_at(&path, prefs)
+}
+
+fn save_at(path: &std::path::Path, prefs: &Prefs) -> io::Result<()> {
+    // Replace a symlink's target atomically while keeping the link itself.
+    let target = match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_symlink() => Some(path.canonicalize()?),
+        Ok(_) => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let path = target.as_deref().unwrap_or(path);
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Settings directory is missing"))?;
+    fs::create_dir_all(dir)?;
+    let existing = match fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    temporary.write_all(merged(existing.as_deref(), prefs).as_bytes())?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path)?;
+    Ok(())
 }
 
 pub fn get(cx: &App) -> Prefs {
@@ -899,12 +929,35 @@ pub fn set_appearance(choice: Appearance, cx: &mut App) {
 /// Draws tern as the appearance setting says, reading macOS's appearance
 /// from `window` when one is at hand.
 pub fn apply_appearance(window: Option<&mut Window>, cx: &mut App) {
-    tern_ui::theme::install(cx);
-    match get(cx).appearance {
-        Appearance::System => Theme::sync_system_appearance(window, cx),
-        Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
-        Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
-    }
+    let prefs = get(cx);
+    let preview = cx.try_global::<themes::Preview>();
+    let mode = preview.map_or_else(
+        || match prefs.appearance {
+            Appearance::System => window
+                .as_ref()
+                .map_or_else(|| cx.window_appearance(), |w| w.appearance())
+                .into(),
+            Appearance::Light => ThemeMode::Light,
+            Appearance::Dark => ThemeMode::Dark,
+        },
+        |preview| preview.mode,
+    );
+    let palette = |mode| {
+        if let Some(preview) = preview.filter(|preview| preview.mode == mode) {
+            return Some(("tern Preview", &preview.palette));
+        }
+        let theme = prefs.themes.selected(mode)?;
+        Some((theme.name.as_str(), theme.palette(mode)?))
+    };
+    // Detach the preview values from App before installing the resolved pair.
+    let light = palette(ThemeMode::Light).map(|(name, palette)| (name, palette.clone()));
+    let dark = palette(ThemeMode::Dark).map(|(name, palette)| (name, palette.clone()));
+    tern_ui::theme::apply_palettes(
+        light.as_ref().map(|(name, palette)| (*name, palette)),
+        dark.as_ref().map(|(name, palette)| (*name, palette)),
+        mode,
+        cx,
+    );
     // A theme may carry a text size of its own.
     apply_text_size(cx);
     tern_ui::surfaces::apply_backdrop(cx);
