@@ -1,14 +1,17 @@
 //! Where the Claude Code CLI warns about a usage limit, and the thresholds
-//! a little below it where tern moves on to another account first. While
-//! the CLI warns it sends no prompt suggestions, and moving on ahead of it
-//! keeps the account in use out of the warning.
+//! below it where tern's "smart" switching moves on to another account
+//! first. While the CLI warns it sends no prompt suggestions, and moving on
+//! ahead of it keeps the account in use out of the warning.
 //!
 //! tern cannot see the warning itself: upstream's Claude adapter keeps only
 //! each window's use and reset time from the CLI's `rate_limit_event`, and
 //! drops `status` and `surpassedThreshold`. So tern works the warning out
-//! from those, by the CLI's own rule, and starts a little earlier. The rule
-//! and every number tern takes from it are here, the one place to change
-//! when the CLI does. The reasons are in `docs/accounts.md`.
+//! from those, by the CLI's own rule, and starts early enough for what the
+//! account burns before the switch takes hold: the margin under each step
+//! follows how fast the window's use rises and how old tern's reading of it
+//! is ([`margin`]). The rule and every number tern takes from it are here,
+//! the one place to change when the CLI does. The reasons are in
+//! `docs/accounts.md`.
 
 use std::fmt;
 
@@ -28,7 +31,7 @@ pub struct Tier {
     pub passed: f64,
 }
 
-/// How the CLI warns about one kind of window, and tern's ceiling for it.
+/// How the CLI warns about one kind of window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rule {
     /// The window's kind, as tern keeps it.
@@ -37,13 +40,14 @@ pub struct Rule {
     pub length: SignedDuration,
     /// The CLI's steps, as it has them.
     pub tiers: &'static [Tier],
-    /// tern's threshold at any time, for the thresholds Anthropic's server
-    /// sets on its own, which tern cannot see.
-    pub ceiling: f64,
+    /// The lowest use the window was seen to warn at, at any time, for the
+    /// thresholds Anthropic's server sets on its own, which tern cannot
+    /// see.
+    pub warns_from: f64,
 }
 
-/// The 5-hour window: the CLI warns at 90% with at most 72% of it gone.
-/// The ceiling is 10 points under where it was seen to warn (90%).
+/// The 5-hour window: the CLI warns at 90% with at most 72% of it gone, and
+/// it was seen to warn from 90% at any time.
 pub const SESSION: Rule = Rule {
     kind: "session",
     length: SignedDuration::from_hours(5),
@@ -51,12 +55,12 @@ pub const SESSION: Rule = Rule {
         used: 90.,
         passed: 0.72,
     }],
-    ceiling: 80.,
+    warns_from: 90.,
 };
 
 /// The weekly window: the CLI warns at 75% with at most 60% of the week
 /// gone, at 50% with 35%, or at 25% with 15%. It was seen warning from 61%
-/// used, so the ceiling is below that.
+/// used.
 pub const WEEKLY: Rule = Rule {
     kind: "weekly",
     length: SignedDuration::from_hours(7 * 24),
@@ -74,13 +78,38 @@ pub const WEEKLY: Rule = Rule {
             passed: 0.15,
         },
     ],
-    ceiling: 55.,
+    warns_from: 61.,
 };
 
-/// How many points below each step of the CLI's rule tern moves on. The
-/// limits tern holds can be a few minutes old, and this leaves room for
-/// what a turn uses in that time.
-pub const MARGIN: f64 = 10.;
+/// How far ahead the margin looks: going on to another account waits up to
+/// 10 minutes for the Claude turns running to end
+/// (`claude_switch::WAIT_FOR_TURNS`), and the next reading of the limits
+/// comes within about 5 minutes (upstream keeps a probe that long).
+pub const LOOKAHEAD: SignedDuration = SignedDuration::from_mins(15);
+
+/// How much faster than tern read it a window's use may rise before the
+/// switch takes hold, and still stay under the warning.
+pub const SAFETY: f64 = 1.5;
+
+/// The fewest points under a step tern moves on at, for a burst no reading
+/// has shown yet.
+pub const MIN_MARGIN: f64 = 5.;
+
+/// The most points under a step tern moves on at, so a window burning fast
+/// still keeps most of its room.
+pub const MAX_MARGIN: f64 = 20.;
+
+/// The margin when tern knows nothing of how fast a window burns: the fixed
+/// margin it used before it read the burn.
+pub const FALLBACK_MARGIN: f64 = 10.;
+
+/// The oldest a reading counts as: limits older than this belong to an
+/// account not in use, which does not burn, so its age says nothing more.
+pub const MAX_AGE: SignedDuration = SignedDuration::from_mins(30);
+
+/// The least of a window counted as gone when reading its average burn, so
+/// a few points used in its first minutes do not read as a runaway rate.
+const MIN_ELAPSED: SignedDuration = SignedDuration::from_mins(15);
 
 /// How many points a weekly window's use may run ahead of the share of the
 /// week gone before its account goes after the others: the smallest lead
@@ -100,18 +129,35 @@ impl Rule {
         (1. - left / self.length.as_secs_f64()).clamp(0., 1.)
     }
 
-    /// tern's threshold with `passed` of the window gone, if known: each
-    /// step of the CLI's that still applies, [`MARGIN`] lower, and the
-    /// ceiling.
-    pub fn threshold(&self, passed: Option<f64>) -> f64 {
-        let Some(passed) = passed else {
-            return self.ceiling;
-        };
+    /// tern's threshold with `passed` of the window gone, if known, and
+    /// `margin` points of room: each step of the CLI's that still applies,
+    /// and the lowest use it was seen to warn at, `margin` lower.
+    pub fn threshold(&self, passed: Option<f64>, margin: f64) -> f64 {
         self.tiers
             .iter()
-            .filter(|tier| passed <= tier.passed)
-            .map(|tier| tier.used - MARGIN)
-            .fold(self.ceiling, f64::min)
+            .filter(|tier| passed.is_some_and(|passed| passed <= tier.passed))
+            .map(|tier| tier.used)
+            .fold(self.warns_from, f64::min)
+            - margin
+    }
+
+    /// How fast `window` burns at `now`, in points per hour: the faster of
+    /// its rate between the last readings and its average since it began.
+    /// `None` when neither is known.
+    fn burn(&self, window: &KnownWindow, now: Timestamp) -> Option<f64> {
+        let used = window.used_at(now);
+        let resets = window.resets_at().filter(|resets| *resets > now);
+        let recent = resets
+            .and(window.burn.as_ref())
+            .and_then(|burn| burn.per_hour);
+        let average = resets.map(|resets| {
+            let elapsed = self.length - resets.duration_since(now);
+            used / (elapsed.max(MIN_ELAPSED).as_secs_f64() / 3600.)
+        });
+        match (recent, average) {
+            (Some(recent), Some(average)) => Some(recent.max(average)),
+            (one, other) => one.or(other),
+        }
     }
 
     fn of(window: &KnownWindow) -> Option<&'static Rule> {
@@ -121,20 +167,42 @@ impl Rule {
     }
 }
 
+/// How many points under the warning tern moves on from `window` at `now`,
+/// with its limits read at `checked`: what it burns in the age of that
+/// reading and the [`LOOKAHEAD`], times [`SAFETY`], from [`MIN_MARGIN`] to
+/// [`MAX_MARGIN`]. With its burn unknown, [`FALLBACK_MARGIN`].
+pub fn margin(
+    rule: &Rule,
+    window: &KnownWindow,
+    checked: Option<Timestamp>,
+    now: Timestamp,
+) -> f64 {
+    let Some(per_hour) = rule.burn(window, now) else {
+        return FALLBACK_MARGIN;
+    };
+    let age = checked.map_or(MAX_AGE, |checked| {
+        now.duration_since(checked)
+            .clamp(SignedDuration::ZERO, MAX_AGE)
+    });
+    (per_hour * (age + LOOKAHEAD).as_secs_f64() / 3600. * SAFETY).clamp(MIN_MARGIN, MAX_MARGIN)
+}
+
 /// A window at or past tern's threshold.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Past {
     pub kind: &'static str,
     pub used: f64,
     pub threshold: f64,
+    /// The points under the warning the threshold leaves ([`margin`]).
+    pub margin: f64,
 }
 
 impl fmt::Display for Past {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "its {} window is {:.0}% used, past the threshold of {:.0}%",
-            self.kind, self.used, self.threshold
+            "its {} window is {:.0}% used, past the threshold of {:.0}% ({:.0} points under the warning)",
+            self.kind, self.used, self.threshold, self.margin
         )
     }
 }
@@ -144,6 +212,7 @@ impl fmt::Display for Past {
 /// limits tern has not seen is below its thresholds.
 pub fn past(account: &Account, now: Timestamp) -> Option<Past> {
     let limits = account.limits.as_ref()?;
+    let checked = limits.checked_at.parse().ok();
     limits.windows.iter().find_map(|window| {
         let rule = Rule::of(window)?;
         let used = window.used_at(now);
@@ -151,11 +220,13 @@ pub fn past(account: &Account, now: Timestamp) -> Option<Past> {
             .resets_at()
             .filter(|resets| *resets > now)
             .map(|resets| rule.passed(resets, now));
-        let threshold = rule.threshold(passed);
+        let margin = margin(rule, window, checked, now);
+        let threshold = rule.threshold(passed, margin);
         (used >= threshold).then_some(Past {
             kind: rule.kind,
             used,
             threshold,
+            margin,
         })
     })
 }
@@ -192,11 +263,14 @@ fn windows<'a>(account: &'a Account, rule: &'a Rule) -> impl Iterator<Item = &'a
 }
 
 #[cfg(test)]
+mod simulation;
+
+#[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::claude_accounts::KnownLimits;
+    use crate::claude_accounts::{Burn, KnownLimits};
 
     const NOW: &str = "2026-12-01T12:00:00Z";
 
@@ -242,35 +316,99 @@ mod tests {
         SignedDuration::from_hours(hours)
     }
 
-    #[test]
-    fn the_session_threshold_is_eighty_percent_at_any_time() {
-        let now = at(NOW);
-        // Early and late in the window.
-        for left in [hours(4), SignedDuration::from_mins(30)] {
-            assert_eq!(past(&account(Some((79., left)), None), now), None);
-            let over = past(&account(Some((80., left)), None), now).unwrap();
-            assert_eq!((over.kind, over.threshold), ("session", 80.));
+    /// `account` with each window's burn set to `per_hour`, read `age`
+    /// before [`NOW`].
+    fn burning(mut account: Account, per_hour: f64, age: SignedDuration) -> Account {
+        let limits = account.limits.as_mut().unwrap();
+        limits.checked_at = (at(NOW) - age).to_string();
+        for window in &mut limits.windows {
+            window.burn = Some(Burn {
+                since: limits.checked_at.clone(),
+                since_used: window.used_percent,
+                per_hour: Some(per_hour),
+            });
         }
+        account
+    }
+
+    fn mins(mins: i64) -> SignedDuration {
+        SignedDuration::from_mins(mins)
     }
 
     #[test]
-    fn the_weekly_threshold_follows_the_clis_steps_ten_points_early() {
+    fn the_margin_covers_what_the_window_burns_before_the_switch_holds() {
         let now = at(NOW);
-        let threshold = |left_hours: i64, used: f64| {
-            past(&account(None, Some((used, hours(left_hours)))), now).map(|p| p.threshold)
+        // Late in the 5-hour window, so its average burn is low.
+        let session = |per_hour, age| {
+            let account = burning(account(Some((50., mins(30))), None), per_hour, age);
+            let limits = account.limits.unwrap();
+            margin(
+                &SESSION,
+                &limits.windows[0],
+                limits.checked_at.parse().ok(),
+                now,
+            )
         };
-        // A day in (14% of the week gone): the 25% step, 10 points lower.
-        assert_eq!(threshold(168 - 24, 14.), None);
-        assert_eq!(threshold(168 - 24, 15.), Some(15.));
+        // 20 points an hour, read 5 minutes ago: 20 minutes of it, half
+        // again.
+        assert!((session(20., mins(5)) - 10.).abs() < 1e-9);
+        // An older reading leaves more room.
+        assert!((session(20., mins(15)) - 15.).abs() < 1e-9);
+        // A slow burn keeps the least margin, a runaway one the most.
+        assert_eq!(session(1., mins(0)), MIN_MARGIN);
+        assert_eq!(session(200., mins(0)), MAX_MARGIN);
+        // A reading older than an account in use gets counts as that old.
+        assert_eq!(session(16., hours(5)), session(16., MAX_AGE));
+        // With no reset time and no burn read, the old fixed margin.
+        let unknown = KnownWindow {
+            resets_at: None,
+            ..account(Some((50., mins(30))), None).limits.unwrap().windows[0].clone()
+        };
+        assert_eq!(margin(&SESSION, &unknown, Some(now), now), FALLBACK_MARGIN);
+    }
+
+    #[test]
+    fn the_average_burn_counts_when_the_last_readings_were_idle() {
+        let now = at(NOW);
+        // 60% two hours into the 5-hour window: 30 points an hour on
+        // average, though the last readings saw none.
+        let account = burning(account(Some((60., hours(3))), None), 0., mins(0));
+        let limits = account.limits.unwrap();
+        let margin = margin(&SESSION, &limits.windows[0], Some(now), now);
+        assert!((margin - 30. * 0.25 * SAFETY).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_thresholds_are_the_clis_steps_the_margin_lower() {
+        let now = at(NOW);
+        // A slow burn: the least margin.
+        let threshold = |session: Option<(f64, SignedDuration)>, weekly| {
+            let account = burning(account(session, weekly), 0.1, mins(0));
+            past(&account, now).map(|past| (past.kind, past.threshold))
+        };
+        // The 5-hour window at any time: 90%, lower by what its average
+        // burn takes, 84% over the 4 and a half hours gone.
+        assert_eq!(threshold(Some((82., mins(30))), None), None);
+        let late = burning(account(Some((84., mins(30))), None), 0.1, mins(0));
+        let over = past(&late, now).unwrap();
+        assert_eq!(over.kind, "session");
+        assert!((over.threshold - (90. - 84. / 4.5 * 0.25 * SAFETY)).abs() < 1e-9);
+        // The week, by the share of it gone, the least margin lower.
+        let week = |left_hours: i64, used: f64| threshold(None, Some((used, hours(left_hours))));
+        // A day in (14% gone): the 25% step.
+        assert_eq!(week(168 - 24, 19.), None);
+        assert_eq!(week(168 - 24, 20.), Some(("weekly", 20.)));
         // Two days in (29% gone): the 50% step.
-        assert_eq!(threshold(168 - 48, 39.), None);
-        assert_eq!(threshold(168 - 48, 40.), Some(40.));
-        // Four days in (57% gone): the 75% step would be 65%, so the
-        // ceiling under the warnings Anthropic's server sends holds.
-        assert_eq!(threshold(168 - 96, 54.), None);
-        assert_eq!(threshold(168 - 96, 55.), Some(55.));
-        // Six days in, past every step: the ceiling still holds.
-        assert_eq!(threshold(24, 55.), Some(55.));
+        assert_eq!(week(168 - 48, 44.), None);
+        assert_eq!(week(168 - 48, 45.), Some(("weekly", 45.)));
+        // Four days in (57% gone): the 75% step is above where the week was
+        // seen to warn, 61%, which holds.
+        assert_eq!(week(168 - 96, 55.), None);
+        assert_eq!(week(168 - 96, 56.), Some(("weekly", 56.)));
+        // A fast burn moves on sooner.
+        let fast = burning(account(Some((75., mins(30))), None), 60., mins(5));
+        let over = past(&fast, now).unwrap();
+        assert_eq!((over.threshold, over.margin), (70., MAX_MARGIN));
     }
 
     #[test]

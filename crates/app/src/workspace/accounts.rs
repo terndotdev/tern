@@ -157,11 +157,10 @@ impl From<Reason> for Why {
 
 /// Which window of the account in use reached which threshold, as the
 /// switch log says a state that lasts.
+/// Which window reached its threshold, as a state the log writes once: the
+/// threshold itself moves with the margin, so the switch says it instead.
 fn reached(past: &warning::Past) -> String {
-    format!(
-        "its {} window reached the threshold of {:.0}%",
-        past.kind, past.threshold
-    )
+    format!("its {} window reached its threshold", past.kind)
 }
 
 /// Whether `thread` runs on a Claude provider of `config`.

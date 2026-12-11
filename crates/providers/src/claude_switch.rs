@@ -1379,7 +1379,7 @@ mod tests {
             Ahead::Below
         );
         let at_it = [
-            timed("a", (80., 120), (20., 100)),
+            timed("a", (82., 120), (20., 100)),
             timed("b", (0., 240), (0., 100)),
         ];
         assert_eq!(
@@ -1426,9 +1426,10 @@ mod tests {
     }
 
     #[test]
-    fn late_in_the_week_past_the_ceiling_only_the_limit_switches() {
+    fn late_in_the_week_past_the_threshold_only_the_limit_switches() {
         let now = at(NOW);
-        // A day left: every account is past the weekly ceiling of 55%.
+        // A day left: every account is past the weekly threshold, 61% where
+        // the week was seen to warn, less the least margin.
         let accounts = [
             timed("a", (10., 240), (60., 24)),
             timed("b", (10., 240), (58., 24)),
@@ -1437,7 +1438,7 @@ mod tests {
         let Ahead::Stuck(past) = ahead(&accounts, Some("a"), now, Strategy::MostRoom) else {
             panic!("every other account is past its threshold");
         };
-        assert_eq!((past.kind, past.threshold), ("weekly", 55.));
+        assert_eq!((past.kind, past.threshold), ("weekly", 56.));
         // So nothing is owed until the limit, which switches as ever.
         let mut pending: Pending<&str> = Pending::default();
         let mut situation = Situation {
