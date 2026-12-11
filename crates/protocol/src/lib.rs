@@ -13,6 +13,7 @@ pub mod editor;
 pub mod filesystem;
 pub mod git;
 pub mod ids;
+pub mod mac_app;
 pub mod mcp;
 pub mod preview;
 pub mod project;
