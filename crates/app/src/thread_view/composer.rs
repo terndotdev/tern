@@ -123,6 +123,7 @@ impl ThreadView {
             }
             None => return,
         };
+        self.composer_history = None;
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         self.command_error = None;
@@ -196,6 +197,7 @@ impl ThreadView {
         if place == self.place {
             return;
         }
+        self.finish_composer_history();
         // A restore still waiting for a render is what the composer holds.
         let text = self
             .restore

@@ -67,6 +67,7 @@ impl ThreadView {
         else {
             return;
         };
+        self.finish_composer_history();
         let stash = match self.queued_edit.take() {
             // Moving to another message keeps the composer's own draft.
             Some(edit) => edit.stash,

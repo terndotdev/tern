@@ -60,6 +60,7 @@ pub const COMPOSER_INPUT_CONTEXT: &str = "Composer > Input";
 mod attach;
 mod chips;
 mod composer;
+mod composer_history;
 mod composer_menu;
 mod find;
 mod image_host;
@@ -366,6 +367,7 @@ pub struct ThreadView {
     live_output: HashMap<TurnItemId, (CommandOutput, CommandText)>,
     scroller: Entity<ScrollerState>,
     composer: Entity<TextareaState>,
+    composer_history: Option<composer_history::History>,
     /// The open thread as the shell has it, for the usage-limit notice.
     shell_thread: Option<tern_protocol::shell::ThreadShell>,
     /// Redraws the usage-limit notice when its reset or resume time comes.
@@ -596,6 +598,9 @@ impl ThreadView {
                     // An attachment follows its chip, and the send button
                     // whether there is anything to send.
                     InputEvent::Change => {
+                        if let Some(history) = &mut this.composer_history {
+                            history.edited = true;
+                        }
                         let text = this.composer.read(cx).value();
                         this.attachments.reconcile(&text);
                         // While a question waits, what is typed is its answer.
@@ -655,6 +660,7 @@ impl ThreadView {
             live_output: HashMap::new(),
             scroller,
             composer,
+            composer_history: None,
             shell_thread: None,
             _limit_tick: None,
             command_error: None,
@@ -905,6 +911,9 @@ impl ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.composer_history.is_some() && self.active_question().is_some() {
+            self.finish_composer_history();
+        }
         if let Some(text) = self.restore.take() {
             self.composer.update(cx, |composer, cx| {
                 composer.set_value(
