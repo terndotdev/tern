@@ -28,6 +28,10 @@ pub struct Text {
     pub link_open_in_finder: &'static str,
     pub link_open_in_browser: &'static str,
     pub copy_link: &'static str,
+    /// A link to a thread, which opens it in place of this one.
+    pub link_open_thread: &'static str,
+    /// A thread link whose thread no server tern follows lists.
+    pub thread_link_not_found: &'static str,
     /// Search shows this word too, from `tern_search_view::text`.
     pub copy_relative_path: &'static str,
     pub copy_command: &'static str,
@@ -216,6 +220,8 @@ pub static EN: Text = Text {
     link_open_in_finder: "Reveal in Finder",
     link_open_in_browser: "Open in Browser",
     copy_link: "Copy Link",
+    link_open_thread: "Open Thread",
+    thread_link_not_found: "Couldn't find that thread. It may be archived or deleted, or on a server tern isn't connected to.",
     copy_relative_path: "Copy Relative Path",
     copy_command: "Copy Command",
     copy_output: "Copy Output",
@@ -371,6 +377,8 @@ pub static KO: Text = Text {
     link_open_in_finder: "Finder에서 보기",
     link_open_in_browser: "브라우저에서 열기",
     copy_link: "링크 복사",
+    link_open_thread: "스레드 열기",
+    thread_link_not_found: "스레드를 찾지 못했어요. 보관했거나 삭제했을 수 있고, tern에 연결되지 않은 서버에 있을 수도 있어요.",
     copy_relative_path: "상대 경로 복사",
     copy_command: "명령 복사",
     copy_output: "출력 복사",

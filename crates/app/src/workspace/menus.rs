@@ -3,6 +3,7 @@
 //! the menu of a project's header.
 
 use tern_conversation::file_links::{self as links, LinkItem};
+use tern_conversation::thread_links;
 use tern_core::menus;
 use tern_notifications_view::mutes;
 use tern_sidebar::menus::{self as thread_menus, ReadMark};
@@ -404,6 +405,9 @@ impl Workspace {
     /// What a link's menu offers: the file it names, opened here or on the
     /// server, or the web page.
     pub fn link_menu(&self, href: &str) -> Vec<LinkItem> {
+        if thread_links::parse(href).is_some() {
+            return vec![LinkItem::OpenThread, LinkItem::CopyLink];
+        }
         let folder = self.thread_folder();
         let file = file_links::parse(href, folder.as_deref());
         let here = file
@@ -419,6 +423,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(link) = thread_links::parse(href) {
+            match item {
+                LinkItem::OpenThread => self.open_thread_link(link, window, cx),
+                LinkItem::CopyLink => copy_text(href, cx),
+                _ => {}
+            }
+            return;
+        }
         let folder = self.thread_folder();
         let file = file_links::parse(href, folder.as_deref());
         match (item, file) {

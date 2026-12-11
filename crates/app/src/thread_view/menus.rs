@@ -155,6 +155,7 @@ fn message_menu(
                 LinkItem::OpenInBrowser => t.link_open_in_browser,
                 LinkItem::CopyPath => t.copy_path,
                 LinkItem::CopyRelativePath => t.copy_relative_path,
+                LinkItem::OpenThread => t.link_open_thread,
                 LinkItem::CopyLink => t.copy_link,
             };
             let href = href.clone();
