@@ -1,6 +1,6 @@
 use super::*;
 
-fn turn() -> Turn {
+pub(crate) fn turn() -> Turn {
     Turn::new(
         TurnContext {
             native_thread_id: "native-thread".to_owned(),
@@ -212,13 +212,17 @@ fn file_changes_keep_both_paths_of_a_move() {
 fn mcp_sign_in_notice_belongs_to_the_current_thread_and_run() {
     let mut turn = turn();
     let now = Timestamp::from_second(1_782_622_441).unwrap();
-    let notice = turn.mcp_startup_notice("example", true, now).encode();
+    let notice = turn
+        .mcp_startup_notice("example", McpStartupFailure::SignIn, now)
+        .encode();
     let item = &notice["turnItem"];
     assert_eq!(item["type"], "system_notice");
     assert_eq!(item["threadId"], "thread");
     assert_eq!(item["runId"], "run");
     assert_eq!(item["nodeId"], "root");
     assert_eq!(item["mcpSignIn"]["server"], "example");
-    let general = turn.mcp_startup_notice("elsewhere", false, now).encode();
+    let general = turn
+        .mcp_startup_notice("elsewhere", McpStartupFailure::Other, now)
+        .encode();
     assert!(general["turnItem"].get("mcpSignIn").is_none());
 }

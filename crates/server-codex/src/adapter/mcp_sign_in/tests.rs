@@ -102,8 +102,72 @@ fn notices_keep_the_sign_in_signal_without_saving_the_provider_error() {
     }));
     assert_eq!(
         notices.pending,
-        BTreeMap::from([("example".to_owned(), true)])
+        BTreeMap::from([("example".to_owned(), McpStartupFailure::SignIn)])
     );
     notices.update(&json!({"name":"example", "status":"ready"}));
     assert!(notices.pending.is_empty());
+}
+
+#[test]
+fn a_missing_desktop_app_program_is_told_apart_and_shown_once_per_thread() {
+    let mut notices = Notices::default();
+    let mut turn = crate::turns::tests::turn();
+    let now = jiff::Timestamp::from_second(1_782_622_441).unwrap();
+    let missing = |name: &str| {
+        json!({
+            "name": name,
+            "status": "failed",
+            "error": "MCP startup failed: No such file or directory (os error 2)",
+        })
+    };
+    for name in ["node_repl", "cua_repl", "computer-use", "mine"] {
+        notices.update(&missing(name));
+    }
+    notices.update(&json!({"name": "other", "status": "failed", "error": "handshake closed"}));
+    assert_eq!(
+        notices.pending,
+        BTreeMap::from([
+            (
+                "computer-use".to_owned(),
+                McpStartupFailure::MissingDesktopApp
+            ),
+            ("cua_repl".to_owned(), McpStartupFailure::MissingDesktopApp),
+            ("mine".to_owned(), McpStartupFailure::MissingProgram),
+            ("node_repl".to_owned(), McpStartupFailure::MissingDesktopApp),
+            ("other".to_owned(), McpStartupFailure::Other),
+        ])
+    );
+    let messages: Vec<String> = notices
+        .emit(&mut turn, now)
+        .into_iter()
+        .map(|event| {
+            event.encode()["turnItem"]["message"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert!(messages[0].contains("ChatGPT desktop app"));
+    assert!(messages[2].contains("couldn't find the program"));
+    assert_eq!(messages[4], "MCP server other failed to start.");
+
+    // The next turn starts the same servers again and they fail the same way: nothing new.
+    notices.update(&missing("node_repl"));
+    notices.update(&missing("mine"));
+    assert!(notices.emit(&mut turn, now).is_empty());
+
+    // A server that came back and broke again is reported again.
+    notices.update(&json!({"name": "mine", "status": "ready"}));
+    notices.update(&missing("mine"));
+    assert_eq!(notices.emit(&mut turn, now).len(), 1);
+}
+
+#[test]
+fn a_missing_program_inside_the_desktop_app_is_told_apart_by_its_path() {
+    let failure = McpStartupFailure::classify(&json!({
+        "name": "renamed",
+        "status": "failed",
+        "error": "spawn /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node ENOENT",
+    }));
+    assert_eq!(failure, McpStartupFailure::MissingDesktopApp);
 }
