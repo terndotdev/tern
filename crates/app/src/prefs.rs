@@ -127,6 +127,9 @@ pub struct Prefs {
     pub files: Kept,
     /// Whether a markdown file opens rendered rather than as its code.
     pub render_markdown: bool,
+    /// The editor the user last chose to open files in, which a click opens
+    /// while the server has it (upstream's `t3code:last-editor`).
+    pub last_editor: Option<String>,
 }
 
 impl Default for Prefs {
@@ -170,6 +173,7 @@ impl Default for Prefs {
             model_options: RememberedOptions::default(),
             files: Kept::default(),
             render_markdown: false,
+            last_editor: None,
         }
     }
 }
@@ -528,6 +532,9 @@ fn parse(text: &str) -> Prefs {
             .get("renderMarkdown")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
+        last_editor: key("lastEditor")
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
     }
 }
 
@@ -645,6 +652,7 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
         ("autoShowFloatingPreview", json!(prefs.auto_float)),
         ("showSkillsInSlashMenu", json!(prefs.skills_in_slash_menu)),
         ("renderMarkdown", json!(prefs.render_markdown)),
+        ("lastEditor", json!(prefs.last_editor)),
         ("followUpBehavior", json!(prefs.follow_up.key())),
         ("dockerCliPath", json!(prefs.docker_cli)),
         ("gitCliPath", json!(prefs.git_cli)),
@@ -883,6 +891,14 @@ pub fn toggle_group(key: &str, cx: &mut App) {
             prefs.collapsed_groups.insert(key.to_owned());
         }
     });
+}
+
+/// Makes `editor` the one a click opens files in, and keeps it for the next
+/// launch.
+pub fn set_last_editor(editor: &str, cx: &mut App) {
+    if get(cx).last_editor.as_deref() != Some(editor) {
+        update(cx, |prefs| prefs.last_editor = Some(editor.to_owned()));
+    }
 }
 
 /// Opens markdown files rendered, or as their code, and keeps it for the

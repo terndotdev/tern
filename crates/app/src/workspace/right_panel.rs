@@ -328,7 +328,7 @@ impl Workspace {
         };
         let content = match &active {
             PanelTab::File(path) => {
-                let menu = self.file_menu();
+                let menu = self.file_menu(cx);
                 let file = self.files.get_mut(path)?.render(menu, window, cx);
                 div()
                     .key_context(file_panel::CONTEXT)

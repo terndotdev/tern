@@ -8609,6 +8609,7 @@ dependencies = [
  "serde_json",
  "sysinfo 0.40.5",
  "tempfile",
+ "tern-protocol",
  "tern-server-acp",
  "tern-server-agent-tools",
  "tern-server-assets",

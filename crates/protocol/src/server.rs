@@ -56,6 +56,15 @@ pub struct ServerConfig {
     /// The machine the server runs on.
     #[serde(default)]
     pub environment: Option<EnvironmentDescriptor>,
+    /// The ids of the editors the server can open files in, in its order
+    /// (`crate::editor::EDITORS`). Ids tern does not know are kept here
+    /// and skipped where they show.
+    #[serde(default, rename = "availableEditors")]
+    pub available_editors: Vec<String>,
+    /// Whether the file manager can show a file in its folder
+    /// (`reveal` in `crate::editor::LaunchEditorInput`).
+    #[serde(default, rename = "shellRevealInFileManager")]
+    pub reveal_in_file_manager: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

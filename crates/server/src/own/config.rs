@@ -5,7 +5,8 @@
 //! what own mode knows. Providers are the ones the provider registry reported
 //! last (`providers`), and a `providerStatuses` item follows each change of
 //! them, as upstream's does; the keybindings are upstream's defaults, since
-//! own mode does not read `keybindings.json` yet; and no capability flag is
+//! own mode does not read `keybindings.json` yet; the editors are the ones
+//! this machine can open files in (`editors`); and no capability flag is
 //! advertised for a feature own mode does not serve. The environment and auth
 //! descriptors are own mode's (`environment`), once it listens.
 
@@ -25,7 +26,6 @@ pub fn snapshot(own: &Own) -> Value {
         "keybindings": keybindings["keybindings"],
         "issues": keybindings["issues"],
         "providers": own.providers.current(),
-        "availableEditors": [],
         "observability": {
             "logsDirectoryPath": state.join("logs"),
             "localTracingEnabled": false,
@@ -35,6 +35,12 @@ pub fn snapshot(own: &Own) -> Value {
         },
         "settings": own.settings.for_client(&own.settings.current()),
     });
+    if let (Some(config), Value::Object(editors)) = (
+        config.as_object_mut(),
+        super::editors::config(&super::editors::Host::current()),
+    ) {
+        config.extend(editors);
+    }
     if let Some(environment) = own.environment() {
         config["environment"] = environment.descriptor();
         config["auth"] = environment.auth_descriptor();

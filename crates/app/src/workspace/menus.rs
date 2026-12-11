@@ -375,7 +375,7 @@ pub(super) enum FileAction {
 
 impl Workspace {
     /// What the file panel's menu offers for the file open in it.
-    pub(super) fn file_menu(&self) -> file_panel::FileMenu {
+    pub(super) fn file_menu(&self, cx: &mut Context<Self>) -> file_panel::FileMenu {
         let Some(panel) = self.active_file() else {
             return file_panel::FileMenu::default();
         };
@@ -384,6 +384,7 @@ impl Workspace {
             relative: folder
                 .is_some_and(|folder| menus::relative_path(&panel.path, &folder).is_some()),
             on_this_mac: self.on_this_mac() && std::path::Path::new(panel.path.as_ref()).exists(),
+            open_in: self.file_open_in(panel, cx),
         }
     }
 
