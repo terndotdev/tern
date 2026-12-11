@@ -48,6 +48,9 @@ gpui_kit::actions!(
         /// Shows the pull requests of every project in place of the
         /// conversation, or goes back from them.
         OpenPullRequests,
+        /// Shows the issues of every project in place of the conversation,
+        /// or goes back from them.
+        OpenIssues,
         /// Opens a new thread in the project on screen.
         NewThread,
         /// Opens the connect form to pair with one more server.
@@ -294,6 +297,7 @@ pub(crate) fn set_menus(cx: &mut App) {
                 tern_listings_view::text::t(cx).pull_requests,
                 OpenPullRequests,
             ),
+            MenuItem::action(tern_listings_view::text::t(cx).issues, OpenIssues),
         ]),
         Menu::new(t.menu_thread).items([
             MenuItem::action(sidebar_text(cx).pin_or_unpin, TogglePin),

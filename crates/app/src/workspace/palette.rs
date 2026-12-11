@@ -11,7 +11,7 @@ use crate::prefs::{Appearance, Language};
 use crate::{
     AppearanceDark, AppearanceLight, AppearanceSystem, LanguageEnglish, LanguageKorean,
     LanguageSystem, NewScheduledTask, OpenFilesInBrowser, OpenFilesInFinder, OpenFilesInTern,
-    OpenFilesWithDefaultApp, OpenPullRequests, OpenScheduledTasks, OpenSettings, Quit,
+    OpenFilesWithDefaultApp, OpenIssues, OpenPullRequests, OpenScheduledTasks, OpenSettings, Quit,
     ToggleNotifications, ToggleThreadPanel,
 };
 
@@ -50,6 +50,11 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
             tern_listings_view::text::t(cx).open_pull_requests,
             t.menu_go,
             Box::new(OpenPullRequests),
+        ),
+        command(
+            tern_listings_view::text::t(cx).open_issues,
+            t.menu_go,
+            Box::new(OpenIssues),
         ),
         command(
             sidebar_text(cx).undo_thread_action,

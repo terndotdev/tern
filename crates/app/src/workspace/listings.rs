@@ -1,8 +1,9 @@
-//! The workspace's Pull Requests page, which shows in place of the
-//! conversation as the archive does, from the sidebar's footer, the Go menu
-//! and the command palette.
+//! The workspace's Pull Requests and Issues pages, which show in place of
+//! the conversation as the archive does, from the sidebar's footer, the Go
+//! menu and the command palette.
 
 use tern_listings_view::host::{Host, ListProject};
+use tern_listings_view::issues_page::IssuesPage;
 use tern_listings_view::pulls_page::PullRequestsPage;
 
 use super::*;
@@ -10,24 +11,28 @@ use super::*;
 /// The page on screen in place of the conversation.
 pub(super) enum Listing {
     Pulls(Entity<PullRequestsPage>),
+    Issues(Entity<IssuesPage>),
 }
 
 /// Which page to open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ListingKind {
     Pulls,
+    Issues,
 }
 
 impl Listing {
     fn kind(&self) -> ListingKind {
         match self {
             Self::Pulls(_) => ListingKind::Pulls,
+            Self::Issues(_) => ListingKind::Issues,
         }
     }
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
         match self {
             Self::Pulls(page) => page.read(cx).focus_handle().clone().focus(window, cx),
+            Self::Issues(page) => page.focus_handle(cx).focus(window, cx),
         }
     }
 }
@@ -46,18 +51,23 @@ impl Workspace {
                 page.update(cx, |page, cx| page.refresh(cx));
                 return;
             }
+            Some(Listing::Issues(page)) if kind == ListingKind::Issues => {
+                page.update(cx, |page, cx| page.refresh(cx));
+                return;
+            }
             _ => {}
         }
-        // The page takes the archive's place, and going back goes where the
-        // archive would have.
+        // The page takes the archive's or the other page's place, and going
+        // back goes where that would have.
         if self.archive.take().is_some() {
             self.focus_before_listing = self.focus_before_archive.take();
-        } else if self.listing.is_none() {
+        } else if self.listing.take().is_none() {
             self.focus_before_listing = window.focused(cx);
         }
         self.error = None;
         let page = match kind {
             ListingKind::Pulls => Listing::Pulls(cx.new(|cx| PullRequestsPage::new(window, cx))),
+            ListingKind::Issues => Listing::Issues(cx.new(|cx| IssuesPage::new(window, cx))),
         };
         page.focus(window, cx);
         self.listing = Some(page);
@@ -98,6 +108,7 @@ impl Workspace {
     pub(super) fn render_listing(listing: &Listing) -> AnyElement {
         match listing {
             Listing::Pulls(page) => page.clone().into_any_element(),
+            Listing::Issues(page) => page.clone().into_any_element(),
         }
     }
 

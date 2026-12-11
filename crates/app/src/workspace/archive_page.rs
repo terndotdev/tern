@@ -51,9 +51,9 @@ impl Workspace {
         }
     }
 
-    /// Leaves the archive or the Pull Requests page for a view the user
-    /// picked elsewhere, such as a thread in the sidebar, which takes focus
-    /// itself.
+    /// Leaves the archive, the Pull Requests page or the Issues page for a
+    /// view the user picked elsewhere, such as a thread in the sidebar,
+    /// which takes focus itself.
     pub(super) fn leave_page(&mut self) {
         self.archive = None;
         self.focus_before_archive = None;
