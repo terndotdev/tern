@@ -55,6 +55,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 ## Versions and releases
 
 - Versions are `1.YYYYMMDD.N`: the release date in Korea (KST), then the release count for that day starting at 0, so a same-day fix after `1.20261212.0` is `1.20261212.1`. Tags add a `v` prefix (`v1.20261212.0`).
+- Releases go out on Saturdays (KST). Each has a milestone named for its version, which holds the issues planned for it (`CONTRIBUTING.md`, "Issues").
 - Bump with `./scripts/bump-version.sh`. It updates `Cargo.toml` and `Cargo.lock`. Do not edit the version by hand.
 - There is no CD. `./scripts/bundle-macos.sh` builds `tern.app` in the release folder of cargo's target directory, and `--install` copies it to `/Applications`.
 
@@ -65,6 +66,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 - The rules every PR follows, for people and agents, are in `CONTRIBUTING.md`.
 - Branches: `feat/...`, `fix/...`, `chore/...`.
 - PR titles follow Conventional Commits with a crate scope, like upstream: `feat(app): ...`, `fix(protocol): ...`.
+- Issues take the same titles, with layer and kind labels and a release milestone. The rules are in `CONTRIBUTING.md` ("Issues").
 - Commit `Cargo.lock`. CI builds with `--locked`.
 - Do not create remote repositories, push, or change repository settings unless explicitly asked.
 

@@ -2,7 +2,7 @@
 
 tern is an unofficial desktop client derived from T3 Code, for macOS first and for Linux and Windows as well. Work on it starts from an issue. An issue assigned to you is the brief for that work. If it leaves something out, or something blocks you, ask in a comment instead of guessing.
 
-This page holds the rules every pull request follows, whether a person or an agent writes it. The details live in the docs it links:
+This page holds the rules every issue and pull request follows, whether a person or an agent writes it. The details live in the docs it links:
 
 - [docs/git.md](docs/git.md): commits, size and stacks.
 - [docs/ci.md](docs/ci.md): what CI checks.
@@ -41,6 +41,26 @@ On macOS, a few system settings cost more build and test time than most code cha
 	- Keep every target folder under one excluded parent (`CARGO_TARGET_DIR=<parent>/<worktree>`), so new worktrees are covered without another step.
 - **rust-analyzer in agent worktrees.** Each rust-analyzer instance that checks the whole workspace takes several gigabytes of memory and competes with the agent's own builds for the target folder lock. In a worktree an agent works in, turn it off, or set `rust-analyzer.check.workspace` to `false` and `rust-analyzer.cargo.targetDir` to `true` (or a folder of its own), so it checks only the open crate and builds into its own folder.
 - **Target folder on an external drive.** An external drive frees the internal SSD, but a slow drive or a USB link can make linking slower. Measure before choosing: with a warm build in each place, add a public function to a leaf file, then time `cargo build -p tern-server` and `cargo test -p <that crate> --no-run`, twice each, and revert the edit. Use the edit-loop baseline script (#453) once it lands. Keep the place with the shorter edit loop, and give each worktree its own target folder wherever it is, since two builds sharing one folder wait on each other.
+
+## Issues
+
+An issue is the brief for the work it asks for, so write it to be done without further instructions. The templates in [.github/ISSUE_TEMPLATE](.github/ISSUE_TEMPLATE) lay out the body.
+
+- **Title:** Conventional Commits with a crate or area scope, as a pull request's, for example `fix(ui): ...`, `feat(devices-view): ...` or `refactor(server): ...`. Use `docs`, `chore` or `test` for work that changes no behavior. Several scopes are separated by commas, as in `refactor(server,app): ...`.
+- **Text:** in English, as pull requests.
+- **Body:**
+  - A bug: the steps to reproduce, what happens and what should, and the platform it shows on.
+  - A feature or a change: a summary, the details with the files and lines involved, and how to verify it.
+  - **Platform:** when the work needs macOS, a real device or one platform to check, say so under `## Platform`, for example macOS-only code signing, or Linux-only layout, so it goes to someone who can check it.
+  - Name related issues and pull requests (`Follow-up to #<n>`).
+- **Labels:** every issue gets at least one layer label and one kind label.
+  - Layers, by the crates the work touches ([docs/crates.md](docs/crates.md)), as many as apply: `app` (`crates/app`), `feature` (`crates/<feature>`, `-view` and `-interface`), `core` (`crates/core`, `backend` and `command-output`), `foundation` (`crates/protocol`, `l10n` and `ui`), `server` (`crates/server`, `crates/server-*` and `bridge/`) and `develop` (build, CI, scripts, release and the developer workflow).
+  - Kinds: `bug` (something works wrongly), `enhancement` (new behavior), `refactor` (structure, cleanup, or build and code speed, with no change a user sees) and `documentation` (docs only). `accessibility` adds to them when the work affects people with disabilities.
+  - `dependencies`, `github_actions` and `rust` are Dependabot's, for its pull requests. Do not put them on issues.
+  - `duplicate`, `invalid`, `wontfix` and `question` say why an issue closes or waits. `good first issue` and `help wanted` mark issues open to anyone.
+  - Pull requests take no labels of their own: the issue they close carries them.
+- **Milestone:** an issue planned for a release goes in that release's milestone, named for its version, `1.YYYYMMDD.0`, with the Saturday (KST) it ships as its due date ([CLAUDE.md](CLAUDE.md#versions-and-releases)). A same-day fix ships as `1.YYYYMMDD.1` from the same milestone. What misses a release moves to the next one. Issues no release waits for have none.
+- **Assignee:** when you start on an issue, assign it to yourself (`gh issue edit <n> --add-assignee @me`), so no one else starts it too, and open its pull request with `--assignee @me` as below. Leave issues nobody has started unassigned.
 
 ## Pull requests
 
