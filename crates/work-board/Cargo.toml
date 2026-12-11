@@ -1,6 +1,6 @@
 [package]
 name = "tern-work-board"
-description = "Work board: where each thread of a project stands, and the queue of work the coordinator keeps in a file"
+description = "Work board: where each thread of a project stands, and the open GitHub issues each one works on"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,7 +13,7 @@ feature = "work-board"
 part = "logic"
 
 [features]
-# Fake threads and a queue for the board's example.
+# Fake threads and issues for the board's example.
 testing = []
 
 [dependencies]
