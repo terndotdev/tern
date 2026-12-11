@@ -141,7 +141,6 @@ impl Http {
         body: Option<Value>,
         max_bytes: usize,
     ) -> Result<Response, Error> {
-        let use_proxy = self.matcher.intercept(&uri).is_some();
         let mut request = Request::builder()
             .uri(uri)
             .method(method)
@@ -157,6 +156,40 @@ impl Http {
             .body(Full::new(Bytes::from(body)))
             .map_err(|_| Error::InvalidRequest)?;
 
+        self.execute(request, max_bytes).await
+    }
+
+    /// GitHub's device-flow endpoints use forms and no Authorization header.
+    pub(super) async fn oauth(&self, path: &str, fields: &[(&str, &str)]) -> Result<Value, Error> {
+        let uri = Uri::builder()
+            .scheme("https")
+            .authority("github.com")
+            .path_and_query(path)
+            .build()
+            .map_err(|_| Error::InvalidRequest)?;
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(fields.iter().copied())
+            .finish();
+        let request = Request::post(uri)
+            .header(header::ACCEPT, "application/json")
+            .header(header::USER_AGENT, "tern-server")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Full::new(Bytes::from(body)))
+            .map_err(|_| Error::InvalidRequest)?;
+        let response = self.execute(request, 16 * 1024).await?;
+        if response.status.is_success() {
+            Ok(response.body)
+        } else {
+            Err(Error::Response(response.status))
+        }
+    }
+
+    async fn execute(
+        &self,
+        request: Request<Full<Bytes>>,
+        max_bytes: usize,
+    ) -> Result<Response, Error> {
+        let use_proxy = self.matcher.intercept(request.uri()).is_some();
         tokio::time::timeout(REQUEST_TIMEOUT, async move {
             let response = if use_proxy {
                 self.proxied.request(request).await

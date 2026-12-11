@@ -42,10 +42,24 @@ impl SourceControl {
                 github::load_roots(None)?,
                 hyper_util::client::proxy::matcher::Matcher::from_env(),
             );
-            let credentials = github::Credentials::from_environment().with_settings(settings);
-            self.enable_github(github::Client::new(http, credentials));
+            let credentials =
+                github::Credentials::from_environment().with_settings(settings.clone());
+            self.enable_github(github::Client::new(http, credentials).with_app(settings));
         }
         Ok(())
+    }
+
+    pub async fn settings_call(&self, method: &str, input: &Value) -> Result<Value, Value> {
+        let (reads, _) = self.github.get().ok_or_else(|| {
+            serde_json::json!({
+                "_tag": "SourceControlSignInError", "provider": "github", "host": "github.com",
+                "reason": "unsupported", "detail": "GitHub settings are unavailable on this server."
+            })
+        })?;
+        match method {
+            "server.discoverSourceControl" => Ok(reads.client.discovery().await),
+            _ => reads.client.app_sign_in(method, input).await,
+        }
     }
 
     pub(crate) async fn pull_writer(

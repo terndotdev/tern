@@ -106,7 +106,11 @@ impl Credentials {
             .next()
     }
 
-    pub(super) async fn token(&self, host: &Host) -> Result<Token, Error> {
+    pub(super) async fn token(
+        &self,
+        host: &Host,
+        app: impl AsyncFnOnce() -> Result<Option<Token>, Error>,
+    ) -> Result<Token, Error> {
         let mut account = None;
         if let Some(settings) = &self.settings {
             let settings = settings.clone();
@@ -125,6 +129,9 @@ impl Credentials {
                 None => {}
             }
             account = choice;
+        }
+        if let Some(token) = app().await? {
+            return Ok(token);
         }
         if let Some(token) = self.environment_token(host) {
             return Ok(token);
@@ -242,17 +249,40 @@ impl Credentials {
         if let Some(account) = account {
             command.args(["--user", account]);
         }
+        self.configure_gh(&mut command, path);
+        command
+    }
+
+    fn configure_gh(&self, command: &mut Command, path: Option<&OsStr>) {
         command
             .env_clear()
             .envs(&self.environment)
             .env("GH_DEBUG", "")
             .env("GH_PROMPT_DISABLED", "1")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
             .env_remove("GH_ENTERPRISE_TOKEN")
             .env_remove("GITHUB_ENTERPRISE_TOKEN");
         if let Some(path) = path {
             command.env("PATH", path);
         }
-        command
+    }
+
+    pub(super) async fn gh(&self, args: &[&str]) -> Result<Vec<u8>, ProcessError> {
+        self.read_with_login_path(
+            |path| {
+                let mut command = Command::new("gh");
+                if let Some(dir) = &self.working_directory {
+                    command.current_dir(dir);
+                }
+                self.configure_gh(&mut command, path);
+                command.args(args);
+                command
+            },
+            PROCESS_TIMEOUT,
+            MAX_SHELL_OUTPUT_BYTES,
+        )
+        .await
     }
 
     async fn read_login_path(&self) -> Option<OsString> {
@@ -355,12 +385,9 @@ fn saved_settings(
     ))
 }
 
-fn token(value: &str) -> Option<Token> {
+pub(super) fn token(value: &str) -> Option<Token> {
     let value = value.trim();
-    (value.len() <= MAX_TOKEN_BYTES
-        && !value.is_empty()
-        && value.bytes().all(|byte| byte.is_ascii_graphic()))
-    .then(|| Token(value.to_owned()))
+    tern_server_wire::github::token_text(value).then(|| Token(value.to_owned()))
 }
 
 #[cfg(test)]
@@ -426,7 +453,7 @@ mod tests {
         };
         assert_eq!(
             credentials
-                .token(&Host::parse("github.com").unwrap())
+                .token(&Host::parse("github.com").unwrap(), async || Ok(None))
                 .await
                 .unwrap()
                 .as_str(),
@@ -448,13 +475,15 @@ mod tests {
             .with_settings(Settings::open(config));
         let github = Host::parse("github.com").unwrap();
         // The settings name no provider "op", so the reference cannot be read.
-        let Err(Error::SecretUnresolved(message)) = credentials.token(&github).await else {
+        let Err(Error::SecretUnresolved(message)) =
+            credentials.token(&github, async || Ok(None)).await
+        else {
             panic!("a reference that cannot be read fails");
         };
         assert!(message.contains("secret provider \"op\""), "{message}");
         assert!(matches!(
             credentials
-                .token(&Host::parse("disabled.example").unwrap())
+                .token(&Host::parse("disabled.example").unwrap(), async || Ok(None))
                 .await,
             Err(Error::NotSignedIn(_))
         ));
@@ -492,7 +521,11 @@ mod tests {
         let github = Host::parse("github.com").unwrap();
         for _ in 0..2 {
             assert_eq!(
-                credentials.token(&github).await.unwrap().as_str(),
+                credentials
+                    .token(&github, async || Ok(None))
+                    .await
+                    .unwrap()
+                    .as_str(),
                 "ghp_from1password"
             );
         }
