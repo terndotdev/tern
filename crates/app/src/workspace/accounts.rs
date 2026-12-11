@@ -998,7 +998,7 @@ impl Workspace {
     fn claude_account_checked(
         &mut self,
         id: &str,
-        result: Result<UsageLimits, CheckFailure>,
+        result: Result<store::Checked, CheckFailure>,
         cx: &mut Context<Self>,
     ) {
         let claude = &mut self.claude;
@@ -1008,11 +1008,18 @@ impl Workspace {
         };
         let read = result.is_ok();
         match result {
-            Ok(limits) => {
+            Ok(checked) => {
                 // `record` leaves out a reading older than the one kept.
-                let mut changed = list.record(id, &limits);
-                changed |= list.record_comparison(id, &limits);
-                claude.checks.finished(id, list.get(id), None);
+                let mut changed = list.record(id, &checked.limits);
+                changed |= list.record_comparison(id, &checked.limits);
+                let unsaved = checked.unsaved.then_some(CheckFailure::NotSaved);
+                if unsaved.is_some() {
+                    let name = list.get(id).map_or(id, Account::name);
+                    switch_log::write(&format!(
+                        "refreshed the sign-in of {name} but could not save it"
+                    ));
+                }
+                claude.checks.finished(id, list.get(id), unsaved);
                 if changed && let Some(reading) = list.get(id).cloned() {
                     cx.background_spawn(async move {
                         let _ = store::save_usage(&reading);
@@ -1020,6 +1027,8 @@ impl Workspace {
                     .detach();
                 }
             }
+            // It became the one in use, which the server reads.
+            Err(CheckFailure::InUse) => claude.checks.finished(id, list.get(id), None),
             Err(failure) => {
                 let name = list.get(id).map_or(id, Account::name).to_owned();
                 claude.checks.finished(id, list.get(id), Some(failure));
