@@ -28,7 +28,7 @@ tern swaps **within one config folder** instead, because the user wants the same
 
 - `ClaudeProvider.ts` probes the CLI through the Agent SDK: `initializationResult()` gives the account and subscription, and the `get_usage` control request gives the limits (`claudeUsageLimits.ts` turns `five_hour` and `seven_day` into session and weekly windows, and model-scoped ones into windows for some models).
 - `ClaudeDriver.ts` keeps the probe for 5 minutes (`CAPABILITIES_PROBE_TTL`) unless a refresh asks for `refreshModels`. tern asks for that after a switch, the path #134 added for a sign-in the CLI changed.
-- The limits tern shows still come from the server. tern only remembers the last limits the server reported for each account while it was signed in.
+- The limits tern shows come from the server for the account in use. tern remembers the last limits the server reported for each account while it was signed in, and reads the others' itself when the user presses refresh ("Checking the other accounts").
 
 ## Does a running session pick up the new credential?
 
@@ -115,9 +115,33 @@ Following the burn never ran into the limit more often, and warned less: it move
 
 This cannot ping-pong. tern moves on only from the account in use, only to an account below its thresholds, and never goes back to an account past its threshold. An account tern moved on from ahead of the warning did not reach its limit, so going back up the order does not bring tern back to it; it goes back only to one it saw at its limit, once it has room and is below its thresholds. When going back and moving on are both owed, going back wins. Moving on waits for the turns running, as going back does, and the minute after any switch holds it too.
 
+## Checking the other accounts
+
+Without this, tern knows an account's limits only from while the CLI was signed in to it, so the accounts not in use show old numbers. The refresh button on Claude Code's card (`refresh-<instance>`) checks them too (`tern_providers::claude_usage`, with the request in `crates/app/src/claude_accounts.rs`).
+
+- **What a press checks.** The server checks the CLI's sign-in again, as before, and that is where the account in use gets its limits. Every other account tern keeps is checked once (`claude_usage::targets`). The account in use is never checked this way: the CLI rotates its tokens while it runs, so tern's copy of them may be stale. Until the sign-in watch has looked, tern does not know which account is in use and checks none. Only a server on this Mac offers it, since the accounts are this Mac's.
+- **How.** A `GET` of Anthropic's OAuth usage endpoint, `https://api.anthropic.com/api/oauth/usage`, the one the CLI's `/usage` reads and the one Orca reads for the accounts it is not using (`claude-active-usage-fetch` in its `app.asar.unpacked`), with the account's access token from tern's own store (the `tern-claude-accounts` Keychain item, or `claude-credentials.json` with `TERN_KEYCHAIN=off`) as `Authorization: Bearer`, and `anthropic-beta: oauth-2025-04-20`. `five_hour` and `seven_day` become the session and weekly windows, and `model_scoped` or `limits` entries of kind `weekly_scoped` the windows for some models, as upstream's `claudeUsageLimits.ts` reads the CLI's answer. Use is from 0 to 100.
+- **The token goes to Anthropic only.** The address is fixed in the code; a debug build takes `TERN_CLAUDE_USAGE_URL` in its place for tests, and only an `http://127.0.0.1:` or `http://localhost:` one. No redirect is followed, so the token cannot be sent on elsewhere. A failure keeps neither the token nor the server's words, so nothing secret reaches the screen or `claude-switch.log`.
+- **No token is refreshed, and nothing is written.** An access token lasts some hours (`claudeAiOauth.expiresAt`). Refreshing an expired one would make Anthropic rotate the refresh token, and the old one stops working as soon as Anthropic answers. tern could save the new tokens only after that, so a crash, a dropped connection or a failed Keychain write in between would lose the account for good, and two refreshes at once could each spend the other's token. That cannot be made safe, so tern reads only with a token still good for at least a minute (`claude_usage::EXPIRY_MARGIN`) and never writes the credential while checking. An expired one says so. Switching to the account lets the CLI refresh it in its own way, and the next press checks it again.
+- **Recording.** A reading goes through `Accounts::record`, as the server's do, so the thread panel, automatic switching and the comparison below see it with no work of their own. A reading older than the one kept, as a check that took longer than the server's probe, never replaces it. An account step or a save that ran while a reading came in keeps the newer reading (`Account::merge_limits`).
+- **What the row shows.** While it is checked, "확인 중…" with a spinner where the time of the reading was. After, the fresh limits and "방금 확인". A failed check keeps the last reading with its time in the warning color, and says why under it, until a newer reading comes, from a later press or from the server once the CLI is on the account (`Checks::failure`):
+
+  | Failure | When | The row says |
+  | --- | --- | --- |
+  | `Expired` | the saved token has expired, so it was not sent | switching to it checks again |
+  | `SignedOut` | Anthropic refused the token (401 or 403) | sign in to it again with Claude Code |
+  | `Missing` | tern keeps no sign-in or no token for it | sign in to it again with Claude Code |
+  | `Unreadable` | tern's store would not give the sign-in | it could not be read |
+  | `Offline` | no answer within 10 seconds, or no connection | check the connection and refresh again |
+  | `RateLimited` | Anthropic answered 429 | refresh again in a few minutes |
+  | `Unavailable` | any other answer, or one with no window tern reads | Anthropic did not return limits |
+
+- **Rate.** One check per account per press, all at once. While any runs, the button turns and is disabled, so a second press does nothing twice. Nothing checks these accounts on its own: there is no polling, and automatic switching keeps reading only what the server reports.
+- **Codex and Google.** Their cards' refresh keeps its meaning: it asks the server to check that instance again. Each of their accounts is a provider instance that the server already probes, limits included, so they need nothing like this.
+
 ## Comparing limits
 
-**Compare Account Usage** in the thread panel opens **Usage limits** in Settings. The comparison shows saved Claude accounts alongside the current server's agent instances. It uses the limits already reported to the app. Opening it does not check a sign-in or refresh an account.
+**Compare Account Usage** in the thread panel opens **Usage limits** in Settings. The comparison shows saved Claude accounts alongside the current server's agent instances. It uses the limits already reported to the app. Opening it does not check a sign-in or refresh an account. The refresh on Claude Code's card does (above), and its readings show here through the same saved accounts.
 
 A saved Claude account can show the last successful reading matched to its sign-in, including any model-specific windows. Older saved readings may only have shared windows. The view labels cached readings and dates each known reset. It keeps the recorded percentage visible after a reset and marks that window as elapsed while it waits for a new reading.
 
