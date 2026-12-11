@@ -27,6 +27,51 @@ impl Session {
     }
 }
 
+/// Why an MCP server failed to start, as far as the notice needs to tell the user what to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum McpStartupFailure {
+    /// The server wants an OAuth sign-in.
+    SignIn,
+    /// A server the ChatGPT desktop app provides (its Computer Use plugin), whose program went
+    /// away with the app: Codex keeps starting it from `config.toml` or the plugin cache.
+    MissingDesktopApp,
+    /// The server's command names a program that isn't there.
+    MissingProgram,
+    Other,
+}
+
+/// Servers the ChatGPT desktop app's Computer Use plugin adds. Their commands live inside the
+/// app bundle (`ChatGPT.app/Contents/Resources/cua_node`, `Codex Computer Use.app`).
+const DESKTOP_APP_SERVERS: &[&str] = &["node_repl", "cua_repl", "computer-use"];
+const DESKTOP_APP_PATHS: &[&str] = &["chatgpt.app", "codex computer use.app", "cua_node"];
+
+impl McpStartupFailure {
+    /// Classifies an `mcpServer/startupStatus/updated` failure. The error text is only read here,
+    /// never kept, because a provider error can carry credentials.
+    pub(crate) fn classify(params: &Value) -> Self {
+        let error = params["error"].as_str().unwrap_or_default();
+        if params["failureReason"] == "reauthenticationRequired" || error.contains("mcp login") {
+            return Self::SignIn;
+        }
+        let error = error.to_lowercase();
+        let missing = ["no such file or directory", "os error 2)", "enoent"]
+            .iter()
+            .any(|sign| error.contains(sign));
+        if !missing {
+            return Self::Other;
+        }
+        let desktop = params["name"]
+            .as_str()
+            .is_some_and(|name| DESKTOP_APP_SERVERS.contains(&name))
+            || DESKTOP_APP_PATHS.iter().any(|path| error.contains(path));
+        if desktop {
+            Self::MissingDesktopApp
+        } else {
+            Self::MissingProgram
+        }
+    }
+}
+
 pub struct TurnContext {
     pub native_thread_id: String,
     pub thread_id: String,
@@ -132,7 +177,7 @@ impl Turn {
     pub(crate) fn mcp_startup_notice(
         &mut self,
         server: &str,
-        sign_in: bool,
+        failure: McpStartupFailure,
         now: Timestamp,
     ) -> ProviderEvent {
         let now = format!("{now:.3}");
@@ -145,12 +190,17 @@ impl Turn {
         row["nodeId"] = json!(self.context.root_node_id);
         row["nativeItemRef"]["strength"] = json!("weak");
         row["title"] = json!(title);
-        row["message"] = json!(if sign_in {
-            format!("The {server} MCP server needs you to sign in.")
-        } else {
-            format!("{title}.")
+        row["message"] = json!(match failure {
+            McpStartupFailure::SignIn => format!("The {server} MCP server needs you to sign in."),
+            McpStartupFailure::MissingDesktopApp => format!(
+                "The {server} MCP server comes with the ChatGPT desktop app, and its program isn't installed here. Install the ChatGPT app, or turn off the server or the plugin that adds it in the Codex config."
+            ),
+            McpStartupFailure::MissingProgram => format!(
+                "Codex couldn't find the program for the {server} MCP server. Check its command in the Codex config, or turn the server off."
+            ),
+            McpStartupFailure::Other => format!("{title}."),
         });
-        if sign_in {
+        if failure == McpStartupFailure::SignIn {
             row["mcpSignIn"] = json!({ "server": server });
         }
         ProviderEvent::TurnItemUpdated {
@@ -536,4 +586,4 @@ fn map(value: Value) -> Map<String, Value> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

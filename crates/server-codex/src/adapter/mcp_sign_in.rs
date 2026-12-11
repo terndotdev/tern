@@ -11,15 +11,18 @@ use url::{Host, Url};
 
 use super::required;
 use crate::Session;
-use crate::turns::Turn;
+use crate::turns::{McpStartupFailure, Turn};
 
 const FLOW_LIFETIME: Duration = Duration::from_secs(15 * 60);
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Startup failures waiting for a turn to show them, and the kind each server last showed,
+/// so a server that keeps failing the same way is reported once per thread, not every turn.
+/// Only the kind is kept: the provider's error text can carry credentials.
 #[derive(Default)]
 pub(super) struct Notices {
-    pending: BTreeMap<String, bool>,
-    shown: BTreeMap<String, bool>,
+    pending: BTreeMap<String, McpStartupFailure>,
+    shown: BTreeMap<String, McpStartupFailure>,
 }
 
 impl Notices {
@@ -32,12 +35,9 @@ impl Notices {
         };
         match params["status"].as_str() {
             Some("failed") => {
-                let sign_in = params["failureReason"] == "reauthenticationRequired"
-                    || params["error"]
-                        .as_str()
-                        .is_some_and(|message| message.contains("mcp login"));
-                if self.shown.get(server) != Some(&sign_in) {
-                    self.pending.insert(server.to_owned(), sign_in);
+                let failure = McpStartupFailure::classify(params);
+                if self.shown.get(server) != Some(&failure) {
+                    self.pending.insert(server.to_owned(), failure);
                 }
             }
             Some("ready") => {
@@ -51,9 +51,9 @@ impl Notices {
     pub(super) fn emit(&mut self, turn: &mut Turn, now: jiff::Timestamp) -> Vec<ProviderEvent> {
         std::mem::take(&mut self.pending)
             .into_iter()
-            .map(|(server, sign_in)| {
-                let notice = turn.mcp_startup_notice(&server, sign_in, now);
-                self.shown.insert(server, sign_in);
+            .map(|(server, failure)| {
+                let notice = turn.mcp_startup_notice(&server, failure, now);
+                self.shown.insert(server, failure);
                 notice
             })
             .collect()
