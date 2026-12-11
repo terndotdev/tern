@@ -15,8 +15,9 @@ use rusqlite::types::Value as Sql;
 use serde_json::{Map, Value, json};
 use tern_server_projection::enrich::{Available, Enrichment, Resolve};
 use tern_server_projection::identity::{Identity, Root};
+use tern_server_projection::shell::rows::{Filter, Location};
 use tern_server_projection::shell::{self, stream};
-use tern_server_store::Source;
+use tern_server_store::{Snapshot, Source};
 use tern_server_wire::envelope;
 
 const ROWS: &str = include_str!("fixtures/shell-rows.json");
@@ -108,6 +109,53 @@ fn sql_value(value: &Value) -> Sql {
         Value::String(text) => Sql::Text(text.clone()),
         other => panic!("a column holds {other}"),
     }
+}
+
+#[test]
+fn duplicate_thread_rows_keep_the_first_position_and_last_contents() {
+    let upstream = Upstream::new();
+    let transaction = upstream.writer.unchecked_transaction().unwrap();
+    // Shadow the primary-key table on this connection to supply duplicate rows to the read.
+    transaction
+        .execute_batch(
+            "CREATE TEMP TABLE orchestration_v2_projection_threads AS
+                SELECT * FROM main.orchestration_v2_projection_threads WHERE thread_id = 't-plain';
+             UPDATE temp.orchestration_v2_projection_threads
+                SET updated_at = '2099-01-01T00:00:00.000Z',
+                    payload_json = json_set(payload_json, '$.title', 'Latest title');
+             INSERT INTO temp.orchestration_v2_projection_threads
+                SELECT * FROM main.orchestration_v2_projection_threads
+                WHERE thread_id IN ('t-plain', 't-options');",
+        )
+        .unwrap();
+    let threads = shell::threads(
+        &Snapshot::owned(&transaction),
+        &Filter {
+            thread_id: None,
+            location: Location::Archive,
+            thread_ids: None,
+            include_deleted: false,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let shells: Vec<_> = threads
+        .archived_threads
+        .iter()
+        .map(|shell| {
+            (
+                shell["id"].as_str().unwrap(),
+                shell["title"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shells,
+        [
+            ("t-plain", "Latest title"),
+            ("t-options", "Options and a worktree")
+        ]
+    );
 }
 
 /// The recorded call: its request and the frame upstream answered it with.
