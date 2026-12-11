@@ -627,6 +627,19 @@ pub struct LimitedRuns {
 }
 
 impl LimitedRuns {
+    /// The latest run, if a usage limit still holds this thread.
+    pub fn stopped_run(thread: &ThreadShell) -> Option<&RunId> {
+        if thread.status == ShellThreadStatus::Failed
+            && thread.last_error_class.as_deref() == Some("usage_limit")
+            && thread.archived_at.is_none()
+            && thread.deleted_at.is_none()
+        {
+            thread.latest_run_id.as_ref()
+        } else {
+            None
+        }
+    }
+
     /// Takes in `threads`, those `is_claude` runs on Claude, and returns
     /// the runs a usage limit stopped since the last look. The first look
     /// only remembers, so a limit hit before tern started sets nothing off.
@@ -637,12 +650,8 @@ impl LimitedRuns {
     ) -> Vec<(ThreadId, RunId)> {
         let mut now = HashMap::new();
         for thread in threads {
-            if thread.status == ShellThreadStatus::Failed
-                && thread.last_error_class.as_deref() == Some("usage_limit")
-                && thread.archived_at.is_none()
-                && thread.deleted_at.is_none()
+            if let Some(run) = Self::stopped_run(thread)
                 && is_claude(thread)
-                && let Some(run) = &thread.latest_run_id
             {
                 now.insert(thread.id.clone(), run.clone());
             }

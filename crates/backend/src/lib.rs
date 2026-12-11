@@ -454,6 +454,20 @@ impl Backend {
         Self { requests }
     }
 
+    /// A backend that records dispatched commands without opening a connection.
+    #[cfg(feature = "testing")]
+    pub fn record_dispatches() -> (Self, impl FnMut() -> Vec<Command>) {
+        let (requests, mut received) = mpsc::unbounded_channel();
+        (Self { requests }, move || {
+            std::iter::from_fn(|| received.try_recv().ok())
+                .filter_map(|request| match request {
+                    Request::Dispatch(command, _, _) => Some(command),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
     /// Follows `thread` as well as the shell, or no thread for `None`. Its
     /// stream starts with a snapshot.
     pub fn open_thread(&self, thread: Option<ThreadId>) {

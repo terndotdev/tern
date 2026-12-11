@@ -45,6 +45,8 @@ pub struct Cli {
     account: String,
     /// A keychain file to use in place of the login Keychain, for tests.
     keychain: Option<PathBuf>,
+    #[cfg(test)]
+    credential_file: Option<PathBuf>,
 }
 
 impl Cli {
@@ -57,6 +59,12 @@ impl Cli {
             service: logic::keychain_service(config_dir.as_deref(), secure.as_deref()),
             account: logic::keychain_account(std::env::var("USER").ok().as_deref()),
             keychain: scratch_keychain(),
+            #[cfg(test)]
+            credential_file: config_dir.as_deref().and_then(|dir| {
+                (std::env::var("TERN_KEYCHAIN").as_deref() == Ok("off")
+                    && std::env::var_os("TERN_TEST_CLAUDE_FILES").is_some())
+                .then(|| Path::new(dir).join("fake-credential.json"))
+            }),
         })
     }
 
@@ -83,6 +91,10 @@ impl Cli {
     /// The CLI's credential, as it stored it.
     fn credential(&self) -> Result<Option<String>, AccountError> {
         self.guard()?;
+        #[cfg(test)]
+        if let Some(path) = &self.credential_file {
+            return Ok(Some(fs::read_to_string(path)?));
+        }
         let mut command = Command::new(SECURITY);
         command.args([
             "find-generic-password",
@@ -114,6 +126,10 @@ impl Cli {
     /// Replaces the CLI's credential with `blob`, as the CLI writes it.
     fn write_credential(&self, blob: &str) -> Result<(), AccountError> {
         self.guard()?;
+        #[cfg(test)]
+        if let Some(path) = &self.credential_file {
+            return Ok(fs::write(path, blob)?);
+        }
         let hex: String = blob.bytes().map(|byte| format!("{byte:02x}")).collect();
         let keychain = self
             .keychain
