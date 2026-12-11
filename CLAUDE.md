@@ -9,7 +9,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 - **App**, `crates/app` (`tern`): the GPUI app, which composes the features. UI comes from `gpui-kit`, which bundles a Zed GPUI snapshot and `gpui-component`.
 - **Feature**, `crates/<feature>`, `<feature>-view` and `<feature>-interface`: one feature each: its GPUI-free logic, with fakes behind a `testing` feature where other crates need them; its views and text, with an example where it can run alone (`cargo run -p tern-<feature>-view --example <name>`); and what other features use of it.
 - **Core**, `crates/core`, `backend` and `command-output`: the connection to a server and the state kept from it, ported from `upstream/packages/client-runtime`, and the small types several features share.
-- **Foundation**, `crates/protocol`, `text` and `ui`: wire types ported from `upstream/packages/contracts`, the languages tern speaks, and the design system.
+- **Foundation**, `crates/protocol`, `l10n` and `ui`: wire types ported from `upstream/packages/contracts`, the languages tern speaks, and the design system.
 - `crates/server` and `crates/server-<area>`: the Rust port of `upstream/apps/server`, the server tern runs on this Mac on its own database, split by area into crates with tiers of their own (`docs/crates.md`); how tern runs it and the plan are in `docs/server.md`.
 - `bridge/`: tern's Claude adapter, the Node program on the Claude Agent SDK that `tern-server` runs for Claude, with no upstream code. How it runs and ships is in `docs/server-orchestration.md` ("Provider bridge"); how the bridge moved into Rust is `docs/bridge-to-rust.md`.
 - `UPSTREAM_REF`: the `opficdev/t3code` commit SHA that is the porting baseline.
@@ -54,17 +54,20 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 
 ## Versions and releases
 
-- Versions are `0.YYYYMMDD.N`: the release date, then the release count for that day starting at 0. Tags add a `v` prefix (`v0.20261130.0`).
+- Versions are `1.YYYYMMDD.N`: the release date in Korea (KST), then the release count for that day starting at 0, so a same-day fix after `1.20261212.0` is `1.20261212.1`. Tags add a `v` prefix (`v1.20261212.0`).
+- Releases go out on Saturdays (KST). Each has a milestone named for its version, which holds the issues planned for it (`CONTRIBUTING.md`, "Issues").
 - Bump with `./scripts/bump-version.sh`. It updates `Cargo.toml` and `Cargo.lock`. Do not edit the version by hand.
 - There is no CD. `./scripts/bundle-macos.sh` builds `tern.app` in the release folder of cargo's target directory, and `--install` copies it to `/Applications`.
 
 ## Git
 
-- `main` takes changes through PRs only, merged by squash. The PR title becomes the commit title.
+- `main` takes changes through PRs only, squashed in through the merge queue. The PR title becomes the commit title.
 - Split a PR's commits into logical steps. See `docs/git.md`.
 - The rules every PR follows, for people and agents, are in `CONTRIBUTING.md`.
 - Branches: `feat/...`, `fix/...`, `chore/...`.
 - PR titles follow Conventional Commits with a crate scope, like upstream: `feat(app): ...`, `fix(protocol): ...`.
+- Issues take the same titles, with layer and kind labels and a release milestone. The rules are in `CONTRIBUTING.md` ("Issues").
+- Write `@codex` only in a `@codex review` comment, never in a PR or issue title, body or other comment.
 - Commit `Cargo.lock`. CI builds with `--locked`.
 - Do not create remote repositories, push, or change repository settings unless explicitly asked.
 

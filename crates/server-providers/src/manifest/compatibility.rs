@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use tern_server_provider::semver;
 
 /// The upstream release whose policies tern follows (`apps/server/package.json` at the baseline).
-/// tern's own `0.YYYYMMDD.N` version would match the wrong policy.
+/// tern's own `1.YYYYMMDD.N` version would match the wrong policy.
 pub const SERVER_VERSION: &str = "0.1.13";
 
 fn stable(text: &str) -> bool {
