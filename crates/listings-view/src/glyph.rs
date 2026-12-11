@@ -1,10 +1,11 @@
 //! How a row marks where a pull request or an issue stands, as upstream's
-//! `PullRequestStateGlyph` and `PullRequestConflictGlyph`: GitHub's icons
-//! in the state's color.
+//! `PullRequestStateGlyph`, `PullRequestConflictGlyph` and `IssueStateGlyph`:
+//! GitHub's icons in the state's color.
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_protocol::issue_list::IssueStateCategory;
 use tern_protocol::pull_request::{ChecksState, PullRequestState, ReviewDecision};
 use tern_protocol::pull_request_list::Mergeability;
 
@@ -71,6 +72,53 @@ pub(crate) fn pull_badge(
         PullRequestState::Closed => text.closed,
         PullRequestState::Open | PullRequestState::Unknown if draft => text.draft,
         PullRequestState::Open | PullRequestState::Unknown => text.open,
+    };
+    badge(path, word, color, cx)
+}
+
+/// An issue's state icon and color: open in `success`, closed as completed
+/// in `magenta` and closed otherwise muted, as GitHub draws them.
+pub(crate) fn issue_icon(
+    category: IssueStateCategory,
+    reason: Option<&str>,
+    cx: &App,
+) -> (&'static str, Hsla) {
+    let theme = cx.theme();
+    match (category, reason) {
+        (IssueStateCategory::Open, _) => ("icons/circle-dot.svg", theme.success),
+        (IssueStateCategory::Closed, Some("completed") | None) => {
+            ("icons/circle-check.svg", theme.magenta)
+        }
+        (IssueStateCategory::Closed, Some(_)) => ("icons/circle-slash.svg", theme.muted_foreground),
+    }
+}
+
+/// A row's issue state glyph.
+pub(crate) fn issue_state(
+    category: IssueStateCategory,
+    reason: Option<&str>,
+    cx: &App,
+) -> AnyElement {
+    let (path, color) = issue_icon(category, reason, cx);
+    Icon::empty()
+        .path(path)
+        .size(px(16.))
+        .flex_none()
+        .text_color(color)
+        .into_any_element()
+}
+
+/// An issue's state as a word in its color, for the detail.
+pub(crate) fn issue_badge(
+    category: IssueStateCategory,
+    reason: Option<&str>,
+    text: &'static Text,
+    cx: &App,
+) -> Div {
+    let (path, color) = issue_icon(category, reason, cx);
+    let word = match category {
+        IssueStateCategory::Open => text.open,
+        IssueStateCategory::Closed => text.closed,
     };
     badge(path, word, color, cx)
 }

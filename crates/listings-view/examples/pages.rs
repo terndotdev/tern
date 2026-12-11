@@ -1,20 +1,22 @@
 //! The Pull Requests page on fake pull requests, without a server:
-//! `cargo run -p tern-listings-view --example pages`. A click on a row
-//! opens its detail, and the menus and the search narrow the list as they do
-//! in the app. Leaving the page, opening a thread and starting one print what
-//! they would do.
+//! `cargo run -p tern-listings-view --example pages`, or the Issues page
+//! with `-- issues`. A click on a row opens its detail, and the menus and
+//! the search narrow the list as they do in the app. Leaving the page,
+//! opening a thread and starting one print what they would do.
 
 use gpui_kit::component::Theme;
 use gpui_kit::*;
 use tern_listings_view::host::{Host, ListProject};
+use tern_listings_view::issues_page::IssuesPage;
 use tern_listings_view::pulls_page::PullRequestsPage;
 use tern_protocol::ids::ProjectId;
 use tern_ui::text;
 
 fn main() {
+    let issues = std::env::args().nth(1).as_deref() == Some("issues");
     gpui_kit::application()
         .with_assets(tern_ui::assets::AppAssets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
             cx.set_global(text::SystemLocale(text::system_locale()));
             cx.set_global(text::ChosenLocale(None));
@@ -49,12 +51,26 @@ fn main() {
                 ))),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
-                cx.new(|cx| PullRequestsPage::new(window, cx))
+                let page: AnyView = if issues {
+                    cx.new(|cx| IssuesPage::new(window, cx)).into()
+                } else {
+                    cx.new(|cx| PullRequestsPage::new(window, cx)).into()
+                };
+                cx.new(|_| Page(page))
             })
             .expect("failed to open the example window");
             cx.activate(true);
         });
+}
+
+/// The page the example shows, either one.
+struct Page(AnyView);
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
 }
