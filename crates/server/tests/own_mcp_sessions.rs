@@ -142,6 +142,10 @@ fn message(index: usize) -> Value {
 /// Waits until the thread has `runs` runs, none is under way and its effects have run. A
 /// checkpoint still capturing when the server stops is left running in the database, and the
 /// second own-mode server, which starts without a recovery, would wait on it for good.
+///
+/// It allows as long as the other harnesses' `settle` does: a runner busy with two harnesses
+/// at once can take most of two minutes to start the agent and capture a checkpoint. When it
+/// still times out, it names the runs and the effects it waited on.
 async fn quiet(db: &Path, runs: i64) {
     let started = Instant::now();
     loop {
@@ -161,12 +165,38 @@ async fn quiet(db: &Path, runs: i64) {
             break;
         }
         assert!(
-            started.elapsed() < Duration::from_secs(120),
-            "run {runs} did not settle"
+            started.elapsed() < Duration::from_secs(300),
+            "run {runs} did not settle: {}",
+            waiting_on(db)
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+/// The thread's runs and its unfinished effects, for a `quiet` that timed out.
+fn waiting_on(db: &Path) -> String {
+    let rows = |sql: &str| -> Vec<String> {
+        Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|connection| {
+                let mut statement = connection.prepare(sql)?;
+                statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect()
+            })
+            .unwrap_or_else(|error| vec![format!("unreadable: {error}")])
+    };
+    let runs = rows(
+        "SELECT run_id || ' ' || status FROM orchestration_v2_projection_runs \
+         WHERE thread_id = 't-main' ORDER BY ordinal",
+    );
+    let effects = rows(
+        "SELECT effect_type || ' ' || status || ' (available ' || available_at || ', attempts ' \
+           || attempt_count || COALESCE(', ' || last_error, '') || ')' \
+         FROM orchestration_v2_effect_outbox \
+         WHERE thread_id = 't-main' AND status IN ('pending', 'running') ORDER BY created_at",
+    );
+    format!("runs {runs:?}, effects waiting {effects:?}")
 }
 
 async fn send(address: &str, id: u64, payload: &Value) {
