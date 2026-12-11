@@ -218,6 +218,8 @@ pub struct Fork {
     pub title: Option<String>,
     pub created_by: String,
     pub creation_source: String,
+    /// `sideChat`: the new thread is a side chat beside its source.
+    pub side_chat: bool,
 }
 
 /// The fields of `thread.fork` own mode applies.
@@ -632,15 +634,13 @@ pub fn decode(input: &Value) -> Result<Command, Refused> {
             {
                 return Err(not_applied(format!("`{key}` of `thread.fork`")));
             }
-            if side_chat {
-                return Err(not_applied("a side chat (PR 13)".to_owned()));
-            }
             Kind::Fork(Box::new(Fork {
                 source_thread_id,
                 source_point: Value::Object(source_point),
                 title,
                 created_by,
                 creation_source,
+                side_chat,
             }))
         }
         other => return Err(not_applied(format!("`{other}`"))),

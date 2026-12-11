@@ -1113,6 +1113,7 @@ pub fn stop(
                 &["provider-turn.start", "provider-turn.restart"],
                 format!("Run {run_id} was interrupted before its provider turn started."),
             )),
+            ..Plan::default()
         }));
     };
     let Some(session_id) = text(&provider_thread, "providerSessionId") else {

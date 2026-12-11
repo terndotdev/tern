@@ -241,6 +241,7 @@ impl Turns {
                 }];
                 let writer = [Writer {
                     command_id: None,
+                    event_command_id: None,
                     provider_session_id: Some(&session_for_write.id),
                 }];
                 let mut batch = Batch::default();
@@ -644,6 +645,7 @@ fn expire_requests(
     let writers = vec![
         Writer {
             command_id: None,
+            event_command_id: None,
             provider_session_id: Some(&session.id),
         };
         events.len()
@@ -788,6 +790,7 @@ fn end_released_work(
     let writers = vec![
         Writer {
             command_id: None,
+            event_command_id: None,
             provider_session_id: Some(&session.id),
         };
         events.len()

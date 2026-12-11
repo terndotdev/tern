@@ -357,7 +357,7 @@ impl Turns {
     }
 
     /// `writeIfRunCurrent` while the run is starting.
-    fn write_if_starting(
+    pub(super) fn write_if_starting(
         &self,
         thread_id: &str,
         run_id: &str,
@@ -408,10 +408,115 @@ impl Turns {
     }
 }
 
+/// `isPendingForRun`: a ready handoff for the run, or, on the run's provider thread (on any with
+/// `any_provider_thread`), one whose run ended before taking it or ran a slash command.
+fn pending_for_run(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    handoff: &Record,
+    run: &Record,
+    any_provider_thread: bool,
+) -> rusqlite::Result<bool> {
+    if text(handoff, "status") != Some("ready") {
+        return Ok(false);
+    }
+    let target = text(handoff, "targetRunId");
+    if target == text(run, "id") {
+        return Ok(true);
+    }
+    let Some(target) = target else {
+        return Ok(false);
+    };
+    if !any_provider_thread && text(handoff, "toProviderThreadId") != text(run, "providerThreadId")
+    {
+        return Ok(false);
+    }
+    let source: Option<(String, Option<String>)> = transaction
+        .prepare_cached(
+            "SELECT run.status, json_extract(message.payload_json, '$.text') \
+             FROM orchestration_v2_projection_runs AS run \
+             LEFT JOIN orchestration_v2_projection_messages AS message \
+               ON message.thread_id = run.thread_id AND message.role = 'user' \
+              AND message.message_id = \
+                json_extract(run.payload_json, '$.userMessageId') \
+             WHERE run.thread_id = ?1 AND run.run_id = ?2",
+        )?
+        .query_row([thread_id, target], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    let (status, source_text) = source.unzip();
+    // Slash command turns defer history to the next turn.
+    let deferred = status.as_deref() == Some("completed")
+        && !handoff.contains_key("delivery")
+        && source_text
+            .flatten()
+            .is_some_and(|text| super::commands::is_slash_command_message(&text));
+    let ended = matches!(
+        status.as_deref(),
+        Some("failed" | "interrupted" | "cancelled")
+    );
+    let settled = matches!(
+        handoff
+            .get("delivery")
+            .and_then(|delivery| delivery["status"].as_str()),
+        Some("injected" | "inline")
+    );
+    let from: Vec<&str> = handoff
+        .get("fromProviderThreadIds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut sources_kept = !from.is_empty();
+    for id in &from {
+        sources_kept &= transaction
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM \
+                 orchestration_v2_projection_provider_threads \
+                 WHERE thread_id = ?1 AND provider_thread_id = ?2)",
+            )?
+            .query_row([thread_id, id], |row| row.get::<_, bool>(0))?;
+    }
+    Ok((ended && !(settled && sources_kept)) || deferred)
+}
+
+fn side_chat_thread(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Result<bool> {
+    Ok(crate::threads::thread::read(transaction, thread_id)?
+        .and_then(Result::ok)
+        .is_some_and(|thread| super::side_chat::is_side_chat(&thread.0)))
+}
+
+/// The side chat's context a starting run carries (`carriedSideChatHandoffs`): carried forward
+/// until a provider turn accepts it, also after a provider switch. Empty for any other thread.
+pub(super) fn side_chat_pending(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    run: &Record,
+) -> rusqlite::Result<Vec<Record>> {
+    if !side_chat_thread(transaction, thread_id)? {
+        return Ok(Vec::new());
+    }
+    let mut carried = Vec::new();
+    for handoff in records(
+        transaction,
+        "SELECT payload_json FROM orchestration_v2_projection_context_handoffs \
+         WHERE thread_id = ?1 ORDER BY rowid ASC",
+        [thread_id],
+    )? {
+        if super::side_chat::is_context_handoff(&handoff)
+            && !handoff.contains_key("delivery")
+            && pending_for_run(transaction, thread_id, &handoff, run, true)?
+        {
+            carried.push(handoff);
+        }
+    }
+    Ok(carried)
+}
+
 /// The handoffs a starting run delivers (`isPendingForRun`): ready ones for the run, and ones for
-/// its provider thread whose run ended before taking them or ran a slash command. Own mode has no
-/// side chats, so their clause never applies. With them, the items earlier deliveries already
-/// gave the native thread (`deliveredItemIds`).
+/// its provider thread whose run ended before taking them or ran a slash command, less a side
+/// chat's context, which rides ahead of the prompt instead (`side_chat_pending`). With them, the
+/// items earlier deliveries already gave the native thread (`deliveredItemIds`).
 pub(super) fn pending(
     transaction: &Transaction<'_>,
     thread_id: &str,
@@ -424,69 +529,13 @@ pub(super) fn pending(
          WHERE thread_id = ?1 ORDER BY rowid ASC",
         [thread_id],
     )?;
-    let run_id = text(run, "id");
-    let provider_thread_id = text(run, "providerThreadId");
+    let side_chat = side_chat_thread(transaction, thread_id)?;
     let mut pending = Vec::new();
     for handoff in &handoffs {
-        if text(handoff, "status") != Some("ready") {
+        if side_chat && super::side_chat::is_context_handoff(handoff) {
             continue;
         }
-        let target = text(handoff, "targetRunId");
-        let carried = target != run_id
-            && text(handoff, "toProviderThreadId") == provider_thread_id
-            && match target {
-                None => false,
-                Some(target) => {
-                    let source: Option<(String, Option<String>)> = transaction
-                        .prepare_cached(
-                            "SELECT run.status, json_extract(message.payload_json, '$.text') \
-                             FROM orchestration_v2_projection_runs AS run \
-                             LEFT JOIN orchestration_v2_projection_messages AS message \
-                               ON message.thread_id = run.thread_id AND message.role = 'user' \
-                              AND message.message_id = \
-                                json_extract(run.payload_json, '$.userMessageId') \
-                             WHERE run.thread_id = ?1 AND run.run_id = ?2",
-                        )?
-                        .query_row([thread_id, target], |row| Ok((row.get(0)?, row.get(1)?)))
-                        .optional()?;
-                    let (status, source_text) = source.unzip();
-                    // Slash command turns defer history to the next turn.
-                    let deferred = status.as_deref() == Some("completed")
-                        && !handoff.contains_key("delivery")
-                        && source_text
-                            .flatten()
-                            .is_some_and(|text| super::commands::is_slash_command_message(&text));
-                    let ended = matches!(
-                        status.as_deref(),
-                        Some("failed" | "interrupted" | "cancelled")
-                    );
-                    let settled = matches!(
-                        handoff
-                            .get("delivery")
-                            .and_then(|delivery| delivery["status"].as_str()),
-                        Some("injected" | "inline")
-                    );
-                    let from: Vec<&str> = handoff
-                        .get("fromProviderThreadIds")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .collect();
-                    let mut sources_kept = !from.is_empty();
-                    for id in &from {
-                        sources_kept &= transaction
-                            .prepare_cached(
-                                "SELECT EXISTS (SELECT 1 FROM \
-                                 orchestration_v2_projection_provider_threads \
-                                 WHERE thread_id = ?1 AND provider_thread_id = ?2)",
-                            )?
-                            .query_row([thread_id, id], |row| row.get::<_, bool>(0))?;
-                    }
-                    (ended && !(settled && sources_kept)) || deferred
-                }
-            };
-        if target == run_id || carried {
+        if pending_for_run(transaction, thread_id, handoff, run, false)? {
             pending.push(Value::Object(handoff.clone()));
         }
     }

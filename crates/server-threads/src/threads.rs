@@ -392,15 +392,30 @@ pub fn commit(
             undefined: Vec::new(),
         });
     }
-    let mut domains: Vec<Domain> = plan.events.iter().map(Event::domain).collect();
+    // The side chats it cascades to follow the command's own events, each event named for the
+    // command upstream derives for its thread.
+    let events: Vec<(&Event, Option<&str>)> = plan
+        .events
+        .iter()
+        .map(|event| (event, None))
+        .chain(plan.cascade.iter().flat_map(|cascade| {
+            cascade
+                .plan
+                .events
+                .iter()
+                .map(|event| (event, Some(cascade.command_id.as_str())))
+        }))
+        .collect();
+    let mut domains: Vec<Domain> = events.iter().map(|(event, _)| event.domain()).collect();
     write::normalize(transaction, &mut domains)?;
-    let writer = Writer {
-        command_id: Some(command_id),
-        provider_session_id: None,
-    };
     let mut last = None;
     let mut undefined = Vec::new();
-    for (event, domain) in plan.events.iter().zip(&domains) {
+    for ((event, named_for), domain) in events.iter().zip(&domains) {
+        let writer = Writer {
+            command_id: Some(command_id),
+            event_command_id: *named_for,
+            provider_session_id: None,
+        };
         let sequence = write::append(transaction, domain, writer)?;
         match &event.thread {
             Some(projected) => {
@@ -437,6 +452,14 @@ pub fn commit(
         None => records::latest_sequence(transaction, thread_id)?,
     };
     effects::enqueue(transaction, command_id, thread_id, &plan.effects)?;
+    for cascade in &plan.cascade {
+        effects::enqueue(
+            transaction,
+            &cascade.command_id,
+            &cascade.thread_id,
+            &cascade.plan.effects,
+        )?;
+    }
     transaction
         .prepare_cached(
             "UPDATE orchestration_command_receipts SET result_sequence = ?2 WHERE command_id = ?1",
@@ -951,6 +974,14 @@ impl Threads {
                     self.clean_up_settled(&command.thread_id);
                 }
                 self.run_effects_later(&command.thread_id);
+                if matches!(
+                    command.kind,
+                    Kind::Delete { .. } | Kind::Archive | Kind::Unarchive
+                ) {
+                    for side_chat in self.cascaded_threads(&command.command_id) {
+                        self.run_effects_later(&side_chat);
+                    }
+                }
                 Ok(json!({ "sequence": sequence }))
             }
             Ok(Outcome::Failed(cause)) => Err(dispatch_error(id, kind, &cause.to_json())),
@@ -1126,9 +1157,13 @@ impl Threads {
                     checkpoint_id,
                     now,
                 )?,
-                Kind::Fork(fork) => {
-                    super::turns::fork::dispatch(transaction, &command.thread_id, fork, now)?
-                }
+                Kind::Fork(fork) => super::turns::fork::dispatch(
+                    transaction,
+                    &command.command_id,
+                    &command.thread_id,
+                    fork,
+                    now,
+                )?,
                 Kind::BackgroundWorkSettle { .. }
                 | Kind::DeliveryFail { .. }
                 | Kind::RollbackFail { .. } => internal(transaction, command, live, now)?,
@@ -1256,6 +1291,25 @@ impl Threads {
                 tracing::warn!(command = command.command_id, %error, "a server command failed");
             }
         }
+    }
+
+    /// The side chats whose effects the command queued as it took them with it
+    /// (`<command id>:side-chat:<thread id>`).
+    fn cascaded_threads(&self, command_id: &str) -> Vec<String> {
+        let prefix = format!("{command_id}:side-chat:");
+        let read = self.db.read(|transaction| {
+            transaction
+                .prepare_cached(
+                    "SELECT DISTINCT thread_id FROM orchestration_v2_effect_outbox \
+                     WHERE substr(command_id, 1, length(?1)) = ?1 AND status = 'pending'",
+                )?
+                .query_map([&prefix], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()
+        });
+        read.unwrap_or_else(|error| {
+            tracing::warn!(%error, command = command_id, "the side chats' effects were not found");
+            Vec::new()
+        })
     }
 
     /// Runs the thread's pending effects off the async threads, as upstream's effect worker

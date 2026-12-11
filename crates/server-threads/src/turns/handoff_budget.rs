@@ -679,7 +679,7 @@ pub struct DeliveredHandoffs {
     pub delivered: Vec<Value>,
 }
 
-const CONTEXT_HANDOFF_FIELDS: &[&str] = &[
+pub(super) const CONTEXT_HANDOFF_FIELDS: &[&str] = &[
     "id",
     "transferId",
     "threadId",
