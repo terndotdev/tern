@@ -9,11 +9,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::input::{self, Editor, EditorState, InputEvent, Position};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_conversation::file_preview::{self, Preview, Unavailable};
 use tern_conversation::file_save::SaveTarget;
+use tern_conversation::open_in::{self, FILE_MANAGER, LaunchError};
+use tern_core::RpcError;
 use tern_ui::copy_feedback::CopyButton;
 use tern_ui::look::Lucide;
 
@@ -36,6 +39,9 @@ gpui_kit::actions!(
         ToggleWordWrap,
         /// Saves a copy of the file on this Mac, where the user chooses.
         SaveFileCopy,
+        /// Opens the file in the preferred editor on the server that read
+        /// it.
+        OpenInEditor,
     ]
 );
 
@@ -45,13 +51,41 @@ pub type Saver = Rc<dyn Fn(&SaveTarget, String, &mut App)>;
 /// The key context around a file the panel shows, which Cmd-F finds in.
 pub const CONTEXT: &str = "FilePanel";
 
-/// What the file panel's menu offers beyond its text.
-#[derive(Debug, Clone, Copy, Default)]
+/// What the file panel's menu and header offer beyond its text.
+#[derive(Clone, Default)]
 pub struct FileMenu {
     /// Whether the file is inside the thread's folder.
     pub relative: bool,
     /// Whether the file is on this Mac, so Finder and its app can open it.
     pub on_this_mac: bool,
+    /// The editors the server that read the file can open it in, when it
+    /// has any.
+    pub open_in: Option<OpenIn>,
+}
+
+/// The header's control that opens the file in an editor on the server's
+/// machine, as upstream's `OpenInPicker` in a file preview.
+#[derive(Clone)]
+pub struct OpenIn {
+    /// The editors the server has, in upstream's order.
+    pub editors: Vec<&'static open_in::Editor>,
+    /// The one a click opens.
+    pub preferred: &'static open_in::Editor,
+    /// Whether the server's file manager can show a file in its folder.
+    pub can_reveal: bool,
+    /// Makes an editor the preferred one, from the menu.
+    pub choose: ChooseEditor,
+}
+
+/// What makes the editor with an id the preferred one.
+pub type ChooseEditor = Rc<dyn Fn(&'static str, &mut App)>;
+
+/// The server that read a file and the folder it read it in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSource {
+    /// The server's origin.
+    pub server: String,
+    pub cwd: String,
 }
 
 /// What a file panel shows: the file as the server read it, and the line the
@@ -81,6 +115,8 @@ pub struct FilePanel {
     save: Option<(SaveTarget, Saver)>,
     /// Why the last edit could not be saved, while it is not saved.
     save_failure: Option<String>,
+    /// Where the file was read, to open it in an editor there.
+    source: Option<FileSource>,
     _changes: Option<Subscription>,
 }
 
@@ -105,8 +141,20 @@ impl FilePanel {
             word_wrap: false,
             save: None,
             save_failure: None,
+            source: None,
             _changes: None,
         }
+    }
+
+    /// Notes that `source` read the file.
+    pub fn read_from(mut self, source: FileSource) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    /// The server that read the file and the folder it read it in.
+    pub fn source(&self) -> Option<&FileSource> {
+        self.source.as_ref()
     }
 
     /// Lets the user edit the file, each edit going to `saver` for
@@ -292,11 +340,15 @@ impl FilePanel {
     /// show, and the file.
     pub fn render_parts(
         &mut self,
-        file_menu: FileMenu,
+        mut file_menu: FileMenu,
         window: &mut Window,
         cx: &mut App,
     ) -> FileParts {
         let t = crate::text::t(cx);
+        let open_in = file_menu
+            .open_in
+            .take()
+            .map(|open_in| open_in_control(open_in, cx));
         // The picture as drawn, `None` while it is drawn, or why it cannot be.
         let drawn = match &self.picture {
             Some(source) if self.showing_picture => window
@@ -432,13 +484,14 @@ impl FilePanel {
                 .h_full()
                 .context_menu(move |menu, _, cx| {
                     let selected = !menu_editor.read(cx).selected_range().is_empty();
-                    file_menu_items(menu, selected, file_menu, cx)
+                    file_menu_items(menu, selected, &file_menu, cx)
                 })
                 .into_any_element()
         };
         FileParts {
             actions: size
                 .into_iter()
+                .chain(open_in)
                 .chain(toggle)
                 .chain(wrap)
                 .chain([copy, save])
@@ -459,6 +512,89 @@ fn file_action(
 ) -> gpui_kit::component::button::Button {
     tern_ui::look::icon_button(id, icon, tooltip)
         .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+}
+
+/// The button that opens the file in the preferred editor, then the menu
+/// that chooses another, which only makes it the preferred one, as
+/// upstream's picker in a toolbar does.
+fn open_in_control(open_in: OpenIn, cx: &App) -> AnyElement {
+    let t = crate::text::t(cx);
+    let preferred = open_in.preferred;
+    let icon = if preferred.id == FILE_MANAGER {
+        Lucide::FolderClosed
+    } else {
+        Lucide::SquareArrowOutUpRight
+    };
+    let open = tern_ui::look::icon_button(
+        "file-open-in",
+        icon,
+        (t.open_in_editor)(editor_label(preferred, cx)),
+    )
+    .disabled(!open_in::can_open(preferred, open_in.can_reveal))
+    .on_click(|_, window, cx| window.dispatch_action(OpenInEditor.boxed_clone(), cx));
+    let OpenIn {
+        editors, choose, ..
+    } = open_in;
+    let choices =
+        tern_ui::look::icon_button("file-choose-editor", Lucide::ChevronDown, t.choose_editor)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                editors.iter().fold(menu, |menu, editor| {
+                    let (id, choose) = (editor.id, choose.clone());
+                    menu.item(
+                        PopupMenuItem::new(editor_label(editor, cx))
+                            .checked(id == preferred.id)
+                            .on_click(move |_, _, cx| choose(id, cx)),
+                    )
+                })
+            });
+    h_flex()
+        .flex_none()
+        .child(open)
+        .child(choices)
+        .into_any_element()
+}
+
+/// The name an editor goes by on this computer: the file manager is
+/// Finder on macOS, as upstream names it by the viewer's system.
+pub fn editor_label(editor: &open_in::Editor, cx: &App) -> &'static str {
+    if editor.id != FILE_MANAGER {
+        return editor.label;
+    }
+    let t = crate::text::t(cx);
+    if cfg!(target_os = "macos") {
+        "Finder"
+    } else if cfg!(target_os = "windows") {
+        t.file_explorer
+    } else {
+        t.files_app
+    }
+}
+
+/// Why the server could not open the file `name` in `editor`, in words the
+/// user reads.
+pub fn open_in_refusal(error: &RpcError, editor: &str, name: &str, cx: &App) -> String {
+    let t = crate::text::t(cx);
+    let launch = match error {
+        RpcError::Failed(value) => LaunchError::from_server(value),
+        _ => None,
+    };
+    match launch {
+        Some(LaunchError::CommandNotFound { command, .. }) => {
+            (t.editor_not_found)(editor, &command)
+        }
+        Some(LaunchError::UnknownEditor { .. } | LaunchError::UnsupportedEditor { .. }) => {
+            (t.editor_unsupported)(editor)
+        }
+        Some(LaunchError::UnsupportedTarget { .. }) => (t.editor_bad_path)(editor),
+        Some(LaunchError::RevealTargetMissing { .. }) => (t.editor_target_missing)(name),
+        Some(failure @ LaunchError::EditorSpawn { .. }) => {
+            let reason = failure
+                .cause()
+                .map_or_else(|| failure.message(), str::to_owned);
+            (t.editor_failed)(editor, &reason)
+        }
+        None => (t.editor_failed)(editor, &error.to_string()),
+    }
 }
 
 /// The markdown at `path`, rendered as the conversation renders it, in a
@@ -591,7 +727,7 @@ fn draw(renderer: &SvgRenderer, bytes: &[u8]) -> Option<Drawn> {
     Some(Drawn { image, natural })
 }
 
-fn file_menu_items(menu: NativeMenu, selected: bool, file: FileMenu, cx: &App) -> NativeMenu {
+fn file_menu_items(menu: NativeMenu, selected: bool, file: &FileMenu, cx: &App) -> NativeMenu {
     let t = crate::text::t(cx);
     let menu = menu
         .menu_with_disabled(t.copy, !selected, Box::new(input::Copy))

@@ -170,7 +170,11 @@ impl Workspace {
             .to_owned();
         let failure = save.and_then(|save| save.queue.failure().map(str::to_owned));
         let file = FilePanel::new(path.clone(), line, contents, read.truncated)
-            .show_rendered(prefs::get(cx).render_markdown);
+            .show_rendered(prefs::get(cx).render_markdown)
+            .read_from(file_panel::FileSource {
+                server: from.origin().to_owned(),
+                cwd: cwd.to_owned(),
+            });
         match target {
             Some(target) => {
                 let mut file = file.editable(target.clone(), self.file_saver(cx));

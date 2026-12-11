@@ -106,6 +106,7 @@ mod menus;
 mod mini_player;
 pub mod model_picker;
 mod open_files;
+mod open_in_editor;
 mod palette;
 mod previews;
 mod project_search;
@@ -1512,6 +1513,9 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &file_panel::SaveFileCopy, _, cx| this.save_file_copy(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &file_panel::OpenInEditor, _, cx| this.open_in_editor(cx)),
             )
             .on_action(cx.listener(|this, _: &AddServer, window, cx| add_server(this, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {

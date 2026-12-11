@@ -69,6 +69,21 @@ pub struct Text {
     pub save_refused_write: &'static str,
     /// A copy of the file the user chose to save on this Mac.
     pub could_not_save_file: fn(&str, &str) -> String,
+    /// Opening the file in an editor on the server's machine, as upstream's
+    /// `OpenInPicker`, with the editor's name.
+    pub open_in_editor: fn(&str) -> String,
+    pub choose_editor: &'static str,
+    /// The file manager, where the window is not on macOS, whose is Finder.
+    pub file_explorer: &'static str,
+    pub files_app: &'static str,
+    /// Why the server could not open the editor, with its name and, for
+    /// the command it looked for, that command.
+    pub editor_not_found: fn(&str, &str) -> String,
+    pub editor_unsupported: fn(&str) -> String,
+    pub editor_bad_path: fn(&str) -> String,
+    pub editor_target_missing: fn(&str) -> String,
+    /// The editor could not start, with the reason.
+    pub editor_failed: fn(&str, &str) -> String,
 
     // The notice that a file could not open.
     pub could_not_open_file: fn(&str) -> String,
@@ -277,6 +292,21 @@ pub static EN: Text = Text {
     save_file: "Save file",
     could_not_save_changes: |name, reason| format!("Couldn't save changes to {name}. {reason}"),
     could_not_save_file: |name, reason| format!("Couldn't save {name}. {reason}"),
+    open_in_editor: |editor| format!("Open in {editor}"),
+    choose_editor: "Choose editor",
+    file_explorer: "File Explorer",
+    files_app: "Files",
+    editor_not_found: |editor, command| {
+        format!(
+            "Couldn't find {editor} on the server. Check that the {command} command is installed."
+        )
+    },
+    editor_unsupported: |editor| format!("This server can't open {editor}."),
+    editor_bad_path: |editor| {
+        format!("{editor} can't open a path with line breaks or double quotes.")
+    },
+    editor_target_missing: |name| format!("{name} isn't there anymore."),
+    editor_failed: |editor, reason| format!("Couldn't open {editor}. {reason}"),
     save_refused_folder: "This server doesn't save files in this folder.",
     save_refused_link: "Its path leads outside the folder or into Git's own files.",
     save_refused_write: "The file can't be written. Check its permissions and free space.",
@@ -464,6 +494,21 @@ pub static KO: Text = Text {
         format!("{name}의 변경 사항을 저장하지 못했어요. {reason}")
     },
     could_not_save_file: |name, reason| format!("{name} 파일을 저장하지 못했어요. {reason}"),
+    open_in_editor: |editor| format!("{editor}에서 열기"),
+    choose_editor: "편집기 선택",
+    file_explorer: "파일 탐색기",
+    files_app: "파일",
+    editor_not_found: |editor, command| {
+        format!(
+            "서버에서 {editor} 앱을 찾지 못했어요. {command} 명령이 설치되어 있는지 확인하세요."
+        )
+    },
+    editor_unsupported: |editor| format!("이 서버는 {editor} 앱으로 열 수 없어요."),
+    editor_bad_path: |editor| {
+        format!("줄바꿈이나 큰따옴표가 들어간 경로는 {editor} 앱으로 열 수 없어요.")
+    },
+    editor_target_missing: |name| format!("{name} 파일이 더 이상 없어요."),
+    editor_failed: |editor, reason| format!("{editor} 앱을 열지 못했어요. {reason}"),
     save_refused_folder: "이 서버는 이 폴더의 파일을 저장하지 않아요.",
     save_refused_link: "경로가 폴더 밖이나 Git 내부 파일을 가리켜요.",
     save_refused_write: "파일에 쓸 수 없어요. 권한과 남은 공간을 확인하세요.",

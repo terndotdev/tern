@@ -136,7 +136,7 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        let menu = self.file_menu();
+        let menu = self.file_menu(cx);
         let parts = self.files_preview.as_mut()?.render_parts(menu, window, cx);
         let subheader = panel.update(cx, |panel, cx| panel.render_subheader(parts.actions, cx));
         let (explorer, width) = {

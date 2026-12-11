@@ -93,6 +93,7 @@ gpui_kit::assets::icon_assets!(
         SlidersHorizontal,
         Smartphone,
         Sparkles,
+        SquareArrowOutUpRight,
         SquareMenu,
         SquarePen,
         SquareSlash,

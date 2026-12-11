@@ -21,6 +21,7 @@ pub mod markdown;
 pub mod mcp;
 pub mod message_context;
 pub mod message_rail;
+pub mod open_in;
 pub mod outbox;
 pub mod own_tools;
 pub mod questions;
