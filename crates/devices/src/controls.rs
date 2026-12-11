@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use tern_protocol::device::{DeviceAppearance, DevicePlatform, DeviceSettings, HostKind};
 
+use crate::device::{AndroidButton, android_button_message, app_switcher_message, home_message};
+
 /// How soon a second press of Home counts as a double press, which opens
 /// the app switcher.
 const HOME_DOUBLE_PRESS: Duration = Duration::from_millis(400);
@@ -52,6 +54,9 @@ pub struct Control {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rail {
     pub home: Control,
+    /// iOS's App Switcher, right below Home: one press for what a double
+    /// press of Home opens.
+    pub app_switcher: Option<Control>,
     /// Android's Back and Recents.
     pub back: Option<Control>,
     pub recents: Option<Control>,
@@ -89,6 +94,7 @@ impl RailInput {
             enabled: self.input_connected,
         };
         let android = self.platform == Some(DevicePlatform::Android);
+        let ios = self.platform == Some(DevicePlatform::Ios);
         let host_commands = self.runs_host_commands();
         let simlock = self.host_kind == Some(HostKind::Simlock);
         let settings = self.settings.as_ref();
@@ -105,6 +111,7 @@ impl RailInput {
         let appearance = settings.and_then(|settings| settings.appearance);
         Rail {
             home: input,
+            app_switcher: ios.then_some(input),
             back: android.then_some(input),
             recents: android.then_some(input),
             rotate,
@@ -138,8 +145,27 @@ impl RailInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomePress {
     Home,
-    /// The second of a double press: the app switcher.
+    /// The second of a double press, or iOS's App Switcher button: the app
+    /// switcher.
     AppSwitcher,
+}
+
+impl HomePress {
+    /// What the press sends to a device of `platform`: to a simulator's
+    /// helper, or to an emulator's stream, where the app switcher is
+    /// Recents.
+    pub fn message(self, platform: DevicePlatform) -> Vec<u8> {
+        match (platform, self) {
+            (DevicePlatform::Ios, HomePress::Home) => home_message(),
+            (DevicePlatform::Ios, HomePress::AppSwitcher) => app_switcher_message(),
+            (DevicePlatform::Android, HomePress::Home) => {
+                android_button_message(AndroidButton::Home)
+            }
+            (DevicePlatform::Android, HomePress::AppSwitcher) => {
+                android_button_message(AndroidButton::Recents)
+            }
+        }
+    }
 }
 
 /// Tells a double press of Home from two single ones.
@@ -160,6 +186,14 @@ impl HomePresses {
         } else {
             HomePress::Home
         }
+    }
+
+    /// A press of the App Switcher button. A press of Home right after it
+    /// is a press of its own, not the second of a double press with the
+    /// Home press before it.
+    pub fn app_switcher(&mut self) -> HomePress {
+        self.last = None;
+        HomePress::AppSwitcher
     }
 }
 
@@ -203,7 +237,9 @@ mod tests {
     fn a_local_simulator_offers_every_control() {
         let rail = ios_local().rail();
         assert!(rail.home.enabled);
+        assert_eq!(rail.app_switcher, Some(Control { enabled: true }));
         assert_eq!(rail.back, None);
+        assert_eq!(rail.recents, None);
         assert_eq!(rail.rotate, Some((Rotate::Turn, Control { enabled: true })));
         assert_eq!(rail.appearance, Some(Control { enabled: true }));
         assert_eq!(rail.next_appearance, DeviceAppearance::Dark);
@@ -273,6 +309,7 @@ mod tests {
             ..ios_local()
         };
         let rail = android.rail();
+        assert_eq!(rail.app_switcher, None);
         assert_eq!(rail.back, Some(Control { enabled: true }));
         assert_eq!(rail.recents, Some(Control { enabled: true }));
         assert_eq!(rail.rotate, Some((Rotate::Menu, Control { enabled: true })));
@@ -292,6 +329,7 @@ mod tests {
         }
         .rail();
         assert!(!rail.home.enabled);
+        assert_eq!(rail.app_switcher, Some(Control { enabled: false }));
         assert_eq!(
             rail.rotate,
             Some((Rotate::Turn, Control { enabled: false }))
@@ -328,6 +366,51 @@ mod tests {
         assert_eq!(presses.press(third), HomePress::Home);
         let late = third + Duration::from_millis(500);
         assert_eq!(presses.press(late), HomePress::Home);
+    }
+
+    #[test]
+    fn the_app_switcher_shows_only_for_a_known_ios_device() {
+        for kind in [HostKind::Eas, HostKind::Simlock] {
+            let remote = RailInput {
+                host_kind: Some(kind),
+                ..ios_local()
+            };
+            assert_eq!(remote.rail().app_switcher, Some(Control { enabled: true }));
+        }
+        let unknown = RailInput {
+            platform: None,
+            ..ios_local()
+        };
+        assert_eq!(unknown.rail().app_switcher, None);
+    }
+
+    #[test]
+    fn the_app_switcher_button_sends_what_a_double_home_press_sends() {
+        let mut presses = HomePresses::default();
+        let press = presses.app_switcher();
+        assert_eq!(press, HomePress::AppSwitcher);
+        assert_eq!(press.message(DevicePlatform::Ios), app_switcher_message());
+        assert_eq!(HomePress::Home.message(DevicePlatform::Ios), home_message());
+        assert_eq!(
+            press.message(DevicePlatform::Android),
+            android_button_message(AndroidButton::Recents)
+        );
+        assert_eq!(
+            HomePress::Home.message(DevicePlatform::Android),
+            android_button_message(AndroidButton::Home)
+        );
+    }
+
+    #[test]
+    fn home_after_the_app_switcher_button_is_a_single_press() {
+        let mut presses = HomePresses::default();
+        let start = Instant::now();
+        assert_eq!(presses.press(start), HomePress::Home);
+        assert_eq!(presses.app_switcher(), HomePress::AppSwitcher);
+        let soon = start + Duration::from_millis(200);
+        assert_eq!(presses.press(soon), HomePress::Home);
+        let double = soon + Duration::from_millis(200);
+        assert_eq!(presses.press(double), HomePress::AppSwitcher);
     }
 
     #[test]
