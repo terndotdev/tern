@@ -1,7 +1,10 @@
 //! HTTP operations the local and SSH hosts delegate to expo-device-hub.
 
 mod discovery;
+#[cfg(test)]
+mod tests;
 
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -25,6 +28,12 @@ const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(20);
 const LIST_TIMEOUT: Duration = Duration::from_secs(40);
 const ANDROID_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(45);
 const ADB_TIMEOUT: Duration = Duration::from_secs(10);
+const SIMCTL_TIMEOUT: Duration = Duration::from_secs(10);
+const SIMCTL_POLL: Duration = Duration::from_millis(500);
+/// How long a shutdown the hub did not answer has to show in simctl. serve-sim retires
+/// the device's session and then runs `simctl shutdown`, which marks it Shutting Down
+/// at once; on a busy Mac the retiring alone can take seconds.
+const IOS_SHUTDOWN_SETTLE: Duration = Duration::from_secs(15);
 const MAX_JSON: usize = 8 * 1024 * 1024;
 const MAX_SCREENSHOT: usize = 64 * 1024 * 1024;
 const DEFAULT_DISPLAY_SCREENSHOT: &str = r#"f=$(mktemp -t tern-screenshot) || exit 1
@@ -122,6 +131,7 @@ pub struct HubOperations {
     commands: Arc<dyn HubCommands>,
     discovery: Discovery,
     transport: ClientTransport,
+    ios_shutdown_settle: Duration,
 }
 
 impl HubOperations {
@@ -137,6 +147,7 @@ impl HubOperations {
             commands,
             discovery,
             transport: client(),
+            ios_shutdown_settle: IOS_SHUTDOWN_SETTLE,
         }
     }
 
@@ -225,9 +236,7 @@ impl HubOperations {
             )
             .await
             .map_err(|error| error.as_device(action))?;
-        let value: Value = serde_json::from_slice(&body).map_err(|_| invalid_body(action))?;
-        let decoded = serde_json::from_value(value.clone()).map_err(|_| invalid_body(action))?;
-        Ok((decoded, value))
+        action_result(&body).ok_or_else(|| invalid_body(action))
     }
 
     pub async fn boot(&self, device: &Device) -> HostResult<String> {
@@ -310,18 +319,36 @@ impl HubOperations {
                 ANDROID_SHUTDOWN_TIMEOUT,
             ),
         };
-        let error = match self.post(path, payload, "shutdown", timeout).await {
-            Ok((result, _)) if result.ok => return Ok(()),
-            Ok((_, cause)) => operation("shutdown", "hub_rejected", cause),
-            Err(error) => error,
+        let response = self
+            .fetch(
+                Method::POST,
+                path,
+                &HubQuery::default(),
+                Some(payload),
+                timeout,
+                MAX_JSON,
+            )
+            .await;
+        // Whether the hub finished its work. Without an answer, serve-sim may still be
+        // running `simctl shutdown` (it keeps going when the connection drops).
+        let (error, answered) = match response {
+            Ok(body) => match action_result(&body) {
+                Some((result, _)) if result.ok => return Ok(()),
+                Some((_, cause)) => (operation("shutdown", "hub_rejected", cause), true),
+                None => (invalid_body("shutdown"), false),
+            },
+            Err(error @ TransferError::Status(_)) => (error.as_device("shutdown"), true),
+            Err(error) => (error.as_device("shutdown"), false),
         };
         let off = match platform {
-            DevicePlatform::Ios => self.list().await.is_ok_and(|inventory| {
-                inventory
-                    .devices
-                    .iter()
-                    .any(|device| device.id == id && !device.booted)
-            }),
+            DevicePlatform::Ios => {
+                let settle = if answered {
+                    Duration::ZERO
+                } else {
+                    self.ios_shutdown_settle
+                };
+                self.simulator_off(id, settle).await
+            }
             DevicePlatform::Android => {
                 let emulator = id.strip_prefix("emulator-").is_some_and(|number| {
                     !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
@@ -340,6 +367,53 @@ impl HubOperations {
             }
         };
         if off { Ok(()) } else { Err(error) }
+    }
+
+    /// Whether simctl reports the simulator off or turning off, asked again until `settle`
+    /// has passed. It asks simctl itself, since the hub that lost the request may be gone.
+    async fn simulator_off(&self, id: &str, settle: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + settle;
+        loop {
+            if self
+                .simulator_state(id)
+                .await
+                .is_some_and(|state| matches!(state.as_str(), "Shutdown" | "Shutting Down"))
+            {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(SIMCTL_POLL).await;
+        }
+    }
+
+    async fn simulator_state(&self, id: &str) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Listed {
+            devices: HashMap<String, Vec<Simulator>>,
+        }
+        #[derive(Deserialize)]
+        struct Simulator {
+            udid: String,
+            state: String,
+        }
+        let output = self
+            .run(
+                "xcrun",
+                &["simctl", "list", "devices", "-j"],
+                SIMCTL_TIMEOUT,
+                MAX_JSON,
+            )
+            .await
+            .filter(|output| output.code == 0)?;
+        serde_json::from_str::<Listed>(&output.stdout)
+            .ok()?
+            .devices
+            .into_values()
+            .flatten()
+            .find(|simulator| simulator.udid.eq_ignore_ascii_case(id))
+            .map(|simulator| simulator.state)
     }
 
     pub async fn screenshot(&self, device: &Device) -> HostResult<Bytes> {
@@ -399,6 +473,13 @@ impl HubOperations {
             Err(error) => Err(error.as_device("screenshot")),
         }
     }
+}
+
+/// The hub's answer to an action, with the JSON it came in for the error's cause.
+fn action_result(body: &[u8]) -> Option<(ActionResult, Value)> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let decoded = serde_json::from_value(value.clone()).ok()?;
+    Some((decoded, value))
 }
 
 fn invalid_body(action: &str) -> Value {
