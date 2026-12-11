@@ -758,7 +758,6 @@ impl Workspace {
         let st = sidebar_text(cx);
         let theme = cx.theme();
         let connected = self.backend().is_some();
-        let has_pull_request = self.thread_pull_request().is_some();
         let icon = |id: &'static str, icon: Icon, tooltip: &'static str| {
             look::icon_button(id, icon, tooltip).size(px(32.))
         };
@@ -877,7 +876,15 @@ impl Workspace {
         } else {
             st.archived_threads
         };
-        // Upstream's footer: 32px buttons, 4px apart.
+        let listings = tern_listings_view::text::t(cx);
+        let pulls_tooltip = if self.listing_shows(listings::ListingKind::Pulls) {
+            listings.back_to_threads
+        } else {
+            listings.pull_requests
+        };
+        // Upstream's footer: 32px buttons, 4px apart, Settings then the
+        // workspace's pull requests. The thread's own pull request opens from
+        // the menus, the palette and the tool panel.
         let icons = h_flex()
             .px_2()
             .gap_1()
@@ -891,12 +898,14 @@ impl Workspace {
             )
             .child(
                 icon(
-                    "sidebar-pull-request",
+                    "sidebar-pull-requests",
                     Icon::empty().path("icons/git-pull-request.svg"),
-                    git_text(cx).pull_request,
+                    pulls_tooltip,
                 )
-                .disabled(!has_pull_request)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_pull_request(window, cx))),
+                .disabled(!connected)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_listing(listings::ListingKind::Pulls, window, cx)
+                })),
             )
             .child(
                 icon("sidebar-archive", IconName::Inbox.into(), archive_tooltip)

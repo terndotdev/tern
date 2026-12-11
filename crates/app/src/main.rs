@@ -45,6 +45,9 @@ gpui_kit::actions!(
         NewScheduledTask,
         /// Leaves the archive for the view it replaced.
         CloseArchive,
+        /// Shows the pull requests of every project in place of the
+        /// conversation, or goes back from them.
+        OpenPullRequests,
         /// Opens a new thread in the project on screen.
         NewThread,
         /// Opens the connect form to pair with one more server.
@@ -286,6 +289,11 @@ pub(crate) fn set_menus(cx: &mut App) {
             MenuItem::action(sidebar_text(cx).next_thread, NextThread),
             MenuItem::separator(),
             MenuItem::action(search_text(cx).menu_go_to_file, ToggleFilePicker),
+            MenuItem::separator(),
+            MenuItem::action(
+                tern_listings_view::text::t(cx).pull_requests,
+                OpenPullRequests,
+            ),
         ]),
         Menu::new(t.menu_thread).items([
             MenuItem::action(sidebar_text(cx).pin_or_unpin, TogglePin),
@@ -389,6 +397,7 @@ fn main() {
             thread_view::init(cx);
             workspace::model_picker::init(cx);
             workspace::install_scheduled(cx);
+            workspace::install_listings(cx);
             workspace::install_providers(cx);
             keymap::apply(cx);
             tern_notifications_view::mutes::load(cx);

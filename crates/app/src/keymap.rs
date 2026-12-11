@@ -99,7 +99,7 @@ macro_rules! shortcut {
 
 /// Every command tern binds, in the order the settings list them, with the
 /// shortcut tern gives it. The ids are upstream's where it has the command.
-pub static SHORTCUTS: [Shortcut; 63] = [
+pub static SHORTCUTS: [Shortcut; 65] = [
     shortcut!(General, "app.quit", Some("cmd-q"), None, Quit, |t| t
         .menu_quit),
     shortcut!(
@@ -310,6 +310,22 @@ pub static SHORTCUTS: [Shortcut; 63] = [
         Some(workspace::ARCHIVE_CONTEXT),
         CloseArchive,
         |locale l| tern_sidebar_view::text::text(l).close_archive
+    ),
+    shortcut!(
+        Threads,
+        "pullRequests.open",
+        None,
+        None,
+        OpenPullRequests,
+        |locale l| tern_listings_view::text::text(l).open_pull_requests
+    ),
+    shortcut!(
+        Threads,
+        "listings.close",
+        Some("escape"),
+        Some(tern_listings_view::CONTEXT),
+        tern_listings_view::ClosePage,
+        |locale l| tern_listings_view::text::text(l).back_to_threads
     ),
     shortcut!(
         Threads,

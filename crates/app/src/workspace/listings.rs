@@ -1,0 +1,174 @@
+//! The workspace's Pull Requests page, which shows in place of the
+//! conversation as the archive does, from the sidebar's footer, the Go menu
+//! and the command palette.
+
+use tern_listings_view::host::{Host, ListProject};
+use tern_listings_view::pulls_page::PullRequestsPage;
+
+use super::*;
+
+/// The page on screen in place of the conversation.
+pub(super) enum Listing {
+    Pulls(Entity<PullRequestsPage>),
+}
+
+/// Which page to open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ListingKind {
+    Pulls,
+}
+
+impl Listing {
+    fn kind(&self) -> ListingKind {
+        match self {
+            Self::Pulls(_) => ListingKind::Pulls,
+        }
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Pulls(page) => page.read(cx).focus_handle().clone().focus(window, cx),
+        }
+    }
+}
+
+impl Workspace {
+    /// Shows a page in place of the conversation and its panel, or reads it
+    /// again when it already shows.
+    pub(super) fn open_listing(
+        &mut self,
+        kind: ListingKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &self.listing {
+            Some(Listing::Pulls(page)) if kind == ListingKind::Pulls => {
+                page.update(cx, |page, cx| page.refresh(cx));
+                return;
+            }
+            _ => {}
+        }
+        // The page takes the archive's place, and going back goes where the
+        // archive would have.
+        if self.archive.take().is_some() {
+            self.focus_before_listing = self.focus_before_archive.take();
+        } else if self.listing.is_none() {
+            self.focus_before_listing = window.focused(cx);
+        }
+        self.error = None;
+        let page = match kind {
+            ListingKind::Pulls => Listing::Pulls(cx.new(|cx| PullRequestsPage::new(window, cx))),
+        };
+        page.focus(window, cx);
+        self.listing = Some(page);
+        cx.notify();
+    }
+
+    /// Opens a page, or goes back from it to the view it replaced.
+    pub(super) fn toggle_listing(
+        &mut self,
+        kind: ListingKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.listing_shows(kind) {
+            self.close_listing(window, cx);
+        } else {
+            self.open_listing(kind, window, cx);
+        }
+    }
+
+    /// Goes back from a page to the view it replaced.
+    pub(super) fn close_listing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.listing.take().is_none() {
+            return;
+        }
+        match self.focus_before_listing.take() {
+            Some(before) => before.focus(window, cx),
+            None => self.focus_handle.focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Whether `kind`'s page shows.
+    pub(super) fn listing_shows(&self, kind: ListingKind) -> bool {
+        self.listing.as_ref().map(Listing::kind) == Some(kind)
+    }
+
+    pub(super) fn render_listing(listing: &Listing) -> AnyElement {
+        match listing {
+            Listing::Pulls(page) => page.clone().into_any_element(),
+        }
+    }
+
+    /// Leaves a page for a new thread in `project`, its composer holding
+    /// `prompt`. A project that left the shell opens no thread, and the page
+    /// stays with a line under the sidebar that says so.
+    fn start_listed_thread(
+        &mut self,
+        project: ProjectId,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The new thread takes the page's place.
+        self.new_thread(project.clone(), cx);
+        if self.draft.as_ref() != Some(&project) {
+            self.error = Some(tern_listings_view::text::t(cx).project_gone.into());
+            cx.notify();
+            return;
+        }
+        self.thread_view
+            .update(cx, |view, cx| view.fill_draft(prompt, window, cx));
+        cx.notify();
+    }
+
+    fn list_projects(&self) -> Vec<ListProject> {
+        self.shell()
+            .projects
+            .iter()
+            .filter(|project| project.archived_at.is_none())
+            .map(|project| ListProject {
+                id: project.id.clone(),
+                title: project.title.clone(),
+            })
+            .collect()
+    }
+}
+
+fn workspace(cx: &App) -> Option<Entity<Workspace>> {
+    cx.try_global::<Links>()
+        .and_then(|Links(workspace)| workspace.upgrade())
+}
+
+/// Lets the pages reach the active server, its projects and threads.
+pub fn install_listings(cx: &mut App) {
+    cx.set_global(Host {
+        backend: |cx| workspace(cx)?.read(cx).backend().cloned(),
+        projects: |cx| workspace(cx).map_or_else(Vec::new, |w| w.read(cx).list_projects()),
+        threads: |cx| workspace(cx).map_or_else(Vec::new, |w| w.read(cx).shell().threads.clone()),
+        open_thread: |thread, window, cx| {
+            if let Some(workspace) = workspace(cx) {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.leave_page();
+                    workspace.focus_handle.focus(window, cx);
+                    workspace.select(Some(thread), cx);
+                    cx.notify();
+                });
+            }
+        },
+        start_thread: |project, prompt, window, cx| {
+            if let Some(workspace) = workspace(cx) {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.start_listed_thread(project, prompt, window, cx)
+                });
+            }
+        },
+        back: |window, cx| {
+            if let Some(workspace) = workspace(cx) {
+                workspace.update(cx, |workspace, cx| workspace.close_listing(window, cx));
+            }
+        },
+        fake: false,
+    });
+}
