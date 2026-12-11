@@ -17,10 +17,12 @@ The notification mode in Settings, Notifications picks a sound, a macOS notifica
 | Where the user is | Sound | Banner |
 | --- | --- | --- |
 | Another app is in front | as the mode says | as the mode says |
-| tern is in front, showing another thread or page | as the mode says | none |
-| tern is in front, showing that thread | none | none |
+| tern is in front, showing another thread or page, or another of its windows is active | as the mode says | none |
+| tern is in front, its main window active and showing that thread | none | none |
 
 - Upstream plays the sound wherever the user is and shows a desktop notification only while none of its windows has focus. The last row is tern's own: the user watches that thread finish or ask, so a sound or banner about it only repeats what is on screen. "Showing that thread" means the thread is open on the active server, with no settings page, archive or new thread's draft in front of it.
+- "tern is in front" is the app, not one window: a screen popped out into a window of its own, a sheet or a panel in front counts too (`Focus::of`). With one of those active the thread in the main window may be covered, so its sound still plays.
+- macOS asks tern before it shows each notification, and tern answers with none while it is in front. This catches a notification handed to macOS just as the user came back, and those that waited for the user's answer about notifications (see Permission).
 - Every other thread still sounds while tern is in front. Upstream shows an in-app toast there; tern has no toasts yet, so it shows nothing but the sound, as before.
 - The sound comes from tern (`NSSound`), not from the notification, so it plays even where macOS does not allow notifications.
 
@@ -28,6 +30,7 @@ The notification mode in Settings, Notifications picks a sound, a macOS notifica
 
 - tern asks macOS for leave to show notifications and badge its Dock icon the first time it needs to: when the user picks a mode that shows notifications, or when the first notification is due. macOS asks the user only once; after that it answers with what the user chose then or since in System Settings.
 - A mode that shows notifications applies only once macOS allows them, as upstream's settings ask the browser first.
+- A notification due while macOS asks waits for the answer. If the user allows them once back in tern, it shows no banner and leaves the Dock count, as the user is in tern.
 - tern reads whether macOS allows its notifications at launch, when Settings opens and whenever its window comes back to the front, since the user can change it in System Settings at any time.
 - While macOS does not allow them, the Notifications setting says so in place of its help and shows **Open System Settings**, which opens tern's page in System Settings, Notifications. Sound only still works.
 - Notifications need an app bundle with a bundle identifier (`scripts/bundle-macos.sh`). A bare `cargo run` binary shows none and asks nothing; the sounds and the Dock badge still work there, though nothing counts on the badge without a notification.
@@ -40,4 +43,4 @@ The Dock icon shows how many threads have a notification the user has not seen. 
 - A thread that only played a sound does not count, nor does one whose notification macOS refused.
 - The count clears when tern's window comes to the front, as upstream clears it on window focus, and when the notification mode changes, as upstream's `applyMode` clears its pending notifications. Coming back also takes tern's notifications out of Notification Center.
 - A thread leaves the count when the user mutes it or removes its server, as upstream drops the notifications of hidden threads and removed environments.
-- Since banners show only while tern is not in front, the badge only grows while the user is away.
+- Since banners show only while no window of tern is in front, the badge only grows while the user is away.
