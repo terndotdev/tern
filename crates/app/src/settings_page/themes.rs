@@ -17,6 +17,8 @@ use tern_ui::theme::custom::{CustomTheme, Error as PaletteError, MAX_THEME_BYTES
 use crate::prefs::{self, Prefs, themes};
 
 use editor::Draft;
+#[cfg(test)]
+pub(super) use text::every_language;
 pub(super) use text::text;
 
 #[derive(Debug)]
