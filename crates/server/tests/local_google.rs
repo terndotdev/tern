@@ -86,18 +86,10 @@ impl Fixture {
     }
 
     async fn start(&self, local: bool) -> (Child, Socket) {
-        let path = std::env::join_paths([self.root.join("bin"), "/usr/bin".into(), "/bin".into()])
-            .unwrap();
-        fs::write(
-            self.home.join(".zshenv"),
-            "export PATH=\"$FAKE_AGY_PATH\"\n",
-        )
-        .unwrap();
-        fs::write(
-            self.home.join(".bash_profile"),
-            "export PATH=\"$FAKE_AGY_PATH\"\n",
-        )
-        .unwrap();
+        let path = format!("{}:/usr/bin:/bin", self.root.join("bin").display());
+        // Every profile, not only `.zshenv`: on macOS `/etc/zprofile`'s `path_helper` runs after
+        // it and puts Homebrew's folder first, where the developer's own agy would answer.
+        harness::pinned_home(&self.home, &path);
         let mut command = Command::new(env!("CARGO_BIN_EXE_tern-server"));
         command
             .args(["--listen", "127.0.0.1:0", "--exit-with-stdin", "--own"])
@@ -105,7 +97,6 @@ impl Fixture {
             .current_dir(&self.root)
             .env_clear()
             .env("PATH", &path)
-            .env("FAKE_AGY_PATH", path)
             .env("HOME", &self.home)
             .env("SHELL", harness::login_shell())
             .env("XDG_CONFIG_HOME", self.root.join("config"))
