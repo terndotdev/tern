@@ -9,6 +9,7 @@ mod mac_app;
 mod orchestrator;
 mod project;
 mod pull_request;
+mod scheduled;
 mod thread;
 mod thread_interrupt;
 mod thread_metadata;
@@ -45,6 +46,7 @@ pub struct AgentTools<'a> {
     pub source_control: &'a tern_server_vcs::source_control::SourceControl,
     pub devices: &'a Arc<tern_server_devices::DeviceService>,
     pub mac_app: &'a Arc<tern_server_devices::mac_app::MacAppBridge>,
+    pub scheduled_tasks: &'a Arc<tern_server_scheduled::ScheduledTasks>,
     pub exposure: &'a Exposure,
     pub exposure_mode: Option<exposure::Mode>,
 }
@@ -216,6 +218,9 @@ impl AgentTools<'_> {
             "t3_thread_update" => {
                 Some(thread_metadata::normalize(input_object.clone()).map_err(invalid)?)
             }
+            name if scheduled::is_tool(name) => {
+                Some(scheduled::normalize(input_object.clone()).map_err(invalid)?)
+            }
             _ => None,
         };
         let input = normalized.as_ref().unwrap_or(input);
@@ -245,6 +250,9 @@ impl AgentTools<'_> {
         }
         if name == "t3_background_wait" {
             return Ok(tool_result(self.background_wait(input).await));
+        }
+        if scheduled::is_tool(name) {
+            return Ok(tool_result(self.scheduled_task(name, input).await));
         }
         if name.starts_with("device_") {
             let result = self.device(name, input).await;

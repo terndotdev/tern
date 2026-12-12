@@ -78,6 +78,7 @@ pub async fn route(request: Request<Incoming>, own: Arc<super::Own>) -> Response
         source_control: &own.source_control,
         devices: &own.devices,
         mac_app: &own.mac_app,
+        scheduled_tasks: &own.scheduled_tasks,
         exposure: &own.mcp_exposure,
         exposure_mode,
     };

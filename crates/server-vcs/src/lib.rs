@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 
 pub use crate::git_actions::Writer as GitActionWriter;
 use crate::source_control::SourceControl;
+pub use crate::status::default_branch_of;
 use git::Fail;
 use tern_server_files::{Outcome, node, real_path, refs, wire};
 use tern_server_store::db::Database;

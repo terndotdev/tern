@@ -601,7 +601,7 @@ impl AgentTools<'_> {
                 "batchThreadCreation": false,
                 "threadManagement": true,
                 "incrementalThreadRead": true,
-                "scheduledTasks": false,
+                "scheduledTasks": true,
                 "maxBatchThreads": 20,
             },
         }))

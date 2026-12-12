@@ -12,6 +12,7 @@
 //! never run, since their route, relay and deliveries are not ported; and managed policies, which
 //! own mode has none of.
 
+pub mod agent;
 pub mod schedule;
 
 use std::collections::HashSet;
@@ -23,6 +24,7 @@ use jiff::{Timestamp, ZonedDateTime as Zoned};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Map, Value, json};
 
+use agent::{Access, SaveGuard};
 use schedule::{iso, next_run_after_run, next_run_at};
 use tern_server_store::db::Database;
 use tern_server_threads::threads::{Answer, Threads};
@@ -543,6 +545,28 @@ pub struct ScheduledTasks {
     active: Mutex<HashSet<String>>,
 }
 
+/// Releases a task's in-flight slot even if its run is cancelled.
+struct RunReservation<'a> {
+    active: &'a Mutex<HashSet<String>>,
+    id: &'a str,
+}
+
+impl<'a> RunReservation<'a> {
+    fn take(active: &'a Mutex<HashSet<String>>, id: &'a str) -> Option<Self> {
+        let mut runs = active.lock().unwrap_or_else(|poison| poison.into_inner());
+        runs.insert(id.to_owned()).then(|| Self { active, id })
+    }
+}
+
+impl Drop for RunReservation<'_> {
+    fn drop(&mut self) {
+        self.active
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(self.id);
+    }
+}
+
 fn now() -> Zoned {
     Zoned::now()
 }
@@ -655,7 +679,7 @@ impl ScheduledTasks {
             );
         };
         let this = self.clone();
-        let saved = tokio::task::spawn_blocking(move || this.save(&input)).await;
+        let saved = tokio::task::spawn_blocking(move || this.save(&input, None)).await;
         match saved {
             Ok(Ok(task)) => Answer::Exit(Ok(json!({ "task": task.encode() }))),
             Ok(Err(error)) => Answer::Exit(Err(error.to_json())),
@@ -663,7 +687,7 @@ impl ScheduledTasks {
         }
     }
 
-    fn save(&self, input: &Upsert) -> Result<Task, TaskError> {
+    fn save(&self, input: &Upsert, guard: Option<&SaveGuard>) -> Result<Task, TaskError> {
         if input.schedule["type"] == "webhook" {
             return Err(TaskError::new(WEBHOOK_REFUSAL, input.id.as_deref()));
         }
@@ -691,7 +715,14 @@ impl ScheduledTasks {
         };
         self.db
             .write(|transaction| {
-                Ok::<_, rusqlite::Error>(self.save_in(transaction, input, &id, &now, no_worktree))
+                Ok::<_, rusqlite::Error>(self.save_in(
+                    transaction,
+                    input,
+                    &id,
+                    &now,
+                    no_worktree,
+                    guard,
+                ))
             })
             .map_err(store("Could not save schedule task.", Some(&id)))?
     }
@@ -703,8 +734,29 @@ impl ScheduledTasks {
         id: &str,
         now: &Zoned,
         no_worktree: bool,
+        guard: Option<&SaveGuard>,
     ) -> Result<Task, TaskError> {
         let existing = find_task(transaction, id)?;
+        let agent_limit = if let Some(guard) = guard {
+            let limit = guard
+                .access
+                .authorize(transaction, existing.as_ref(), id, false)?;
+            agent::check_modes(&limit, &input.runtime_mode, &input.interaction_mode, id)?;
+            if let Some(previous) = &guard.previous {
+                if existing.as_ref() != Some(previous) {
+                    return Err(TaskError::new(
+                        "The scheduled task changed. Read it and retry.",
+                        Some(id),
+                    ));
+                }
+            } else if let Some(existing) = &existing {
+                // A scoped create retry must not undo changes made since the first call.
+                return Ok(existing.clone());
+            }
+            Some(limit)
+        } else {
+            None
+        };
         let thread_mode = resolve_thread_mode(input, existing.as_ref());
         let kept_thread_id = input.thread_id.clone().or_else(|| {
             if input.unbind_thread {
@@ -727,6 +779,9 @@ impl ScheduledTasks {
         if let Some(thread) = &thread_id
             && Some(thread) != existing.as_ref().and_then(|task| task.thread_id.as_ref())
         {
+            if let Some(limit) = &agent_limit {
+                agent::check_bound_modes(transaction, limit, thread, id)?;
+            }
             let shell = thread_shell(transaction, thread)
                 .map_err(store("Could not read the destination thread.", Some(id)))?;
             match shell {
@@ -903,17 +958,19 @@ impl ScheduledTasks {
         let this = self.clone();
         blocking(move || {
             this.db
-                .write(|transaction| {
-                    transaction.execute(
-                        "DELETE FROM scheduled_task_webhook_deliveries WHERE task_id = ?1",
-                        [&id],
-                    )?;
-                    transaction.execute("DELETE FROM scheduled_tasks WHERE task_id = ?1", [&id])
-                })
+                .write(|transaction| Self::delete_in(transaction, &id))
                 .map_err(store("Could not delete schedule task.", Some(&id)))?;
             Ok(json!({ "id": id }))
         })
         .await
+    }
+
+    fn delete_in(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result<usize> {
+        transaction.execute(
+            "DELETE FROM scheduled_task_webhook_deliveries WHERE task_id = ?1",
+            [id],
+        )?;
+        transaction.execute("DELETE FROM scheduled_tasks WHERE task_id = ?1", [id])
     }
 
     /// `runNow`: a manual run, answered once its message is accepted or refused.
@@ -937,6 +994,14 @@ impl ScheduledTasks {
 
     /// `runNow` with the thread its message went to, for the agent tool.
     pub async fn run_now_task(self: &Arc<Self>, id: &str) -> Result<Ran, TaskError> {
+        self.run_now_with_access(id, None).await
+    }
+
+    async fn run_now_with_access(
+        self: &Arc<Self>,
+        id: &str,
+        access: Option<Access>,
+    ) -> Result<Ran, TaskError> {
         let this = self.clone();
         let owned = id.to_owned();
         let task = tokio::task::spawn_blocking(move || this.load_task(&owned))
@@ -948,7 +1013,11 @@ impl ScheduledTasks {
                 Some(id),
             ));
         }
-        self.run_task(task, Trigger::Manual).await
+        // Keep the reservation until the launch is recorded even if the client disconnects.
+        let tasks = self.clone();
+        tokio::spawn(async move { tasks.run_task(task, Trigger::Manual, access.as_ref()).await })
+            .await
+            .map_err(|_| TaskError::new("Could not run the scheduled task.", Some(id)))?
     }
 
     /// `loadTask`.
@@ -1076,7 +1145,9 @@ impl ScheduledTasks {
                     .await
                     .unwrap_or_else(|error| Err(TaskError::new(error.to_string(), None)))
                 } else {
-                    self.run_task(task, Trigger::Scheduled).await.map(|_| ())
+                    self.run_task(task, Trigger::Scheduled, None)
+                        .await
+                        .map(|_| ())
                 };
             if let Err(error) = outcome {
                 tracing::warn!(error = error.message, "a scheduled task run failed");
@@ -1183,41 +1254,28 @@ impl ScheduledTasks {
     }
 
     /// `runTask`: reserves the task, sends its prompt, and records the run.
-    async fn run_task(self: &Arc<Self>, task: Task, trigger: Trigger) -> Result<Ran, TaskError> {
+    async fn run_task(
+        self: &Arc<Self>,
+        task: Task,
+        trigger: Trigger,
+        access: Option<&Access>,
+    ) -> Result<Ran, TaskError> {
         let started = now();
-        {
-            let mut active = self
-                .active
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            if !active.insert(task.id.clone()) {
-                return if trigger == Trigger::Scheduled {
-                    Ok(Ran {
-                        task,
-                        thread_id: None,
-                    })
-                } else {
-                    Err(TaskError::new(
-                        "Schedule task is already running.",
-                        Some(&task.id),
-                    ))
-                };
-            }
-        }
-        // Released however the run ends, an abort included.
-        struct Reserved<'a>(&'a ScheduledTasks, String);
-        impl Drop for Reserved<'_> {
-            fn drop(&mut self) {
-                self.0
-                    .active
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .remove(&self.1);
-            }
-        }
-        let _reserved = Reserved(self, task.id.clone());
+        let Some(_reserved) = RunReservation::take(&self.active, &task.id) else {
+            return if trigger == Trigger::Scheduled {
+                Ok(Ran {
+                    task,
+                    thread_id: None,
+                })
+            } else {
+                Err(TaskError::new(
+                    "Schedule task is already running.",
+                    Some(&task.id),
+                ))
+            };
+        };
         let started_iso = iso(started.timestamp());
-        let ran = self.run_reserved(&task, trigger, &started).await;
+        let ran = self.run_reserved(&task, trigger, &started, access).await;
         if let Err(error) = &ran {
             let this = self.clone();
             let (task, started_iso, message) = (task.clone(), started_iso, error.message.clone());
@@ -1234,6 +1292,7 @@ impl ScheduledTasks {
         task: &Task,
         trigger: Trigger,
         started: &Zoned,
+        access: Option<&Access>,
     ) -> Result<Ran, TaskError> {
         let started_iso = iso(started.timestamp());
         // A stale snapshot is read again, so a deleted, paused or postponed task does not fire.
@@ -1290,26 +1349,15 @@ impl ScheduledTasks {
                 }
             }
         }
-        let marked = self
-            .db
-            .write(|transaction| {
-                let marked = transaction
-                    .prepare_cached(
-                        "UPDATE scheduled_tasks SET updated_at = ?2, last_run_at = ?2, \
-                         last_run_webhook_delivery_id = NULL, last_run_status = 'running', \
-                         last_run_error = NULL WHERE task_id = ?1 RETURNING task_id",
-                    )?
-                    .query_map(params![active.id, started_iso], |_| Ok(()))?
-                    .count();
-                Ok::<_, rusqlite::Error>(marked)
-            })
-            .map_err(store(
-                "Could not mark schedule task as running.",
-                Some(&active.id),
-            ))?;
-        if marked == 0 {
-            return Err(TaskError::new("Schedule task not found.", Some(&active.id)));
-        }
+        let this = self.clone();
+        let (candidate, marked_at, access) = (active.clone(), started_iso.clone(), access.cloned());
+        tokio::task::spawn_blocking(move || {
+            this.mark_running(&candidate, &marked_at, access.as_ref())
+        })
+        .await
+        .map_err(|_| {
+            TaskError::new("Could not mark schedule task as running.", Some(&active.id))
+        })??;
 
         let fire_key = format!(
             "{}:{}:{}",
@@ -1355,6 +1403,52 @@ impl ScheduledTasks {
             task: recorded,
             thread_id,
         })
+    }
+
+    fn mark_running(
+        &self,
+        active: &Task,
+        started_iso: &str,
+        access: Option<&Access>,
+    ) -> Result<(), TaskError> {
+        let marked = self
+            .db
+            .write(|transaction| {
+                if let Some(access) = access {
+                    let checked = (|| {
+                        let current = find_task(transaction, &active.id)?;
+                        access.authorize(transaction, current.as_ref(), &active.id, true)?;
+                        if current.as_ref() != Some(active) {
+                            return Err(TaskError::new(
+                                "The scheduled task changed. Read it and retry.",
+                                Some(&active.id),
+                            ));
+                        }
+                        Ok(())
+                    })();
+                    if let Err(error) = checked {
+                        return Ok(Err(error));
+                    }
+                }
+                let marked = transaction
+                    .prepare_cached(
+                        "UPDATE scheduled_tasks SET updated_at = ?2, last_run_at = ?2, \
+                         last_run_webhook_delivery_id = NULL, last_run_status = 'running', \
+                         last_run_error = NULL WHERE task_id = ?1 RETURNING task_id",
+                    )?
+                    .query_map(params![active.id, started_iso], |_| Ok(()))?
+                    .count();
+                Ok::<_, rusqlite::Error>(Ok(marked))
+            })
+            .map_err(store(
+                "Could not mark schedule task as running.",
+                Some(&active.id),
+            ))??;
+        if marked == 0 {
+            return Err(TaskError::new("Schedule task not found.", Some(&active.id)));
+        }
+
+        Ok(())
     }
 
     /// The run's record, in one transaction so an edit cannot land between reading the schedule
@@ -1438,8 +1532,8 @@ impl ScheduledTasks {
             transaction.execute(
                 "UPDATE scheduled_tasks SET last_run_status = 'failed', last_run_error = ?2, \
                  next_run_at = ?3, updated_at = ?4, run_count = run_count + 1 \
-                 WHERE task_id = ?1 AND last_run_status = 'running'",
-                params![task.id, message, next, iso(now.timestamp())],
+                 WHERE task_id = ?1 AND last_run_status = 'running' AND last_run_at = ?5",
+                params![task.id, message, next, iso(now.timestamp()), started_iso],
             )?;
             Ok::<_, rusqlite::Error>(())
         });
@@ -1965,6 +2059,18 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_duplicate_run_cannot_take_or_release_another_runs_slot() {
+        let active = Mutex::new(HashSet::new());
+        let first = RunReservation::take(&active, "first").unwrap();
+        let second = RunReservation::take(&active, "second").unwrap();
+        assert!(RunReservation::take(&active, "first").is_none());
+        drop(second);
+        assert!(RunReservation::take(&active, "first").is_none());
+        drop(first);
+        assert!(RunReservation::take(&active, "first").is_some());
+    }
 
     fn task_input(fields: Value) -> Value {
         let mut input = json!({

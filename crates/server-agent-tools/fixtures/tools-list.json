@@ -5667,5 +5667,573 @@
       "idempotentHint": false,
       "openWorldHint": false
     }
+  },
+  {
+    "name": "schedule_task",
+    "title": "Schedule a task",
+    "description": "Create scheduled work from prompt and schedule. Pass scheduledTaskId to update only the given fields. Set enabled to false to pause. Report the next run time.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "environmentId": {
+          "type": "string",
+          "description": "Environment ID. Omit for this environment."
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Defaults to your thread's project. Required for creation outside a thread."
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120000
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "interval"
+                },
+                "everyMs": {
+                  "type": "integer",
+                  "minimum": 60000
+                }
+              },
+              "required": [
+                "type",
+                "everyMs"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "fixed_time"
+                },
+                "timeOfDay": {
+                  "type": "string"
+                },
+                "weekdays": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 6
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "timeOfDay"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "once"
+                },
+                "runAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "runAt"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "string",
+              "description": "JSON-text schedule. Prefer the object form."
+            }
+          ],
+          "description": "Interval, fixed time in the server's time zone, or one future occurrence."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Defaults to true for new tasks."
+        },
+        "bindToCurrentThread": {
+          "type": "boolean",
+          "description": "Post here or start a new thread. Defaults to binding in the caller's project. Updates keep the binding if omitted."
+        },
+        "freshSession": {
+          "type": "boolean",
+          "description": "Keep one thread for the task and start a fresh session each run."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Reuse this key when retrying creation."
+        },
+        "scheduledTaskId": {
+          "type": "string"
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "scheduledTaskId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "boundThreadId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "freshSession": {
+          "type": "boolean"
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "interval"
+                },
+                "everyMs": {
+                  "type": "integer",
+                  "minimum": 60000
+                }
+              },
+              "required": [
+                "type",
+                "everyMs"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "fixed_time"
+                },
+                "timeOfDay": {
+                  "type": "string"
+                },
+                "weekdays": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 6
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "timeOfDay"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "once"
+                },
+                "runAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "runAt"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "webhook"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            }
+          ]
+        },
+        "nextRunAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastRunStatus": {
+          "enum": [
+            "never",
+            "running",
+            "succeeded",
+            "failed"
+          ]
+        },
+        "webhookSignature": {
+          "enum": [
+            "none",
+            "set"
+          ]
+        }
+      },
+      "required": [
+        "scheduledTaskId",
+        "title",
+        "prompt",
+        "enabled",
+        "projectId",
+        "boundThreadId",
+        "freshSession",
+        "schedule",
+        "nextRunAt",
+        "lastRunStatus"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "list_scheduled_tasks",
+    "title": "List scheduled tasks",
+    "description": "List scheduled tasks. Omit projectId for this thread's project, or for all projects outside a thread. Use scheduledTaskId to filter to one task.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "environmentId": {
+          "type": "string",
+          "description": "Environment ID. Omit for this environment."
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "type": "string"
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "scheduledTaskId": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "projectId": {
+                "type": "string"
+              },
+              "boundThreadId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "freshSession": {
+                "type": "boolean"
+              },
+              "schedule": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "interval"
+                      },
+                      "everyMs": {
+                        "type": "integer",
+                        "minimum": 60000
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "everyMs"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "fixed_time"
+                      },
+                      "timeOfDay": {
+                        "type": "string"
+                      },
+                      "weekdays": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 6
+                        }
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "timeOfDay"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "once"
+                      },
+                      "runAt": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "runAt"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "webhook"
+                      }
+                    },
+                    "required": [
+                      "type"
+                    ]
+                  }
+                ]
+              },
+              "nextRunAt": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "lastRunStatus": {
+                "enum": [
+                  "never",
+                  "running",
+                  "succeeded",
+                  "failed"
+                ]
+              },
+              "webhookSignature": {
+                "enum": [
+                  "none",
+                  "set"
+                ]
+              }
+            },
+            "required": [
+              "scheduledTaskId",
+              "title",
+              "prompt",
+              "enabled",
+              "projectId",
+              "boundThreadId",
+              "freshSession",
+              "schedule",
+              "nextRunAt",
+              "lastRunStatus"
+            ]
+          }
+        }
+      },
+      "required": [
+        "tasks"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "delete_scheduled_task",
+    "title": "Delete a scheduled task",
+    "description": "Delete one scheduled task by scheduledTaskId. To pause instead, call schedule_task with enabled set to false.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "environmentId": {
+          "type": "string",
+          "description": "Environment ID. Omit for this environment."
+        },
+        "scheduledTaskId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scheduledTaskId"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "scheduledTaskId": {
+          "type": "string"
+        },
+        "deleted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "scheduledTaskId",
+        "deleted"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "run_scheduled_task_now",
+    "title": "Run a scheduled task now",
+    "description": "Run one scheduled task now. Needs a full-access/default caller. Returns its thread, or null if it could not start.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "environmentId": {
+          "type": "string",
+          "description": "Environment ID. Omit for this environment."
+        },
+        "taskId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "taskId"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "link": {
+          "type": "string"
+        },
+        "lastRunStatus": {
+          "enum": [
+            "never",
+            "running",
+            "succeeded",
+            "failed"
+          ]
+        },
+        "lastRunError": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "nextRunAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "taskId",
+        "threadId",
+        "lastRunStatus",
+        "lastRunError",
+        "runCount",
+        "nextRunAt"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
   }
 ]

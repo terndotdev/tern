@@ -76,6 +76,7 @@ impl Fixture {
             source_control: &self.own.source_control,
             devices: &self.own.devices,
             mac_app: &self.own.mac_app,
+            scheduled_tasks: &self.own.scheduled_tasks,
             exposure: &self.exposure,
             exposure_mode: Some(Mode::Proxy),
         };

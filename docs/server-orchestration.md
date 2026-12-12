@@ -597,7 +597,7 @@ Checked on 2026-12-03 against upstream `9677111` by running upstream's `pruneEve
 - **Message intake for tasks.** A task's prompt is sent as whoever made the task, waits in the queue as a user's message does and starts on its own; Stop can reach it. A hold on the queue lets the task's and agents' messages go once the thread's newest run completes, unless Stop reached that run (`releaseUnattendedHolds`). A launch's prompt carries the launch's model, so only a bound run's prompt follows the thread's selection. Promoting a task's queued prompt to steer stays refused.
 - **Decision: the sender note names no product.** Upstream puts a line before a task's prompt that tells the model who sent it, naming its app. tern's line says the same without a name: `[Scheduled task "<id>" sent this prompt, not the user typing in this chat.]`, left out when the prompt starts with a slash command or a skill.
 - **Decision: webhook tasks are listed, never saved or run.** Their route, relay and deliveries are not ported, so a save or an enable of a webhook task is refused with a `ScheduledTaskError` that says so; rows T3 Code made are listed as they are. `scheduledTasks.rotateWebhookToken`, `.listWebhookDeliveries` and `.getWebhookDelivery` stay not ported ([inventory](server-inventory.md)).
-- **Left out.** Managed policies, which own mode has none of. The scheduled task tools of `/mcp` (`schedule_task`, `list_scheduled_tasks`, `delete_scheduled_task` in the orchestrator's toolkit, `run_scheduled_task_now` in the thread toolkit) are not served, as [Agent tools in own mode](#agent-tools-in-own-mode) says; the Rust side they would ask (`ScheduledTasks::list`, `upsert`, `delete`, `run_now`) is in place for PR 16.
+- **Agent tools.** The native `/mcp` scheduled task tools use the same scheduler as the settings page. See [Scheduled task tools](#scheduled-task-tools-on-mcp) for their access rules. Own mode leaves out managed policies and webhook triggers.
 
 The harness (`crates/server/tests/own_scheduled_tasks.rs`) seeds a scratch upstream with a project and a thread, writes three tasks into its stopped database (one due, one fixed-time task missed half an hour ago, one marked running), and starts upstream and own mode on copies, both with the dev Replay agent. The same script then saves, edits, switches and deletes tasks, runs one that launches a thread, one bound to the thread twice (the second queues behind the first) and one bound in a fresh session, and saves a one-time task a few seconds ahead, which the runner starts and removes once its turn completed. No clock is faked. On 2026-12-03 against upstream `9677111` every answer, table and the task list matched.
 
@@ -700,6 +700,12 @@ Step 18j moved `/mcp` to the server's existing Hyper listener. `tern-server-mcp`
 - MCP OAuth, the additional forge tools, preview automation and the other toolkits remain outside the served catalog.
 
 The `tools/list` catalog lives in `crates/server-agent-tools/fixtures`. The native `own_agent_tools` tests exercise the catalog, dispatch and caller restrictions with scratch data and fake agents.
+
+#### Scheduled task tools on `/mcp`
+
+`schedule_task` creates a task at the caller's modes or updates the supplied fields of an existing task. In its own project an agent defaults to binding the task to its thread. Unbound tasks ask for a worktree from the project's default branch. A fresh-session task keeps one thread and starts a fresh provider session each run. A creation retry with the same caller and `clientRequestId` returns the existing task without overwriting later edits.
+
+`list_scheduled_tasks` defaults to the calling thread's project, or all projects for an outside MCP client. It can filter by project and task ID, and never returns webhook URLs. Writes check the caller's credential and live run ownership. An update or deletion also checks the modes of the saved task and its bound thread at the write. `run_scheduled_task_now` requires full-access/default and returns the started thread and the scheduler's recorded status.
 
 #### The thread tools on `/mcp`
 
