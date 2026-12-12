@@ -1,6 +1,7 @@
 """Check the native containers without Apple or Windows tooling."""
 
 import importlib.util
+import json
 from pathlib import Path
 import shutil
 import struct
@@ -44,13 +45,58 @@ class NativeIcons(unittest.TestCase):
             width, height, colors, reserved, planes, depth, length, offset = entry
             self.assertEqual((width or 256, height or 256), (size, size))
             self.assertEqual((colors, reserved, planes, depth), (0, 0, 1, 32))
-            png = (directory / "light" / f"{size}.png").read_bytes()
+            png = (directory / "dark" / f"{size}.png").read_bytes()
             self.assertEqual((length, offset), (len(png), next_payload))
             self.assertEqual(ico[offset:offset + length], png)
             next_payload += length
         self.assertEqual(next_payload, len(ico))
 
-    def test_both_variants_render_but_native_files_use_light(self):
+    def assert_icon_composer(self, directory):
+        document = directory / "tern.icon"
+        icon = json.loads((document / "icon.json").read_text())
+        background = icon["fill-specializations"]
+        layer = icon["groups"][0]["layers"][0]
+        # Light by default and dark in Dark Mode, for the background and the
+        # mark. The tinted style takes the light mark, so it stays visible.
+        self.assertEqual(
+            [entry.get("appearance") for entry in background + layer["fill-specializations"]],
+            [None, "dark", None, "dark", "tinted"],
+        )
+        self.assertEqual(layer["fill-specializations"][2], layer["fill-specializations"][1] | {"appearance": "tinted"})
+        self.assertEqual(background[0]["value"]["solid"], "srgb:0.96078,0.96078,0.95686,1.00000")
+        self.assertEqual(background[1]["value"]["solid"], "srgb:0.04314,0.04314,0.04706,1.00000")
+        self.assertEqual(layer["fill-specializations"][0]["value"]["solid"], "srgb:0.06275,0.06275,0.06667,1.00000")
+        self.assertEqual(layer["fill-specializations"][1]["value"]["solid"], "srgb:0.98039,0.98039,0.98039,1.00000")
+        # The 928-point source background fills the 1024-point canvas.
+        self.assertEqual(layer["position"]["scale"], 1.10345)
+        mark = (document / "Assets" / layer["image-name"]).read_text()
+        source = (icons.SOURCES / "tern-light.svg").read_text()
+        paths = [line.strip() for line in source.splitlines() if line.strip().startswith("<path")]
+        self.assertEqual(len(paths), 3)
+        for path in paths:
+            self.assertIn(path, mark)
+        self.assertNotIn("<rect", mark)
+
+    def test_icon_composer_alone_needs_no_renderer(self):
+        def render(source, size):
+            raise AssertionError("tern.icon must not need rsvg-convert")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(icons, "render_png", render):
+            directory = Path(tmp)
+            icons.write_icon_composer(directory)
+            self.assert_icon_composer(directory)
+            self.assertEqual(sorted(path.name for path in directory.iterdir()), ["tern.icon"])
+
+    def test_icon_composer_refuses_different_marks(self):
+        light = icons.read_mark("light")
+        moved = (light[0], light[1], light[2], light[3][:2])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            icons, "read_mark", lambda theme: light if theme == "light" else moved
+        ):
+            with self.assertRaisesRegex(ValueError, "same mark"):
+                icons.write_icon_composer(Path(tmp))
+
+    def test_both_variants_render_with_light_icns_and_dark_ico(self):
         def render(source, size):
             return f"{source.name} {size}".encode()
 
@@ -63,6 +109,7 @@ class NativeIcons(unittest.TestCase):
                     self.assertEqual(png.read_bytes(), f"tern-{theme}.svg {size}".encode())
             self.assert_icns(directory)
             self.assert_ico(directory)
+            self.assert_icon_composer(directory)
 
     @unittest.skipUnless(shutil.which("rsvg-convert"), "requires librsvg's rsvg-convert")
     def test_render_is_repeatable(self):
