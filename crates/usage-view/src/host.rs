@@ -13,6 +13,8 @@ use tern_protocol::usage::UsageAccessRequest;
 pub struct Host {
     /// The active server's backend while connected.
     pub backend: fn(&App) -> Option<Backend>,
+    /// The active server's display name for the header.
+    pub server_label: fn(&App) -> Option<String>,
     /// A provider driver's mark at a size, as the providers' views draw it.
     pub mark: fn(Option<&str>, f32, &App) -> AnyElement,
     /// The agents' usage limits, as Settings used to show them, leaving out
@@ -39,6 +41,10 @@ fn host(cx: &App) -> Option<Host> {
 
 pub(crate) fn backend(cx: &App) -> Option<Backend> {
     (host(cx)?.backend)(cx)
+}
+
+pub(crate) fn server_label(cx: &App) -> Option<String> {
+    (host(cx)?.server_label)(cx)
 }
 
 pub(crate) fn mark(driver: &str, size: f32, cx: &App) -> AnyElement {

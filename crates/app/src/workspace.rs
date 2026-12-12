@@ -1814,7 +1814,7 @@ impl Render for Workspace {
             .children(
                 self.usage
                     .as_ref()
-                    .map(|page| tern_usage_view::page::overlay(page, cx)),
+                    .map(|page| tern_usage_view::page::overlay(page, window, cx)),
             )
             .children(crate::perf::frame_probe())
     }
