@@ -2,6 +2,7 @@
 //! composer that shows it, as upstream's branch toolbar does.
 
 use tern_git::branches::{self, BranchLabel, Choice, Pick, Refs, Workspace as Place};
+use tern_protocol::server::ThreadEnvMode;
 use tern_protocol::vcs::{ListRefsResult, VcsRef};
 
 use super::*;
@@ -10,6 +11,7 @@ use tern_git_view::text::t;
 /// The new thread's workspace and branch, and the branches to pick from.
 pub(super) struct DraftGit {
     pub(super) choice: Choice,
+    workspace_overridden: bool,
     /// The folder last listed, with its branches.
     refs: Option<(String, Refs)>,
     /// The folder whose branches were asked for last.
@@ -38,6 +40,7 @@ impl DraftGit {
             });
         Self {
             choice: Choice::default(),
+            workspace_overridden: false,
             refs: None,
             asked: None,
             checking_out: None,
@@ -51,6 +54,7 @@ impl DraftGit {
     /// Forgets the choice and the branches, for another new thread.
     pub(super) fn reset(&mut self) {
         self.choice = Choice::default();
+        self.workspace_overridden = false;
         self.refs = None;
         self.asked = None;
         self.checking_out = None;
@@ -89,6 +93,23 @@ impl Workspace {
             .map(|project| project.workspace_root.clone())
     }
 
+    pub(super) fn apply_draft_workspace_default(&mut self) {
+        if self.draft.is_none() || self.git.workspace_overridden {
+            return;
+        }
+        let mode = self
+            .server_config()
+            .filter(|config| config.supports_new_thread_defaults())
+            .and_then(|config| config.settings.new_thread_defaults.default_thread_env_mode);
+        self.git.choice.workspace = if mode == Some(ThreadEnvMode::Worktree)
+            && self.git.refs().is_none_or(|refs| refs.is_repo)
+        {
+            Place::NewWorktree
+        } else {
+            Place::Local
+        };
+    }
+
     /// Whether the new thread on screen can choose its workspace and branch:
     /// its project is in a repository.
     pub(super) fn draft_offers_git(&self) -> bool {
@@ -115,12 +136,17 @@ impl Workspace {
         if self.git.asked.as_ref() != Some(&cwd) {
             return;
         }
-        let refs = result.map_or_else(|_| Refs::default(), Refs::from);
-        self.git.refs = Some((cwd, refs));
+        self.git.refs = match result {
+            Ok(refs) => Some((cwd, Refs::from(refs))),
+            Err(_) if self.git.choice.workspace == Place::NewWorktree => None,
+            Err(_) => Some((cwd, Refs::default())),
+        };
+        self.apply_draft_workspace_default();
     }
 
     /// Sets where the new thread works, which lists that folder's branches.
     pub(super) fn set_draft_workspace(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        self.git.workspace_overridden = true;
         let moved = choice.workspace != self.git.choice.workspace;
         self.git.choice = choice;
         if moved {
@@ -203,6 +229,7 @@ impl Workspace {
             } => {
                 if let Some(backend) = self.backend() {
                     backend.switch_ref(cwd, ref_name);
+                    self.git.workspace_overridden = true;
                     self.git.checking_out = Some((workspace, local_name));
                 }
             }
@@ -223,6 +250,7 @@ impl Workspace {
         let cwd = branches::checkout_folder(&self.git.choice, &root).to_owned();
         if let Some(backend) = self.backend() {
             backend.create_ref(cwd, name.clone());
+            self.git.workspace_overridden = true;
             self.git.checking_out = Some((self.git.choice.workspace.clone(), name));
         }
         cx.notify();

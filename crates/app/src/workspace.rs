@@ -729,10 +729,14 @@ impl Workspace {
 
     /// The active server's providers, or none before its config arrives.
     fn providers(&self) -> &[tern_protocol::server::ServerProvider] {
+        self.server_config()
+            .map_or(&[], |config| config.providers.as_slice())
+    }
+
+    fn server_config(&self) -> Option<&ServerConfig> {
         self.servers
             .active()
             .and_then(|server| server.config.as_ref())
-            .map_or(&[], |config| config.providers.as_slice())
     }
 
     /// The backend of the active server, or `None` when there is none.
@@ -1031,6 +1035,7 @@ impl Workspace {
             }
         }
         self.show_providers(cx);
+        self.apply_draft_workspace_default();
         self.sync_rewind(cx);
         // `/side` asks the server to fork a side chat, which not every
         // server can.
@@ -1838,6 +1843,19 @@ pub(crate) fn source_control_backend(cx: &App) -> Option<(ServerKey, Backend)> {
     Some((
         workspace.servers.active_key()?.clone(),
         workspace.backend()?.clone(),
+    ))
+}
+
+/// The connected server and the model catalog already used by its composer.
+pub(crate) fn new_thread_settings(cx: &App) -> Option<(ServerKey, &ServerConfig, &[ModelChoice])> {
+    let workspace = cx.try_global::<Links>()?.0.upgrade()?.read(cx);
+    if workspace.status() != Some(&ConnectionStatus::Connected) {
+        return None;
+    }
+    Some((
+        workspace.servers.active_key()?.clone(),
+        workspace.server_config()?,
+        &workspace.models,
     ))
 }
 

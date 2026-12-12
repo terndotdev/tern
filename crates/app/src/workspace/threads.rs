@@ -207,6 +207,7 @@ impl Workspace {
         self.sync_panel_terminals();
         self.draft_overrides = new_thread::Overrides::default();
         self.git.reset();
+        self.apply_draft_workspace_default();
         self.list_draft_refs();
         self.sync_project_search(cx);
         self.sync_files_tab(cx);
@@ -244,16 +245,24 @@ impl Workspace {
         };
         // The issue on the work board this thread was started from, if any.
         let issue = self.issue_draft.clone();
-        let overrides = self.draft_overrides_for(&project);
-        match new_thread::launch(
-            self.shell(),
-            project,
-            &overrides,
-            self.providers(),
-            workspace,
-            text,
-            has_images,
-        ) {
+        let settings = self.draft_settings(&project, &self.draft_overrides);
+        if let Some((model, runtime, _)) = &settings
+            && !new_thread::permits_launch(model, runtime, self.providers())
+        {
+            self.thread_view.update(cx, |view, cx| {
+                view.send_failed(
+                    &message,
+                    crate::settings_page::new_thread_defaults::text(cx)
+                        .unsupported_launch_permissions
+                        .into(),
+                    cx,
+                )
+            });
+            return;
+        }
+        match settings
+            .and_then(|settings| new_thread::launch(project, settings, workspace, text, has_images))
+        {
             Some(mut launch) => {
                 if let Some(started) = issue {
                     prefs::note_started_thread(thread.clone(), started, cx);

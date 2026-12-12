@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::mcp::McpServerConfig;
+use crate::shell::ModelSelection;
 use crate::source_control::{SourceControlHosts, WriterModel, WritingStyle};
 use crate::usage_limits::{self, UsageLimits};
 
@@ -68,6 +69,14 @@ pub struct ServerConfig {
     pub reveal_in_file_manager: bool,
 }
 
+impl ServerConfig {
+    pub fn supports_new_thread_defaults(&self) -> bool {
+        self.environment
+            .as_ref()
+            .is_some_and(|environment| environment.capabilities.new_thread_defaults)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvironmentDescriptor {
@@ -90,6 +99,10 @@ pub struct EnvironmentCapabilities {
     /// without them forks an ordinary thread, or refuses the fork.
     #[serde(default)]
     pub side_chats: bool,
+    /// Whether all global new-thread settings are writable, including an
+    /// automatic workspace, which is omitted from the settings response.
+    #[serde(default)]
+    pub new_thread_defaults: bool,
 }
 
 /// The server's settings. Only the ones tern shows are here.
@@ -135,6 +148,36 @@ pub struct ServerSettings {
     /// The MCP servers added to every agent session, by name.
     #[serde(default, deserialize_with = "crate::mcp::mcp_servers")]
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
+    #[serde(flatten)]
+    pub new_thread_defaults: NewThreadDefaults,
+}
+
+/// A server's defaults for ordinary new threads. A missing model key and
+/// a null model have different meanings: unavailable and Automatic.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewThreadDefaults {
+    #[serde(default, deserialize_with = "present")]
+    pub default_model_selection: Option<Option<ModelSelection>>,
+    #[serde(default, deserialize_with = "present")]
+    pub fallback_model_selection: Option<Option<ModelSelection>>,
+    pub default_runtime_mode: Option<String>,
+    pub default_thread_env_mode: Option<ThreadEnvMode>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    value: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(value).map(Some)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadEnvMode {
+    Local,
+    Worktree,
+    #[serde(other)]
+    Unknown,
 }
 
 /// A starred model.
@@ -237,6 +280,17 @@ pub struct SettingsPatch {
     /// Each entry replaces one MCP server whole, and `None` removes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<BTreeMap<String, Option<McpServerConfig>>>,
+    /// `Some(None)` clears the saved selection and returns to Automatic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_model_selection: Option<Option<ModelSelection>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_model_selection: Option<Option<ModelSelection>>,
+    /// `Some(None)` restores the permission mode inherited from a recent thread.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_runtime_mode: Option<Option<String>>,
+    /// `Some(None)` clears the workspace choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_thread_env_mode: Option<Option<ThreadEnvMode>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -475,4 +529,44 @@ pub struct OptionChoice {
     pub description: Option<String>,
     #[serde(default)]
     pub is_default: Option<bool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn missing_settings_and_automatic_are_distinct() {
+        let old: ServerSettings = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(old.new_thread_defaults, NewThreadDefaults::default());
+        let current: ServerSettings = serde_json::from_value(json!({
+            "defaultModelSelection": null,
+            "fallbackModelSelection": {"instanceId": "codex", "model": "gpt"},
+        }))
+        .unwrap();
+        assert_eq!(
+            current.new_thread_defaults.default_model_selection,
+            Some(None)
+        );
+        assert!(matches!(
+            current.new_thread_defaults.fallback_model_selection,
+            Some(Some(_))
+        ));
+    }
+
+    #[test]
+    fn a_reset_sends_null_for_only_the_given_setting() {
+        let patch = SettingsPatch {
+            default_model_selection: Some(None),
+            default_runtime_mode: Some(None),
+            default_thread_env_mode: Some(None),
+            ..SettingsPatch::default()
+        };
+        assert_eq!(
+            serde_json::to_value(UpdateSettingsInput::patch(patch)).unwrap(),
+            json!({"patch": {"defaultModelSelection": null, "defaultRuntimeMode": null, "defaultThreadEnvMode": null}})
+        );
+    }
 }

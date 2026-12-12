@@ -168,8 +168,10 @@ impl Workspace {
                     // Hidden models and the user's order are settings.
                     self.apply_providers(cx);
                     self.show_settings(settings, cx);
+                    self.apply_draft_workspace_default();
                     // A provider's usage access is a setting.
                     self.refresh_usage(cx);
+                    cx.notify();
                 }
                 return;
             }

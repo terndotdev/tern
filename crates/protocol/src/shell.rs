@@ -358,7 +358,7 @@ pub enum TitleRegenerationStatus {
 /// A provider instance and a model, with the provider's options for it.
 /// tern passes it on without reading inside, so it is kept as the server
 /// sent it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ModelSelection(pub Value);
 

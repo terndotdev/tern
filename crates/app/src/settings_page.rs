@@ -8,6 +8,7 @@
 
 mod github_star;
 mod mcp_servers;
+pub(crate) mod new_thread_defaults;
 mod search;
 mod shortcuts;
 mod source_control;
@@ -61,6 +62,7 @@ enum Section {
     Devices,
     Integrations,
     SourceControl,
+    NewThreads,
     LocalServer,
     ScheduledTasks,
     Providers,
@@ -103,6 +105,7 @@ enum Item {
     GitCli,
     DockerCli,
     SourceControl,
+    NewThreads,
     NodePath,
     /// The scheduled tasks, which the section draws itself.
     ScheduledTasks,
@@ -120,7 +123,7 @@ enum Item {
 }
 
 impl Section {
-    const ALL: [Section; 15] = [
+    const ALL: [Section; 16] = [
         Section::Appearance,
         Section::Chat,
         Section::Sidebar,
@@ -129,6 +132,7 @@ impl Section {
         Section::Devices,
         Section::Integrations,
         Section::SourceControl,
+        Section::NewThreads,
         Section::LocalServer,
         Section::ScheduledTasks,
         Section::Providers,
@@ -149,6 +153,7 @@ impl Section {
             Section::Devices => devices_text(cx).section_devices,
             Section::Integrations => t.section_integrations,
             Section::SourceControl => source_control::text(cx).title,
+            Section::NewThreads => new_thread_defaults::text(cx).title,
             Section::LocalServer => t.section_local_server,
             Section::ScheduledTasks => scheduled_text(cx).section,
             Section::Providers => providers_text(cx).providers.section,
@@ -170,6 +175,7 @@ impl Section {
             Section::Devices => Lucide::Smartphone,
             Section::Integrations => Lucide::Container,
             Section::SourceControl => Lucide::GitBranch,
+            Section::NewThreads => Lucide::SquarePen,
             Section::LocalServer => Lucide::Server,
             Section::ScheduledTasks => Lucide::CalendarClock,
             Section::Providers => Lucide::Bot,
@@ -191,6 +197,7 @@ impl Section {
             Section::Devices => devices_text(cx).section_devices_help,
             Section::Integrations => t.section_integrations_help,
             Section::SourceControl => source_control::text(cx).help,
+            Section::NewThreads => new_thread_defaults::text(cx).help,
             Section::LocalServer => t.section_local_server_help,
             Section::ScheduledTasks => scheduled_text(cx).section_help,
             Section::Providers => providers_text(cx).providers.section_help,
@@ -228,6 +235,7 @@ impl Section {
             Section::Devices => vec![Item::DeviceFrame, Item::AutoFloat, Item::Xcode],
             Section::Integrations => vec![Item::GitCli, Item::DockerCli],
             Section::SourceControl => vec![Item::SourceControl],
+            Section::NewThreads => vec![Item::NewThreads],
             Section::LocalServer => vec![Item::NodePath],
             Section::ScheduledTasks => vec![Item::ScheduledTasks],
             Section::Providers => vec![
@@ -278,6 +286,7 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
             t.group_server,
             &[
                 Section::LocalServer,
+                Section::NewThreads,
                 Section::SourceControl,
                 Section::ScheduledTasks,
                 Section::Providers,
@@ -448,6 +457,10 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             let t = source_control::text(cx);
             [t.title, t.help, t.keywords]
         }
+        Item::NewThreads => {
+            let t = new_thread_defaults::text(cx);
+            [t.title, t.help, t.keywords]
+        }
         Item::ScheduledTasks => [
             scheduled_text(cx).section,
             scheduled_text(cx).section_help,
@@ -578,6 +591,7 @@ pub struct SettingsPage {
     providers: Entity<ProvidersView>,
     mcp_servers: Entity<mcp_servers::McpServersView>,
     source_control: Entity<source_control::SourceControlView>,
+    new_threads: Entity<new_thread_defaults::NewThreadsView>,
     themes: Entity<themes::ThemesView>,
     /// Scrolls the shown section.
     scroll: ScrollHandle,
@@ -731,6 +745,7 @@ impl SettingsPage {
             providers,
             mcp_servers: cx.new(mcp_servers::McpServersView::new),
             source_control: cx.new(|cx| source_control::SourceControlView::new(window, cx)),
+            new_threads: cx.new(new_thread_defaults::NewThreadsView::new),
             themes: cx.new(themes::ThemesView::new),
             scroll,
             provider_detail_scroll: ScrollHandle::new(),
@@ -1609,6 +1624,7 @@ impl SettingsPage {
             | Item::Providers
             | Item::McpServers
             | Item::SourceControl
+            | Item::NewThreads
             | Item::AutoSwitchClaude
             | Item::ClaudeSwitchMode
             | Item::ClaudeReturnToHigher
@@ -1694,6 +1710,8 @@ impl Render for SettingsPage {
                     vec![self.scheduled.clone().into_any_element()]
                 } else if section == Section::SourceControl {
                     vec![self.source_control.clone().into_any_element()]
+                } else if section == Section::NewThreads {
+                    vec![self.new_threads.clone().into_any_element()]
                 } else if section == Section::Providers {
                     vec![self.providers.clone().into_any_element()]
                 } else if section == Section::McpServers {
