@@ -23,6 +23,7 @@ tern-protocol.workspace = true
 tern-ui.workspace = true
 
 [dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
 # The example shows the pages on fake pull requests and issues.
 tern-listings = { workspace = true, features = ["testing"] }
 

@@ -82,19 +82,20 @@ pub(crate) fn refresh(
         .into_any_element()
 }
 
-/// A page's empty state: an icon, a line, a hint and its buttons, centered
+/// A page's empty state: an icon, a line, a hint and its optional action, centered
 /// in the list. The hint may be a server's reason, so a command it names in
 /// backticks is drawn as code, as `empty_state` draws a hint otherwise.
 pub(crate) fn empty(
     icon: impl Into<Icon>,
     title: impl Into<SharedString>,
     hint: impl Into<SharedString>,
-    buttons: Vec<AnyElement>,
+    action: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
     let hint = hint.into();
     let state = look::empty_state(icon, title, None, cx).h_auto().child(
         div()
+            .debug_selector(|| "listing-empty-hint".into())
             .max_w(px(320.))
             .text_xs()
             .text_center()
@@ -107,13 +108,35 @@ pub(crate) fn empty(
         .items_center()
         .gap_3()
         .child(state)
-        .when(!buttons.is_empty(), |this| {
-            this.child(h_flex().gap_2().justify_center().children(buttons))
+        .when_some(action, |this, action| {
+            this.child(
+                h_flex()
+                    .debug_selector(|| "listing-empty-actions".into())
+                    .gap_2()
+                    .justify_center()
+                    .child(action),
+            )
         })
         .into_any_element()
 }
 
-/// A small outlined button for an empty state or a notice.
+/// The reason a list could not be read, with the next step in the hint.
+pub(crate) fn list_problem(
+    icon: impl Into<Icon>,
+    unread: &'static str,
+    problem: Option<&Problem>,
+    text: &'static Text,
+    cx: &App,
+) -> AnyElement {
+    let (title, hint) = match problem {
+        Some(Problem::Unsupported) => (text.unsupported, text.unsupported_hint.into()),
+        Some(Problem::Failed(detail)) => (unread, format!("{detail}\n{}", text.refresh_hint)),
+        Some(Problem::Offline) | None => (unread, text.offline.into()),
+    };
+    empty(icon, title, hint, None, cx)
+}
+
+/// A small outlined button for a list action.
 pub(crate) fn small_button(
     id: impl Into<ElementId>,
     label: &'static str,
@@ -128,29 +151,19 @@ pub(crate) fn small_button(
 }
 
 /// Why a read gave nothing, as the page says it.
-pub(crate) fn problem_line(
-    problem: &Problem,
-    text: &'static Text,
-) -> (String, Option<&'static str>) {
+pub(crate) fn problem_line(problem: &Problem, text: &'static Text) -> String {
     match problem {
-        Problem::Unsupported => (text.unsupported.to_owned(), Some(text.unsupported_hint)),
-        Problem::Offline => (text.offline.to_owned(), None),
-        Problem::Failed(detail) => (detail.clone(), None),
+        Problem::Unsupported => text.unsupported.to_owned(),
+        Problem::Offline => text.offline.to_owned(),
+        Problem::Failed(detail) => detail.clone(),
     }
 }
 
 /// A `warning` line over rows the page keeps from the last read.
-pub(crate) fn notice(
-    id: &'static str,
-    message: String,
-    text: &'static Text,
-    retry: impl Fn(&mut Window, &mut App) + 'static,
-    cx: &App,
-) -> AnyElement {
+pub(crate) fn notice(message: String, text: &'static Text, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    h_flex()
+    div()
         .w_full()
-        .gap_3()
         .px_3()
         .py_2()
         .rounded(theme.radius_lg)
@@ -158,13 +171,7 @@ pub(crate) fn notice(
         .border_color(theme.warning.opacity(0.3))
         .bg(theme.warning.opacity(0.08))
         .text_xs()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(look::with_code(&(text.showing_last)(&message), cx)),
-        )
-        .child(small_button(id, text.retry, retry))
+        .child(look::with_code(&(text.showing_last)(&message), cx))
         .into_any_element()
 }
 

@@ -126,6 +126,8 @@ impl IssuesPage {
     fn set_search(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.search
             .update(cx, |input, cx| input.set_value(text, window, cx));
+        // Programmatic changes to the input do not emit InputEvent::Change.
+        self.search_changed(cx);
     }
 
     fn read(&mut self, more: bool, cx: &mut Context<Self>) {
@@ -148,6 +150,7 @@ impl IssuesPage {
             return;
         }
         let Some(backend) = host::backend(cx) else {
+            self._read = None;
             self.reads.finish(id);
             self.problem = Some(Problem::Offline);
             cx.notify();
@@ -212,7 +215,7 @@ impl IssuesPage {
                 let detail = match answer {
                     Ok(Ok(detail)) => Detail::Loaded(Box::new(detail)),
                     Ok(Err(error)) => {
-                        let (line, _) = common::problem_line(&Problem::of(&error), t(cx));
+                        let line = common::problem_line(&Problem::of(&error), t(cx));
                         Detail::Failed(line)
                     }
                     Err(_) => Detail::Failed(t(cx).offline.to_owned()),
@@ -408,7 +411,7 @@ impl IssuesPage {
             common::refresh(
                 "issues-refresh",
                 text.refresh_issues,
-                self.reads.loading() && !self.reads.loading_more(),
+                self.reads.loading_first_page(),
                 move |_, cx| {
                     let _ = page.update(cx, |page, cx| page.read(false, cx));
                 },
@@ -454,7 +457,6 @@ impl IssuesPage {
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let text = t(cx);
-        let page = cx.weak_entity();
         let groups = self.issues.groups(&self.query);
         let shown: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
         let failures = read::failures(&self.errors);
@@ -480,15 +482,9 @@ impl IssuesPage {
             list = list.child(common::failures(&failures, cx));
         }
         if let Some(problem) = &self.problem {
-            let (line, _) = common::problem_line(problem, text);
-            let page = page.clone();
             list = list.child(common::notice(
-                "issues-retry",
-                line,
+                common::problem_line(problem, text),
                 text,
-                move |_, cx| {
-                    let _ = page.update(cx, |page, cx| page.read(false, cx));
-                },
                 cx,
             ));
         }
@@ -512,6 +508,7 @@ impl IssuesPage {
                     .child(text.loading_more)
                     .into_any_element()
             } else {
+                let page = cx.weak_entity();
                 common::small_button("issues-more", text.load_more_issues, move |_, cx| {
                     let _ = page.update(cx, |page, cx| page.read(true, cx));
                 })
@@ -521,37 +518,21 @@ impl IssuesPage {
         list.into_any_element()
     }
 
-    fn render_problem(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_problem(&self, cx: &App) -> AnyElement {
         let text = t(cx);
-        let page = cx.weak_entity();
-        let (title, hint) = match self.problem.clone().unwrap_or(Problem::Offline) {
-            Problem::Unsupported => (
-                text.unsupported.to_owned(),
-                text.unsupported_hint.to_owned(),
-            ),
-            Problem::Offline => (text.issues_unread.to_owned(), text.offline.to_owned()),
-            Problem::Failed(detail) => (text.issues_unread.to_owned(), detail),
-        };
-        common::empty(
+        common::list_problem(
             Icon::empty().path("icons/circle-dot.svg"),
-            title,
-            hint,
-            vec![common::small_button(
-                "issues-again",
-                text.check_again,
-                move |_, cx| {
-                    let _ = page.update(cx, |page, cx| page.read(false, cx));
-                },
-            )],
+            text.issues_unread,
+            self.problem.as_ref(),
+            text,
             cx,
         )
     }
 
     /// Nothing to show because projects could not be read: what each one
     /// needs, rather than saying there are no issues.
-    fn render_failed(&self, failures: &[read::Failure], cx: &mut Context<Self>) -> AnyElement {
+    fn render_failed(&self, failures: &[read::Failure], cx: &App) -> AnyElement {
         let text = t(cx);
-        let page = cx.weak_entity();
         v_flex()
             .w_full()
             .gap_3()
@@ -560,13 +541,7 @@ impl IssuesPage {
                 Icon::empty().path("icons/circle-dot.svg"),
                 text.issues_unread,
                 text.unread_projects_hint,
-                vec![common::small_button(
-                    "issues-again",
-                    text.check_again,
-                    move |_, cx| {
-                        let _ = page.update(cx, |page, cx| page.read(false, cx));
-                    },
-                )],
+                None,
                 cx,
             ))
             .into_any_element()
@@ -576,18 +551,12 @@ impl IssuesPage {
         let text = t(cx);
         let icon = Icon::empty().path("icons/circle-dot.svg");
         let page = cx.weak_entity();
-        let again = {
-            let page = page.clone();
-            common::small_button("issues-again", text.check_again, move |_, cx| {
-                let _ = page.update(cx, |page, cx| page.read(false, cx));
-            })
-        };
         if !host::fake(cx) && host::projects(cx).is_empty() {
             return common::empty(
                 icon,
                 text.no_projects,
                 text.no_projects_issues_hint,
-                vec![],
+                None,
                 cx,
             );
         }
@@ -602,7 +571,7 @@ impl IssuesPage {
                 icon,
                 (text.nothing_matches)(&shown),
                 text.issues_search_hint,
-                vec![clear, again],
+                Some(clear),
                 cx,
             );
         }
@@ -611,11 +580,11 @@ impl IssuesPage {
                 icon,
                 text.nothing_under_filters,
                 text.issues_widen_hint,
-                vec![again],
+                None,
                 cx,
             )
         } else {
-            common::empty(icon, text.no_issues, text.no_issues_hint, vec![again], cx)
+            common::empty(icon, text.no_issues, text.no_issues_hint, None, cx)
         }
     }
 

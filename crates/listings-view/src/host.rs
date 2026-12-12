@@ -17,7 +17,7 @@ pub struct ListProject {
 /// How the pages reach the active server and the threads.
 #[derive(Clone, Copy)]
 pub struct Host {
-    /// The active server's backend, if there is one.
+    /// The active server's backend while connected.
     pub backend: fn(&App) -> Option<Backend>,
     /// The active server's projects, in the sidebar's order.
     pub projects: fn(&App) -> Vec<ListProject>,
