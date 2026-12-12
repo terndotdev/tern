@@ -33,6 +33,15 @@ fn main() {
                         .child("The app shows each agent's usage limits here.")
                         .into_any_element()
                 },
+                limit_accounts: |_| Vec::new(),
+                use_reset: |instance, _, _, _| println!("use a reset credit on {instance}"),
+                reset_status: |_| None,
+                window_row: |window, label, _| {
+                    div()
+                        .child(format!("{label}: {}%", window.used_percent))
+                        .into_any_element()
+                },
+                email: |email| div().child(email.to_owned()).into_any_element(),
                 refresh_limits: |_| println!("refresh the limits"),
                 limits_refreshing: |_| false,
                 allow_access: |request, _, _| println!("allow {}'s usage", request.instance_id),

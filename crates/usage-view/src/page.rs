@@ -311,7 +311,7 @@ impl UsagePage {
 
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.metric == Metric::Limits {
-            return host::limits(self.picker.hidden(), cx);
+            return crate::limits::render(self.picker.hidden(), cx);
         }
         let text = t(cx);
         let has_tokens = self.overview.as_ref().is_some_and(|o| !o.is_empty());

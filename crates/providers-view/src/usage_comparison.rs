@@ -1,5 +1,6 @@
 //! The read-only comparison of saved Claude accounts and agent instances,
-//! under the Usage page's limits tab.
+//! under the Usage page's limits tab, its windows drawn as the thread panel
+//! draws them.
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -9,7 +10,7 @@ use tern_l10n::Locale;
 use tern_protocol::usage_limits::UsageWindow;
 use tern_providers::provider_settings::Service;
 use tern_providers::usage_comparison::{Availability, Reading, Source};
-use tern_providers::usage_limits::{self, Status};
+use tern_providers::usage_limits;
 use tern_ui::look;
 
 use crate::text::{UsageComparison, t};
@@ -27,38 +28,45 @@ pub fn render(sources: &[Source], cx: &App) -> AnyElement {
                 .filter(|source| source.service == service)
                 .peekable();
             cards.peek()?;
+            // The names the page's agent picker and pools use.
             let label = match service {
                 Service::Claude => "Claude Code",
                 Service::Codex => "Codex",
-                Service::Google => "Google",
+                Service::Google => "Antigravity",
             };
             Some(
                 v_flex()
-                    .gap_2()
+                    .gap_3()
                     .child(
                         h_flex()
                             .gap_2()
                             .text_sm()
-                            .font_semibold()
-                            .child(usage::provider_icon(Some(service.driver()), 15., cx))
+                            .font_medium()
+                            .text_color(cx.theme().foreground)
+                            .child(usage::provider_icon(Some(service.driver()), 16., cx))
                             .child(label),
                     )
                     .child(
                         h_flex()
                             .items_stretch()
                             .flex_wrap()
-                            .gap_2()
+                            .gap_3()
                             .children(cards.map(|source| card(source, now, &zone, cx))),
                     ),
             )
         });
     v_flex()
-        .gap_4()
-        .py_3()
+        .gap_8()
         .child(
             v_flex()
                 .gap_1()
-                .child(div().font_semibold().text_sm().child(words.title))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(cx.theme().foreground)
+                        .child(words.title),
+                )
                 .child(muted(words.help, cx)),
         )
         .when(sources.is_empty(), |view| {
@@ -95,14 +103,16 @@ fn card(source: &Source, now: Timestamp, zone: &TimeZone, cx: &App) -> Div {
         .flex_basis(px(280.))
         .flex_grow(1.)
         .min_w_0()
-        .p_3()
-        .gap_2()
+        .py_1p5()
+        .gap_1()
         .border_1()
-        .border_color(theme.border)
+        .border_color(theme.border.opacity(0.6))
         .rounded(px(look::RADIUS_LG))
         .child(
             v_flex()
-                .gap_1()
+                .px(px(10.))
+                .pb_1()
+                .gap_0p5()
                 .child(
                     h_flex()
                         .justify_between()
@@ -114,10 +124,17 @@ fn card(source: &Source, now: Timestamp, zone: &TimeZone, cx: &App) -> Div {
                                 .overflow_hidden()
                                 .font_medium()
                                 .text_sm()
+                                .text_color(theme.foreground)
                                 .child(email::text_with(&source.name, email)),
                         )
                         .when(source.active, |row| {
-                            row.child(badge(words.accounts.in_use, theme.success, cx))
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(theme.success)
+                                    .child(words.accounts.in_use),
+                            )
                         }),
                 )
                 .children(
@@ -137,7 +154,7 @@ fn card(source: &Source, now: Timestamp, zone: &TimeZone, cx: &App) -> Div {
         .children(reading.into_iter().flat_map(|reading| {
             usage_limits::ordered(&reading.windows)
                 .into_iter()
-                .map(|window| window_row(window, now, zone, cx))
+                .map(|window| window_line(window, cx))
         }))
 }
 
@@ -157,9 +174,7 @@ fn checked(
     h_flex()
         .gap_2()
         .flex_wrap()
-        .when(cached, |row| {
-            row.child(badge(words.cached, cx.theme().muted_foreground, cx))
-        })
+        .when(cached, |row| row.child(muted(words.cached, cx)))
         .child(muted(
             at.map(|at| (words.checked)(&date(at, now, zone)))
                 .unwrap_or_else(|| words.check_unknown.to_owned()),
@@ -178,78 +193,18 @@ fn date(at: Timestamp, now: Timestamp, zone: &TimeZone) -> String {
     at.strftime(format).to_string()
 }
 
-fn window_row(window: &UsageWindow, now: Timestamp, zone: &TimeZone, cx: &App) -> Div {
-    let theme = cx.theme();
-    let words = t(cx).comparison;
+/// A window's line, the thread panel's own.
+fn window_line(window: &UsageWindow, cx: &App) -> Div {
     let locale = tern_ui::text::locale(cx);
-    let reset = window
-        .resets_at
-        .as_deref()
-        .and_then(|at| at.parse::<Timestamp>().ok());
-    let elapsed = reset.is_some_and(|at| at <= now);
-    let used = window.used_percent;
-    let (status, color) = if elapsed {
-        (words.reset_passed, theme.muted_foreground)
-    } else if used >= 100. {
-        (words.at_limit, theme.danger)
-    } else {
-        match usage_limits::status(used) {
-            Status::Ok => (words.below_warning, theme.muted_foreground),
-            Status::Warning => (words.warning, theme.warning),
-            Status::Urgent => (words.urgent, theme.danger),
-        }
-    };
     let label = usage_limits::label(window, locale);
     let label = match locale {
         Locale::English => label,
         Locale::Korean => label.replace(" · ", " / "),
     };
-    v_flex()
-        .gap_1()
-        .border_t_1()
-        .border_color(theme.border)
-        .pt_2()
-        .child(
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .font_medium()
-                        .child(label),
-                )
-                .when(!elapsed, |row| row.child(usage::meter(used, px(42.), cx)))
-                .child(if elapsed {
-                    muted(format!("{}%", usage_limits::percent(used)), cx)
-                } else {
-                    usage::percent_text(used, cx).text_color(theme.foreground)
-                }),
-        )
-        .child(
-            h_flex()
-                .justify_between()
-                .flex_wrap()
-                .gap_x_2()
-                .gap_y_1()
-                .child(muted(
-                    reset
-                        .map(|at| (words.reset)(&date(at, now, zone)))
-                        .unwrap_or_else(|| words.reset_unknown.to_owned()),
-                    cx,
-                ))
-                .child(badge(status, color, cx)),
-        )
-}
-
-fn badge(label: &'static str, color: Hsla, cx: &App) -> Div {
-    div()
-        .flex_none()
-        .px_1p5()
-        .rounded(px(4.))
-        .bg(color.opacity(0.12))
-        .text_color(cx.theme().foreground)
-        .text_xs()
-        .child(label)
+    h_flex().min_h(px(26.)).px(px(10.)).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .child(usage::window_row(window, label, locale, cx)),
+    )
 }

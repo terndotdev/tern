@@ -1,12 +1,14 @@
 //! What the page reads from the app and asks of it: the active server, a
-//! provider's mark, the agents' usage limits, allowing a provider's usage
-//! and closing the page. The app puts its functions in [`Host`].
+//! provider's mark, the agents' usage limits and reset credits, allowing a
+//! provider's usage and closing the page. The app puts its functions in [`Host`].
 
 use std::collections::BTreeSet;
 
 use gpui_kit::{AnyElement, App, Global, Window, div, prelude::*};
 use tern_backend::Backend;
 use tern_protocol::usage::UsageAccessRequest;
+use tern_protocol::usage_limits::UsageWindow;
+use tern_usage::limits::{Account, Choice, ResetStatus};
 
 /// How the page reaches the app.
 #[derive(Clone, Copy)]
@@ -20,6 +22,20 @@ pub struct Host {
     /// The agents' usage limits, as Settings used to show them, leaving out
     /// the providers hidden (by the names the usage answer gives them).
     pub limits: fn(&BTreeSet<String>, &App) -> AnyElement,
+    /// Every account's limits the app knows, for the pools above the
+    /// comparison.
+    pub limit_accounts: fn(&App) -> Vec<Account>,
+    /// Asks before redeeming a reset credit on an agent instance, then
+    /// redeems it: the instance and the credit.
+    pub use_reset: fn(String, Choice, &mut Window, &mut App),
+    /// The reset credit redeemed from the page last, while it is out and
+    /// once it is answered.
+    pub reset_status: fn(&App) -> Option<ResetStatus>,
+    /// A window's line as the thread panel draws it: its name (the
+    /// label given), when it resets, a meter and the share used.
+    pub window_row: fn(&UsageWindow, String, &App) -> AnyElement,
+    /// An account's email, masked until the cursor is over it.
+    pub email: fn(&str) -> AnyElement,
     /// Asks the active server for the limits again.
     pub refresh_limits: fn(&mut App),
     /// Whether a refresh of the limits is out.
@@ -58,6 +74,34 @@ pub(crate) fn limits(hidden: &BTreeSet<String>, cx: &App) -> AnyElement {
     match host(cx) {
         Some(host) => (host.limits)(hidden, cx),
         None => div().into_any_element(),
+    }
+}
+
+pub(crate) fn limit_accounts(cx: &App) -> Vec<Account> {
+    host(cx).map_or_else(Vec::new, |host| (host.limit_accounts)(cx))
+}
+
+pub(crate) fn use_reset(instance: String, choice: Choice, window: &mut Window, cx: &mut App) {
+    if let Some(host) = host(cx) {
+        (host.use_reset)(instance, choice, window, cx);
+    }
+}
+
+pub(crate) fn reset_status(cx: &App) -> Option<ResetStatus> {
+    (host(cx)?.reset_status)(cx)
+}
+
+pub(crate) fn window_row(window: &UsageWindow, label: String, cx: &App) -> AnyElement {
+    match host(cx) {
+        Some(host) => (host.window_row)(window, label, cx),
+        None => div().child(label).into_any_element(),
+    }
+}
+
+pub(crate) fn email(email: &str, cx: &App) -> AnyElement {
+    match host(cx) {
+        Some(host) => (host.email)(email),
+        None => div().child(email.to_owned()).into_any_element(),
     }
 }
 
