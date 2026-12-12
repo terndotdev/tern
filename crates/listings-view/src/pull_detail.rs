@@ -163,7 +163,7 @@ pub(crate) fn render(
                 div()
                     .text_sm()
                     .text_color(theme.danger)
-                    .child(message.clone()),
+                    .child(tern_ui::look::with_code(message, cx)),
             );
         }
         Detail::Loaded(detail) => body = loaded_sections(body, detail, cx),

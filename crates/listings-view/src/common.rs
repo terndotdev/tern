@@ -96,7 +96,8 @@ pub(crate) fn refresh(
 }
 
 /// A page's empty state: an icon, a line, a hint and its buttons, centered
-/// in the list.
+/// in the list. The hint may be a server's reason, so a command it names in
+/// backticks is drawn as code, as `empty_state` draws a hint otherwise.
 pub(crate) fn empty(
     icon: impl Into<Icon>,
     title: impl Into<SharedString>,
@@ -104,12 +105,21 @@ pub(crate) fn empty(
     buttons: Vec<AnyElement>,
     cx: &App,
 ) -> AnyElement {
+    let hint = hint.into();
+    let state = look::empty_state(icon, title, None, cx).h_auto().child(
+        div()
+            .max_w(px(320.))
+            .text_xs()
+            .text_center()
+            .text_color(cx.theme().muted_foreground)
+            .child(look::with_code(&hint, cx)),
+    );
     v_flex()
         .w_full()
         .py(px(64.))
         .items_center()
         .gap_3()
-        .child(look::empty_state(icon, title, Some(hint.into()), cx).h_auto())
+        .child(state)
         .when(!buttons.is_empty(), |this| {
             this.child(h_flex().gap_2().justify_center().children(buttons))
         })
@@ -165,7 +175,7 @@ pub(crate) fn notice(
             div()
                 .flex_1()
                 .min_w_0()
-                .child((text.showing_last)(&message)),
+                .child(look::with_code(&(text.showing_last)(&message), cx)),
         )
         .child(small_button(id, text.retry, retry))
         .into_any_element()
@@ -173,6 +183,7 @@ pub(crate) fn notice(
 
 /// The projects a read could not reach, a `danger` line for each reason
 /// naming them, as upstream lists `{projectTitle}: {message}` over the rows.
+/// A command the reason names in backticks is drawn as code.
 pub(crate) fn failures(failures: &[Failure], cx: &App) -> AnyElement {
     let theme = cx.theme();
     v_flex()
@@ -187,11 +198,9 @@ pub(crate) fn failures(failures: &[Failure], cx: &App) -> AnyElement {
         .text_xs()
         .text_color(theme.danger)
         .children(failures.iter().map(|failure| {
-            div().child(format!(
-                "{}: {}",
-                failure.projects.join(", "),
-                failure.message
-            ))
+            // The titles as written, the server's reason with its code.
+            let lead = format!("{}: ", failure.projects.join(", "));
+            div().child(look::with_code_after(&lead, &failure.message, cx))
         }))
         .into_any_element()
 }
