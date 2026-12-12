@@ -1,7 +1,8 @@
 use serde_json::json;
-use tern_protocol::usage::PROVIDER_CLAUDE;
+use tern_protocol::usage::{PROVIDER_CLAUDE, PROVIDER_CODEX};
 
 use super::*;
+use crate::price_catalog::Snapshot;
 
 fn record(model: &str) -> Record {
     Record {
@@ -25,6 +26,30 @@ fn record(model: &str) -> Record {
 
 fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-12, "{actual} != {expected}");
+}
+
+#[test]
+fn built_in_catalog_prices_supported_models_and_keeps_other_usage_unpriced() {
+    let snapshot = Snapshot::BuiltIn;
+    let rates = snapshot.rates().unwrap();
+    let mut claude = record("claude-opus-5-5");
+    claude.speed = Speed::Fast;
+    close(rates.price(&claude).cost_usd.unwrap(), 0.002048);
+
+    let mut codex = Record {
+        provider: PROVIDER_CODEX,
+        ..record("gpt-5.5")
+    };
+    close(rates.price(&codex).cost_usd.unwrap(), 0.001410);
+    codex.reported_cost_usd = Some(0.0);
+    assert_eq!(rates.price(&codex).cost_usd, Some(0.0));
+
+    let antigravity = Record {
+        provider: PROVIDER_ANTIGRAVITY,
+        ..record("gemini-3-flash-agent")
+    };
+    close(rates.price(&antigravity).cost_usd.unwrap(), 0.000423);
+    assert_eq!(rates.price(&record("unlisted-model")).cost_usd, None);
 }
 
 #[test]

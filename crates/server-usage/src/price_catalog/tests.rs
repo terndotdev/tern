@@ -45,13 +45,17 @@ async fn offline_reuses_a_stale_catalog_and_backs_off() {
     write_saved(&path, &old).unwrap();
     let catalog = Catalog::default();
 
-    let status = catalog.read_with(dir.path(), ready(None)).await.pricing();
+    let status = catalog
+        .read_with(dir.path(), ready(parse_download(b"{\"bad-model\": {}}")))
+        .await
+        .pricing();
     assert_eq!(status.status, PRICING_CACHED);
     assert_eq!(
         status.fetched_at.as_deref(),
         Some("1970-01-01T00:00:00.000Z")
     );
     assert_eq!(status.known_models, 1);
+    assert_eq!(status.source, SOURCE);
 
     catalog
         .read_with(dir.path(), async {
@@ -62,14 +66,27 @@ async fn offline_reuses_a_stale_catalog_and_backs_off() {
 }
 
 #[tokio::test]
-async fn invalid_saved_catalog_and_failed_download_are_unavailable() {
+async fn a_cold_offline_start_uses_only_the_built_in_rates() {
+    let dir = tempfile::tempdir().unwrap();
+    let snapshot = Catalog::default().read_with(dir.path(), ready(None)).await;
+    let pricing = snapshot.pricing();
+    assert_eq!(pricing.status, PRICING_CACHED);
+    assert_eq!(pricing.source, baseline::SOURCE);
+    assert_eq!(pricing.fetched_at, None);
+    assert_eq!(pricing.known_models, 5);
+    assert!(!dir.path().join(FILE).exists());
+}
+
+#[tokio::test]
+async fn invalid_saved_catalog_and_invalid_download_use_the_built_in_rates() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(FILE), b"{\"document\":{}}").unwrap();
     let pricing = Catalog::default()
-        .read_with(dir.path(), ready(None))
+        .read_with(dir.path(), ready(parse_download(b"null")))
         .await
         .pricing();
-    assert_eq!(pricing.status, PRICING_UNAVAILABLE);
+    assert_eq!(pricing.status, PRICING_CACHED);
+    assert_eq!(pricing.source, baseline::SOURCE);
     assert_eq!(pricing.fetched_at, None);
-    assert_eq!(pricing.known_models, 0);
+    assert_eq!(pricing.known_models, 5);
 }

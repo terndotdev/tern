@@ -23,6 +23,8 @@ use tokio::sync::Mutex;
 use crate::aggregate::iso_instant;
 use crate::pricing::RateTable;
 
+mod baseline;
+
 const SOURCE: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 const FALLBACK: &str = "https://api.github.com/repos/BerriAI/litellm/contents/model_prices_and_context_window.json?ref=main";
@@ -56,40 +58,56 @@ pub(crate) struct Entry {
 }
 
 #[derive(Default)]
-pub(crate) struct Snapshot {
-    entry: Option<Arc<Entry>>,
-    fresh: bool,
+pub(crate) enum Snapshot {
+    #[default]
+    Unavailable,
+    BuiltIn,
+    Catalog {
+        entry: Arc<Entry>,
+        fresh: bool,
+    },
 }
 
 impl Snapshot {
     pub fn rates(&self) -> Option<&RateTable> {
-        self.entry.as_ref().map(|entry| &entry.rates)
+        match self {
+            Self::Unavailable => None,
+            Self::BuiltIn => Some(&baseline::RATES),
+            Self::Catalog { entry, .. } => Some(&entry.rates),
+        }
     }
 
     pub fn pricing(&self) -> UsagePricing {
+        let (status, source, fetched_at) = match self {
+            Self::Unavailable => (PRICING_UNAVAILABLE, SOURCE, None),
+            // The v6 contract has one offline status. The pinned source and absent fetch
+            // time identify the built-in snapshot without reporting a successful download.
+            Self::BuiltIn => (PRICING_CACHED, baseline::SOURCE, None),
+            Self::Catalog { entry, fresh } => (
+                if *fresh {
+                    PRICING_FRESH
+                } else {
+                    PRICING_CACHED
+                },
+                SOURCE,
+                Some(iso_instant(entry.fetched_at_ms)),
+            ),
+        };
         UsagePricing {
-            status: match (&self.entry, self.fresh) {
-                (None, _) => PRICING_UNAVAILABLE,
-                (Some(_), true) => PRICING_FRESH,
-                (Some(_), false) => PRICING_CACHED,
-            }
-            .into(),
-            source: SOURCE.into(),
-            fetched_at: self
-                .entry
-                .as_ref()
-                .map(|entry| iso_instant(entry.fetched_at_ms)),
+            status: status.into(),
+            source: source.into(),
+            fetched_at,
             known_models: self.rates().map_or(0, |rates| rates.len() as u64),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn synthetic(document: Value) -> Self {
-        Self {
-            entry: Some(Arc::new(Entry {
+        Self::Catalog {
+            entry: Arc::new(Entry {
                 fetched_at_ms: 0,
                 rates: RateTable::parse(&document),
-            })),
+            }),
             fresh: true,
         }
     }
@@ -137,9 +155,12 @@ impl Catalog {
                 state.last_failure = Some(Instant::now());
             }
         }
-        Snapshot {
-            entry: state.entry.clone(),
-            fresh: state.fresh,
+        match &state.entry {
+            Some(entry) => Snapshot::Catalog {
+                entry: entry.clone(),
+                fresh: state.fresh,
+            },
+            None => Snapshot::BuiltIn,
         }
     }
 }
@@ -174,6 +195,15 @@ fn write_saved(path: &Path, saved: &Saved) -> std::io::Result<()> {
     Ok(())
 }
 
+fn parse_download(bytes: &[u8]) -> Option<(Saved, Entry)> {
+    let saved = Saved {
+        fetched_at_ms: Timestamp::now().as_millisecond(),
+        document: serde_json::from_slice(bytes).ok()?,
+    };
+    let entry = entry(&saved)?;
+    Some((saved, entry))
+}
+
 async fn fetch() -> Option<(Saved, Entry)> {
     let transport = HttpsConnectorBuilder::new()
         .with_webpki_roots()
@@ -203,15 +233,8 @@ async fn fetch() -> Option<(Saved, Entry)> {
         .ok()
         .flatten();
         if let Some(bytes) = downloaded
-            && let Ok(Some(result)) = tokio::task::spawn_blocking(move || {
-                let saved = Saved {
-                    fetched_at_ms: Timestamp::now().as_millisecond(),
-                    document: serde_json::from_slice(&bytes).ok()?,
-                };
-                let entry = entry(&saved)?;
-                Some((saved, entry))
-            })
-            .await
+            && let Ok(Some(result)) =
+                tokio::task::spawn_blocking(move || parse_download(&bytes)).await
         {
             return Some(result);
         }
