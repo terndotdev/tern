@@ -23,6 +23,10 @@ pub struct ConnectForm {
     pub error: Option<SharedString>,
     /// Whether a pairing from the form is under way.
     pub pairing: bool,
+    /// Whether the local server's entry is being saved.
+    pub(crate) saving_local: bool,
+    /// Whether a saved connection is being removed.
+    removing: bool,
     /// Whether the form is open in the dialog that adds a server.
     pub adding_server: bool,
 }
@@ -38,6 +42,8 @@ impl ConnectForm {
             code,
             error: None,
             pairing: false,
+            saving_local: false,
+            removing: false,
             adding_server: false,
         }
     }
@@ -58,7 +64,7 @@ impl ConnectForm {
 
 /// Pairs with the server the connect form names, saves it, and connects.
 pub fn pair<H: Host>(this: &mut H, window: &mut Window, cx: &mut Context<H>) {
-    if this.connect_form().pairing {
+    if this.connect_form().pairing || this.connect_form().removing {
         return;
     }
     let server = this.connect_form().server.read(cx).value();
@@ -81,16 +87,19 @@ pub fn pair<H: Host>(this: &mut H, window: &mut Window, cx: &mut Context<H>) {
     this.connect_form_mut().pairing = true;
     this.connect_form_mut().error = None;
     cx.notify();
-    let paired = cx
-        .background_executor()
-        .spawn(async move { pairing::pair(&target, "tern") });
+    let paired = cx.background_executor().spawn(async move {
+        pairing::pair(&target, "tern").map(|endpoint| {
+            let saved = saved::add(&endpoint);
+            (endpoint, saved)
+        })
+    });
     cx.spawn_in(window, async move |this, cx| {
         let result = paired.await;
         let _ = this.update_in(cx, |this, window, cx| {
             this.connect_form_mut().pairing = false;
             match result {
-                Ok(endpoint) => {
-                    if let Err(error) = saved::add(&endpoint) {
+                Ok((endpoint, saved)) => {
+                    if let Err(error) = saved {
                         let error = (t(cx).connected_but_unsaved)(&error.to_string());
                         this.show_notice(error.into());
                     }
@@ -173,12 +182,37 @@ pub fn add_server<H: Host>(this: &mut H, window: &mut Window, cx: &mut Context<H
 /// Forgets the server at `key`, its token with it, and stops following
 /// it.
 pub fn remove_server<H: Host>(this: &mut H, key: &ServerKey, cx: &mut Context<H>) {
-    saved::remove(key.origin());
-    // tern would add this Mac's server again on its next launch.
-    if local_server::is_loopback(key.origin()) {
-        prefs::set_local_dismissed(key.origin(), true, cx);
+    let form = this.connect_form_mut();
+    if form.removing || form.pairing || form.saving_local {
+        return;
     }
-    this.drop_server(key, cx);
+    form.removing = true;
+    let key = key.clone();
+    let removal = {
+        let key = key.clone();
+        cx.background_executor()
+            .spawn(async move { saved::remove(key.origin()) })
+    };
+    cx.spawn(async move |this, cx| {
+        let result = removal.await;
+        let _ = this.update(cx, |this, cx| {
+            this.connect_form_mut().removing = false;
+            match result {
+                Ok(()) => {
+                    // tern would add this Mac's server again on its next launch.
+                    if local_server::is_loopback(key.origin()) {
+                        prefs::set_local_dismissed(key.origin(), true, cx);
+                    }
+                    this.drop_server(&key, cx);
+                }
+                Err(error) => {
+                    this.show_notice((t(cx).session_remove_failed)(&error.to_string()).into())
+                }
+            }
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 /// What the form says about this Mac's server, then its help, fields

@@ -18,7 +18,15 @@ impl Workspace {
         let event = match event {
             Event::Status(ConnectionStatus::Unauthorized) => {
                 // The token will not work again: the server has to be paired anew.
-                saved::remove_if_token(from.origin(), &server.token);
+                let local = from.origin() == tern_connections_view::local::local_origin(cx);
+                if !local {
+                    let (from, token) = (from.clone(), server.token.clone());
+                    cx.background_executor()
+                        .spawn(async move {
+                            let _ = saved::remove_if_token(from.origin(), &token);
+                        })
+                        .detach();
+                }
                 let name = self
                     .server_names()
                     .into_iter()
@@ -33,7 +41,7 @@ impl Workspace {
                     self.notice = Some((t.server_session_rejected)(&name).into());
                 }
                 // tern runs this Mac's server, so it adds it again.
-                if from.origin() == tern_connections_view::local::local_origin(cx) {
+                if local {
                     tern_connections_view::local::add_local(self, cx);
                 }
                 cx.notify();

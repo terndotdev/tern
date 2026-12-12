@@ -439,9 +439,10 @@ const LINUX_APP_ID: &str = "io.github.terndotdev.tern";
 
 fn main() {
     perf::init();
+    let servers = servers();
     gpui_kit::application()
         .with_assets(tern_ui::assets::AppAssets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
             tern_notifications_view::toast::install(open_toast_thread, cx);
             // A tooltip that takes over from another one shows in its own
@@ -569,7 +570,6 @@ fn main() {
                 }),
                 ..gpui_kit::component::TitleBar::window_options()
             };
-            let servers = servers();
             let (main_window, _) = gpui_kit::open_window(options, cx, |window, cx| {
                 prefs::apply_appearance(Some(window), cx);
                 // Follows macOS when it turns light or dark, if set to.

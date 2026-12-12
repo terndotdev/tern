@@ -29,6 +29,7 @@ pub struct Text {
     pub session_rejected: &'static str,
     pub server_session_rejected: fn(&str) -> String,
     pub session_unreadable: fn(&str) -> String,
+    pub session_remove_failed: fn(&str) -> String,
     pub pairing_error: fn(&PairingError) -> String,
     /// The connect form's card for this Mac's server while tern does not
     /// follow it.
@@ -65,11 +66,8 @@ static EN: Text = Text {
     server_session_rejected: |name| {
         format!("{name} no longer accepts this session, so it was removed. Pair again to use it.")
     },
-    session_unreadable: |error| {
-        format!(
-            "Could not read the saved session from the Keychain: {error}. Pair again to connect."
-        )
-    },
+    session_unreadable: |error| format!("Could not read the saved session. {error}."),
+    session_remove_failed: |error| format!("Could not remove the saved connection. {error}."),
     pairing_error: PairingError::to_string,
     local_offer: "tern runs a server on this Mac for you.",
     local_add: "Use this Mac",
@@ -104,9 +102,8 @@ static KO: Text = Text {
             "“{name}” 서버가 세션을 거부해서 목록에서 제거했어요. 다시 쓰려면 다시 페어링하세요."
         )
     },
-    session_unreadable: |error| {
-        format!("키체인에서 저장된 세션을 읽지 못했어요: {error}. 다시 페어링해서 연결하세요.")
-    },
+    session_unreadable: |error| format!("저장된 세션을 읽지 못했어요. {error}."),
+    session_remove_failed: |error| format!("저장된 연결을 삭제하지 못했어요. {error}."),
     pairing_error: |error| match error {
         PairingError::NoServer => "서버 주소를 입력하세요".to_owned(),
         PairingError::NoCode => "페어링 코드나 링크를 입력하세요".to_owned(),
