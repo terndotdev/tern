@@ -1,0 +1,248 @@
+//! Finding transcripts under a folder and reading their records, from where the last read
+//! stopped when the file only grew (`usageTranscriptReader.ts`).
+
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use crate::claude;
+use crate::record::Record;
+
+/// Which transcripts a folder holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Format {
+    Claude,
+}
+
+impl Format {
+    pub fn provider(self) -> &'static str {
+        match self {
+            Self::Claude => tern_protocol::usage::PROVIDER_CLAUDE,
+        }
+    }
+
+    fn markers(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude => claude::MARKERS,
+        }
+    }
+}
+
+/// What a file's earlier lines leave for the later ones.
+#[derive(Debug, Clone, PartialEq)]
+pub enum State {
+    Claude(claude::State),
+}
+
+impl State {
+    pub fn new(format: Format) -> Self {
+        match format {
+            Format::Claude => Self::Claude(claude::State::default()),
+        }
+    }
+
+    fn parse_line(&mut self, line: &str, out: &mut Vec<Record>) {
+        match self {
+            Self::Claude(state) => claude::parse_line(line, state, out),
+        }
+    }
+
+    /// When each record skipped as malformed was written.
+    pub fn malformed(&self) -> &[i64] {
+        match self {
+            Self::Claude(state) => &state.malformed,
+        }
+    }
+}
+
+/// A transcript a listing found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranscriptFile {
+    pub path: PathBuf,
+    pub size: u64,
+    pub mtime_ms: i64,
+}
+
+/// What [`list`] found under a folder.
+#[derive(Debug, Default)]
+pub struct Listing {
+    /// Every transcript, in walk order.
+    pub files: Vec<TranscriptFile>,
+    /// Folders and files that could not be read.
+    pub failed: u64,
+}
+
+/// Every `*.jsonl` under `root`, in a stable order (sorted by name in each folder), so the
+/// first copy of a duplicated record is the same one each time. Compressed archives
+/// (`.jsonl.zst`) are not read yet.
+pub fn list(root: &Path) -> Listing {
+    let mut listing = Listing::default();
+    walk(root, &mut listing);
+    listing
+}
+
+fn walk(dir: &Path, listing: &mut Listing) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        listing.failed += 1;
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            listing.failed += 1;
+            continue;
+        };
+        if kind.is_dir() {
+            walk(&path, listing);
+            continue;
+        }
+        if !path
+            .extension()
+            .is_some_and(|extension| extension == "jsonl")
+        {
+            continue;
+        }
+        match std::fs::metadata(&path) {
+            Ok(metadata) => listing.files.push(TranscriptFile {
+                path,
+                size: metadata.len(),
+                mtime_ms: modified_ms(&metadata),
+            }),
+            // Removed between the listing and the look: nothing to read.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => listing.failed += 1,
+        }
+    }
+}
+
+fn modified_ms(metadata: &std::fs::Metadata) -> i64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+/// The bytes before a resume point, hashed, so a file rewritten to the same or a larger size is
+/// read again from the start instead of from the middle of other content.
+const GUARD_LENGTH: u64 = 64;
+
+/// Where a read stopped: after the last whole line, with the state those lines left.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Position {
+    pub offset: u64,
+    guard_hash: u32,
+    pub state: State,
+}
+
+/// What [`read`] found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Parsed {
+    /// Records of whole lines.
+    pub records: Vec<Record>,
+    /// Records of an unfinished last line, read against a copy of the state: the line can still
+    /// change, so the next read starts before it.
+    pub tail_records: Vec<Record>,
+    /// When each malformed record was written, the unfinished line's included.
+    pub malformed: Vec<i64>,
+    pub position: Position,
+    /// Whether the read went on from `resume` rather than from the start.
+    pub resumed: bool,
+}
+
+fn fnv1a(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5, |hash, byte| {
+        (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
+    })
+}
+
+fn guard_hash(file: &mut File, offset: u64) -> io::Result<u32> {
+    let length = GUARD_LENGTH.min(offset);
+    let mut window = vec![0; length as usize];
+    file.seek(SeekFrom::Start(offset - length))?;
+    file.read_exact(&mut window)?;
+    Ok(fnv1a(&window))
+}
+
+/// Reads `path`'s records, going on from `resume` when the bytes before it are unchanged.
+pub fn read(path: &Path, format: Format, resume: Option<&Position>) -> io::Result<Parsed> {
+    let mut file = File::open(path)?;
+    let mut state = State::new(format);
+    let mut start = 0;
+    let mut resumed = false;
+    if let Some(position) = resume.filter(|position| position.offset > 0)
+        && guard_hash(&mut file, position.offset).ok() == Some(position.guard_hash)
+    {
+        state = position.state.clone();
+        start = position.offset;
+        resumed = true;
+    }
+    file.seek(SeekFrom::Start(start))?;
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
+
+    let markers = format.markers();
+    let mut records = Vec::new();
+    let mut offset = start;
+    let mut line = Vec::new();
+    let mut tail = None;
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line)?;
+        if read == 0 {
+            break;
+        }
+        if line.last() != Some(&b'\n') {
+            tail = Some(std::mem::take(&mut line));
+            break;
+        }
+        offset += read as u64;
+        parse(&line, markers, &mut state, &mut records);
+    }
+
+    let committed = state.clone();
+    let mut tail_records = Vec::new();
+    if let Some(tail) = tail {
+        parse(&tail, markers, &mut state, &mut tail_records);
+    }
+    let mut file = reader.into_inner();
+    let guard_hash = if offset > 0 {
+        guard_hash(&mut file, offset)?
+    } else {
+        0
+    };
+    Ok(Parsed {
+        records,
+        tail_records,
+        // An unfinished Claude line is not JSON yet, which says nothing about the record.
+        malformed: match format {
+            Format::Claude => committed.malformed().to_vec(),
+        },
+        position: Position {
+            offset,
+            guard_hash,
+            state: committed,
+        },
+        resumed,
+    })
+}
+
+fn parse(line: &[u8], markers: &[&str], state: &mut State, out: &mut Vec<Record>) {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    if !markers
+        .iter()
+        .any(|marker| contains(line, marker.as_bytes()))
+    {
+        return;
+    }
+    state.parse_line(&String::from_utf8_lossy(line), out);
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}

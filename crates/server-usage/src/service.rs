@@ -1,0 +1,474 @@
+//! `server.getUsageSummary` (`UsageService.ts`): reads the allowed folders' transcripts,
+//! keeping what each file held so the next read only stats unchanged files and reads grown ones
+//! from where it stopped, and sums them for the window asked for.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use jiff::Timestamp;
+use tern_protocol::usage::{
+    CONTRACT_VERSION, PRICING_UNAVAILABLE, READ_INVALID_WINDOW, READ_SCAN_FAILED, SOURCE_MISSING,
+    SOURCE_OK, SOURCE_PARTIAL, UsagePricing, UsageReadError, UsageResolution, UsageSource,
+    UsageSourceFingerprint, UsageSummary, UsageSummaryInput,
+};
+use tokio::sync::Mutex;
+
+use crate::aggregate::{self, Aggregator, Days, Window};
+use crate::record::{Record, merge_copies};
+use crate::sources::{Folder, Resolved};
+use crate::transcript::{self, Format, Position};
+
+/// Transcripts written up to a day and a half before the window's first midnight in UTC can
+/// still hold its records: the zone can be ahead of UTC, and a file's mtime is its last line.
+const MTIME_SLACK_MS: i64 = 36 * aggregate::HOUR_MS;
+const MAX_HOURLY_WINDOW_MS: i64 = 24 * aggregate::HOUR_MS;
+
+/// Where prices will come from once tern reads a price table.
+const PRICE_SOURCE: &str =
+    "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
+
+/// The file naming this machine in usage answers, beside the server's other state.
+const HOST_ID_FILE: &str = "usage-host-id";
+
+/// What a file held when it was last read.
+struct Cached {
+    format: Format,
+    size: u64,
+    mtime_ms: i64,
+    records: Vec<Record>,
+    tail_records: Vec<Record>,
+    malformed: Vec<i64>,
+    position: Position,
+}
+
+/// Reads usage, one scan at a time: a second request waits for the first and then finds its
+/// files already read.
+pub struct Usage {
+    host_id: String,
+    files: Arc<Mutex<HashMap<PathBuf, Cached>>>,
+}
+
+impl Usage {
+    pub fn new(host_id: String) -> Self {
+        Self {
+            host_id,
+            files: Arc::default(),
+        }
+    }
+
+    /// The summary `input` asks for, from the folders `resolved` names. The reading runs off
+    /// the async workers, so a long first read holds up nothing else.
+    pub async fn summary(
+        &self,
+        input: UsageSummaryInput,
+        resolved: Resolved,
+    ) -> Result<UsageSummary, UsageReadError> {
+        let window = window(&input)?;
+        let files = self.files.clone().lock_owned().await;
+        let host_id = self.host_id.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut files = files;
+            scan(&mut files, &host_id, input, window, resolved)
+        })
+        .await
+        .map_err(|error| {
+            UsageReadError::new(READ_SCAN_FAILED, format!("The usage scan stopped: {error}"))
+        })
+    }
+}
+
+/// This machine's name in usage answers, kept in `state_dir` so it stays the same when the
+/// host name changes; `hostname` names it the first time, and stands in when the file cannot
+/// be written.
+pub fn host_id(state_dir: &Path, hostname: &str) -> String {
+    let path = state_dir.join(HOST_ID_FILE);
+    let read = || {
+        std::fs::read_to_string(&path)
+            .ok()
+            .map(|text| text.trim().to_owned())
+            .filter(|id| !id.is_empty())
+    };
+    if let Some(id) = read() {
+        return id;
+    }
+    let temp = state_dir.join(format!(".{HOST_ID_FILE}-{}", std::process::id()));
+    let made = std::fs::create_dir_all(state_dir)
+        .and_then(|()| std::fs::write(&temp, format!("{hostname}\n")))
+        // Publishes the whole file without replacing one another process made first.
+        .and_then(|()| {
+            std::fs::hard_link(&temp, &path).or_else(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            })
+        });
+    let _ = std::fs::remove_file(&temp);
+    if let Err(error) = made {
+        tracing::warn!(%error, "could not keep the usage host id");
+    }
+    read().unwrap_or_else(|| hostname.to_owned())
+}
+
+/// The window `input` names, or why it names none.
+pub(crate) struct Span {
+    since_day: String,
+    until_day: String,
+    hourly: Option<(i64, i64)>,
+    /// Files last written before this cannot hold the window's records.
+    oldest_mtime_ms: i64,
+}
+
+fn invalid(detail: impl Into<String>) -> UsageReadError {
+    UsageReadError::new(READ_INVALID_WINDOW, detail)
+}
+
+fn window(input: &UsageSummaryInput) -> Result<Span, UsageReadError> {
+    let day = |text: &str| {
+        let valid = text.len() == 10 && text.parse::<jiff::civil::Date>().is_ok();
+        valid
+            .then(|| text.to_owned())
+            .ok_or_else(|| invalid(format!("'{text}' is not a valid day (YYYY-MM-DD)")))
+    };
+    let since_day = day(&input.since_day)?;
+    let until_day = day(&input.until_day)?;
+    if since_day > until_day {
+        return Err(invalid(format!(
+            "sinceDay '{since_day}' is after untilDay '{until_day}'"
+        )));
+    }
+    let hourly = match input.resolution.unwrap_or_default() {
+        UsageResolution::Day => None,
+        UsageResolution::Hour => {
+            let instant =
+                |text: &Option<String>| text.as_deref().and_then(crate::record::parse_instant);
+            let (Some(since), Some(until)) =
+                (instant(&input.since_time), instant(&input.until_time))
+            else {
+                return Err(invalid(
+                    "Hourly usage requires valid sinceTime and untilTime instants",
+                ));
+            };
+            let length = until - since;
+            if length <= 0 || length > MAX_HOURLY_WINDOW_MS {
+                return Err(invalid(
+                    "Hourly usage window must be greater than zero and at most 24 hours",
+                ));
+            }
+            Some((since, until))
+        }
+    };
+    let first_midnight = crate::record::parse_instant(&format!("{since_day}T00:00:00Z"))
+        .ok_or_else(|| invalid(format!("sinceDay '{since_day}' is not a valid date")))?;
+    let oldest_mtime_ms = hourly.map_or(first_midnight, |(since, _)| since) - MTIME_SLACK_MS;
+    Ok(Span {
+        since_day,
+        until_day,
+        hourly,
+        oldest_mtime_ms,
+    })
+}
+
+/// One file's records in the window, as the scan hands them on.
+struct FileRecords {
+    records: Vec<Record>,
+    malformed: usize,
+}
+
+/// One folder as the scan left it.
+struct Scanned {
+    folder: Folder,
+    /// `None` when the folder is not there.
+    files: Option<Vec<FileRecords>>,
+    unread: u64,
+}
+
+fn scan(
+    cache: &mut HashMap<PathBuf, Cached>,
+    host_id: &str,
+    input: UsageSummaryInput,
+    span: Span,
+    resolved: Resolved,
+) -> UsageSummary {
+    let started = Instant::now();
+    let model_filter = aggregate::canonical_filter(input.model_filter.clone());
+    let mut aggregator = Aggregator::new(
+        Window {
+            days: Days::new(&input.time_zone),
+            since_day: span.since_day.clone(),
+            until_day: span.until_day.clone(),
+            hourly: span.hourly,
+        },
+        model_filter.clone(),
+    );
+
+    let scanned: Vec<Scanned> = resolved
+        .folders
+        .into_iter()
+        .map(|folder| scan_folder(cache, folder, &span, &mut aggregator))
+        .collect();
+
+    let mut sources = Vec::new();
+    for Scanned {
+        folder,
+        files,
+        unread,
+    } in scanned
+    {
+        let source_path = folder.dir.display().to_string();
+        let mut scanned_files = 0;
+        let mut skipped_files = 0;
+        let mut malformed = 0;
+        let mut sessions = HashSet::new();
+        let missing = files.is_none();
+        for file in files.into_iter().flatten() {
+            malformed += file.malformed as u64;
+            if file.records.is_empty() {
+                skipped_files += 1;
+                continue;
+            }
+            scanned_files += 1;
+            for record in file.records {
+                let session_id = record.session_id.clone();
+                if aggregator.add(record, &source_path) && !session_id.is_empty() {
+                    sessions.insert(session_id);
+                }
+            }
+        }
+        sources.push(source(
+            host_id,
+            &folder,
+            missing && scanned_files == 0,
+            unread,
+            SourceCounts {
+                scanned_files,
+                skipped_files,
+                malformed,
+                sessions: sessions.len() as u64,
+            },
+        ));
+    }
+
+    let buckets = aggregator.finish();
+    UsageSummary {
+        contract_version: CONTRACT_VERSION,
+        read_at: aggregate::iso_instant(Timestamp::now().as_millisecond()),
+        time_zone: input.time_zone,
+        since_day: span.since_day,
+        until_day: span.until_day,
+        buckets,
+        sources,
+        pricing: UsagePricing {
+            status: PRICING_UNAVAILABLE.into(),
+            source: PRICE_SOURCE.into(),
+            fetched_at: None,
+            known_models: 0,
+        },
+        scan_duration_ms: started.elapsed().as_millis() as u64,
+        model_filter,
+        access_requests: Some(resolved.access_requests),
+    }
+}
+
+/// Reads one folder's changed files and hands on its records in the window.
+fn scan_folder(
+    cache: &mut HashMap<PathBuf, Cached>,
+    folder: Folder,
+    span: &Span,
+    aggregator: &mut Aggregator,
+) -> Scanned {
+    if !folder.dir.is_dir() {
+        // The folder went away with its files.
+        cache.retain(|path, entry| entry.format != folder.format || !path.starts_with(&folder.dir));
+        return Scanned {
+            folder,
+            files: None,
+            unread: 0,
+        };
+    }
+    let listing = transcript::list(&folder.dir);
+    // A file that is gone takes its records with it.
+    let listed: HashSet<&Path> = listing
+        .files
+        .iter()
+        .map(|file| file.path.as_path())
+        .collect();
+    cache.retain(|path, entry| {
+        entry.format != folder.format
+            || !path.starts_with(&folder.dir)
+            || listed.contains(path.as_path())
+    });
+
+    let mut unread = listing.failed;
+    let mut files = Vec::new();
+    for file in &listing.files {
+        if file.mtime_ms < span.oldest_mtime_ms {
+            continue;
+        }
+        let entry = match read_file(cache, file, folder.format) {
+            Ok(entry) => entry,
+            Err(previous) => {
+                unread += 1;
+                let Some(previous) = previous else { continue };
+                previous
+            }
+        };
+        // A keyed copy outside the window still claims its key, so a later copy is not counted.
+        let records: Vec<Record> = entry
+            .records
+            .iter()
+            .chain(&entry.tail_records)
+            .filter(|record| {
+                record.dedupe_key.is_some() || aggregator.in_window(record.timestamp_ms)
+            })
+            .cloned()
+            .collect();
+        let malformed = entry
+            .malformed
+            .iter()
+            .filter(|at| aggregator.in_window(**at))
+            .count();
+        if !records.is_empty() || malformed > 0 {
+            files.push(FileRecords { records, malformed });
+        }
+    }
+    Scanned {
+        folder,
+        files: Some(files),
+        unread,
+    }
+}
+
+/// The file's records, read again only when it changed, and from where the last read stopped
+/// when it only grew. `Err` when it could not be read, with what it held at the last read if
+/// anything, so a passing failure does not drop its usage.
+fn read_file<'a>(
+    cache: &'a mut HashMap<PathBuf, Cached>,
+    file: &transcript::TranscriptFile,
+    format: Format,
+) -> Result<&'a Cached, Option<&'a Cached>> {
+    let previous = cache.get(&file.path).filter(|entry| entry.format == format);
+    if let Some(entry) = previous
+        && entry.size == file.size
+        && entry.mtime_ms == file.mtime_ms
+    {
+        return cache.get(&file.path).ok_or(None);
+    }
+    // Only a file that grew may go on; one the same size with a new time was rewritten.
+    let resume = previous
+        .filter(|entry| file.size > entry.size)
+        .map(|entry| &entry.position);
+    let parsed = match transcript::read(&file.path, format, resume) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            tracing::debug!(path = %file.path.display(), %error, "could not read a transcript");
+            return Err(cache.get(&file.path).filter(|entry| entry.format == format));
+        }
+    };
+    let mut records = match previous {
+        Some(entry) if parsed.resumed => entry.records.clone(),
+        _ => Vec::new(),
+    };
+    records.extend(parsed.records);
+    let entry = Cached {
+        format,
+        size: file.size,
+        mtime_ms: file.mtime_ms,
+        records: dedupe_within_file(records),
+        tail_records: parsed.tail_records,
+        // The state a read goes on with already holds the earlier malformed records.
+        malformed: parsed.malformed,
+        position: parsed.position,
+    };
+    cache.insert(file.path.clone(), entry);
+    cache.get(&file.path).ok_or(None)
+}
+
+/// `dedupeWithinFile`: copies of a keyed record in one file merge into the first.
+fn dedupe_within_file(records: Vec<Record>) -> Vec<Record> {
+    let mut kept: Vec<Record> = Vec::with_capacity(records.len());
+    let mut first: HashMap<String, usize> = HashMap::new();
+    for record in records {
+        if let Some(key) = &record.dedupe_key {
+            if let Some(index) = first.get(key) {
+                merge_copies(&mut kept[*index], &record);
+                continue;
+            }
+            first.insert(key.clone(), kept.len());
+        }
+        kept.push(record);
+    }
+    kept
+}
+
+struct SourceCounts {
+    scanned_files: u64,
+    skipped_files: u64,
+    malformed: u64,
+    sessions: u64,
+}
+
+fn source(
+    host_id: &str,
+    folder: &Folder,
+    missing: bool,
+    unread: u64,
+    counts: SourceCounts,
+) -> UsageSource {
+    let mut messages = Vec::new();
+    if missing {
+        messages.push("No transcript directory on this environment.".to_owned());
+    }
+    if unread > 0 {
+        messages.push(format!(
+            "{unread} transcript path(s) could not be read; usage may be incomplete."
+        ));
+    }
+    if counts.malformed > 0 {
+        messages.push(format!(
+            "{} malformed or inconsistent usage record(s) were skipped; usage may be incomplete.",
+            counts.malformed
+        ));
+    }
+    let status = if missing {
+        SOURCE_MISSING
+    } else if unread > 0 || counts.malformed > 0 {
+        SOURCE_PARTIAL
+    } else {
+        SOURCE_OK
+    };
+    UsageSource {
+        fingerprint: UsageSourceFingerprint {
+            host_id: host_id.to_owned(),
+            provider: folder.format.provider().to_owned(),
+            resolved_home_path: folder.dir.display().to_string(),
+            volume_id: volume_id(&folder.dir),
+            physical_source_id: None,
+        },
+        status: status.into(),
+        scanned_files: counts.scanned_files,
+        skipped_files: counts.skipped_files,
+        malformed_records: counts.malformed,
+        distinct_sessions: counts.sessions,
+        message: (!messages.is_empty()).then(|| messages.join(" ")),
+        refreshing: None,
+    }
+}
+
+/// The folder's `device:inode`, which tells apart two machines with one host name and path.
+#[cfg(unix)]
+fn volume_id(dir: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(dir)
+        .map(|metadata| format!("{}:{}", metadata.dev(), metadata.ino()))
+        .unwrap_or_default()
+}
+
+/// Windows has no inode to read here; the host id and path tell sources apart.
+#[cfg(not(unix))]
+fn volume_id(_dir: &Path) -> String {
+    String::new()
+}

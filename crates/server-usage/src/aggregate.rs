@@ -1,0 +1,328 @@
+//! Summing records into day (or hour), provider, model and source buckets
+//! (`usageAggregation.ts`), with no price table yet: a record is priced only by the cost its
+//! provider reported, and is otherwise unpriced.
+
+use std::collections::{HashMap, HashSet};
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use tern_protocol::usage::{
+    COST_MODEL_PRICED, COST_PROVIDER_REPORTED, COST_UNPRICED, UsageBucket, UsageModelFilter,
+    UsageModelSelector, UsageTokenTotals,
+};
+
+use crate::record::{Record, Speed, merge_copies};
+
+const QUARTER_HOUR_MS: i64 = 15 * 60 * 1000;
+pub const HOUR_MS: i64 = 60 * 60 * 1000;
+
+/// The day an instant falls on in a zone, `YYYY-MM-DD`.
+pub struct Days {
+    zone: TimeZone,
+    /// Quarter hours that lie in one day, so most records skip the zone lookup. A slot a
+    /// fixed-offset midnight splits is `None` and looked up exactly.
+    slots: HashMap<i64, Option<String>>,
+}
+
+impl Days {
+    /// `zone` as IANA names it; an unknown name cuts days in UTC, as upstream does.
+    pub fn new(zone: &str) -> Self {
+        Self {
+            zone: TimeZone::get(zone).unwrap_or(TimeZone::UTC),
+            slots: HashMap::new(),
+        }
+    }
+
+    fn format(&self, timestamp_ms: i64) -> String {
+        Timestamp::from_millisecond(timestamp_ms)
+            .map(|at| self.zone.to_datetime(at).date().to_string())
+            .unwrap_or_default()
+    }
+
+    pub fn day(&mut self, timestamp_ms: i64) -> String {
+        let slot = timestamp_ms.div_euclid(QUARTER_HOUR_MS);
+        if let Some(day) = self.slots.get(&slot) {
+            return day.clone().unwrap_or_else(|| self.format(timestamp_ms));
+        }
+        let first = self.format(slot * QUARTER_HOUR_MS);
+        let last = self.format((slot + 1) * QUARTER_HOUR_MS - 1);
+        let day = (first == last).then_some(first);
+        self.slots.insert(slot, day.clone());
+        day.unwrap_or_else(|| self.format(timestamp_ms))
+    }
+}
+
+/// The window a summary covers: whole days in a zone, or an exact span of at most a day cut
+/// into hours.
+pub struct Window {
+    pub days: Days,
+    pub since_day: String,
+    pub until_day: String,
+    /// `[since, until)` in epoch milliseconds, for an hourly summary.
+    pub hourly: Option<(i64, i64)>,
+}
+
+impl Window {
+    /// Whether an instant is inside, as `usageTimestampFilter` decides.
+    pub fn contains(&mut self, timestamp_ms: i64) -> bool {
+        if let Some((since, until)) = self.hourly {
+            return timestamp_ms >= since && timestamp_ms < until;
+        }
+        let day = self.days.day(timestamp_ms);
+        day >= self.since_day && day <= self.until_day
+    }
+}
+
+/// `keepsUsageRecord`: the filter matches the provider's own model id.
+fn keeps(filter: Option<&UsageModelFilter>, record: &Record) -> bool {
+    let Some(filter) = filter else { return true };
+    let model = record.model.trim();
+    let matches = |selector: &UsageModelSelector| {
+        selector.model == model
+            && selector
+                .provider
+                .as_deref()
+                .is_none_or(|provider| provider == record.provider)
+    };
+    filter
+        .include
+        .as_ref()
+        .is_none_or(|include| include.iter().any(matches))
+        && !filter
+            .exclude
+            .as_ref()
+            .is_some_and(|exclude| exclude.iter().any(matches))
+}
+
+/// `canonicalModelFilter`: one form for equal filters, sorted and without repeats, so clients
+/// can compare the filter the server echoes.
+pub fn canonical_filter(filter: Option<UsageModelFilter>) -> Option<UsageModelFilter> {
+    let filter = filter?;
+    let canonical = |selectors: Vec<UsageModelSelector>| {
+        let mut selectors = selectors;
+        selectors.sort();
+        selectors.dedup();
+        selectors
+    };
+    let exclude = filter
+        .exclude
+        .filter(|exclude| !exclude.is_empty())
+        .map(canonical);
+    if filter.include.is_none() && exclude.is_none() {
+        return None;
+    }
+    Some(UsageModelFilter {
+        include: filter.include.map(canonical),
+        exclude,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Key {
+    day: String,
+    hour_start: Option<String>,
+    provider: &'static str,
+    model: String,
+    source: String,
+}
+
+#[derive(Default)]
+struct Bucket {
+    totals: UsageTokenTotals,
+    cost_usd: f64,
+    fast_cost_usd: f64,
+    ultrafast_cost_usd: f64,
+    records: u64,
+    unpriced_records: u64,
+    unpriced_tokens: u64,
+    provider_reported_records: u64,
+    sessions: HashSet<String>,
+}
+
+impl Bucket {
+    fn accumulate(&mut self, record: &Record) {
+        self.totals.add(&record.totals);
+        self.records += 1;
+        // With no price table, only a cost the provider reported prices a record.
+        match record.reported_cost_usd {
+            Some(cost) => {
+                self.cost_usd += cost;
+                self.provider_reported_records += 1;
+                match record.speed {
+                    Speed::Fast => self.fast_cost_usd += cost,
+                    Speed::Ultrafast => self.ultrafast_cost_usd += cost,
+                    Speed::Standard => {}
+                }
+            }
+            None => {
+                self.unpriced_records += 1;
+                self.unpriced_tokens += record.totals.total();
+            }
+        }
+    }
+
+    fn cost_source(&self) -> &'static str {
+        if self.unpriced_records == self.records {
+            COST_UNPRICED
+        } else if self.provider_reported_records == self.records {
+            COST_PROVIDER_REPORTED
+        } else {
+            COST_MODEL_PRICED
+        }
+    }
+}
+
+/// A keyed record held until every copy of it is read.
+struct Held {
+    record: Record,
+    /// `None` when the first copy fell outside the window: later copies are not counted either.
+    bucket: Option<usize>,
+}
+
+/// `UsageAggregator`: deduplicates across the whole scan, since Claude copies records into
+/// resumed and forked transcripts.
+pub struct Aggregator {
+    window: Window,
+    filter: Option<UsageModelFilter>,
+    keys: HashMap<Key, usize>,
+    buckets: Vec<(Key, Bucket)>,
+    held: HashMap<String, Held>,
+}
+
+impl Aggregator {
+    pub fn new(window: Window, filter: Option<UsageModelFilter>) -> Self {
+        Self {
+            window,
+            filter,
+            keys: HashMap::new(),
+            buckets: Vec::new(),
+            held: HashMap::new(),
+        }
+    }
+
+    /// Whether an instant is in the summary's window.
+    pub fn in_window(&mut self, timestamp_ms: i64) -> bool {
+        self.window.contains(timestamp_ms)
+    }
+
+    /// Adds a record read from `source`, and says whether it counted: a record the filter
+    /// leaves out, a later copy of a keyed record, or one outside the window does not.
+    pub fn add(&mut self, record: Record, source: &str) -> bool {
+        if !keeps(self.filter.as_ref(), &record) {
+            return false;
+        }
+        if let Some(key) = &record.dedupe_key
+            && let Some(held) = self.held.get_mut(key)
+        {
+            if held.bucket.is_some() {
+                merge_copies(&mut held.record, &record);
+            }
+            return false;
+        }
+        let bucket = self.place(&record, source);
+        if let Some(index) = bucket
+            && !record.session_id.is_empty()
+        {
+            self.buckets[index]
+                .1
+                .sessions
+                .insert(record.session_id.clone());
+        }
+        match record.dedupe_key.clone() {
+            // Keyed usage is counted in `finish`, once all its copies are merged.
+            Some(key) => {
+                self.held.insert(key, Held { record, bucket });
+            }
+            None => {
+                if let Some(index) = bucket {
+                    self.buckets[index].1.accumulate(&record);
+                }
+            }
+        }
+        bucket.is_some()
+    }
+
+    fn place(&mut self, record: &Record, source: &str) -> Option<usize> {
+        let hour_start = match self.window.hourly {
+            Some((since, until)) => {
+                if record.timestamp_ms < since || record.timestamp_ms >= until {
+                    return None;
+                }
+                let index = (record.timestamp_ms - since).div_euclid(HOUR_MS);
+                Some(iso_instant(since + index * HOUR_MS))
+            }
+            None => None,
+        };
+        let day = self.window.days.day(record.timestamp_ms);
+        if hour_start.is_none() && (day < self.window.since_day || day > self.window.until_day) {
+            return None;
+        }
+        let key = Key {
+            day,
+            hour_start,
+            provider: record.provider,
+            model: record.model.clone(),
+            source: source.to_owned(),
+        };
+        if let Some(index) = self.keys.get(&key) {
+            return Some(*index);
+        }
+        let index = self.buckets.len();
+        self.keys.insert(key.clone(), index);
+        self.buckets.push((key, Bucket::default()));
+        Some(index)
+    }
+
+    /// The buckets, ordered by day, hour, provider and model.
+    pub fn finish(mut self) -> Vec<UsageBucket> {
+        for held in std::mem::take(&mut self.held).into_values() {
+            if let Some(index) = held.bucket {
+                self.buckets[index].1.accumulate(&held.record);
+            }
+        }
+        let mut buckets: Vec<UsageBucket> = self
+            .buckets
+            .into_iter()
+            .map(|(key, bucket)| UsageBucket {
+                day: key.day,
+                hour_start: key.hour_start,
+                provider: key.provider.to_owned(),
+                model: key.model,
+                source_path: Some(key.source).filter(|source| !source.is_empty()),
+                totals: bucket.totals,
+                cost_usd: bucket.cost_usd,
+                cache_savings_usd: 0.0,
+                category_cost_usd: None,
+                fast_cost_usd: Some(round_usd(bucket.fast_cost_usd)).filter(|cost| *cost != 0.0),
+                ultrafast_cost_usd: Some(round_usd(bucket.ultrafast_cost_usd))
+                    .filter(|cost| *cost != 0.0),
+                speed_premium_usd: None,
+                cost_source: bucket.cost_source().to_owned(),
+                records: bucket.records,
+                unpriced_records: bucket.unpriced_records,
+                unpriced_tokens: Some(bucket.unpriced_tokens),
+                sessions: bucket.sessions.len() as u64,
+            })
+            .collect();
+        buckets.sort_by(|a, b| {
+            (&a.day, &a.hour_start, &a.provider, &a.model).cmp(&(
+                &b.day,
+                &b.hour_start,
+                &b.provider,
+                &b.model,
+            ))
+        });
+        buckets
+    }
+}
+
+fn round_usd(value: f64) -> f64 {
+    (value * 1e6).round() / 1e6
+}
+
+/// An instant as JavaScript's `toISOString` writes it: `2026-12-12T03:00:00.000Z`.
+pub fn iso_instant(timestamp_ms: i64) -> String {
+    Timestamp::from_millisecond(timestamp_ms)
+        .map(|at| at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+        .unwrap_or_default()
+}
