@@ -3,6 +3,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::future::BoxFuture;
 use http_body_util::BodyExt;
 use hyper::body::{Frame, Incoming};
 use hyper::header::{self, HeaderName, HeaderValue};
@@ -51,7 +52,18 @@ impl Default for HubProxy {
 impl HubProxy {
     /// Forwards an admitted and authenticated device hub request. Route admission and its
     /// scopes are shared with the bridge path, before either transport is selected.
-    pub async fn forward(
+    pub fn forward<'a>(
+        &'a self,
+        devices: &'a DeviceService,
+        request: Request<Incoming>,
+        path: &'a str,
+        upgrade: bool,
+        invalidated: Invalidation,
+    ) -> BoxFuture<'a, Response<Body>> {
+        Box::pin(self.forward_inner(devices, request, path, upgrade, invalidated))
+    }
+
+    async fn forward_inner(
         &self,
         devices: &DeviceService,
         request: Request<Incoming>,
