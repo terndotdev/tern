@@ -93,24 +93,24 @@ impl<K> Default for Reads<K> {
 
 impl<K: PartialEq + Clone> Reads<K> {
     /// Whether to start a read now for `key`, the project on screen, with
-    /// the board `open` or not. A new project forgets the last one's
-    /// issues and reads at once.
+    /// the board `open` somewhere or not. A new project forgets the last
+    /// one's issues, and reads at once while the board is open, or else as
+    /// soon as it opens: with no board showing, nothing lists the issues, so
+    /// nothing is read, a refresh asked for included.
     pub fn due(&mut self, key: Option<&K>, open: bool, now: Instant) -> bool {
         if self.key.as_ref() != key {
             *self = Self {
                 key: key.cloned(),
                 ..Self::default()
             };
-            return key.is_some();
         }
-        if key.is_none() || self.loading {
+        if key.is_none() || self.loading || !open {
             return false;
         }
         self.asked
-            || (open
-                && self
-                    .started
-                    .is_none_or(|at| now.duration_since(at) >= EVERY))
+            || self
+                .started
+                .is_none_or(|at| now.duration_since(at) >= EVERY)
     }
 
     /// Notes that a read for the current project started at `now`.
@@ -163,7 +163,7 @@ mod tests {
         let now = Instant::now();
         let mut reads = Reads::<&str>::default();
         assert!(!reads.due(None, true, now));
-        assert!(reads.due(Some(&"tern"), false, now));
+        assert!(reads.due(Some(&"tern"), true, now));
         reads.start(now);
         assert!(
             !reads.due(Some(&"tern"), true, now + EVERY),
@@ -174,11 +174,28 @@ mod tests {
         assert!(!reads.due(Some(&"tern"), false, now + EVERY), "folded");
         assert!(reads.due(Some(&"tern"), true, now + EVERY));
         reads.refresh();
-        assert!(reads.due(Some(&"tern"), false, now));
+        assert!(!reads.due(Some(&"tern"), false, now), "closed");
+        assert!(reads.due(Some(&"tern"), true, now));
         // An answer about a project that left the screen is dropped.
         assert!(reads.due(Some(&"other"), true, now));
         assert!(!reads.finish(&"tern", Answer::Hide));
         assert!(!reads.hidden);
+    }
+
+    #[test]
+    fn a_closed_board_reads_a_new_project_only_once_it_opens() {
+        let now = Instant::now();
+        let mut reads = Reads::<&str>::default();
+        assert!(reads.due(Some(&"tern"), true, now));
+        reads.start(now);
+        assert!(reads.finish(&"tern", Answer::Listing(WorkBoardIssues::default())));
+        // Another project comes on screen with no board showing: the last
+        // project's issues go, and no read starts.
+        assert!(!reads.due(Some(&"other"), false, now));
+        assert!(reads.listing.is_none());
+        assert!(!reads.due(Some(&"other"), false, now + EVERY));
+        // The board opens: the project's issues are read at once.
+        assert!(reads.due(Some(&"other"), true, now + EVERY));
     }
 
     #[test]
