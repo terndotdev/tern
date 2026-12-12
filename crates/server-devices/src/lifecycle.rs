@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_protocol::device::DevicePlatform;
 use tern_server_wire::time::format_iso;
@@ -125,7 +126,11 @@ impl DeviceService {
     }
 
     /// Thread archive/delete tries each claim, reporting the first error once all were tried.
-    pub async fn close_thread(&self, thread_id: &str) -> HostResult<()> {
+    pub fn close_thread<'a>(&'a self, thread_id: &'a str) -> BoxFuture<'a, HostResult<()>> {
+        Box::pin(self.close_thread_inner(thread_id))
+    }
+
+    async fn close_thread_inner(&self, thread_id: &str) -> HostResult<()> {
         let _lifecycle = self.lifecycle.lock().await;
         let sessions = self.state.snapshot().sessions;
         let mut first = Ok(());

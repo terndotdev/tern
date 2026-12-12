@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tern_protocol::device::DevicePlatform;
 use tern_server_wire::Answer;
@@ -119,16 +120,20 @@ fn invalid(method: &str) -> Answer {
 }
 
 impl DeviceService {
-    pub async fn call(self: &Arc<Self>, request: Request, workspace_root: Option<&str>) -> Answer {
-        self.call_with_access(request, workspace_root, false).await
+    pub fn call<'a>(
+        self: &'a Arc<Self>,
+        request: Request,
+        workspace_root: Option<&'a str>,
+    ) -> BoxFuture<'a, Answer> {
+        Box::pin(self.call_with_access(request, workspace_root, false))
     }
 
-    pub async fn call_agent(
-        self: &Arc<Self>,
+    pub fn call_agent<'a>(
+        self: &'a Arc<Self>,
         request: Request,
-        workspace_root: Option<&str>,
-    ) -> Answer {
-        self.call_with_access(request, workspace_root, true).await
+        workspace_root: Option<&'a str>,
+    ) -> BoxFuture<'a, Answer> {
+        Box::pin(self.call_with_access(request, workspace_root, true))
     }
 
     async fn call_with_access(

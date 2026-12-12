@@ -13,7 +13,7 @@ mod rpc;
 mod ssh;
 mod state;
 
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, future::BoxFuture, stream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{path::Path, sync::Arc};
 
@@ -155,7 +155,11 @@ impl DeviceService {
 
     /// Apply edits to saved hosts even when clients are only watching the state stream.
     /// The watcher is owned by own mode's server task.
-    pub async fn watch_device_settings(self: Arc<Self>) {
+    pub fn watch_device_settings(self: Arc<Self>) -> BoxFuture<'static, ()> {
+        Box::pin(self.watch_device_settings_inner())
+    }
+
+    async fn watch_device_settings_inner(self: Arc<Self>) {
         let mut changes = self.settings.subscribe();
         // Subscribe first so changes during initial discovery are applied too.
         {
