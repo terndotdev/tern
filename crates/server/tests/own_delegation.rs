@@ -396,6 +396,53 @@ async fn script(address: &str, db: &Path, log: &Path) -> Vec<Value> {
     answers
 }
 
+/// The events with a finished child's automatic settle placed after its last run's checkpoint
+/// capture when the two meet in its stream. Upstream sweeps the child on its session's release
+/// and again on the capture's run update, so whether it settles before the capture or after it
+/// depends on how long the capture takes; own mode waits for the capture.
+fn settled_after_capture(rows: Vec<String>) -> Vec<String> {
+    let mut events: Vec<Value> = rows
+        .iter()
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    let command = |event: &Value| event["command_id"].as_str().unwrap_or_default().to_owned();
+    let mut streams: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+    for (index, event) in events.iter().enumerate() {
+        if event["stream_version"].is_i64() {
+            let stream = event["stream_id"].as_str().unwrap_or_default().to_owned();
+            streams.entry(stream).or_default().push(index);
+        }
+    }
+    for mut indices in streams.into_values() {
+        indices.sort_by_key(|&index| events[index]["stream_version"].as_i64());
+        let Some(at) = indices.iter().position(|&index| {
+            events[index]["event_type"] == "thread.settled"
+                && command(&events[index]).starts_with("server:auto-settle:")
+        }) else {
+            continue;
+        };
+        let capture = indices[at + 1..]
+            .iter()
+            .take_while(|&&index| {
+                command(&events[index]).starts_with("command:effect:checkpoint.capture:")
+            })
+            .count();
+        if capture == 0 {
+            continue;
+        }
+        let window = &indices[at..=at + capture];
+        let versions: Vec<Value> = window
+            .iter()
+            .map(|&index| events[index]["stream_version"].clone())
+            .collect();
+        let reordered: Vec<usize> = window[1..].iter().copied().chain([window[0]]).collect();
+        for (index, version) in reordered.into_iter().zip(versions) {
+            events[index]["stream_version"] = version;
+        }
+    }
+    events.iter().map(Value::to_string).collect()
+}
+
 /// The events with the event a subagent's `promptSequence` names given by its place in its own
 /// thread's stream, which does not depend on how the parent's and the child's events interleave.
 fn in_own_stream(rows: Vec<String>) -> Vec<String> {
@@ -515,7 +562,7 @@ async fn differential() {
                     })
                     .collect();
                 if table == "orchestration_events" {
-                    rows = in_own_stream(session_status_apart(rows));
+                    rows = settled_after_capture(in_own_stream(session_status_apart(rows)));
                 }
                 // A receipt's sequence counts every thread's events, which the parent and the
                 // child write side by side.

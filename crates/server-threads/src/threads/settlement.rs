@@ -20,8 +20,11 @@
 //! link (`git.branchPullRequest`, `pullRequests.summary`), so such a thread settles only by
 //! inactivity, and one that `sidebarAutoSettleKeepPullRequests` would keep for an open pull
 //! request stays open; and the sweeps upstream runs at once after a run ends, which the minute's
-//! sweep stands in for. A pull request's merge and a delegated task's update sweep at once
-//! (`settle_soon`), so a finished child settles as soon as its parent was told.
+//! sweep stands in for. A pull request's merge sweeps at once (`settle_soon`). The threads of
+//! delegated tasks are swept on their own events as upstream sweeps them (`sweep_thread`, from
+//! `delegation::follow`), and a thread that settles, is archived or is deleted sweeps them all.
+//! Past upstream, a thread whose latest run is still capturing its checkpoint waits for the
+//! capture, which would otherwise make the settle a refused one.
 //!
 //! A thread that settles closes its terminals, then runs the project's settle script in its
 //! worktree, one script at a time, as upstream's does.
@@ -55,7 +58,10 @@ const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// `getSettlementCandidates`: the threads not archived, settled, pinned or kept from settling,
 /// with no run under way, no open question and no link card still asking, and subagents only
-/// once their parent is done or their own work is.
+/// once their parent is done or their own work is. Past upstream, a thread whose latest run is
+/// still capturing its checkpoint waits for it: the capture moves the thread's `updatedAt`, so
+/// a settle read before it would be refused as changed, and the capture's run update sweeps the
+/// thread again.
 static CANDIDATES: LazyLock<String> = LazyLock::new(|| {
     let idle_compaction = is_idle_compaction_message("message");
     let silent_latest = is_silent_shell_run("latest");
@@ -96,6 +102,7 @@ static CANDIDATES: LazyLock<String> = LazyLock::new(|| {
           ORDER BY latest.ordinal DESC, latest.run_id DESC LIMIT 1
         )
         WHERE t.deleted_at IS NULL
+          AND (?1 IS NULL OR t.thread_id = ?1)
           AND json_extract(t.payload_json, '$.archivedAt') IS NULL
           AND json_extract(t.payload_json, '$.settledOverride') IS NULL
           AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
@@ -134,6 +141,11 @@ static CANDIDATES: LazyLock<String> = LazyLock::new(|| {
             SELECT 1 FROM orchestration_v2_projection_runs active
             WHERE active.thread_id = t.thread_id
               AND active.status IN ('preparing', 'starting', 'running', 'waiting')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_effect_outbox capture
+            WHERE capture.effect_id = 'effect:checkpoint.capture:' || r.run_id
+              AND capture.status IN ('pending', 'running')
           )
           AND NOT EXISTS (
             SELECT 1 FROM orchestration_v2_projection_runtime_requests request
@@ -527,11 +539,14 @@ pub fn settled_at(candidate: &Candidate, rules: &Rules, now: i64) -> Option<i64>
 
 /// Reads the candidates with their shells. A thread whose shell Rust does not read is left
 /// out, so it never settles on a guess.
-fn candidates(transaction: &Transaction<'_>) -> rusqlite::Result<Vec<Candidate>> {
+fn candidates(
+    transaction: &Transaction<'_>,
+    only: Option<&str>,
+) -> rusqlite::Result<Vec<Candidate>> {
     let mut candidates = Vec::new();
     {
         let mut statement = transaction.prepare_cached(&CANDIDATES)?;
-        let mut rows = statement.query([])?;
+        let mut rows = statement.query([only])?;
         while let Some(row) = rows.next()? {
             let Ok(Value::Object(payload)) = serde_json::from_str(&row.get::<_, String>(1)?) else {
                 continue;
@@ -661,6 +676,8 @@ pub(super) type SettleScripts = tokio::sync::Mutex<HashMap<String, i64>>;
 impl Threads {
     /// Starts the sweep: now, then a minute after each one ends.
     pub fn settle_automatically(self: &Arc<Self>) {
+        self.settling
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let this = self.clone();
         tokio::spawn(async move {
             loop {
@@ -681,10 +698,28 @@ impl Threads {
 
     /// One sweep: each candidate the settings settle is settled.
     pub async fn sweep(self: &Arc<Self>) {
+        self.sweep_candidates(None).await;
+    }
+
+    /// `sweepThread`: one thread is swept as soon as one of its own events may have ended its
+    /// work, as upstream sweeps a thread on its events, once automatic settlement runs. The
+    /// caller sweeps after the event committed, so the thread read is the one the event left.
+    pub(crate) async fn sweep_thread(self: &Arc<Self>, thread_id: &str) {
+        if self.settling.load(std::sync::atomic::Ordering::SeqCst) {
+            self.sweep_candidates(Some(thread_id.to_owned())).await;
+        }
+    }
+
+    async fn sweep_candidates(self: &Arc<Self>, only: Option<String>) {
+        // A sweep that started while another settled reads what that one left.
+        let _sweeping = self.sweeping.lock().await;
         let settings = self.turns.settings();
         let enabled = configured(&settings);
         let db = self.db.clone();
-        let read = tokio::task::spawn_blocking(move || db.snapshot(candidates)).await;
+        let read = tokio::task::spawn_blocking(move || {
+            db.snapshot(|transaction| candidates(transaction, only.as_deref()))
+        })
+        .await;
         let candidates = match read {
             Ok(Ok(candidates)) => candidates,
             Ok(Err(error)) => {

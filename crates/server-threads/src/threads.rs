@@ -114,6 +114,10 @@ pub struct Threads {
     continuations: continuations::Continuations,
     /// Wakes the settlement sweep before its minute is up, when a pull request's state changed.
     settle_wake: tokio::sync::Notify,
+    /// Whether automatic settlement runs, which the sweeps of one thread follow (`settlement`).
+    settling: std::sync::atomic::AtomicBool,
+    /// Held by each sweep, so two never settle the same thread (`settlement`).
+    sweeping: tokio::sync::Mutex<()>,
     /// Whether the delegated tasks' reactions follow the events (`delegation`).
     delegations_followed: std::sync::atomic::AtomicBool,
 }
@@ -656,6 +660,8 @@ impl Threads {
             settle_scripts: Default::default(),
             continuations: Default::default(),
             settle_wake: tokio::sync::Notify::new(),
+            settling: std::sync::atomic::AtomicBool::new(false),
+            sweeping: tokio::sync::Mutex::new(()),
             delegations_followed: std::sync::atomic::AtomicBool::new(false),
         });
         let weak = Arc::downgrade(&threads);

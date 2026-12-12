@@ -24,7 +24,9 @@ use crate::turns::ids;
 use crate::turns::intake::Message;
 
 /// A committed event the reactions follow: its sequence, thread, type, payload id and status.
-type Followed = (i64, String, String, Option<String>, Option<String>);
+/// A followed event: its sequence, thread, type, payload id and status, and, for a provider
+/// thread, whether background work it reports holds the thread open.
+type Followed = (i64, String, String, Option<String>, Option<String>, bool);
 
 fn now() -> String {
     iso(Timestamp::now().as_millisecond())
@@ -84,6 +86,30 @@ fn refusal(answer: Answer) -> Option<String> {
     }
 }
 
+/// `ThreadSettlementService.processEvent` for the threads of delegated tasks: whether the event
+/// may have ended its thread's work, so the thread is swept at once. Upstream sweeps the event's
+/// own thread only: a finished task sweeps its parent, and a child is swept on its own run,
+/// session and provider thread, so it settles once the events of its last run are in, the
+/// checkpoint's among them. Other threads keep the minute's sweep, which a thread that settles,
+/// is archived or is deleted runs at once.
+fn sweeps(kind: &str, child: bool, id: Option<&str>, status: Option<&str>, holds: bool) -> bool {
+    let active = matches!(status, Some("pending" | "running" | "waiting"));
+    match kind {
+        "subagent.updated" => {
+            !active && id.is_some_and(|id| id.starts_with("node:delegated-task:"))
+        }
+        _ if !child => false,
+        "run.updated" => matches!(
+            status,
+            Some("completed" | "interrupted" | "failed" | "cancelled" | "rolled_back")
+        ),
+        "provider-session.updated" => !matches!(status, Some("starting" | "running")),
+        "provider-thread.updated" => !holds,
+        "provider-session.detached" | "run.background-work-cancelled" => true,
+        _ => false,
+    }
+}
+
 impl Threads {
     /// Follows the committed events from now on, once per server, after catching up on what a
     /// restart left: the delegated tasks' results and their wakes.
@@ -126,10 +152,16 @@ impl Threads {
                     }
                     Err(_) => return,
                 };
-                for (sequence, thread_id, kind, id, status) in events {
+                for (sequence, thread_id, kind, id, status, holds) in events {
                     cursor = sequence;
-                    this.react_to_delegation(&thread_id, &kind, id.as_deref(), status.as_deref())
-                        .await;
+                    this.react_to_delegation(
+                        &thread_id,
+                        &kind,
+                        id.as_deref(),
+                        status.as_deref(),
+                        holds,
+                    )
+                    .await;
                 }
             }
         });
@@ -140,13 +172,27 @@ impl Threads {
             snapshot
                 .prepare_cached(
                     "SELECT sequence, stream_id, event_type, json_extract(payload_json, '$.id'), \
-                     json_extract(payload_json, '$.status') FROM orchestration_events \
+                     json_extract(payload_json, '$.status'), \
+                     EXISTS (SELECT 1 FROM json_each(payload_json, '$.pendingBackgroundTasks') \
+                       WHERE json_extract(value, '$.awaited') = 1 \
+                         OR json_extract(value, '$.kind') IN ('subagent', 'background_task')) \
+                     FROM orchestration_events \
                      WHERE sequence > ?1 \
-                       AND event_type IN ('run.updated', 'provider-thread.updated', 'subagent.updated') \
+                       AND event_type IN ('run.updated', 'provider-thread.updated', \
+                         'subagent.updated', 'provider-session.updated', \
+                         'provider-session.detached', 'run.background-work-cancelled', \
+                         'thread.settled', 'thread.archived', 'thread.deleted') \
                      ORDER BY sequence",
                 )?
                 .query_map([cursor], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
                 })?
                 .collect()
         })
@@ -158,6 +204,7 @@ impl Threads {
         kind: &str,
         id: Option<&str>,
         status: Option<&str>,
+        holds: bool,
     ) {
         let ended = kind == "run.updated"
             && matches!(
@@ -169,16 +216,23 @@ impl Threads {
         }
         // A child's task ends with its last run, or with the work that run left: background
         // tasks its provider thread reports, and tasks it delegated in turn.
-        if ids::is_delegated_task_thread(thread_id)
-            && (ended || status == Some("waiting") || kind != "run.updated")
+        let child = ids::is_delegated_task_thread(thread_id);
+        if child
+            && (ended
+                || status == Some("waiting")
+                || matches!(kind, "provider-thread.updated" | "subagent.updated"))
         {
             self.sync_delegated_child(thread_id).await;
         }
-        // Upstream sweeps a thread on its own events, so a child settles as soon as its task has
-        // its result and the parent was told of it; the minute's sweep would leave it open. A
-        // provider's own subagents update often and settle with their thread, so they do not.
-        if kind == "subagent.updated" && id.is_some_and(|id| id.starts_with("node:delegated-task:"))
-        {
+        if sweeps(kind, child, id, status, holds) {
+            self.sweep_thread(thread_id).await;
+        }
+        // A thread that settles, or leaves the list, may free a delegated child whose own
+        // events are all in: upstream sweeps every thread then.
+        if matches!(
+            kind,
+            "thread.settled" | "thread.archived" | "thread.deleted"
+        ) {
             self.settle_soon();
         }
     }
