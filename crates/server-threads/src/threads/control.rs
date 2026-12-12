@@ -840,7 +840,7 @@ pub fn stop(
     if delegated || work.cohorts() {
         return Ok(Err(not_applied(
             "stopping a thread with delegated tasks",
-            "the delegation tools are not ported",
+            "cancelling delegated tasks is not ported yet",
         )));
     }
     let watched = thread

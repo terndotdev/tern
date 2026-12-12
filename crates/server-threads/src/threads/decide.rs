@@ -943,7 +943,7 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
         if work.cohorts() {
             return Ok(Err(not_applied(
                 "archiving a thread with delegated tasks",
-                "the delegation tools, not ported",
+                "disposing delegated tasks is not ported yet",
             )));
         }
         plan.events.extend(super::control::archive_cancellation(
@@ -1308,7 +1308,7 @@ pub fn plan_deletion(
     if work.cohorts() {
         return Ok(Err(not_applied(
             "deleting a thread with delegated tasks",
-            "the delegation tools, not ported",
+            "disposing delegated tasks is not ported yet",
         )));
     }
     let attachment_ids = match records::attachment_ids(transaction, thread.id())? {

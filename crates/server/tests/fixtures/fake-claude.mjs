@@ -16,6 +16,9 @@
 // - `SUBAGENT`: runs a subagent through the `Agent` tool, which replies in its own thread and
 //   reports back, then answers. `HOLD-SUBAGENT` leaves the subagent running until an interrupt
 //   stops it and ends the turn.
+// - `DELEGATE`: delegates `SLOW child task` through the thread's `delegate_task` tool, reads it
+//   with `task_status`, delegates it again with the same `clientRequestId` (a retry), records
+//   each answer, then keeps its turn running as `SLOW` does, so the parent run stays active.
 // - `RATE <percent>`: reports the session window's use in a `rate_limit_event`, as the CLI does
 //   before it answers, then answers OK.
 //
@@ -429,6 +432,34 @@ const turn = async (message) => {
     toolResult(task.toolUseId, [{ type: "text", text: "Found three files." }]);
     assistant([{ type: "text", text: "Surveyed." }]);
     result("Surveyed.", { num_turns: 2 });
+    return;
+  }
+  if (text.includes("DELEGATE")) {
+    const delegation = { task: "Work on the child task. SLOW", title: "Child", clientRequestId: "delegate-1" };
+    const tool = async (name, toolArgs) => {
+      const answer = await callTool(name, toolArgs);
+      record({ event: "tool", tool: name, answer });
+      return answer;
+    };
+    const delegated = await tool("delegate_task", delegation);
+    const taskId = (() => {
+      try {
+        return JSON.parse(delegated.text ?? "{}").taskId;
+      } catch {
+        return undefined;
+      }
+    })();
+    await tool("task_status", { taskId: taskId ?? "missing" });
+    await tool("delegate_task", delegation);
+    assistant([{ type: "text", text: "DELEGATED" }]);
+    slow = () =>
+      result("", {
+        subtype: "error_during_execution",
+        is_error: true,
+        errors: [],
+        stop_reason: null,
+        terminal_reason: "aborted_streaming",
+      });
     return;
   }
   if (text.includes("SLOW")) {

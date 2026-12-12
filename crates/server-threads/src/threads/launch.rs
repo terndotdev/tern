@@ -904,7 +904,7 @@ pub(super) fn release(
 pub struct Preparations(Mutex<HashSet<String>>);
 
 impl Preparations {
-    fn reserve(&self, command_id: &str) -> bool {
+    pub(super) fn reserve(&self, command_id: &str) -> bool {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

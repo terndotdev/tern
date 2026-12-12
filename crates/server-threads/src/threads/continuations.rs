@@ -14,7 +14,7 @@
 //!   (`clearIfCurrent`), and so it is when the dispatch fails.
 //!
 //! A delegated task's completion offer comes from the orchestrator itself, which own mode does
-//! not run (the delegation tools are not ported), so an offer that carries one is dropped.
+//! not deliver yet (part 2 of the delegation tools), so an offer that carries one is dropped.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};

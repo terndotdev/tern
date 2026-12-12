@@ -413,6 +413,18 @@ fn worktree_base(strategy: &Strategy) -> Option<worktrees::Base<'_>> {
     }
 }
 
+/// A run that waits on its workspace, made by a command other than a launch.
+pub(super) struct DeferredRun<'a> {
+    pub command_id: &'a str,
+    pub thread_id: &'a str,
+    pub project_id: &'a str,
+    pub run_id: &'a str,
+    /// The run's message, which names a generated branch.
+    pub text: &'a str,
+    /// The thread whose agent asked for the run.
+    pub sender_thread_id: &'a str,
+}
+
 /// A launch's preparation.
 #[derive(Clone)]
 struct Preparation {
@@ -554,6 +566,28 @@ impl Threads {
                 None => (launch.create.created_by == "agent").then_some(None),
             },
         };
+        self.spawn_preparation(preparation);
+    }
+
+    /// `ThreadLaunchService.prepareRun` for a run a command other than a launch left waiting on
+    /// its workspace (a delegated task's first run): prepared as a launch's first message is,
+    /// asked by the agent of `sender_thread_id`.
+    pub(super) fn prepare_run_later(self: &Arc<Self>, run: DeferredRun<'_>, strategy: Strategy) {
+        if !self.preparations.reserve(run.command_id) {
+            return;
+        }
+        self.spawn_preparation(Preparation {
+            command_id: run.command_id.to_owned(),
+            thread_id: run.thread_id.to_owned(),
+            project_id: run.project_id.to_owned(),
+            strategy,
+            run_id: Some(run.run_id.to_owned()),
+            message: Some((run.text.to_owned(), Vec::new())),
+            asked_by_agent: Some(Some(run.sender_thread_id.to_owned())),
+        });
+    }
+
+    fn spawn_preparation(self: &Arc<Self>, preparation: Preparation) {
         let this = self.clone();
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;

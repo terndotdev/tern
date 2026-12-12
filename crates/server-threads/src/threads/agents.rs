@@ -475,7 +475,7 @@ impl Threads {
         if object.get("untilDelegatedWorkSettled") == Some(&json!(true)) {
             return Answer::Exit(Err(json!({
                 "_tag": "OrchestratorDispatchError",
-                "message": "tern-server does not wait for delegated work yet (the delegation tools are not ported).",
+                "message": "tern-server does not wait for delegated work yet (waiting for delegated work is not ported).",
             })));
         }
         let until_output = object.get("untilOutput") == Some(&json!(true));

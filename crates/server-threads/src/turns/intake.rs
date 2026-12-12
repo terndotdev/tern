@@ -1298,7 +1298,25 @@ pub fn message(
             "a message to a thread imported from a provider's session (not ported)",
         )));
     }
-    if !run_fork && (!lineage["relationshipToParent"].is_null() || thread.has("forkedFrom")) {
+    // A task an agent delegated (`delegate_task`) runs in a child thread of its own, which takes
+    // the task as its first message. Later messages there continue the task as a follow-up,
+    // which the delegation tools record; own mode does not record follow-ups yet.
+    let delegated_child = lineage["relationshipToParent"] == "subagent"
+        && super::ids::is_delegated_task_thread(thread_id);
+    if delegated_child
+        && transaction
+            .prepare_cached("SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ?1")?
+            .exists([thread_id])?
+    {
+        return Ok(Err(not_applied(
+            "a follow-up message to a delegated task's thread (follow-ups of the delegation \
+             tools are not ported)",
+        )));
+    }
+    if !run_fork
+        && !delegated_child
+        && (!lineage["relationshipToParent"].is_null() || thread.has("forkedFrom"))
+    {
         return Ok(Err(not_applied("a message to a child thread (PR 13)")));
     }
     let text = message.text.as_str();
@@ -1398,13 +1416,14 @@ pub fn message(
             "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_context_transfers \
                WHERE (target_thread_id = ?1 OR source_thread_id = ?1) \
                  AND type NOT IN ('fork', 'merge_back') \
-                 AND (type <> 'provider_handoff' OR target_thread_id <> source_thread_id))",
+                 AND (type <> 'provider_handoff' OR target_thread_id <> source_thread_id) \
+                 AND (type <> 'subagent_spawn' OR status <> 'consumed'))",
         )?
         .query_row([thread_id], |row| row.get::<_, bool>(0))?;
     if delegated {
         return Ok(Err(not_applied(
-            "a thread that handed context to another thread (the delegation tools are not \
-             ported)",
+            "a thread that handed context to another thread (delegated results and merges \
+             are not ported)",
         )));
     }
     // `pendingForkTransferForThread`: a fork's first message carries its source's history.
@@ -2854,4 +2873,4 @@ fn title_set_before_first_message(thread: &Thread, seed: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
