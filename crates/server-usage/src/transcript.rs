@@ -1,5 +1,8 @@
 //! Finding transcripts under a folder and reading their records, from where the last read
 //! stopped when the file only grew (`usageTranscriptReader.ts`).
+//!
+//! What a read yields and where it stopped are kept on disk between restarts: raise
+//! `cache::PARSER_VERSION` when a change here, in `claude.rs` or in `codex.rs` changes either.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};

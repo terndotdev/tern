@@ -1,6 +1,7 @@
 //! `server.getUsageSummary` (`UsageService.ts`): reads the allowed folders' transcripts,
-//! several at a time, keeping what each file held so the next read only stats unchanged files
-//! and reads grown ones from where it stopped, and sums them for the window asked for.
+//! several at a time, keeping what each file held, in memory and on disk ([`crate::cache`]), so
+//! the next read, after a restart too, only stats unchanged files and reads grown ones from
+//! where it stopped, and sums them for the window asked for.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -18,7 +19,7 @@ use tokio::sync::Mutex;
 
 use crate::aggregate::{self, Aggregator, Days, Window};
 use crate::antigravity;
-use crate::cache::{Cached, Key};
+use crate::cache::{Cached, Key, Store};
 use crate::parallel;
 use crate::price_catalog::{Catalog, Snapshot};
 use crate::pricing::{Pricing, RateTable};
@@ -39,6 +40,8 @@ const HOST_ID_FILE: &str = "usage-host-id";
 struct Kept {
     /// Transcripts by path and format.
     files: HashMap<Key, Cached>,
+    /// Where `files` is kept on disk, once a scan named the state folder.
+    store: Option<Store>,
     antigravity: antigravity::Cache,
 }
 
@@ -81,8 +84,15 @@ impl Usage {
         } else {
             self.catalog.read(state_dir).await
         };
-        self.scan(input, resolved, window, prices, custom_prices)
-            .await
+        self.scan(
+            input,
+            resolved,
+            window,
+            prices,
+            custom_prices,
+            Some(state_dir.to_owned()),
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -105,8 +115,28 @@ impl Usage {
         custom_prices: UsageModelPrices,
     ) -> Result<UsageSummary, UsageReadError> {
         let window = window(&input)?;
-        self.scan(input, resolved, window, prices, custom_prices)
+        self.scan(input, resolved, window, prices, custom_prices, None)
             .await
+    }
+
+    /// The summary, with the parsed transcripts kept in `state_dir`.
+    #[cfg(test)]
+    pub(crate) async fn summary_offline_in(
+        &self,
+        input: UsageSummaryInput,
+        resolved: Resolved,
+        state_dir: &Path,
+    ) -> Result<UsageSummary, UsageReadError> {
+        let window = window(&input)?;
+        self.scan(
+            input,
+            resolved,
+            window,
+            Snapshot::default(),
+            UsageModelPrices::default(),
+            Some(state_dir.to_owned()),
+        )
+        .await
     }
 
     async fn scan(
@@ -116,12 +146,16 @@ impl Usage {
         window: Span,
         prices: Snapshot,
         custom_prices: UsageModelPrices,
+        state_dir: Option<PathBuf>,
     ) -> Result<UsageSummary, UsageReadError> {
         let kept = self.kept.clone().lock_owned().await;
         let host_id = self.host_id.clone();
         let workers = self.workers;
         tokio::task::spawn_blocking(move || {
             let mut kept = kept;
+            if let Some(state_dir) = state_dir {
+                open_store(&mut kept, &state_dir, workers);
+            }
             scan(
                 &mut kept,
                 &host_id,
@@ -138,6 +172,31 @@ impl Usage {
             UsageReadError::new(READ_SCAN_FAILED, format!("The usage scan stopped: {error}"))
         })
     }
+}
+
+/// Loads the transcripts kept in `state_dir` the first time a scan names it, leaving what this
+/// process read since alone.
+fn open_store(kept: &mut Kept, state_dir: &Path, workers: usize) {
+    if kept
+        .store
+        .as_ref()
+        .is_some_and(|store| store.is_in(state_dir))
+    {
+        return;
+    }
+    let started = Instant::now();
+    let store = Store::new(state_dir);
+    let loaded = store.load(workers);
+    let count = loaded.len();
+    for (key, cached) in loaded {
+        kept.files.entry(key).or_insert(cached);
+    }
+    tracing::debug!(
+        files = count,
+        load_ms = started.elapsed().as_millis() as u64,
+        "loaded the usage cache"
+    );
+    kept.store = Some(store);
 }
 
 /// This machine's name in usage answers, kept in `state_dir` so it stays the same when the
@@ -295,6 +354,7 @@ fn scan(
     let refreshed = refresh(&mut kept.files, &listed, &span, workers);
     let Kept {
         files: cache,
+        store,
         antigravity,
     } = kept;
     let mut scanned: Vec<Scanned> = listed
@@ -385,7 +445,10 @@ fn scan(
 
     let buckets = aggregator.finish();
 
-    prune(cache, &listed);
+    let removed = prune(cache, &listed);
+    if let Some(store) = store {
+        persist(store, cache, &refreshed.changed, &removed, workers);
+    }
     let scan_duration_ms = started.elapsed().as_millis() as u64;
     tracing::debug!(
         scan_duration_ms,
@@ -579,6 +642,25 @@ fn prune(cache: &mut HashMap<Key, Cached>, listed: &[Listed]) -> Vec<Key> {
         });
     }
     removed
+}
+
+/// Writes the entries a scan changed to disk, on up to `workers` threads, and removes the ones
+/// it forgot.
+fn persist(
+    store: &Store,
+    cache: &HashMap<Key, Cached>,
+    changed: &[Key],
+    removed: &[Key],
+    workers: usize,
+) {
+    for key in removed {
+        store.remove(key);
+    }
+    let entries: Vec<_> = changed
+        .iter()
+        .filter_map(|key| cache.get_key_value(key))
+        .collect();
+    parallel::map(workers, &entries, |(key, cached)| store.save(key, cached));
 }
 
 /// Reads the Antigravity conversations folders together, since one call can be in databases

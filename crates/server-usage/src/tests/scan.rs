@@ -1,5 +1,8 @@
-//! What the scan decides when it reads transcripts several at a time: the same answer as
-//! reading them one after another.
+//! What the scan decides when it reads transcripts several at a time and keeps them on disk:
+//! the same answer as reading them one after another, from the cache only while a transcript
+//! keeps its size and mtime, and read again when the cache is from another parser or damaged.
+
+use std::fs::File;
 
 use super::*;
 
@@ -108,8 +111,52 @@ fn change(root: &Path) {
     );
 }
 
+/// Writes other usage into `path` without changing its size or mtime, as only a cache that
+/// trusts both would miss.
+fn rewrite_keeping_size_and_mtime(path: &Path) {
+    let metadata = std::fs::metadata(path).unwrap();
+    let mut text = format!(
+        "{}\n",
+        claude("2026-03-01T09:00:00Z", "x", "opus", "x", [1000, 0, 0, 1000])
+    );
+    let size = metadata.len() as usize;
+    assert!(
+        text.len() < size,
+        "the fake transcript is too short to rewrite"
+    );
+    // A line without usage fills the rest.
+    text.push_str(&" ".repeat(size - text.len() - 1));
+    text.push('\n');
+    std::fs::write(path, text).unwrap();
+    File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(metadata.modified().unwrap())
+        .unwrap();
+}
+
+fn cache_files(state: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for version in std::fs::read_dir(state.join("usage-cache")).unwrap() {
+        for entry in std::fs::read_dir(version.unwrap().path()).unwrap() {
+            found.push(entry.unwrap().path());
+        }
+    }
+    found
+}
+
 async fn read(usage: &Usage, resolved: Resolved) -> Value {
     comparable(summary(usage, input(WINDOW.0, WINDOW.1), resolved).await)
+}
+
+async fn read_in(usage: &Usage, resolved: Resolved, state: &Path) -> Value {
+    comparable(
+        usage
+            .summary_offline_in(input(WINDOW.0, WINDOW.1), resolved, state)
+            .await
+            .expect("a summary"),
+    )
 }
 
 /// What a server that never read these transcripts answers.
@@ -138,4 +185,100 @@ async fn reading_in_parallel_answers_as_reading_one_file_at_a_time() {
     assert_ne!(changed, first);
     assert_eq!(read(&parallel, dirs()).await, changed);
     assert_eq!(fresh(dirs()).await, changed);
+}
+
+#[tokio::test]
+async fn a_restart_answers_from_the_cache_on_disk_while_files_are_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    transcripts(root.path());
+    let dirs = || resolved(root.path());
+    let first = read_in(&Usage::new("host".into()), dirs(), state.path()).await;
+
+    // Unchanged by size and mtime, so the restarted server does not read it again.
+    rewrite_keeping_size_and_mtime(&root.path().join("projects/p1/s1.jsonl"));
+    let restarted = Usage::with_workers("host".into(), 4);
+    assert_eq!(read_in(&restarted, dirs(), state.path()).await, first);
+    assert_ne!(fresh(dirs()).await, first);
+}
+
+#[tokio::test]
+async fn a_restart_reads_grown_and_rewritten_files_again() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    transcripts(root.path());
+    let dirs = || resolved(root.path());
+    read_in(&Usage::new("host".into()), dirs(), state.path()).await;
+
+    change(root.path());
+    let restarted = read_in(&Usage::new("host".into()), dirs(), state.path()).await;
+    assert_eq!(restarted, fresh(dirs()).await);
+    // And what the restart kept answers the next restart.
+    assert_eq!(
+        read_in(&Usage::new("host".into()), dirs(), state.path()).await,
+        restarted
+    );
+}
+
+#[tokio::test]
+async fn another_parsers_cache_is_read_again_and_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    transcripts(root.path());
+    let dirs = || resolved(root.path());
+    read_in(&Usage::new("host".into()), dirs(), state.path()).await;
+    rewrite_keeping_size_and_mtime(&root.path().join("projects/p1/s1.jsonl"));
+
+    // As an older tern or parser left it.
+    let cache = state.path().join("usage-cache");
+    let version = std::fs::read_dir(&cache).unwrap().next().unwrap().unwrap();
+    let older = cache.join("v0-older");
+    std::fs::rename(version.path(), &older).unwrap();
+
+    let restarted = read_in(&Usage::new("host".into()), dirs(), state.path()).await;
+    assert_eq!(restarted, fresh(dirs()).await);
+    assert!(!older.exists());
+}
+
+#[tokio::test]
+async fn a_damaged_cache_is_read_again_without_an_error() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    transcripts(root.path());
+    let dirs = || resolved(root.path());
+    read_in(&Usage::new("host".into()), dirs(), state.path()).await;
+    rewrite_keeping_size_and_mtime(&root.path().join("projects/p1/s1.jsonl"));
+    let entries = cache_files(state.path());
+    assert!(!entries.is_empty());
+    for entry in &entries {
+        std::fs::write(entry, b"{\"path\": not json").unwrap();
+    }
+
+    let restarted = read_in(&Usage::new("host".into()), dirs(), state.path()).await;
+    assert_eq!(restarted, fresh(dirs()).await);
+    // The damage left no mark on the answer: the broken transcript line is all it reports.
+    assert_eq!(restarted["sources"][0]["malformedRecords"], 1);
+}
+
+#[tokio::test]
+async fn the_cache_forgets_a_transcript_that_is_gone() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    transcripts(root.path());
+    let dirs = || resolved(root.path());
+    let usage = Usage::new("host".into());
+    read_in(&usage, dirs(), state.path()).await;
+    let kept = cache_files(state.path()).len();
+    assert_eq!(kept, 6);
+
+    std::fs::remove_file(root.path().join("projects/p1/s2.jsonl")).unwrap();
+    read_in(&usage, dirs(), state.path()).await;
+    assert_eq!(cache_files(state.path()).len(), kept - 1);
+
+    // One that went while the server was stopped goes at the next start.
+    std::fs::remove_file(root.path().join("projects/p1/s1.jsonl")).unwrap();
+    std::fs::remove_dir_all(root.path().join("sessions")).unwrap();
+    let restarted = read_in(&Usage::new("host".into()), dirs(), state.path()).await;
+    assert_eq!(cache_files(state.path()).len(), 1);
+    assert_eq!(restarted["sources"][1]["status"], SOURCE_MISSING);
 }
