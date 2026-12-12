@@ -340,7 +340,12 @@ const REASONING_IDS: [&str; 8] = [
 pub fn is_reasoning(option: &OptionDescriptor) -> bool {
     (matches!(option.kind, OptionKind::Select { .. })
         && option.role.as_deref() == Some("reasoning"))
-        || REASONING_IDS.contains(&option.id.as_str())
+        || is_reasoning_id(&option.id)
+}
+
+/// Whether `id` names a reasoning option even without a model catalog.
+pub fn is_reasoning_id(id: &str) -> bool {
+    REASONING_IDS.contains(&id)
 }
 
 /// Where a model's options go in the picker.

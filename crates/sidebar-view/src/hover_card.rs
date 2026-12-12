@@ -23,16 +23,28 @@ pub struct ThreadHover<'a> {
     pub machine: Option<String>,
     /// The branch the project's folder has checked out, when it was read.
     pub checked_out: Option<&'a str>,
-    /// The mark of the agent that runs the thread, and the model's name;
-    /// `None` when the server does not list its agent.
-    pub agent: Option<(AnyElement, String)>,
-    /// The agent's instance, shown beside the model when another instance
-    /// runs on the same driver.
-    pub instance: Option<String>,
+    /// The agent and model details, when the server lists the agent.
+    pub agent: Option<AgentModel>,
     /// The agents that ran it before, by name.
     pub handed_off_from: Vec<String>,
     /// How many of its terminals run a process.
     pub terminals: usize,
+}
+
+pub struct AgentModel {
+    pub mark: AnyElement,
+    pub model: String,
+    /// The agent's instance when another instance shares its driver.
+    pub instance: Option<String>,
+    /// The localized label for the thread's explicitly selected effort.
+    pub effort: Option<String>,
+}
+
+fn model_details(instance: Option<String>, effort: Option<String>) -> Option<String> {
+    match (instance, effort) {
+        (Some(instance), Some(effort)) => Some(format!("{instance}, {effort}")),
+        (instance, effort) => instance.or(effort),
+    }
 }
 
 /// The card of a thread, which the work board adds its own section to.
@@ -43,7 +55,6 @@ pub fn thread_hover_card(hover: ThreadHover<'_>, cx: &App) -> HoverCard {
         machine,
         checked_out,
         agent,
-        instance,
         handed_off_from,
         terminals,
     } = hover;
@@ -91,21 +102,38 @@ pub fn thread_hover_card(hover: ThreadHover<'_>, cx: &App) -> HoverCard {
             theme.warning,
         ));
     }
-    if let Some((mark, model)) = agent {
+    if let Some(AgentModel {
+        mark,
+        model,
+        instance,
+        effort,
+    }) = agent
+    {
         card = card.line(
             h_flex()
                 .min_w_0()
                 .gap_2()
                 .child(div().flex_none().opacity(0.6).child(mark))
                 .child(
-                    div()
+                    h_flex()
+                        .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_color(theme.foreground.opacity(0.75))
-                        .child(model),
-                )
-                .children(
-                    instance.map(|instance| div().flex_none().text_color(muted).child(instance)),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.foreground.opacity(0.75))
+                                .child(model),
+                        )
+                        .children(model_details(instance, effort).map(|details| {
+                            div()
+                                .flex_none()
+                                .max_w_full()
+                                .pl_2()
+                                .truncate()
+                                .text_color(muted)
+                                .child(details)
+                        })),
                 ),
         );
     }
@@ -210,4 +238,26 @@ fn pull_request_line(link: &ThreadPullRequestLink, cx: &App) -> AnyElement {
                 .child(title),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_details;
+
+    #[test]
+    fn the_model_line_details_include_only_what_is_set() {
+        assert_eq!(model_details(None, None), None);
+        assert_eq!(
+            model_details(None, Some("High".into())).as_deref(),
+            Some("High")
+        );
+        assert_eq!(
+            model_details(Some("Work".into()), None).as_deref(),
+            Some("Work")
+        );
+        assert_eq!(
+            model_details(Some("Work".into()), Some("높음".into())).as_deref(),
+            Some("Work, 높음"),
+        );
+    }
 }
