@@ -36,8 +36,8 @@ const PANEL_HEIGHT: f32 = 960.;
 /// The figures' opacity while the answer shown is for another period.
 const FADED: f32 = 0.4;
 
-/// The period and providers the page last showed, which it opens with
-/// again while the app runs.
+/// The choices the page reopens with while the app runs. The first open
+/// uses [`Period::default()`].
 #[derive(Clone, Default)]
 struct Remembered {
     period: Period,
@@ -105,8 +105,8 @@ impl UsagePage {
         self.read_soon(cx);
     }
 
-    /// Forgets what the page shows and reads again, as when another server
-    /// becomes the active one: its answer says nothing of the new server's.
+    /// Drops the previous server's answer and reads the selected period
+    /// from the active server.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         self._read = None;
         self.reads = Reads::default();

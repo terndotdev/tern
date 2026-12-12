@@ -13,8 +13,8 @@ const HOUR: SignedDuration = SignedDuration::from_hours(1);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Period {
     Day,
-    Week,
     #[default]
+    Week,
     Month,
     Quarter,
 }
@@ -157,16 +157,21 @@ mod tests {
     }
 
     #[test]
-    fn a_daily_window_counts_calendar_days_ending_today_in_the_zone() {
+    fn the_default_window_counts_seven_calendar_days_ending_today_in_the_zone() {
         // 23:30 UTC on Dec 11 is Dec 12 in Seoul.
         let now: Timestamp = "2026-12-11T23:30:00Z".parse().unwrap();
-        let input = window(Period::Week, now, &seoul(), "Asia/Seoul");
+        assert_eq!(Period::default(), Period::Week);
+        let input = window(Period::default(), now, &seoul(), "Asia/Seoul");
         assert_eq!(input.since_day, "2026-12-06");
         assert_eq!(input.until_day, "2026-12-12");
         assert_eq!(input.time_zone, "Asia/Seoul");
         assert_eq!(input.resolution, Some(UsageResolution::Day));
         assert_eq!(input.since_time, None);
         assert_eq!(slots(&input).len(), 7);
+
+        let month = window(Period::Month, now, &seoul(), "Asia/Seoul");
+        assert_eq!(month.since_day, "2026-11-13");
+        assert_eq!(slots(&month).len(), 30);
 
         let quarter = window(Period::Quarter, now, &seoul(), "Asia/Seoul");
         assert_eq!(quarter.since_day, "2026-09-14");
