@@ -54,7 +54,7 @@ Each job says what it guarantees once it passes.
 	- it packs with exactly the files it should, and the pack answers `initialize` with the pinned SDK version and exits on `shutdown` (`scripts/bundle-bridge.sh`, which runs `bridge/scripts/check-pack.mjs`);
 	- `tern-server --own` starts on a scratch base folder with the pack, takes the app's session, and the provider registry answers `server.refreshProviders` with Claude checked through the adapter, against the adapter tests' fake Claude Code (`scripts/smoke-server.mjs`);
 	- the pack answers its handshake again on Node 18.14.0, the SDK's floor and tern's.
-- **bundle** (`.github/workflows/release-bundle.yml`, on `v*` release tags only): `scripts/bundle-macos.sh` builds `tern.app` in release, as it ships, and the `tern-server` and Claude adapter inside it start and answer (`scripts/smoke-server.mjs`).
+- **bundle** (`.github/workflows/release-bundle.yml`, called by `release.yml`): `scripts/bundle-macos.sh` builds `tern.app` in release, as it ships, and the bundled `tern-server` and Claude adapter start and answer (`scripts/smoke-server.mjs`).
 - **check**: the required status above.
 
 All Rust jobs build with `--locked`, and clippy runs with `-D warnings`.
@@ -75,7 +75,17 @@ A push to `main` runs every job in `ci.yml` but **macos**: the merge queue alrea
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-gpui-packages.sh` | every job |
 | anything else | every job |
 
-The heavy jobs run beside the others, not after them. **bundle** builds in release on macOS, which takes several minutes, so it runs only on `v*` release tags in `.github/workflows/release-bundle.yml` rather than on pull requests or pushes to `main`. Install only a `main` commit or release tag whose CI passed.
+The heavy jobs run beside the others, not after them. Install only a `main` commit or release tag whose CI passed.
+
+## Release workflow
+
+`.github/workflows/release.yml` is the release entry point. On creation of a `v*` tag it checks that `v1.YYYYMMDD.N` matches the workspace version and that the tagged commit is on `main`. Runs for a tag are serialized. **Run workflow** on `main` builds and smoke-tests the selected commit without credentials for signing or asset uploads. Branch pushes and pull requests do not start the release workflow.
+
+The macOS bundle smoke runs today. Enable each platform's release assets when its packaging workflow is ready and wired to the orchestrator. An enabled workflow builds and tests the validated commit with `contents: read`, then returns the immutable ID of its tested `macos-release` or signed `linux-release` artifact. The draft job waits for all enabled workflows to pass, downloads only their returned IDs from the same run and checks the exact asset list. Before enabling SDK-bearing Actions uploads, confirm redistribution permission and set `TERN_CLAUDE_SDK_REDISTRIBUTION_APPROVED` to the exact locked Claude Agent SDK version. An unset value or version mismatch keeps all SDK-bearing uploads disabled.
+
+Only the draft job has `contents: write`. It uses the GitHub API and never checks out the repository or executes downloaded assets. It checks the tag still points to the tested commit, creates a prerelease draft or reuses the existing draft, and leaves notes and unrelated assets in place. A retry skips assets with the same SHA-256 and size. A conflicting asset, an incomplete upload or a published release stops the job. Use restricted release-tag creation and protect release tags against changes and deletion before enabling staging. Wait for the staging run and any retries to finish before publishing.
+
+Keep the release tag selected when editing draft notes. Review the draft's files and notes before publishing it manually. For a stable macOS release, clear **Set as a pre-release** and identify any Linux packages as preview in the notes. Keep Linux installer URLs pinned to the tag. Leave Linux-only releases marked as prereleases so the stable `releases/latest/download/tern-macos-arm64.dmg` link keeps working.
 
 ## Linux release packages
 
