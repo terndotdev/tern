@@ -88,6 +88,7 @@ use tern_ui::text;
 
 mod accounts;
 mod archive_page;
+mod claude_sdk;
 mod connect;
 mod devices;
 mod dialogs;
@@ -411,6 +412,10 @@ pub struct Workspace {
     issue_draft: Option<tern_work_board::issues::Started>,
     /// The Claude accounts tern keeps.
     claude: accounts::ClaudeAccounts,
+    /// Messages to Claude Code waiting for its server's Claude Agent SDK.
+    claude_sdk_waits: Vec<claude_sdk::Wait>,
+    /// The dialog asking to install the SDK, while it is open.
+    claude_sdk_asking: std::rc::Weak<()>,
     /// The connect form, shown while no server is connected.
     connect_form: ConnectForm,
     _thread_view_events: Subscription,
@@ -694,6 +699,8 @@ impl Workspace {
                 }
             }),
             _thread_view_events: thread_view_events,
+            claude_sdk_waits: Vec::new(),
+            claude_sdk_asking: std::rc::Weak::new(),
             side_view,
             _side_view_events: side_view_events,
             side_chats: Default::default(),
@@ -790,6 +797,14 @@ impl Workspace {
         self.servers.keys().cloned().zip(names).collect()
     }
 
+    /// What the sidebar calls the server at `key`.
+    fn server_name(&self, key: &ServerKey) -> Option<String> {
+        self.server_names()
+            .into_iter()
+            .find(|(named, _)| named == key)
+            .map(|(_, name)| name)
+    }
+
     /// Does what a conversation, the thread's or the side chat's, asks.
     fn thread_view_event(
         &mut self,
@@ -802,6 +817,8 @@ impl Workspace {
         let side_pane = view == &this.side_view;
         match event {
             ThreadViewEvent::Dispatch(command) => this.send(command.clone(), cx),
+            ThreadViewEvent::Send(..) | ThreadViewEvent::StartThread(..)
+                if this.hold_for_claude_sdk(view, event, window, cx) => {}
             ThreadViewEvent::Send(command, images, before) => {
                 if let Some(backend) = this.backend() {
                     backend.dispatch_after(before.clone(), command.clone(), images.clone());
@@ -1091,6 +1108,8 @@ impl Workspace {
         }
         // Dropping the backend and its events stops its thread.
         self.servers.remove(key);
+        let reason = t(cx).not_connected.to_owned();
+        self.drop_claude_sdk_waits(key, reason, cx);
         let threads = format!("{}#", key.0);
         tern_notifications_view::notify::forget(|counted| counted.starts_with(&threads), cx);
         toast::forget(DismissToasts::Server(key.0.clone()), cx);
