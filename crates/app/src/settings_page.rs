@@ -54,6 +54,7 @@ pub const CONTEXT: &str = "Settings";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Appearance,
+    Chat,
     Sidebar,
     Files,
     Notifications,
@@ -76,6 +77,7 @@ enum Item {
     CustomThemes,
     Language,
     ChatWidth,
+    ContinueMarkdownLists,
     TextSize,
     WorkingShelf,
     Grouping,
@@ -118,8 +120,9 @@ enum Item {
 }
 
 impl Section {
-    const ALL: [Section; 14] = [
+    const ALL: [Section; 15] = [
         Section::Appearance,
+        Section::Chat,
         Section::Sidebar,
         Section::Files,
         Section::Notifications,
@@ -139,6 +142,7 @@ impl Section {
         let t = t(cx);
         match self {
             Section::Appearance => t.section_appearance,
+            Section::Chat => t.section_chat,
             Section::Sidebar => sidebar_text(cx).section_sidebar,
             Section::Files => t.section_files,
             Section::Notifications => notifications_text(cx).section_notifications,
@@ -159,6 +163,7 @@ impl Section {
     fn icon(self) -> Lucide {
         match self {
             Section::Appearance => Lucide::SunMoon,
+            Section::Chat => Lucide::MessagesSquare,
             Section::Sidebar => Lucide::PanelLeft,
             Section::Files => Lucide::Folder,
             Section::Notifications => Lucide::Bell,
@@ -179,6 +184,7 @@ impl Section {
         let t = t(cx);
         match self {
             Section::Appearance => t.section_appearance_help,
+            Section::Chat => t.section_chat_help,
             Section::Sidebar => sidebar_text(cx).section_sidebar_help,
             Section::Files => t.section_files_help,
             Section::Notifications => notifications_text(cx).section_notifications_help,
@@ -206,6 +212,7 @@ impl Section {
                 Item::TextSize,
                 Item::CustomThemes,
             ],
+            Section::Chat => vec![Item::ContinueMarkdownLists],
             Section::Sidebar => [
                 Item::WorkingShelf,
                 Item::Grouping,
@@ -259,6 +266,7 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
             t.group_general,
             &[
                 Section::Appearance,
+                Section::Chat,
                 Section::Sidebar,
                 Section::Files,
                 Section::Notifications,
@@ -325,6 +333,11 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             t.setting_chat_width,
             t.setting_chat_width_help,
             t.setting_chat_width_keywords,
+        ],
+        Item::ContinueMarkdownLists => [
+            t.setting_continue_markdown_lists,
+            t.setting_continue_markdown_lists_help,
+            t.setting_continue_markdown_lists_keywords,
         ],
         Item::TextSize => [
             t.setting_text_size,
@@ -1318,6 +1331,10 @@ impl SettingsPage {
                 prefs::set_chat_width,
                 cx,
             ),
+            Item::ContinueMarkdownLists => Switch::new("continue-markdown-lists")
+                .checked(prefs.continue_markdown_lists)
+                .on_change(|on, _, cx| prefs::set_continue_markdown_lists(*on, cx))
+                .into_any_element(),
             Item::TextSize => picker(
                 "text-size",
                 TextSize::all()
@@ -2119,6 +2136,7 @@ mod tests {
         searchable, themes,
     };
     use crate::l10n;
+    use gpui_kit::TestAppContext;
 
     #[test]
     fn custom_themes_are_part_of_appearance() {
@@ -2171,6 +2189,31 @@ mod tests {
                 );
                 assert!(found[0].1.contains(&Item::CustomThemes), "{query}");
             }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn list_settings_search_finds_chat_in_both_languages(cx: &mut TestAppContext) {
+        for (locale, queries) in [
+            (
+                tern_l10n::Locale::English,
+                ["chat", "list numbering", "checkbox"],
+            ),
+            (tern_l10n::Locale::Korean, ["채팅", "목록 번호", "체크박스"]),
+        ] {
+            cx.update(|cx| {
+                cx.set_global(tern_ui::text::ChosenLocale(Some(locale)));
+                let sections = searchable(
+                    |section| [section.title(cx), section.help(cx)],
+                    |item| super::item_texts(item, cx).to_vec(),
+                );
+                for query in queries {
+                    assert!(
+                        search::find(query, &sections)
+                            .contains(&(Section::Chat, vec![Item::ContinueMarkdownLists]))
+                    );
+                }
+            });
         }
     }
 

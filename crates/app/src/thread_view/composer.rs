@@ -1,9 +1,10 @@
 //! The composer: sending, stopping, images, drafts, and the suggested prompt.
 
 use gpui_kit::component::button::ButtonRounded;
-use gpui_kit::component::input::Escape;
+use gpui_kit::component::input::{Enter, Escape};
 use tern_composer::command;
 use tern_composer::dispatch::{self, DispatchMode, FollowUp};
+use tern_composer::list_continuation;
 use tern_composer_view::links;
 use tern_protocol::thread::ApprovalDecision;
 
@@ -11,7 +12,38 @@ use crate::{SendAlternate, keymap};
 
 use super::*;
 
+#[cfg(test)]
+mod list_tests;
+
 impl ThreadView {
+    /// Replaces the textarea's newline with one Markdown list edit.
+    fn continue_list(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        // The composer submits on Enter. Only the textarea's newline gesture
+        // reaches the list rule, so either send action keeps its normal path.
+        if !action.shift || action.secondary || !prefs::get(cx).continue_markdown_lists {
+            return;
+        }
+        let edited = self.composer.update(cx, |composer, cx| {
+            if !composer.is_editable() || composer.marked_text_range(window, cx).is_some() {
+                return false;
+            }
+            let Some(edit) =
+                list_continuation::at_newline(&composer.value(), composer.selected_range())
+            else {
+                return false;
+            };
+            // The input records one undo step and restores the original caret.
+            let text = composer.text();
+            let range = text.offset_to_offset_utf16(edit.range.start)
+                ..text.offset_to_offset_utf16(edit.range.end);
+            composer.replace_text_in_range(Some(range), &edit.replacement, window, cx);
+            true
+        });
+        if edited {
+            cx.stop_propagation();
+        }
+    }
+
     /// Sends what the composer holds and empties it, during a run the way
     /// the setting says. The message shows at once, and the server's copy
     /// takes its place once it echoes it back. Nothing goes while an
@@ -665,6 +697,7 @@ impl ThreadView {
                 // The text starts where the + icon below starts.
                 div()
                     .key_context(COMPOSER_CONTEXT)
+                    .capture_action(cx.listener(Self::continue_list))
                     .relative()
                     .ml(px(-4.5))
                     .pt_1()
