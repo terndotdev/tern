@@ -1,20 +1,12 @@
 // The Claude adapter's Node side: runs `@anthropic-ai/claude-agent-sdk` for tern-server over
 // stdio, which `tern-server-claude` drives. Started as `bin.ts claude-adapter`.
-import * as NodeFs from "node:fs/promises";
-import { createRequire } from "node:module";
-import * as NodePath from "node:path";
-import {
-  query,
-  resolveSettings,
-  type Options,
-  type SDKUserMessage,
-  type SettingSource,
-} from "@anthropic-ai/claude-agent-sdk";
+import type { Options, SDKUserMessage, SettingSource } from "@anthropic-ai/claude-agent-sdk";
 
 import { ErrorCode, Peer, RpcError } from "../protocol.ts";
 import { history, type HistoryParams } from "./history.ts";
 import { CLAUDE_PROTOCOL_VERSION, Method } from "./protocol.ts";
 import { Queries, type StartParams } from "./queries.ts";
+import { loadSdk, sdkInfo } from "./sdk.ts";
 
 function object(params: unknown): Record<string, unknown> {
   if (typeof params !== "object" || params === null || Array.isArray(params)) {
@@ -31,24 +23,11 @@ function string(params: Record<string, unknown>, name: string): string {
   return value;
 }
 
-/** The SDK's version, from its package beside its entry. The entry is found as `require` finds
- * it, since `import.meta.resolve` needs Node 20.6. */
-async function sdkVersion(): Promise<string | null> {
-  try {
-    const entry = createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk");
-    const manifest = JSON.parse(
-      await NodeFs.readFile(NodePath.join(NodePath.dirname(entry), "package.json"), "utf8"),
-    ) as { readonly version?: unknown };
-    return typeof manifest.version === "string" ? manifest.version : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Starts Claude Code with a prompt that never comes, so no message reaches the model, and reads
  * what it reports at start: the account, models and commands, then optionally its usage limits
  * and settings. Cancelling the request stops it. */
 async function probe(params: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+  const { query } = await loadSdk();
   const abort = new AbortController();
   const stop = () => abort.abort();
   signal.addEventListener("abort", stop, { once: true });
@@ -107,7 +86,7 @@ const peer: Peer = new Peer({
             `tern-server speaks the Claude adapter's protocol ${String(params.protocolVersion)}; this one speaks ${CLAUDE_PROTOCOL_VERSION}`,
           );
         }
-        return { protocolVersion: CLAUDE_PROTOCOL_VERSION, sdkVersion: await sdkVersion() };
+        return { protocolVersion: CLAUDE_PROTOCOL_VERSION, ...(await sdkInfo()) };
       }
       case Method.shutdown:
         await queries?.closeAll();
@@ -117,6 +96,7 @@ const peer: Peer = new Peer({
         return await probe(params, signal);
       case Method.settings: {
         const cwd = params.cwd;
+        const { resolveSettings } = await loadSdk();
         return await resolveSettings({
           ...(typeof cwd === "string" ? { cwd } : {}),
           settingSources: (Array.isArray(params.settingSources)
@@ -127,7 +107,7 @@ const peer: Peer = new Peer({
       case Method.queryStart:
         object(params.options);
         string(params, "queryId");
-        (queries ??= new Queries(peer)).start(params as unknown as StartParams);
+        (queries ??= new Queries(peer)).start(params as unknown as StartParams, await loadSdk());
         return null;
       case Method.queryInput:
         (queries ??= new Queries(peer)).input(

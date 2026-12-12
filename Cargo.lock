@@ -8632,6 +8632,7 @@ name = "tern-server"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "flate2",
  "futures-util",
  "http-body-util",
  "hyper",
@@ -8643,7 +8644,9 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sysinfo 0.40.5",
+ "tar",
  "tempfile",
  "tern-protocol",
  "tern-server-acp",

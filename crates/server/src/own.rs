@@ -416,10 +416,18 @@ impl Own {
     /// `claude-adapter` subcommand runs the Claude agent SDK. Agents start in the login shell's
     /// environment with what `command` sets over it.
     pub fn attach_bridge(self: &Arc<Self>, command: bridge::Command) {
-        // The registry's Claude checks and the adapter's sessions share one SDK process.
-        let claude: Arc<dyn tern_server_claude::pipe::ClaudeSdk> = Arc::new(
-            tern_server_claude::pipe::node::NodePipe::spawn(command.clone().arg("claude-adapter")),
-        );
+        // The registry's Claude checks and the adapter's sessions share one SDK process. It
+        // loads the SDK the server installed, named here whether or not it is there yet, so an
+        // install while it runs is found by its next call.
+        let adapter = command
+            .clone()
+            .env(
+                tern_server_claude::sdk::FOLDER_VARIABLE,
+                tern_server_claude::sdk::package_folder(&self.base_dir),
+            )
+            .arg("claude-adapter");
+        let claude: Arc<dyn tern_server_claude::pipe::ClaudeSdk> =
+            Arc::new(tern_server_claude::pipe::node::NodePipe::spawn(adapter));
         self.run_providers(rust_adapters::agent_environment(&command), claude);
     }
 

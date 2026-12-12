@@ -2,12 +2,14 @@
 // Claude Code (`fixtures/fake-claude.mjs`) in place of the real one.
 import assert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFs from "node:fs";
+import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { CLAUDE_PROTOCOL_VERSION } from "../src/claude/protocol.ts";
-import { Peer } from "../src/protocol.ts";
+import { ErrorCode, Peer } from "../src/protocol.ts";
 
 const here = NodePath.dirname(fileURLToPath(import.meta.url));
 const fakeClaude = NodePath.join(here, "fixtures/fake-claude.mjs");
@@ -20,11 +22,17 @@ interface Pipe {
   readonly stop: () => void;
 }
 
-function startPipe(answers: Record<string, (params: any) => unknown> = {}): Pipe {
+interface Launch {
+  /** The adapter's entry, `src/claude/main.ts` unless a copy elsewhere is run. */
+  readonly entry?: string;
+  readonly env?: Record<string, string>;
+}
+
+function startPipe(answers: Record<string, (params: any) => unknown> = {}, launch: Launch = {}): Pipe {
   const child = NodeChildProcess.spawn(
     process.execPath,
-    [NodePath.join(here, "../src/claude/main.ts")],
-    { stdio: ["pipe", "pipe", "inherit"] },
+    [launch.entry ?? NodePath.join(here, "../src/claude/main.ts")],
+    { stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...launch.env } },
   );
   const notifications: Pipe["notifications"] = [];
   const asks: Pipe["asks"] = [];
@@ -67,7 +75,61 @@ const options = (env: Record<string, string> = {}) => ({
 
 describe("the Claude adapter's pipe", () => {
   const pipes: Pipe[] = [];
-  after(() => pipes.forEach((pipe) => pipe.stop()));
+  const scratch = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "tern-claude-adapter-"));
+  after(() => {
+    pipes.forEach((pipe) => pipe.stop());
+    NodeFs.rmSync(scratch, { recursive: true, force: true });
+  });
+
+  it("starts without the SDK and says so to every call that needs it", async () => {
+    // A copy of the sources with no node_modules above it, as tern ships the adapter.
+    const copy = NodePath.join(scratch, "without-sdk");
+    NodeFs.cpSync(NodePath.join(here, "../src"), NodePath.join(copy, "src"), { recursive: true });
+    const pipe = startPipe({}, {
+      entry: NodePath.join(copy, "src/claude/main.ts"),
+      env: { TERN_CLAUDE_SDK: NodePath.join(scratch, "not-installed") },
+    });
+    pipes.push(pipe);
+    const info = (await pipe.peer.request("initialize", {
+      protocolVersion: CLAUDE_PROTOCOL_VERSION,
+    })) as { sdkVersion: string | null; sdkSource: string | null };
+    assert.equal(info.sdkVersion, null);
+    assert.equal(info.sdkSource, null);
+    const missing = { code: ErrorCode.sdkMissing, message: /not installed/ };
+    await assert.rejects(pipe.peer.request("claude.probe", { options: options() }), missing);
+    await assert.rejects(
+      pipe.peer.request("query.start", { queryId: "q0", options: options() }),
+      missing,
+    );
+    await assert.rejects(
+      pipe.peer.request("sessions.messages", { sessionId: "s", configDir: scratch }),
+      missing,
+    );
+  });
+
+  it("loads the SDK tern-server installed before the one in node_modules", async () => {
+    const installed = NodePath.join(scratch, "installed");
+    NodeFs.mkdirSync(installed, { recursive: true });
+    NodeFs.writeFileSync(
+      NodePath.join(installed, "package.json"),
+      JSON.stringify({ version: "9.9.9", type: "module", main: "sdk.mjs" }),
+    );
+    NodeFs.writeFileSync(
+      NodePath.join(installed, "sdk.mjs"),
+      'export function query() { throw new Error("the installed SDK ran"); }\n',
+    );
+    const pipe = startPipe({}, { env: { TERN_CLAUDE_SDK: installed } });
+    pipes.push(pipe);
+    const info = (await pipe.peer.request("initialize", {
+      protocolVersion: CLAUDE_PROTOCOL_VERSION,
+    })) as { sdkVersion: string | null; sdkSource: string | null };
+    assert.equal(info.sdkVersion, "9.9.9");
+    assert.equal(info.sdkSource, "installed");
+    await assert.rejects(
+      pipe.peer.request("claude.probe", { options: options() }),
+      /the installed SDK ran/,
+    );
+  });
 
   it("refuses another protocol version and names the SDK's", async () => {
     const pipe = startPipe();
@@ -75,9 +137,10 @@ describe("the Claude adapter's pipe", () => {
     await assert.rejects(pipe.peer.request("initialize", { protocolVersion: 0 }), /protocol 0/);
     const info = (await pipe.peer.request("initialize", {
       protocolVersion: CLAUDE_PROTOCOL_VERSION,
-    })) as { protocolVersion: number; sdkVersion: string | null };
+    })) as { protocolVersion: number; sdkVersion: string | null; sdkSource: string | null };
     assert.equal(info.protocolVersion, CLAUDE_PROTOCOL_VERSION);
     assert.match(info.sdkVersion ?? "", /^\d+\.\d+\.\d+/);
+    assert.equal(info.sdkSource, "local");
   });
 
   it("runs a query, forwards its messages and asks tern-server what canUseTool returns", async () => {
