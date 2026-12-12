@@ -383,7 +383,7 @@ pub(super) async fn project_title(db: &Arc<Database>, project: &str) -> Option<S
         .map(|project| project.title)
 }
 
-async fn projects(db: &Arc<Database>) -> Result<Vec<Project>, ()> {
+pub(super) async fn projects(db: &Arc<Database>) -> Result<Vec<Project>, ()> {
     let db = db.clone();
     tokio::task::spawn_blocking(move || {
         db.read(|transaction| {

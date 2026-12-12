@@ -156,6 +156,17 @@ impl Reads {
         remotes: &[Remote],
         wanted: Option<&Repository>,
     ) -> Option<Repository> {
+        let (repository, known_github) = self.selected_remote(cwd, remotes, wanted).await?;
+        (known_github || self.client.has_cli_credential(&repository.host).await)
+            .then_some(repository)
+    }
+
+    async fn selected_remote(
+        &self,
+        cwd: &str,
+        remotes: &[Remote],
+        wanted: Option<&Repository>,
+    ) -> Option<(Repository, bool)> {
         // gh's marked default wins, followed by upstream/github/origin.
         let preferred = remotes
             .iter()
@@ -186,12 +197,23 @@ impl Reads {
         if wanted.is_some_and(|wanted| {
             !wanted.owner.eq_ignore_ascii_case(&remote.repository.owner)
                 || !wanted.name.eq_ignore_ascii_case(&remote.repository.name)
-        }) || (recognize_remote(&preferred.url) != Some("github")
-            && !self.client.has_cli_credential(host).await)
-        {
+        }) {
             return None;
         }
-        Some(remote.repository.clone())
+        Some((
+            remote.repository.clone(),
+            recognize_remote(&preferred.url) == Some("github"),
+        ))
+    }
+
+    /// A writer must compare the full target before acquiring a credential,
+    /// including when the configured remote is a self-hosted forge.
+    pub(super) async fn issue_write_repository(&self, cwd: &str) -> Option<Repository> {
+        let (selected, _) = self
+            .selected_remote(cwd, &self.remotes(cwd).await, None)
+            .await?;
+        let name = format!("{}/{}", selected.owner, selected.name);
+        Repository::named(selected.host, &name)
     }
 
     pub(super) async fn repository(&self, cwd: &str) -> Option<Repository> {

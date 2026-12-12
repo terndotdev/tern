@@ -5,6 +5,8 @@ pub mod github;
 mod issue_detail;
 pub use issue_detail::{IssueLinkMetadata, ProjectIssue};
 mod issue_list;
+mod issue_write;
+pub use issue_write::{IssueMutation, IssueState, IssueWriteTarget, IssueWriter};
 mod issues;
 mod links;
 mod materialize;
@@ -28,6 +30,14 @@ use crate::BoxFuture;
 #[derive(Default)]
 pub struct SourceControl {
     github: OnceLock<(Arc<repository::Reads>, Handle)>,
+}
+
+fn issue_write_unavailable() -> tern_server_wire::Answer {
+    issue_write::failure(
+        "write",
+        "unavailable",
+        "GitHub issue writes are unavailable.",
+    )
 }
 
 impl SourceControl {
@@ -201,6 +211,30 @@ impl SourceControl {
         Box::pin(async move {
             let (github, _) = self.github.get().ok_or_else(issue_detail::unavailable)?;
             github.issue_link_metadata(issue).await
+        })
+    }
+
+    pub fn resolve_issue_write<'a>(
+        &'a self,
+        db: &'a Arc<tern_server_store::db::Database>,
+        project: &'a str,
+        input: &'a Value,
+        operation: &'a IssueMutation,
+    ) -> BoxFuture<'a, Result<IssueWriteTarget, tern_server_wire::Answer>> {
+        Box::pin(async move {
+            let (github, _) = self.github.get().ok_or_else(issue_write_unavailable)?;
+            issue_write::resolve(github, db, project, input, operation).await
+        })
+    }
+
+    pub fn issue_writer<'a>(
+        &'a self,
+        target: &'a IssueWriteTarget,
+        operation: &'a IssueMutation,
+    ) -> BoxFuture<'a, Result<IssueWriter<'a>, tern_server_wire::Answer>> {
+        Box::pin(async move {
+            let (github, _) = self.github.get().ok_or_else(issue_write_unavailable)?;
+            IssueWriter::authorize(github, target, operation).await
         })
     }
 

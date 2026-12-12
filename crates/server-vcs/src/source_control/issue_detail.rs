@@ -315,7 +315,7 @@ impl Reads {
     }
 }
 
-fn issue_url(input: &str) -> Option<(Repository, u64)> {
+pub(super) fn issue_url(input: &str) -> Option<(Repository, u64)> {
     let url = Url::parse(input).ok()?;
     if !matches!(url.scheme(), "https" | "http")
         || !url.username().is_empty()
@@ -334,7 +334,7 @@ fn issue_url(input: &str) -> Option<(Repository, u64)> {
     Some((Repository::named(host, &format!("{owner}/{name}"))?, number))
 }
 
-fn issue_number(value: &str) -> Option<u64> {
+pub(super) fn issue_number(value: &str) -> Option<u64> {
     if !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
