@@ -394,6 +394,9 @@ fn open_clicked(click: tern_notifications_view::notify::Click, cx: &mut App) {
     }
 }
 
+#[cfg(target_os = "linux")]
+const LINUX_APP_ID: &str = "io.github.terndotdev.tern";
+
 fn main() {
     perf::init();
     gpui_kit::application()
@@ -510,6 +513,8 @@ fn main() {
             // The app draws its own top bar beside the traffic lights.
             let (x, y) = workspace::TRAFFIC_LIGHT_POSITION;
             let options = WindowOptions {
+                #[cfg(target_os = "linux")]
+                app_id: Some(LINUX_APP_ID.into()),
                 window_bounds: Some(window_bounds),
                 display_id,
                 // The traffic lights sit centered in the taller top bar.

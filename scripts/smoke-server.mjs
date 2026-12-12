@@ -15,7 +15,8 @@
 // own CLIs or data.
 //
 // usage: node scripts/smoke-server.mjs <tern-server> <packed adapter> <empty scratch folder>
-// with TERN_NODE naming the Node that runs the adapter (default: this Node).
+// Use "-" for the adapter path to test the server's installed lookup.
+// TERN_NODE names the Node that runs the adapter (default: this Node).
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -46,11 +47,13 @@ for (const profile of [".zshenv", ".zprofile", ".zshrc", ".profile", ".bash_prof
 const TIMEOUT_MS = 90_000;
 const deadline = setTimeout(() => fail(`no answer in ${TIMEOUT_MS / 1000} s`), TIMEOUT_MS);
 const log = fs.createWriteStream(path.join(scratch, "server.log"));
+const env = { HOME: home, TMPDIR: tmp, PATH, TERN_NODE: node, TERN_KEYCHAIN: "off" };
+if (bridge !== "-") env.TERN_BRIDGE = bridge;
 const child = spawn(
   server,
   ["--listen", "127.0.0.1:0", "--own", base, "--app-session", "--no-dev-session", "--exit-with-stdin"],
   {
-    env: { HOME: home, TMPDIR: tmp, PATH, TERN_NODE: node, TERN_BRIDGE: bridge, TERN_KEYCHAIN: "off" },
+    env,
     stdio: ["pipe", "pipe", "pipe"],
   },
 );
@@ -112,11 +115,11 @@ async function check(address) {
   }
   console.log("smoke: the Claude adapter answered and ran the SDK");
   socket.close();
-  clearTimeout(deadline);
   child.removeAllListeners("exit");
   // Closing its standard input stops it, as the app's exit does.
   child.stdin.end();
   const code = await new Promise((resolve) => child.on("exit", resolve));
   if (code !== 0) fail(`tern-server stopped with ${code}`);
+  clearTimeout(deadline);
   console.log("smoke: tern-server stopped");
 }

@@ -58,10 +58,15 @@ pub fn own_dir() -> Option<PathBuf> {
     Some(PathBuf::from(home).join("Library/Application Support/tern/server"))
 }
 
-/// The packed provider bridge beside tern's executable `exe`, in
-/// `tern.app/Contents/Resources/bridge`.
+/// The packed provider bridge beside tern's executable `exe`. Linux installs
+/// it next to the binaries. In `tern.app` it lives in `Contents/Resources/bridge`.
 pub fn bridge_beside(exe: &Path) -> Option<PathBuf> {
-    let folder = exe.parent()?.parent()?.join("Resources/bridge");
+    let bin = exe.parent()?;
+    let folder = if cfg!(target_os = "linux") {
+        bin.join("bridge")
+    } else {
+        bin.parent()?.join("Resources/bridge")
+    };
     folder.join("bin.mjs").is_file().then_some(folder)
 }
 

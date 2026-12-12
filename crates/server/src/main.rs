@@ -42,7 +42,7 @@ Antigravity agent runs in place of a browser while it signs in.
 Once it listens, it prints `tern-server listening on http://<address:port>` to standard output.
 
 TERN_NODE names the Node that runs the Claude agent SDK through tern's Node program: the packed
-one in TERN_BRIDGE, else the one beside tern-server in tern.app, else its source in this
+one in TERN_BRIDGE, else the one installed beside tern-server, else its source in this
 repository, once `npm ci --omit=optional` has installed its packages in bridge/. Without them
 every other provider runs, and Claude shows that Node is missing.
 
@@ -461,7 +461,7 @@ impl ShutdownSignals {
 }
 
 /// The Node program whose `claude-adapter` subcommand runs the Claude agent SDK, from the
-/// environment: the packed one in `TERN_BRIDGE`, else the one beside tern-server in `tern.app`,
+/// environment: the packed one in `TERN_BRIDGE`, else the one installed beside tern-server,
 /// else its source in this repository when its packages are installed. All run with `TERN_NODE`.
 fn bridge_command() -> Option<tern_server::bridge::Command> {
     let node = PathBuf::from(std::env::var_os("TERN_NODE")?);

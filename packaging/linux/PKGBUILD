@@ -1,0 +1,19 @@
+# scripts/bundle-linux.sh fills in the version and the checksum of the Ubuntu
+# build. The archive contains the installed paths shared with the .deb.
+pkgname=tern-desktop
+pkgver=0
+pkgrel=1
+pkgdesc='Desktop client for coding agents'
+arch=('x86_64')
+url='https://github.com/terndotdev/tern'
+license=('MIT' 'LicenseRef-Anthropic')
+depends=('ca-certificates' 'git' 'glibc' 'gtk4>=1:4.10' 'hicolor-icon-theme' 'libgcc'
+         'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'nodejs>=18.14'
+         'vulkan-icd-loader' 'wayland' 'webkitgtk-6.0>=2.40' 'zlib')
+options=('!strip' '!debug')
+source=('payload.tar')
+sha256sums=('PAYLOAD_SHA256')
+
+package() {
+	cp -a "$srcdir/usr" "$pkgdir/"
+}

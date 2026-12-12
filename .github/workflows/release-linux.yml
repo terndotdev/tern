@@ -1,0 +1,35 @@
+name: Linux packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - name: Install Linux build libraries
+        run: |
+          ./scripts/ci-gpui-packages.sh start
+          ./scripts/ci-gpui-packages.sh wait
+      - name: Build Ubuntu binaries, pack the adapter and make the .deb
+        run: ./scripts/bundle-linux.sh "$RUNNER_TEMP/linux-packages"
+      - name: Build the Arch package and test both installed packages
+        run: ./scripts/check-linux-packages.sh "$RUNNER_TEMP/linux-packages"
+      # The packages include the Agent SDK. Keep them on the runner until
+      # redistribution is confirmed, as documented in docs/ci.md.
+      - name: Remove the package staging directory
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/linux-packages"
