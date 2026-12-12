@@ -17,7 +17,6 @@ use tern_composer::relocate;
 use tern_connections::servers::{self, ServerKey, ServerProject, ServerThread, Servers};
 use tern_connections::{folders, local_server, project, saved};
 use tern_connections_view::connect::{ConnectForm, add_server, render_connect};
-use tern_connections_view::folder_browser::FolderBrowser;
 use tern_connections_view::local::add_local_on_launch;
 use tern_connections_view::presence::Watcher;
 use tern_connections_view::text::t as servers_text;
@@ -39,8 +38,8 @@ use tern_protocol::project::ProjectMutation;
 use tern_protocol::search::ThreadSearchMatch;
 use tern_protocol::server::{OptionDescriptor, OptionKind};
 use tern_protocol::server::{ServerConfig, ServerSettings, SettingsPatch};
+use tern_protocol::shell::ModelSelection;
 use tern_protocol::shell::ThreadShell;
-use tern_protocol::shell::{ArchivedShellSnapshot, ModelSelection};
 use tern_protocol::thread_links::{self, ThreadLink};
 use tern_providers::models::{self, ModelChoice, OptionValue};
 use tern_providers::usage_limits;
@@ -221,11 +220,8 @@ pub struct Workspace {
     thread_git: git_actions::ThreadGit,
     /// The stashes of the thread's folder.
     stashes: stash::ThreadStashes,
-    /// The archived threads while the archive page shows in place of the
-    /// conversation. Empty until they arrive.
-    archive: Option<ArchivedShellSnapshot>,
-    /// Whether the archive has arrived since the page opened.
-    archive_loaded: bool,
+    /// The archive page while it shows in place of the conversation.
+    archive: Option<archive_page::ArchivePage>,
     /// Holds focus on the archive page, so Esc reaches it.
     archive_focus: FocusHandle,
     /// Where focus was before the archive opened, to go back to.
@@ -387,7 +383,6 @@ pub struct Workspace {
     /// Waits for typing to pause before searching messages.
     _search_wait: Option<Task<()>>,
     /// The open folder browser, which the server's listings go to.
-    folder_browser: WeakEntity<FolderBrowser>,
     /// The open file picker, which the server's searches go to.
     file_picker: WeakEntity<FilePicker<Workspace>>,
     /// The palette query that picked the thread being opened, for the visit
@@ -594,7 +589,6 @@ impl Workspace {
             visits: VisitTracker::default(),
             _pending_visit: None,
             archive: None,
-            archive_loaded: false,
             archive_focus: cx.focus_handle(),
             focus_before_archive: None,
             listing: None,
@@ -655,7 +649,6 @@ impl Workspace {
             floating: Default::default(),
             moving_from: None,
             _search_wait: None,
-            folder_browser: WeakEntity::new_invalid(),
             file_picker: WeakEntity::new_invalid(),
             visit_query: None,
             _claude_sign_in: limits::watch_claude_sign_in(cx),
@@ -1007,7 +1000,6 @@ impl Workspace {
         self.undos.clear();
         self.regenerating.clear();
         self.archive = None;
-        self.archive_loaded = false;
         // The page lists the server it was opened on.
         self.listing = None;
         self.focus_before_listing = None;

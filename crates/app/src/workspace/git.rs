@@ -1,9 +1,11 @@
 //! Where a new thread works and on which branch, and the line under the
 //! composer that shows it, as upstream's branch toolbar does.
 
+use tern_core::RpcError;
 use tern_git::branches::{self, BranchLabel, Choice, Pick, Refs, Workspace as Place};
 use tern_protocol::server::ThreadEnvMode;
-use tern_protocol::vcs::{ListRefsResult, VcsRef};
+use tern_protocol::vcs::VcsRef;
+use tern_ui::look::SkeletonShape::{Line, Pill};
 
 use super::*;
 use tern_git_view::text::t;
@@ -12,10 +14,8 @@ use tern_git_view::text::t;
 pub(super) struct DraftGit {
     pub(super) choice: Choice,
     workspace_overridden: bool,
-    /// The folder last listed, with its branches.
-    refs: Option<(String, Refs)>,
-    /// The folder whose branches were asked for last.
-    asked: Option<String>,
+    refs: Option<BranchRead>,
+    refs_read: Option<Task<()>>,
     /// Where the thread works once the checkout under way lands, and the
     /// branch to take when the server names none.
     checking_out: Option<(Place, String)>,
@@ -26,6 +26,38 @@ pub(super) struct DraftGit {
     /// The workspace picker's trigger, which a shortcut opens.
     pub(super) workspace_focus: FocusHandle,
     _query_events: Subscription,
+}
+
+struct BranchRead {
+    folder: String,
+    answer: Option<Refs>,
+    error: Option<String>,
+}
+
+impl BranchRead {
+    fn start(read: &mut Option<Self>, folder: String) {
+        if read.as_ref().is_none_or(|read| read.folder != folder) {
+            *read = Some(Self {
+                folder,
+                answer: None,
+                error: None,
+            });
+        }
+    }
+
+    fn shows_skeleton(&self) -> bool {
+        self.answer.is_none() && self.error.is_none()
+    }
+
+    fn finish(&mut self, result: Result<Refs, String>) {
+        match result {
+            Ok(answer) => {
+                self.answer = Some(answer);
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
 }
 
 impl DraftGit {
@@ -42,7 +74,7 @@ impl DraftGit {
             choice: Choice::default(),
             workspace_overridden: false,
             refs: None,
-            asked: None,
+            refs_read: None,
             checking_out: None,
             branch_open: false,
             query,
@@ -56,18 +88,14 @@ impl DraftGit {
         self.choice = Choice::default();
         self.workspace_overridden = false;
         self.refs = None;
-        self.asked = None;
+        self.refs_read = None;
         self.checking_out = None;
         self.branch_open = false;
     }
 
     /// The branches listed, once they arrived.
     pub(super) fn refs(&self) -> Option<&Refs> {
-        let asked = self.asked.as_ref()?;
-        self.refs
-            .as_ref()
-            .filter(|(cwd, _)| cwd == asked)
-            .map(|(_, refs)| refs)
+        self.refs.as_ref()?.answer.as_ref()
     }
 
     /// Whether the project is in a repository, once that is known.
@@ -119,33 +147,63 @@ impl Workspace {
     /// its project is in a repository.
     pub(super) fn draft_offers_git(&self) -> bool {
         self.draft.is_some()
-            && (matches!(self.git.choice.workspace, Place::Worktree(_)) || self.git.is_repo())
+            && (self.git.branch_open
+                || matches!(self.git.choice.workspace, Place::Worktree(_))
+                || self.git.is_repo())
     }
 
     /// Asks for the branches of the folder the new thread works in.
-    pub(super) fn list_draft_refs(&mut self) {
-        let Some(root) = self.draft_root() else {
+    pub(super) fn list_draft_refs(&mut self, cx: &mut Context<Self>) {
+        let Some(folder) = self.draft_refs_folder() else {
             return;
         };
-        let folder = branches::checkout_folder(&self.git.choice, &root).to_owned();
-        if let Some(backend) = self.backend() {
-            backend.list_refs(folder.clone());
-        }
-        self.git.asked = Some(folder);
+        let answer = self
+            .backend()
+            .map(|backend| backend.find_refs(folder.clone()));
+        BranchRead::start(&mut self.git.refs, folder);
+        let Some(answer) = answer else {
+            self.finish_draft_refs(Err(RpcError::Interrupted.to_string()));
+            return;
+        };
+        // A newer lookup or leaving this draft drops this task, including
+        // when the user returns to a folder before its earlier read ends.
+        self.git.refs_read = Some(cx.spawn(async move |this, cx| {
+            let result = answer
+                .await
+                .unwrap_or_else(|_| Err(RpcError::Interrupted.to_string()))
+                .map(Refs::from);
+            let _ = this.update(cx, |this, cx| {
+                this.finish_draft_refs(result);
+                cx.notify();
+            });
+        }));
     }
 
-    /// Takes in the branches of `cwd`, unless the new thread has since moved
-    /// to another folder. A folder that cannot be listed counts as no
-    /// repository.
-    pub(super) fn receive_refs(&mut self, cwd: String, result: Result<ListRefsResult, String>) {
-        if self.git.asked.as_ref() != Some(&cwd) {
-            return;
+    /// A project update can replace the draft's folder while it is open.
+    pub(super) fn sync_draft_refs(&mut self, cx: &mut Context<Self>) {
+        let folder = self.draft_refs_folder();
+        let listed = self.git.refs.as_ref().map(|read| read.folder.as_str());
+        if folder.as_deref() != listed {
+            if folder.is_some() {
+                self.list_draft_refs(cx);
+            } else {
+                self.git.refs = None;
+                self.git.refs_read = None;
+                self.git.branch_open = false;
+            }
         }
-        self.git.refs = match result {
-            Ok(refs) => Some((cwd, Refs::from(refs))),
-            Err(_) if self.git.choice.workspace == Place::NewWorktree => None,
-            Err(_) => Some((cwd, Refs::default())),
-        };
+    }
+
+    fn draft_refs_folder(&self) -> Option<String> {
+        let root = self.draft_root()?;
+        Some(branches::checkout_folder(&self.git.choice, &root).to_owned())
+    }
+
+    fn finish_draft_refs(&mut self, result: Result<Refs, String>) {
+        if let Some(read) = self.git.refs.as_mut() {
+            read.finish(result);
+        }
+        self.git.refs_read = None;
         self.apply_draft_workspace_default();
     }
 
@@ -155,7 +213,7 @@ impl Workspace {
         let moved = choice.workspace != self.git.choice.workspace;
         self.git.choice = choice;
         if moved {
-            self.list_draft_refs();
+            self.list_draft_refs(cx);
         }
         cx.notify();
     }
@@ -194,7 +252,7 @@ impl Workspace {
                 .query
                 .update(cx, |input, cx| input.set_value("", window, cx));
             // Branches made outside tern show up too.
-            self.list_draft_refs();
+            self.list_draft_refs(cx);
         }
         cx.notify();
     }
@@ -262,7 +320,11 @@ impl Workspace {
     }
 
     /// Takes in how a checkout for the new thread ended.
-    pub(super) fn checked_out(&mut self, result: Result<Option<String>, String>, cx: &mut App) {
+    pub(super) fn checked_out(
+        &mut self,
+        result: Result<Option<String>, String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some((workspace, fallback)) = self.git.checking_out.take() else {
             return;
         };
@@ -275,7 +337,7 @@ impl Workspace {
                 };
                 if !moved {
                     // The folder's checked-out branch changed.
-                    self.list_draft_refs();
+                    self.list_draft_refs(cx);
                     return;
                 }
             }
@@ -283,7 +345,7 @@ impl Workspace {
                 self.error = Some((t(cx).could_not_switch_branch)(&reason).into());
             }
         }
-        self.list_draft_refs();
+        self.list_draft_refs(cx);
     }
 
     /// The line under the composer for a new thread: its workspace and
@@ -440,11 +502,13 @@ fn branch_list(workspace: &WeakEntity<Workspace>, cx: &mut App) -> AnyElement {
             .clone()
             .or_else(|| refs.and_then(Refs::current).map(str::to_owned)),
     };
-    let note = match refs {
-        None => Some(t.loading_branches),
-        Some(_) if found.is_empty() && create.is_none() => Some(t.no_matching_branches),
-        Some(_) => None,
-    };
+    let read = this.git.refs.as_ref();
+    let first_read = read.is_some_and(BranchRead::shows_skeleton);
+    let refreshing = this.git.refs_read.is_some() && !first_read;
+    let error = read
+        .and_then(|read| read.error.as_deref())
+        .map(str::to_owned);
+    let empty = refs.is_some() && found.is_empty() && create.is_none();
     let (hover, muted) = (theme.accent, theme.muted_foreground);
     let row = |id: ElementId| {
         h_flex()
@@ -504,15 +568,107 @@ fn branch_list(workspace: &WeakEntity<Workspace>, cx: &mut App) -> AnyElement {
         .w(px(300.))
         .gap_1()
         .text_sm()
-        .child(Input::new(&this.git.query).small())
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&this.git.query).small()),
+                )
+                .when(refreshing, |this| {
+                    this.child(
+                        div()
+                            .id("branches-refreshing")
+                            .role(Role::ProgressIndicator)
+                            .aria_label(t.loading_branches)
+                            .child(Spinner::new().small()),
+                    )
+                }),
+        )
+        .children(error.map(|error| {
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(theme.danger)
+                .child(error)
+        }))
         .child(
             v_flex()
                 .id("branches")
                 .max_h(px(280.))
                 .overflow_y_scroll()
+                .when(first_read, |this| {
+                    this.child(branch_skeleton(t.loading_branches, cx))
+                })
                 .children(rows),
         )
         .children(create_row)
-        .children(note.map(|note| div().px_2().py_1().text_xs().text_color(muted).child(note)))
+        .when(empty, |this| {
+            this.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(t.no_matching_branches),
+            )
+        })
         .into_any_element()
+}
+
+fn branch_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
+    v_flex()
+        .id("branches-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
+        .children([0.31, 0.57, 0.46, 0.53, 0.36].map(|width| {
+            h_flex()
+                .h(px(28.))
+                .px_2()
+                .gap_2()
+                .child(look::skeleton(Pill, cx).size_2().mx_0p5().flex_none())
+                .child(look::skeleton(Line, cx).w(relative(width)).h_3())
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BranchRead, Refs};
+
+    #[test]
+    fn branch_refresh_retains_an_empty_answer_for_the_same_folder() {
+        let mut read = None;
+        BranchRead::start(&mut read, "/project".into());
+        assert!(read.as_ref().unwrap().shows_skeleton());
+        read.as_mut().unwrap().finish(Ok(Refs {
+            is_repo: true,
+            refs: Vec::new(),
+        }));
+        BranchRead::start(&mut read, "/project".into());
+        assert!(!read.as_ref().unwrap().shows_skeleton());
+        assert!(
+            read.as_ref()
+                .unwrap()
+                .answer
+                .as_ref()
+                .unwrap()
+                .refs
+                .is_empty()
+        );
+        read.as_mut()
+            .unwrap()
+            .finish(Err("Could not list branches".into()));
+        assert!(read.as_ref().unwrap().answer.is_some());
+
+        BranchRead::start(&mut read, "/worktree".into());
+        assert!(read.as_ref().unwrap().shows_skeleton());
+        assert!(read.as_ref().unwrap().answer.is_none());
+        read.as_mut()
+            .unwrap()
+            .finish(Err("Could not list branches".into()));
+        assert!(!read.as_ref().unwrap().shows_skeleton());
+    }
 }

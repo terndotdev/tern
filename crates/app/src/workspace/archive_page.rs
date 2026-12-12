@@ -2,11 +2,37 @@
 //! threads, to restore or delete them.
 
 use gpui_kit::component::menu::ContextMenuExt as _;
+use tern_core::RpcError;
+use tern_protocol::shell::{ArchivedShellSnapshot, GET_ARCHIVED_SHELL};
+use tern_ui::look::SkeletonShape::{Line, Pill};
 
 use super::*;
 
 /// The page's key context, where Esc goes back.
 pub const CONTEXT: &str = "ArchivePage";
+
+#[derive(Default)]
+pub(super) struct ArchivePage {
+    snapshot: Option<ArchivedShellSnapshot>,
+    error: Option<String>,
+    read: Option<Task<()>>,
+}
+
+impl ArchivePage {
+    fn shows_skeleton(&self) -> bool {
+        self.snapshot.is_none() && self.error.is_none()
+    }
+
+    fn finish(&mut self, result: Result<ArchivedShellSnapshot, RpcError>) {
+        match result {
+            Ok(snapshot) => {
+                self.snapshot = Some(snapshot);
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+}
 
 impl Workspace {
     /// Shows the archive in place of the conversation and its panel.
@@ -15,11 +41,8 @@ impl Workspace {
             return;
         }
         self.error = None;
-        if let Some(backend) = self.backend() {
-            backend.get_archived();
-        }
-        self.archive_loaded = false;
-        self.archive = Some(ArchivedShellSnapshot::default());
+        self.archive = Some(ArchivePage::default());
+        self.read_archive(cx);
         // The archive takes a page's place, and going back goes where the
         // page would have.
         self.focus_before_archive = match self.listing.take() {
@@ -27,6 +50,33 @@ impl Workspace {
             None => window.focused(cx),
         };
         self.archive_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Read again after a shell change, keeping the last snapshot in place.
+    pub(super) fn read_archive(&mut self, cx: &mut Context<Self>) {
+        let answer = self.backend().map(|backend| {
+            backend.call::<_, ArchivedShellSnapshot>(GET_ARCHIVED_SHELL, serde_json::json!({}))
+        });
+        let Some(page) = self.archive.as_mut() else {
+            return;
+        };
+        let Some(answer) = answer else {
+            page.finish(Err(RpcError::Interrupted));
+            return;
+        };
+        // Closing the page, leaving the server, or requesting a newer
+        // snapshot drops this task before it can apply an old response.
+        page.read = Some(cx.spawn(async move |this, cx| {
+            let result = answer.await.unwrap_or(Err(RpcError::Interrupted));
+            let _ = this.update(cx, |this, cx| {
+                if let Some(page) = this.archive.as_mut() {
+                    page.finish(result);
+                    page.read = None;
+                    cx.notify();
+                }
+            });
+        }));
         cx.notify();
     }
 
@@ -68,7 +118,7 @@ impl Workspace {
 
     pub(super) fn render_archive_page(
         &self,
-        archive: &ArchivedShellSnapshot,
+        archive: &ArchivePage,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
@@ -77,7 +127,7 @@ impl Workspace {
             .projects
             .iter()
             .filter_map(|project| {
-                let threads = archive::threads(archive, &project.id);
+                let threads = archive::threads(archive.snapshot.as_ref()?, &project.id);
                 (!threads.is_empty()).then(|| {
                     v_flex()
                         .gap_1()
@@ -98,17 +148,33 @@ impl Workspace {
             })
             .collect();
         let (theme, t) = (cx.theme(), sidebar_text(cx));
-        let note = match (self.archive_loaded, groups.is_empty()) {
-            (false, _) => Some(Spinner::new().small().into_any_element()),
-            (true, true) => Some(
+        let note = if archive.shows_skeleton() {
+            Some(archive_skeleton(t.loading_archive, cx).into_any_element())
+        } else if archive.snapshot.is_some() && groups.is_empty() {
+            Some(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child(t.no_archived_threads)
                     .into_any_element(),
-            ),
-            (true, false) => None,
+            )
+        } else {
+            None
         };
+        let error = archive.error.as_ref().map(|error| {
+            h_flex()
+                .gap_2()
+                .text_sm()
+                .child(div().flex_1().min_w_0().child(error.clone()))
+                .child(
+                    Button::new("archive-retry")
+                        .ghost()
+                        .xsmall()
+                        .label(t.retry_archive)
+                        .loading(archive.read.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| this.read_archive(cx))),
+                )
+        });
         v_flex()
             .key_context(CONTEXT)
             .track_focus(&self.archive_focus)
@@ -142,6 +208,7 @@ impl Workspace {
                             .px_6()
                             .py_4()
                             .gap_4()
+                            .children(error)
                             .children(note)
                             .children(groups),
                     ),
@@ -207,5 +274,47 @@ impl Workspace {
                 )
             })
             .into_any_element()
+    }
+}
+
+fn archive_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
+    v_flex()
+        .id("archive-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
+        .gap_1()
+        .child(
+            div()
+                .px_2()
+                .py_0p5()
+                .child(look::skeleton(Line, cx).w_20().h_2p5()),
+        )
+        .children([0.44, 0.59, 0.37].map(|width| {
+            h_flex()
+                .justify_between()
+                .gap_2()
+                .h(px(28.))
+                .px_2()
+                .child(look::skeleton(Line, cx).w(relative(width)).h_3())
+                .child(look::skeleton(Pill, cx).w_12().h_4().flex_none())
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ArchivePage, ArchivedShellSnapshot, RpcError};
+
+    #[test]
+    fn archive_only_shows_a_skeleton_before_the_first_answer() {
+        let mut page = ArchivePage::default();
+        assert!(page.shows_skeleton());
+        page.finish(Err(RpcError::Interrupted));
+        assert!(!page.shows_skeleton());
+        page.finish(Ok(ArchivedShellSnapshot::default()));
+        assert!(!page.shows_skeleton());
+        assert!(page.snapshot.as_ref().unwrap().threads.is_empty());
+        page.finish(Err(RpcError::Interrupted));
+        assert!(!page.shows_skeleton());
+        assert!(page.snapshot.is_some());
     }
 }

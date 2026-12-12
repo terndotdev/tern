@@ -49,6 +49,7 @@ pub struct Text {
     /// Shown in place of folders for a path the server cannot list.
     pub folder_path_hint: &'static str,
     pub no_folders: &'static str,
+    pub loading_folders: &'static str,
 }
 
 static EN: Text = Text {
@@ -86,6 +87,7 @@ static EN: Text = Text {
     folder_up: "Enclosing folder",
     folder_path_hint: "Type a path that starts with / or ~/.",
     no_folders: "No folders here.",
+    loading_folders: "Loading folders…",
 };
 
 static KO: Text = Text {
@@ -130,4 +132,5 @@ static KO: Text = Text {
     folder_up: "상위 폴더",
     folder_path_hint: "/ 또는 ~/로 시작하는 경로를 입력하세요.",
     no_folders: "폴더가 없어요.",
+    loading_folders: "폴더를 불러오는 중…",
 };
