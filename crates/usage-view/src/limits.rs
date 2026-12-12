@@ -29,7 +29,8 @@ use tern_usage::providers;
 use crate::host;
 use crate::text::t;
 
-/// An account card's width, upstream's `w-72`.
+/// An account card's narrowest, upstream's `w-72`; it grows so that no
+/// line wraps.
 const CARD_WIDTH: f32 = 288.;
 /// The thread panel's heading and window lines.
 const HEADING_HEIGHT: f32 = 32.;
@@ -271,15 +272,15 @@ fn redeem_line(pool: &Pool, status: Option<&ResetStatus>, cx: &App) -> Option<Di
 }
 
 /// A label and its value, upstream's `Row`.
+/// Each on one line: the card grows to fit, rather than wrap a value.
 fn card_row(label: &'static str, value: impl IntoElement, cx: &App) -> Div {
     h_flex()
-        .items_start()
         .gap_3()
+        .whitespace_nowrap()
         .child(muted(label, cx).w(px(72.)).flex_none())
         .child(
             div()
-                .flex_1()
-                .min_w_0()
+                .flex_none()
                 .text_color(cx.theme().foreground)
                 .child(value),
         )
@@ -346,7 +347,9 @@ fn segment_card(
                     let instance = instance.clone();
                     h_flex()
                         .gap_3()
-                        .child(v_flex().min_w_0().child(summary).children(expires))
+                        .whitespace_nowrap()
+                        .child(div().flex_none().child(summary))
+                        .children(expires.map(|expires| div().flex_none().child(expires)))
                         .when(choice.available > 0, |this| {
                             this.child(
                                 Button::new(ElementId::Name(
@@ -369,7 +372,7 @@ fn segment_card(
         })
         .unwrap_or_default();
     v_flex()
-        .w(px(CARD_WIDTH))
+        .min_w(px(CARD_WIDTH))
         .gap(px(10.))
         .p_3()
         .rounded(px(look::RADIUS_MD))
