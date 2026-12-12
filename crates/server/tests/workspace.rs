@@ -30,7 +30,11 @@ async fn setup() -> Setup {
     std::fs::create_dir_all(root.join("main")).unwrap();
     let base = scratch.join("own");
     std::fs::create_dir_all(base.join("userdata")).unwrap();
-    let (own, address) = start_own(&base).await;
+    // Terminals and scripts start their shells in a scratch home, away from the developer's
+    // startup files and history.
+    let home = scratch.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let (own, address) = start_own_with(&base, scratch_tools(&home)).await;
     fake_provider::attach(&own);
     let mut socket = open(&address).await;
     let project = json!({ "type": "project.create", "commandId": "s-p-main", "projectId": "p-main", "title": "Main", "workspaceRoot": root.join("main") });

@@ -15,8 +15,21 @@ mod attach;
 mod history;
 mod paste;
 
+/// Terminals whose shells start in a scratch home in `dir`, away from the developer's startup
+/// files and history.
 fn manager_in(dir: &Path) -> Arc<TerminalManager> {
-    TerminalManager::new(dir.join("logs"), None, PortDiscovery::new()).unwrap()
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    TerminalManager::with_environment(
+        dir.join("logs"),
+        None,
+        PortDiscovery::new(),
+        [
+            ("HOME".to_owned(), Some(home.to_string_lossy().into_owned())),
+            ("XDG_CONFIG_HOME".to_owned(), None),
+        ],
+    )
+    .unwrap()
 }
 
 /// Gives each test's zsh its own history file. Shells share `$HOME/.zsh_history` otherwise,

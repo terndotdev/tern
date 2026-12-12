@@ -169,12 +169,14 @@ pub async fn start_own(base_dir: &Path) -> (Arc<Own>, String) {
     start_own_with(base_dir, Tools::system()).await
 }
 
-/// Git and ssh as a server started with `home` runs them, without the developer's own config.
+/// Git, ssh, terminals and scripts as a server started with `home` runs them, without the
+/// developer's own config, shell startup files or shell history.
 pub fn scratch_tools(home: &Path) -> Tools {
     let mut tools = Tools::system();
     tools.env = vec![
         ("HOME".into(), Some(home.into())),
         ("XDG_CONFIG_HOME".into(), None),
+        ("ZDOTDIR".into(), None),
     ];
     tools
 }

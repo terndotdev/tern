@@ -222,10 +222,20 @@ impl Own {
         let devices = Arc::new(make_devices(settings.clone(), &base_dir, &cwd));
         turns.attach_device_service(devices.clone());
         let ports = terminals::ports::PortDiscovery::new();
-        let terminals = terminals::manager::TerminalManager::new(
+        // Terminals and scripts start with what `tools` sets, as Git and ssh do.
+        let terminal_environment = tools.env.iter().map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value
+                    .as_ref()
+                    .map(|value| value.to_string_lossy().into_owned()),
+            )
+        });
+        let terminals = terminals::manager::TerminalManager::with_environment(
             state.join("logs/terminals"),
             Some(settings.clone()),
             ports.clone(),
+            terminal_environment,
         )
         .map_err(|error| OpenError::Terminals(error.to_string()))?;
         turns.attach_terminals(terminals.clone());
