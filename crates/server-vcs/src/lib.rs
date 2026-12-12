@@ -23,6 +23,8 @@ mod status;
 pub mod worktrees;
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,6 +37,8 @@ use tern_server_files::{Outcome, node, real_path, refs, wire};
 use tern_server_store::db::Database;
 use tern_server_store::settings::Settings;
 use tern_server_wire::Answer;
+
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// `STATUS_UPSTREAM_REFRESH_INTERVAL`: how long a fetch for status stays fresh.
 const FETCH_FRESH: Duration = Duration::from_secs(15);
@@ -314,12 +318,13 @@ impl Vcs {
         &self,
         payload: &Value,
         writer: GitActionWriter<'_>,
-        emit: impl FnMut(Value) + Send,
+        mut emit: impl FnMut(Value) + Send,
     ) -> Answer {
         let answer = self
             .git_actions
-            .run(payload, writer, &self.source_control, emit)
+            .run_boxed(payload, writer, &self.source_control, &mut emit)
             .await;
+        drop(emit);
         if let Some(cwd) = payload["cwd"]
             .as_str()
             .filter(|_| !matches!(answer, Answer::Defect(_)))
@@ -331,7 +336,16 @@ impl Vcs {
 
     /// Prepare the local checkout or the pull request's worktree. A running thread's local
     /// checkout stays in place. The caller starts setup after a worktree is created or moved.
-    pub async fn prepare_pull_request_thread(
+    pub fn prepare_pull_request_thread<'a>(
+        &'a self,
+        payload: Option<Value>,
+        worktrees: &'a worktrees::Worktrees,
+        project: Option<&'a str>,
+    ) -> BoxFuture<'a, (Answer, bool)> {
+        Box::pin(self.prepare_pull_request_thread_inner(payload, worktrees, project))
+    }
+
+    async fn prepare_pull_request_thread_inner(
         &self,
         payload: Option<Value>,
         worktrees: &worktrees::Worktrees,

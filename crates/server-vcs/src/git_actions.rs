@@ -18,7 +18,9 @@ use tern_server_text_generation::TextGeneration;
 use tern_server_wire::Answer;
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::BoxFuture;
 use crate::checkpoints::process::{GitInput, VcsOutput, VcsProcess};
+use crate::source_control::SourceControl;
 
 type Result<T> = std::result::Result<T, Failure>;
 
@@ -181,11 +183,21 @@ impl Failure {
 }
 
 impl GitActions {
-    pub(crate) async fn run<F: FnMut(Value) + Send>(
+    pub(crate) fn run_boxed<'a>(
+        &'a self,
+        payload: &'a Value,
+        writer: Writer<'a>,
+        source_control: &'a SourceControl,
+        emit: &'a mut (dyn FnMut(Value) + Send),
+    ) -> BoxFuture<'a, Answer> {
+        Box::pin(self.run(payload, writer, source_control, emit))
+    }
+
+    async fn run<F: FnMut(Value) + Send>(
         &self,
         payload: &Value,
         writer: Writer<'_>,
-        source_control: &crate::source_control::SourceControl,
+        source_control: &SourceControl,
         emit: F,
     ) -> Answer {
         let Some(request) = Request::read(payload) else {

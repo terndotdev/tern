@@ -22,6 +22,8 @@ use std::sync::{Arc, OnceLock};
 use serde_json::Value;
 use tokio::runtime::Handle;
 
+use crate::BoxFuture;
+
 #[derive(Default)]
 pub struct SourceControl {
     github: OnceLock<(Arc<repository::Reads>, Handle)>,
@@ -197,14 +199,16 @@ pub struct ReadFailure {
 
 impl SourceControl {
     /// Read a GitHub pull request through Rust for the watch and sync reactors.
-    pub async fn read_pull_request(
-        &self,
-        db: &Arc<tern_server_store::db::Database>,
-        method: &str,
+    pub fn read_pull_request<'a>(
+        &'a self,
+        db: &'a Arc<tern_server_store::db::Database>,
+        method: &'a str,
         input: Value,
         options: Value,
-    ) -> Option<Result<Value, ReadFailure>> {
-        let (github, _) = self.github.get()?;
-        Some(github.read_pull_request(db, method, input, options).await)
+    ) -> BoxFuture<'a, Option<Result<Value, ReadFailure>>> {
+        Box::pin(async move {
+            let (github, _) = self.github.get()?;
+            Some(github.read_pull_request(db, method, input, options).await)
+        })
     }
 }
