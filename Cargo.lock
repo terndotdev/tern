@@ -8461,16 +8461,22 @@ name = "tern-notifications-view"
 version = "0.0.0"
 dependencies = [
  "block2 0.6.2",
+ "futures-util",
  "gpui-kit",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
+ "raw-window-handle",
  "tern-l10n",
  "tern-notifications",
  "tern-protocol",
  "tern-ui",
  "tokio",
+ "tracing",
+ "wayland-client",
+ "wayland-protocols",
+ "zbus 5.19.0",
 ]
 
 [[package]]

@@ -368,14 +368,29 @@ fn open_scheduled_tasks(new: bool, cx: &mut App) {
 }
 
 /// Brings tern forward on the thread a clicked notification is about.
-fn open_clicked(identifier: String, cx: &mut App) {
-    cx.activate(true);
-    if let Some(window) = cx.windows().first() {
-        let _ = window.update(cx, |_, window, _| window.activate_window());
+fn open_clicked(click: tern_notifications_view::notify::Click, cx: &mut App) {
+    let open_thread = |cx: &mut App| {
+        let Some(workspace::Links(workspace)) = cx.try_global::<workspace::Links>() else {
+            return false;
+        };
+        workspace
+            .clone()
+            .update(cx, |workspace, cx| {
+                workspace.open_notified(&click.thread, cx)
+            })
+            .unwrap_or(false)
+    };
+    // On Linux a dismissed banner or a thread that has disappeared must
+    // not bring the app to the front.
+    if cfg!(target_os = "linux") && (!click.is_current() || !open_thread(cx)) {
+        return;
     }
-    if let Some(workspace::Links(workspace)) = cx.try_global::<workspace::Links>() {
-        let workspace = workspace.clone();
-        let _ = workspace.update(cx, |workspace, cx| workspace.open_notified(&identifier, cx));
+    cx.activate(true);
+    if let Some(&MainWindow(window)) = cx.try_global::<MainWindow>() {
+        let _ = window.update(cx, |_, window, _| click.activate(window));
+    }
+    if !cfg!(target_os = "linux") {
+        open_thread(cx);
     }
 }
 
@@ -457,10 +472,10 @@ fn main() {
             });
             tern_notifications_view::notify::refresh_permission(cx);
             // Set while the app launches, so the click that launched it is heard.
-            if let Some(mut clicks) = tern_notifications_view::notify::start() {
+            if let Some(mut clicks) = tern_notifications_view::notify::start(cx) {
                 cx.spawn(async move |cx| {
-                    while let Some(identifier) = clicks.recv().await {
-                        cx.update(|cx| open_clicked(identifier, cx));
+                    while let Some(click) = clicks.recv().await {
+                        cx.update(|cx| open_clicked(click, cx));
                     }
                 })
                 .detach();

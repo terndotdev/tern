@@ -27,10 +27,10 @@ use objc2_user_notifications::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-use crate::notify::{Delivery, Permission};
+use crate::notify::{Click, Delivery, Permission};
 
 /// Where clicks go, once [`start`] set it.
-static CLICKS: OnceLock<mpsc::UnboundedSender<String>> = OnceLock::new();
+static CLICKS: OnceLock<mpsc::UnboundedSender<Click>> = OnceLock::new();
 
 /// A notification waiting for the user to answer whether tern may show any.
 struct Pending {
@@ -99,7 +99,7 @@ define_class!(
             // Each notification is named after its thread.
             let identifier = response.notification().request().identifier().to_string();
             if let Some(clicks) = CLICKS.get() {
-                let _ = clicks.send(identifier);
+                let _ = clicks.send(Click { thread: identifier });
             }
             completion_handler.call(());
         }
@@ -136,7 +136,7 @@ fn center() -> Option<Retained<UNUserNotificationCenter>> {
 /// Starts hearing of clicks on tern's notifications, and returns the
 /// identifiers of those clicked. `None` outside an app bundle. Call it while the app launches, so
 /// the click that launched it is heard too.
-pub fn start() -> Option<mpsc::UnboundedReceiver<String>> {
+pub fn start() -> Option<mpsc::UnboundedReceiver<Click>> {
     let center = center()?;
     let (sender, receiver) = mpsc::unbounded_channel();
     CLICKS.set(sender).ok()?;

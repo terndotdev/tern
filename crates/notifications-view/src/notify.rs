@@ -1,13 +1,14 @@
 //! Tells the user when a thread finishes or needs them: with a sound and a
-//! macOS notification, as the mode and where the user is say
+//! desktop notification, as the mode and where the user is say
 //! ([`tern_notifications::present`]), and with the count on the Dock icon of
 //! the threads whose notification they have not seen
 //! ([`tern_notifications::badge`]).
 //!
 //! [`tern_notifications`] decides when and how. This module shows what it
-//! decided, and does nothing off macOS.
+//! decided through the platform backend.
 
-use gpui_kit::{App, Global};
+use gpui_kit::{App, Global, Window};
+#[cfg(target_os = "macos")]
 use tern_notifications::badge::Badge;
 use tern_notifications::mode::Sound;
 use tern_notifications::present::{Focus, presentation};
@@ -46,10 +47,36 @@ pub struct NotificationPermission(pub Option<Permission>);
 impl Global for NotificationPermission {}
 
 /// The threads counted on the Dock icon.
+#[cfg(target_os = "macos")]
 #[derive(Default)]
 struct Unseen(Badge);
 
+#[cfg(target_os = "macos")]
 impl Global for Unseen {}
+
+/// The thread named by a system notification the user clicked.
+pub struct Click {
+    pub thread: String,
+    #[cfg(target_os = "linux")]
+    pub(crate) linux: crate::linux::Activation,
+}
+
+impl Click {
+    /// A Linux banner can be cleared while its click is queued for the app.
+    pub fn is_current(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.linux.is_current();
+        #[cfg(not(target_os = "linux"))]
+        true
+    }
+
+    pub fn activate(&self, window: &Window) {
+        #[cfg(target_os = "linux")]
+        crate::linux_activation::activate(window, self.linux.token.as_deref());
+        #[cfg(not(target_os = "linux"))]
+        window.activate_window();
+    }
+}
 
 fn title(kind: AlertKind, t: &Text) -> &'static str {
     match kind {
@@ -84,27 +111,7 @@ pub fn show(
         if !shown.banner {
             continue;
         }
-        match deliver(&key, title(alert.kind, t), &alert.body) {
-            Delivery::Shown => count(&key, cx),
-            Delivery::Asking(answer) => {
-                count(&key, cx);
-                cx.spawn(async move |cx| {
-                    let allowed = answer.await.unwrap_or(false);
-                    cx.update(|cx| {
-                        // The user came back to tern while macOS asked, so
-                        // the notification shows no banner (see
-                        // `user_notifications`) and the user sees for
-                        // themselves.
-                        if !allowed || app_in_front(cx) {
-                            forget(|counted| counted == key, cx);
-                        }
-                        refresh_permission(cx);
-                    });
-                })
-                .detach();
-            }
-            Delivery::Refused => {}
-        }
+        deliver(key, title(alert.kind, t), &alert.body, t, cx);
     }
 }
 
@@ -132,14 +139,35 @@ fn play(sound: Sound) {
 fn play(_sound: Sound) {}
 
 #[cfg(target_os = "macos")]
-fn deliver(identifier: &str, title: &str, body: &str) -> Delivery {
-    crate::user_notifications::show(identifier, title, body)
+fn deliver(key: String, title: &str, body: &str, _t: &Text, cx: &mut App) {
+    match crate::user_notifications::show(&key, title, body) {
+        Delivery::Shown => count(&key, cx),
+        Delivery::Asking(answer) => {
+            count(&key, cx);
+            cx.spawn(async move |cx| {
+                let allowed = answer.await.unwrap_or(false);
+                cx.update(|cx| {
+                    // The user may have returned to tern while macOS
+                    // asked. In that case there is no banner.
+                    if !allowed || app_in_front(cx) {
+                        forget(|counted| counted == key, cx);
+                    }
+                    refresh_permission(cx);
+                });
+            })
+            .detach();
+        }
+        Delivery::Refused => {}
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn deliver(_identifier: &str, _title: &str, _body: &str) -> Delivery {
-    Delivery::Refused
+#[cfg(target_os = "linux")]
+fn deliver(key: String, title: &'static str, body: &str, t: &Text, cx: &mut App) {
+    crate::linux::show(key, title, body, t.open_thread, cx);
 }
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn deliver(_key: String, _title: &str, _body: &str, _t: &Text, _cx: &mut App) {}
 
 /// Asks whether tern may show notifications, as picking a mode that shows
 /// them does. The answer is `false` when the user declined, then or since.
@@ -188,29 +216,39 @@ pub fn open_settings(cx: &App) {
     let _ = cx;
 }
 
+#[cfg(target_os = "macos")]
 fn count(key: &str, cx: &mut App) {
     update_badge(cx, |badge| badge.notified(key));
 }
 
-/// Stops counting the threads `gone` names on the Dock icon, as when the
-/// user mutes one or removes its server.
+/// Forgets alerts for the threads `gone` names, as when the user mutes one
+/// or removes its server.
 pub fn forget(gone: impl Fn(&str) -> bool, cx: &mut App) {
-    update_badge(cx, |badge| badge.forget(gone));
-}
-
-/// The user is back in tern and sees for themselves, or changed how tern
-/// tells them: clears the Dock icon's count and takes tern's notifications
-/// out of Notification Center, as upstream's `clearPending` does.
-pub fn seen(cx: &mut App) {
-    update_badge(cx, Badge::seen);
     #[cfg(target_os = "macos")]
-    crate::user_notifications::clear();
+    update_badge(cx, |badge| badge.forget(gone));
+    #[cfg(target_os = "linux")]
+    crate::linux::forget(gone, cx);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = (gone, cx);
 }
 
+/// Clears alerts when the user returns to tern or changes how tern notifies.
+pub fn seen(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        update_badge(cx, Badge::seen);
+        crate::user_notifications::clear();
+    }
+    #[cfg(target_os = "linux")]
+    crate::linux::forget(|_| true, cx);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = cx;
+}
+
+#[cfg(target_os = "macos")]
 fn update_badge(cx: &mut App, change: impl FnOnce(&mut Badge) -> bool) {
     let unseen = &mut cx.default_global::<Unseen>().0;
     if change(unseen) {
-        #[cfg(target_os = "macos")]
         crate::dock::set_badge(unseen.label().as_deref());
     }
 }
@@ -218,9 +256,19 @@ fn update_badge(cx: &mut App, change: impl FnOnce(&mut Badge) -> bool) {
 /// Starts hearing of clicks on notifications, and returns the identifiers of
 /// those clicked, the keys [`show`] named them by. `None` where
 /// notifications cannot show.
-pub fn start() -> Option<tokio::sync::mpsc::UnboundedReceiver<String>> {
+pub fn start(cx: &mut App) -> Option<tokio::sync::mpsc::UnboundedReceiver<Click>> {
     #[cfg(target_os = "macos")]
-    return crate::user_notifications::start();
-    #[cfg(not(target_os = "macos"))]
-    None
+    {
+        let _ = cx;
+        crate::user_notifications::start()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::start(cx)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = cx;
+        None
+    }
 }

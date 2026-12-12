@@ -1,6 +1,6 @@
 [package]
 name = "tern-notifications-view"
-description = "Notifications' views: the macOS notifications tern shows, the Dock badge, the muted threads and the notifications' text"
+description = "Notifications' views: desktop notifications, the Dock badge, muted threads and their text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -32,3 +32,11 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSRunningApplication", "NSSound"] }
 objc2-foundation = { version = "0.3", features = ["NSBundle", "NSData", "NSError", "NSString"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "bitflags", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNUserNotificationCenter"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-util.workspace = true
+raw-window-handle = "0.6"
+tracing.workspace = true
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+zbus = "5.19"
