@@ -2,54 +2,6 @@ use super::*;
 
 const LINK: &str = "link_issue";
 const UNLINK: &str = "unlink_issue";
-const THREAD: &str = "issue-owner";
-const PROJECT: &str = "issue-project";
-
-async fn setup(
-    base: &Path,
-    pause: Option<Arc<PauseLookup>>,
-) -> (Arc<Own>, String, Socket, FakeGitHub) {
-    let (own, address) = start_own_with(base, scratch_tools(base)).await;
-    fake_provider::attach_paused(&own);
-    let mut socket = open(&address).await;
-    let forge = FakeGitHub::install_with_pause(&own, base, pause).await;
-    for (id, repo) in [(PROJECT, "demo"), ("same", "demo"), ("other", "other")] {
-        project(&mut socket, base, id, id).await;
-        let root = base.join(id);
-        repository(&root);
-        git(
-            &root,
-            &[
-                "remote",
-                "add",
-                "origin",
-                &forge.url(&format!("acme/{repo}.git")),
-            ],
-        );
-    }
-    dispatch(&mut socket, thread(THREAD, PROJECT, "Issue owner")).await;
-    dispatch(&mut socket, thread("other-thread", PROJECT, "Other")).await;
-    (own, address, socket, forge)
-}
-
-async fn live_agent(own: &Own, address: &str, socket: &mut Socket) -> McpClient {
-    let mut changes = own.db.changes();
-    dispatch(socket, replay::message(THREAD, 0)).await;
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while own.shell.thread_shell(THREAD).unwrap()["activityRunStatus"] != "running" {
-            changes.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
-    let (token, _) = own
-        .turns
-        .mcp
-        .issue(THREAD, fake_provider::INSTANCE, false, false, false);
-    let mut client = McpClient::new(port(address), &token);
-    client.open().await;
-    client
-}
 
 fn copied_link(forge: &FakeGitHub, number: u64) -> Value {
     json!({

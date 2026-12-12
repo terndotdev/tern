@@ -6062,6 +6062,247 @@
     }
   },
   {
+    "name": "create_issue",
+    "title": "Create issue",
+    "description": "File an issue in the selected project’s GitHub repository.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Defaults to the calling thread’s project. Outside a thread, pass a project ID."
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional owner/repository. It must match the project’s selected GitHub repository."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 50
+        },
+        "assignees": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 25
+        }
+      },
+      "required": [
+        "title"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tracker": {
+          "type": "string",
+          "const": "github"
+        },
+        "host": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "displayKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "tracker",
+        "host",
+        "scope",
+        "key",
+        "url",
+        "displayKey"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "comment_on_issue",
+    "title": "Comment on issue",
+    "description": "Post a comment visible to people who can read the GitHub issue.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The issue URL in the selected project’s GitHub repository."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The issue number in the selected project."
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Defaults to the calling thread’s project. Outside a thread, pass a project ID."
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        },
+        "audience": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "public"
+          ],
+          "description": "GitHub supports the issue’s normal audience. An internal request is refused."
+        }
+      },
+      "required": [
+        "body"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tracker": {
+          "type": "string",
+          "const": "github"
+        },
+        "host": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "tracker",
+        "host",
+        "scope",
+        "key"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "set_issue_state",
+    "title": "Set issue state",
+    "description": "Move a GitHub issue to one of the states listed by read_issue.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The issue URL in the selected project’s GitHub repository."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The issue number in the selected project."
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Defaults to the calling thread’s project. Outside a thread, pass a project ID."
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Open, Completed, Not planned, or Duplicate."
+        }
+      },
+      "required": [
+        "state"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tracker": {
+          "type": "string",
+          "const": "github"
+        },
+        "host": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "tracker",
+        "host",
+        "scope",
+        "key"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
     "name": "link_issue",
     "title": "Link issue to thread",
     "description": "Link an issue to a thread so tern shows it beside the thread. Link every issue you work on or file.",
