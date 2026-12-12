@@ -400,7 +400,7 @@ impl Host for Workspace {
         if self.servers.is_empty() {
             return;
         }
-        self.refresh_worktree_branches(None);
+        self.refresh_worktree_branches(None, Reread::Stale);
         pickers::open_palette(cx.weak_entity(), window, cx);
     }
 

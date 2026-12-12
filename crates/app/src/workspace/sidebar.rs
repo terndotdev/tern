@@ -322,7 +322,7 @@ impl Workspace {
             return;
         }
         if Self::sidebar_shows_branches(cx) {
-            self.read_sidebar_branches(false);
+            self.read_sidebar_branches(Reread::Never);
         }
         let shelves = self.shelves_shown(&key.query);
         let several = self.servers.len() > 1;

@@ -255,7 +255,7 @@ impl Workspace {
         let Some(key) = key else {
             return;
         };
-        self.refresh_worktree_branches(Some(&key.1));
+        self.refresh_worktree_branches(Some(&key.1), Reread::Stale);
         let Some(backend) = self.backend() else {
             // No server to ask yet: ask again on the next tick.
             self.work_issues.refresh();

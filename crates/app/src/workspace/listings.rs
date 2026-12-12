@@ -60,7 +60,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.refresh_worktree_branches(None);
+        self.refresh_worktree_branches(None, Reread::Stale);
         if let Some(listing) = self
             .listing
             .as_ref()

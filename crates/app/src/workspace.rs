@@ -132,6 +132,7 @@ mod work_board;
 pub use title_bar::TRAFFIC_LIGHT_POSITION;
 
 use dialogs::*;
+use git_status::Reread;
 use menus::FileAction;
 
 /// The workspace's key context, for shortcuts a focused field should win.
@@ -555,9 +556,9 @@ impl Workspace {
                 // Work outside tern, such as a commit in a terminal, shows on return.
                 this.refresh_git();
                 if Self::sidebar_shows_branches(cx) {
-                    this.read_sidebar_branches(true);
+                    this.read_sidebar_branches(Reread::Always);
                 } else if this.listing.is_some() {
-                    this.refresh_worktree_branches(None);
+                    this.refresh_worktree_branches(None, Reread::Always);
                 }
                 cx.notify();
             }
