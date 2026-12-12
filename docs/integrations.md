@@ -25,6 +25,15 @@ Device support finds the SDK in this order and takes the first folder that holds
 
 The hub, `adb`, the emulator and the local `agent-device` daemon then run with `ANDROID_HOME` set to that folder and its `platform-tools` and `emulator` first on `PATH` (`crates/server-devices/src/local/android.rs`). An SSH host takes the same variables and folders, without `PATH`, in `crates/server-devices/src/ssh/environment.sh`.
 
+## The Claude Agent SDK
+
+tern does not ship `@anthropic-ai/claude-agent-sdk`. Claude Code's adapter finds it in this order:
+
+1. The version tern-server installed, in `tools/claude-agent-sdk/<version>` under the server's base folder (`~/Library/Application Support/tern/server` for this Mac's server). tern-server names it to the adapter in `TERN_CLAUDE_SDK`.
+2. A `node_modules/@anthropic-ai/claude-agent-sdk` beside the adapter, as a source checkout has after `npm ci --omit=optional` in `bridge/`. The settings then say it uses the SDK in the adapter's folder, with nothing to remove.
+
+With neither, Claude Code still shows as usable. The SDK's row on its card in the settings offers the install, and the first message to Claude asks for it in a dialog. The install downloads the version `bridge/package-lock.json` pins from `https://registry.npmjs.org` and checks it against the lockfile before unpacking. It needs no npm of its own, only the network. The person cannot choose another version or path, because the adapter is checked against the pinned one ([server orchestration](server-orchestration.md#where-it-lives-and-how-it-ships)).
+
 ## GitHub App sign-in
 
 Set `TERN_GITHUB_APP_CLIENT_ID` in the environment that starts `tern-server` to the public

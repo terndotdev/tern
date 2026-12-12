@@ -67,15 +67,12 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - name: Verify the source and SDK upload clearance
+      - name: Verify the source
         env:
           SOURCE_SHA: ${{ inputs.ref }}
           VERSION: ${{ inputs.version }}
-          UPLOAD: ${{ inputs.upload-artifacts }}
-          SDK_APPROVAL: ${{ vars.TERN_CLAUDE_SDK_REDISTRIBUTION_APPROVED }}
         run: |
           python3 - <<'PY'
-          import json
           import os
           import subprocess
           import tomllib
@@ -85,11 +82,6 @@ jobs:
               version = tomllib.load(manifest)["workspace"]["package"]["version"]
           if head != os.environ["SOURCE_SHA"] or version != os.environ["VERSION"]:
               raise SystemExit("The checkout does not match the requested release commit and version.")
-          if os.environ["UPLOAD"] == "true":
-              with open("bridge/package-lock.json") as lockfile:
-                  sdk = json.load(lockfile)["packages"]["node_modules/@anthropic-ai/claude-agent-sdk"]["version"]
-              if not sdk or os.environ["SDK_APPROVAL"] != sdk:
-                  raise SystemExit("Linux asset upload is blocked without redistribution approval for the locked SDK.")
           PY
       - uses: actions/setup-node@v7
         with:

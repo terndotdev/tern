@@ -30,6 +30,16 @@ jobs:
       - run: ./scripts/bundle-macos.sh
         env:
           TERN_SIGN_IDENTITY: "-"
+      # tern does not redistribute the Claude Agent SDK, so the app holds none.
+      # The smoke check gets the pinned one from npm, as a person's install
+      # does, and puts it where tern-server installs it.
       - run: |
           app=target/release/tern.app
-          node scripts/smoke-server.mjs "$app/Contents/MacOS/tern-server" "$app/Contents/Resources/bridge" "$RUNNER_TEMP/smoke"
+          shipped="$(find "$app" -path '*claude-agent-sdk*' -print -quit)"
+          if [[ -n "$shipped" ]]; then
+            echo "tern.app ships the Claude Agent SDK: $shipped" >&2
+            exit 1
+          fi
+          ./scripts/stage-claude-sdk.sh "$RUNNER_TEMP/claude-agent-sdk"
+          TERN_SMOKE_CLAUDE_SDK="$RUNNER_TEMP/claude-agent-sdk" \
+            node scripts/smoke-server.mjs "$app/Contents/MacOS/tern-server" "$app/Contents/Resources/bridge" "$RUNNER_TEMP/smoke"

@@ -3,9 +3,10 @@
 # follows CARGO_TARGET_DIR or a local .cargo/config.toml. tern-server ships
 # beside tern in Contents/MacOS, where tern starts it in front of the server
 # on this Mac (docs/server.md), and the Claude adapter it runs in own mode in
-# Contents/Resources/bridge: scripts/bundle-bridge.sh packs it with the Claude
-# Agent SDK, the SDK's license and a NOTICE, and needs Node with npm
-# (TERN_NODE, default: node on PATH). The app icon is compiled from
+# Contents/Resources/bridge: scripts/bundle-bridge.sh packs it with tern's
+# license and a NOTICE, without the Claude Agent SDK, which tern-server
+# installs when the person asks, and needs Node with npm (TERN_NODE, default:
+# node on PATH). The app icon is compiled from
 # assets/icons by Xcode's actool, which needs Xcode 26 or later: light and dark
 # appearances, tinted and clear styles from the same mark, and a
 # light tern.icns for older macOS.

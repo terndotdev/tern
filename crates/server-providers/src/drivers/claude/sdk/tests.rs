@@ -328,7 +328,8 @@ async fn a_second_start_joins_the_running_install() {
 
 #[test]
 fn only_a_local_registry_replaces_npm_and_only_in_a_debug_build() {
-    let named = |url: &str| HashMap::from([(REGISTRY_VARIABLE.to_owned(), url.to_owned())]);
+    let named =
+        |url: &str| HashMap::from([("TERN_CLAUDE_SDK_REGISTRY".to_owned(), url.to_owned())]);
     assert_eq!(registry(&HashMap::new()), Registry::npm());
     assert_eq!(registry(&named("https://example.com")), Registry::npm());
     let local = registry(&named("http://127.0.0.1:4873"));

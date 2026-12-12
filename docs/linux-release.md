@@ -111,10 +111,11 @@ upgrade from a synthetic lower package revision and check that an existing
 profile survives an upgrade, reinstall and removal. A build-only call keeps
 the packages on its runner and returns an empty artifact ID.
 
-Uploading either the tested handoff or final packages requires prior SDK
-redistribution clearance for the version in `bridge/package-lock.json`. The
-release maintainer records that exact version in the Actions variable
-`TERN_CLAUDE_SDK_REDISTRIBUTION_APPROVED` once permission is confirmed. On the
+Neither package carries the Claude Agent SDK. tern-server downloads it from
+npm when the person installs it, and the checks fail if any file of
+`@anthropic-ai/claude-agent-sdk` is under `/usr/lib/tern-desktop`. The smoke
+tests fetch the SDK before they start and copy it into the test profile, so
+they reach no registry. On the
 matching release tag, the caller sets `upload-artifacts`, passes the bare
 workspace version, exact commit SHA and independently pinned primary
 fingerprint, and supplies `LINUX_SIGNING_PRIVATE_KEY` to the signing job. The

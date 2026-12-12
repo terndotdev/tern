@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Runs in a clean package-test container as an unprivileged user, under Xvfb
-# and a private D-Bus session. Only the fake Claude fixture is needed.
+# and a private D-Bus session. Only the fake Claude fixture is needed, and the
+# pinned Claude Agent SDK's package folder in TERN_SMOKE_CLAUDE_SDK, which the
+# package does not ship: it goes where tern-server installs it, so the adapter
+# probes the fake Claude through it.
 set -euo pipefail
 
 if ((EUID == 0)); then
@@ -52,7 +55,13 @@ mkdir -p "$profile" "$scratch/bin"
 if [[ ! -e "$profile/settings.json" ]]; then
 	printf '%s\n' '{"localServerPort":3774,"localServersDismissed":["ws://127.0.0.1:3773"]}' > "$profile/settings.json"
 fi
-unset TERN_NODE TERN_BRIDGE TERN_SERVER TERN_TOKEN
+sdk="${TERN_SMOKE_CLAUDE_SDK:?pass the Claude Agent SDK package folder in TERN_SMOKE_CLAUDE_SDK}"
+sdk_version="$(/usr/bin/node -p 'require(process.argv[1]).version' "$sdk/package.json")"
+installed_sdk="$profile/server/tools/claude-agent-sdk/$sdk_version"
+rm -rf "$installed_sdk"
+mkdir -p "$(dirname "$installed_sdk")"
+cp -R "$sdk" "$installed_sdk"
+unset TERN_NODE TERN_BRIDGE TERN_SERVER TERN_TOKEN TERN_SMOKE_CLAUDE_SDK
 cat > "$scratch/bin/claude" <<EOF
 #!/bin/sh
 case " \$* " in
