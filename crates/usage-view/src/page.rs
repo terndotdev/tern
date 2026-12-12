@@ -944,7 +944,6 @@ impl Focusable for UsagePage {
 
 impl Render for UsagePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let header = self.render_header(cx);
         let notices = self.render_notices(cx);
         let body = self.render_body(cx);
@@ -960,7 +959,8 @@ impl Render for UsagePage {
             )
             .size_full()
             .min_w_0()
-            .bg(theme.background)
+            // The overlay's rounded panel draws the fill; a fill here would
+            // show square past its corners.
             .child(header)
             .child(
                 div()

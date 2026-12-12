@@ -17,10 +17,14 @@ const DARK: &str = "tern Dark";
 
 /// Makes tern's themes the ones gpui-component applies for light and dark.
 /// Call before changing the theme mode, which loads them.
+///
+/// The registry is written only the first time. gpui-component reloads the
+/// active theme from its file whenever the registry is written, a moment
+/// later, which would put back the file's colors over what tern set after
+/// it, such as the dialog backdrop.
 pub fn install(cx: &mut App) {
-    let registry = ThemeRegistry::global_mut(cx);
-    if !registry.themes().contains_key(LIGHT)
-        && let Err(error) = registry.load_themes_from_str(THEMES)
+    if !ThemeRegistry::global(cx).themes().contains_key(LIGHT)
+        && let Err(error) = ThemeRegistry::global_mut(cx).load_themes_from_str(THEMES)
     {
         // The JSON is part of the binary, so this only fails while it is edited.
         debug_assert!(false, "tern's themes do not parse: {error}");

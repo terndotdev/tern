@@ -1377,4 +1377,36 @@ mod tests {
         assert!(!text.contains("workBoardOpen"), "{text}");
         assert_eq!(parse(&text), prefs);
     }
+
+    /// Switching between light and dark keeps the dialog backdrop tern sets,
+    /// once gpui-component has caught up with the switch.
+    #[gpui_kit::test]
+    fn the_dialog_backdrop_outlasts_a_theme_switch(cx: &mut gpui_kit::TestAppContext) {
+        let show = |appearance, cx: &mut App| {
+            cx.set_global(Prefs {
+                appearance,
+                ..Prefs::default()
+            });
+            apply_appearance(None, cx);
+        };
+        // At launch, gpui-component starts and the saved appearance is drawn
+        // in the same update.
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            show(Appearance::Light, cx);
+        });
+        for appearance in [Appearance::Light, Appearance::Dark, Appearance::Light] {
+            cx.update(|cx| show(appearance, cx));
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let theme = cx.theme();
+                let alpha = if theme.is_dark() { 0.64 } else { 0.6 };
+                assert_eq!(
+                    theme.overlay,
+                    theme.background.opacity(alpha),
+                    "{appearance:?}"
+                );
+            });
+        }
+    }
 }

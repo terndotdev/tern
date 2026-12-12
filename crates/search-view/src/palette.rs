@@ -374,7 +374,8 @@ impl<H: Host> Render for CommandPalette<H> {
         });
         let this = cx.weak_entity();
         let on_confirm = this.clone();
-        let mut command = Command::new(&self.state)
+        // The palette's rounded surface draws the fill.
+        let mut command = tern_ui::surfaces::unfilled(Command::new(&self.state))
             .filterable(false)
             .bordered(false)
             .max_h(list_height)
@@ -610,7 +611,8 @@ impl<H: Host> Render for FilePicker<H> {
         let empty = self.empty_text(cx);
         let this = cx.weak_entity();
         let on_confirm = this.clone();
-        let command = Command::new(&self.state)
+        // The palette's rounded surface draws the fill.
+        let command = tern_ui::surfaces::unfilled(Command::new(&self.state))
             .filterable(false)
             .bordered(false)
             .max_h(tern_ui::surfaces::palette_list_height(window, self.local))

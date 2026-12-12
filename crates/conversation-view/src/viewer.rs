@@ -281,13 +281,21 @@ impl<V: ImageHost> ImageViewer<V> {
                 let dragging = self.drag.is_some_and(|drag| drag.moved);
                 let picture = img(image)
                     .absolute()
-                    .left(px(-scroll.0))
-                    .top(px(-scroll.1))
-                    .w(px(content.width))
-                    .h(px(content.height))
                     .object_fit(ObjectFit::Contain)
-                    // Fitted, the image is its frame and rounds with it.
-                    .when(!view.zoomed(), |this| this.rounded(radius));
+                    .map(|this| {
+                        if view.zoomed() {
+                            this.left(px(-scroll.0))
+                                .top(px(-scroll.1))
+                                .w(px(content.width))
+                                .h(px(content.height))
+                        } else {
+                            // Fitted, the image fills the frame inside its
+                            // border and rounds with it. At the frame's own
+                            // size it would run past the border, where the
+                            // frame clips it square, not round.
+                            this.size_full().rounded((radius - px(1.)).max(px(0.)))
+                        }
+                    });
                 div()
                     .id("image-viewer-frame")
                     .relative()
