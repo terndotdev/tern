@@ -1,26 +1,51 @@
-//! Scoped GitHub reads and thread issue links on the agent MCP endpoint.
+//! Scoped GitHub issues and thread issue links on the agent MCP endpoint.
 use serde_json::{Map, Value, json};
 
 use super::{AgentTools, Caller, ToolResult, delegation::failure, text};
 use tern_server_threads::threads::{
-    issues::{IssueCaller, IssueChange},
+    issues::{IssueCaller, IssueChange, IssueWriteAccess},
     metadata::mode_code,
 };
+use tern_server_vcs::source_control::{IssueMutation, IssueState};
 use tern_server_wire::Answer;
 
 pub(crate) fn is_tool(name: &str) -> bool {
     matches!(
         name,
-        "list_issues" | "read_issue" | "list_thread_issues" | "link_issue" | "unlink_issue"
+        "list_issues"
+            | "read_issue"
+            | "create_issue"
+            | "comment_on_issue"
+            | "set_issue_state"
+            | "list_thread_issues"
+            | "link_issue"
+            | "unlink_issue"
     )
 }
 
 pub(crate) fn normalize(mut input: Map<String, Value>) -> Value {
-    for field in ["projectId", "query", "key", "url", "threadId"] {
+    for field in [
+        "projectId",
+        "query",
+        "key",
+        "url",
+        "threadId",
+        "scope",
+        "title",
+    ] {
         if let Some(value) = input.get_mut(field)
             && let Some(text) = value.as_str()
         {
-            *value = json!(text.trim());
+            *value = json!(tern_server_wire::schema::js_trim(text));
+        }
+    }
+    for field in ["labels", "assignees"] {
+        if let Some(items) = input.get_mut(field).and_then(Value::as_array_mut) {
+            for item in items {
+                if let Some(value) = item.as_str() {
+                    *item = json!(tern_server_wire::schema::js_trim(value));
+                }
+            }
         }
     }
     Value::Object(input)
@@ -29,6 +54,9 @@ pub(crate) fn normalize(mut input: Map<String, Value>) -> Value {
 impl AgentTools<'_> {
     pub(crate) async fn issue_tool(&self, name: &str, input: &Value) -> ToolResult {
         match name {
+            "create_issue" | "comment_on_issue" | "set_issue_state" => {
+                return self.mutate_issue(name, input).await;
+            }
             "list_thread_issues" => return self.list_thread_issues(input).await,
             "link_issue" | "unlink_issue" => return self.change_issue_link(name, input).await,
             _ => {}
@@ -77,17 +105,102 @@ impl AgentTools<'_> {
                 .read_project_issue(db, project, preferred, input)
                 .await,
         )?;
-        Ok(issue_detail(&detail))
+        let mut result = issue_detail(&detail);
+        let project = text(&detail, "projectId");
+        if let Ok(access) = self.issue_write_access().await
+            && self
+                .threads
+                .authorize_issue_write(&access, project, None)
+                .await
+                .is_ok()
+        {
+            result["writable"] = json!(true);
+            result["states"] = IssueState::options();
+            for capability in ["create", "comment"] {
+                result["capabilities"][capability] = json!(true);
+            }
+        }
+        Ok(result)
+    }
+
+    async fn writing_issue_caller(&self) -> ToolResult {
+        self.caller_shell(true).await.map_err(|message| {
+            failure(
+                match &self.caller {
+                    Caller::Client { .. } => "capability_denied",
+                    Caller::Thread(_) => "parent_not_active",
+                },
+                message,
+            )
+        })
+    }
+
+    fn issue_caller(&self) -> IssueCaller {
+        match &self.caller {
+            Caller::Thread(caller) => IssueCaller::Thread(caller.clone()),
+            Caller::Client { namespace, .. } => IssueCaller::Client {
+                session_id: namespace
+                    .strip_prefix("client:")
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+        }
+    }
+
+    async fn issue_write_access(&self) -> Result<IssueWriteAccess, String> {
+        let caller = self.writing_issue_caller().await?;
+        Ok(IssueWriteAccess {
+            caller: self.issue_caller(),
+            limit: self.caller.limit(&caller),
+            thread_project_id: caller["projectId"].as_str().map(str::to_owned),
+        })
+    }
+
+    async fn mutate_issue(&self, name: &str, input: &Value) -> ToolResult {
+        let access = &self.issue_write_access().await?;
+        let project = input["projectId"]
+            .as_str()
+            .or(access.thread_project_id.as_deref())
+            .ok_or_else(project_required)?;
+        let operation = mutation(name, input)?;
+        let authorize = |root| async move {
+            self.threads
+                .authorize_issue_write(access, project, root)
+                .await
+                .map_err(|error| failure(error.code, error.message))
+        };
+        authorize(None).await?;
+        let resolve = || {
+            self.source_control
+                .resolve_issue_write(self.threads.db(), project, input, &operation)
+        };
+        let target = resolve().await.map_err(issue_failure)?;
+        authorize(Some(target.workspace_root())).await?;
+        let writer = self
+            .source_control
+            .issue_writer(&target, &operation)
+            .await
+            .map_err(issue_failure)?;
+        let recheck = || async {
+            if !target.same_binding(&resolve().await.map_err(issue_failure)?) {
+                return Err(error(
+                    "IssueOperationError",
+                    "The project's GitHub repository changed before the issue write.",
+                ));
+            }
+            authorize(Some(target.workspace_root())).await
+        };
+        recheck().await?;
+        let prepared = writer.prepare().await.map_err(issue_failure)?;
+        recheck().await?;
+        prepared
+            .send(input["url"].as_str())
+            .await
+            .map_err(issue_failure)
     }
 
     async fn change_issue_link(&self, name: &str, input: &Value) -> ToolResult {
-        let caller = self.caller_shell(true).await.map_err(|message| {
-            let code = match &self.caller {
-                Caller::Client { .. } => "capability_denied",
-                Caller::Thread(_) => "parent_not_active",
-            };
-            failure(code, message)
-        })?;
+        let caller = self.writing_issue_caller().await?;
         let target = input["threadId"].as_str();
         if let Some(own) = self.caller.thread_id()
             && target.is_some_and(|target| target != own)
@@ -132,15 +245,7 @@ impl AgentTools<'_> {
             ));
         }
 
-        let owner = match &self.caller {
-            Caller::Thread(caller) => IssueCaller::Thread(caller.clone()),
-            Caller::Client { namespace, .. } => IssueCaller::Client {
-                session_id: namespace
-                    .strip_prefix("client:")
-                    .unwrap_or_default()
-                    .to_owned(),
-            },
-        };
+        let owner = self.issue_caller();
         let db = self.threads.db();
         let lookup = || {
             self.source_control
@@ -209,6 +314,40 @@ impl AgentTools<'_> {
             }),
         }))
     }
+}
+
+fn mutation(name: &str, input: &Value) -> Result<IssueMutation, String> {
+    if name == "create_issue" {
+        return Ok(IssueMutation::Create(json!({
+            "title": input["title"],
+            "body": input["body"].as_str().unwrap_or_default(),
+            "labels": input["labels"].as_array().map_or(&[][..], Vec::as_slice),
+            "assignees": input["assignees"].as_array().map_or(&[][..], Vec::as_slice),
+        })));
+    }
+    if input.get("url").is_none() && input.get("key").is_none() {
+        return Err(error(
+            "IssueTargetIncompleteError",
+            "Pass either url or key.",
+        ));
+    }
+    if name == "set_issue_state" {
+        return IssueState::named(tern_server_wire::schema::js_trim(text(input, "state")))
+            .map(IssueMutation::SetState)
+            .ok_or_else(|| {
+                error(
+                    "IssueOperationError",
+                    "Pass Open, Completed, or Not planned as state.",
+                )
+            });
+    }
+    if input["audience"] == "internal" {
+        return Err(error(
+            "IssueOperationError",
+            "GitHub issue comments have no private audience.",
+        ));
+    }
+    Ok(IssueMutation::Comment(text(input, "body").to_owned()))
 }
 
 fn project_required() -> String {

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
@@ -7,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use http_body_util::Limited;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper::{Request, Response};
+use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::client::proxy::matcher::Matcher;
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
@@ -19,16 +20,21 @@ use super::*;
 
 #[path = "issue_links.rs"]
 mod issue_links;
+#[path = "issue_writes.rs"]
+mod issue_writes;
 
 const LIST: &str = "list_issues";
 const READ: &str = "read_issue";
 const LINKS: &str = "list_thread_issues";
 const UPDATED: &str = "2026-12-07T01:00:00Z";
 const CREATED: &str = "2026-12-06T01:00:00Z";
+const THREAD: &str = "issue-owner";
+const PROJECT: &str = "issue-project";
 
 struct FakeGitHub {
     host: String,
     requests: Arc<Mutex<Vec<Value>>>,
+    rest: Arc<Mutex<RestFixture>>,
     worker: tokio::task::JoinHandle<()>,
     auth_log: std::path::PathBuf,
 }
@@ -37,6 +43,18 @@ struct FakeGitHub {
 struct PauseLookup {
     requested: tokio::sync::Notify,
     resume: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct RestFixture {
+    requests: Vec<(Method, String, Value)>,
+    issues: HashMap<u64, Value>,
+    response: Option<WriteResponse>,
+}
+
+enum WriteResponse {
+    Status(StatusCode, Value),
+    Redirect(String),
 }
 
 impl FakeGitHub {
@@ -103,6 +121,8 @@ printf '%s\n' issue-fixture-token
 
         let requests = Arc::new(Mutex::new(Vec::new()));
         let observed = requests.clone();
+        let rest = Arc::new(Mutex::new(RestFixture::default()));
+        let rest_observed = rest.clone();
         let web_host = host.clone();
         let worker = tokio::spawn(async move {
             loop {
@@ -114,7 +134,13 @@ printf '%s\n' issue-fixture-token
                         .serve_connection(
                             TokioIo::new(stream),
                             service_fn(|request| {
-                                fixture_response(request, &web_host, &observed, pause.as_deref())
+                                fixture_response(
+                                    request,
+                                    &web_host,
+                                    &observed,
+                                    &rest_observed,
+                                    pause.as_deref(),
+                                )
                             }),
                         )
                         .await
@@ -128,6 +154,7 @@ printf '%s\n' issue-fixture-token
         Self {
             host,
             requests,
+            rest,
             worker,
             auth_log,
         }
@@ -153,19 +180,34 @@ async fn fixture_response(
     request: Request<hyper::body::Incoming>,
     host: &str,
     observed: &Mutex<Vec<Value>>,
+    rest: &Mutex<RestFixture>,
     pause: Option<&PauseLookup>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
-    assert_eq!(request.method(), hyper::Method::POST);
-    assert_eq!(request.uri().path(), "/api/graphql");
     assert_eq!(
         request.headers()["authorization"],
         "Bearer issue-fixture-token"
     );
-    let body = Limited::new(request.into_body(), 16 * 1024)
-        .collect()
-        .await
-        .unwrap();
-    let payload: Value = serde_json::from_slice(&body.to_bytes()).unwrap();
+    let (parts, body) = request.into_parts();
+    let body = Limited::new(body, 70 * 1024).collect().await.unwrap();
+    let body = body.to_bytes();
+    let payload: Value = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&body).unwrap()
+    };
+    if parts.uri.path() != "/api/graphql" {
+        if parts.method == Method::GET
+            && let Some(pause) = pause
+        {
+            pause.requested.notify_one();
+            pause.resume.notified().await;
+        }
+        return Ok(rest
+            .lock()
+            .unwrap()
+            .answer(parts.method, parts.uri.path(), payload, host));
+    }
+    assert_eq!(parts.method, Method::POST);
     observed.lock().unwrap().push(payload.clone());
     let variables = &payload["variables"];
     let issue = json!({
@@ -221,14 +263,179 @@ async fn fixture_response(
             returned["number"] = json!(9);
             returned["url"] = json!(format!("https://{host}/acme/unbound/issues/9"));
         }
+        let duplicate = !link && variables["number"] == 11;
+        if duplicate {
+            returned["number"] = json!(11);
+            returned["url"] = json!(format!("https://{host}/acme/demo/issues/11"));
+            returned["state"] = json!("CLOSED");
+            returned["stateReason"] = json!("DUPLICATE");
+            returned["closedAt"] = json!(UPDATED);
+        }
         json!({"repository": {
             "nameWithOwner": "acme/demo",
-            "issue": (variables["number"] == 7 || (link && variables["number"] == 9)).then_some(returned),
+            "issue": (variables["number"] == 7 || (link && variables["number"] == 9) || duplicate).then_some(returned),
         }})
     };
     Ok(Response::new(Full::new(Bytes::from(
         json!({"data": data}).to_string(),
     ))))
+}
+
+impl RestFixture {
+    fn answer(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: Value,
+        host: &str,
+    ) -> Response<Full<Bytes>> {
+        self.requests
+            .push((method.clone(), path.to_owned(), body.clone()));
+        let response = |status, body: Value| {
+            Response::builder()
+                .status(status)
+                .body(Full::new(Bytes::from(body.to_string())))
+                .unwrap()
+        };
+        let repo = "/api/v3/repos/acme/demo";
+        let suffix = path
+            .strip_prefix(repo)
+            .expect("request to the bound repository");
+        if method != Method::GET
+            && let Some(next) = self.response.take()
+        {
+            return match next {
+                WriteResponse::Status(status, body) => response(status, body),
+                WriteResponse::Redirect(url) => Response::builder()
+                    .status(StatusCode::TEMPORARY_REDIRECT)
+                    .header("location", url)
+                    .body(Full::new(Bytes::new()))
+                    .unwrap(),
+            };
+        }
+        if method == Method::GET && suffix.is_empty() {
+            return response(
+                StatusCode::OK,
+                json!({"full_name": "acme/demo", "has_issues": true}),
+            );
+        }
+        let issue_url = |number| format!("https://{host}/acme/demo/issues/{number}");
+        let open = |number| json!({"number": number, "html_url": issue_url(number), "state": "open", "state_reason": null});
+        if method == Method::POST && suffix == "/issues" {
+            let number = 8 + self.issues.keys().filter(|&&number| number >= 8).count() as u64;
+            let mut created = open(number);
+            created["labels"] = json!(
+                body["labels"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| json!({"name": name}))
+                    .collect::<Vec<_>>()
+            );
+            created["assignees"] = json!(
+                body["assignees"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|login| json!({"login": login}))
+                    .collect::<Vec<_>>()
+            );
+            self.issues.insert(number, created.clone());
+            return response(StatusCode::CREATED, created);
+        }
+        let suffix = suffix.strip_prefix("/issues/").expect("issue endpoint");
+        let (key, comments) = suffix
+            .strip_suffix("/comments")
+            .map_or((suffix, false), |key| (key, true));
+        let number = key.parse::<u64>().unwrap();
+        if method == Method::GET && number == 9 && !self.issues.contains_key(&number) {
+            return response(
+                StatusCode::OK,
+                json!({"number": number, "html_url": format!("https://{host}/acme/demo/pull/{number}"), "pull_request": {}}),
+            );
+        }
+        if method == Method::GET && number == 10 && !self.issues.contains_key(&number) {
+            return response(
+                StatusCode::OK,
+                json!({"number": number, "html_url": format!("https://{host}/acme/unbound/issues/{number}")}),
+            );
+        }
+        if number == 7 {
+            self.issues.entry(number).or_insert_with(|| open(number));
+        }
+        let Some(issue) = self.issues.get_mut(&number) else {
+            return response(StatusCode::NOT_FOUND, Value::Null);
+        };
+        match (method, comments) {
+            (Method::GET, false) => response(StatusCode::OK, issue.clone()),
+            (Method::PATCH, false) => {
+                if body["state_reason"] == "duplicate" && body["duplicate_issue_id"].is_null() {
+                    return response(StatusCode::UNPROCESSABLE_ENTITY, Value::Null);
+                }
+                issue["state"] = body["state"].clone();
+                issue["state_reason"] = body["state_reason"].clone();
+                response(StatusCode::OK, issue.clone())
+            }
+            (Method::POST, true) => response(
+                StatusCode::CREATED,
+                json!({
+                    "id": 101,
+                    "html_url": format!("{}#issuecomment-101", issue_url(number))
+                }),
+            ),
+            _ => panic!("unexpected issue request"),
+        }
+    }
+}
+
+async fn setup(
+    base: &Path,
+    pause: Option<Arc<PauseLookup>>,
+) -> (Arc<Own>, String, Socket, FakeGitHub) {
+    // The project identity enricher also probes unknown hosts with gh. Keep
+    // those background probes out of the issue tool's credential counts.
+    let mut tools = scratch_tools(base);
+    tools.git = base.join("unused-identity-git");
+    let (own, address) = start_own_with(base, tools).await;
+    fake_provider::attach_paused(&own);
+    let mut socket = open(&address).await;
+    let forge = FakeGitHub::install_with_pause(&own, base, pause).await;
+    for (id, repo) in [(PROJECT, "demo"), ("same", "demo"), ("other", "other")] {
+        project(&mut socket, base, id, id).await;
+        let root = base.join(id);
+        repository(&root);
+        git(
+            &root,
+            &[
+                "remote",
+                "add",
+                "origin",
+                &forge.url(&format!("acme/{repo}.git")),
+            ],
+        );
+    }
+    dispatch(&mut socket, thread(THREAD, PROJECT, "Issue owner")).await;
+    dispatch(&mut socket, thread("other-thread", PROJECT, "Other")).await;
+    (own, address, socket, forge)
+}
+
+async fn live_agent(own: &Own, address: &str, socket: &mut Socket) -> McpClient {
+    let mut changes = own.db.changes();
+    dispatch(socket, replay::message(THREAD, 0)).await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while own.shell.thread_shell(THREAD).unwrap()["activityRunStatus"] != "running" {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let (token, _) = own
+        .turns
+        .mcp
+        .issue(THREAD, fake_provider::INSTANCE, false, false, false);
+    let mut client = McpClient::new(port(address), &token);
+    client.open().await;
+    client
 }
 
 async fn agent(own: &Own, address: &str, id: &str) -> McpClient {

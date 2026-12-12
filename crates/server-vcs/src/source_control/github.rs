@@ -246,6 +246,16 @@ impl Authorized<'_> {
         Ok(self.request(url, Method::GET, None, false).await?.body)
     }
 
+    pub(super) async fn write_issue(
+        &self,
+        path: &str,
+        method: Method,
+        body: Value,
+    ) -> Result<Response, Error> {
+        let url = self.host.uri(Api::Rest(path))?;
+        self.request(url, method, Some(body), false).await
+    }
+
     pub(in crate::source_control) async fn graphql(
         &self,
         query: &str,

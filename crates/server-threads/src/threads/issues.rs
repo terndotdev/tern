@@ -1,4 +1,4 @@
-//! Durable changes to a thread's issue links from the agent MCP endpoint.
+//! Authority for GitHub issue writes and durable changes to a thread's issue links.
 
 use std::sync::Arc;
 
@@ -15,6 +15,7 @@ use super::metadata::{UpdateError, authorize};
 use super::{Threads, thread};
 use crate::turns::intake::Limit;
 
+#[derive(Clone)]
 pub enum IssueCaller {
     Thread(ThreadCaller),
     Client { session_id: String },
@@ -29,6 +30,12 @@ pub struct IssueChange {
     pub metadata: Option<IssueLinkMetadata>,
 }
 
+pub struct IssueWriteAccess {
+    pub caller: IssueCaller,
+    pub limit: Limit,
+    pub thread_project_id: Option<String>,
+}
+
 fn same_issue(left: &Value, right: &Value) -> bool {
     left["tracker"] == right["tracker"]
         && ["host", "scope"].into_iter().all(|key| {
@@ -40,15 +47,106 @@ fn same_issue(left: &Value, right: &Value) -> bool {
         && left["key"].as_str().map(js_trim) == right["key"].as_str().map(js_trim)
 }
 
-fn client_can_write(tx: &Transaction<'_>, session_id: &str, now: &str) -> rusqlite::Result<bool> {
+fn client_can_write(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    now: &str,
+    source_control: bool,
+) -> rusqlite::Result<bool> {
     tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM auth_sessions AS session
          WHERE session_id = ?1 AND revoked_at IS NULL AND expires_at > ?2
          AND subject = 'mcp-client' AND method = 'bearer-access-token'
-         AND EXISTS(SELECT 1 FROM json_each(session.scopes) WHERE value = 'orchestration:operate'))",
-        params![session_id, now],
+         AND EXISTS(SELECT 1 FROM json_each(session.scopes) WHERE value = 'orchestration:operate')
+         AND (NOT ?3 OR EXISTS(SELECT 1 FROM json_each(session.scopes) WHERE value = 'source-control:write')))",
+        params![session_id, now, source_control],
         |row| row.get(0),
     )
+}
+
+fn authorize_write(
+    tx: &Transaction<'_>,
+    mcp: &tern_server_mcp::Mcp,
+    access: &IssueWriteAccess,
+    project_id: &str,
+    workspace_root: Option<&str>,
+) -> rusqlite::Result<Result<(), UpdateError>> {
+    match &access.caller {
+        IssueCaller::Thread(owner) => {
+            if !mcp.is_live(owner) {
+                return Ok(Err(UpdateError::new(
+                    "capability_denied",
+                    "The calling thread credential is no longer active.",
+                )));
+            }
+            if let Err(error) = authorize(tx, &owner.thread_id, &access.limit, Some(owner))? {
+                return Ok(Err(error));
+            }
+            let Some(Ok(caller)) = thread::read(tx, &owner.thread_id)? else {
+                return Ok(Err(UpdateError::new(
+                    "thread_not_found",
+                    "The calling thread was not found.",
+                )));
+            };
+            if caller.text("interactionMode") != Some("default") {
+                return Ok(Err(UpdateError::new(
+                    "interaction_mode_escalation_denied",
+                    "GitHub issue writes require Default mode.",
+                )));
+            }
+            if caller.text("projectId") != access.thread_project_id.as_deref()
+                || caller
+                    .get("linkOrigin")
+                    .is_some_and(|origin| !origin.is_null())
+            {
+                return Ok(Err(UpdateError::new(
+                    "capability_denied",
+                    "This thread no longer has access to change GitHub issues.",
+                )));
+            }
+        }
+        IssueCaller::Client { session_id } => {
+            let now = thread::iso(tern_server_mcp::now_ms());
+            if !client_can_write(tx, session_id, &now, true)? {
+                return Ok(Err(UpdateError::new(
+                    "capability_denied",
+                    "This MCP client needs current source-control write access.",
+                )));
+            }
+            if access.limit.interaction_mode != "default" {
+                return Ok(Err(UpdateError::new(
+                    "interaction_mode_escalation_denied",
+                    "GitHub issue writes require Default mode.",
+                )));
+            }
+        }
+    }
+    if let Err(error) = check_project(tx, project_id, workspace_root)? {
+        return Ok(Err(error));
+    }
+    Ok(Ok(()))
+}
+
+fn check_project(
+    tx: &Transaction<'_>,
+    project_id: &str,
+    workspace_root: Option<&str>,
+) -> rusqlite::Result<Result<(), UpdateError>> {
+    let present = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projection_projects
+         WHERE project_id = ?1 AND deleted_at IS NULL
+         AND (?2 IS NULL OR workspace_root = ?2))",
+        params![project_id, workspace_root],
+        |row| row.get::<_, bool>(0),
+    )?;
+    Ok(if present {
+        Ok(())
+    } else {
+        Err(UpdateError::new(
+            "capability_denied",
+            "The project is unavailable or its workspace changed.",
+        ))
+    })
 }
 
 fn change(
@@ -70,7 +168,7 @@ fn change(
             Some(owner)
         }
         IssueCaller::Client { session_id } => {
-            if !client_can_write(tx, session_id, &now)? {
+            if !client_can_write(tx, session_id, &now, false)? {
                 return Ok(Err(UpdateError::new(
                     "capability_denied",
                     "This MCP client no longer has write access.",
@@ -156,6 +254,38 @@ fn change(
 }
 
 impl Threads {
+    pub fn authorize_issue_write<'a>(
+        self: &'a Arc<Self>,
+        access: &'a IssueWriteAccess,
+        project_id: &'a str,
+        workspace_root: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), UpdateError>> {
+        let db = self.db.clone();
+        let mcp = self.turns.mcp.clone();
+        let access = IssueWriteAccess {
+            caller: access.caller.clone(),
+            limit: access.limit.clone(),
+            thread_project_id: access.thread_project_id.clone(),
+        };
+        let project_id = project_id.to_owned();
+        let workspace_root = workspace_root.map(str::to_owned);
+        Box::pin(async move {
+            match tokio::task::spawn_blocking(move || {
+                db.read::<_, rusqlite::Error>(|tx| {
+                    authorize_write(tx, &mcp, &access, &project_id, workspace_root.as_deref())
+                })
+            })
+            .await
+            {
+                Ok(Ok(result)) => result,
+                _ => Err(UpdateError::new(
+                    "orchestration_error",
+                    "Unable to check issue write access.",
+                )),
+            }
+        })
+    }
+
     pub fn change_issue(
         self: &Arc<Self>,
         caller: IssueCaller,
