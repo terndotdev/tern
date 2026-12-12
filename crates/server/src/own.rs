@@ -57,6 +57,7 @@ pub use tern_server_terminals as terminals;
 pub use tern_server_text_generation as text_generation;
 pub use tern_server_threads::threads;
 pub use tern_server_threads::turns;
+mod usage;
 pub use tern_server_vcs as vcs;
 pub use tern_server_vcs::source_control;
 
@@ -114,6 +115,8 @@ pub struct Own {
     pub mac_app: Arc<tern_server_devices::mac_app::MacAppBridge>,
     device_hub: tern_server_devices::hub::HubProxy,
     pub scheduled_tasks: Arc<scheduled_tasks::ScheduledTasks>,
+    /// Token usage read from the providers' transcripts (`server.getUsageSummary`).
+    pub usage: Arc<tern_server_usage::Usage>,
     /// The stateless reads: host resources, browsing, file reads and search.
     pub file_reads: Arc<crate::reads::Reads>,
     /// The `tern-server` program agents run for its subcommands, when it is not this process's.
@@ -273,6 +276,10 @@ impl Own {
             scheduled_tasks::ScheduledTasks::new(db.clone(), threads.clone(), state.clone());
         let file_reads =
             crate::reads::Reads::new(crate::reads::ServerPaths::own(&base_dir, &state));
+        let hostname = sysinfo::System::host_name().unwrap_or_default();
+        let usage = Arc::new(tern_server_usage::Usage::new(tern_server_usage::host_id(
+            &base_dir, &hostname,
+        )));
         Ok(Arc::new(Self {
             mcp_exposure: tern_server_agent_tools::Exposure::default(),
             base_dir,
@@ -297,6 +304,7 @@ impl Own {
             mac_app: Default::default(),
             device_hub: Default::default(),
             scheduled_tasks,
+            usage,
             file_reads,
             server_program: OnceLock::new(),
             _lock: lock,
