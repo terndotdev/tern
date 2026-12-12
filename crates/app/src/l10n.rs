@@ -98,7 +98,6 @@ pub struct Strings {
     pub previous_agents: &'static str,
     pub section_tasks: &'static str,
     pub section_context: &'static str,
-    pub detached_head: &'static str,
     pub not_on_remote: &'static str,
     pub files_changed: fn(usize) -> String,
     pub no_changes: &'static str,
@@ -395,7 +394,6 @@ pub static EN: Strings = Strings {
     previous_agents: "Previous agents",
     section_tasks: "Tasks",
     section_context: "Context",
-    detached_head: "Detached HEAD",
     not_on_remote: "Not on a remote",
     files_changed: |count| match count {
         1 => "1 file changed".to_owned(),
@@ -697,7 +695,6 @@ pub static KO: Strings = Strings {
     previous_agents: "하위 에이전트 기록",
     section_tasks: "할 일",
     section_context: "컨텍스트",
-    detached_head: "분리된 HEAD",
     not_on_remote: "원격에 없음",
     files_changed: |count| format!("변경된 파일 {count}개"),
     no_changes: "변경 사항 없음",

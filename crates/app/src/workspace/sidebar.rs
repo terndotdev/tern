@@ -18,7 +18,7 @@ use tern_sidebar::{Entry, Group, Heading, SidebarSettings, View, width};
 use tern_sidebar_view::card::{
     self, Card, GROUP_GAP, ROW_INSET, card_height, card_lines, heading_row,
 };
-use tern_sidebar_view::hover_card::{AgentModel, ThreadHover, thread_hover_card};
+use tern_sidebar_view::hover_card::{AgentModel, ThreadHover, branch_label, thread_hover_card};
 use tern_ui::hover_card::{HoverCard, OnRest, hover_card_on};
 use tern_work_board::issues::{Filter, Section, Started};
 use tern_work_board::read::{self, Answer};
@@ -311,6 +311,12 @@ impl Workspace {
         })
     }
 
+    pub(super) fn sidebar_shows_branches(cx: &App) -> bool {
+        use tern_sidebar::row_layout::{Item, Line};
+
+        prefs::get(cx).sidebar.row_layout.line_of(Item::Branch) != Line::Hidden
+    }
+
     /// Works the rows out again when what they depend on changed, and
     /// splices into the list only those that differ.
     pub(super) fn sync_sidebar(&mut self, cx: &App) {
@@ -346,6 +352,9 @@ impl Workspace {
         if self.sidebar.key.as_ref() == Some(&key) {
             return;
         }
+        if Self::sidebar_shows_branches(cx) {
+            self.read_sidebar_branches(false);
+        }
         let shelves = self.shelves_shown(&key.query);
         let several = self.servers.len() > 1;
         let mut rows: Vec<Row> = key.board.clone().map(Row::Board).into_iter().collect();
@@ -367,14 +376,21 @@ impl Workspace {
                 now,
             });
             let find = |id: &ThreadId| server.shell.threads.iter().find(|thread| &thread.id == id);
+            let has_branch = |thread: &ThreadShell| {
+                branch_label(
+                    thread,
+                    self.checkout_for(thread, self.servers.is_active(server_key)),
+                    cx,
+                )
+                .is_some()
+            };
             for entry in listing.entries {
                 let lines = match &entry {
-                    Entry::Working(id) => {
-                        find(id).map(|thread| card_lines(&key.settings, thread, false))
-                    }
-                    Entry::Thread { id, grouped } => {
-                        find(id).map(|thread| card_lines(&key.settings, thread, *grouped))
-                    }
+                    Entry::Working(id) => find(id)
+                        .map(|thread| card_lines(&key.settings, thread, has_branch(thread), false)),
+                    Entry::Thread { id, grouped } => find(id).map(|thread| {
+                        card_lines(&key.settings, thread, has_branch(thread), *grouped)
+                    }),
                     _ => Some(0),
                 };
                 rows.push(Row::Entry {
@@ -392,7 +408,11 @@ impl Workspace {
                     .threads
                     .iter()
                     .find(|thread| &thread.id == id)
-                    .map_or(0, |thread| card_lines(&key.settings, thread, false));
+                    .map_or(0, |thread| {
+                        let has_branch =
+                            branch_label(thread, self.checkout_for(thread, true), cx).is_some();
+                        card_lines(&key.settings, thread, has_branch, false)
+                    });
                 rows.push(Row::Found {
                     id: id.clone(),
                     lines,
@@ -573,7 +593,7 @@ impl Workspace {
         Section::of(
             &self.work_issues,
             filter,
-            &self.shell().threads,
+            &self.threads_with_current_branches(),
             &project.id,
             &started,
             tern_git::pull_request::current,
@@ -606,6 +626,7 @@ impl Workspace {
         let Some(key) = key else {
             return;
         };
+        self.refresh_worktree_branches(Some(&key.1));
         let Some(backend) = self.backend() else {
             // No server to ask yet: ask again on the next tick.
             self.work_issues.refresh();
@@ -708,6 +729,13 @@ impl Workspace {
             prefs::set_work_board_filter(filter, cx);
         });
         let thread_card = |id: &ThreadId, cx: &App| self.board_thread_card(id, cx);
+        let workspace = cx.weak_entity();
+        let thread_rest = Rc::new(move |id: &ThreadId, _: &mut Window, cx: &mut App| {
+            let _ = workspace.update(cx, |this, cx| {
+                this.ask_folder_branch(id);
+                cx.notify();
+            });
+        });
         board::board(
             Board {
                 rows: &work.rows,
@@ -722,6 +750,7 @@ impl Workspace {
                     start,
                     refresh,
                     filter,
+                    thread_rest: Some(thread_rest),
                 },
                 thread_card: &thread_card,
             },
@@ -798,10 +827,6 @@ impl Workspace {
                 effort,
             })
         });
-        // Only the active server's folders are read.
-        let checked_out = project
-            .filter(|_| self.servers.is_active(server))
-            .and_then(|project| self.folder_branch(&project.workspace_root));
         thread_hover_card(
             ThreadHover {
                 thread,
@@ -811,7 +836,7 @@ impl Workspace {
                     .into_iter()
                     .find(|(key, _)| key == server)
                     .map(|(_, name)| name),
-                checked_out,
+                checkout: self.checkout_for(thread, self.servers.is_active(server)),
                 agent,
                 handed_off_from: hover_facts::handed_off_from(thread, providers),
                 terminals: owner.map_or(0, |owner| owner.terminals.running(&thread.id)),
@@ -1387,6 +1412,7 @@ impl Workspace {
             Card {
                 id: card_id.clone(),
                 thread,
+                branch: branch_label(thread, self.checkout_for(thread, active_server), cx),
                 project,
                 machine,
                 agent: &|cx| tern_providers_view::usage::provider_icon(driver.as_deref(), 12., cx),
@@ -1404,7 +1430,10 @@ impl Workspace {
             let workspace = cx.weak_entity();
             let id = thread.id.clone();
             Rc::new(move |_: &mut Window, cx: &mut App| {
-                let _ = workspace.update(cx, |this, _| this.ask_folder_branch(&id));
+                let _ = workspace.update(cx, |this, cx| {
+                    this.ask_folder_branch(&id);
+                    cx.notify();
+                });
             }) as OnRest
         });
         let card = hover_card_on(

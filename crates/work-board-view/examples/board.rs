@@ -61,6 +61,7 @@ impl Render for Example {
             start: Rc::new(|number, _, _| println!("start a thread from #{number}")),
             refresh: Rc::new(|_, _| println!("refresh")),
             filter,
+            thread_rest: None,
         };
         let project = ProjectId(testing::PROJECT.into());
         let section = Section::of(

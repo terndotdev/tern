@@ -154,7 +154,16 @@ pub fn default_base(refs: &[VcsRef]) -> Option<&str> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviousWorktree {
     pub worktree_path: String,
-    pub branch: Option<String>,
+}
+
+impl PreviousWorktree {
+    /// The server will read this worktree's HEAD at launch.
+    pub fn choice(self) -> Choice {
+        Choice {
+            workspace: Workspace::Worktree(self.worktree_path),
+            branch: None,
+        }
+    }
 }
 
 /// The worktree of `project`'s most recently updated thread that is not
@@ -180,7 +189,6 @@ pub fn previous_worktree(
         .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
         .map(|thread| PreviousWorktree {
             worktree_path: thread.worktree_path.clone().unwrap_or_default(),
-            branch: thread.branch.clone(),
         })
 }
 
@@ -267,7 +275,8 @@ pub fn checkout_folder<'a>(choice: &'a Choice, project_root: &'a str) -> &'a str
 /// project's folder lists, `None` until it arrives; a folder that is not in
 /// a repository always works in place.
 pub fn strategy(choice: &Choice, refs: Option<&Refs>) -> Option<WorkspaceStrategy> {
-    if refs.is_some_and(|refs| !refs.is_repo) {
+    if refs.is_some_and(|refs| !refs.is_repo) && !matches!(choice.workspace, Workspace::Worktree(_))
+    {
         return Some(WorkspaceStrategy::Root { branch: None });
     }
     let branch = choice.branch.clone();
@@ -340,10 +349,9 @@ pub fn branch_label(choice: &Choice, refs: Option<&Refs>) -> BranchLabel {
             .clone()
             .or_else(|| listed(Refs::current))
             .map_or(BranchLabel::None, BranchLabel::Branch),
-        Workspace::Worktree(_) => choice
-            .branch
-            .clone()
-            .map_or(BranchLabel::None, BranchLabel::Branch),
+        Workspace::Worktree(_) => {
+            listed(Refs::current).map_or(BranchLabel::None, BranchLabel::Branch)
+        }
     }
 }
 
@@ -633,6 +641,26 @@ mod tests {
     }
 
     #[test]
+    fn reusing_a_worktree_leaves_its_current_branch_to_the_server() {
+        let choice = PreviousWorktree {
+            worktree_path: "/wt/old".into(),
+        }
+        .choice();
+        let selected = Some(WorkspaceStrategy::ExistingWorktree {
+            worktree_path: "/wt/old".into(),
+            branch: None,
+        });
+        assert_eq!(branch_label(&choice, None), BranchLabel::None);
+        assert_eq!(
+            branch_label(&choice, Some(&listed(true))),
+            BranchLabel::Branch("main".into())
+        );
+        assert_eq!(strategy(&choice, Some(&listed(true))), selected);
+        // If the folder disappeared, the launch must not run in the project.
+        assert_eq!(strategy(&choice, Some(&Refs::default())), selected);
+    }
+
+    #[test]
     fn a_new_worktree_needs_a_branch_to_start_from() {
         let choice = Choice {
             workspace: Workspace::NewWorktree,
@@ -713,7 +741,6 @@ mod tests {
             previous_worktree(&shell, &project, None),
             Some(PreviousWorktree {
                 worktree_path: "/wt/new".into(),
-                branch: Some("new".into()),
             })
         );
         // Not the one the thread is in already.

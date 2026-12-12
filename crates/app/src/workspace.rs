@@ -99,6 +99,7 @@ mod files;
 mod find;
 mod git;
 mod git_actions;
+mod git_status;
 mod launcher;
 mod limits;
 mod listings;
@@ -530,6 +531,11 @@ impl Workspace {
                 tern_notifications_view::notify::refresh_permission(cx);
                 // Work outside tern, such as a commit in a terminal, shows on return.
                 this.refresh_git();
+                if Self::sidebar_shows_branches(cx) {
+                    this.read_sidebar_branches(true);
+                } else if this.listing.is_some() {
+                    this.refresh_worktree_branches(None);
+                }
                 cx.notify();
             }
         });

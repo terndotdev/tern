@@ -60,18 +60,41 @@ fn updated_at(link: &ThreadPullRequestLink) -> i64 {
         .map_or(0, |time| time.as_millisecond())
 }
 
-/// Whether the project's folder has another branch checked out than the
-/// one `thread` works on, given `checked_out`, the folder's branch when it
-/// was read. A thread in a worktree of its own never warns.
-pub fn branch_mismatch(thread: &ThreadShell, checked_out: Option<&str>) -> bool {
-    if thread.worktree_path.is_some() {
-        return false;
-    }
-    match (thread.branch.as_deref(), checked_out) {
-        (Some(branch), Some(checked_out)) => {
-            !branch.is_empty() && !checked_out.is_empty() && branch != checked_out
+/// What the server last read in the thread's working folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checkout<'a> {
+    /// The folder cannot currently be queried, for example on an inactive server.
+    RecordedOnly,
+    Reading,
+    Branch(&'a str),
+    Detached,
+    Unavailable,
+}
+
+impl<'a> Checkout<'a> {
+    /// The recorded branch is context for shared checkouts and for threads
+    /// whose folder cannot currently be queried.
+    pub fn matching_branch(self, thread: &'a ThreadShell) -> Option<&'a str> {
+        if thread.worktree_path.is_none() || self == Self::RecordedOnly {
+            return thread.branch.as_deref();
         }
-        _ => false,
+        match self {
+            Self::Branch(branch) => Some(branch),
+            _ => None,
+        }
+    }
+
+    /// The recorded branch when it differs from what is checked out.
+    pub fn mismatch(self, thread: &'a ThreadShell) -> Option<&'a str> {
+        let expected = thread
+            .branch
+            .as_deref()
+            .filter(|branch| !branch.is_empty())?;
+        match self {
+            Self::Branch(branch) if expected != branch => Some(expected),
+            Self::Detached => Some(expected),
+            _ => None,
+        }
     }
 }
 
@@ -245,16 +268,34 @@ mod tests {
     }
 
     #[test]
-    fn the_branch_warns_only_for_a_thread_in_the_projects_folder_on_another_branch() {
-        let local = thread(json!({"branch": "feat/a"}));
-        assert!(branch_mismatch(&local, Some("main")));
-        assert!(!branch_mismatch(&local, Some("feat/a")));
-        // The folder's branch is not known yet, or HEAD is detached.
-        assert!(!branch_mismatch(&local, None));
-        let worktree = thread(json!({"branch": "feat/a", "worktreePath": "/w/feat-a"}));
-        assert!(!branch_mismatch(&worktree, Some("main")));
-        let no_branch = thread(json!({}));
-        assert!(!branch_mismatch(&no_branch, Some("main")));
+    fn a_worktree_matches_its_observed_branch_and_keeps_recorded_context() {
+        let thread = thread(json!({"branch": "feat/a", "worktreePath": "/w/feat-a"}));
+        assert_eq!(
+            Checkout::RecordedOnly.matching_branch(&thread),
+            Some("feat/a")
+        );
+        assert_eq!(
+            Checkout::Branch("feat/b").matching_branch(&thread),
+            Some("feat/b")
+        );
+        assert_eq!(Checkout::Branch("feat/b").mismatch(&thread), Some("feat/a"));
+        assert_eq!(Checkout::Branch("feat/a").mismatch(&thread), None);
+        for checkout in [Checkout::Reading, Checkout::Detached, Checkout::Unavailable] {
+            assert_eq!(checkout.matching_branch(&thread), None);
+        }
+        assert_eq!(Checkout::Detached.mismatch(&thread), Some("feat/a"));
+        assert_eq!(Checkout::Unavailable.mismatch(&thread), None);
+    }
+
+    #[test]
+    fn a_shared_checkout_still_matches_the_branch_the_thread_was_started_for() {
+        let thread = thread(json!({"branch": "feat/a"}));
+        assert_eq!(
+            Checkout::Branch("main").matching_branch(&thread),
+            Some("feat/a")
+        );
+        assert_eq!(Checkout::Branch("main").mismatch(&thread), Some("feat/a"));
+        assert_eq!(Checkout::Reading.mismatch(&thread), None);
     }
 
     #[test]

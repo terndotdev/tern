@@ -9,8 +9,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_protocol::pull_request::{PullRequestState, ThreadPullRequestLink};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
-use tern_sidebar::hover_card::{self as facts, Failure};
-use tern_ui::hover_card::{HoverCard, line, note};
+use tern_sidebar::hover_card::{self as facts, Checkout, Failure};
+use tern_ui::hover_card::{HoverCard, line};
 
 use crate::card::project_badge_sized;
 use crate::text::t;
@@ -21,8 +21,7 @@ pub struct ThreadHover<'a> {
     pub project: Option<&'a ProjectShell>,
     /// The name of the machine the thread runs on.
     pub machine: Option<String>,
-    /// The branch the project's folder has checked out, when it was read.
-    pub checked_out: Option<&'a str>,
+    pub checkout: Checkout<'a>,
     /// The agent and model details, when the server lists the agent.
     pub agent: Option<AgentModel>,
     /// The agents that ran it before, by name.
@@ -47,13 +46,43 @@ fn model_details(instance: Option<String>, effort: Option<String>) -> Option<Str
     }
 }
 
+/// The label for the actual checkout, or labeled context when only the
+/// recorded branch is available.
+pub fn branch_label(
+    thread: &ThreadShell,
+    checkout: Checkout<'_>,
+    cx: &App,
+) -> Option<SharedString> {
+    let text = t(cx);
+    let has_branch_context = thread.worktree_path.is_some() || thread.branch.is_some();
+    Some(match checkout {
+        Checkout::Branch(branch) => branch.to_owned().into(),
+        Checkout::Detached => text.branch_detached.into(),
+        Checkout::Reading if has_branch_context => text.branch_checking.into(),
+        Checkout::Unavailable if has_branch_context => text.branch_unavailable.into(),
+        Checkout::RecordedOnly => (text.branch_recorded)(thread.branch.as_deref()?).into(),
+        _ => return None,
+    })
+}
+
+/// The thread's recorded branch when it differs from the checkout.
+pub fn branch_context(thread: &ThreadShell, checkout: Checkout<'_>, cx: &App) -> Option<String> {
+    let recorded = checkout.mismatch(thread)?;
+    let text = t(cx);
+    Some(if thread.worktree_path.is_some() {
+        (text.branch_recorded)(recorded)
+    } else {
+        (text.branch_expected)(recorded)
+    })
+}
+
 /// The card of a thread, which the work board adds its own section to.
 pub fn thread_hover_card(hover: ThreadHover<'_>, cx: &App) -> HoverCard {
     let ThreadHover {
         thread,
         project,
         machine,
-        checked_out,
+        checkout,
         agent,
         handed_off_from,
         terminals,
@@ -81,8 +110,17 @@ pub fn thread_hover_card(hover: ThreadHover<'_>, cx: &App) -> HoverCard {
     if let Some(machine) = machine.filter(|machine| !machine.is_empty()) {
         card = card.line(line(icon("icons/laptop.svg"), machine, cx));
     }
-    if let Some(branch) = &thread.branch {
-        card = card.line(line(icon("icons/git-branch.svg"), branch.clone(), cx));
+    if let Some(branch) = branch_label(thread, checkout, cx) {
+        card = card.line(line(icon("icons/git-branch.svg"), branch, cx));
+    }
+    if let Some(recorded) = branch_context(thread, checkout, cx) {
+        card = card.line(line(
+            Icon::empty()
+                .path("icons/circle-alert.svg")
+                .text_color(theme.warning),
+            recorded,
+            cx,
+        ));
     }
     if let Some(worktree) = thread
         .worktree_path
@@ -93,13 +131,6 @@ pub fn thread_hover_card(hover: ThreadHover<'_>, cx: &App) -> HoverCard {
             icon("icons/folder-git-2.svg"),
             worktree.to_owned(),
             cx,
-        ));
-    }
-    if facts::branch_mismatch(thread, checked_out) {
-        card = card.line(note(
-            Icon::empty().path("icons/circle-alert.svg"),
-            text.hover_branch_mismatch,
-            theme.warning,
         ));
     }
     if let Some(AgentModel {

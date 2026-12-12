@@ -8,7 +8,9 @@ use tern_git_view::git_actions::{
     push_to_default_dialog, reason_text,
 };
 use tern_protocol::git::{ActionProgressEvent, StackedAction};
-use tern_protocol::vcs::VcsStatus;
+use tern_protocol::vcs::{StatusInput, VCS_REFRESH_STATUS, VcsStatus};
+
+use super::git_status::GitReads;
 
 use super::*;
 use tern_git_view::text::t;
@@ -19,18 +21,11 @@ const REPORT_TIME: std::time::Duration = std::time::Duration::from_secs(10);
 /// The Git state of the thread on screen.
 #[derive(Default)]
 pub(super) struct ThreadGit {
-    /// The folder whose state was asked for last, with the end of the
-    /// thread's latest run then, so a run that ends reads it again.
-    asked: Option<(String, Option<String>)>,
-    /// The state of the folder read last.
-    status: Option<(String, VcsStatus)>,
+    pub(super) reads: GitReads,
     running: Option<Running>,
     /// What the last action did, in which folder, for a while.
     report: Option<(String, Summary)>,
     _report_expiry: Option<Task<()>>,
-    /// The branch each folder read had checked out, which a thread's hover
-    /// card compares with the thread's.
-    branches: std::collections::HashMap<String, Option<String>>,
 }
 
 struct Running {
@@ -50,81 +45,9 @@ impl Workspace {
         Some((thread.id.clone(), thread.project_id.clone(), folder))
     }
 
-    /// The state of the thread's folder, once read.
-    pub(super) fn git_status(&self) -> Option<&VcsStatus> {
-        let (_, _, folder) = self.git_target()?;
-        let (cwd, status) = self.thread_git.status.as_ref()?;
-        (*cwd == folder).then_some(status)
-    }
-
-    /// Reads the state of the thread's folder, unless it was read since the
-    /// thread's latest run ended.
-    pub(super) fn sync_git(&mut self) {
-        let key = self.git_target().map(|(_, _, folder)| {
-            let ended = self
-                .selected_thread()
-                .and_then(|thread| thread.latest_run_completed_at.clone());
-            (folder, ended)
-        });
-        if key == self.thread_git.asked {
-            return;
-        }
-        if let (Some((folder, _)), Some(backend)) = (&key, self.backend()) {
-            backend.git_status(folder.clone());
-        }
-        self.thread_git.asked = key;
-    }
-
-    /// The branch `folder` had checked out when it was read last.
-    pub(super) fn folder_branch(&self, folder: &str) -> Option<&str> {
-        self.thread_git.branches.get(folder)?.as_deref()
-    }
-
-    /// Reads which branch the project's folder has checked out, for the
-    /// hover card of `thread`, a thread on the active server that works in
-    /// that folder on a branch.
-    pub(super) fn ask_folder_branch(&self, thread: &ThreadId) {
-        let shell = self.shell();
-        let Some(thread) = shell.threads.iter().find(|row| &row.id == thread) else {
-            return;
-        };
-        if thread.worktree_path.is_some() || thread.branch.is_none() {
-            return;
-        }
-        let folder = shell
-            .projects
-            .iter()
-            .find(|project| project.id == thread.project_id)
-            .map(|project| project.workspace_root.clone());
-        if let (Some(folder), Some(backend)) = (folder, self.backend()) {
-            backend.git_status(folder);
-        }
-    }
-
-    /// Reads the state of the thread's folder again, as after an action or
-    /// work outside tern.
-    pub(super) fn refresh_git(&mut self) {
-        self.thread_git.asked = None;
-        self.sync_git();
-    }
-
     /// Forgets the Git state, for another server.
     pub(super) fn reset_git(&mut self) {
         self.thread_git = ThreadGit::default();
-    }
-
-    /// Takes in a folder's state, if it is still the thread's.
-    pub(super) fn receive_git_status(&mut self, cwd: String, result: Result<VcsStatus, String>) {
-        if let Ok(status) = &result {
-            self.thread_git
-                .branches
-                .insert(cwd.clone(), status.ref_name.clone());
-        }
-        if self.thread_git.asked.as_ref().map(|(folder, _)| folder) != Some(&cwd) {
-            return;
-        }
-        // A folder that cannot be read shows no control.
-        self.thread_git.status = result.ok().map(|status| (cwd, status));
     }
 
     /// Follows a step of the running action.
@@ -197,26 +120,72 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let status = self.git_status().cloned();
-        let default_branch = status
-            .as_ref()
-            .filter(|status| git_actions::confirms_default_branch(action, status.is_default_ref))
-            .and_then(|status| status.ref_name.clone());
+        let (Some(status), Some(target)) = (self.git_status(), self.git_target()) else {
+            return;
+        };
+        let expected = status.ref_name.clone();
+        let default_branch = git_actions::confirms_default_branch(action, status.is_default_ref)
+            .then(|| expected.clone())
+            .flatten();
+        if !git_actions::commits(action) && default_branch.is_none() {
+            self.check_git_action(&target, &expected, action, "", false, cx);
+            return;
+        }
+        let can_branch = git_actions::can_use_feature_branch(action, Some(status));
         let workspace = cx.weak_entity();
         let run: RunAction = std::rc::Rc::new(move |message, feature_branch, cx| {
             // The workspace outlives its dialogs.
             let _ = workspace.update(cx, |this, cx| {
-                this.run_git_action(action, message, feature_branch, cx)
+                this.check_git_action(&target, &expected, action, message, feature_branch, cx)
             });
         });
         if git_actions::commits(action) {
-            let can_branch = git_actions::can_use_feature_branch(action, status.as_ref());
             commit_dialog(run, label, default_branch, can_branch, window, cx);
         } else if let Some(branch) = default_branch {
             push_to_default_dialog(run, label, branch, window, cx);
-        } else {
-            self.run_git_action(action, "", false, cx);
         }
+    }
+
+    /// Recheck HEAD before acting on a menu or a confirmation that may
+    /// have been open while another process switched the checkout.
+    fn check_git_action(
+        &mut self,
+        target: &(ThreadId, ProjectId, String),
+        expected: &Option<String>,
+        action: StackedAction,
+        message: &str,
+        feature_branch: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(backend) = self.backend() else {
+            return;
+        };
+        let answer = backend.call::<_, VcsStatus>(
+            VCS_REFRESH_STATUS,
+            StatusInput {
+                cwd: target.2.clone(),
+                local_only: true,
+            },
+        );
+        let (target, expected, message) = (target.clone(), expected.clone(), message.to_owned());
+        cx.spawn(async move |workspace, cx| {
+            let current = answer.await.ok().and_then(Result::ok);
+            let _ = workspace.update(cx, |this, cx| {
+                if this.git_target().as_ref() != Some(&target) {
+                    return;
+                }
+                if !current.is_some_and(|status| status.is_repo && status.ref_name == expected) {
+                    this.error = Some(t(cx).git_checkout_changed.into());
+                    this.refresh_git();
+                    cx.notify();
+                    return;
+                }
+                if this.thread_git.running.is_none() {
+                    this.run_git_action(action, &message, feature_branch, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn run_git_action(

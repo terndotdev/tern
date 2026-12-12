@@ -447,6 +447,63 @@ async fn worktree_launches() {
     drop(own);
 }
 
+/// A checkout read follows Git and leaves the branch recorded at launch intact.
+#[tokio::test(flavor = "multi_thread")]
+async fn checkout_status_follows_external_worktree_switches() {
+    let Setup {
+        own,
+        address,
+        root,
+        _dir,
+    } = setup().await;
+    let repository = root.join("main");
+    common::git(&repository, &["init", "-qb", "main"]);
+    common::git(&repository, &["commit", "--allow-empty", "-qm", "first"]);
+    let db = own.db.path();
+    let mut socket = open(&address).await;
+    let launched = call(
+        &mut socket,
+        2,
+        "orchestration.launchThread",
+        &launch(
+            "c-head",
+            "t-head",
+            json!({"type": "worktree", "baseRef": "main", "branch": "feat/recorded"}),
+        ),
+    )
+    .await;
+    assert_eq!(launched["_tag"], "Success", "{launched}");
+    settle(db, "t-head", 1).await;
+    assert_eq!(run_status(db, "t-head"), "completed");
+    let recorded = workspace_of(db, "t-head");
+    assert_eq!(recorded.0.as_deref(), Some("feat/recorded"));
+    let worktree = Path::new(recorded.1.as_deref().unwrap());
+    let input = json!({"cwd": worktree, "localOnly": true});
+
+    let initial = call(&mut socket, 3, "vcs.refreshStatus", &input).await;
+    assert_eq!(initial["value"]["refName"], "feat/recorded", "{initial}");
+
+    common::git(worktree, &["switch", "-qc", "feat/actual"]);
+    let moved = call(&mut socket, 4, "vcs.refreshStatus", &input).await;
+    assert_eq!(moved["value"]["refName"], "feat/actual", "{moved}");
+
+    common::git(worktree, &["switch", "-q", "--detach"]);
+    let detached = call(&mut socket, 5, "vcs.refreshStatus", &input).await;
+    assert_eq!(detached["value"]["isRepo"], true, "{detached}");
+    assert_eq!(detached["value"]["refName"], Value::Null, "{detached}");
+
+    common::git(
+        &repository,
+        &["worktree", "remove", worktree.to_str().unwrap()],
+    );
+    let gone = call(&mut socket, 6, "vcs.refreshStatus", &input).await;
+    assert!(
+        gone["_tag"] == "Failure" || gone["value"]["isRepo"] == false,
+        "{gone}"
+    );
+    assert_eq!(workspace_of(db, "t-head"), recorded);
+}
+
 /// A project's settle script, which runs in a thread's worktree once the thread settles.
 fn set_settle_script(db: &Path, command: &str) {
     let connection = rusqlite::Connection::open(db).unwrap();
