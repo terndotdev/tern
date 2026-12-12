@@ -99,6 +99,7 @@ fn window(id: &str, kind: WindowKind, label: &str, used: f64, hours: i64) -> Usa
         kind,
         label: label.to_owned(),
         model_ids: None,
+        provider_ids: None,
         used_percent: used,
         resets_at: Some((Timestamp::now() + hours.hours()).to_string()),
         window_duration_mins: None,

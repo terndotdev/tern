@@ -24,25 +24,22 @@ impl Workspace {
                         thread.interaction_mode.clone(),
                     )
                 }),
-            Target::Draft(project) => new_thread::resolve(
-                self.shell(),
-                project,
-                &self.draft_overrides_for(project),
-                self.providers(),
-            ),
+            Target::Draft(project) => self.draft_settings(project, &self.draft_overrides),
         }
     }
 
-    /// What the user chose for the new thread in `project`. A model the
-    /// user did not pick for it, such as the latest thread's, comes with the
-    /// options last chosen for that model, as picking it would bring them.
-    pub(super) fn draft_overrides_for(&self, project: &ProjectId) -> new_thread::Overrides {
-        let mut overrides = self.draft_overrides.clone();
-        if overrides.model.is_none() {
-            overrides.model = new_thread::settings(self.shell(), project, self.providers())
-                .map(|(model, _, _)| self.model_options.restore(model, &self.models));
-        }
-        overrides
+    pub(super) fn draft_settings(
+        &self,
+        project: &ProjectId,
+        overrides: &new_thread::Overrides,
+    ) -> Option<(ModelSelection, String, String)> {
+        new_thread::resolve(
+            self.shell(),
+            project,
+            overrides,
+            self.server_config(),
+            |model| self.model_options.restore(model, &self.models),
+        )
     }
 
     pub(super) fn set_model(

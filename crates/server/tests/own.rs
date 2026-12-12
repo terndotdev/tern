@@ -114,7 +114,10 @@ async fn the_config_stream_starts_with_a_snapshot_and_follows_settings() {
         request(
             2,
             "server.updateSettings",
-            json!({ "patch": { "promptSuggestionsEnabled": true } }),
+            json!({ "patch": {
+                "promptSuggestionsEnabled": true,
+                "defaultThreadEnvMode": "worktree",
+            } }),
         ),
     )
     .await;
@@ -138,12 +141,20 @@ async fn the_config_stream_starts_with_a_snapshot_and_follows_settings() {
     );
     let update = update.unwrap();
     assert_eq!(update["values"][0]["type"], "settingsUpdated");
+    assert_eq!(exit["exit"]["value"]["defaultThreadEnvMode"], "worktree");
+    assert_eq!(
+        update["values"][0]["payload"]["settings"]["defaultThreadEnvMode"],
+        "worktree"
+    );
     assert_eq!(
         update["values"][0]["payload"]["settings"]["promptSuggestionsEnabled"],
         json!(true)
     );
     let file = std::fs::read_to_string(own.settings.path()).unwrap();
-    assert_eq!(file, "{\n  \"promptSuggestionsEnabled\": true\n}\n");
+    assert_eq!(
+        serde_json::from_str::<Value>(&file).unwrap(),
+        json!({ "defaultThreadEnvMode": "worktree", "promptSuggestionsEnabled": true })
+    );
 }
 
 #[tokio::test]

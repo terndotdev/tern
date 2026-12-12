@@ -1,16 +1,16 @@
 //! Starting a thread from its first message.
 //!
-//! The web client asks the user for a model. Until tern has a model picker,
-//! a new thread starts with the settings of the thread most like it.
+//! Resolves a draft against the destination server’s settings and providers.
 
+use jiff::Timestamp;
 use tern_protocol::command::{CreationSource, InitialMessage, LaunchThread, WorkspaceStrategy};
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
-use tern_protocol::server::ServerProvider;
-use tern_protocol::shell::ModelSelection;
+use tern_protocol::server::{ServerConfig, ServerProvider};
+use tern_protocol::shell::{ModelSelection, ThreadShell};
 use uuid::Uuid;
 
 use tern_core::Shell;
-use tern_providers_interface::provider_status;
+use tern_providers_interface::{modes, provider_status};
 
 /// The modes a thread starts in when nothing suggests others, as on the web.
 const DEFAULT_RUNTIME_MODE: &str = "full-access";
@@ -19,20 +19,8 @@ const DEFAULT_INTERACTION_MODE: &str = "default";
 /// How long a title made from the first message may be, in characters.
 const TITLE_LENGTH: usize = 50;
 
-/// What a new thread in `project` starts with, or `None` when nothing on the
-/// server names a model to use.
-///
-/// The model is the project's default, or else that of the project's most
-/// recently updated thread, or else that of any most recently updated thread.
-/// When `providers` says that model's provider cannot run, such as one signed
-/// out, it is the default model of the first provider that can, as upstream's
-/// `resolveDefaultProviderModelSelection` picks it. The modes come from that
-/// same thread.
-pub fn settings(
-    shell: &Shell,
-    project: &ProjectId,
-    providers: &[ServerProvider],
-) -> Option<(ModelSelection, String, String)> {
+/// The most recently updated listed thread in the project, else on its server.
+fn latest_thread<'a>(shell: &'a Shell, project: &ProjectId) -> Option<&'a ThreadShell> {
     let latest = |in_project: bool| {
         shell
             .threads
@@ -42,19 +30,118 @@ pub fn settings(
             // The timestamps are UTC in one fixed-width format, so text order is time order.
             .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
     };
-    let thread = latest(true).or_else(|| latest(false));
-    let default = shell
+    latest(true).or_else(|| latest(false))
+}
+
+fn provider_for<'a>(
+    selection: &ModelSelection,
+    providers: &'a [ServerProvider],
+) -> Option<&'a ServerProvider> {
+    let instance = provider_status::instance_of(selection)?;
+    providers
+        .iter()
+        .find(|provider| provider.instance_id == instance)
+}
+
+fn exhausted(provider: &ServerProvider, model: &str, now: Timestamp) -> bool {
+    let Some(limits) = &provider.usage_limits else {
+        return false;
+    };
+    let plan_windows = provider.driver.as_deref() == Some("codex")
+        && limits
+            .windows
+            .iter()
+            .any(|window| matches!(window.id.as_str(), "primary" | "secondary"));
+    let prefix = model.split('/').next().unwrap_or_default();
+    limits.windows.iter().any(|window| {
+        !(plan_windows && window.id == "individual")
+            && window.used_percent >= 100.0
+            && window
+                .model_ids
+                .as_ref()
+                .is_none_or(|ids| ids.iter().any(|id| id == model))
+            && window
+                .provider_ids
+                .as_ref()
+                .is_none_or(|ids| ids.iter().any(|id| id == prefix))
+            && window
+                .resets_at
+                .as_deref()
+                .and_then(|at| at.parse::<Timestamp>().ok())
+                .is_none_or(|at| at > now)
+    })
+}
+
+/// A saved model may outlive the instance or the server's model catalog.
+fn can_offer(selection: &ModelSelection, config: &ServerConfig) -> bool {
+    let Some(provider) = provider_for(selection, &config.providers) else {
+        return false;
+    };
+    let Some(model) = selection.0.get("model").and_then(|slug| slug.as_str()) else {
+        return false;
+    };
+    let preferences = config
+        .settings
+        .provider_model_preferences
+        .as_ref()
+        .and_then(|all| all.get(&provider.instance_id));
+    provider_status::is_usable(provider)
+        && provider
+            .models
+            .iter()
+            .any(|candidate| candidate.slug == model)
+        && preferences.is_none_or(|prefs| !prefs.hidden_models.iter().any(|slug| slug == model))
+}
+
+fn available(selection: &ModelSelection, config: &ServerConfig, now: Timestamp) -> bool {
+    can_offer(selection, config)
+        && provider_for(selection, &config.providers).is_some_and(|provider| {
+            let model = selection.0["model"].as_str().unwrap_or_default();
+            !exhausted(provider, model, now)
+        })
+}
+
+fn model(
+    shell: &Shell,
+    project: &ProjectId,
+    latest: Option<&ThreadShell>,
+    config: Option<&ServerConfig>,
+    restore: impl FnOnce(ModelSelection) -> ModelSelection,
+    now: Timestamp,
+) -> Option<ModelSelection> {
+    let project_model = shell
         .projects
         .iter()
         .find(|candidate| &candidate.id == project)
-        .and_then(|project| project.default_model_selection.clone());
-    let model = default.or_else(|| thread.map(|thread| thread.model_selection.clone()));
-    let model = provider_status::usable_or_first(model, providers)?;
-    let (runtime, interaction) = thread
-        .map_or((DEFAULT_RUNTIME_MODE, DEFAULT_INTERACTION_MODE), |thread| {
-            (&thread.runtime_mode, &thread.interaction_mode)
-        });
-    Some((model, runtime.to_owned(), interaction.to_owned()))
+        .and_then(|project| project.default_model_selection.as_ref());
+    let recent = latest.map(|thread| &thread.model_selection);
+    let providers = config.map_or(&[][..], |config| config.providers.as_slice());
+    if let Some(config) = config.filter(|config| config.supports_new_thread_defaults()) {
+        let defaults = &config.settings.new_thread_defaults;
+        let global = defaults
+            .default_model_selection
+            .as_ref()
+            .and_then(Option::as_ref);
+        let fallback = defaults
+            .fallback_model_selection
+            .as_ref()
+            .and_then(Option::as_ref);
+        if let Some(primary) = project_model.or(global).or(recent) {
+            if !providers.is_empty()
+                && !available(primary, config, now)
+                && let Some(fallback) = fallback.filter(|model| available(model, config, now))
+            {
+                return Some(fallback.clone());
+            }
+            if let Some(global) = global
+                && (project_model.is_none() || !can_offer(primary, config))
+                && (providers.is_empty() || can_offer(global, config))
+            {
+                return Some(global.clone());
+            }
+        }
+    }
+    provider_status::usable_or_first(project_model.or(recent).cloned(), providers).map(restore)
 }
 
 /// A title for the thread until the server names it: the first message on
@@ -83,45 +170,101 @@ pub struct Overrides {
     pub interaction_mode: Option<String>,
 }
 
-/// The model and modes a new thread in `project` starts with: what the user
-/// chose, else what [`settings`] suggests, else the web's default modes.
-/// `None` when nothing names a model.
+/// The model and modes of a draft. A composer choice wins. The server's
+/// saved selections carry their own options, while Automatic uses the
+/// client's remembered options for legacy project and recent choices.
 pub fn resolve(
     shell: &Shell,
     project: &ProjectId,
     overrides: &Overrides,
-    providers: &[ServerProvider],
+    config: Option<&ServerConfig>,
+    restore: impl FnOnce(ModelSelection) -> ModelSelection,
 ) -> Option<(ModelSelection, String, String)> {
-    let suggested = settings(shell, project, providers);
+    resolve_at(shell, project, overrides, config, restore, Timestamp::now())
+}
+
+fn resolve_at(
+    shell: &Shell,
+    project: &ProjectId,
+    overrides: &Overrides,
+    config: Option<&ServerConfig>,
+    restore: impl FnOnce(ModelSelection) -> ModelSelection,
+    now: Timestamp,
+) -> Option<(ModelSelection, String, String)> {
+    let latest = latest_thread(shell, project);
     let model = overrides
         .model
         .clone()
-        .or_else(|| suggested.as_ref().map(|(model, _, _)| model.clone()))?;
-    let runtime_mode = overrides
+        .or_else(|| model(shell, project, latest, config, restore, now))?;
+    let providers = config.map_or(&[][..], |config| config.providers.as_slice());
+    let provider = provider_for(&model, providers);
+    let inherited = latest.map_or(DEFAULT_RUNTIME_MODE, |thread| &thread.runtime_mode);
+    let saved = config
+        .filter(|config| config.supports_new_thread_defaults())
+        .and_then(|config| {
+            config
+                .settings
+                .new_thread_defaults
+                .default_runtime_mode
+                .as_deref()
+        });
+    let requested = overrides
         .runtime_mode
-        .clone()
-        .or_else(|| suggested.as_ref().map(|(_, runtime, _)| runtime.clone()))
-        .unwrap_or_else(|| DEFAULT_RUNTIME_MODE.to_owned());
+        .as_deref()
+        .or(saved)
+        .unwrap_or(inherited);
+    let runtime_mode = compatible_permissions(requested, provider);
     let interaction_mode = overrides
         .interaction_mode
-        .clone()
-        .or_else(|| {
-            suggested
-                .as_ref()
-                .map(|(_, _, interaction)| interaction.clone())
+        .as_deref()
+        .or_else(|| latest.map(|thread| thread.interaction_mode.as_str()))
+        .unwrap_or(DEFAULT_INTERACTION_MODE);
+    let interaction_mode =
+        if provider.is_some_and(|provider| provider.show_interaction_mode_toggle == Some(false)) {
+            DEFAULT_INTERACTION_MODE
+        } else {
+            interaction_mode
+        };
+    Some((model, runtime_mode, interaction_mode.to_owned()))
+}
+
+/// Narrow a known mode when the provider cannot run it. An unsupported
+/// request without a safe alternative will be refused at launch.
+fn compatible_permissions(requested: &str, provider: Option<&ServerProvider>) -> String {
+    let supported = provider.and_then(|provider| provider.supported_runtime_modes.as_deref());
+    let ceiling = modes::RUNTIME_MODES
+        .iter()
+        .position(|mode| mode.id == requested);
+    let Some(ceiling) = ceiling else {
+        return requested.to_owned();
+    };
+    modes::RUNTIME_MODES[..=ceiling]
+        .iter()
+        .rev()
+        .find(|mode| {
+            supported.is_none_or(|ids| ids.is_empty() || ids.iter().any(|id| id == mode.id))
         })
-        .unwrap_or_else(|| DEFAULT_INTERACTION_MODE.to_owned());
-    Some((model, runtime_mode, interaction_mode))
+        .map_or(requested, |mode| mode.id)
+        .to_owned()
+}
+
+/// Whether a draft's permission mode can be sent without widening it.
+pub fn permits_launch(
+    selection: &ModelSelection,
+    mode: &str,
+    providers: &[ServerProvider],
+) -> bool {
+    modes::RUNTIME_MODES.iter().any(|spec| spec.id == mode)
+        && provider_for(selection, providers)
+            .and_then(|provider| provider.supported_runtime_modes.as_deref())
+            .is_none_or(|ids| ids.is_empty() || ids.iter().any(|id| id == mode))
 }
 
 /// The request that starts a thread in `project` with `text`, working where
-/// `workspace` says, or `None` when there is nothing to send or no model to
-/// start with.
+/// `workspace` says, or `None` when there is nothing to send.
 pub fn launch(
-    shell: &Shell,
     project: ProjectId,
-    overrides: &Overrides,
-    providers: &[ServerProvider],
+    (model_selection, runtime_mode, interaction_mode): (ModelSelection, String, String),
     workspace: WorkspaceStrategy,
     text: &str,
     images: bool,
@@ -129,8 +272,6 @@ pub fn launch(
     if text.trim().is_empty() && !images {
         return None;
     }
-    let (model_selection, runtime_mode, interaction_mode) =
-        resolve(shell, &project, overrides, providers)?;
     Some(LaunchThread {
         command_id: CommandId(Uuid::new_v4().to_string()),
         creation_source: CreationSource::Web,
@@ -178,6 +319,55 @@ mod tests {
         shell
     }
 
+    fn config(providers: &[ServerProvider]) -> ServerConfig {
+        ServerConfig {
+            providers: providers.to_vec(),
+            ..ServerConfig::default()
+        }
+    }
+
+    fn settings(
+        shell: &Shell,
+        project: &ProjectId,
+        providers: &[ServerProvider],
+    ) -> Option<(ModelSelection, String, String)> {
+        super::resolve(
+            shell,
+            project,
+            &Overrides::default(),
+            Some(&config(providers)),
+            std::convert::identity,
+        )
+    }
+
+    fn resolve(
+        shell: &Shell,
+        project: &ProjectId,
+        overrides: &Overrides,
+        providers: &[ServerProvider],
+    ) -> Option<(ModelSelection, String, String)> {
+        super::resolve(
+            shell,
+            project,
+            overrides,
+            Some(&config(providers)),
+            std::convert::identity,
+        )
+    }
+
+    fn launch_draft(
+        shell: &Shell,
+        project: ProjectId,
+        overrides: &Overrides,
+        providers: &[ServerProvider],
+        workspace: WorkspaceStrategy,
+        text: &str,
+        images: bool,
+    ) -> Option<LaunchThread> {
+        let settings = resolve(shell, &project, overrides, providers)?;
+        launch(project, settings, workspace, text, images)
+    }
+
     fn root() -> WorkspaceStrategy {
         WorkspaceStrategy::Root { branch: None }
     }
@@ -223,13 +413,13 @@ mod tests {
     }
 
     #[test]
-    fn nothing_to_follow_means_no_launch() {
+    fn nothing_to_follow_means_no_launch_draft() {
         let mut shell = shell();
         shell.threads.clear();
         let project = shell.projects[0].id.clone();
         assert_eq!(settings(&shell, &project, &[]), None);
         assert_eq!(
-            launch(
+            launch_draft(
                 &shell,
                 project.clone(),
                 &Overrides::default(),
@@ -246,7 +436,7 @@ mod tests {
             model: Some(model("chosen")),
             ..Default::default()
         };
-        let launch = launch(&shell, project, &chosen, &[], root(), "hi", false).unwrap();
+        let launch = launch_draft(&shell, project, &chosen, &[], root(), "hi", false).unwrap();
         assert_eq!(launch.model_selection, model("chosen"));
         assert_eq!(launch.runtime_mode, "full-access");
     }
@@ -259,7 +449,7 @@ mod tests {
             model: Some(model("chosen")),
             ..Default::default()
         };
-        let launch = launch(&shell, project, &chosen, &[], root(), "hi", false).unwrap();
+        let launch = launch_draft(&shell, project, &chosen, &[], root(), "hi", false).unwrap();
         assert_eq!(launch.model_selection, model("chosen"));
         assert_eq!(launch.runtime_mode, "approval-required");
     }
@@ -287,7 +477,7 @@ mod tests {
             base_ref: "main".into(),
             branch: None,
         };
-        let launch = launch(
+        let launch = launch_draft(
             &shell,
             project,
             &Overrides::default(),
@@ -305,7 +495,7 @@ mod tests {
         let shell = shell();
         let project = shell.projects[0].id.clone();
         assert_eq!(
-            launch(
+            launch_draft(
                 &shell,
                 project,
                 &Overrides::default(),
@@ -402,6 +592,156 @@ mod tests {
         let (model_selection, _, _) =
             resolve(&shell, &project, &chosen, &providers("signed out")).unwrap();
         assert_eq!(model_selection, model("chosen"));
+    }
+
+    fn with_defaults(providers: Vec<ServerProvider>) -> ServerConfig {
+        use tern_protocol::server::{
+            EnvironmentCapabilities, EnvironmentDescriptor, NewThreadDefaults,
+        };
+
+        let mut config = config(&providers);
+        config.environment = Some(EnvironmentDescriptor {
+            environment_id: "scratch".into(),
+            label: None,
+            capabilities: EnvironmentCapabilities {
+                new_thread_defaults: true,
+                ..EnvironmentCapabilities::default()
+            },
+        });
+        config.settings.new_thread_defaults = NewThreadDefaults {
+            default_model_selection: Some(Some(ModelSelection(json!({
+                "instanceId": "codex", "model": "big",
+                "options": [{"id": "reasoningEffort", "value": "high"}, {"id": "fastMode", "value": true}],
+            })))),
+            fallback_model_selection: Some(Some(claude("small"))),
+            default_runtime_mode: Some("auto-accept-edits".into()),
+            ..NewThreadDefaults::default()
+        };
+        config
+    }
+
+    #[test]
+    fn defaults_come_from_the_destination_and_preserve_saved_options() {
+        let mut shell = shell();
+        let project = shell.projects[0].id.clone();
+        let config = with_defaults(providers("ready"));
+        let overrides = Overrides::default();
+        let (selection, runtime, _) =
+            super::resolve(&shell, &project, &overrides, Some(&config), |_| {
+                panic!("saved defaults must keep their options");
+            })
+            .unwrap();
+        assert_eq!(selection.0["model"], "big");
+        assert_eq!(selection.0["options"][0]["value"], "high");
+        assert_eq!(selection.0["options"][1]["value"], true);
+        assert_eq!(runtime, "auto-accept-edits");
+
+        let mut legacy = config.clone();
+        legacy.environment = None;
+        let (selection, runtime, _) = super::resolve(
+            &shell,
+            &project,
+            &overrides,
+            Some(&legacy),
+            std::convert::identity,
+        )
+        .unwrap();
+        assert_eq!(selection, model("new"));
+        assert_eq!(runtime, "approval-required");
+
+        shell.projects[0].default_model_selection = Some(model("small"));
+        let (selection, _, _) = super::resolve(
+            &shell,
+            &project,
+            &overrides,
+            Some(&config),
+            std::convert::identity,
+        )
+        .unwrap();
+        assert_eq!(selection, model("small"));
+    }
+
+    #[test]
+    fn a_signed_out_or_removed_default_uses_the_saved_fallback() {
+        let shell = shell();
+        let project = shell.projects[0].id.clone();
+        for providers in [providers("signed out"), providers("ready").split_off(1)] {
+            let config = with_defaults(providers);
+            let (selection, _, _) = super::resolve(
+                &shell,
+                &project,
+                &Overrides::default(),
+                Some(&config),
+                std::convert::identity,
+            )
+            .unwrap();
+            assert_eq!(selection, claude("small"));
+        }
+    }
+
+    #[test]
+    fn a_live_model_limit_routes_to_the_fallback_until_reset() {
+        let shell = shell();
+        let project = shell.projects[0].id.clone();
+        let mut config = with_defaults(providers("ready"));
+        config.providers[0].usage_limits = Some(serde_json::from_value(json!({
+            "checkedAt": "2026-12-12T00:00:00Z",
+            "windows": [
+                {"id": "other", "kind": "weekly", "label": "Other models", "usedPercent": 100, "modelIds": ["small"]},
+                {"id": "current", "kind": "session", "label": "Session", "usedPercent": 100, "modelIds": ["big"], "resetsAt": "2026-12-12T01:00:00Z"}
+            ],
+        })).unwrap());
+        let resolve = |overrides: &Overrides, time: &str| {
+            resolve_at(
+                &shell,
+                &project,
+                overrides,
+                Some(&config),
+                std::convert::identity,
+                time.parse().unwrap(),
+            )
+            .unwrap()
+            .0
+        };
+        let overrides = Overrides::default();
+        assert_eq!(resolve(&overrides, "2026-12-12T00:59:00Z"), claude("small"));
+        assert_eq!(
+            resolve(&overrides, "2026-12-12T01:00:00Z").0["model"],
+            "big"
+        );
+        let explicit = Overrides {
+            model: Some(model("big")),
+            ..Overrides::default()
+        };
+        assert_eq!(resolve(&explicit, "2026-12-12T00:59:00Z"), model("big"));
+    }
+
+    #[test]
+    fn fallback_permissions_never_gain_access() {
+        let shell = shell();
+        let project = shell.projects[0].id.clone();
+        let mut config = with_defaults(providers("signed out"));
+        let resolve = |config: &ServerConfig| {
+            super::resolve(
+                &shell,
+                &project,
+                &Overrides::default(),
+                Some(config),
+                std::convert::identity,
+            )
+            .unwrap()
+        };
+        config.providers[1].supported_runtime_modes =
+            Some(vec!["approval-required".into(), "full-access".into()]);
+        let (model, runtime, _) = resolve(&config);
+        assert_eq!(model, claude("small"));
+        assert_eq!(runtime, "approval-required");
+        assert!(permits_launch(&model, &runtime, &config.providers));
+
+        config.providers[1].supported_runtime_modes = Some(vec!["full-access".into()]);
+        let (model, runtime, _) = resolve(&config);
+        assert_eq!(runtime, "auto-accept-edits");
+        assert!(!permits_launch(&model, &runtime, &config.providers));
     }
 
     #[test]

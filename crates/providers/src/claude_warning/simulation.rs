@@ -104,6 +104,7 @@ fn limits(rule: &Rule, used: f64, checked: Timestamp, resets: Timestamp) -> Usag
             },
             label: rule.kind.to_owned(),
             model_ids: None,
+            provider_ids: None,
             used_percent: used,
             resets_at: Some(resets.to_string()),
             window_duration_mins: None,

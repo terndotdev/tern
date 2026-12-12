@@ -8194,6 +8194,7 @@ name = "tern-composer"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "jiff",
  "serde_json",
  "tern-conversation-interface",
  "tern-core",

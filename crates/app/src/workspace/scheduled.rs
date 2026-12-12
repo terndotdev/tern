@@ -96,8 +96,9 @@ fn task_choices(cx: &App) -> TaskChoices {
 fn default_task_model(project: &ProjectId, cx: &App) -> Option<ModelSelection> {
     let workspace = workspace(cx)?;
     let workspace = workspace.read(cx);
-    new_thread::settings(workspace.shell(), project, workspace.providers())
-        .map(|(model, _, _)| workspace.model_options.restore(model, &workspace.models))
+    workspace
+        .draft_settings(project, &new_thread::Overrides::default())
+        .map(|(model, _, _)| model)
 }
 
 /// The selection that picks `choice` for a task in place of `current`, with

@@ -269,7 +269,7 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `server.getHostResources` | unary | `orchestration:read` | web | Reads host load and the disk where upstream keeps its data | Rust | 2 (done) |
 | `server.probe` | unary | `orchestration:read` | web | Nothing; answers the server time | Rust | 1 (server.md, done) |
 | `server.reportClientActivity` | unary | `orchestration:read` | tern (backend), web, mobile | Writes in-memory client activity leases (`BackgroundPolicy`) that gate background work | Cutover | 15 (own mode: 15a, through the bridge) |
-| `server.updateSettings` | unary | `settings:write` † | tern (backend), web, MCP: environment (`t3_environment_preferences_update`) | Writes `settings.json`; providers, devices and background work read it again | Cutover | 8 (own mode: the changes tern sends) |
+| `server.updateSettings` | unary | `settings:write` † | tern (backend and New threads settings), web, MCP: environment (`t3_environment_preferences_update`) | Writes `settings.json`; global new-thread model, fallback, workspace and permissions are available on servers advertising `newThreadDefaults` | Cutover | 8 (own mode: the changes tern sends) |
 | `subscribeServerConfig` | stream | `orchestration:read` | tern (backend), web, MCP: environment, theme | Reads `settings.json`, `keybindings.json`, provider statuses, usage limit sources, themes and host pressure | Cutover | 8 (own mode: snapshot and settings), 14, 15 (own mode: 15a, provider statuses and secrets) |
 | `cloud.getRelayClientStatus` | unary | `relay:read` | web | Reads the relay client install | Not ported | — |
 | `cloud.installRelayClient` | stream | `relay:write` | web | Installs the relay client | Not ported | — |

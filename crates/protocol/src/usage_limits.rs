@@ -45,6 +45,9 @@ pub struct UsageWindow {
     /// The models the limit applies to, when not all of them.
     #[serde(default)]
     pub model_ids: Option<Vec<String>>,
+    /// The provider prefixes a shared limit applies to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_ids: Option<Vec<String>>,
     /// From 0 to 100.
     pub used_percent: f64,
     /// An ISO 8601 time.
