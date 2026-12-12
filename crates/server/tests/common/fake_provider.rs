@@ -3,7 +3,7 @@
 //! again resumes the thread it had. It takes the `codex`
 //! driver's instances, so a thread on the default `codex` instance runs on it.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use tern_server::own::Own;
@@ -22,8 +22,17 @@ const AT: &str = "2026-12-10T00:00:00.000Z";
 /// or branch name it would generate fails as it does when no provider can run it, and nothing
 /// reaches a real CLI.
 pub fn attach(own: &Own) {
+    attach_with(own, false);
+}
+
+/// Keeps turns running until the adapter receives an interrupt.
+pub fn attach_paused(own: &Own) {
+    attach_with(own, true);
+}
+
+fn attach_with(own: &Own, paused: bool) {
     let (events, received) = mpsc::channel(64);
-    let adapter = Arc::new(FakeProvider { events });
+    let adapter = Arc::new(FakeProvider { events, paused });
     own.turns
         .attach(Arc::new(Registry::new().route("codex", adapter)), received);
 }
@@ -35,6 +44,7 @@ pub fn selection() -> Value {
 
 struct FakeProvider {
     events: mpsc::Sender<SessionEvent>,
+    paused: bool,
 }
 
 impl ProviderAdapter for FakeProvider {
@@ -74,6 +84,8 @@ impl ProviderAdapter for FakeProvider {
             id,
             opened,
             events: self.events.clone(),
+            paused: self.paused,
+            pending_terminal: Arc::default(),
         });
         Box::pin(async move { Ok(session) })
     }
@@ -83,6 +95,8 @@ struct FakeSession {
     id: String,
     opened: Opened,
     events: mpsc::Sender<SessionEvent>,
+    paused: bool,
+    pending_terminal: Arc<Mutex<Option<Value>>>,
 }
 
 impl SessionRuntime for FakeSession {
@@ -105,6 +119,8 @@ impl SessionRuntime for FakeSession {
     fn run(&self, operation: Operation, input: Value) -> Answer {
         let session_id = self.id.clone();
         let events = self.events.clone();
+        let paused = self.paused;
+        let pending_terminal = self.pending_terminal.clone();
         Box::pin(async move {
             match operation {
                 Operation::EnsureThread => {
@@ -132,8 +148,12 @@ impl SessionRuntime for FakeSession {
                         input["threadId"].as_str().unwrap_or_default(),
                         input["providerTurnOrdinal"]
                     );
-                    for event in [
-                        json!({
+                    let (status, completed_at) = if paused {
+                        ("running", Value::Null)
+                    } else {
+                        ("completed", json!(AT))
+                    };
+                    let turn = json!({
                             "type": "provider_turn.updated",
                             "driver": "codex",
                             "threadId": input["threadId"],
@@ -141,24 +161,49 @@ impl SessionRuntime for FakeSession {
                                 "id": turn_id, "providerThreadId": provider_thread_id,
                                 "runAttemptId": input["attemptId"], "nodeId": input["rootNodeId"],
                                 "nativeTurnRef": {"driver": "codex", "nativeId": turn_id, "strength": "strong"},
-                                "ordinal": input["providerTurnOrdinal"], "status": "completed",
-                                "startedAt": AT, "completedAt": AT,
+                                "ordinal": input["providerTurnOrdinal"], "status": status,
+                                "startedAt": AT, "completedAt": completed_at,
                             },
-                        }),
-                        json!({
-                            "type": "turn.terminal", "driver": "codex", "status": "completed",
+                    });
+                    let terminal = json!({
+                            "type": "turn.terminal", "driver": "codex",
+                            "status": if paused { "interrupted" } else { "completed" },
                             "providerTurnId": turn_id, "providerThreadId": provider_thread_id,
                             "runOrdinal": input["runOrdinal"], "threadDisposition": "reusable",
-                        }),
-                    ] {
+                    });
+                    let terminal = if paused {
+                        *pending_terminal.lock().unwrap() = Some(terminal);
+                        None
+                    } else {
+                        Some(terminal)
+                    };
+                    events
+                        .send(SessionEvent::Event {
+                            session_id: session_id.clone(),
+                            event: turn,
+                        })
+                        .await
+                        .map_err(|_| AdapterError::Closed)?;
+                    if let Some(event) = terminal {
                         events
-                            .send(SessionEvent::Event {
-                                session_id: session_id.clone(),
-                                event,
-                            })
+                            .send(SessionEvent::Event { session_id, event })
                             .await
                             .map_err(|_| AdapterError::Closed)?;
                     }
+                    Ok(Value::Null)
+                }
+                Operation::InterruptTurn if paused => {
+                    let terminal = pending_terminal.lock().unwrap().take();
+                    let terminal = terminal
+                        .filter(|terminal| terminal["providerTurnId"] == input["providerTurnId"])
+                        .ok_or(AdapterError::Closed)?;
+                    events
+                        .send(SessionEvent::Event {
+                            session_id,
+                            event: terminal,
+                        })
+                        .await
+                        .map_err(|_| AdapterError::Closed)?;
                     Ok(Value::Null)
                 }
                 _ => Err(AdapterError::Closed),

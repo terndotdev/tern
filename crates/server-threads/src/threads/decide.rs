@@ -206,8 +206,8 @@ pub(crate) fn detach_effect(
     }
 }
 
-/// `withPullRequestWatch(link, undefined)` on each of a thread's pull requests: a watch ends.
-fn end_watches(thread: &mut Thread) -> Result<(), Refusal> {
+/// `withPullRequestWatch(link, undefined)` on each of a thread's pull requests.
+pub(super) fn end_watches(thread: &mut Thread) -> Result<(), Refusal> {
     let Some(Value::Array(links)) = thread.get("pullRequests").cloned() else {
         return Ok(());
     };
