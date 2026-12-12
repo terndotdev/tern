@@ -1,11 +1,18 @@
 //! Scoped GitHub reads and thread issue links on the agent MCP endpoint.
 use serde_json::{Map, Value, json};
 
-use super::{AgentTools, ToolResult};
+use super::{AgentTools, Caller, ToolResult, delegation::failure, text};
+use tern_server_threads::threads::{
+    issues::{IssueCaller, IssueChange},
+    metadata::mode_code,
+};
 use tern_server_wire::Answer;
 
 pub(crate) fn is_tool(name: &str) -> bool {
-    matches!(name, "list_issues" | "read_issue" | "list_thread_issues")
+    matches!(
+        name,
+        "list_issues" | "read_issue" | "list_thread_issues" | "link_issue" | "unlink_issue"
+    )
 }
 
 pub(crate) fn normalize(mut input: Map<String, Value>) -> Value {
@@ -21,8 +28,10 @@ pub(crate) fn normalize(mut input: Map<String, Value>) -> Value {
 
 impl AgentTools<'_> {
     pub(crate) async fn issue_tool(&self, name: &str, input: &Value) -> ToolResult {
-        if name == "list_thread_issues" {
-            return self.list_thread_issues(input).await;
+        match name {
+            "list_thread_issues" => return self.list_thread_issues(input).await,
+            "link_issue" | "unlink_issue" => return self.change_issue_link(name, input).await,
+            _ => {}
         }
 
         let project = input["projectId"].as_str();
@@ -71,6 +80,109 @@ impl AgentTools<'_> {
         Ok(issue_detail(&detail))
     }
 
+    async fn change_issue_link(&self, name: &str, input: &Value) -> ToolResult {
+        let caller = self.caller_shell(true).await.map_err(|message| {
+            let code = match &self.caller {
+                Caller::Client { .. } => "capability_denied",
+                Caller::Thread(_) => "parent_not_active",
+            };
+            failure(code, message)
+        })?;
+        let target = input["threadId"].as_str();
+        if let Some(own) = self.caller.thread_id()
+            && target.is_some_and(|target| target != own)
+        {
+            return Err(error(
+                "IssueThreadNotFoundError",
+                "A thread credential can only change its own issue links.",
+            ));
+        }
+        let thread_id = target.or_else(|| self.caller.thread_id()).ok_or_else(|| {
+            error(
+                "IssueThreadRequiredError",
+                "Pass threadId when outside a thread.",
+            )
+        })?;
+        let thread = if self.caller.thread_id().is_some() {
+            caller.clone()
+        } else {
+            self.target(input)
+                .await
+                .map_err(|message| error("IssueThreadNotFoundError", &message))?
+        };
+        let limit = self.caller.limit(&caller);
+        if let Some(mode) = limit.exceeded(
+            text(&thread, "runtimeMode"),
+            text(&thread, "interactionMode"),
+        ) {
+            return Err(failure(
+                mode_code(mode),
+                "The target thread's mode exceeds this MCP caller's limit.",
+            ));
+        }
+        let thread_project_id = text(&thread, "projectId");
+        let project = input["projectId"].as_str().unwrap_or(thread_project_id);
+        if project.is_empty() {
+            return Err(project_required());
+        }
+        if input.get("key").is_none() && input.get("url").is_none() {
+            return Err(error(
+                "IssueTargetIncompleteError",
+                "Pass either url or key.",
+            ));
+        }
+
+        let owner = match &self.caller {
+            Caller::Thread(caller) => IssueCaller::Thread(caller.clone()),
+            Caller::Client { namespace, .. } => IssueCaller::Client {
+                session_id: namespace
+                    .strip_prefix("client:")
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+        };
+        let db = self.threads.db();
+        let lookup = || {
+            self.source_control
+                .resolve_project_issue(db, project, input)
+        };
+        let issue = lookup().await.map_err(issue_failure)?;
+        let metadata = if name == "link_issue" {
+            let metadata = self
+                .source_control
+                .issue_link_metadata(&issue)
+                .await
+                .map_err(issue_failure)?;
+            // The remote may have changed while GitHub was answering.
+            if !issue.same_binding(&lookup().await.map_err(issue_failure)?) {
+                return Err(error(
+                    "IssueLinkFailedError",
+                    "The project's repository changed while resolving the issue.",
+                ));
+            }
+            Some(metadata)
+        } else {
+            None
+        };
+        let request = IssueChange {
+            thread_id: thread_id.to_owned(),
+            thread_project_id: thread_project_id.to_owned(),
+            issue,
+            requested_url: input["url"].as_str().map(str::to_owned),
+            metadata,
+        };
+        self.threads
+            .change_issue(owner, limit, request)
+            .await
+            .map_err(|error| {
+                if error.code == "orchestration_error" {
+                    self::error("IssueLinkFailedError", &error.message)
+                } else {
+                    failure(error.code, error.message)
+                }
+            })
+    }
+
     async fn list_thread_issues(&self, input: &Value) -> ToolResult {
         let target = input["threadId"].as_str();
         if let Some(caller) = self.caller.thread_id()
@@ -108,6 +220,13 @@ fn project_required() -> String {
 
 fn error(tag: &str, message: &str) -> String {
     json!({"_tag": tag, "message": message}).to_string()
+}
+
+fn issue_failure(answer: Answer) -> String {
+    match issue_answer(Some(answer)) {
+        Err(error) => error,
+        Ok(_) => error("IssueLinkFailedError", "Unable to resolve the issue."),
+    }
 }
 
 fn issue_answer(answer: Option<Answer>) -> ToolResult {

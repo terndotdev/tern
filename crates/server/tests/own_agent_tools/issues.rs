@@ -17,6 +17,9 @@ use tokio_rustls::TlsAcceptor;
 
 use super::*;
 
+#[path = "issue_links.rs"]
+mod issue_links;
+
 const LIST: &str = "list_issues";
 const READ: &str = "read_issue";
 const LINKS: &str = "list_thread_issues";
@@ -30,8 +33,22 @@ struct FakeGitHub {
     auth_log: std::path::PathBuf,
 }
 
+#[derive(Default)]
+struct PauseLookup {
+    requested: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+}
+
 impl FakeGitHub {
     async fn install(own: &Own, scratch: &Path) -> Self {
+        Self::install_with_pause(own, scratch, None).await
+    }
+
+    async fn install_with_pause(
+        own: &Own,
+        scratch: &Path,
+        pause: Option<Arc<PauseLookup>>,
+    ) -> Self {
         // Use the existing loopback-only test CA and leaf, never native roots.
         const CA: &[u8] =
             include_bytes!("../../../server-terminals/tests/fixtures/preview-test-ca.der");
@@ -96,7 +113,9 @@ printf '%s\n' issue-fixture-token
                         .keep_alive(false)
                         .serve_connection(
                             TokioIo::new(stream),
-                            service_fn(|request| fixture_response(request, &web_host, &observed)),
+                            service_fn(|request| {
+                                fixture_response(request, &web_host, &observed, pause.as_deref())
+                            }),
                         )
                         .await
                         .unwrap();
@@ -134,6 +153,7 @@ async fn fixture_response(
     request: Request<hyper::body::Incoming>,
     host: &str,
     observed: &Mutex<Vec<Value>>,
+    pause: Option<&PauseLookup>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     assert_eq!(request.method(), hyper::Method::POST);
     assert_eq!(request.uri().path(), "/api/graphql");
@@ -182,12 +202,28 @@ async fn fixture_response(
             "pageInfo": {"hasNextPage": true, "endCursor": "issue-page-2"},
         }})
     } else {
-        assert_eq!(variables["comments"], 50);
+        let query = payload["query"].as_str().unwrap();
+        let link = query.starts_with("query IssueLinkMetadata");
+        if link {
+            assert!(variables.get("comments").is_none());
+            if let Some(pause) = pause {
+                pause.requested.notify_one();
+                pause.resume.notified().await;
+            }
+        } else {
+            assert!(query.starts_with("query IssueDetail"), "{query}");
+            assert_eq!(variables["comments"], 50);
+        }
         assert_eq!(variables["owner"], "acme");
         assert_eq!(variables["name"], "demo");
+        let mut returned = issue;
+        if link && variables["number"] == 9 {
+            returned["number"] = json!(9);
+            returned["url"] = json!(format!("https://{host}/acme/unbound/issues/9"));
+        }
         json!({"repository": {
             "nameWithOwner": "acme/demo",
-            "issue": (variables["number"] == 7).then_some(issue),
+            "issue": (variables["number"] == 7 || (link && variables["number"] == 9)).then_some(returned),
         }})
     };
     Ok(Response::new(Full::new(Bytes::from(

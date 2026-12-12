@@ -247,6 +247,16 @@ impl Mcp {
         Some((record.caller.clone(), record.issued_at_ms))
     }
 
+    /// Check the credential of an in-flight write without retaining its raw bearer.
+    pub fn is_live(&self, caller: &ThreadCaller) -> bool {
+        let now = (now_ms(), Instant::now());
+        self.records().values().any(|record| {
+            record.caller.credential_id == caller.credential_id
+                && !record.expired
+                && idle(record.last_alive, now) <= LIVENESS
+        })
+    }
+
     /// `touchActiveMcpThread`: a turn of the thread starts, so its tokens hold again.
     pub fn touch(&self, thread_id: &str) {
         let now = (now_ms(), Instant::now());

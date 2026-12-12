@@ -3,6 +3,7 @@
 
 pub mod github;
 mod issue_detail;
+pub use issue_detail::{IssueLinkMetadata, ProjectIssue};
 mod issue_list;
 mod issues;
 mod links;
@@ -176,6 +177,31 @@ impl SourceControl {
                 .read_project_issue(db, project, preferred, input)
                 .await,
         )
+    }
+
+    /// Resolve a thread link through a single configured project before any issue lookup.
+    pub fn resolve_project_issue<'a>(
+        &'a self,
+        db: &'a Arc<tern_server_store::db::Database>,
+        project: &'a str,
+        input: &'a Value,
+    ) -> BoxFuture<'a, Result<ProjectIssue, tern_server_wire::Answer>> {
+        Box::pin(async move {
+            let (github, _) = self.github.get().ok_or_else(issue_detail::unavailable)?;
+            github
+                .resolve_project_issue(db, Some(project), None, input)
+                .await
+        })
+    }
+
+    pub fn issue_link_metadata<'a>(
+        &'a self,
+        issue: &'a ProjectIssue,
+    ) -> BoxFuture<'a, Result<IssueLinkMetadata, tern_server_wire::Answer>> {
+        Box::pin(async move {
+            let (github, _) = self.github.get().ok_or_else(issue_detail::unavailable)?;
+            github.issue_link_metadata(issue).await
+        })
     }
 
     pub(crate) async fn github_resolve(

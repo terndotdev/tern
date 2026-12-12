@@ -19,7 +19,7 @@ use super::github::{Error, Host};
 use super::issue_list::summary;
 use super::pull_list::actor;
 use super::repository::{Reads, Repository};
-use super::workspace::{self, Scope};
+use super::workspace::{self, Listed, Scope};
 
 const METHOD: &str = "issues.detail";
 /// The latest comments the detail carries.
@@ -37,6 +37,55 @@ const QUERY: &str = "query IssueDetail($owner:String!,$name:String!,$number:Int!
     nodes{id body createdAt url author{login avatarUrl ... on User{name}}}} \
     closedByPullRequestsReferences(first:10 includeClosedPrs:true){\
     nodes{number title url state isDraft repository{nameWithOwner}}}}}}";
+
+const LINK_QUERY: &str = "query IssueLinkMetadata($owner:String!,$name:String!,$number:Int!){\
+    repository(owner:$owner name:$name){nameWithOwner issue(number:$number){number title url}}}";
+
+/// A GitHub issue resolved against a configured project's selected remote.
+pub struct ProjectIssue {
+    binding: Listed,
+    number: u64,
+}
+
+impl ProjectIssue {
+    pub fn project_id(&self) -> &str {
+        &self.binding.project.id
+    }
+
+    pub fn workspace_root(&self) -> &str {
+        &self.binding.project.root
+    }
+
+    pub fn identity(&self) -> Value {
+        json!({
+            "projectId": self.project_id(),
+            "tracker": "github",
+            "host": self.binding.repository.host.as_str(),
+            "scope": self.binding.name().to_ascii_lowercase(),
+            "key": self.number.to_string(),
+        })
+    }
+
+    pub fn same_binding(&self, other: &Self) -> bool {
+        self.number == other.number
+            && self.project_id() == other.project_id()
+            && self.workspace_root() == other.workspace_root()
+            && self.binding.repository.host == other.binding.repository.host
+            && self
+                .binding
+                .name()
+                .eq_ignore_ascii_case(&other.binding.name())
+    }
+}
+
+pub struct IssueLinkMetadata {
+    pub url: String,
+    pub title: String,
+}
+
+pub(super) fn unavailable() -> Answer {
+    failure("unavailable", "GitHub reads are unavailable.".to_owned())
+}
 
 impl Reads {
     pub(super) async fn issue_detail(
@@ -66,12 +115,38 @@ impl Reads {
         preferred: Option<&str>,
         input: &Value,
     ) -> Answer {
+        let issue = match self
+            .resolve_project_issue(db, project, preferred, input)
+            .await
+        {
+            Ok(issue) => issue,
+            Err(answer) => return answer,
+        };
+        let binding = issue.binding;
+        self.read_issue(
+            &binding.repository,
+            &binding.project.id,
+            Some(&binding.project.title),
+            &binding.name(),
+            issue.number,
+            true,
+        )
+        .await
+    }
+
+    pub(super) async fn resolve_project_issue(
+        self: &Arc<Self>,
+        db: &Arc<Database>,
+        project: Option<&str>,
+        preferred: Option<&str>,
+        input: &Value,
+    ) -> Result<ProjectIssue, Answer> {
         let (wanted, number) = if let Some(url) = input["url"].as_str() {
             let Some((repository, number)) = issue_url(url) else {
-                return failure(
+                return Err(failure(
                     "not-found",
                     "This is not a recognised GitHub issue URL.".to_owned(),
-                );
+                ));
             };
             (Some(repository), number)
         } else {
@@ -79,10 +154,10 @@ impl Reads {
                 .as_str()
                 .and_then(|key| issue_number(key.strip_prefix('#').unwrap_or(key)))
             else {
-                return failure(
+                return Err(failure(
                     "not-found",
                     "Pass a positive GitHub issue number as key.".to_owned(),
-                );
+                ));
             };
             (None, number)
         };
@@ -90,10 +165,10 @@ impl Reads {
             project
         } else {
             let Some(project) = project.or(preferred) else {
-                return failure(
+                return Err(failure(
                     "unavailable",
                     "Pass a projectId to read an issue by key.".to_owned(),
-                );
+                ));
             };
             Some(project)
         };
@@ -102,7 +177,10 @@ impl Reads {
             ..Scope::default()
         };
         let Ok(listed) = self.repositories(db, &scope, wanted.as_ref()).await else {
-            return failure("failed", "The project list could not be read.".to_owned());
+            return Err(failure(
+                "failed",
+                "The project list could not be read.".to_owned(),
+            ));
         };
         let Some(binding) = listed.into_iter().min_by(|a, b| {
             let priority = |id: &str| Some(id) != preferred;
@@ -122,17 +200,63 @@ impl Reads {
             } else {
                 "The project was not found or has no GitHub repository."
             };
-            return failure("unavailable", message.to_owned());
+            return Err(failure("unavailable", message.to_owned()));
         };
-        self.read_issue(
-            &binding.repository,
-            &binding.project.id,
-            Some(&binding.project.title),
-            &binding.name(),
-            number,
-            true,
-        )
-        .await
+        Ok(ProjectIssue { binding, number })
+    }
+
+    pub(super) async fn issue_link_metadata(
+        &self,
+        target: &ProjectIssue,
+    ) -> Result<IssueLinkMetadata, Answer> {
+        let repo = &target.binding.repository;
+        let response = self
+            .client
+            .graphql(
+                &repo.host,
+                LINK_QUERY,
+                json!({"owner": repo.owner, "name": repo.name, "number": target.number}),
+            )
+            .await
+            .map_err(|error| failure(reason(&error), workspace::unreadable(&error)))?;
+        let repository = &response.body["data"]["repository"];
+        let issue = &repository["issue"];
+        if issue.is_null() {
+            return Err(failure(
+                "not-found",
+                "GitHub could not find the issue, or this account can't see it.".to_owned(),
+            ));
+        }
+        let matches_scope = repository["nameWithOwner"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&target.binding.name()));
+        let url = issue["url"].as_str().unwrap_or_default();
+        let matches_url = issue_url(url).is_some_and(|(found, number)| {
+            number == target.number
+                && found.host == repo.host
+                && found.owner.eq_ignore_ascii_case(&repo.owner)
+                && found.name.eq_ignore_ascii_case(&repo.name)
+        });
+        if !matches_scope || issue["number"].as_u64() != Some(target.number) || !matches_url {
+            return Err(failure(
+                "unavailable",
+                "GitHub returned an issue outside the requested reference.".to_owned(),
+            ));
+        }
+        let Some(title) = issue["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err(failure(
+                "failed",
+                "GitHub returned an issue without a title.".to_owned(),
+            ));
+        };
+        Ok(IssueLinkMetadata {
+            url: url.to_owned(),
+            title: title.to_owned(),
+        })
     }
 
     async fn read_issue(

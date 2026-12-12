@@ -6062,6 +6062,161 @@
     }
   },
   {
+    "name": "link_issue",
+    "title": "Link issue to thread",
+    "description": "Link an issue to a thread so tern shows it beside the thread. Link every issue you work on or file.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The issue's web URL. Preferred when you have it."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The issue's key in the project's tracker, such as its number."
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Project whose tracker holds the issue. Defaults to the target thread's project."
+        },
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Thread to act on. Omit for this thread."
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tracker": {
+          "type": "string",
+          "minLength": 1
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "alreadyLinked": {
+          "type": "boolean",
+          "description": "True when the issue was linked to this thread before the call."
+        }
+      },
+      "required": [
+        "projectId",
+        "tracker",
+        "host",
+        "scope",
+        "key",
+        "url",
+        "alreadyLinked"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "unlink_issue",
+    "title": "Unlink issue from thread",
+    "description": "Remove an issue link from a thread. The issue itself is not changed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The issue's web URL. Preferred when you have it."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The issue's key in the project's tracker, such as its number."
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Project whose tracker holds the issue. Defaults to the target thread's project."
+        },
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Thread to act on. Omit for this thread."
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tracker": {
+          "type": "string",
+          "minLength": 1
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "wasLinked": {
+          "type": "boolean",
+          "description": "False when the issue was not linked to this thread to begin with."
+        }
+      },
+      "required": [
+        "projectId",
+        "tracker",
+        "host",
+        "scope",
+        "key",
+        "wasLinked"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "list_thread_issues",
     "title": "List thread issues",
     "description": "List the issues linked to a thread.",
