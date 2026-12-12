@@ -41,6 +41,8 @@ pub struct DockerPanel {
     /// setting changes.
     chosen: Option<String>,
     status: CliStatus,
+    /// A connection attempt is pending. On retry, keep the last status visible.
+    looking: bool,
     containers: Vec<Container>,
     /// The thread's worktree and its project's folder, whose compose
     /// projects come first.
@@ -95,6 +97,7 @@ impl DockerPanel {
             _follow: follow,
             chosen,
             status: CliStatus::Looking,
+            looking: true,
             containers: Vec::new(),
             folders: Vec::new(),
             selected: None,
@@ -117,6 +120,8 @@ impl DockerPanel {
         self._follow = follow(events, cx);
         self.chosen = chosen;
         self.status = CliStatus::Looking;
+        self.looking = true;
+        self.containers.clear();
         self.busy.clear();
         self.error = None;
         if let Some(id) = self.selected.clone() {
@@ -136,11 +141,13 @@ impl DockerPanel {
 
     fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
+            Event::Status(CliStatus::Looking) => self.looking = true,
             Event::Status(status) => {
                 if !matches!(status, CliStatus::Ready(_)) {
                     self.containers.clear();
                 }
                 self.status = status;
+                self.looking = false;
             }
             Event::Containers(containers) => {
                 self.containers = containers;
@@ -306,10 +313,12 @@ impl DockerPanel {
         Button::new("docker-retry")
             .small()
             .outline()
-            .icon(IconName::RefreshCw)
+            .when(!self.looking, |button| button.icon(IconName::RefreshCw))
+            .when(self.looking, |button| button.child(Spinner::new().xsmall()))
             .label(t(cx).docker_retry)
+            .disabled(self.looking)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.status = CliStatus::Looking;
+                this.looking = true;
                 this.docker.retry();
                 cx.notify();
             }))
@@ -320,7 +329,7 @@ impl DockerPanel {
         let t = t(cx);
         Some(match &self.status {
             CliStatus::Ready(_) => return None,
-            CliStatus::Looking => look::loading_state(t.docker_looking, cx).into_any_element(),
+            CliStatus::Looking => containers_skeleton(cx).into_any_element(),
             CliStatus::NotFound => {
                 let buttons = vec![
                     Button::new("docker-choose-cli")
@@ -782,6 +791,45 @@ impl Render for DockerPanel {
             )
             .children(log)
     }
+}
+
+fn containers_skeleton(cx: &App) -> Div {
+    use look::SkeletonShape::{Line, Pill};
+
+    v_flex()
+        .size_full()
+        .overflow_hidden()
+        .p_2()
+        .gap_0p5()
+        .child(
+            v_flex()
+                .mt_2()
+                .px_2()
+                .py_1()
+                .gap_1p5()
+                .child(look::skeleton(Line, cx).w_24().h_2p5())
+                .child(look::skeleton(Line, cx).w(px(144.)).max_w_full().h_2()),
+        )
+        .children([132., 96., 148., 112.].map(|width| {
+            h_flex()
+                .px_2()
+                .py_1p5()
+                .gap_2()
+                .items_start()
+                .child(look::skeleton(Pill, cx).size_2().mt_1().flex_none())
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap_1p5()
+                        .child(look::skeleton(Line, cx).w(px(width)).max_w_full().h_2p5())
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(look::skeleton(Line, cx).w_12().h_2())
+                                .child(look::skeleton(Line, cx).w_24().h_2()),
+                        ),
+                )
+        }))
 }
 
 /// Feeds what the CLI's runtime reports to the panel.

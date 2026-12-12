@@ -20,7 +20,6 @@ pub struct Text {
     /// The Docker tab, and the View menu item that shows or hides it.
     pub docker: &'static str,
     pub toggle_docker: &'static str,
-    pub docker_looking: &'static str,
     pub docker_not_found: &'static str,
     pub docker_not_found_body: &'static str,
     pub docker_choose_path: &'static str,
@@ -81,7 +80,6 @@ pub struct Text {
 static EN: Text = Text {
     docker: "Docker",
     toggle_docker: "Toggle Docker",
-    docker_looking: "Looking for Docker…",
     docker_not_found: "Docker CLI not found",
     docker_not_found_body: "tern runs the docker command line tool, and looks for it on PATH and where Docker Desktop, Homebrew, OrbStack and Rancher Desktop install it. Install Docker Desktop, or choose where docker is.",
     docker_choose_path: "Choose Path…",
@@ -160,7 +158,6 @@ static EN: Text = Text {
 static KO: Text = Text {
     docker: "Docker",
     toggle_docker: "Docker 보기/숨기기",
-    docker_looking: "Docker를 찾는 중…",
     docker_not_found: "Docker CLI를 찾을 수 없어요",
     docker_not_found_body: "tern은 docker 명령줄 도구를 PATH와 Docker Desktop, Homebrew, OrbStack, Rancher Desktop의 설치 위치에서 찾아요. Docker Desktop을 설치하거나 docker 위치를 직접 선택하세요.",
     docker_choose_path: "경로 선택…",

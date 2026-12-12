@@ -164,6 +164,7 @@ Upstream's desktop sizes (its `sm:` sizes), from `components/ui/button.tsx` and 
 
 ### States
 
+- **Loading:** on the first read of a page or list, use `look::skeleton` to outline the content where it will appear. Its line, pill and card shapes use muted foreground at 15% in both themes and stay still. Keep the last result visible while the same content is read again, including an empty result. Keep spinners for actions in progress.
 - **Hover:** a ghost control fills with `accent` and its text turns `foreground`, as upstream's `hover:bg-accent`. Rows do the same with `look::hover_fill`, which is `accent` in both modes.
 - **Pressed or open:** the same `accent` fill stays.
 - **Focused:** gpui-component's focus ring in `ring`. Keep a few pixels of room around a control so the ring is not clipped.

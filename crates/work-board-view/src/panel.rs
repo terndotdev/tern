@@ -112,22 +112,21 @@ impl WorkBoardPanel {
             .repository
             .clone()
             .unwrap_or_else(|| text.title.to_owned());
-        let refresh = match self.snapshot.issues.as_ref().map(|section| section.loading) {
-            Some(true) => Some(
+        let refresh = self.snapshot.issues.as_ref().map(|section| {
+            if section.loading && !section.first_read {
                 h_flex()
                     .flex_none()
                     .size_6()
                     .justify_center()
                     .child(Spinner::new().xsmall().color(theme.muted_foreground))
-                    .into_any_element(),
-            ),
-            Some(false) => Some(
+                    .into_any_element()
+            } else {
                 look::icon_button("work-board-panel-refresh", IconName::RotateCw, text.refresh)
+                    .disabled(section.loading)
                     .on_click(emit(Event::Refresh, cx))
-                    .into_any_element(),
-            ),
-            None => None,
-        };
+                    .into_any_element()
+            }
+        });
         let moves: Vec<Button> = match self.spot {
             Spot::Panel => vec![
                 look::icon_button(
@@ -325,10 +324,13 @@ impl WorkBoardPanel {
         let filter = self.filter(section.filter, text, cx);
         let mut body = v_flex().w_full().gap_1().child(heading(
             text.issues,
-            Some(section.shown()),
+            (!section.first_read).then(|| section.shown()),
             [filter],
             cx,
         ));
+        if section.first_read {
+            return body.child(issue_skeleton(cx)).into_any_element();
+        }
         if let Some(problem) = section.problem {
             let words = match problem {
                 Problem::SignedOut => text.signed_out,
@@ -515,6 +517,36 @@ impl WorkBoardPanel {
             .on_click(emit(click, cx))
             .into_any_element()
     }
+}
+
+fn issue_skeleton(cx: &App) -> Div {
+    use look::SkeletonShape::{Line, Pill};
+
+    v_flex()
+        .w_full()
+        .pt_2()
+        .gap_0p5()
+        .child(
+            div()
+                .px_3()
+                .py_1()
+                .child(look::skeleton(Line, cx).w_24().h_2()),
+        )
+        .children([68., 54., 75.].map(|width| {
+            h_flex()
+                .px_3()
+                .py(px(10.))
+                .gap_2()
+                .child(look::skeleton(Pill, cx).size_4().flex_none())
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1p5()
+                        .child(look::skeleton(Line, cx).w(relative(width / 100.)).h_2p5())
+                        .child(look::skeleton(Pill, cx).w_16().h_2()),
+                )
+        }))
 }
 
 impl Render for WorkBoardPanel {
