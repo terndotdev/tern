@@ -29,6 +29,7 @@ pub struct Text {
     pub input_needed: &'static str,
     pub usage_limit_reached: &'static str,
     pub thread_failed: &'static str,
+    pub open_thread: &'static str,
 
     // The settings page's Notifications section.
     pub section_notifications: &'static str,
@@ -58,6 +59,7 @@ static EN: Text = Text {
     input_needed: "Input needed",
     usage_limit_reached: "Usage limit reached",
     thread_failed: "Thread failed",
+    open_thread: "Open thread",
 
     section_notifications: "Notifications",
     section_notifications_help: "Alerts when a thread finishes or needs you",
@@ -82,6 +84,7 @@ static KO: Text = Text {
     input_needed: "입력 필요",
     usage_limit_reached: "한도 도달",
     thread_failed: "스레드 실패",
+    open_thread: "스레드 열기",
 
     section_notifications: "알림",
     section_notifications_help: "스레드가 끝나거나 확인이 필요할 때",

@@ -1,6 +1,6 @@
 # Notifications
 
-How tern tells the user that a thread finished or needs them: a sound, a macOS notification and the count on its Dock icon. Upstream's rules are the baseline; where tern differs, this page says so and why. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (the sounds, the notifications, the Dock badge and their text).
+How tern tells the user that a thread finished or needs them: a desktop banner on macOS or Linux, plus a sound and the Dock count on macOS. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (desktop delivery and its text).
 
 ## When a thread tells the user
 
@@ -12,7 +12,7 @@ Ported from `createThreadNotificationGate` in `upstream/apps/web/src/components/
 
 ## Sound and banner
 
-The notification mode in Settings, Notifications picks a sound, a macOS notification (a banner), both or neither, as upstream's `notificationMode`. Where the user is decides the rest (`tern_notifications::present`):
+The notification mode in Settings, Notifications picks a sound, a desktop banner, both or neither, as upstream's `notificationMode`. Where the user is decides the rest (`tern_notifications::present`):
 
 | Where the user is | Sound | Banner |
 | --- | --- | --- |
@@ -25,6 +25,13 @@ The notification mode in Settings, Notifications picks a sound, a macOS notifica
 - macOS asks tern before it shows each notification, and tern answers with none while it is in front. This catches a notification handed to macOS just as the user came back, and those that waited for the user's answer about notifications (see Permission).
 - Every other thread still sounds while tern is in front. Upstream shows an in-app toast there; tern has no toasts yet, so it shows nothing but the sound, as before.
 - The sound comes from tern (`NSSound`), not from the notification, so it plays even where macOS does not allow notifications.
+
+## Linux banners
+
+- Tern sends a silent banner through the session's freedesktop notification service. A session without that service shows no banner. Linux does not yet play tern's notification sounds.
+- Desktops that support notification actions can open the thread on its server. On Wayland the desktop supplies an activation token when it allows the window to take focus. Without a token, the thread opens in tern without raising the window. With no action support the banner still shows the alert.
+- Returning to the main window or changing notification mode clears the banners. Muting a thread or removing its server clears the affected banners.
+- Launcher badges depend on both a desktop entry for the running app and support in the launcher. The banner service does not identify either for tern.
 
 ## Permission
 

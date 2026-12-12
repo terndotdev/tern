@@ -1148,15 +1148,16 @@ impl Workspace {
     }
 
     /// Opens the thread a clicked notification names, on its server, if it
-    /// is still listed. A notification from before tern named servers names
-    /// a thread of the active one.
-    pub fn open_notified(&mut self, identifier: &str, cx: &mut Context<Self>) {
-        let thread = ServerThread::from_key(identifier).or_else(|| {
+    /// is still listed. Old macOS notifications named only the thread.
+    pub fn open_notified(&mut self, identifier: &str, cx: &mut Context<Self>) -> bool {
+        let thread = ServerThread::from_key(identifier);
+        #[cfg(target_os = "macos")]
+        let thread = thread.or_else(|| {
             let server = self.servers.active_key()?.clone();
             Some(ServerThread::new(server, ThreadId(identifier.to_owned())))
         });
         let Some(thread) = thread else {
-            return;
+            return false;
         };
         let listed = self
             .servers
@@ -1167,6 +1168,7 @@ impl Workspace {
             self.settings = None;
             self.select_on(thread, cx);
         }
+        listed
     }
 
     /// How "Add project" picks a folder on the active server.
