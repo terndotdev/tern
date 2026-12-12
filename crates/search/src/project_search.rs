@@ -142,8 +142,7 @@ pub enum Status {
 }
 
 /// The search of one folder: the query, the request that answers it, and the
-/// lines found for the last answer. The lines stay while a newer query is
-/// on its way, so the list does not blink empty between keys.
+/// lines found for the current folder, query and options.
 #[derive(Debug, Default)]
 pub struct Search {
     cwd: Option<String>,
@@ -176,9 +175,13 @@ impl Search {
         self.indexing
     }
 
-    /// The lines of the last answer, kept while a newer one is on its way.
+    /// The last answer for the current search, including an empty answer.
     pub fn results(&self) -> Option<&Results> {
         self.results.as_ref()
+    }
+
+    pub fn shows_skeleton(&self) -> bool {
+        self.status == Status::Searching && self.results.is_none()
     }
 
     /// Searches another folder, or none. Lines found in the old one go.
@@ -193,10 +196,12 @@ impl Search {
 
     /// Takes a new query or options.
     pub fn set_query(&mut self, query: Query) -> Step {
-        if self.query == query && matches!(self.status, Status::Searching | Status::Done) {
+        if self.query != query {
+            self.query = query;
+            self.results = None;
+        } else if matches!(self.status, Status::Searching | Status::Done) {
             return self.idle_step();
         }
-        self.query = query;
         self.restart()
     }
 
@@ -748,14 +753,23 @@ mod tests {
     }
 
     #[test]
-    fn found_lines_stay_while_the_next_query_is_on_its_way() {
+    fn a_different_query_starts_without_the_previous_lines() {
         let mut search = Search::default();
+        assert!(!search.shows_skeleton());
         search.set_folder(Some("/repo".to_owned()));
         let ticket = ready(&mut search, "a");
+        assert!(search.shows_skeleton());
         search.receive(ticket, answer(vec![found("a", 1, "a", &[(0, 1)])]));
-        ready(&mut search, "ab");
-        assert_eq!(search.status(), &Status::Searching);
+        assert_eq!(search.set_query(query("a")), Step::Cancel);
         assert!(search.results().is_some());
+        assert!(!search.shows_skeleton());
+
+        let next = ready(&mut search, "ab");
+        assert!(search.results().is_none());
+        assert!(search.shows_skeleton());
+        search.receive(next, answer(Vec::new()));
+        assert!(search.results().unwrap().groups.is_empty());
+        assert!(!search.shows_skeleton());
     }
 
     #[test]
@@ -765,6 +779,7 @@ mod tests {
         let ticket = ready(&mut search, "abc");
         assert_eq!(search.set_query(query("   ")), Step::Cancel);
         assert_eq!(search.status(), &Status::Idle);
+        assert!(!search.shows_skeleton());
         assert_eq!(search.due(ticket), None);
         assert_eq!(search.receive(ticket, answer(Vec::new())), Received::Stale);
     }
@@ -785,6 +800,7 @@ mod tests {
         let text = "😀".repeat(129);
         assert_eq!(search.set_query(query(&text)), Step::Cancel);
         assert_eq!(search.status(), &Status::TooLong);
+        assert!(!search.shows_skeleton());
     }
 
     #[test]
@@ -799,6 +815,8 @@ mod tests {
             panic!("a toggle should search again");
         };
         assert!(search.due(second).unwrap().1.case_sensitive);
+        assert!(search.results().is_none());
+        assert!(search.shows_skeleton());
         // The same query again does not.
         let mut same = query("Foo");
         same.options.case_sensitive = true;
@@ -834,6 +852,7 @@ mod tests {
         let received = search.receive(ticket, Err(Failure::from_rpc(&error)));
         assert_eq!(received, Received::Retry(ticket));
         assert!(search.is_indexing());
+        assert!(search.shows_skeleton());
         assert!(search.due(ticket).is_some());
         // Typing on drops the retry.
         ready(&mut search, "xy");
@@ -852,6 +871,7 @@ mod tests {
             search.status(),
             Status::Failed(Failure::Other(message)) if message.contains("No such folder")
         ));
+        assert!(!search.shows_skeleton());
     }
 
     #[test]
