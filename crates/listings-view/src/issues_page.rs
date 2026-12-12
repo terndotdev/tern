@@ -80,6 +80,14 @@ impl IssuesPage {
         page
     }
 
+    /// Focuses the list search and selects its query.
+    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        self.search.update(cx, |search, cx| {
+            search.focus(window, cx);
+            search.select_all(window, cx);
+        });
+    }
+
     /// Reads again from the first page.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.read_soon(cx);

@@ -1,9 +1,6 @@
-//! Where Cmd-F finds: the surface that has focus takes it. The conversation
-//! finds in the thread, as upstream's `chat.find`; the sidebar searches the
-//! threads; the settings page searches the settings; a file finds in its
-//! editor; the Changes tab in the file's changes; the Search tab goes to its
-//! query; and the terminal, the Files tab and the browser keep the key for
-//! their own find.
+//! Where Find goes: the focused surface takes it within the visible
+//! workspace. Replacing pages supply their own fallback, and modal
+//! overlays keep it away from everything underneath.
 
 use super::*;
 
@@ -12,22 +9,26 @@ pub(super) const SIDEBAR_CONTEXT: &str = "Sidebar";
 
 /// A surface that Cmd-F finds in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FindSurface {
+enum FindSurface {
     Conversation,
     Sidebar,
     Settings,
+    Listing(listings::ListingKind),
     File,
     Changes,
     ProjectSearch,
     /// A panel that finds on its own key handling.
     Panel,
+    /// An overlay or another surface that leaves the workspace Find unused.
+    Blocked,
 }
 
-/// The key contexts that decide where Cmd-F finds, each with its surface.
-/// The Pull Request tab has no text of its own to find in, so it finds in
-/// the conversation, as upstream does from every panel but the terminal
-/// and the browser.
-pub(super) const FIND_CONTEXTS: [(&str, FindSurface); 11] = [
+/// Find follows the innermost recognized context when the conversation
+/// shows. A Pull Request tab can use that conversation, while the Pull
+/// requests and Issues pages replace it and route from the visible page.
+/// Menus and pickers keep their focus and handle their own input. GPUI
+/// gives the trigger and the open popover content separate contexts.
+const FIND_CONTEXTS: &[(&str, FindSurface)] = &[
     (tern_terminal_view::CONTEXT, FindSurface::Panel),
     (tern_terminal_view::FIND_CONTEXT, FindSurface::Panel),
     (tern_explorer_view::panel::CONTEXT, FindSurface::Panel),
@@ -48,39 +49,103 @@ pub(super) const FIND_CONTEXTS: [(&str, FindSurface); 11] = [
         FindSurface::ProjectSearch,
     ),
     (CONTEXT, FindSurface::Conversation),
+    ("PopupMenu", FindSurface::Blocked),
+    ("PopoverContent", FindSurface::Blocked),
+    ("Dialog", FindSurface::Blocked),
+    ("Sheet", FindSurface::Blocked),
+    (launcher::CONTEXT, FindSurface::Blocked),
+    (model_picker::CONTEXT, FindSurface::Blocked),
+    (
+        tern_search_view::palette::FILE_PICKER_CONTEXT,
+        FindSurface::Blocked,
+    ),
 ];
 
-/// The surface of the innermost key context that names one, from the
-/// surfaces the contexts of the focused element name, outermost first.
-pub(super) fn find_surface(stack: impl IntoIterator<Item = Option<FindSurface>>) -> FindSurface {
-    stack
+enum FindCover {
+    Modal,
+    Settings,
+    Archive,
+    Listing(listings::ListingKind),
+    MaximizedDock,
+}
+
+/// Resolves Find from the visible cover and the focused contexts, outermost
+/// first. The archive and list pages leave the sidebar on screen.
+fn find_surface(
+    stack: impl IntoIterator<Item = Option<FindSurface>>,
+    cover: Option<FindCover>,
+) -> FindSurface {
+    let focused = stack
         .into_iter()
         .flatten()
         .last()
-        .unwrap_or(FindSurface::Conversation)
+        .unwrap_or(FindSurface::Conversation);
+    match cover {
+        Some(FindCover::Modal) => FindSurface::Blocked,
+        _ if focused == FindSurface::Blocked => FindSurface::Blocked,
+        Some(FindCover::Settings) => FindSurface::Settings,
+        Some(FindCover::Archive | FindCover::Listing(_)) if focused == FindSurface::Sidebar => {
+            FindSurface::Sidebar
+        }
+        Some(FindCover::Archive) => FindSurface::Blocked,
+        Some(FindCover::Listing(kind)) => FindSurface::Listing(kind),
+        Some(FindCover::MaximizedDock) if focused == FindSurface::Conversation => {
+            FindSurface::Blocked
+        }
+        _ => focused,
+    }
 }
 
 impl Workspace {
+    fn find_cover(&self, window: &mut Window, cx: &mut App) -> Option<FindCover> {
+        if self.usage.is_some()
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+            || window.has_active_prompt()
+        {
+            Some(FindCover::Modal)
+        } else if self.settings.is_some() {
+            Some(FindCover::Settings)
+        } else if self.archive.is_some() {
+            Some(FindCover::Archive)
+        } else if let Some(listing) = &self.listing {
+            Some(FindCover::Listing(listing.kind()))
+        } else if self.dock_hides_conversation(cx) {
+            Some(FindCover::MaximizedDock)
+        } else {
+            None
+        }
+    }
+
+    /// Supplies a fallback for pages with search when the focus path no
+    /// longer reaches the workspace. A panel can also move focus to a
+    /// control that has yet to draw while it handles its own Find key.
+    pub(crate) fn find_on_open_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() || self.listing.is_some() {
+            self.find_in_thread(window, cx);
+        }
+    }
+
     /// Finds where the user is, as Cmd-F does.
     pub(super) fn find_in_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let surface = find_surface(window.context_stack().iter().map(|context| {
+        let cover = self.find_cover(window, cx);
+        let contexts = window.context_stack().into_iter().map(|context| {
             FIND_CONTEXTS
                 .iter()
                 .find(|(name, _)| context.contains(name))
                 .map(|(_, surface)| *surface)
-        }));
-        // The settings page takes the place of the sidebar and the
-        // conversation.
-        let surface = if self.settings.is_some() {
-            FindSurface::Settings
-        } else {
-            surface
-        };
-        match surface {
+        });
+        match find_surface(contexts, cover) {
+            FindSurface::Blocked => {}
             FindSurface::Panel => cx.propagate(),
             FindSurface::Settings => {
                 if let Some((page, _)) = &self.settings {
                     page.update(cx, |page, cx| page.focus_search(window, cx));
+                }
+            }
+            FindSurface::Listing(_) => {
+                if let Some(listing) = &self.listing {
+                    listing.focus_search(window, cx);
                 }
             }
             FindSurface::Sidebar => self.focus_thread_search(window, cx),
@@ -108,7 +173,7 @@ impl Workspace {
     /// Opens find over the open thread's conversation, and with no thread
     /// open searches the threads instead.
     fn find_in_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_some() && self.draft.is_none() && !self.page_shows() {
+        if self.selected.is_some() && self.draft.is_none() {
             self.thread_view
                 .update(cx, |view, cx| view.open_find(window, cx));
         } else {
@@ -119,15 +184,20 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{FIND_CONTEXTS, FindSurface, find_surface};
+    use super::{FIND_CONTEXTS, FindCover, FindSurface, find_surface, listings::ListingKind};
 
     fn surface(contexts: &[&str]) -> FindSurface {
-        find_surface(contexts.iter().map(|context| {
+        route(contexts, None)
+    }
+
+    fn route(contexts: &[&str], cover: Option<FindCover>) -> FindSurface {
+        let contexts = contexts.iter().map(|context| {
             FIND_CONTEXTS
                 .iter()
                 .find(|(name, _)| name == context)
                 .map(|(_, surface)| *surface)
-        }))
+        });
+        find_surface(contexts, cover)
     }
 
     #[test]
@@ -174,5 +244,121 @@ mod tests {
     #[test]
     fn nothing_focused_finds_in_the_conversation() {
         assert_eq!(surface(&[]), FindSurface::Conversation);
+    }
+
+    #[test]
+    fn open_list_pages_send_find_to_their_own_search() {
+        for kind in [ListingKind::Pulls, ListingKind::Issues] {
+            for contexts in [
+                [].as_slice(),
+                &["Workspace"],
+                &["Workspace", tern_listings_view::CONTEXT],
+                &["Workspace", tern_listings_view::CONTEXT, "Input"],
+                &["Workspace", tern_listings_view::CONTEXT, "Popover"],
+                &["Workspace", "PullRequestPanel"],
+            ] {
+                assert_eq!(
+                    route(contexts, Some(FindCover::Listing(kind))),
+                    FindSurface::Listing(kind)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_sidebar_still_searches_threads_beside_a_list_or_archive() {
+        for cover in [
+            FindCover::Archive,
+            FindCover::Listing(ListingKind::Pulls),
+            FindCover::Listing(ListingKind::Issues),
+        ] {
+            assert_eq!(
+                route(&["Workspace", "Sidebar", "Input"], Some(cover)),
+                FindSurface::Sidebar
+            );
+        }
+    }
+
+    #[test]
+    fn settings_supplies_search_with_or_without_a_focused_section() {
+        for contexts in [
+            [].as_slice(),
+            &["Workspace"],
+            &["Workspace", "Settings", "Input"],
+        ] {
+            assert_eq!(
+                route(contexts, Some(FindCover::Settings)),
+                FindSurface::Settings
+            );
+        }
+    }
+
+    #[test]
+    fn archive_consumes_find_with_or_without_page_focus() {
+        for contexts in [[].as_slice(), &["Workspace", "ArchivePage"]] {
+            assert_eq!(
+                route(contexts, Some(FindCover::Archive)),
+                FindSurface::Blocked
+            );
+        }
+    }
+
+    #[test]
+    fn usage_and_modal_overlays_block_find_in_the_workspace() {
+        for contexts in [
+            [].as_slice(),
+            &["Workspace", tern_usage_view::CONTEXT],
+            &["Workspace", "Sidebar"],
+            &["Workspace", "Settings"],
+            &["Workspace", "Dialog", "Input"],
+            &["Workspace", "Sheet", "Input"],
+        ] {
+            assert_eq!(
+                route(contexts, Some(FindCover::Modal)),
+                FindSurface::Blocked
+            );
+        }
+    }
+
+    #[test]
+    fn focused_overlays_keep_their_input() {
+        for context in [
+            "PopupMenu",
+            "PopoverContent",
+            super::launcher::CONTEXT,
+            super::model_picker::CONTEXT,
+            tern_search_view::palette::FILE_PICKER_CONTEXT,
+        ] {
+            assert_eq!(
+                route(
+                    &["Workspace", tern_listings_view::CONTEXT, context, "Input"],
+                    Some(FindCover::Listing(ListingKind::Issues)),
+                ),
+                FindSurface::Blocked,
+                "{context}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_maximized_dock_preserves_panel_find_and_hides_conversation_find() {
+        assert_eq!(
+            route(&["Workspace"], Some(FindCover::MaximizedDock)),
+            FindSurface::Blocked
+        );
+        assert_eq!(
+            route(
+                &["Workspace", "ProjectSearch"],
+                Some(FindCover::MaximizedDock)
+            ),
+            FindSurface::ProjectSearch
+        );
+        assert_eq!(
+            route(
+                &["Workspace", tern_terminal_view::CONTEXT],
+                Some(FindCover::MaximizedDock)
+            ),
+            FindSurface::Panel
+        );
     }
 }

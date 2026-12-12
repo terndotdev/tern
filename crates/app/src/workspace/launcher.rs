@@ -10,6 +10,8 @@ use tern_ui::look::{Lucide, TOP_BAR_HEIGHT};
 
 use super::*;
 
+pub(super) const CONTEXT: &str = "PanelLauncher";
+
 /// How the launcher is drawn.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Style {
@@ -193,7 +195,7 @@ impl Render for Launcher {
             .collect();
         let root = div()
             .id("panel-launcher")
-            .key_context("PanelLauncher")
+            .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, _, cx| this.key_down(event, cx)));
         match self.style {

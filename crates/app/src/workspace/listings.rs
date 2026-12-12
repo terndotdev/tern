@@ -22,7 +22,7 @@ pub(super) enum ListingKind {
 }
 
 impl Listing {
-    fn kind(&self) -> ListingKind {
+    pub(super) fn kind(&self) -> ListingKind {
         match self {
             Self::Pulls(_) => ListingKind::Pulls,
             Self::Issues(_) => ListingKind::Issues,
@@ -33,6 +33,13 @@ impl Listing {
         match self {
             Self::Pulls(page) => page.read(cx).focus_handle().clone().focus(window, cx),
             Self::Issues(page) => page.focus_handle(cx).focus(window, cx),
+        }
+    }
+
+    pub(super) fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Pulls(page) => page.update(cx, |page, cx| page.focus_search(window, cx)),
+            Self::Issues(page) => page.update(cx, |page, cx| page.focus_search(window, cx)),
         }
     }
 

@@ -367,6 +367,31 @@ fn open_scheduled_tasks(new: bool, cx: &mut App) {
     });
 }
 
+/// The workspace normally sees Find on the focus path. An open page can
+/// still take it after a focused control leaves the tree.
+fn find_without_workspace_focus(cx: &mut App) {
+    let (Some(MainWindow(window)), Some(workspace::Links(workspace))) = (
+        cx.try_global::<MainWindow>(),
+        cx.try_global::<workspace::Links>(),
+    ) else {
+        return;
+    };
+    if cx.active_window() != Some(*window) {
+        return;
+    }
+    let (window, workspace) = (*window, workspace.clone());
+    let _ = window.update(cx, |_, window, cx| {
+        if window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains(workspace::CONTEXT))
+        {
+            return;
+        }
+        let _ = workspace.update(cx, |workspace, cx| workspace.find_on_open_page(window, cx));
+    });
+}
+
 /// Brings tern forward on the thread a clicked notification is about.
 fn open_clicked(click: tern_notifications_view::notify::Click, cx: &mut App) {
     let open_thread = |cx: &mut App| {
@@ -412,6 +437,10 @@ fn main() {
             // Heard wherever focus is. Deferred, because a shortcut runs while
             // its window is borrowed, and the settings open in that window.
             cx.on_action(|_: &OpenSettings, cx| cx.defer(open_settings));
+            cx.on_action(|_: &FindInThread, cx| {
+                cx.propagate();
+                cx.defer(find_without_workspace_focus);
+            });
             cx.on_action(|_: &OpenScheduledTasks, cx| {
                 cx.defer(|cx| open_scheduled_tasks(false, cx))
             });
