@@ -64,6 +64,7 @@ pub fn install_scheduled(cx: &mut App) {
         backend,
         task_choices,
         default_task_model,
+        task_model,
         latest_run_thread,
         open_thread,
         default_base,
@@ -96,7 +97,13 @@ fn default_task_model(project: &ProjectId, cx: &App) -> Option<ModelSelection> {
     let workspace = workspace(cx)?;
     let workspace = workspace.read(cx);
     new_thread::settings(workspace.shell(), project, workspace.providers())
-        .map(|(model, _, _)| model)
+        .map(|(model, _, _)| workspace.model_options.restore(model, &workspace.models))
+}
+
+/// The selection that picks `choice` for a task in place of `current`, with
+/// the options the user last chose for it, as the model picker brings them.
+fn task_model(choice: &ModelChoice, current: Option<&ModelSelection>, cx: &App) -> ModelSelection {
+    prefs::get(cx).model_options.selection(choice, current)
 }
 
 /// The thread `task`'s latest run went to, if it is listed.

@@ -59,6 +59,10 @@ pub struct Host {
     /// The model a new task in a project starts with, as a new thread there
     /// would.
     pub default_task_model: fn(&ProjectId, &App) -> Option<ModelSelection>,
+    /// The selection that picks a model in place of the task's current one,
+    /// with the options the user last chose for it, as the model picker
+    /// brings them.
+    pub task_model: fn(&ModelChoice, Option<&ModelSelection>, &App) -> ModelSelection,
     /// The thread a task's latest run went to, if it is listed.
     pub latest_run_thread: fn(&ScheduledTask, &App) -> Option<ThreadId>,
     /// Leaves the settings for a thread.
@@ -83,6 +87,19 @@ pub fn task_choices(cx: &App) -> TaskChoices {
 /// would.
 pub fn default_task_model(project: &ProjectId, cx: &App) -> Option<ModelSelection> {
     (host(cx)?.default_task_model)(project, cx)
+}
+
+/// The selection that picks `choice` for a task in place of `current`, with
+/// the options the user last chose for it.
+pub fn task_model(
+    choice: &ModelChoice,
+    current: Option<&ModelSelection>,
+    cx: &App,
+) -> ModelSelection {
+    host(cx).map_or_else(
+        || choice.selection(),
+        |host| (host.task_model)(choice, current, cx),
+    )
 }
 
 /// The thread `task`'s latest run went to, if it is listed.

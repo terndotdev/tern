@@ -209,6 +209,10 @@ pub struct Workspace {
     models: Vec<ModelChoice>,
     /// What the user chose for the new thread.
     draft_overrides: new_thread::Overrides,
+    /// The options the user last chose for each model, as the preferences
+    /// keep them, for reading the new thread's model where there is no
+    /// `App`.
+    model_options: tern_providers::model_options::RememberedOptions,
     /// The new thread's workspace and branch, and the branches to pick from.
     git: git::DraftGit,
     /// The Git state of the thread on screen and the action running on it.
@@ -483,6 +487,7 @@ impl Workspace {
         let search = cx
             .new(|cx| InputState::new(window, cx).placeholder(sidebar_text(cx).search_placeholder));
         let language_changes = cx.observe_global_in::<prefs::Prefs>(window, |this, window, cx| {
+            this.model_options = prefs::get(cx).model_options;
             this.relocalize(window, cx);
             tern_connections_view::front::front_settings_changed(cx);
             // Such as the thread panel pinned or unpinned.
@@ -582,6 +587,7 @@ impl Workspace {
             focus_before_usage: None,
             models: Vec::new(),
             draft_overrides: new_thread::Overrides::default(),
+            model_options: prefs::get(cx).model_options,
             git,
             thread_git: git_actions::ThreadGit::default(),
             stashes: stash::ThreadStashes::default(),
