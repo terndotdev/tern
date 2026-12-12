@@ -120,17 +120,15 @@ impl Workspace {
                 if active {
                     if changed && project_change {
                         self.apply_draft_workspace_default();
+                        self.sync_draft_refs(cx);
                         if let Some((page, _)) = &self.settings {
                             page.update(cx, SettingsPage::project_thread_defaults_changed);
                         }
                     }
                     // An unarchive or a delete shows here first. The archive
                     // has no stream of its own, so read it again.
-                    if changed
-                        && self.archive.is_some()
-                        && let Some(backend) = self.backend()
-                    {
-                        backend.get_archived();
+                    if changed && self.archive.is_some() {
+                        self.read_archive(cx);
                     }
                     self.prune_picked();
                     self.sync_shell_thread(cx);
@@ -269,13 +267,6 @@ impl Workspace {
                 }
                 return;
             }
-            // The folder browser asked the server it opened for.
-            Event::Folders(folder, result) => {
-                if let Some(browser) = self.folder_browser.upgrade() {
-                    browser.update(cx, |browser, cx| browser.receive(folder, result, cx));
-                }
-                return;
-            }
             // The file picker asked the server it opened for.
             Event::Entries { cwd, query, result } => {
                 if let Some(picker) = self.file_picker.upgrade() {
@@ -361,12 +352,6 @@ impl Workspace {
                     self.message_search = Some((query, matches));
                 }
             }
-            Event::Archived(snapshot) => {
-                if self.archive.is_some() {
-                    self.archive = Some(snapshot);
-                    self.archive_loaded = true;
-                }
-            }
             Event::CommandOutput(thread, item, frame) => {
                 let view = self.view_of(&thread, cx);
                 view.update(cx, |view, cx| {
@@ -419,7 +404,6 @@ impl Workspace {
                 view.update(cx, |view, cx| view.fetched(&thread, *item, cx));
                 return;
             }
-            Event::Refs(cwd, result) => self.receive_refs(cwd, result),
             Event::GitStatus {
                 request,
                 cwd,
@@ -455,7 +439,6 @@ impl Workspace {
             | Event::ProviderAuth(..)
             | Event::ProviderInstall(..)
             | Event::Feature(_)
-            | Event::Folders(..)
             | Event::Entries { .. } => {
                 return;
             }

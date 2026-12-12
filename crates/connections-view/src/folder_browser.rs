@@ -10,22 +10,43 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_backend::Backend;
 use tern_connections::{folders, project};
-use tern_protocol::filesystem::BrowseResult;
-use tern_ui::look::{Lucide, Spinner};
+use tern_protocol::filesystem::{BrowseInput, BrowseResult, FILESYSTEM_BROWSE};
+use tern_ui::look::{self, Lucide, SkeletonShape::Line};
 
 use crate::text::t;
 
-pub struct FolderBrowser {
+struct FolderBrowser {
     /// The workspace's backend. The browser opens while the workspace is
     /// being updated, so it cannot reach the backend through the workspace.
     backend: Backend,
     /// The path typed or reached by clicking, such as `~/code/te`.
     input: Entity<InputState>,
-    /// The folder last asked for.
-    requested: Option<String>,
-    /// The folder last listed, with what the server answered.
-    listing: Option<(String, Result<BrowseResult, String>)>,
+    listing: FolderListing,
+    _read: Option<Task<()>>,
     _changes: Subscription,
+}
+
+#[derive(Default)]
+struct FolderListing {
+    folder: Option<String>,
+    answer: Option<Result<BrowseResult, String>>,
+}
+
+impl FolderListing {
+    /// Typing another leaf in the same directory filters the current answer.
+    /// Browsing another directory starts with a clean list.
+    fn change_folder(&mut self, folder: Option<String>) -> bool {
+        if self.folder == folder {
+            return false;
+        }
+        self.folder = folder;
+        self.answer = None;
+        true
+    }
+
+    fn shows_skeleton(&self) -> bool {
+        self.folder.is_some() && self.answer.is_none()
+    }
 }
 
 impl FolderBrowser {
@@ -39,8 +60,8 @@ impl FolderBrowser {
         let mut this = Self {
             backend,
             input,
-            requested: None,
-            listing: None,
+            listing: FolderListing::default(),
+            _read: None,
             _changes: changes,
         };
         this.request(cx);
@@ -56,27 +77,26 @@ impl FolderBrowser {
     fn request(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
         let folder = folders::browsable(&query).then(|| folders::directory(&query).to_owned());
-        if folder != self.requested {
-            self.requested = folder.clone();
-            if let Some(folder) = folder {
-                self.backend.browse(folder);
-            }
+        if self.listing.change_folder(folder.clone()) {
+            // Each dialog only receives answers to its own requests. Moving
+            // to another folder drops the previous request's UI task.
+            self._read = folder.map(|partial_path| {
+                let answer = self
+                    .backend
+                    .call::<_, BrowseResult>(FILESYSTEM_BROWSE, BrowseInput { partial_path });
+                cx.spawn(async move |this, cx| {
+                    let result = answer
+                        .await
+                        .map_err(|error| error.to_string())
+                        .and_then(|result| result.map_err(|error| error.to_string()));
+                    let _ = this.update(cx, |this, cx| {
+                        this.listing.answer = Some(result);
+                        cx.notify();
+                    });
+                })
+            });
         }
         cx.notify();
-    }
-
-    /// Takes the server's answer for `folder`. An answer for a folder the
-    /// user has since left is out of date.
-    pub fn receive(
-        &mut self,
-        folder: String,
-        result: Result<BrowseResult, String>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.requested.as_ref() == Some(&folder) {
-            self.listing = Some((folder, result));
-            cx.notify();
-        }
     }
 
     fn go_to(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -86,16 +106,9 @@ impl FolderBrowser {
         self.request(cx);
     }
 
-    /// What the server answered for the folder the typed path names, if it
-    /// has answered yet.
-    fn current(&self) -> Option<&Result<BrowseResult, String>> {
-        let (folder, result) = self.listing.as_ref()?;
-        (self.requested.as_ref() == Some(folder)).then_some(result)
-    }
-
     /// The folder "Add" adds now, if the typed path names one.
     fn chosen(&self, cx: &App) -> Option<String> {
-        let Some(Ok(listing)) = self.current() else {
+        let Some(Ok(listing)) = self.listing.answer.as_ref() else {
             return None;
         };
         folders::chosen(&self.query(cx), listing).map(str::to_owned)
@@ -103,7 +116,7 @@ impl FolderBrowser {
 
     /// The folder above the one listed, if there is one.
     fn up(&self) -> Option<String> {
-        let Some(Ok(listing)) = self.current() else {
+        let Some(Ok(listing)) = self.listing.answer.as_ref() else {
             return None;
         };
         folders::parent(&listing.parent_path)
@@ -151,11 +164,11 @@ impl Render for FolderBrowser {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let body = if !folders::browsable(&query) {
-            note(t.folder_path_hint.into()).into_any_element()
+        let body = if self.listing.shows_skeleton() {
+            folder_skeleton(t.loading_folders, cx).into_any_element()
         } else {
-            match self.current() {
-                None => div().p_2().child(Spinner::new().small()).into_any_element(),
+            match self.listing.answer.as_ref() {
+                None => note(t.folder_path_hint.into()).into_any_element(),
                 Some(Err(error)) => note(error.clone().into()).into_any_element(),
                 Some(Ok(listing)) => {
                     let entries = folders::visible(listing, folders::leaf(&query));
@@ -204,12 +217,25 @@ impl Render for FolderBrowser {
     }
 }
 
+fn folder_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
+    v_flex()
+        .id("folder-browser-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
+        .children([0.43, 0.32, 0.52, 0.36, 0.47].map(|width| {
+            h_flex()
+                .h(px(28.))
+                .px_2()
+                .gap_2()
+                .child(look::skeleton(Line, cx).size_4().flex_none())
+                .child(look::skeleton(Line, cx).w(relative(width)).h_3())
+        }))
+}
+
 /// Opens the dialog that lists the folders of the server `backend` reaches,
-/// starting at its home. The browser takes the server's answers through
-/// [`FolderBrowser::receive`].
-pub fn open(backend: Backend, window: &mut Window, cx: &mut App) -> WeakEntity<FolderBrowser> {
+/// starting at its home.
+pub fn open(backend: Backend, window: &mut Window, cx: &mut App) {
     let browser = cx.new(|cx| FolderBrowser::new(backend, window, cx));
-    let weak = browser.downgrade();
     let focus = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if focus.replace(false) {
@@ -243,5 +269,30 @@ pub fn open(backend: Backend, window: &mut Window, cx: &mut App) -> WeakEntity<F
                     ),
             )
     });
-    weak
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BrowseResult, FolderListing};
+
+    #[test]
+    fn only_a_new_directory_shows_a_skeleton() {
+        let mut listing = FolderListing::default();
+        assert!(!listing.shows_skeleton());
+        assert!(listing.change_folder(Some("/projects".into())));
+        assert!(listing.shows_skeleton());
+        listing.answer = Some(Ok(BrowseResult {
+            parent_path: "/projects".into(),
+            entries: Vec::new(),
+        }));
+        assert!(!listing.change_folder(Some("/projects".into())));
+        assert!(!listing.shows_skeleton());
+        assert!(listing.change_folder(Some("/other".into())));
+        assert!(listing.shows_skeleton());
+        assert!(listing.answer.is_none());
+        listing.answer = Some(Err("Folder unavailable".into()));
+        assert!(!listing.shows_skeleton());
+        assert!(listing.change_folder(None));
+        assert!(!listing.shows_skeleton());
+    }
 }

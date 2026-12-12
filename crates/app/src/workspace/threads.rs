@@ -13,7 +13,7 @@ impl Workspace {
         self.error = None;
         if self.folder_picker() == folders::Picker::Server {
             if let Some(backend) = self.backend().cloned() {
-                self.folder_browser = folder_browser::open(backend, window, cx);
+                folder_browser::open(backend, window, cx);
             }
             return;
         }
@@ -208,7 +208,7 @@ impl Workspace {
         self.draft_overrides = new_thread::Overrides::default();
         self.git.reset();
         self.apply_draft_workspace_default();
-        self.list_draft_refs();
+        self.list_draft_refs(cx);
         self.sync_project_search(cx);
         self.sync_files_tab(cx);
         self.thread_view

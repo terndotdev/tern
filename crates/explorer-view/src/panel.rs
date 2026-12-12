@@ -519,7 +519,7 @@ impl FilesPanel {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = t(cx);
         let tree = self.tree.as_ref();
-        let pending = tree.is_some_and(FileTree::pending);
+        let pending = tree.is_some_and(|tree| tree.pending() && !tree.shows_skeleton());
         let refresh = look::icon_button(
             "files-refresh",
             Icon::new(IconName::RefreshCw).size_3p5(),
@@ -577,15 +577,19 @@ impl FilesPanel {
         }
         let searching = tree.searching();
         let no_matches = searching && self.rows.is_empty();
-        if (!tree.ready() || tree.search_pending()) && (self.rows.is_empty() || no_matches) {
+        if tree.shows_skeleton() && self.rows.is_empty() {
+            lines.push(files_skeleton(t.loading_files, cx).into_any_element());
+        } else if no_matches && tree.search_pending() && !tree.search_answered() {
             lines.push(line(t.loading_files.into(), theme.muted_foreground).into_any_element());
-        } else if no_matches && !tree.pending() && tree.error().is_none() {
+        } else if no_matches
+            && (tree.search_answered() || tree.ready() && tree.search_error().is_none())
+        {
             lines.push(
                 line(t.no_matching_files.into(), theme.muted_foreground)
                     .py_4()
                     .into_any_element(),
             );
-        } else if !searching && tree.ready() && self.rows.is_empty() && tree.error().is_none() {
+        } else if !searching && tree.ready() && self.rows.is_empty() {
             lines.push(line(t.folder_empty.into(), theme.muted_foreground).into_any_element());
         }
         lines
@@ -920,6 +924,27 @@ impl Render for FilesPanel {
                 .children(self.render_error(cx)),
         )
     }
+}
+
+fn files_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
+    use look::SkeletonShape::Line;
+
+    v_flex()
+        .id("files-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
+        .p_1()
+        .children(
+            [(0, 0.36), (1, 0.58), (1, 0.43), (0, 0.54), (0, 0.39)].map(|(depth, width)| {
+                h_flex()
+                    .h(px(ROW_HEIGHT))
+                    .pl(px(6. + depth as f32 * INDENT))
+                    .pr(px(6.))
+                    .gap(px(6.))
+                    .child(look::skeleton(Line, cx).size_3().flex_none())
+                    .child(look::skeleton(Line, cx).w(relative(width)).h_2p5())
+            }),
+        )
 }
 
 /// A row: the indent with its guides, the chevron or the file's icon, the

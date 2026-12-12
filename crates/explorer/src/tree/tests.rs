@@ -66,6 +66,82 @@ fn tree_with(paths: &[(&str, EntryKind)]) -> FileTree {
 }
 
 #[test]
+fn only_a_pending_first_root_read_shows_the_skeleton() {
+    let (mut tree, first) = FileTree::new("/p".into(), Vec::new());
+    assert!(tree.shows_skeleton());
+    tree.receive("", first.listings[0].ticket, Err("Unavailable".into()));
+    assert!(!tree.shows_skeleton());
+
+    let retry = tree.refresh();
+    assert!(!tree.shows_skeleton());
+    tree.receive("", retry.listings[0].ticket, Ok(listing(&[])));
+    assert!(tree.ready());
+    assert!(tree.rows().is_empty());
+
+    let refresh = tree.refresh();
+    assert!(!tree.shows_skeleton());
+    assert!(tree.rows().is_empty());
+    tree.receive(
+        "",
+        refresh.listings[0].ticket,
+        Ok(listing(&[("src", EntryKind::Directory)])),
+    );
+    let expansion = tree.toggle("src");
+    assert!(!tree.shows_skeleton());
+    assert!(matches!(
+        tree.rows()[0].kind,
+        RowKind::Folder { loading: true, .. }
+    ));
+    tree.receive("src", expansion.listings[0].ticket, Ok(listing(&[])));
+    tree.refresh();
+    assert_eq!(tree.rows()[0].path, "src");
+    assert!(!tree.shows_skeleton());
+}
+
+#[test]
+fn an_answer_from_a_replaced_tree_cannot_fill_its_replacement() {
+    let (_, stale) = FileTree::new("/p".into(), Vec::new());
+    let (mut tree, current) = FileTree::new("/p".into(), Vec::new());
+    assert_ne!(stale.listings[0].ticket, current.listings[0].ticket);
+    tree.receive(
+        "",
+        stale.listings[0].ticket,
+        Ok(listing(&[("old", EntryKind::File)])),
+    );
+    assert!(tree.shows_skeleton());
+    assert!(tree.rows().is_empty());
+    tree.receive("", current.listings[0].ticket, Ok(listing(&[])));
+    assert!(!tree.shows_skeleton());
+}
+
+#[test]
+fn file_search_keeps_an_empty_answer_until_the_query_changes() {
+    let mut tree = tree_with(&[]);
+    let first = tree.set_search("abc".into()).unwrap();
+    assert!(!tree.search_answered());
+    tree.receive_search(
+        first,
+        Ok(SearchEntriesResult {
+            entries: Vec::new(),
+            truncated: false,
+        }),
+    );
+    assert!(tree.search_answered());
+    let refresh = tree.refresh_search().unwrap();
+    assert!(tree.search_pending());
+    assert!(tree.search_answered());
+    tree.set_search("other".into());
+    tree.receive_search(
+        refresh,
+        Ok(SearchEntriesResult {
+            entries: Vec::new(),
+            truncated: false,
+        }),
+    );
+    assert!(!tree.search_answered());
+}
+
+#[test]
 fn lists_the_root_in_pierres_order_with_folders_closed() {
     let fixture = Fixture::new(&[]);
     assert!(fixture.tree.ready());

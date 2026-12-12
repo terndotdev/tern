@@ -12,6 +12,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use tern_protocol::project::{
     EntryKind, ListEntriesInput, ListEntriesResult, ProjectEntry, SEARCH_ENTRIES_QUERY_MAX_LENGTH,
@@ -35,6 +36,15 @@ pub const SEARCH_DEBOUNCE_MS: u64 = 120;
 /// A request's number, which its answer comes back with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Ticket(pub u64);
+
+impl Ticket {
+    fn next() -> Self {
+        // A callback from a replaced tree can still arrive after the user
+        // returns to the same root. Its ticket must remain distinct.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, AtomicOrdering::Relaxed))
+    }
+}
 
 /// A folder to list: what to send, and the ticket its answer takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +145,7 @@ struct Search {
     text: String,
     /// The request for the text that is still out, or waits to go.
     pending: Option<Ticket>,
+    answered: bool,
     /// The server's matches for `text`.
     found: Vec<Entry>,
     truncated: bool,
@@ -216,7 +227,6 @@ pub struct FileTree {
     /// A row to scroll to once it shows.
     scroll_to: Option<String>,
     search: Search,
-    next_ticket: u64,
 }
 
 impl FileTree {
@@ -237,7 +247,6 @@ impl FileTree {
             selected: None,
             scroll_to: None,
             search: Search::default(),
-            next_ticket: 0,
         };
         let first = tree.list("");
         (tree, vec![first].into())
@@ -250,6 +259,12 @@ impl FileTree {
     /// Whether the root is listed.
     pub fn ready(&self) -> bool {
         self.listings.contains_key("")
+    }
+
+    /// Whether the root's first read is pending. An empty root is ready,
+    /// and retries after a failure keep the error and refresh control.
+    pub fn shows_skeleton(&self) -> bool {
+        self.loading.contains("") && !self.errors.contains_key("")
     }
 
     /// Whether any request is out.
@@ -311,8 +326,7 @@ impl FileTree {
     }
 
     fn list(&mut self, folder: &str) -> Listing {
-        self.next_ticket += 1;
-        let ticket = Ticket(self.next_ticket);
+        let ticket = Ticket::next();
         self.out.insert(folder.to_owned(), ticket);
         self.stale.remove(folder);
         if !self.listings.contains_key(folder) {
@@ -865,9 +879,13 @@ impl FileTree {
         self.search.active() && self.search.pending.is_some()
     }
 
+    pub fn search_answered(&self) -> bool {
+        self.search.active() && self.search.answered
+    }
+
     /// Whether the server found more than it sent.
     pub fn search_truncated(&self) -> bool {
-        self.search.active() && self.search.pending.is_none() && self.search.truncated
+        self.search.active() && self.search.truncated
     }
 
     pub fn search_error(&self) -> Option<&str> {
@@ -887,6 +905,7 @@ impl FileTree {
         }
         self.search.closed.clear();
         self.search.found.clear();
+        self.search.answered = false;
         self.search.truncated = false;
         self.search.error = None;
         self.search.pending = None;
@@ -911,8 +930,7 @@ impl FileTree {
         if !self.search.active() {
             return None;
         }
-        self.next_ticket += 1;
-        let ticket = Ticket(self.next_ticket);
+        let ticket = Ticket::next();
         self.search.pending = Some(ticket);
         Some(ticket)
     }
@@ -926,11 +944,11 @@ impl FileTree {
         match result {
             Ok(result) => {
                 self.search.found = result.entries.into_iter().map(Entry::from_server).collect();
+                self.search.answered = true;
                 self.search.truncated = result.truncated;
                 self.search.error = None;
             }
             Err(error) => {
-                self.search.found.clear();
                 self.search.error = Some(error);
             }
         }

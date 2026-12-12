@@ -37,7 +37,6 @@ use tern_protocol::command::{
     LaunchThread, MessageContext,
 };
 use tern_protocol::diff::{GET_TURN_DIFF, GetTurnDiffInput, TurnDiff};
-use tern_protocol::filesystem::{BrowseInput, BrowseResult, FILESYSTEM_BROWSE};
 use tern_protocol::git::{ActionProgressEvent, GIT_RUN_STACKED_ACTION, RunStackedActionInput};
 use tern_protocol::ids::{MessageId, ThreadId, TurnItemId};
 use tern_protocol::mcp::{
@@ -68,10 +67,7 @@ use tern_protocol::server::{
     ConfigStreamEvent, SUBSCRIBE_SERVER_CONFIG, ServerConfig, ServerProvider, ServerSettings,
     SettingsPatch, UPDATE_SETTINGS, UpdateSettingsInput,
 };
-use tern_protocol::shell::{
-    ArchivedShellSnapshot, GET_ARCHIVED_SHELL, SUBSCRIBE_SHELL, ShellStreamItem,
-    SubscribeShellInput,
-};
+use tern_protocol::shell::{SUBSCRIBE_SHELL, ShellStreamItem, SubscribeShellInput};
 use tern_protocol::thread::{
     CommandOutputFrame, GET_TURN_ITEM, GetTurnItemInput, GetTurnItemResult,
     ORCHESTRATION_PROTOCOL_HEADER, PromptSuggestion, SUBSCRIBE_COMMAND_OUTPUT,
@@ -164,8 +160,6 @@ pub enum Event {
     PromptSuggestion(ThreadId, Option<PromptSuggestion>),
     /// A turn item fetched whole, with the bodies the stream leaves out.
     TurnItem(ThreadId, Box<TurnItem>),
-    /// The archived threads.
-    Archived(ArchivedShellSnapshot),
     /// A file the server read, with the line the link named, or why it could
     /// not.
     FileRead {
@@ -184,8 +178,6 @@ pub enum Event {
     SearchResults(String, Vec<ThreadSearchMatch>),
     /// Output of a running command.
     CommandOutput(ThreadId, TurnItemId, CommandOutputFrame),
-    /// The server's folders at a path it was asked to list, or why it could not.
-    Folders(String, Result<BrowseResult, String>),
     /// The files of a folder that match a query, or why the search failed.
     Entries {
         cwd: String,
@@ -205,8 +197,6 @@ pub enum Event {
         range: (u64, u64),
         result: Result<TurnDiff, String>,
     },
-    /// The branches of a folder, or why they could not be listed.
-    Refs(String, Result<ListRefsResult, String>),
     /// A folder's repository state, or why it could not be read.
     GitStatus {
         request: u64,
@@ -274,7 +264,6 @@ enum Request {
     },
     MutateProject(ProjectMutation),
     GetTurnItem(ThreadId, TurnItemId),
-    GetArchived,
     SearchThreads(String),
     /// A feature's call, sent on the connection.
     Call(Call),
@@ -298,14 +287,12 @@ enum Request {
         line: Option<u32>,
     },
     FollowOutput(ThreadId, TurnItemId),
-    Browse(String),
     SearchEntries {
         cwd: String,
         query: String,
     },
     SearchContents(u64, SearchContentsInput),
     CancelContentSearch,
-    ListRefs(String),
     SwitchRef {
         cwd: String,
         ref_name: String,
@@ -574,11 +561,6 @@ impl Backend {
         let _ = self.requests.send(Request::FollowOutput(thread, item));
     }
 
-    /// Fetches the archived threads. They arrive as [`Event::Archived`].
-    pub fn get_archived(&self) {
-        let _ = self.requests.send(Request::GetArchived);
-    }
-
     /// Changes the server's settings. The result arrives as
     /// [`Event::Settings`], and a failure as [`Event::CommandFailed`].
     pub fn update_settings(&self, patch: SettingsPatch) {
@@ -773,11 +755,6 @@ impl Backend {
         let _ = self.requests.send(Request::GetTurnItem(thread, item));
     }
 
-    /// Lists the server's folders at `path`. They arrive as [`Event::Folders`].
-    pub fn browse(&self, path: String) {
-        let _ = self.requests.send(Request::Browse(path));
-    }
-
     /// Searches the files under `cwd` for `query`. They arrive as
     /// [`Event::Entries`].
     pub fn search_entries(&self, cwd: String, query: String) {
@@ -794,12 +771,6 @@ impl Backend {
     /// Stops the text search still out, if any.
     pub fn cancel_content_search(&self) {
         let _ = self.requests.send(Request::CancelContentSearch);
-    }
-
-    /// Lists the branches of the repository `cwd` is in. They arrive as
-    /// [`Event::Refs`].
-    pub fn list_refs(&self, cwd: String) {
-        let _ = self.requests.send(Request::ListRefs(cwd));
     }
 
     /// Checks `ref_name` out in `cwd`. The outcome arrives as
@@ -898,8 +869,7 @@ impl Backend {
         let _ = self.requests.send(Request::MutateProject(mutation));
     }
 
-    /// Lists the branches of the repository `cwd` is in, for a caller of
-    /// its own rather than the branch picker.
+    /// Lists the branches of the repository `cwd` is in.
     pub fn find_refs(&self, cwd: String) -> oneshot::Receiver<Result<ListRefsResult, String>> {
         let (reply, answer) = oneshot::channel();
         let _ = self.requests.send(Request::FindRefs(cwd, reply));
@@ -1242,20 +1212,6 @@ async fn session(
                         let _ = events.send(Event::OlderPage { thread, cursor, result });
                     });
                 }
-                Request::GetArchived => {
-                    let connection = connection.clone();
-                    let events = events.clone();
-                    tokio::spawn(async move {
-                        let result = connection
-                            .call::<ArchivedShellSnapshot>(GET_ARCHIVED_SHELL, serde_json::json!({}))
-                            .await;
-                        let event = match result {
-                            Ok(snapshot) => Event::Archived(snapshot),
-                            Err(error) => Event::CommandFailed(error.to_string()),
-                        };
-                        let _ = events.send(event);
-                    });
-                }
                 Request::ReadFile { cwd, path, line } => {
                     let connection = connection.clone();
                     let events = events.clone();
@@ -1360,20 +1316,6 @@ async fn session(
                         let _ = events.send(event);
                     });
                 }
-                Request::Browse(path) => {
-                    let connection = connection.clone();
-                    let events = events.clone();
-                    tokio::spawn(async move {
-                        let input = BrowseInput {
-                            partial_path: path.clone(),
-                        };
-                        let result = connection
-                            .call::<BrowseResult>(FILESYSTEM_BROWSE, input)
-                            .await
-                            .map_err(|error| error.to_string());
-                        let _ = events.send(Event::Folders(path, result));
-                    });
-                }
                 Request::PullRequestChecks(reference) => {
                     let connection = connection.clone();
                     let events = events.clone();
@@ -1472,21 +1414,6 @@ async fn session(
                             .await
                             .map_err(|error| error.to_string());
                         let _ = reply.send(result);
-                    });
-                }
-                Request::ListRefs(cwd) => {
-                    let connection = connection.clone();
-                    let events = events.clone();
-                    tokio::spawn(async move {
-                        let input = ListRefsInput {
-                            cwd: cwd.clone(),
-                            limit: Some(LIST_REFS_MAX_LIMIT),
-                        };
-                        let result = connection
-                            .call::<ListRefsResult>(VCS_LIST_REFS, input)
-                            .await
-                            .map_err(|error| error.to_string());
-                        let _ = events.send(Event::Refs(cwd, result));
                     });
                 }
                 Request::GitStatus { request, cwd, local_only } => {

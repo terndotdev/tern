@@ -36,6 +36,8 @@ pub struct Text {
     // The sidebar.
     pub search_placeholder: &'static str,
     pub no_archived_threads: &'static str,
+    pub loading_archive: &'static str,
+    pub retry_archive: &'static str,
     pub no_thread_matches: &'static str,
     pub archived_threads: &'static str,
     /// The sidebar footer's way back from a page, as upstream's.
@@ -157,6 +159,8 @@ static EN: Text = Text {
 
     search_placeholder: "Search",
     no_archived_threads: "No archived threads.",
+    loading_archive: "Loading archived threads…",
+    retry_archive: "Try again",
     no_thread_matches: "No thread matches.",
     archived_threads: "Archived threads",
     back: "Back",
@@ -296,6 +300,8 @@ static KO: Text = Text {
 
     search_placeholder: "검색",
     no_archived_threads: "보관된 스레드가 없어요.",
+    loading_archive: "보관된 스레드를 불러오는 중…",
+    retry_archive: "다시 시도",
     no_thread_matches: "일치하는 스레드가 없어요.",
     archived_threads: "보관된 스레드",
     back: "뒤로",
