@@ -259,7 +259,7 @@ impl RateTable {
     }
 
     pub(crate) fn price(&self, record: &Record) -> Priced {
-        let reported = record.reported_cost_usd.and_then(nonnegative);
+        let reported = record.reported_cost_usd.filter(|cost| cost.is_finite());
         let unsplit = Priced {
             cost_usd: reported,
             reported: reported.is_some(),

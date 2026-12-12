@@ -81,6 +81,12 @@ fn prices_categories_speed_and_cache_savings_without_charging_reasoning_twice() 
     close(reported.categories.unwrap().output, 0.080);
     close(reported.speed_premium_usd, 0.0685);
     close(reported.cache_savings_usd, 0.036);
+
+    request.reported_cost_usd = Some(-0.137);
+    let credit = rates.price(&request);
+    assert!(credit.reported);
+    close(credit.cost_usd.unwrap(), -0.137);
+    close(credit.categories.unwrap().output, -0.080);
 }
 
 #[test]
