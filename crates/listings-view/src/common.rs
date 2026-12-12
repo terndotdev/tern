@@ -70,19 +70,13 @@ pub(crate) fn refresh(
     loading: bool,
     on: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    if loading {
-        return div()
-            .size(px(28.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(look::Spinner::new().small())
-            .into_any_element();
-    }
+    // The button stays while it turns, the size it is at rest, so the
+    // toolbar and the rows under it do not move when a read starts or ends.
     Button::new(id)
         .outline()
         .small()
         .icon(IconName::RotateCw)
+        .loading(loading)
         .tooltip(tooltip)
         .on_click(move |_, window, cx| on(window, cx))
         .into_any_element()
