@@ -3,11 +3,17 @@
 
 mod common;
 
+use std::time::Duration;
+
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use serde_json::{Value, json};
+use tern_server::own::{
+    Own,
+    access::{Client as AuthClient, Issue, SESSION_TTL_MS},
+};
 
 use common::*;
 
@@ -48,12 +54,19 @@ impl McpClient {
         let request = request
             .body(Full::new(Bytes::from(message.to_string())))
             .unwrap();
-        let response = self.client.request(request).await.unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(15), self.client.request(request))
+            .await
+            .unwrap()
+            .unwrap();
         let status = response.status().as_u16();
         if let Some(session) = response.headers().get("mcp-session-id") {
             self.session = Some(session.to_str().unwrap().to_owned());
         }
-        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body = tokio::time::timeout(Duration::from_secs(15), response.into_body().collect())
+            .await
+            .unwrap()
+            .unwrap()
+            .to_bytes();
         let body = if body.is_empty() {
             Value::Null
         } else {
@@ -78,6 +91,90 @@ impl McpClient {
         assert_eq!(status, 202, "port {}: {initialized}", self.port);
         initialized
     }
+
+    async fn invoke(&mut self, name: &str, arguments: Value, headers: &[(&str, &str)]) -> Value {
+        let (status, response) = self
+            .post(
+                &json!({
+                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                }),
+                headers,
+            )
+            .await;
+        assert_eq!(status, 200, "{response}");
+        response
+    }
+}
+
+fn port(address: &str) -> u16 {
+    address
+        .trim_start_matches("ws://127.0.0.1:")
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+fn read_only_client(own: &Own, port: u16) -> McpClient {
+    let issued = own
+        .access
+        .issue(
+            &Issue {
+                subject: tern_server::auth::MCP_CLIENT_SUBJECT,
+                scopes: &["orchestration:read".to_owned()],
+                method: "bearer-access-token",
+                ttl_ms: SESSION_TTL_MS,
+                renewal_window_ms: None,
+                proof_key: None,
+                client: &AuthClient::default(),
+            },
+            jiff::Timestamp::now().as_millisecond(),
+        )
+        .unwrap();
+    McpClient::new(port, &issued.token)
+}
+
+fn success(response: &Value) -> &Value {
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    &response["result"]["structuredContent"]
+}
+
+fn refusal(response: &Value) -> Value {
+    assert_eq!(response["result"]["isError"], true, "{response}");
+    serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+async fn project(socket: &mut Socket, root: &std::path::Path, id: &str, title: &str) {
+    let root = root.join(id);
+    std::fs::create_dir(&root).unwrap();
+    let result = call(
+        socket,
+        1,
+        "projects.mutate",
+        &json!({
+            "type": "project.create", "commandId": format!("create-{id}"),
+            "projectId": id, "title": title, "workspaceRoot": root,
+        }),
+    )
+    .await;
+    assert_eq!(result["_tag"], "Success", "{result}");
+}
+
+async fn dispatch(socket: &mut Socket, command: Value) {
+    let result = call(socket, 2, "orchestration.dispatchCommand", &command).await;
+    assert_eq!(result["_tag"], "Success", "{command}: {result}");
+}
+
+fn thread(id: &str, project: &str, title: &str) -> Value {
+    let mut thread = replay::create_thread(id, "default");
+    thread["projectId"] = json!(project);
+    thread["title"] = json!(title);
+    thread["titleRenamed"] = json!(true);
+    thread["modelSelection"] = fake_provider::selection();
+    thread["runtimeMode"] = json!("approval-required");
+    thread
 }
 
 /// Replays the pinned upstream tool catalog without Node, the bridge or a provider process.
@@ -85,13 +182,7 @@ impl McpClient {
 async fn recorded_tool_catalog() {
     let base = tempfile::tempdir().unwrap();
     let (own, address) = start_own(base.path()).await;
-    let port = address
-        .trim_start_matches("ws://127.0.0.1:")
-        .split('/')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let port = port(&address);
     let (token, _) = own
         .turns
         .mcp
@@ -121,4 +212,157 @@ async fn recorded_tool_catalog() {
     }
     own.turns.mcp.revoke_thread("recorded-catalog");
     assert_eq!(client.post(&list, &[]).await.0, 401);
+}
+
+#[tokio::test]
+async fn thread_search_defaults_to_the_callers_project_and_includes_messages() {
+    let base = tempfile::tempdir().unwrap();
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    fake_provider::attach(&own);
+    let mut socket = open(&address).await;
+    project(&mut socket, base.path(), "p-main", "Main project").await;
+    project(&mut socket, base.path(), "p-other", "Other project").await;
+    dispatch(&mut socket, thread("title", "p-main", "Jade release")).await;
+    dispatch(&mut socket, thread("message", "p-main", "Status report")).await;
+    let mut other = thread("other", "p-other", "Jade release elsewhere");
+    other["branch"] = json!("feat/jade-rollout");
+    dispatch(&mut socket, other).await;
+    dispatch(
+        &mut socket,
+        thread("archived", "p-main", "Jade release archive"),
+    )
+    .await;
+    dispatch(
+        &mut socket,
+        json!({
+            "type": "thread.archive", "commandId": "archive-thread", "threadId": "archived",
+        }),
+    )
+    .await;
+    let mut message = replay::message("message", 1);
+    message["text"] = json!("The jade release passed the checks.");
+    dispatch(&mut socket, message).await;
+    let (token, _) = own.turns.mcp.issue("title", "codex", false, false, false);
+    let mut agent = McpClient::new(port(&address), &token);
+    agent.open().await;
+    let response = agent
+        .invoke("t3_thread_search", json!({"query": " jade release "}), &[])
+        .await;
+    let result = success(&response);
+    assert_eq!(result["currentThreadId"], "title");
+    let matches = result["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 2, "{matches:?}");
+    assert_eq!(matches[0]["threadId"], "title");
+    assert_eq!(matches[0]["source"], "title");
+    assert_eq!(matches[1]["threadId"], "message");
+    assert_eq!(matches[1]["source"], "user");
+    assert!(
+        matches[1]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("jade release")
+    );
+    assert!(
+        matches[1]["link"]
+            .as_str()
+            .unwrap()
+            .contains("tern-thread:")
+    );
+
+    let mut outside = read_only_client(&own, port(&address));
+    outside.open().await;
+    let response = outside
+        .invoke("t3_thread_search", json!({"query": "jade release"}), &[])
+        .await;
+    let result = success(&response);
+    assert!(result["currentThreadId"].is_null());
+    assert_eq!(result["matches"].as_array().unwrap().len(), 3);
+    let proxy = [("t3-tool-exposure", "deferred-proxy")];
+    let found = agent
+        .invoke("tool_search", json!({"query": "t3_thread_search"}), &proxy)
+        .await;
+    assert_eq!(success(&found)["tools"][0]["name"], "t3_thread_search");
+    let response = agent
+        .invoke(
+            "tool_call",
+            json!({
+                "name": "t3_thread_search",
+                "arguments": {"query": "jade-rollout", "projectId": "p-other", "limit": 1},
+            }),
+            &proxy,
+        )
+        .await;
+    assert_eq!(success(&response)["matches"][0]["threadId"], "other");
+}
+
+#[tokio::test]
+async fn thread_configuration_checks_write_access_live_runs_and_mode_ceilings() {
+    let base = tempfile::tempdir().unwrap();
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    fake_provider::attach_paused(&own);
+    let mut socket = open(&address).await;
+    project(&mut socket, base.path(), "p-main", "Fixture").await;
+    for id in ["agent", "target", "broad", "default"] {
+        let mut create = thread(id, "p-main", id);
+        if id != "default" {
+            create["interactionMode"] = json!("plan");
+        }
+        if id == "broad" {
+            create["runtimeMode"] = json!("full-access");
+        }
+        dispatch(&mut socket, create).await;
+    }
+
+    let tool = "t3_thread_configure";
+    let selection = json!({ "instanceId": "codex", "model": "gpt-5.5" });
+    let change = |thread_id| json!({ "threadId": thread_id, "modelSelection": selection });
+    let mut outside = read_only_client(&own, port(&address));
+    outside.open().await;
+    let read = outside
+        .invoke(tool, json!({"threadId": "target"}), &[])
+        .await;
+    assert_eq!(success(&read)["modelSelection"], fake_provider::selection());
+    assert_eq!(success(&read)["interactionMode"], "plan");
+    let denied = refusal(&outside.invoke(tool, change("target"), &[]).await);
+    assert_eq!(denied["message"], "This MCP client has read-only access.");
+
+    let (token, _) = own.turns.mcp.issue("agent", "codex", false, false, false);
+    let mut agent = McpClient::new(port(&address), &token);
+    agent.open().await;
+    let denied = refusal(&agent.invoke(tool, change("target"), &[]).await);
+    assert_eq!(denied["code"], "parent_not_active");
+
+    let mut changes = own.db.changes();
+    dispatch(&mut socket, replay::message("agent", 1)).await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let shell = own.shell.thread_shell("agent").unwrap();
+            if shell["activityRunStatus"] == "running" {
+                break;
+            }
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the fake provider starts a run");
+    let (token, _) = own.turns.mcp.issue("agent", "codex", false, false, false);
+    let mut agent = McpClient::new(port(&address), &token);
+    agent.open().await;
+    let denied = refusal(&agent.invoke(tool, change("broad"), &[]).await);
+    assert_eq!(denied["code"], "runtime_mode_escalation_denied");
+    let denied = refusal(&agent.invoke(tool, change("default"), &[]).await);
+    assert_eq!(denied["code"], "interaction_mode_escalation_denied");
+    let denied = refusal(&agent.invoke(tool, json!({"threadId": "target", "modelSelection": {
+        "instanceId": "codex", "model": "gpt-5.5", "options": {"_t3/session-mode": "unrestricted"},
+    }}), &[]).await);
+    assert_eq!(denied["code"], "runtime_mode_escalation_denied");
+
+    let response = agent.invoke(tool, change("target"), &[]).await;
+    assert!(success(&response)["sequence"].is_u64());
+    let read = outside
+        .invoke(tool, json!({"threadId": "target"}), &[])
+        .await;
+    assert_eq!(success(&read)["modelSelection"], selection);
+    assert_eq!(success(&read)["runtimeMode"], "approval-required");
+    assert_eq!(success(&read)["interactionMode"], "plan");
 }

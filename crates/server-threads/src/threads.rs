@@ -777,6 +777,27 @@ impl Threads {
         self.dispatch_command(command, limit).await
     }
 
+    /// Apply an agent's model change only while its validated selection is still current.
+    pub async fn configure_model(
+        self: &Arc<Self>,
+        thread_id: &str,
+        command_id: String,
+        model_selection: Value,
+        expected: Value,
+        limit: intake::Limit,
+    ) -> Answer {
+        let command = Command {
+            command_id,
+            thread_id: thread_id.to_owned(),
+            kind: Kind::ModelSelectionSet {
+                model_selection,
+                plan: None,
+                expected_selection: Some(expected),
+            },
+        };
+        self.dispatch_command(command, Some(limit)).await
+    }
+
     /// A decoded command, dispatched as `dispatch_with` dispatches one.
     pub(crate) async fn dispatch_command(
         self: &Arc<Self>,
@@ -828,6 +849,7 @@ impl Threads {
         if let Kind::ModelSelectionSet {
             model_selection,
             plan,
+            ..
         } = &mut command.kind
         {
             match self

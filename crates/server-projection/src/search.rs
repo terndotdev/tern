@@ -24,6 +24,7 @@ pub mod matcher;
 pub mod query;
 pub mod snippet;
 pub mod text;
+pub mod threads;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -131,8 +132,19 @@ pub fn answer<S: Source>(store: &S, input: &Input, now: f64) -> Result<Value, Re
     if input.titles_only {
         return Ok(serde_json::json!({ "matches": [] }));
     }
+    Ok(serde_json::json!({ "matches": message_matches(store, input, now, &[], true)? }))
+}
+
+fn message_matches<S: Source>(
+    store: &S,
+    input: &Input,
+    now: f64,
+    excluded: &[&str],
+    use_picks: bool,
+) -> Result<Vec<Value>, Refusal> {
     let matcher = Matcher::new(&input.query)?;
-    let rows = store.view(|snapshot| hits(snapshot, input))??;
+    let excluded = serde_json::to_string(excluded).expect("strings encode");
+    let rows = store.view(|snapshot| hits(snapshot, input, &excluded))??;
     let best = best_per_thread(rows, &matcher)?;
     let subjects = if best.is_empty() {
         HashMap::new()
@@ -140,8 +152,8 @@ pub fn answer<S: Source>(store: &S, input: &Input, now: f64) -> Result<Value, Re
         let ids: Vec<&str> = best.iter().map(|hit| hit.row.thread_id.as_str()).collect();
         store.view(|snapshot| subjects(snapshot, &ids))??
     };
-    let ranked = rank(best, &subjects, &input.query, now);
-    let matches = ranked
+    let ranked = rank(best, &subjects, &input.query, now, use_picks);
+    ranked
         .into_iter()
         .take(input.limit.unwrap_or(DEFAULT_LIMIT))
         .map(|hit| {
@@ -161,10 +173,7 @@ pub fn answer<S: Source>(store: &S, input: &Input, now: f64) -> Result<Value, Re
             entry.insert("messageId".to_owned(), Value::String(row.message_id));
             Ok(Value::Object(entry))
         })
-        .collect::<Result<Vec<_>, Refusal>>()?;
-    let mut answer = Map::new();
-    answer.insert("matches".to_owned(), Value::Array(matches));
-    Ok(Value::Object(answer))
+        .collect()
 }
 
 /// A number as `JSON.stringify` writes it.
@@ -387,7 +396,11 @@ fn hits_sql(indexed: bool) -> String {
 
 /// The newest hits, as upstream's first read transaction reads them. It takes any
 /// connection, so own mode can run it on its own.
-fn hits(connection: &Connection, input: &Input) -> rusqlite::Result<Result<Vec<Row>, Refusal>> {
+fn hits(
+    connection: &Connection,
+    input: &Input,
+    excluded: &str,
+) -> rusqlite::Result<Result<Vec<Row>, Refusal>> {
     let has_index = connection
         .prepare_cached(
             "SELECT 1 FROM sqlite_master WHERE name = 'orchestration_v2_message_search'",
@@ -417,7 +430,7 @@ fn hits(connection: &Connection, input: &Input) -> rusqlite::Result<Result<Vec<R
     let mut rows = match &fts {
         Some(fts) => statement.query(rusqlite::params![
             project_ids,
-            "[]",
+            excluded,
             substrings,
             short_spellings,
             hit_limit,
@@ -426,7 +439,7 @@ fn hits(connection: &Connection, input: &Input) -> rusqlite::Result<Result<Vec<R
         ])?,
         None => statement.query(rusqlite::params![
             project_ids,
-            "[]",
+            excluded,
             substrings,
             short_spellings,
             hit_limit,
@@ -675,7 +688,13 @@ fn picked_at(subject: &Subject, picked: &[u16], now: f64) -> f64 {
 
 /// `rankMessageMatches` with picks: word matches first; among them a pick,
 /// then the closer match, then hits and use, then the newer message.
-fn rank(best: Vec<Hit>, subjects: &HashMap<String, Subject>, query: &str, now: f64) -> Vec<Hit> {
+fn rank(
+    best: Vec<Hit>,
+    subjects: &HashMap<String, Subject>,
+    query: &str,
+    now: f64,
+    use_picks: bool,
+) -> Vec<Hit> {
     let picked = query::picked_query(&query::fold_search_query(query));
     let mut ranked: Vec<(Hit, f64, f64)> = best
         .into_iter()
@@ -683,7 +702,11 @@ fn rank(best: Vec<Hit>, subjects: &HashMap<String, Subject>, query: &str, now: f
             let subject = subjects.get(&hit.row.thread_id)?;
             let weight = 1.0 + (1.0 + hit.hits as f64).log2();
             let score = weight * usage_boost(subject, now);
-            let picked_at = picked_at(subject, &picked, now);
+            let picked_at = if use_picks {
+                picked_at(subject, &picked, now)
+            } else {
+                0.0
+            };
             Some((hit, picked_at, score))
         })
         .collect();

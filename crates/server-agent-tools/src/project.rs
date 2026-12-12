@@ -274,7 +274,7 @@ async fn registered_worktree(root: String, requested: String) -> Result<String, 
     })
 }
 
-fn check_model(
+pub(crate) fn check_model(
     model: &Value,
     provider: Option<&Value>,
     held: Option<&Value>,

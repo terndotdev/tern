@@ -20,7 +20,7 @@ use super::records::{self, Work};
 use super::thread::{self, Thread, Unreadable, iso, parse_millis};
 use crate::turns::selection::Transition;
 use tern_server_projection::shell::rows::{Filter, Location};
-use tern_server_projection::shell::schemas::{LIMIT_RECOVERY, PULL_REQUEST_LINK};
+use tern_server_projection::shell::schemas::{LIMIT_RECOVERY, MODEL_SELECTION, PULL_REQUEST_LINK};
 use tern_server_store::Snapshot;
 use tern_server_wire::schema::encode;
 
@@ -493,7 +493,23 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
     }
     // Archive and settle detach every session bound to the thread, and a runtime mode change
     // the ones that cannot switch in place.
-    if let Kind::ModelSelectionSet { plan, .. } = kind {
+    if let Kind::ModelSelectionSet {
+        plan,
+        expected_selection,
+        ..
+    } = kind
+    {
+        if let Some(expected) = expected_selection
+            && thread
+                .get("modelSelection")
+                .and_then(|current| encode(&MODEL_SELECTION, current))
+                .as_ref()
+                != Some(expected)
+        {
+            return Ok(Err(Refusal::Dispatch(
+                "The thread's model selection changed. Read it and retry.".to_owned(),
+            )));
+        }
         let Some(plan) = plan else {
             return Ok(Err(not_applied(
                 "a model selection the provider did not plan",
@@ -978,6 +994,7 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
     if let Kind::ModelSelectionSet {
         model_selection,
         plan: Some(selection),
+        ..
     } = kind
         && !selection.instance_changed
         && selection.release.is_empty()
