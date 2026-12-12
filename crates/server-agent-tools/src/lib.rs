@@ -17,6 +17,7 @@ mod thread_metadata;
 mod thread_settings;
 mod timeline;
 
+use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 
 use serde_json::{Value, json};
@@ -164,7 +165,14 @@ impl AgentTools<'_> {
             || self.caller.thread_id().is_some()
     }
 
-    pub async fn call(&self, params: &Value) -> Result<Value, (i32, String)> {
+    pub fn call<'a>(
+        &'a self,
+        params: &'a Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, (i32, String)>> + Send + 'a>> {
+        Box::pin(self.call_inner(params))
+    }
+
+    async fn call_inner(&self, params: &Value) -> Result<Value, (i32, String)> {
         let name = text(params, "name");
         if name == "tool_call" && self.exposure_mode == Some(Mode::Proxy) && self.available(name) {
             let input = &params["arguments"];
