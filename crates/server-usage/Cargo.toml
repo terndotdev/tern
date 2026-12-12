@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-usage"
-description = "tern-server's token usage: Claude's transcripts read into records and summed by day, hour, provider and model for server.getUsageSummary"
+description = "tern-server's token usage: Claude's and Codex's transcripts read into records and summed by day, hour, provider and model for server.getUsageSummary"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

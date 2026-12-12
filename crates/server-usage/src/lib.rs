@@ -1,5 +1,6 @@
 //! tern-server's token usage (`server.getUsageSummary`, upstream's `apps/server/src/usage`):
-//! Claude's transcripts read into records ([`claude`], [`transcript`]), the folders the provider instances name ([`sources`]), and the records
+//! Claude's and Codex's transcripts read into records ([`claude`], [`codex`],
+//! [`transcript`]), the folders the provider instances name ([`sources`]), and the records
 //! summed by day or hour, provider, model and folder ([`aggregate`], [`service`]).
 //!
 //! The parsing and summing touch no socket and no settings, so they are tested on fake
@@ -8,6 +9,7 @@
 
 pub mod aggregate;
 pub mod claude;
+pub mod codex;
 pub mod record;
 pub mod service;
 pub mod sources;

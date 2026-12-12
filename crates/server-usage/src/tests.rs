@@ -317,6 +317,91 @@ async fn skips_and_counts_a_broken_claude_line() {
     assert_eq!(answer.buckets[0].totals, totals([1, 0, 0, 1, 0]));
 }
 
+fn codex_meta(session: &str) -> Value {
+    json!({ "type": "session_meta", "timestamp": "2026-12-10T00:00:00Z", "payload": { "id": session } })
+}
+
+fn codex_turn(model: &str) -> Value {
+    json!({ "type": "turn_context", "timestamp": "2026-12-10T00:00:01Z", "payload": { "model": model } })
+}
+
+/// A Codex snapshot: the last request's input (cached part included), cached input, output and
+/// reasoning, and the running totals.
+fn codex_count(at: &str, last: [u64; 4], cumulative: [u64; 4]) -> Value {
+    let usage = |[input, cached, output, reasoning]: [u64; 4]| {
+        json!({
+            "input_tokens": input,
+            "cached_input_tokens": cached,
+            "output_tokens": output,
+            "reasoning_output_tokens": reasoning,
+            "total_tokens": input + output,
+        })
+    };
+    json!({
+        "type": "event_msg",
+        "timestamp": at,
+        "payload": {
+            "type": "token_count",
+            "info": { "last_token_usage": usage(last), "total_token_usage": usage(cumulative) },
+        },
+    })
+}
+
+#[tokio::test]
+async fn bills_codex_requests_once_and_counts_an_inconsistent_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    let sessions = root.path().join("sessions");
+    write_lines(
+        &sessions.join("2026/12/10/rollout-a.jsonl"),
+        &[
+            codex_meta("a"),
+            codex_turn("gpt-5.5"),
+            codex_count("2026-12-10T01:00:00Z", [100, 40, 10, 4], [100, 40, 10, 4]),
+            // The same snapshot again is not another request.
+            codex_count("2026-12-10T01:00:00Z", [100, 40, 10, 4], [100, 40, 10, 4]),
+            codex_count("2026-12-10T01:01:00Z", [50, 0, 5, 0], [150, 40, 15, 4]),
+            // Running totals that do not add up are skipped and counted.
+            codex_count("2026-12-10T01:02:00Z", [10, 0, 1, 0], [999, 40, 15, 4]),
+        ],
+    );
+    let usage = Usage::new("host".into());
+    let answer = summary(
+        &usage,
+        input("2026-12-10", "2026-12-10"),
+        folders(&[(Format::Codex, &sessions)]),
+    )
+    .await;
+    let gpt = bucket(&answer, "2026-12-10", "gpt-5.5");
+    // Input counts its cached part; tern shows the uncached part apart from it.
+    assert_eq!(gpt.totals, totals([110, 40, 0, 15, 4]));
+    assert_eq!((gpt.records, gpt.sessions), (2, 1));
+    assert_eq!(gpt.provider, "codex");
+    assert_eq!(answer.sources[0].malformed_records, 1);
+    assert_eq!(answer.sources[0].status, SOURCE_PARTIAL);
+}
+
+#[tokio::test]
+async fn counts_a_moved_codex_rollout_once() {
+    let root = tempfile::tempdir().unwrap();
+    let sessions = root.path().join("sessions");
+    let lines = [
+        codex_meta("a"),
+        codex_turn("gpt-5.5"),
+        codex_count("2026-12-10T01:00:00Z", [100, 0, 10, 0], [100, 0, 10, 0]),
+    ];
+    write_lines(&sessions.join("2026/12/10/rollout-a.jsonl"), &lines);
+    write_lines(&sessions.join("moved/rollout-a.jsonl"), &lines);
+    let usage = Usage::new("host".into());
+    let answer = summary(
+        &usage,
+        input("2026-12-10", "2026-12-10"),
+        folders(&[(Format::Codex, &sessions)]),
+    )
+    .await;
+    assert_eq!(answer.buckets[0].totals, totals([100, 0, 0, 10, 0]));
+    assert_eq!(answer.sources[0].distinct_sessions, 1);
+}
+
 #[tokio::test]
 async fn reads_a_grown_file_from_where_it_stopped_and_a_rewritten_one_again() {
     let root = tempfile::tempdir().unwrap();
@@ -623,6 +708,55 @@ fn reads_only_allowed_instances_and_asks_about_unanswered_ones() {
     assert_eq!(request.paths, ["/srv/claude/projects"]);
 }
 
+#[test]
+fn names_codex_home_as_codex_does() {
+    let home = PathBuf::from("/home/someone");
+    let environment = HashMap::from([
+        ("HOME".to_owned(), "/home/someone".to_owned()),
+        ("CODEX_HOME".to_owned(), "/srv/codex".to_owned()),
+    ]);
+    let instance = |id: &str, entry: Value| Instance {
+        id: id.into(),
+        entry,
+        enabled: true,
+    };
+    let resolved = sources::resolve(
+        &[
+            instance("codex", json!({ "driver": "codex" })),
+            instance(
+                "codex-home",
+                json!({ "driver": "codex", "usageAccess": "allowed", "config": { "homePath": "~/work-codex" } }),
+            ),
+            instance(
+                "codex-managed",
+                json!({ "driver": "codex", "usageAccess": "allowed", "config": { "setupMode": "managed" } }),
+            ),
+        ],
+        &sources::Host {
+            home: &home,
+            cwd: Path::new("/"),
+            environment: &environment,
+        },
+    );
+    assert_eq!(
+        resolved.folders,
+        [
+            Folder {
+                format: Format::Codex,
+                dir: home.join("work-codex/sessions"),
+            },
+            // Managed setup keeps its own home, whatever `CODEX_HOME` says.
+            Folder {
+                format: Format::Codex,
+                dir: home.join(".codex/sessions"),
+            },
+        ]
+    );
+    // A blank home outside managed setup is `CODEX_HOME`.
+    assert_eq!(resolved.access_requests[0].paths, ["/srv/codex/sessions"]);
+    assert_eq!(resolved.access_requests[0].provider, "codex");
+}
+
 /// Copies a folder of fake transcripts into `to`.
 fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -672,7 +806,7 @@ fn counted(summary: &UsageSummary) -> (Vec<Value>, Vec<Value>) {
     (buckets, sources)
 }
 
-/// tern sums the fake Claude transcripts in `tests/fixtures/transcripts` as an upstream server did when
+/// tern sums the fake transcripts in `tests/fixtures/transcripts` as an upstream server did when
 /// they were recorded (`crates/protocol/tests/fixtures/usage-summary.jsonl`), by day in Seoul and
 /// by hour in UTC.
 #[tokio::test]
@@ -680,7 +814,12 @@ async fn sums_as_the_recorded_upstream_answers() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/transcripts");
     let root = tempfile::tempdir().unwrap();
     copy_tree(&fixtures, root.path());
-    let resolved = || folders(&[(Format::Claude, &root.path().join("claude/projects"))]);
+    let resolved = || {
+        folders(&[
+            (Format::Claude, &root.path().join("claude/projects")),
+            (Format::Codex, &root.path().join("codex/sessions")),
+        ])
+    };
     let frames: Vec<Value> = include_str!("../../protocol/tests/fixtures/usage-summary.jsonl")
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
@@ -693,13 +832,7 @@ async fn sums_as_the_recorded_upstream_answers() {
         let exit = &pair[1]["exit"];
         match usage.summary(request, resolved()).await {
             Ok(ours) => {
-                let mut theirs: UsageSummary =
-                    serde_json::from_value(exit["value"].clone()).unwrap();
-                // Codex's rollouts are not read yet.
-                theirs.buckets.retain(|bucket| bucket.provider == "claude");
-                theirs
-                    .sources
-                    .retain(|source| source.fingerprint.provider == "claude");
+                let theirs: UsageSummary = serde_json::from_value(exit["value"].clone()).unwrap();
                 assert_eq!(counted(&ours), counted(&theirs));
             }
             Err(error) => assert_eq!(

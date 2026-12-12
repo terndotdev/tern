@@ -211,6 +211,7 @@ fn scan(
         .map(|folder| scan_folder(cache, folder, &span, &mut aggregator))
         .collect();
 
+    let shared = shared_sessions(&scanned);
     let mut sources = Vec::new();
     for Scanned {
         folder,
@@ -231,7 +232,31 @@ fn scan(
                 continue;
             }
             scanned_files += 1;
-            for record in file.records {
+            let mut occurrences: HashMap<String, u64> = HashMap::new();
+            for mut record in file.records {
+                // A moved rollout leaves a copy of its session in each place: count the copy
+                // once, but keep equal events that repeat within one file.
+                if folder.format.shares_sessions_across_files()
+                    && shared.contains(&record.session_id)
+                {
+                    let key = serde_json::json!([
+                        record.provider,
+                        record.session_id,
+                        record.timestamp_ms,
+                        record.model,
+                        [
+                            record.totals.uncached_input_tokens,
+                            record.totals.cached_input_tokens,
+                            record.totals.cache_creation_tokens,
+                            record.totals.output_tokens,
+                            record.totals.reasoning_tokens
+                        ]
+                    ])
+                    .to_string();
+                    let occurrence = occurrences.entry(key.clone()).or_default();
+                    *occurrence += 1;
+                    record.dedupe_key = Some(format!("{key}:{occurrence}"));
+                }
                 let session_id = record.session_id.clone();
                 if aggregator.add(record, &source_path) && !session_id.is_empty() {
                     sessions.insert(session_id);
@@ -402,6 +427,34 @@ fn dedupe_within_file(records: Vec<Record>) -> Vec<Record> {
         kept.push(record);
     }
     kept
+}
+
+/// `sharedSessions`: sessions of providers that move files whose records are in more than one
+/// file.
+fn shared_sessions(scanned: &[Scanned]) -> HashSet<String> {
+    let mut first_file: HashMap<&str, usize> = HashMap::new();
+    let mut shared = HashSet::new();
+    let files = scanned
+        .iter()
+        .filter(|scanned| scanned.folder.format.shares_sessions_across_files())
+        .flat_map(|scanned| scanned.files.iter().flatten());
+    for (index, file) in files.enumerate() {
+        for record in &file.records {
+            if record.session_id.is_empty() {
+                continue;
+            }
+            match first_file.get(record.session_id.as_str()) {
+                None => {
+                    first_file.insert(&record.session_id, index);
+                }
+                Some(first) if *first != index => {
+                    shared.insert(record.session_id.clone());
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    shared
 }
 
 struct SourceCounts {

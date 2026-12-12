@@ -103,6 +103,22 @@ fn folder(entry: &Value, host: &Host<'_>) -> Option<(Format, PathBuf)> {
                 resolve_path(&home, host.cwd).join("projects"),
             ))
         }
+        // `codexUsageReader`: the shared home of `resolveCodexHomeLayout`, where `CODEX_HOME`
+        // stands in for a blank home outside managed setup.
+        "codex" => {
+            let managed = config["setupMode"] == "managed";
+            let home = match (home_path.is_empty(), variable("CODEX_HOME")) {
+                (true, Some(environment_home)) if !managed => {
+                    expand_home_path(&environment_home, host.home)
+                }
+                (true, _) => host.home.join(".codex").display().to_string(),
+                (false, _) => expand_home_path(home_path, host.home),
+            };
+            Some((
+                Format::Codex,
+                resolve_path(&home, host.cwd).join("sessions"),
+            ))
+        }
         _ => None,
     }
 }
