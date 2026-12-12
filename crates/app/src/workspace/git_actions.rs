@@ -2,7 +2,7 @@
 //! a row of the thread panel's Git section, as upstream's Git actions
 //! control does.
 
-use tern_git::git_actions::{self, Outcome, Progress, Request, Summary};
+use tern_git::git_actions::{self, Outcome, Progress, Reason, Request, Summary};
 use tern_git_view::git_actions::{
     RunAction, action_icon, action_label, commit_dialog, menu_label, progress_label,
     push_to_default_dialog, reason_text,
@@ -120,6 +120,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A click from a row or a menu drawn before a read began starts
+        // nothing from the status it showed: it says why and waits for the
+        // answer.
+        if let Some((_, _, cwd)) = self.git_target()
+            && let Some(reason) = self.git_status_unsettled(&cwd)
+        {
+            self.unsettled_git_click(reason, cx);
+            return;
+        }
         let (Some(status), Some(target)) = (self.git_status(), self.git_target()) else {
             return;
         };
@@ -144,6 +153,17 @@ impl Workspace {
         } else if let Some(branch) = default_branch {
             push_to_default_dialog(run, label, branch, window, cx);
         }
+    }
+
+    /// A click on an action while the status shown may be out of date: one
+    /// still read says so, and one whose read failed is read again.
+    fn unsettled_git_click(&mut self, reason: Reason, cx: &mut Context<Self>) {
+        if reason == Reason::ReadFailed {
+            self.refresh_git();
+        } else {
+            self.notice = Some(reason_text(reason, cx).into());
+        }
+        cx.notify();
     }
 
     /// Recheck HEAD before acting on a menu or a confirmation that may
@@ -258,10 +278,12 @@ impl Workspace {
             return Some(line.into_any_element());
         }
         let busy = self.thread_git.running.is_some();
-        let quick = git_actions::quick_action(Some(status), busy);
+        // While the status is read again, the row keeps what it showed but
+        // starts nothing until the answer.
+        let unsettled = self.git_status_unsettled(&folder);
+        let (quick, items) = git_actions::offers(status, busy, unsettled);
         let label = action_label(quick.label, cx);
         let reason = quick.reason.map(|reason| reason_text(reason, cx));
-        let items = git_actions::menu(Some(status), busy);
         // Stashing runs the local git, so it shows only for a server on this
         // Mac.
         let stashes = self
@@ -316,6 +338,9 @@ impl Workspace {
             })
             .on_click(cx.listener(move |this, _, window, cx| match quick.action {
                 Some(action) => this.start_git_action(action, label, window, cx),
+                None if quick.reason == Some(Reason::ReadFailed) => {
+                    this.unsettled_git_click(Reason::ReadFailed, cx)
+                }
                 // Nothing to run says why, as upstream's hint does.
                 None => {
                     this.notice = reason.map(SharedString::from);
