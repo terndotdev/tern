@@ -8112,6 +8112,7 @@ dependencies = [
 name = "tern"
 version = "0.0.0"
 dependencies = [
+ "embed-resource",
  "gpui-kit",
  "image",
  "jiff",
