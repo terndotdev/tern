@@ -74,6 +74,18 @@ impl PanelFlags {
     fn transient(self) -> bool {
         self.open && self.available && !self.pinned
     }
+
+    /// The flags once the pin turns `pinned`. Pinning keeps the card open,
+    /// beside the conversation where there is room. Unpinning closes it at
+    /// once: left open, it would show again as a popover under the button
+    /// that waits for the pointer to move before it closes.
+    fn pin(self, pinned: bool) -> Self {
+        Self {
+            open: pinned,
+            pinned,
+            ..self
+        }
+    }
 }
 
 pub(super) struct PanelHover {
@@ -186,8 +198,8 @@ impl Workspace {
 
     fn set_thread_panel_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
         self.thread_panel_hover.cancel();
+        self.thread_panel_open = self.thread_panel_flags(cx).pin(pinned).open;
         prefs::set_thread_panel_pinned(pinned, cx);
-        self.thread_panel_open = true;
         cx.notify();
     }
 
