@@ -8,13 +8,13 @@
 //! cargo test -p tern-server --test terminals -- --ignored
 //! ```
 
-mod harness;
+mod common;
 #[path = "terminals/scenario.rs"]
 mod scenario;
 #[path = "terminals/support.rs"]
 mod support;
 
-use harness::*;
+use common::*;
 use support::{pinned_home, prepare_workspace};
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,24 +1,13 @@
-//! Own mode's document text extraction (`tern_server_assets::document`) against upstream's
-//! `documentTextWorker.ts` across all nine supported document extensions (`docx`, `xlsx`, `pptx`,
-//! `odt`, `ods`, `odp`, `rtf`, `epub`, `ipynb`).
+//! Own mode's document text extraction (`tern_server_assets::document`) across all nine
+//! supported document extensions (`docx`, `xlsx`, `pptx`, `odt`, `ods`, `odp`, `rtf`, `epub`,
+//! `ipynb`).
 //!
-//! `differential` generates documents of every extension, runs upstream's worker
-//! (`apps/server/src/bin.ts __document-text`) and own mode's `DocumentText::ensure` on each, and
-//! compares their extracted text byte for byte:
-//!
-//! ```sh
-//! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> \
-//! TERN_HARNESS_DIR=<scratch dir> [TERN_RECORD=1] \
-//!   cargo test -p tern-server --test own_documents -- --ignored differential --nocapture
-//! ```
-//!
-//! `TERN_RECORD=1` records upstream's extracted text into `fixtures/own-documents.json`;
-//! `own_mode_matches_the_recorded_upstream` runs in every test run without upstream or Node and
-//! compares own mode's output against that recording.
+//! `own_mode_matches_the_recorded_upstream` extracts the text of generated documents of every
+//! extension and compares it byte for byte with `fixtures/own-documents.json`, the text
+//! upstream's `documentTextWorker.ts` extracted from the same documents when it was recorded.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use tern_server_assets::document::DocumentText;
@@ -604,34 +593,6 @@ fn build_cases() -> Vec<Case> {
     cases
 }
 
-fn run_upstream_worker(
-    node: &Path,
-    checkout: &Path,
-    path: &Path,
-    extension: &str,
-) -> Option<String> {
-    let bin = checkout.join("apps/server/src/bin.ts");
-    let output = Command::new(node)
-        .current_dir(checkout)
-        .arg(&bin)
-        .arg("__document-text")
-        .arg(path)
-        .arg(extension)
-        .output()
-        .expect("node runs upstream document worker");
-    if output.status.success() {
-        Some(String::from_utf8(output.stdout).expect("upstream worker writes UTF-8"))
-    } else if output.status.code() == Some(2) {
-        None
-    } else {
-        panic!(
-            "upstream worker exited unexpectedly ({:?}): {}",
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-}
-
 async fn run_own(dir: &Path, cases: &[Case]) -> Vec<Recorded> {
     let docs = DocumentText::new();
     let mut results = Vec::with_capacity(cases.len());
@@ -649,61 +610,6 @@ async fn run_own(dir: &Path, cases: &[Case]) -> Vec<Recorded> {
         });
     }
     results
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
-async fn differential() {
-    let checkout = PathBuf::from(std::env::var("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
-    let node = PathBuf::from(std::env::var("TERN_NODE").expect("TERN_NODE"));
-    let scratch = std::env::var_os("TERN_HARNESS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| tempfile::tempdir().unwrap().keep());
-    let upstream_dir = scratch.join("upstream");
-    let own_dir = scratch.join("own");
-    std::fs::create_dir_all(&upstream_dir).unwrap();
-    std::fs::create_dir_all(&own_dir).unwrap();
-
-    let cases = build_cases();
-    let mut upstream_results = Vec::with_capacity(cases.len());
-    for case in &cases {
-        let path = upstream_dir.join(format!("{}{}", case.name, case.extension));
-        std::fs::write(&path, &case.bytes).unwrap();
-        let text = run_upstream_worker(&node, &checkout, &path, case.extension);
-        upstream_results.push(Recorded {
-            name: case.name.to_owned(),
-            extension: case.extension.to_owned(),
-            text,
-        });
-    }
-    let own_results = run_own(&own_dir, &cases).await;
-
-    let mut differences = Vec::new();
-    for (upstream, own) in upstream_results.iter().zip(&own_results) {
-        if upstream != own {
-            differences.push(format!(
-                "{} ({}):\n  upstream: {:?}\n  own mode: {:?}",
-                upstream.name, upstream.extension, upstream.text, own.text
-            ));
-        }
-    }
-    for difference in &differences {
-        eprintln!("{difference}");
-    }
-    if std::env::var_os("TERN_RECORD").is_some() {
-        std::fs::write(
-            FIXTURE,
-            serde_json::to_string_pretty(&upstream_results).unwrap() + "\n",
-        )
-        .unwrap();
-        eprintln!("recorded {FIXTURE}");
-    }
-    assert!(
-        differences.is_empty(),
-        "{} differences across {} documents",
-        differences.len(),
-        cases.len()
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

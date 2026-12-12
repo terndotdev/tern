@@ -9,7 +9,7 @@
 //! cargo test -p tern-server --test claude_pipe -- --ignored
 //! ```
 
-mod harness;
+mod common;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -22,7 +22,7 @@ use tern_server_claude::pipe::{
     QueryStart,
 };
 
-use harness::*;
+use common::*;
 
 const FAKE_CLAUDE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

@@ -10,9 +10,9 @@
 //! cargo test -p tern-server --test codex_app_server -- --ignored
 //! ```
 
+mod common;
 #[path = "codex_app_server/controls.rs"]
 mod controls;
-mod harness;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use harness::*;
+use common::*;
 
 const INSTANCE: &str = "replay-codex";
 const THREAD: &str = "t-codex";

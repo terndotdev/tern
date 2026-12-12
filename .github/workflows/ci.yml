@@ -38,7 +38,6 @@ jobs:
       client: ${{ steps.jobs.outputs.client }}
       macos: ${{ steps.jobs.outputs.macos }}
       bridge: ${{ steps.jobs.outputs.bridge }}
-      harnesses: ${{ steps.jobs.outputs.harnesses }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,8 +46,7 @@ jobs:
         run: ./scripts/ci-changes.py --event | tee -a "$GITHUB_OUTPUT"
 
   # Formatting, colors from the theme only (docs/ui.md), crate layers
-  # (docs/crates.md), harness group coverage (docs/ci.md) and the scripts' own
-  # tests. Nothing compiles.
+  # (docs/crates.md) and the scripts' own tests. Nothing compiles.
   lint:
     needs: changes
     if: needs.changes.outputs.lint == 'true'
@@ -58,11 +56,12 @@ jobs:
       - run: cargo fmt --all --check
       - run: ./scripts/check-colors.sh
       - run: ./scripts/check-layers.py
-      - run: ./scripts/harness-groups.py --check
       - run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
   # tern-server and its areas on Linux: clippy with -D warnings and every
-  # test. No GPUI, so no system libraries.
+  # test, then tern-server's tests that need Node, with the Claude adapter's
+  # packages, which own mode runs from source. No GPUI, so no system
+  # libraries.
   server:
     needs: changes
     if: needs.changes.outputs.server == 'true'
@@ -80,6 +79,12 @@ jobs:
       - run: cargo clippy -p 'tern-server*' --all-targets --locked -- -D warnings
       - run: cargo nextest run -p 'tern-server*' --locked --no-fail-fast
       - run: cargo test -p 'tern-server*' --doc --locked
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+      - run: npm ci --omit=optional --ignore-scripts --no-audit --no-fund
+        working-directory: bridge
+      - run: cargo nextest run -p tern-server --locked --no-fail-fast --run-ignored only
 
   # The client's crates on Linux, in two jobs that run side by side: clippy
   # with -D warnings, and every test, with the system libraries GPUI's Linux
@@ -164,83 +169,10 @@ jobs:
       - if: ${{ !cancelled() }}
         run: node bridge/scripts/check-pack.mjs "$RUNNER_TEMP/bridge"
 
-  # The differential harnesses, which compare own mode with upstream, grouped by
-  # domain across Linux runners (scripts/harness-groups.py). Each runner builds
-  # only the test targets of its group, in the background while it restores
-  # upstream. Own mode runs the Claude adapter from source, on its packages
-  # installed in bridge/.
-  harnesses:
-    needs: changes
-    if: needs.changes.outputs.harnesses == 'true'
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        group:
-          - turns & sessions
-          - steering & commands
-          - requests & limits
-          - threads & forks
-          - thread & shell reads
-          - agents & mcp
-          - restart recovery
-          - background & schedules
-          - git & checkpoints
-          - workspace & assets
-    env:
-      TERN_UPSTREAM_DIR: ${{ github.workspace }}/upstream
-      TERN_HARNESS_GROUP: ${{ matrix.group }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: harnesses
-          save-if: ${{ matrix.group == 'turns & sessions' && github.ref == 'refs/heads/main' }}
-      # The run below waits for this build, through cargo's lock, and shows
-      # what failed in it.
-      - run: nohup ./scripts/run-harnesses.sh --build-only > "$RUNNER_TEMP/harness-build.log" 2>&1 &
-        env:
-          TERN_HARNESS_ROOT: ${{ runner.temp }}/harness-build
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 26.13.1
-      - id: upstream
-        uses: actions/cache/restore@v6
-        with:
-          path: upstream
-          key: upstream-${{ runner.os }}-${{ hashFiles('UPSTREAM_REF') }}
-      # The harnesses run upstream with Node alone; pnpm only installs it.
-      - if: steps.upstream.outputs.cache-hit != 'true'
-        uses: pnpm/action-setup@v6
-        with:
-          version: 12.14.0
-      - if: steps.upstream.outputs.cache-hit != 'true'
-        run: |
-          ./scripts/fetch-upstream.sh
-          cd upstream
-          pnpm install --frozen-lockfile
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
-      # One group saves upstream on main, which the others and later runs
-      # restore.
-      - if: >-
-          steps.upstream.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-          && matrix.group == 'turns & sessions'
-        uses: actions/cache/save@v6
-        with:
-          path: upstream
-          key: ${{ steps.upstream.outputs.cache-primary-key }}
-      - run: npm ci --omit=optional --ignore-scripts --no-audit --no-fund
-        working-directory: bridge
-      - run: ./scripts/run-harnesses.sh
-        env:
-          TERN_HARNESS_ROOT: ${{ runner.temp }}/harness
-
   # The one required status: every job the change needs passed, and the
   # ones it does not need were skipped.
   check:
-    needs: [changes, lint, server, client-clippy, client-test, macos, bridge, harnesses]
+    needs: [changes, lint, server, client-clippy, client-test, macos, bridge]
     if: always()
     runs-on: ubuntu-latest
     steps:

@@ -1,6 +1,6 @@
 //! An own-mode turn whose fake adapter ends it without an error payload.
 
-mod harness;
+mod common;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use tern_server_provider::event::SessionEvent;
 use tern_server_wire::Answer as RpcAnswer;
 use tokio::sync::mpsc;
 
-use harness::{Socket, Streamed, call, collect, open, replay, start_own, start_stream};
+use common::{Socket, Streamed, call, collect, open, replay, start_own, start_stream};
 
 const DISPATCH: &str = "orchestration.dispatchCommand";
 const SUBSCRIBE: &str = "orchestration.subscribeThread";

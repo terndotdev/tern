@@ -1,14 +1,13 @@
-//! What the own-mode differential tests share: a scratch upstream server,
-//! own mode on a copy of its database, a socket to either, and table dumps
-//! to compare (`docs/server-orchestration.md`, "Phase 2").
+//! What tern-server's tests share: own mode on a scratch folder and a socket to it, streams,
+//! table dumps and answers compared with what upstream recorded in `fixtures/`, scratch folders
+//! and Node for the tests that need it, and a provider that runs in the test process
+//! (`fake_provider`).
 
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::net::TcpStream as StdTcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -29,13 +28,13 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 /// The workspace root as fixtures name it.
 pub const ROOT: &str = "/W";
-/// Tables upstream writes on its own while it runs, which no command here
+/// Tables a server writes on its own while it runs, which no command here
 /// touches: sessions and pairing links for its clients.
 pub const RUNTIME_TABLES: &[&str] = &["auth_sessions", "auth_pairing_links"];
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// Git in a scratch repository, bounded so a stalled process fails the harness instead of
+/// Git in a scratch repository, bounded so a stalled process fails the test instead of
 /// hanging it.
 pub fn git(dir: &Path, args: &[&str]) {
     let mut child = Command::new("git")
@@ -69,8 +68,8 @@ pub fn git(dir: &Path, args: &[&str]) {
 }
 
 /// The login shell a scratch server's terminals and `PATH` probe run: the Mac's zsh, or bash
-/// where there is none, as on CI's Linux runners, where a missing shell leaves a terminal to
-/// upstream's fallback and its first output to timing.
+/// where there is none, as on CI's Linux runners, where a missing shell would leave a terminal's
+/// first output to timing.
 pub fn login_shell() -> &'static str {
     if Path::new("/bin/zsh").exists() {
         "/bin/zsh"
@@ -166,35 +165,6 @@ async fn answer(
     }
 }
 
-/// Copies a scratch upstream's database into `state_dir` as own mode's `statev2.sqlite`, in one
-/// consistent read (`VACUUM INTO`), and checks it is at tern's baseline.
-pub fn copy_database(source: &Path, state_dir: &Path) {
-    std::fs::create_dir_all(state_dir).unwrap();
-    let destination = state_dir.join(own::db::FILE_NAME);
-    assert!(!destination.exists(), "{} exists", destination.display());
-    let connection = Connection::open_with_flags(
-        source,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .unwrap();
-    connection
-        .set_db_config(
-            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-            true,
-        )
-        .unwrap();
-    connection
-        .execute("VACUUM INTO ?1", [destination.to_string_lossy()])
-        .unwrap();
-    drop(connection);
-    let copy = Connection::open(&destination).unwrap();
-    assert_eq!(
-        tern_server::store::baseline::check(&copy).unwrap(),
-        Ok(()),
-        "the scratch upstream's database is at tern's baseline"
-    );
-}
-
 pub async fn start_own(base_dir: &Path) -> (Arc<Own>, String) {
     start_own_with(base_dir, Tools::system()).await
 }
@@ -209,34 +179,14 @@ pub fn scratch_tools(home: &Path) -> Tools {
     tools
 }
 
-pub fn fake_github_client(
-    home: &Path,
-    tls: &Path,
-    path: &str,
-    proxy_port: u16,
-) -> tern_server::own::source_control::github::Client {
-    use hyper_util::client::proxy::matcher::Matcher;
-    use tern_server::own::source_control::github::{Client, Credentials, Http, load_roots};
-
-    let credentials = Credentials::new(
-        [("PATH".into(), path.into()), ("HOME".into(), home.into())],
-        Some(home.to_path_buf()),
-    );
-    let proxy = Matcher::builder()
-        .https(format!("http://127.0.0.1:{proxy_port}"))
-        .build();
-    let roots = load_roots(Some(&tls.join("ca.pem"))).unwrap();
-    Client::new(Http::new(roots, proxy), credentials)
-}
-
-/// Own mode whose repository identities are looked up with `tools`, such as Git with the scratch
-/// upstream's home.
+/// Own mode whose repository identities are looked up with `tools`, such as Git with a scratch
+/// home.
 pub async fn start_own_with(base_dir: &Path, tools: Tools) -> (Arc<Own>, String) {
     let own = Own::open_with(base_dir, base_dir, tools).unwrap();
     own.set_server_program(env!("CARGO_BIN_EXE_tern-server").into());
     let token = own
         .access
-        .issue_cli_session("harness", jiff::Timestamp::now().as_millisecond())
+        .issue_cli_session("tests", jiff::Timestamp::now().as_millisecond())
         .unwrap()
         .token;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -331,8 +281,8 @@ pub fn dump(db: &Path, root: &Path, only: Option<&[&str]>) -> BTreeMap<String, V
     dumped
 }
 
-/// Compare the upstream run shape. Own mode's additional failure field is tested in
-/// `own_turn_failure`; the matching error turn items are still compared in both servers.
+/// Compare the run shape upstream recorded. Own mode's additional failure field is tested in
+/// `own_turn_failure`; the matching error turn items are still compared.
 fn omit_run_failure_extension(table: &str, row: &mut serde_json::Map<String, Value>) {
     if table != "orchestration_v2_projection_runs"
         && !(table == "orchestration_events" && row["event_type"] == "run.updated")
@@ -415,58 +365,6 @@ pub fn order_delivered_handoffs(events: &mut [serde_json::Map<String, Value>]) {
     }
 }
 
-/// The event log's rows (`orchestration_events` of a [`dump`]) with each session status's
-/// sequence and stream version taken out, and the other events numbered as if those were not
-/// there.
-///
-/// A session's status (`provider-session.updated`) is written by its pump as it arrives, while
-/// the runs write the events around it on their own tasks, in upstream as in own mode, so where
-/// it lands among them depends on timing; a Claude session reports itself ready while its first
-/// turn's provider thread is written. A subagent's event that stores its prompt by reference
-/// (`promptSequence`) names the event that holds it, which is renumbered the same way.
-pub fn session_status_apart(rows: Vec<String>) -> Vec<String> {
-    let mut events: Vec<Value> = rows
-        .iter()
-        .map(|row| serde_json::from_str(row).unwrap())
-        .collect();
-    events.sort_by_key(|event| event["sequence"].as_i64());
-    let mut sequence = 0;
-    let mut versions: BTreeMap<String, i64> = BTreeMap::new();
-    let mut renumbered: BTreeMap<i64, i64> = BTreeMap::new();
-    for event in &mut events {
-        if event["event_type"] == "provider-session.updated" {
-            event["sequence"] = Value::Null;
-            event["stream_version"] = Value::Null;
-            continue;
-        }
-        sequence += 1;
-        if let Some(raw) = event["sequence"].as_i64() {
-            renumbered.insert(raw, sequence);
-        }
-        event["sequence"] = json!(sequence);
-        let version = versions
-            .entry(event["stream_id"].as_str().unwrap_or_default().to_owned())
-            .or_default();
-        *version += 1;
-        event["stream_version"] = json!(*version);
-    }
-    for event in &mut events {
-        if let Some(payload) = renumbered_prompt(&event["payload_json"], &renumbered) {
-            event["payload_json"] = json!(payload);
-        }
-    }
-    events.iter().map(Value::to_string).collect()
-}
-
-/// An event's payload (`payload_json`) with the event its `promptSequence` names renumbered by
-/// `renumbered`, or `None` when it names none.
-pub fn renumbered_prompt(payload: &Value, renumbered: &BTreeMap<i64, i64>) -> Option<String> {
-    let mut payload: Value = serde_json::from_str(payload.as_str()?).ok()?;
-    let raw = payload.get("promptSequence")?.as_i64()?;
-    payload["promptSequence"] = json!(renumbered.get(&raw).copied());
-    Some(payload.to_string())
-}
-
 /// Every row in one dump and not the other, by table.
 pub fn table_differences(
     upstream: &BTreeMap<String, Vec<String>>,
@@ -513,153 +411,12 @@ pub fn reply_differences(upstream: &[Value], own: &[Value]) -> Vec<String> {
         .collect()
 }
 
-pub fn settings_text(base_dir: &Path) -> Option<String> {
-    std::fs::read_to_string(base_dir.join("userdata/settings.json")).ok()
-}
-
-/// Keys upstream's settings normalization writes whenever it saves the
-/// file, which own mode leaves to PR 15.
-pub const NORMALIZED_SETTINGS: &[&str] = &["projectSettingsFolded", "idleCompaction"];
-
-/// The settings without what upstream's normalization adds, a missing file
-/// reading as `{}`.
-pub fn comparable_settings(text: Option<&str>) -> Value {
-    let mut settings: Value = text
-        .and_then(|text| serde_json::from_str(text).ok())
-        .unwrap_or_else(|| json!({}));
-    if let Some(settings) = settings.as_object_mut() {
-        for key in NORMALIZED_SETTINGS {
-            settings.remove(*key);
-        }
-    }
-    settings
-}
-
-/// A scratch upstream server, stopped when dropped.
-pub struct Upstream {
-    child: Child,
-    pub port: u16,
-    pub token: String,
-    pub base_dir: PathBuf,
-}
-
-impl Upstream {
-    pub fn pid(&self) -> u32 {
-        self.child.id()
-    }
-}
-
-/// A process's resident memory in KB, from `ps`.
-pub fn rss_kb(pid: u32) -> u64 {
-    let output = Command::new("ps")
-        .args(["-o", "rss=", "-p", &pid.to_string()])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .parse()
-        .unwrap_or(0)
-}
-
-impl Drop for Upstream {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 pub fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port()
-}
-
-pub fn answers_http(port: u16) -> bool {
-    let Ok(mut stream) = StdTcpStream::connect(("127.0.0.1", port)) else {
-        return false;
-    };
-    let _ =
-        stream.write_all(b"GET /.well-known/t3/environment HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
-    let mut head = [0; 12];
-    stream.read_exact(&mut head).is_ok() && head.ends_with(b"200")
-}
-
-pub fn start_upstream(checkout: &Path, node: &Path, scratch: &Path) -> Upstream {
-    start_upstream_with(checkout, node, scratch, &[])
-}
-
-/// [`start_upstream`] with `env` set on top, such as a `PATH` with fake source control CLIs.
-pub fn start_upstream_with(
-    checkout: &Path,
-    node: &Path,
-    scratch: &Path,
-    env: &[(&str, String)],
-) -> Upstream {
-    let home = scratch.join("upstream-home");
-    let base_dir = scratch.join("upstream");
-    std::fs::create_dir_all(&home).unwrap();
-    // `TERN_UPSTREAM_PORT` keeps it on a port the caller chose.
-    let port = std::env::var("TERN_UPSTREAM_PORT")
-        .ok()
-        .and_then(|port| port.parse().ok())
-        .unwrap_or_else(free_port);
-    let log = std::fs::File::create(scratch.join("upstream.log")).unwrap();
-    let node_command = |args: &[&str]| {
-        let mut command = Command::new(node);
-        command
-            .current_dir(checkout)
-            .env("HOME", &home)
-            .env_remove("T3CODE_HOME")
-            // No source control CLI login reaches the scratch server.
-            .env_remove("GH_TOKEN")
-            .env_remove("GITHUB_TOKEN")
-            .env_remove("GH_ENTERPRISE_TOKEN")
-            .env_remove("GITLAB_TOKEN")
-            .env_remove("XDG_CONFIG_HOME")
-            .envs(env.iter().map(|(name, value)| (name, value)))
-            .arg("apps/server/src/bin.ts")
-            .args(args)
-            .arg("--base-dir")
-            .arg(&base_dir);
-        command
-    };
-    let child = node_command(&["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
-        .stdout(log.try_clone().unwrap())
-        .stderr(log)
-        .spawn()
-        .unwrap();
-    eprintln!("upstream server: pid {}, port {port}", child.id());
-    let mut upstream = Upstream {
-        child,
-        port,
-        token: String::new(),
-        base_dir: base_dir.clone(),
-    };
-    for _ in 0..120 {
-        if answers_http(port) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    assert!(
-        answers_http(port),
-        "upstream did not start; see upstream.log"
-    );
-    // Upstream folds and writes its settings once it has started.
-    for _ in 0..40 {
-        if settings_text(&upstream.base_dir).is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    let output = node_command(&["auth", "session", "issue", "--token-only"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "a token is issued");
-    upstream.token = String::from_utf8(output.stdout).unwrap().trim().to_owned();
-    upstream
 }
 
 /// The Claude adapter run from source with `node`, as own mode runs it in development. Fails
@@ -689,25 +446,6 @@ pub fn node() -> PathBuf {
         .map(|dir| dir.join("node"))
         .find(|node| node.is_file())
         .expect("Node is on PATH, or TERN_NODE names it")
-}
-
-pub fn scratch_dir() -> PathBuf {
-    let dir = PathBuf::from(
-        std::env::var("TERN_HARNESS_DIR").expect("TERN_HARNESS_DIR names a scratch folder"),
-    );
-    let live = std::env::home_dir().unwrap().join(".t3");
-    assert!(
-        !dir.starts_with(&live),
-        "the harness never runs in {}",
-        live.display()
-    );
-    std::fs::create_dir_all(&dir).unwrap();
-    let dir = std::fs::canonicalize(&dir).unwrap();
-    assert!(
-        std::fs::read_dir(&dir).unwrap().next().is_none(),
-        "TERN_HARNESS_DIR must be empty"
-    );
-    dir
 }
 
 /// What a stream sent: its items in order, and its exit once it ended.
@@ -771,100 +509,6 @@ pub async fn collect(
     }
 }
 
-/// A thread's `orchestration.subscribeThread` stream, read in the background.
-pub struct ThreadWatch {
-    thread: String,
-    stop: Arc<std::sync::atomic::AtomicBool>,
-    seen: Arc<std::sync::atomic::AtomicI64>,
-    task: tokio::task::JoinHandle<Streamed>,
-}
-
-/// Subscribes to a thread and reads its stream until [`ThreadWatch::finish`]. It returns once
-/// the opening snapshot arrived, so the snapshot holds what was written before and the stream's
-/// events what is written after, however long the server takes to answer.
-pub async fn watch_thread(address: &str, thread: &str) -> ThreadWatch {
-    use std::sync::atomic::Ordering;
-    let mut socket = open(address).await;
-    let payload = json!({
-        "threadId": thread,
-        "requestCompletionMarker": true,
-        "acceptBoundedSnapshot": false,
-    });
-    start_stream(&mut socket, 1, "orchestration.subscribeThread", &payload).await;
-    let mut streamed = Streamed::default();
-    collect(
-        &mut socket,
-        1,
-        &mut streamed,
-        |items| items.iter().any(|item| item["kind"] == "synchronized"),
-        Duration::from_secs(60),
-    )
-    .await;
-    assert!(
-        streamed
-            .items
-            .iter()
-            .any(|item| item["kind"] == "synchronized"),
-        "{thread}'s stream opened"
-    );
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let seen = Arc::new(std::sync::atomic::AtomicI64::new(0));
-    let (stopped, last) = (stop.clone(), seen.clone());
-    let task = tokio::spawn(async move {
-        while !stopped.load(Ordering::Relaxed) && streamed.exit.is_none() {
-            collect(
-                &mut socket,
-                1,
-                &mut streamed,
-                |_| false,
-                Duration::from_millis(50),
-            )
-            .await;
-            let newest = streamed
-                .items
-                .iter()
-                .filter_map(|item| item["sequence"].as_i64())
-                .max()
-                .unwrap_or(0);
-            last.store(newest, Ordering::Relaxed);
-        }
-        streamed
-    });
-    ThreadWatch {
-        thread: thread.to_owned(),
-        stop,
-        seen,
-        task,
-    }
-}
-
-impl ThreadWatch {
-    /// Stops reading once the stream carried the thread's last event in `db`, and returns what
-    /// it read.
-    pub async fn finish(self, db: &Path) -> Streamed {
-        use std::sync::atomic::Ordering;
-        let newest: i64 = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap()
-            .query_row(
-                "SELECT COALESCE(MAX(sequence), 0) FROM orchestration_events WHERE stream_id = ?1",
-                [&self.thread],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let started = std::time::Instant::now();
-        while self.seen.load(Ordering::Relaxed) < newest && !self.task.is_finished() {
-            assert!(
-                started.elapsed() < Duration::from_secs(60),
-                "{}'s stream never carried event {newest}",
-                self.thread
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        self.stop.store(true, Ordering::Relaxed);
-        self.task.await.unwrap()
-    }
-}
-
 /// A plain HTTP GET: its status and body.
 pub async fn http_get(port: u16, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -911,69 +555,6 @@ pub async fn http_get(port: u16, path: &str, headers: &[(&str, &str)]) -> (u16, 
 }
 
 // ---- Recording ----
-
-/// Every table's rows, the workspace root taken out, so a replay can load them.
-pub fn raw_rows(db: &Path, root: &Path, skipped: &[&str]) -> BTreeMap<String, Vec<Value>> {
-    let connection =
-        Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let tables: Vec<String> = connection
-        .prepare(
-            // `sqlite_sequence` too: new events continue the recorded sequences, rows of threads
-            // left out or not.
-            "SELECT name FROM sqlite_schema WHERE type = 'table' \
-             AND (name NOT LIKE 'sqlite_%' OR name = 'sqlite_sequence') \
-             AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' ORDER BY name",
-        )
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap();
-    let mut rows_by_table = BTreeMap::new();
-    for table in tables {
-        // The search index's tables rebuild from the messages.
-        if skipped.contains(&table.as_str()) || table.contains("_search_") {
-            continue;
-        }
-        // A table without a rowid keeps its primary key's order.
-        let order = if connection
-            .prepare(&format!("SELECT rowid FROM \"{table}\" LIMIT 0"))
-            .is_ok()
-        {
-            "rowid"
-        } else {
-            "1"
-        };
-        let mut statement = connection
-            .prepare(&format!("SELECT * FROM \"{table}\" ORDER BY {order}"))
-            .unwrap();
-        let columns: Vec<String> = statement.column_names().map(ToOwned::to_owned).collect();
-        let rows: Vec<Value> = statement
-            .query_map([], |row| {
-                let mut object = serde_json::Map::new();
-                for (index, column) in columns.iter().enumerate() {
-                    let value = match row.get_ref(index)? {
-                        rusqlite::types::ValueRef::Null => Value::Null,
-                        rusqlite::types::ValueRef::Integer(value) => json!(value),
-                        rusqlite::types::ValueRef::Real(value) => json!(value),
-                        rusqlite::types::ValueRef::Text(text) => json!(
-                            String::from_utf8_lossy(text).replace(&*root.to_string_lossy(), ROOT)
-                        ),
-                        rusqlite::types::ValueRef::Blob(_) => panic!("{table} holds a blob"),
-                    };
-                    object.insert(column.clone(), value);
-                }
-                Ok(Value::Object(object))
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        if !rows.is_empty() {
-            rows_by_table.insert(table, rows);
-        }
-    }
-    rows_by_table
-}
 
 /// Loads recorded rows into a database, the workspace root put back.
 pub fn load_rows(db: &Path, root: &Path, tables: &BTreeMap<String, Vec<Value>>) {
@@ -1024,76 +605,6 @@ pub fn digest(text: &str) -> Value {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     });
     json!({ "fnv": format!("{hash:016x}"), "bytes": text.len() })
-}
-
-/// A CA and a certificate for `127.0.0.1` it signed, in `dir`, made with OpenSSL.
-pub fn certificates(dir: &Path) {
-    std::fs::create_dir_all(dir).unwrap();
-    let openssl = |args: &[&str]| {
-        let output = Command::new("openssl")
-            .current_dir(dir)
-            .args(args)
-            .output()
-            .expect("openssl runs");
-        assert!(
-            output.status.success(),
-            "openssl {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    openssl(&[
-        "req",
-        "-x509",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-keyout",
-        "ca.key",
-        "-out",
-        "ca.pem",
-        "-days",
-        "2",
-        "-subj",
-        "/CN=tern harness CA",
-        "-addext",
-        "basicConstraints=critical,CA:TRUE",
-        "-addext",
-        "keyUsage=critical,keyCertSign",
-    ]);
-    openssl(&[
-        "req",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-keyout",
-        "key.pem",
-        "-out",
-        "leaf.csr",
-        "-subj",
-        "/CN=127.0.0.1",
-    ]);
-    std::fs::write(
-        dir.join("leaf.ext"),
-        "subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n",
-    )
-    .unwrap();
-    openssl(&[
-        "x509",
-        "-req",
-        "-in",
-        "leaf.csr",
-        "-CA",
-        "ca.pem",
-        "-CAkey",
-        "ca.key",
-        "-CAcreateserial",
-        "-out",
-        "cert.pem",
-        "-days",
-        "2",
-        "-extfile",
-        "leaf.ext",
-    ]);
 }
 
 /// The shell profiles a login shell reads.

@@ -1,35 +1,21 @@
-//! Own mode's shell reads against upstream's: `orchestration.getTurnItem`,
-//! `orchestration.getArchivedShellSnapshot` with project enrichment,
-//! `orchestration.searchThreads`, and `orchestration.subscribeShell` from the start, resumed and
-//! live, before and after commands.
+//! Own mode's shell reads: `orchestration.getTurnItem`, `orchestration.getArchivedShellSnapshot`
+//! with project enrichment, `orchestration.searchThreads`, and `orchestration.subscribeShell`
+//! from the start, resumed and live, before and after commands.
 //!
-//! `differential` seeds a scratch upstream server whose provider is the dev Replay agent, in
-//! projects whose folders are Git repositories with remotes on a public forge, on a host no CLI
-//! knows, and none. It copies the database for own mode, makes the same reads of both and
-//! compares every answer as text:
-//!
-//! ```sh
-//! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> \
-//! TERN_HARNESS_DIR=<scratch dir> [TERN_UPSTREAM_PORT=<port>] [TERN_RECORD=1] \
-//!   cargo test -p tern-server --test own_shell_reads -- --ignored differential --nocapture
-//! ```
-//!
-//! `TERN_RECORD=1` records the seeded rows and digests of upstream's answers into
-//! `fixtures/own-shell-reads.json`; `own_mode_matches_the_recorded_upstream` loads those rows
-//! into a new database and makes the same reads of own mode alone.
+//! `own_mode_matches_the_recorded_upstream` loads the rows recorded in
+//! `fixtures/own-shell-reads.json` into a new database, makes the recorded reads of own mode
+//! and compares them with the digests of upstream's answers.
 
-mod harness;
+mod common;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use rusqlite::Connection;
 use serde_json::{Value, json};
 use tern_server::own;
 
-use harness::replay::*;
-use harness::*;
+use common::*;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -41,19 +27,6 @@ const TURN_ITEM: &str = "orchestration.getTurnItem";
 const ARCHIVED: &str = "orchestration.getArchivedShellSnapshot";
 const SEARCH: &str = "orchestration.searchThreads";
 const SHELL: &str = "orchestration.subscribeShell";
-
-/// Tables a server writes for itself, and the counts triggers keep as the replay loads the turn
-/// items, which the recording leaves out.
-const SKIPPED: &[&str] = &[
-    "auth_sessions",
-    "auth_pairing_links",
-    "effect_sql_migrations",
-    "orchestration_v2_projection_thread_item_counts",
-    "orchestration_v2_projection_turn_item_counts",
-];
-
-/// The turn item types own mode reads, which tern fetches.
-const PORTED: &[&str] = &["command_execution", "file_change", "dynamic_tool"];
 
 /// Each project's folder and the remote its repository has, if it is one.
 const PROJECTS: &[(&str, &str, Option<&str>)] = &[
@@ -82,63 +55,6 @@ const PROJECTS: &[(&str, &str, Option<&str>)] = &[
     ("p-extra", "extra", None),
 ];
 
-/// The projects the seeding creates.
-fn seeded_projects()
--> impl Iterator<Item = &'static (&'static str, &'static str, Option<&'static str>)> {
-    PROJECTS
-        .iter()
-        .filter(|(project, ..)| !["p-gone", "p-new", "p-extra"].contains(project))
-}
-
-/// The seeded threads: project, Replay scenario, and the text of each message.
-const THREADS: &[(&str, &str, &str, &[&str])] = &[
-    (
-        "t-show",
-        "p-main",
-        "showcase",
-        &[
-            "Fix the sidebar scroll in the 사이드바 panel",
-            "Café résumé, naïve façade",
-        ],
-    ),
-    (
-        "t-command",
-        "p-main",
-        "command-output",
-        &["Run the database migration plan"],
-    ),
-    (
-        "t-todo",
-        "p-forge",
-        "todo-list",
-        &[
-            "Write a parser for the lighthouse config",
-            "Then parse the lighthouse report",
-        ],
-    ),
-    (
-        "t-heavy",
-        "p-lab",
-        "bench-heavy",
-        &["Render the heavy benchmark"],
-    ),
-    ("t-quiet", "p-plain", "showcase", &[]),
-    ("t-idle", "p-main", "showcase", &[]),
-    (
-        "t-old",
-        "p-plain",
-        "showcase",
-        &["An old thread about kettles"],
-    ),
-];
-
-/// Threads archived once seeded.
-const ARCHIVED_THREADS: &[&str] = &["t-todo", "t-quiet", "t-old"];
-
-fn create_project(project: &str, root: &Path, folder: &str) -> Value {
-    json!({ "type": "project.create", "commandId": format!("s-{project}"), "projectId": project, "title": format!("Project {folder}"), "workspaceRoot": root.join(folder) })
-}
-
 fn thread_command(id: &str, kind: &str, thread: &str) -> Value {
     json!({ "type": kind, "commandId": id, "threadId": thread })
 }
@@ -155,76 +71,9 @@ fn make_folders(root: &Path) {
     }
 }
 
-async fn seed(socket: &mut Socket, db: &Path, root: &Path) {
-    let mut id = 1000;
-    let mut send = async |socket: &mut Socket, payload: Value| {
-        id += 1;
-        let method = if payload["type"]
-            .as_str()
-            .is_some_and(|kind| kind.starts_with("project."))
-        {
-            "projects.mutate"
-        } else {
-            DISPATCH
-        };
-        let exit = call(socket, id, method, &payload).await;
-        assert_eq!(exit["_tag"], "Success", "seeding {payload}: {exit}");
-    };
-    for (project, folder, _) in seeded_projects() {
-        send(socket, create_project(project, root, folder)).await;
-    }
-    // A deleted project, which no snapshot lists.
-    send(socket, create_project("p-gone", root, "gone")).await;
-    send(
-        socket,
-        json!({ "type": "project.delete", "commandId": "s-delete-p-gone", "projectId": "p-gone", "force": true }),
-    )
-    .await;
-    for (thread, project, scenario, _) in THREADS {
-        let mut payload = create_thread(thread, scenario);
-        payload["projectId"] = json!(project);
-        send(socket, payload).await;
-    }
-    for (thread, _, _, texts) in THREADS {
-        for (index, text) in texts.iter().enumerate() {
-            let mut payload = message(thread, index);
-            payload["text"] = json!(text);
-            send(socket, payload).await;
-            settle(db, thread, index + 1).await;
-        }
-    }
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    for thread in ARCHIVED_THREADS {
-        send(
-            socket,
-            thread_command(&format!("s-archive-{thread}"), "thread.archive", thread),
-        )
-        .await;
-    }
-}
-
 // ---- The reads ----
 
 type Observation = (String, Value);
-
-/// The turn items of the seeded threads, oldest first, and whether own mode reads their type.
-fn turn_items(db: &Path) -> Vec<(String, String, bool)> {
-    let connection =
-        Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    connection
-        .prepare(
-            "SELECT thread_id, turn_item_id, type FROM orchestration_v2_projection_turn_items \
-             ORDER BY thread_id, turn_item_id",
-        )
-        .unwrap()
-        .query_map([], |row| {
-            let kind: String = row.get(2)?;
-            Ok((row.get(0)?, row.get(1)?, PORTED.contains(&kind.as_str())))
-        })
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap()
-}
 
 /// The searches tern could send: words, phrases, prefixes, scripts, filters and limits.
 fn searches() -> Vec<Value> {
@@ -474,34 +323,6 @@ fn commands() -> Vec<Value> {
     ]
 }
 
-/// What own mode answers for the turn items it does not read: a refusal that names the item.
-async fn unported_refusals(address: &str, items: &[(String, String, bool)]) -> usize {
-    let mut socket = open(address).await;
-    let mut refused = 0;
-    for (index, (thread, item, _)) in items.iter().filter(|(.., ported)| !*ported).enumerate() {
-        let exit = call(
-            &mut socket,
-            index as u64 + 1,
-            TURN_ITEM,
-            &json!({ "threadId": thread, "itemId": item }),
-        )
-        .await;
-        let error = &exit["cause"][0]["error"];
-        assert_eq!(
-            error["_tag"], "OrchestrationV2GetThreadProjectionError",
-            "{exit}"
-        );
-        assert!(
-            error["cause"]
-                .as_str()
-                .is_some_and(|cause| cause.contains(item.as_str())),
-            "{exit}"
-        );
-        refused += 1;
-    }
-    refused
-}
-
 fn differences(upstream: &[Observation], own: &[Observation]) -> Vec<String> {
     let mut differences = Vec::new();
     if upstream.len() != own.len() {
@@ -587,315 +408,4 @@ async fn own_mode_matches_the_recorded_upstream() {
         "own mode differs from the recording:\n{}",
         differences.join("\n")
     );
-}
-
-// ---- The harness ----
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
-async fn differential() {
-    let checkout = PathBuf::from(std::env::var("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
-    let node = PathBuf::from(std::env::var("TERN_NODE").expect("TERN_NODE"));
-    let scratch = scratch_dir();
-    let root = scratch.join("workspace");
-    make_folders(&root);
-    let userdata = scratch.join("upstream/userdata");
-    std::fs::create_dir_all(&userdata).unwrap();
-    std::fs::write(
-        userdata.join("settings.json"),
-        settings(&node, &checkout).to_string(),
-    )
-    .unwrap();
-    let upstream = start_upstream(&checkout, &node, &scratch);
-    let home = scratch.join("upstream-home");
-    let upstream_db = upstream.base_dir.join("userdata/statev2.sqlite");
-    let upstream_address = format!(
-        "ws://127.0.0.1:{}/ws?orchestrationProtocol=2#{}",
-        upstream.port, upstream.token
-    );
-
-    let started = Instant::now();
-    let mut socket = open(&upstream_address).await;
-    seed(&mut socket, &upstream_db, &root).await;
-    eprintln!("seeded in {:.0} s", started.elapsed().as_secs_f64());
-    drop(socket);
-    let seeded = raw_rows(&upstream_db, &root, SKIPPED);
-    let items = turn_items(&upstream_db);
-    eprintln!(
-        "{} turn items, {} of the types own mode reads",
-        items.len(),
-        items.iter().filter(|(.., ported)| *ported).count()
-    );
-
-    let own_base = scratch.join("own");
-    harness::copy_database(&upstream_db, &own_base.join("userdata"));
-    std::fs::write(
-        own_base.join("userdata/settings.json"),
-        settings_text(&upstream.base_dir).unwrap(),
-    )
-    .unwrap();
-    let (_own, own_address) = start_own_with(&own_base, scratch_tools(&home)).await;
-
-    let refused = unported_refusals(&own_address, &items).await;
-    eprintln!("own mode refused the {refused} turn items of other types");
-    let upstream_observations =
-        normalized(reads(&upstream_address, &root, &items).await, &root, &home);
-    let own_observations = normalized(reads(&own_address, &root, &items).await, &root, &home);
-    for (name, observations) in [
-        ("upstream", &upstream_observations),
-        ("own", &own_observations),
-    ] {
-        let lines: Vec<String> = observations
-            .iter()
-            .map(|observation| serde_json::to_string(observation).unwrap())
-            .collect();
-        std::fs::write(scratch.join(format!("{name}.jsonl")), lines.join("\n")).unwrap();
-    }
-    let differences = differences(&upstream_observations, &own_observations);
-    eprintln!(
-        "{} observations, {} differences",
-        upstream_observations.len(),
-        differences.len()
-    );
-    for difference in &differences {
-        eprintln!("  {difference}");
-    }
-    if std::env::var_os("TERN_RECORD").is_some() {
-        let recorded = json!({
-            "seed": seeded,
-            "items": items,
-            "observations": digests(&upstream_observations),
-        });
-        std::fs::write(FIXTURE, serde_json::to_string(&recorded).unwrap() + "\n").unwrap();
-        eprintln!("recorded {FIXTURE}");
-    }
-    drop(upstream);
-    assert!(differences.is_empty(), "{} differences", differences.len());
-}
-
-// ---- Measuring ----
-
-/// Projects and threads beside the seeded ones, so there are 20 projects and 1,000 threads, 300
-/// of them archived.
-async fn seed_filler(socket: &mut Socket, root: &Path) {
-    let mut id = 100_000;
-    let projects = 20 - seeded_projects().count();
-    for project in 0..projects {
-        let folder = root.join(format!("project-{project}"));
-        std::fs::create_dir_all(&folder).unwrap();
-        id += 1;
-        let payload = json!({ "type": "project.create", "commandId": format!("f-p-{project}"), "projectId": format!("p-{project}"), "title": format!("Project {project}"), "workspaceRoot": folder });
-        let exit = call(socket, id, "projects.mutate", &payload).await;
-        assert_eq!(exit["_tag"], "Success", "{exit}");
-    }
-    let archived = 300 - ARCHIVED_THREADS.len();
-    for thread in THREADS.len()..1000 {
-        id += 1;
-        let thread_id = format!("t-filler-{thread}");
-        let mut payload = create_thread(&thread_id, "showcase");
-        payload["projectId"] = json!(format!("p-{}", thread % projects));
-        let exit = call(socket, id, DISPATCH, &payload).await;
-        assert_eq!(exit["_tag"], "Success", "{exit}");
-        if thread - THREADS.len() < archived {
-            id += 1;
-            let payload =
-                thread_command(&format!("f-archive-{thread}"), "thread.archive", &thread_id);
-            let exit = call(socket, id, DISPATCH, &payload).await;
-            assert_eq!(exit["_tag"], "Success", "{exit}");
-        }
-    }
-}
-
-fn median(mut values: Vec<f64>) -> f64 {
-    values.sort_by(f64::total_cmp);
-    values[values.len() / 2]
-}
-
-/// The median of `ROUNDS` calls on one socket, after three to warm up, in milliseconds.
-async fn time_calls(socket: &mut Socket, method: &str, payload: &Value) -> (f64, usize) {
-    const ROUNDS: usize = 30;
-    let mut times = Vec::new();
-    let mut bytes = 0;
-    for round in 0..ROUNDS + 3 {
-        let started = Instant::now();
-        let exit = call(socket, round as u64 + 1, method, payload).await;
-        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(exit["_tag"], "Success", "{method} {payload}: {exit}");
-        bytes = exit["value"].to_string().len();
-        if round >= 3 {
-            times.push(elapsed);
-        }
-    }
-    (median(times), bytes)
-}
-
-async fn measure_server(label: &str, address: &str, items: &[(&str, &str)], latest: i64) {
-    let mut socket = open(address).await;
-    let mut calls: Vec<(String, &str, Value)> = items
-        .iter()
-        .map(|(thread, item)| {
-            (
-                format!("getTurnItem {item}"),
-                TURN_ITEM,
-                json!({ "threadId": thread, "itemId": item }),
-            )
-        })
-        .collect();
-    calls.push(("getArchivedShellSnapshot".to_owned(), ARCHIVED, json!({})));
-    for query in [
-        "the",
-        "사이드바",
-        "\"database migration\"",
-        "nothing matches this",
-    ] {
-        calls.push((
-            format!("searchThreads {query}"),
-            SEARCH,
-            json!({ "query": query }),
-        ));
-    }
-    for (name, method, payload) in calls {
-        let (median, bytes) = time_calls(&mut socket, method, &payload).await;
-        eprintln!("{label}: {name} ({bytes} bytes), median {median:.2} ms");
-    }
-    // From opening a socket to the completion marker, the snapshot included, as tern connects.
-    for (name, payload) in [
-        ("from the start", json!({ "requestCompletionMarker": true })),
-        (
-            "resumed at the latest sequence",
-            json!({ "requestCompletionMarker": true, "afterSequence": latest }),
-        ),
-    ] {
-        let mut times = Vec::new();
-        let mut bytes = 0;
-        for round in 0..23 {
-            let started = Instant::now();
-            let (_, streamed) = shell_stream(address, &payload).await;
-            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-            assert!(synchronized(&streamed.items), "{:?}", streamed.exit);
-            bytes = serde_json::to_string(&streamed.items).unwrap().len();
-            if round >= 3 {
-                times.push(elapsed);
-            }
-        }
-        eprintln!(
-            "{label}: subscribeShell {name} ({bytes} bytes), connect to synchronized, median {:.2} ms",
-            median(times)
-        );
-    }
-}
-
-/// The shell reads with 20 projects and 1,000 threads, upstream against
-/// `tern-server --own` on a copy. Run it with release builds:
-///
-/// ```sh
-/// TERN_UPSTREAM_DIR=… TERN_NODE=… TERN_HARNESS_DIR=<empty scratch dir> [TERN_UPSTREAM_PORT=…] \
-///   [TERN_OWN_LISTEN=127.0.0.1:<port>] \
-///   cargo test --release -p tern-server --test own_shell_reads -- --ignored measure --nocapture
-/// ```
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an installed upstream checkout and Node; see the comment"]
-async fn measure() {
-    let checkout = PathBuf::from(std::env::var("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
-    let node = PathBuf::from(std::env::var("TERN_NODE").expect("TERN_NODE"));
-    let listen = std::env::var("TERN_OWN_LISTEN").unwrap_or_else(|_| "127.0.0.1:3951".to_owned());
-    let scratch = scratch_dir();
-    let root = scratch.join("workspace");
-    make_folders(&root);
-    let userdata = scratch.join("upstream/userdata");
-    std::fs::create_dir_all(&userdata).unwrap();
-    std::fs::write(
-        userdata.join("settings.json"),
-        settings(&node, &checkout).to_string(),
-    )
-    .unwrap();
-    let upstream = start_upstream(&checkout, &node, &scratch);
-    let home = scratch.join("upstream-home");
-    let upstream_db = upstream.base_dir.join("userdata/statev2.sqlite");
-    let upstream_address = format!(
-        "ws://127.0.0.1:{}/ws?orchestrationProtocol=2#{}",
-        upstream.port, upstream.token
-    );
-    let mut socket = open(&upstream_address).await;
-    seed(&mut socket, &upstream_db, &root).await;
-    seed_filler(&mut socket, &root).await;
-    drop(socket);
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    // The smallest and largest item of each type own mode reads.
-    let connection =
-        Connection::open_with_flags(&upstream_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap();
-    let mut items: Vec<(String, String)> = Vec::new();
-    for kind in PORTED {
-        for order in ["ASC", "DESC"] {
-            let item = connection
-                .query_row(
-                    &format!(
-                        "SELECT thread_id, turn_item_id FROM orchestration_v2_projection_turn_items \
-                         WHERE type = ?1 ORDER BY length(payload_json) {order} LIMIT 1"
-                    ),
-                    [kind],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .ok();
-            items.extend(item.filter(|item| !items.contains(item)));
-        }
-    }
-    let latest: i64 = connection
-        .query_row(
-            "SELECT MAX(sequence) FROM orchestration_events",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    drop(connection);
-    let items: Vec<(&str, &str)> = items
-        .iter()
-        .map(|(thread, item)| (thread.as_str(), item.as_str()))
-        .collect();
-
-    let own_base = scratch.join("own");
-    harness::copy_database(&upstream_db, &own_base.join("userdata"));
-    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_tern-server"))
-        .args(["--listen", &listen, "--own"])
-        .arg(&own_base)
-        .env("HOME", &home)
-        .env_remove("XDG_CONFIG_HOME")
-        .stdin(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    eprintln!("tern-server: pid {}", server.id());
-    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(server.stderr.take().unwrap()));
-    let (address, token) = loop {
-        let line = lines
-            .next()
-            .expect("tern-server prints its address")
-            .unwrap();
-        if let Some(rest) = line.strip_prefix("TERN_SERVER=") {
-            let (address, token) = rest.split_once(" TERN_TOKEN=").unwrap();
-            break (format!("{address}/ws"), token.to_owned());
-        }
-    };
-    std::thread::spawn(move || lines.for_each(drop));
-    let own_address = format!("{address}#{token}");
-    let mut warming = open(&own_address).await;
-    warm(&mut warming, "p-main").await;
-    drop(warming);
-    eprintln!(
-        "RSS before: upstream {} MB, tern-server {} MB",
-        rss_kb(upstream.pid()) / 1024,
-        rss_kb(server.id()) / 1024
-    );
-    for _ in 0..2 {
-        measure_server("upstream", &upstream_address, &items, latest).await;
-        measure_server("tern-server", &own_address, &items, latest).await;
-    }
-    eprintln!(
-        "RSS after: upstream {} MB, tern-server {} MB",
-        rss_kb(upstream.pid()) / 1024,
-        rss_kb(server.id()) / 1024
-    );
-    let _ = server.kill();
-    let _ = server.wait();
 }

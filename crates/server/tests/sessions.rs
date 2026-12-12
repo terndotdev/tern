@@ -1,7 +1,7 @@
 //! Own mode's provider sessions and launches, with turns on a provider that runs in the test
-//! process (`harness::fake_provider`), so no Node or model runs.
+//! process (`common::fake_provider`), so no Node or model runs.
 
-mod harness;
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,8 +11,8 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tern_server::own::Own;
 
-use harness::replay::*;
-use harness::*;
+use common::replay::*;
+use common::*;
 
 const DISPATCH: &str = "orchestration.dispatchCommand";
 const LAUNCH: &str = "orchestration.launchThread";

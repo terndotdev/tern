@@ -1,35 +1,21 @@
-//! Own mode's Git methods against upstream's: `vcs.refreshStatus`, `vcs.listRefs`,
-//! `vcs.switchRef` and `vcs.createRef` in repositories that cover what a status reads (changes,
-//! renames, untracked and binary files, an unborn and a detached HEAD, a branch ahead and behind
-//! its upstream after a fetch, one without an upstream, one whose upstream is gone, forges a
-//! definition names and one none does, a locked index, a subfolder, a symlink, no repository).
+//! Own mode's Git methods: `vcs.refreshStatus`, `vcs.listRefs`, `vcs.switchRef` and
+//! `vcs.createRef` in repositories that cover what a status reads (changes, renames, untracked
+//! and binary files, an unborn and a detached HEAD, a branch ahead and behind its upstream after
+//! a fetch, one without an upstream, one whose upstream is gone, forges a definition names and
+//! one none does, a locked index, a subfolder, a symlink, no repository).
 //!
-//! `differential` builds the same workspace twice, with fixed commit dates, starts a scratch
-//! upstream server on one and own mode on the other, makes the same calls of both in order and
-//! compares every answer as text, the workspace root taken out. Run it with no source control CLI
-//! on `PATH` and a scratch `HOME`, so neither server asks a forge or reads the developer's Git
-//! config:
-//!
-//! ```sh
-//! HOME=<scratch home> PATH=/usr/bin:/bin TERN_UPSTREAM_DIR=<installed checkout> \
-//!   TERN_NODE=<node 26.13.1> TERN_HARNESS_DIR=<scratch dir> [TERN_RECORD=1] \
-//!   <test binary> --ignored differential --nocapture
-//! ```
-//!
-//! `TERN_RECORD=1` records upstream's answers into `fixtures/own-vcs.json`;
-//! `own_mode_matches_the_recorded_upstream` builds the workspace again and checks own mode's
-//! answers against them, with the output lengths in Git's errors taken out, since those depend on
-//! the Git that runs.
+//! `own_mode_matches_the_recorded_upstream` builds the workspace and checks own mode's answers
+//! against upstream's, recorded in `fixtures/own-vcs.json`, with the output lengths in Git's
+//! errors taken out, since those depend on the Git that runs.
 
-mod harness;
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use harness::*;
+use common::*;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/own-vcs.json");
 
@@ -419,83 +405,6 @@ async fn own_mode_matches_the_recorded_upstream() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
-async fn differential() {
-    let checkout = PathBuf::from(std::env::var("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
-    let node = PathBuf::from(std::env::var("TERN_NODE").expect("TERN_NODE"));
-    let scratch = scratch_dir();
-    let upstream_root = scratch.join("upstream-workspace/workspace");
-    let own_root = scratch.join("own-workspace/workspace");
-    build(&upstream_root);
-    build(&own_root);
-    let upstream = start_upstream(&checkout, &node, &scratch);
-    let upstream_address = format!(
-        "ws://127.0.0.1:{}/ws?orchestrationProtocol=2#{}",
-        upstream.port, upstream.token
-    );
-    let (own, own_address) = start_own(&scratch.join("own")).await;
-    {
-        use hyper_util::client::proxy::matcher::Matcher;
-        use tern_server::own::source_control::github::{Client, Credentials, Http, load_roots};
-
-        // This harness uses file remotes. Even an unexpected GitHub lookup
-        // cannot see a gh executable or the developer's environment.
-        let empty_bin = scratch.join("no-github");
-        std::fs::create_dir(&empty_bin).unwrap();
-        let credentials = Credentials::new(
-            [
-                ("PATH".into(), empty_bin.as_os_str().into()),
-                ("HOME".into(), scratch.as_os_str().into()),
-            ],
-            Some(scratch.clone()),
-        );
-        let http = Http::new(load_roots(None).unwrap(), Matcher::builder().build());
-        own.source_control
-            .enable_github(Client::new(http, credentials));
-    }
-
-    let started = Instant::now();
-    let upstream_answers: Vec<Value> = answers(&upstream_address, &upstream_root)
-        .await
-        .iter()
-        .map(comparable)
-        .collect();
-    let upstream_time = started.elapsed();
-    let started = Instant::now();
-    let own_answers: Vec<Value> = answers(&own_address, &own_root)
-        .await
-        .iter()
-        .map(comparable)
-        .collect();
-    let own_time = started.elapsed();
-    for (name, answers) in [("upstream", &upstream_answers), ("own", &own_answers)] {
-        let lines: Vec<String> = answers.iter().map(Value::to_string).collect();
-        std::fs::write(scratch.join(format!("{name}.jsonl")), lines.join("\n")).unwrap();
-    }
-    let differences = differences(&upstream_answers, &own_answers);
-    eprintln!(
-        "{} answers, {} differences; upstream took {:.0} ms, own mode {:.0} ms",
-        upstream_answers.len(),
-        differences.len(),
-        upstream_time.as_secs_f64() * 1000.0,
-        own_time.as_secs_f64() * 1000.0,
-    );
-    for difference in &differences {
-        eprintln!("  {difference}");
-    }
-    if std::env::var_os("TERN_RECORD").is_some() {
-        std::fs::write(
-            FIXTURE,
-            serde_json::to_string_pretty(&upstream_answers).unwrap() + "\n",
-        )
-        .unwrap();
-        eprintln!("recorded {FIXTURE}");
-    }
-    drop(upstream);
-    assert!(differences.is_empty(), "{} differences", differences.len());
-}
-
 /// A project rooted at `root` and a thread in it whose run is `status`.
 fn seed_thread(own: &tern_server::own::Own, root: &Path, worktree: Option<&Path>, status: &str) {
     let payload = json!({ "worktreePath": worktree });
@@ -569,65 +478,4 @@ async fn a_checkout_a_thread_works_in_keeps_its_branch() {
     )
     .await;
     assert_eq!(back["value"]["refName"], "main", "{back}");
-}
-
-/// The median of `rounds` calls of `method` on one socket, after three warmups, in ms.
-async fn median_ms(address: &str, method: &str, payload: &Value, rounds: usize) -> f64 {
-    let mut socket = open(address).await;
-    let mut times = Vec::new();
-    for round in 0..rounds + 3 {
-        let started = Instant::now();
-        let exit = call(&mut socket, round as u64 + 1, method, payload).await;
-        assert_eq!(exit["_tag"], "Success", "{exit}");
-        if round >= 3 {
-            times.push(started.elapsed().as_secs_f64() * 1000.0);
-        }
-    }
-    times.sort_by(f64::total_cmp);
-    times[times.len() / 2]
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
-async fn measure() {
-    let checkout = PathBuf::from(std::env::var("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
-    let node = PathBuf::from(std::env::var("TERN_NODE").expect("TERN_NODE"));
-    let scratch = scratch_dir();
-    let upstream_root = scratch.join("upstream-workspace/workspace");
-    let own_root = scratch.join("own-workspace/workspace");
-    build(&upstream_root);
-    build(&own_root);
-    let upstream = start_upstream(&checkout, &node, &scratch);
-    let upstream_address = format!(
-        "ws://127.0.0.1:{}/ws?orchestrationProtocol=2#{}",
-        upstream.port, upstream.token
-    );
-    let (_own, own_address) = start_own(&scratch.join("own")).await;
-    for (label, method, folder) in [
-        ("status, changes", STATUS, "plain"),
-        ("status, tracking a remote", STATUS, "tracked"),
-        ("status, no repository", STATUS, "not-a-repo"),
-        ("refs", REFS, "tracked"),
-    ] {
-        let up = median_ms(
-            &upstream_address,
-            method,
-            &json!({ "cwd": upstream_root.join(folder) }),
-            30,
-        )
-        .await;
-        let own = median_ms(
-            &own_address,
-            method,
-            &json!({ "cwd": own_root.join(folder) }),
-            30,
-        )
-        .await;
-        eprintln!("{label}: upstream {up:.1} ms, own mode {own:.1} ms");
-    }
-    eprintln!(
-        "RSS: upstream {} KB, tern-server test process {} KB",
-        rss_kb(upstream.pid()),
-        rss_kb(std::process::id())
-    );
 }

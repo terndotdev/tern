@@ -23,33 +23,28 @@ import os
 import subprocess
 import sys
 
-JOBS = ("lint", "server", "client", "macos", "bridge", "harnesses")
+JOBS = ("lint", "server", "client", "macos", "bridge")
 
 # The first rule a path matches says which jobs it needs. Patterns are fnmatch's,
 # where `*` also matches `/`.
 RULES = [
     # Text no build reads.
     (("docs/*", "*.md", "LICENSE", ".github/dependabot.yml", ".gitignore"), ()),
-    # tern-server and its areas: no GPUI, but the smoke run and the harnesses start it.
-    (
-        ("crates/server/*", "crates/server-*"),
-        ("lint", "server", "macos", "bridge", "harnesses"),
-    ),
+    # tern-server and its areas: no GPUI, but the smoke run starts it.
+    (("crates/server/*", "crates/server-*"), ("lint", "server", "macos", "bridge")),
     # The client's crates.
     (("crates/*",), ("lint", "client", "macos")),
-    # The Claude adapter, which the harnesses run from source.
-    (("bridge/*",), ("bridge", "harnesses")),
+    # The Claude adapter, which tern-server's tests that need Node run from source.
+    (("bridge/*",), ("bridge", "server")),
     # Its pack and the checks on it.
     (
         ("scripts/bundle-bridge.sh", "scripts/check-bridge.sh", "scripts/smoke-server.mjs"),
         ("bridge",),
     ),
-    # The harnesses' runner and upstream's baseline, which they compare with.
-    (("scripts/fetch-upstream.sh", "scripts/run-harnesses.sh", "UPSTREAM_REF"), ("harnesses",)),
-    # Harness group definitions are checked by lint and executed by harnesses.
-    (("scripts/harness-groups.py",), ("lint", "harnesses")),
-    # Finds cargo for the harnesses' runner, and its tests run in lint.
-    (("scripts/cargo-path.sh",), ("lint", "harnesses")),
+    # Upstream's baseline and how to fetch it, which only porting reads.
+    (("scripts/fetch-upstream.sh", "UPSTREAM_REF"), ()),
+    # Finds cargo for the scripts, and its tests run in lint.
+    (("scripts/cargo-path.sh",), ("lint",)),
     # What lint checks besides the crates, and the scripts' own tests, which lint runs.
     (
         (

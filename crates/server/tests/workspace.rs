@@ -1,8 +1,8 @@
 //! Own mode's workspace: terminals, launches into worktrees and tracked folders, and settlement,
-//! with turns on a provider that runs in the test process (`harness::fake_provider`), so no Node
+//! with turns on a provider that runs in the test process (`common::fake_provider`), so no Node
 //! or model runs. Terminals and scripts start the login shell.
 
-mod harness;
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tern_server::own::Own;
 
-use harness::replay::*;
-use harness::*;
+use common::replay::*;
+use common::*;
 
 const DISPATCH: &str = "orchestration.dispatchCommand";
 
@@ -318,10 +318,10 @@ async fn worktree_launches() {
         _dir,
     } = setup().await;
     let repository = root.join("main");
-    harness::git(&repository, &["init", "-q"]);
+    common::git(&repository, &["init", "-q"]);
     std::fs::write(repository.join("README.md"), "tern\n").unwrap();
-    harness::git(&repository, &["add", "."]);
-    harness::git(&repository, &["commit", "-qm", "first"]);
+    common::git(&repository, &["add", "."]);
+    common::git(&repository, &["commit", "-qm", "first"]);
     let db = own.db.path().to_owned();
     let mut socket = open(&address).await;
     // tern sends no scripts; a project copied from T3 Code carries them.
@@ -520,10 +520,10 @@ async fn automatic_settlement() {
         _dir,
     } = setup().await;
     let repository = root.join("main");
-    harness::git(&repository, &["init", "-q"]);
+    common::git(&repository, &["init", "-q"]);
     std::fs::write(repository.join("README.md"), "tern\n").unwrap();
-    harness::git(&repository, &["add", "."]);
-    harness::git(&repository, &["commit", "-qm", "first"]);
+    common::git(&repository, &["add", "."]);
+    common::git(&repository, &["commit", "-qm", "first"]);
     let db = own.db.path().to_owned();
     let mut socket = open(&address).await;
     set_settle_script(&db, "printf settled > settled.txt");
@@ -613,10 +613,10 @@ async fn tracked_folder_launch_and_settlement() {
     let excluded = project.join("nested/z-excluded");
     for repository in [&first, &excluded] {
         std::fs::create_dir_all(repository).unwrap();
-        harness::git(repository, &["init", "-qb", "main"]);
+        common::git(repository, &["init", "-qb", "main"]);
         std::fs::write(repository.join("README.md"), "source\n").unwrap();
-        harness::git(repository, &["add", "."]);
-        harness::git(repository, &["commit", "-qm", "first"]);
+        common::git(repository, &["add", "."]);
+        common::git(repository, &["commit", "-qm", "first"]);
     }
     std::fs::write(project.join("notes"), "linked source file").unwrap();
     let db = own.db.path().to_owned();
@@ -724,8 +724,8 @@ async fn tracked_folder_launch_and_settlement() {
         r#"{"worktreeSparsePatternsPath":"missing-patterns"}"#,
     )
     .unwrap();
-    harness::git(&excluded, &["add", "t3.json"]);
-    harness::git(&excluded, &["commit", "-qm", "Missing patterns"]);
+    common::git(&excluded, &["add", "t3.json"]);
+    common::git(&excluded, &["commit", "-qm", "Missing patterns"]);
     let fails = launch(
         "c-tracked-fails",
         "t-tracked-fails",

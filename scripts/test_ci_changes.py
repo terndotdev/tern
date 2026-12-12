@@ -79,25 +79,25 @@ class MergeGroup(unittest.TestCase):
         self.assertEqual(sorted(paths), ["crates/server-vcs/src/lib.rs", "docs/ci.md"])
         self.assertEqual(
             ci_changes.jobs_for_paths(paths),
-            {"lint", "server", "macos", "bridge", "harnesses"},
+            {"lint", "server", "macos", "bridge"},
         )
 
 
 class Rules(unittest.TestCase):
     def test_the_cargo_helpers_run_their_tests_and_the_scripts_that_use_them(self):
-        self.assertEqual(ci_changes.jobs_for("scripts/cargo-path.sh"), {"lint", "harnesses"})
+        self.assertEqual(ci_changes.jobs_for("scripts/cargo-path.sh"), {"lint"})
         self.assertEqual(ci_changes.jobs_for("scripts/cargo_path.py"), {"lint"})
 
     def test_the_scripts_tests_run_in_lint(self):
         self.assertEqual(ci_changes.jobs_for("scripts/test_ci_changes.py"), {"lint"})
 
-    def test_the_claude_adapter_runs_its_checks_and_the_harnesses(self):
-        self.assertEqual(ci_changes.jobs_for("bridge/src/claude/main.ts"), {"bridge", "harnesses"})
+    def test_the_claude_adapter_runs_its_checks_and_the_server_tests_that_need_it(self):
+        self.assertEqual(ci_changes.jobs_for("bridge/src/claude/main.ts"), {"bridge", "server"})
         self.assertEqual(ci_changes.jobs_for("scripts/bundle-bridge.sh"), {"bridge"})
 
-    def test_upstream_matters_only_to_the_harnesses(self):
-        self.assertEqual(ci_changes.jobs_for("UPSTREAM_REF"), {"harnesses"})
-        self.assertEqual(ci_changes.jobs_for("scripts/fetch-upstream.sh"), {"harnesses"})
+    def test_upstream_needs_no_job(self):
+        self.assertEqual(ci_changes.jobs_for("UPSTREAM_REF"), set())
+        self.assertEqual(ci_changes.jobs_for("scripts/fetch-upstream.sh"), set())
 
 
 if __name__ == "__main__":

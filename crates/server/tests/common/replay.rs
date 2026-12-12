@@ -1,50 +1,12 @@
-//! Seeding a scratch upstream whose provider is the dev Replay agent, so threads get real runs,
-//! messages and work items without a paid model.
+//! Threads and messages as the tests dispatch them, and waits until a thread's runs and effects
+//! settled. A thread names the `devReplay` instance unless a test picks another, such as
+//! `fake_provider`'s.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
-
-pub fn settings(node: &Path, checkout: &Path) -> Value {
-    json!({
-        "providerInstances": {
-            "devReplay": {
-                "displayName": "Replay (dev)",
-                "driver": "acpRegistry",
-                "config": {
-                    "source": "local",
-                    "commandPath": node,
-                    "commandArgs": [checkout.join("apps/server/scripts/dev-replay-agent.ts")],
-                },
-            },
-        },
-    })
-}
-
-/// The Replay agent behind `fixtures/hold-replay-agent.mjs`, whose turns hold still where their
-/// prompt says until the client cancels them: the same scenarios, under the same instance.
-pub fn holding_settings(node: &Path, checkout: &Path) -> Value {
-    let mut settings = settings(node, checkout);
-    settings["providerInstances"]["devReplay"]["config"]["commandArgs"] = json!([
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hold-replay-agent.mjs"),
-        checkout.join("apps/server/scripts/dev-replay-agent.ts"),
-    ]);
-    settings
-}
-
-/// A turn of the holding agent that plays until its plan and waits there for a Stop or a steer.
-pub const HOLD_AFTER_PLAN: &str = "[hold after the plan]";
-/// A turn of the holding agent that waits for a Stop or a steer before its first frame.
-pub const HOLD_FROM_START: &str = "[hold from the start]";
-
-/// The message with `hold` added to its text.
-pub fn held(mut message: Value, hold: &str) -> Value {
-    let text = format!("{} {hold}", message["text"].as_str().unwrap_or_default());
-    message["text"] = json!(text);
-    message
-}
 
 pub fn create_thread(thread: &str, scenario: &str) -> Value {
     json!({

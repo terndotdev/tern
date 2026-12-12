@@ -2,7 +2,7 @@
 
 #![cfg(unix)]
 
-mod harness;
+mod common;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
-use harness::{Socket, Streamed, call, collect, connect, replay, start_stream};
+use common::{Socket, Streamed, call, collect, connect, replay, start_stream};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 const SAVED: &str = "antigravity";
@@ -89,7 +89,7 @@ impl Fixture {
         let path = format!("{}:/usr/bin:/bin", self.root.join("bin").display());
         // Every profile, not only `.zshenv`: on macOS `/etc/zprofile`'s `path_helper` runs after
         // it and puts Homebrew's folder first, where the developer's own agy would answer.
-        harness::pinned_home(&self.home, &path);
+        common::pinned_home(&self.home, &path);
         let mut command = Command::new(env!("CARGO_BIN_EXE_tern-server"));
         command
             .args(["--listen", "127.0.0.1:0", "--exit-with-stdin", "--own"])
@@ -98,7 +98,7 @@ impl Fixture {
             .env_clear()
             .env("PATH", &path)
             .env("HOME", &self.home)
-            .env("SHELL", harness::login_shell())
+            .env("SHELL", common::login_shell())
             .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("XDG_DATA_HOME", self.root.join("data"))
