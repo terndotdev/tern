@@ -60,6 +60,14 @@ pub fn palette_list_height(window: &Window, footer: bool) -> Pixels {
     (room - px(PALETTE_FIELD_HEIGHT) - footer).max(px(80.))
 }
 
+/// `content` that fills a palette, a dialog or a page's panel from edge to
+/// edge, without a fill of its own, so the surface's rounded fill shows
+/// through. GPUI clips a child to its parent's rectangle, not to its rounded
+/// corners, so a child's own fill would draw a square past each corner.
+pub fn unfilled<E: Styled>(content: E) -> E {
+    content.bg(transparent_black())
+}
+
 /// `dialog` centered on the window both ways, fading in.
 pub fn dialog(dialog: Dialog, cx: &App) -> Dialog {
     dialog
