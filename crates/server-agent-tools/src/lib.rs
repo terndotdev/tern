@@ -1,5 +1,6 @@
 //! The agent tool catalog and handlers for the native MCP endpoint.
 
+mod batch_creation;
 mod delegation;
 mod device;
 mod exposure;
@@ -145,7 +146,10 @@ impl AgentTools<'_> {
             return self.mac_app_available();
         }
         // `hiddenFromOutsideClients`: these act as the calling thread.
-        if matches!(name, "delegate_task" | "task_status" | "task_cancel") {
+        if matches!(
+            name,
+            "create_threads" | "delegate_task" | "task_status" | "task_cancel"
+        ) {
             return self.caller.thread_id().is_some();
         }
         !name.starts_with("device_") && !matches!(name, "tool_search" | "tool_call")
@@ -199,6 +203,13 @@ impl AgentTools<'_> {
                 "Unknown argument {unknown:?}. Accepted arguments: {accepted}."
             )));
         }
+        let normalized;
+        let input = if name == "create_threads" {
+            normalized = batch_creation::normalize(input.clone()).map_err(invalid)?;
+            &normalized
+        } else {
+            input
+        };
         if !valid(schema, input) {
             return Err(invalid(
                 "The arguments do not match the tool schema.".to_owned(),
@@ -216,6 +227,9 @@ impl AgentTools<'_> {
         }
         if name == "t3_thread_interrupt" {
             return Ok(tool_result(self.interrupt_thread(input).await));
+        }
+        if name == "create_threads" {
+            return Ok(tool_result(self.create_threads(input).await));
         }
         if name.starts_with("device_") {
             let result = self.device(name, input).await;

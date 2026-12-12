@@ -460,7 +460,7 @@ fn capability_option(descriptor: &Value) -> Value {
 
 impl AgentTools<'_> {
     /// The folder the composer's model picker scans for the caller's thread.
-    async fn workspace_cwd(&self, parent: &Value) -> Option<String> {
+    pub(super) async fn workspace_cwd(&self, parent: &Value) -> Option<String> {
         if let Some(path) = parent["worktreePath"].as_str() {
             return Some(path.to_owned());
         }
@@ -608,7 +608,7 @@ impl AgentTools<'_> {
     }
 
     /// `resolveTarget`: the instance and model a child runs on, with its options.
-    fn resolve_target(
+    pub(super) fn resolve_target(
         &self,
         parent: &Value,
         target: &Value,

@@ -713,6 +713,8 @@ The `tools/list` catalog lives in `crates/server-agent-tools/fixtures`. The nati
 
 With `stop: true`, the tool applies thread Stop. It holds the queue, ends the watches and stops the thread's delegated tasks within the caller's mode limits. It ignores `runId` and reports the run reached by that Stop. The client RPC continues to accept `thread.stop` and refuse `run.interrupt`.
 
+`create_threads` accepts 1 to 20 top-level threads in the caller's project and checkout. It requires a thread credential for the provider that owns the active run. Each entry inherits the caller's branch, worktree and tool overrides, and its requested modes must fit within the caller's modes. A prompt starts a first run and an entry without a prompt stays idle. The native transaction writes the thread, any first message and the caller's timeline item together. Entries run in input order and stop on the first failure, keeping earlier entries. A retry with the same `clientRequestId` reuses the accepted entries.
+
 ## Phase 3: cutover
 
 tern starts `tern-server` in own mode instead of the upstream server and the proxy. The bridge runs the providers. Rust writes upstream's schema and never migrates it, so upstream at the same baseline still opens the file Rust wrote, which the differential harnesses rely on. Since PR 17a there is no rollback to the proxy: a database off tern's baseline makes own mode refuse to start, and tern says so.
