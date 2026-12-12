@@ -204,8 +204,25 @@ impl RenderOnce for Spinner {
     }
 }
 
-/// What a screen shows while it loads: a spinner and a line, centered as
-/// [`empty_state`] is.
+/// The outline a piece of content leaves while its first read is under way.
+#[derive(Clone, Copy)]
+pub enum SkeletonShape {
+    Line,
+    Pill,
+    Card,
+}
+
+/// A static placeholder sized by the caller to match the content it replaces.
+pub fn skeleton(shape: SkeletonShape, cx: &App) -> Div {
+    let mark = div().bg(cx.theme().muted_foreground.opacity(0.15));
+    match shape {
+        SkeletonShape::Line => mark.rounded(px(4.)),
+        SkeletonShape::Pill => mark.rounded_full(),
+        SkeletonShape::Card => mark.rounded(px(RADIUS_LG)),
+    }
+}
+
+/// A centered spinner and status line for an operation in progress.
 pub fn loading_state(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .size_full()
