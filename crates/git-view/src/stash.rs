@@ -149,5 +149,6 @@ pub fn blocked_text(reason: Blocked, cx: &App) -> &'static str {
         Blocked::NotRepo => t.stash_not_repo,
         Blocked::Busy => t.stash_busy,
         Blocked::NoChanges => t.nothing_to_stash,
+        Blocked::Unsettled(reason) => crate::git_actions::reason_text(reason, cx),
     }
 }

@@ -35,8 +35,11 @@ pub enum Label {
 pub enum Reason {
     /// An action is running.
     Busy,
-    /// The folder's state has not been read yet.
+    /// The folder's state has not been read yet, or is being read again.
     NoStatus,
+    /// The last read of the folder's state failed, so what shows may be out
+    /// of date.
+    ReadFailed,
     /// No branch is checked out.
     Detached,
     /// The branch has nothing to commit, push or open a pull request for.
@@ -196,6 +199,26 @@ pub fn menu(status: Option<&VcsStatus>, busy: bool) -> Vec<(MenuItem, bool)> {
         items.push((MenuItem::CreatePr, can_create_pr));
     }
     items
+}
+
+/// The quick action and the menu for `status`. While `unsettled` says why
+/// the status may be out of date, as while it is read again, the quick
+/// action keeps its label, so the row stays as it is, but starts nothing and
+/// says why, and every item of the menu is off.
+pub fn offers(
+    status: &VcsStatus,
+    busy: bool,
+    unsettled: Option<Reason>,
+) -> (QuickAction, Vec<(MenuItem, bool)>) {
+    let quick = quick_action(Some(status), busy);
+    let items = menu(Some(status), busy);
+    match unsettled.filter(|_| !busy) {
+        Some(reason) => (
+            QuickAction::hint(quick.label, reason),
+            items.into_iter().map(|(item, _)| (item, false)).collect(),
+        ),
+        None => (quick, items),
+    }
 }
 
 /// Whether the action makes a commit, so it takes a commit message.
@@ -545,6 +568,27 @@ mod tests {
             quick_action(Some(&feature()), true).reason,
             Some(Reason::Busy)
         );
+    }
+
+    #[test]
+    fn an_unsettled_status_keeps_the_label_but_offers_nothing_to_start() {
+        let dirty = VcsStatus {
+            has_working_tree_changes: true,
+            ..feature()
+        };
+        let (ready, items) = offers(&dirty, false, None);
+        assert!(ready.action.is_some());
+        assert!(items.iter().any(|(_, enabled)| *enabled));
+        for reason in [Reason::NoStatus, Reason::ReadFailed] {
+            let (held, items) = offers(&dirty, false, Some(reason));
+            assert_eq!(held.label, ready.label);
+            assert_eq!(held.action, None);
+            assert_eq!(held.reason, Some(reason));
+            assert!(items.iter().all(|(_, enabled)| !enabled));
+        }
+        // A running action says so first.
+        let (busy, _) = offers(&dirty, true, Some(Reason::NoStatus));
+        assert_eq!(busy.reason, Some(Reason::Busy));
     }
 
     #[test]

@@ -81,6 +81,7 @@ impl Workspace {
             local: self.on_this_mac(),
             git_found: self.git_cli(cx).is_some(),
             status: self.git_status(),
+            unsettled: None,
             busy: self.stashes.running.is_some(),
         }
     }
