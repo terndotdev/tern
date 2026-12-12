@@ -625,14 +625,9 @@ impl<H: Host> Render for FilePicker<H> {
             .empty(move |_, _, cx| empty_note(empty.clone(), cx))
             .group(CommandGroup::new().label(target.name).items(rows))
             .when(self.local, |command| {
-                command.footer(|_, _, cx| {
+                command.footer(|_, window, cx| {
                     let t = crate::text::t(cx);
-                    let hint = |keys: &'static str, label: &'static str| {
-                        h_flex()
-                            .gap_1()
-                            .child(Kbd::new(Keystroke::parse(keys).unwrap_or_default()))
-                            .child(label)
-                    };
+                    let hint = |key, label| h_flex().gap_1().child(key).child(label);
                     h_flex()
                         .w_full()
                         .h(px(tern_ui::surfaces::PALETTE_FOOTER_HEIGHT))
@@ -642,8 +637,18 @@ impl<H: Host> Render for FilePicker<H> {
                         .border_color(cx.theme().border)
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(hint("enter", t.open_file))
-                        .child(hint("cmd-enter", t.reveal_in_finder))
+                        .child(hint(
+                            Kbd::new(Keystroke::parse("enter").expect("valid key")),
+                            t.open_file,
+                        ))
+                        .children(
+                            Kbd::binding_for_action(
+                                &RevealPickedFile,
+                                Some(FILE_PICKER_CONTEXT),
+                                window,
+                            )
+                            .map(|key| hint(key, t.reveal_in_finder)),
+                        )
                 })
             });
         toggles(close_on_escape(div()))

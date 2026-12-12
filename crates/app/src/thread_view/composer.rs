@@ -310,7 +310,11 @@ impl ThreadView {
     /// The alternate send shortcut: during a run, sends the other way from
     /// the setting. Otherwise the key does what it does in the text.
     fn send_alternate(&mut self, _: &SendAlternate, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.thread.run_under_way() {
+        if !self.thread.run_under_way()
+            || self.composer.update(cx, |composer, cx| {
+                composer.marked_text_range(window, cx).is_some()
+            })
+        {
             cx.propagate();
             return;
         }
@@ -632,11 +636,10 @@ impl ThreadView {
                 .into_any_element()
         } else {
             // During a run the button shows what a click does, steer or
-            // queue, and flips while ⌘ is held, as upstream's
-            // `ComposerPrimaryActions`; a ⌘-click sends the other way.
+            // queue, and flips while the primary modifier is held.
             let running = self.thread.run_under_way();
             let (icon, tooltip): (Lucide, SharedString) = if running {
-                let mode = self.dispatch_mode(window.modifiers().platform, cx);
+                let mode = self.dispatch_mode(keymap::primary_modifier(window.modifiers()), cx);
                 let icon = if mode == DispatchMode::Queue {
                     Lucide::ListPlus
                 } else {
@@ -660,7 +663,7 @@ impl ThreadView {
                 .icon(Icon::new(icon).size_4())
                 .tooltip(tooltip)
                 .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                    this.send_with(event.modifiers().platform, window, cx)
+                    this.send_with(keymap::primary_modifier(event.modifiers()), window, cx)
                 }))
                 .size_8()
                 .rounded(ButtonRounded::Size(px(16.)))
@@ -789,7 +792,7 @@ impl ThreadView {
             .on_action(cx.listener(Self::escape_stops))
             .on_action(cx.listener(Self::send_alternate))
             .on_action(cx.listener(Self::edit_last_queued))
-            // The send button shows what a click does with ⌘ held.
+            // The send button previews what a modified click does.
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()));
         self.menu_keys(column, cx)
             .children(parts.notice)

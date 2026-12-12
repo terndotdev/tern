@@ -57,8 +57,8 @@ impl Workspace {
             .is_some_and(|key| folders::picker(key.origin()) == folders::Picker::Finder)
     }
 
-    /// A click on a thread row: Command picks it or puts it back, Shift picks
-    /// the rows up to it, and a plain click opens it and drops the pick.
+    /// The primary modifier toggles a row's selection. Shift picks the rows
+    /// up to it, and a plain click opens it and drops the pick.
     pub(super) fn click_thread(
         &mut self,
         thread: ThreadId,
@@ -66,11 +66,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if modifiers.platform || modifiers.shift {
+        let toggle = crate::keymap::primary_modifier(modifiers);
+        if toggle || modifiers.shift {
             let order: Vec<ThreadId> = self.listing(cx).threads().cloned().collect();
             // The open thread counts only while the sidebar lists it.
             let open = self.selected.as_ref().filter(|open| order.contains(open));
-            if modifiers.platform {
+            if toggle {
                 self.picked.toggle(&thread, open);
             } else {
                 self.picked.extend_to(&thread, &order, open);

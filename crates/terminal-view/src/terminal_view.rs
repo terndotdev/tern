@@ -34,6 +34,8 @@ gpui_kit::actions!(
         TerminalPaste,
         /// Selects the terminal's screen and history.
         TerminalSelectAll,
+        /// Finds text in the terminal's screen and history.
+        TerminalFind,
         /// Sends Tab to the shell, in place of moving focus.
         TerminalTab,
         /// Sends Shift-Tab to the shell, in place of moving focus back.
@@ -43,8 +45,14 @@ gpui_kit::actions!(
 
 /// The key context of a focused terminal.
 pub const CONTEXT: &str = "Terminal";
-/// The key context of a terminal's find bar, which keeps Cmd-F too.
+/// The key context of a terminal's find bar.
 pub const FIND_CONTEXT: &str = "TerminalFind";
+
+const FIND_KEY: &str = if cfg!(target_os = "linux") {
+    "ctrl-shift-f"
+} else {
+    "cmd-f"
+};
 
 /// Room around the grid, in pixels.
 const PADDING: f32 = 8.;
@@ -54,10 +62,18 @@ const LINE_HEIGHT: f32 = 1.25;
 /// Binds the editing keys a terminal keeps for itself. They are not tern's
 /// commands, as a text field's are not, so the keyboard settings leave them.
 pub fn init(cx: &mut App) {
+    let [copy, paste, select_all] = if cfg!(target_os = "linux") {
+        ["ctrl-shift-c", "ctrl-shift-v", "ctrl-shift-a"]
+    } else {
+        ["cmd-c", "cmd-v", "cmd-a"]
+    };
     cx.bind_keys([
-        KeyBinding::new("cmd-c", TerminalCopy, Some(CONTEXT)),
-        KeyBinding::new("cmd-v", TerminalPaste, Some(CONTEXT)),
-        KeyBinding::new("cmd-a", TerminalSelectAll, Some(CONTEXT)),
+        // Ctrl+C goes to the shell as an interrupt on Linux.
+        KeyBinding::new(copy, TerminalCopy, Some(CONTEXT)),
+        KeyBinding::new(paste, TerminalPaste, Some(CONTEXT)),
+        KeyBinding::new(select_all, TerminalSelectAll, Some(CONTEXT)),
+        KeyBinding::new(FIND_KEY, TerminalFind, Some(CONTEXT)),
+        KeyBinding::new(FIND_KEY, TerminalFind, Some(FIND_CONTEXT)),
         // The window binds Tab to move focus; a shell completes with it.
         KeyBinding::new("tab", TerminalTab, Some(CONTEXT)),
         KeyBinding::new("shift-tab", TerminalBackTab, Some(CONTEXT)),
@@ -406,14 +422,9 @@ impl TerminalView {
         Some((col, row, right_half))
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
-        if is_find_key(keystroke) {
-            cx.stop_propagation();
-            self.open_find(window, cx);
-            return;
-        }
         let mods = Mods {
             control: modifiers.control,
             alt: modifiers.alt,
@@ -795,12 +806,6 @@ impl Render for TerminalView {
                 .absolute()
                 .top_2()
                 .right_3()
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if is_find_key(&event.keystroke) {
-                        cx.stop_propagation();
-                        this.open_find(window, cx);
-                    }
-                }))
                 .child(find_bar::find_bar(
                     "terminal-find",
                     &find.input,
@@ -854,18 +859,15 @@ impl Render for TerminalView {
             }));
         // The bar sits beside the grid, not in it, so its keys stay in the
         // bar and do not reach the shell.
-        div().size_full().relative().child(terminal).children(find)
+        div()
+            .size_full()
+            .relative()
+            .on_action(cx.listener(|this, _: &TerminalFind, window, cx| {
+                this.open_find(window, cx);
+            }))
+            .child(terminal)
+            .children(find)
     }
-}
-
-/// Whether `keystroke` is Cmd-F alone, which opens find.
-fn is_find_key(keystroke: &Keystroke) -> bool {
-    let modifiers = keystroke.modifiers;
-    modifiers.platform
-        && !modifiers.alt
-        && !modifiers.shift
-        && !modifiers.control
-        && keystroke.key == "f"
 }
 
 fn font(family: &SharedString, bold: bool, italic: bool) -> Font {
@@ -1194,23 +1196,23 @@ mod tests {
                     .context_stack()
                     .iter()
                     .any(|context| context.contains(super::CONTEXT)),
-                "the terminal's key context is on the focus path, so Cmd-F stays its own"
+                "the terminal's key context is on the focus path, so it keeps its find shortcut"
             );
         });
     }
 
     #[gpui_kit::test]
-    fn cmd_f_finds_in_a_terminal_in_the_panel(cx: &mut TestAppContext) {
+    fn find_shortcut_searches_a_terminal_in_the_panel(cx: &mut TestAppContext) {
         let (host, cx) = host(cx);
         let view = host.read_with(cx, |host, _| host.view.clone());
         move_to_panel(&host, cx);
         cx.update(|window, cx| view.update(cx, |view, cx| view.focus(window, cx)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_keystrokes(super::FIND_KEY);
         cx.simulate_input("cargo test");
         view.read_with(cx, |view, _| {
-            let find = view.find.as_ref().expect("Cmd-F opens the terminal's find");
+            let find = view.find.as_ref().expect("the terminal's find bar opens");
             assert_eq!(find.query, "cargo test");
             assert!(find.total > 0);
         });
