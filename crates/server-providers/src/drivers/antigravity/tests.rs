@@ -590,9 +590,14 @@ async fn a_sign_in_agy_refuses_is_not_tried_again_until_the_user_signs_in_again(
         "{:?}",
         fixture.agy_log()
     );
-    // A refresh the user asks for tries it once more, and says what to do.
-    let error = instance.refresh_models().unwrap().await.unwrap_err();
-    assert_eq!(error, LOCAL_SIGN_IN);
+    // A refresh the user asks for tries it once more, and says what to do: once, however
+    // many refreshes ask at the same time.
+    let (first, second) = tokio::join!(
+        instance.refresh_models().unwrap(),
+        instance.refresh_models().unwrap()
+    );
+    assert_eq!(first.unwrap_err(), LOCAL_SIGN_IN);
+    assert_eq!(second.unwrap_err(), LOCAL_SIGN_IN);
     assert_eq!(
         fixture.count("acp:session/new"),
         2,
