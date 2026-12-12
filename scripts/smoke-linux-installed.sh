@@ -42,14 +42,16 @@ for binary in "$lib/tern" "$lib/tern-server"; do
 	fi
 done
 
-export HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/config" XDG_DATA_HOME="$scratch/data"
+export HOME="${2:-$scratch/home}" XDG_CONFIG_HOME="$scratch/config" XDG_DATA_HOME="$scratch/data"
 export XDG_STATE_HOME="$scratch/state" XDG_CACHE_HOME="$scratch/cache"
 export XDG_RUNTIME_DIR="$scratch/runtime" T3CODE_HOME="$scratch/t3" TERN_KEYCHAIN=off
 export PATH="$scratch/bin:/usr/bin:/bin"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 profile="$HOME/Library/Application Support/tern"
 mkdir -p "$profile" "$scratch/bin"
-printf '%s\n' '{"localServerPort":3774,"localServersDismissed":["ws://127.0.0.1:3773"]}' > "$profile/settings.json"
+if [[ ! -e "$profile/settings.json" ]]; then
+	printf '%s\n' '{"localServerPort":3774,"localServersDismissed":["ws://127.0.0.1:3773"]}' > "$profile/settings.json"
+fi
 unset TERN_NODE TERN_BRIDGE TERN_SERVER TERN_TOKEN
 cat > "$scratch/bin/claude" <<EOF
 #!/bin/sh
@@ -95,6 +97,14 @@ wait_for window_ready
 test "$(readlink -f "/proc/$app/exe")" = "$lib/tern"
 wait_for adapter_ready
 echo "smoke: installed launcher used the packaged server and adapter with $(/usr/bin/node --version)"
+if [[ -n "${3:-}" ]]; then
+	if "$3" "${4:?pass the package version tag}" 0000000000000000000000000000000000000000 > "$scratch/install.log" 2>&1; then
+		echo 'The installer accepted an upgrade while tern was running.' >&2
+		exit 1
+	fi
+	grep -F 'Close tern and let its server exit' "$scratch/install.log"
+	kill -0 "$app" "$server" "$adapter"
+fi
 # Openbox handles Alt+F4 by asking this window to close.
 xdotool windowactivate --sync "$window"
 xdotool key alt+F4

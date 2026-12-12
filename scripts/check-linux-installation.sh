@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Runs as root inside the private, offline package test container. The
+# app, server and installer run as a scratch user.
+set -euo pipefail
+
+package="${1:?pass the current package path}"
+version="${2:?pass the bare version}"
+scratch=/tmp/package-test
+profile_home="$scratch/profile-check/home"
+lib=/usr/lib/tern-desktop
+app_id=io.github.terndotdev.tern
+
+as_test_user() {
+	runuser -u package-test -- env -i HOME="$scratch" PATH=/usr/bin:/bin TERN_KEYCHAIN=off "$@"
+}
+
+case "$package" in
+	*.deb)
+		install_package() { apt-get install --reinstall -yq "$package"; }
+		remove_package() { apt-get remove -yq tern-desktop; }
+		installed_version() { dpkg-query -W -f='${Version}' tern-desktop; }
+		check_owner() { dpkg-query -S /usr/bin/tern-desktop; }
+		expected="$version"
+		previous="$version~profile-test"
+		;;
+	*.pkg.tar.zst)
+		install_package() { pacman -U --noconfirm "$package"; }
+		remove_package() { pacman -R --noconfirm tern-desktop; }
+		installed_version() { pacman -Q tern-desktop | cut -d' ' -f2; }
+		check_owner() { pacman -Qo /usr/bin/tern-desktop; }
+		expected="$version-1"
+		previous="$version-0.1"
+		;;
+	*) exit 1 ;;
+esac
+
+check_profile() {
+	as_test_user /check/node --input-type=module - "$profile_home" <<'JS'
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+const profile = path.join(process.argv[2], "Library/Application Support/tern");
+const settings = JSON.parse(fs.readFileSync(path.join(profile, "settings.json"), "utf8"));
+assert.equal(settings.appearance, "dark");
+assert.equal(settings.localServerPort, 3774);
+assert.ok(settings.localServersDismissed.includes("ws://127.0.0.1:3773"));
+const base = path.join(profile, "server/userdata");
+const db = new DatabaseSync(path.join(base, "statev2.sqlite"), { readOnly: true });
+const thread = db.prepare("SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = ?")
+  .get("package-check-thread");
+assert.equal(thread?.title, "Stored Linux thread");
+db.close();
+const attachments = path.join(base, "attachments");
+assert.ok(fs.readdirSync(attachments).some((name) => name.endsWith(".txt") &&
+  fs.readFileSync(path.join(attachments, name), "utf8") === "Stored Linux attachment"));
+JS
+}
+
+launch() {
+	as_test_user timeout 210s xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- \
+		/check/scripts/smoke-linux-installed.sh /check/bridge/test/fixtures/fake-claude.mjs \
+		"$profile_home" /check/scripts/install-linux.sh "v$version"
+}
+
+cd "$scratch"
+test "$(installed_version)" = "$previous"
+check_owner
+as_test_user env TERN_NODE=/usr/bin/node /check/node /check/scripts/smoke-server.mjs \
+	"$lib/tern-server" - "$scratch/profile-check" --seed-linux-profile
+check_profile
+launch
+test "$(installed_version)" = "$previous"
+
+install_package
+test "$(installed_version)" = "$expected"
+check_owner
+check_profile
+launch
+
+install_package
+test "$(installed_version)" = "$expected"
+check_owner
+check_profile
+
+remove_package
+test ! -e /usr/bin/tern-desktop
+test ! -L /usr/bin/tern-desktop
+test ! -e "$lib/tern"
+test ! -e "/usr/share/applications/$app_id.desktop"
+test ! -e "/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
+check_profile
+echo 'smoke: upgrade, reinstall and removal preserved the thread, attachment and settings'
