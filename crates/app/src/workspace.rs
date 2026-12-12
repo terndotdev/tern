@@ -391,7 +391,7 @@ pub struct Workspace {
     )>,
     /// The open GitHub issues of the project on screen, which the work
     /// board lists, and when to read them again.
-    work_issues: tern_work_board::read::Reads<sidebar::IssuesKey>,
+    work_issues: tern_work_board::read::Reads<work_board::IssuesKey>,
     /// Looks every second whether the issues are due a read.
     _work_issues: Task<()>,
     /// The read of the issues under way.
@@ -630,7 +630,7 @@ impl Workspace {
             _claude_sign_in: limits::watch_claude_sign_in(cx),
             _google_sign_in: limits::watch_google_sign_in(cx),
             work_issues: Default::default(),
-            _work_issues: sidebar::watch_work_issues(cx),
+            _work_issues: work_board::watch_work_issues(cx),
             _work_issues_read: None,
             work_board: None,
             issue_draft: None,

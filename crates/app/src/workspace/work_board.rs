@@ -1,18 +1,28 @@
-//! The wide work board beside the sidebar's: a right panel tab that pops
-//! out into a card over the conversation or a window of its own, and docks
-//! back, as the device does. It shows in one place at a time
-//! (`tern_work_board::spot`), and it lives while it shows anywhere.
+//! The work board: a right panel tab that pops out into a card over the
+//! conversation or a window of its own, and docks back, as the device does.
+//! It shows in one place at a time (`tern_work_board::spot`), and it lives
+//! while it shows anywhere.
 //!
-//! It shows what the sidebar's board does, worked out from the same thread
-//! list and issues, with the counts over them (`tern_work_board::summary`).
+//! It lists where the project's threads stand and its issues, worked out
+//! from the thread list and the issues read while it shows, with the counts
+//! over them (`tern_work_board::summary`).
+
+use std::collections::BTreeMap;
 
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::mini_player::Source;
+use tern_protocol::work_board::{WORK_BOARD_ISSUES, WorkBoardIssues, WorkBoardIssuesInput};
+use tern_work_board::issues::{Section, Started};
+use tern_work_board::read::{self, Answer};
 use tern_work_board::spot::{self, Spot};
 use tern_work_board::summary::Summary;
+use tern_work_board::work::{self, WorkRow};
 use tern_work_board_view::panel::{Event, Snapshot, WorkBoardPanel};
 
 use super::*;
+
+/// The project whose issues the work board holds: its server and id.
+pub(super) type IssuesKey = (ServerKey, ProjectId);
 
 impl Workspace {
     /// Where the wide board shows now, if anywhere.
@@ -110,7 +120,8 @@ impl Workspace {
         });
     }
 
-    /// What the wide board shows: the sidebar's board, with the counts.
+    /// What the wide board shows: the project's threads and issues, with
+    /// the counts.
     fn work_snapshot(&self, cx: &App) -> Snapshot {
         let rows = self.work_rows();
         let issues = self.work_issues(cx);
@@ -165,4 +176,167 @@ impl Workspace {
         self.sync_work_board(cx);
         cx.notify();
     }
+
+    /// The threads of the project on screen as the work board lists them.
+    pub(super) fn work_rows(&self) -> Vec<WorkRow> {
+        // A debug build run with `TERN_FAKE_WORK_BOARD` set shows a thread
+        // in each state, to see the board without a server that has them.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("TERN_FAKE_WORK_BOARD").is_some() {
+            let threads = tern_work_board::testing::threads(Timestamp::now());
+            let project = ProjectId(tern_work_board::testing::PROJECT.into());
+            return work::rows(&threads, &project, tern_git::pull_request::current);
+        }
+        let Some(project) = self.project_here() else {
+            return Vec::new();
+        };
+        work::rows(
+            &self.shell().threads,
+            &project.id,
+            tern_git::pull_request::current,
+        )
+    }
+
+    /// The issues of the project on screen as the work board lists them,
+    /// or `None` when it has no Issues section.
+    pub(super) fn work_issues(&self, cx: &App) -> Option<Section> {
+        let filter = prefs::get(cx).work_board_filter;
+        let started = self.started_threads(cx);
+        #[cfg(debug_assertions)]
+        if std::env::var_os("TERN_FAKE_WORK_BOARD").is_some() {
+            let threads = tern_work_board::testing::threads(Timestamp::now());
+            let project = ProjectId(tern_work_board::testing::PROJECT.into());
+            let mut reads = read::Reads::<()>::default();
+            reads.listing = Some(tern_work_board::testing::issues());
+            return Section::of(
+                &reads,
+                filter,
+                &threads,
+                &project,
+                &started,
+                tern_git::pull_request::current,
+            );
+        }
+        let project = self.project_here()?;
+        Section::of(
+            &self.work_issues,
+            filter,
+            &self.threads_with_current_branches(),
+            &project.id,
+            &started,
+            tern_git::pull_request::current,
+        )
+    }
+
+    /// The threads started from an issue on the work board.
+    fn started_threads(&self, cx: &App) -> BTreeMap<ThreadId, Started> {
+        prefs::get(cx).work_board_started.iter().cloned().collect()
+    }
+
+    /// The project whose issues the work board should hold now.
+    fn issues_key(&self) -> Option<IssuesKey> {
+        let server = self.servers.active_key()?.clone();
+        let project = self.project_here()?.id.clone();
+        Some((server, project))
+    }
+
+    /// Starts a read of the issues when one is due: a new project on
+    /// screen or the board just opened, five minutes past the last read
+    /// while the board is open, or a refresh asked for.
+    pub(super) fn read_issues_when_due(&mut self, cx: &mut Context<Self>) {
+        let key = self.issues_key();
+        // Only the board lists the issues, so they are read while it shows
+        // in the panel, a card or a window.
+        let open = self.work_board.is_some();
+        let now = std::time::Instant::now();
+        if !self.work_issues.due(key.as_ref(), open, now) {
+            return;
+        }
+        let Some(key) = key else {
+            return;
+        };
+        self.refresh_worktree_branches(Some(&key.1));
+        let Some(backend) = self.backend() else {
+            // No server to ask yet: ask again on the next tick.
+            self.work_issues.refresh();
+            return;
+        };
+        let answer = backend.call::<_, WorkBoardIssues>(
+            WORK_BOARD_ISSUES,
+            WorkBoardIssuesInput {
+                project_id: key.1.clone(),
+            },
+        );
+        self.work_issues.start(now);
+        self._work_issues_read = Some(cx.spawn(async move |this, cx| {
+            let answer = match answer.await {
+                Ok(result) => Answer::of(result),
+                // The backend went away with the call.
+                Err(_) => Answer::Problem(read::Problem::Failed),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.work_issues.finish(&key, answer) {
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Starts a new thread in the project on screen from issue `number`,
+    /// with its composer holding a request to resolve it.
+    pub(super) fn start_from_issue(
+        &mut self,
+        number: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(listing), Some(project)) = (
+            self.work_issues.listing.as_ref(),
+            self.project_here().map(|project| project.id.clone()),
+        ) else {
+            return;
+        };
+        let Some(issue) = listing.issues.iter().find(|issue| issue.number == number) else {
+            return;
+        };
+        let prompt = (tern_work_board_view::text::t(cx).resolve_prompt)(
+            issue.number,
+            &issue.title,
+            &issue.url,
+        );
+        let started = Started {
+            repository: listing.repository.clone(),
+            number,
+        };
+        self.new_thread(project.clone(), cx);
+        // A project that left the shell opens no draft; the thread on screen
+        // keeps its composer.
+        if self.draft.as_ref() != Some(&project) {
+            return;
+        }
+        self.issue_draft = Some(started);
+        self.thread_view
+            .update(cx, |view, cx| view.fill_draft(prompt, window, cx));
+    }
+}
+
+/// Asks every second whether the work board's issues are due a read.
+pub(super) fn watch_work_issues(cx: &mut Context<Workspace>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        loop {
+            if this
+                .update(cx, |this, cx| {
+                    this.read_issues_when_due(cx);
+                    // A card or a window of the wide board keeps up while
+                    // the main window, hidden behind others, draws nothing.
+                    this.sync_work_board(cx);
+                })
+                .is_err()
+            {
+                break;
+            }
+            cx.background_executor().timer(read::TICK).await;
+        }
+    })
 }

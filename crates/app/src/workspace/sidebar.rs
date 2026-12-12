@@ -5,13 +5,12 @@
 //! out again only when what they depend on changes, and a change splices in
 //! only the rows that differ, so the rows around keep their place.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui_kit::component::menu::ContextMenuExt as _;
 use tern_l10n::Locale;
 use tern_protocol::server::{OptionDescriptor, OptionKind};
-use tern_protocol::work_board::{WORK_BOARD_ISSUES, WorkBoardIssues, WorkBoardIssuesInput};
 use tern_providers::model_picker;
 use tern_sidebar::hover_card as hover_facts;
 use tern_sidebar::{Entry, Group, Heading, SidebarSettings, View, width};
@@ -20,10 +19,6 @@ use tern_sidebar_view::card::{
 };
 use tern_sidebar_view::hover_card::{AgentModel, ThreadHover, branch_label, thread_hover_card};
 use tern_ui::hover_card::{HoverCard, OnRest, hover_card_on};
-use tern_work_board::issues::{Filter, Section, Started};
-use tern_work_board::read::{self, Answer};
-use tern_work_board::work::{self, WorkRow};
-use tern_work_board_view::board::{self, Actions, Board};
 
 use super::*;
 
@@ -102,8 +97,6 @@ fn header_actions() -> Stateful<Div> {
 /// did not change keeps its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Row {
-    /// The work board, first in the list while not searching.
-    Board(WorkBoard),
     /// A server's name, while more than one is followed.
     Server(ServerKey),
     /// Why a server lists nothing yet.
@@ -123,18 +116,6 @@ pub(super) enum Row {
     },
 }
 
-/// What the work board shows: the project's threads, its issues, and
-/// whether it is open.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct WorkBoard {
-    rows: Vec<WorkRow>,
-    issues: Option<Section>,
-    open: bool,
-}
-
-/// The project whose issues the work board holds: its server and id.
-pub(super) type IssuesKey = (ServerKey, ProjectId);
-
 /// What the rows depend on beyond the servers' news, which bumps
 /// [`Workspace::sidebar_epoch`].
 #[derive(Debug, Clone, PartialEq)]
@@ -148,8 +129,6 @@ pub(super) struct RowsKey {
     found: Vec<ThreadId>,
     /// The minute, for snoozes that end.
     minute: i64,
-    /// The work board, when it shows.
-    board: Option<WorkBoard>,
 }
 
 /// The sidebar's list and what it shows.
@@ -328,16 +307,6 @@ impl Workspace {
             .into_iter()
             .map(|thread| thread.id.clone())
             .collect();
-        // While searching, the list is about the matches.
-        let board = query
-            .trim()
-            .is_empty()
-            .then(|| WorkBoard {
-                rows: self.work_rows(),
-                issues: self.work_issues(cx),
-                open: prefs.work_board_open,
-            })
-            .filter(|board| board::shows(&board.rows, board.issues.as_ref()));
         let key = RowsKey {
             epoch: self.sidebar_epoch,
             active: self.servers.active_key().cloned(),
@@ -347,7 +316,6 @@ impl Workspace {
             collapsed: prefs.collapsed_groups.clone(),
             found,
             minute: now.as_second() / 60,
-            board,
         };
         if self.sidebar.key.as_ref() == Some(&key) {
             return;
@@ -357,7 +325,7 @@ impl Workspace {
         }
         let shelves = self.shelves_shown(&key.query);
         let several = self.servers.len() > 1;
-        let mut rows: Vec<Row> = key.board.clone().map(Row::Board).into_iter().collect();
+        let mut rows = Vec::new();
         for (server_key, server) in self.servers.iter() {
             if several {
                 rows.push(Row::Server(server_key.clone()));
@@ -547,236 +515,6 @@ impl Workspace {
                     prefs::set_sidebar_width(width::DEFAULT, cx);
                 }
             }))
-    }
-
-    /// The threads of the project on screen as the work board lists them.
-    pub(super) fn work_rows(&self) -> Vec<WorkRow> {
-        // A debug build run with `TERN_FAKE_WORK_BOARD` set shows a thread
-        // in each state, to see the board without a server that has them.
-        #[cfg(debug_assertions)]
-        if std::env::var_os("TERN_FAKE_WORK_BOARD").is_some() {
-            let threads = tern_work_board::testing::threads(Timestamp::now());
-            let project = ProjectId(tern_work_board::testing::PROJECT.into());
-            return work::rows(&threads, &project, tern_git::pull_request::current);
-        }
-        let Some(project) = self.project_here() else {
-            return Vec::new();
-        };
-        work::rows(
-            &self.shell().threads,
-            &project.id,
-            tern_git::pull_request::current,
-        )
-    }
-
-    /// The issues of the project on screen as the work board lists them,
-    /// or `None` when it has no Issues section.
-    pub(super) fn work_issues(&self, cx: &App) -> Option<Section> {
-        let filter = prefs::get(cx).work_board_filter;
-        let started = self.started_threads(cx);
-        #[cfg(debug_assertions)]
-        if std::env::var_os("TERN_FAKE_WORK_BOARD").is_some() {
-            let threads = tern_work_board::testing::threads(Timestamp::now());
-            let project = ProjectId(tern_work_board::testing::PROJECT.into());
-            let mut reads = read::Reads::<()>::default();
-            reads.listing = Some(tern_work_board::testing::issues());
-            return Section::of(
-                &reads,
-                filter,
-                &threads,
-                &project,
-                &started,
-                tern_git::pull_request::current,
-            );
-        }
-        let project = self.project_here()?;
-        Section::of(
-            &self.work_issues,
-            filter,
-            &self.threads_with_current_branches(),
-            &project.id,
-            &started,
-            tern_git::pull_request::current,
-        )
-    }
-
-    /// The threads started from an issue on the work board.
-    fn started_threads(&self, cx: &App) -> BTreeMap<ThreadId, Started> {
-        prefs::get(cx).work_board_started.iter().cloned().collect()
-    }
-
-    /// The project whose issues the work board should hold now.
-    fn issues_key(&self) -> Option<IssuesKey> {
-        let server = self.servers.active_key()?.clone();
-        let project = self.project_here()?.id.clone();
-        Some((server, project))
-    }
-
-    /// Starts a read of the issues when one is due: a new project on
-    /// screen, five minutes past the last read while the board is open, or
-    /// a refresh asked for.
-    pub(super) fn read_issues_when_due(&mut self, cx: &mut Context<Self>) {
-        let key = self.issues_key();
-        // The wide board reads on the same clock as the sidebar's.
-        let open = prefs::get(cx).work_board_open || self.work_board.is_some();
-        let now = std::time::Instant::now();
-        if !self.work_issues.due(key.as_ref(), open, now) {
-            return;
-        }
-        let Some(key) = key else {
-            return;
-        };
-        self.refresh_worktree_branches(Some(&key.1));
-        let Some(backend) = self.backend() else {
-            // No server to ask yet: ask again on the next tick.
-            self.work_issues.refresh();
-            return;
-        };
-        let answer = backend.call::<_, WorkBoardIssues>(
-            WORK_BOARD_ISSUES,
-            WorkBoardIssuesInput {
-                project_id: key.1.clone(),
-            },
-        );
-        self.work_issues.start(now);
-        self._work_issues_read = Some(cx.spawn(async move |this, cx| {
-            let answer = match answer.await {
-                Ok(result) => Answer::of(result),
-                // The backend went away with the call.
-                Err(_) => Answer::Problem(read::Problem::Failed),
-            };
-            let _ = this.update(cx, |this, cx| {
-                if this.work_issues.finish(&key, answer) {
-                    cx.notify();
-                }
-            });
-        }));
-        cx.notify();
-    }
-
-    /// Starts a new thread in the project on screen from issue `number`,
-    /// with its composer holding a request to resolve it.
-    pub(super) fn start_from_issue(
-        &mut self,
-        number: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (Some(listing), Some(project)) = (
-            self.work_issues.listing.as_ref(),
-            self.project_here().map(|project| project.id.clone()),
-        ) else {
-            return;
-        };
-        let Some(issue) = listing.issues.iter().find(|issue| issue.number == number) else {
-            return;
-        };
-        let prompt = (tern_work_board_view::text::t(cx).resolve_prompt)(
-            issue.number,
-            &issue.title,
-            &issue.url,
-        );
-        let started = Started {
-            repository: listing.repository.clone(),
-            number,
-        };
-        self.new_thread(project.clone(), cx);
-        // A project that left the shell opens no draft; the thread on screen
-        // keeps its composer.
-        if self.draft.as_ref() != Some(&project) {
-            return;
-        }
-        self.issue_draft = Some(started);
-        self.thread_view
-            .update(cx, |view, cx| view.fill_draft(prompt, window, cx));
-    }
-
-    /// The work board at the top of the list: where the project's threads
-    /// stand, then its issues.
-    fn render_work_board(&self, work: &WorkBoard, cx: &mut Context<Self>) -> AnyElement {
-        let workspace = cx.weak_entity();
-        let open = Rc::new(move |id: &ThreadId, _: &mut Window, cx: &mut App| {
-            let id = id.clone();
-            let _ = workspace.update(cx, |this, cx| {
-                if this.shell().threads.iter().any(|thread| thread.id == id) {
-                    this.select(Some(id), cx);
-                }
-            });
-        });
-        let toggle = Rc::new(|_: &mut Window, cx: &mut App| {
-            let open = prefs::get(cx).work_board_open;
-            prefs::set_work_board_open(!open, cx);
-        });
-        let workspace = cx.weak_entity();
-        let settle = Rc::new(
-            move |threads: Vec<ThreadId>, _: &mut Window, cx: &mut App| {
-                let _ = workspace.update(cx, |this, cx| this.settle_all(threads, cx));
-            },
-        );
-        let open_url = Rc::new(|url: &str, _: &mut Window, cx: &mut App| cx.open_url(url));
-        let workspace = cx.weak_entity();
-        let start = Rc::new(move |number: u64, window: &mut Window, cx: &mut App| {
-            let _ = workspace.update(cx, |this, cx| this.start_from_issue(number, window, cx));
-        });
-        let workspace = cx.weak_entity();
-        let refresh = Rc::new(move |_: &mut Window, cx: &mut App| {
-            let _ = workspace.update(cx, |this, cx| {
-                this.work_issues.refresh();
-                this.read_issues_when_due(cx);
-            });
-        });
-        let filter = Rc::new(|filter: Filter, _: &mut Window, cx: &mut App| {
-            prefs::set_work_board_filter(filter, cx);
-        });
-        let thread_card = |id: &ThreadId, cx: &App| self.board_thread_card(id, cx);
-        let workspace = cx.weak_entity();
-        let thread_rest = Rc::new(move |id: &ThreadId, _: &mut Window, cx: &mut App| {
-            let _ = workspace.update(cx, |this, cx| {
-                this.ask_folder_branch(id);
-                cx.notify();
-            });
-        });
-        board::board(
-            Board {
-                rows: &work.rows,
-                issues: work.issues.as_ref(),
-                open: work.open,
-                selected: self.selected.as_ref(),
-                actions: Actions {
-                    open,
-                    toggle,
-                    settle,
-                    open_url,
-                    start,
-                    refresh,
-                    filter,
-                    thread_rest: Some(thread_rest),
-                },
-                thread_card: &thread_card,
-            },
-            cx,
-        )
-        .unwrap_or_else(|| div().into_any_element())
-    }
-
-    /// The hover card of a thread on the work board, as its sidebar row
-    /// shows it.
-    fn board_thread_card(&self, id: &ThreadId, cx: &App) -> Option<HoverCard> {
-        let server = self.servers.active_key()?;
-        #[cfg(debug_assertions)]
-        if std::env::var_os("TERN_FAKE_WORK_BOARD").is_some() {
-            let threads = tern_work_board::testing::threads(Timestamp::now());
-            let thread = threads.iter().find(|thread| &thread.id == id)?;
-            return Some(self.thread_hover_card(server, thread, self.project_here(), cx));
-        }
-        let owner = self.servers.get(server)?;
-        let thread = owner.shell.threads.iter().find(|thread| &thread.id == id)?;
-        let project = owner
-            .shell
-            .projects
-            .iter()
-            .find(|project| project.id == thread.project_id);
-        Some(self.thread_hover_card(server, thread, project, cx))
     }
 
     /// A thread's hover card: what `tern_sidebar::hover_card` lists of it,
@@ -1090,7 +828,6 @@ impl Workspace {
             return div().into_any_element();
         };
         match row {
-            Row::Board(work) => self.render_work_board(&work, cx),
             Row::Server(key) => self.render_server_row(&key, cx),
             Row::ServerNote(key) => {
                 let note = self
@@ -1639,24 +1376,4 @@ fn thread_menu(
 fn move_pin(workspace: &WeakEntity<Workspace>, thread: ThreadId, up: bool, cx: &mut App) {
     // The workspace outlives its menus.
     let _ = workspace.update(cx, |workspace, cx| workspace.move_pin(&thread, up, cx));
-}
-
-/// Asks every second whether the work board's issues are due a read.
-pub(super) fn watch_work_issues(cx: &mut Context<Workspace>) -> Task<()> {
-    cx.spawn(async move |this, cx| {
-        loop {
-            if this
-                .update(cx, |this, cx| {
-                    this.read_issues_when_due(cx);
-                    // A card or a window of the wide board keeps up while
-                    // the main window, hidden behind others, draws nothing.
-                    this.sync_work_board(cx);
-                })
-                .is_err()
-            {
-                break;
-            }
-            cx.background_executor().timer(read::TICK).await;
-        }
-    })
 }

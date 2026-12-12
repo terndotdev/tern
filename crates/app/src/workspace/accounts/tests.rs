@@ -192,7 +192,6 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         prefs::install(
             prefs::Prefs {
                 dismissed_local: [local_server::home_origin(local_server::DEFAULT_PORT)].into(),
-                work_board_open: false,
                 ..Default::default()
             },
             cx,

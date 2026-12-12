@@ -25,8 +25,8 @@ pub enum ToolTab {
     Device,
     /// The containers of the Docker engine on this Mac.
     Docker,
-    /// Where the project's threads stand and its open GitHub issues, the
-    /// sidebar's work board laid out wide.
+    /// The work board: where the project's threads stand and its open
+    /// GitHub issues.
     WorkBoard,
 }
 
