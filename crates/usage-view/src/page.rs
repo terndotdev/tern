@@ -30,6 +30,7 @@ use crate::{
 };
 
 mod header;
+mod skeleton;
 
 /// The widest the content runs, as upstream's `WorkspacePageContainer`'s
 /// `wide` (`max-w-5xl`).
@@ -316,10 +317,7 @@ impl UsagePage {
         let text = t(cx);
         let has_tokens = self.overview.as_ref().is_some_and(|o| !o.is_empty());
         match self.reads.body(has_tokens) {
-            Body::Loading => v_flex()
-                .h(px(360.))
-                .child(look::loading_state(text.loading, cx))
-                .into_any_element(),
+            Body::Loading => skeleton::overview(cx).into_any_element(),
             Body::Problem => self.render_problem(cx),
             Body::Empty => {
                 let hint = if self.picker.hidden().is_empty() {
@@ -344,6 +342,7 @@ impl UsagePage {
         let retry = Button::new("usage-retry")
             .outline()
             .small()
+            .loading(self.reads.pending())
             .label(text.retry)
             .on_click(cx.listener(|page, _, _, cx| page.read(cx)))
             .into_any_element();
