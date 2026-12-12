@@ -1,6 +1,7 @@
 //! Claude Code's transcripts, `<home>/projects/**/*.jsonl` (`claudeUsage.ts`): each assistant
 //! message carries the usage the API reported for it.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tern_protocol::usage::{PROVIDER_CLAUDE, UsageTokenTotals};
 
@@ -10,7 +11,7 @@ use crate::record::{Record, Speed, timestamp_ms, token_count};
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 /// What Claude's lines leave for the ones after them: only the lines that could not be read.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     /// When each unreadable usage line was written, as far as its text says.
     pub malformed: Vec<i64>,

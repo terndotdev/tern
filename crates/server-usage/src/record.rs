@@ -1,11 +1,15 @@
 //! One billed request as a transcript reports it (`UsageRecord` in upstream's
 //! `provider-core/src/server/usage.ts`).
 
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
-use tern_protocol::usage::UsageTokenTotals;
+use tern_protocol::usage::{
+    PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEX, UsageTokenTotals,
+};
 
 /// The speed a request was billed at, which pricing reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Speed {
     #[default]
     Standard,
@@ -29,6 +33,81 @@ pub struct Record {
     pub speed: Speed,
     /// Copies of one billed message share a key and are counted once.
     pub dedupe_key: Option<String>,
+}
+
+/// A record as the usage cache keeps it on disk: a list without field names, since a large
+/// transcript holds thousands.
+type Stored<Text> = (
+    Text,
+    i64,
+    Text,
+    Text,
+    [u64; 5],
+    u64,
+    Option<f64>,
+    Speed,
+    Option<Text>,
+);
+
+impl Serialize for Record {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let totals = &self.totals;
+        let stored: Stored<&str> = (
+            self.provider,
+            self.timestamp_ms,
+            &self.model,
+            &self.session_id,
+            [
+                totals.uncached_input_tokens,
+                totals.cached_input_tokens,
+                totals.cache_creation_tokens,
+                totals.output_tokens,
+                totals.reasoning_tokens,
+            ],
+            self.cache_creation_1h_tokens,
+            self.reported_cost_usd,
+            self.speed,
+            self.dedupe_key.as_deref(),
+        );
+        stored.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Record {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (
+            provider,
+            timestamp_ms,
+            model,
+            session_id,
+            [uncached, cached, created, output, reasoning],
+            cache_creation_1h_tokens,
+            reported_cost_usd,
+            speed,
+            dedupe_key,
+        ): Stored<String> = Deserialize::deserialize(deserializer)?;
+        let provider = [PROVIDER_CLAUDE, PROVIDER_CODEX, PROVIDER_ANTIGRAVITY]
+            .into_iter()
+            .find(|known| *known == provider)
+            .ok_or_else(|| D::Error::custom(format!("unknown usage provider '{provider}'")))?;
+        Ok(Self {
+            provider,
+            timestamp_ms,
+            model,
+            session_id,
+            totals: UsageTokenTotals {
+                uncached_input_tokens: uncached,
+                cached_input_tokens: cached,
+                cache_creation_tokens: created,
+                output_tokens: output,
+                reasoning_tokens: reasoning,
+            },
+            cache_creation_1h_tokens,
+            reported_cost_usd,
+            speed,
+            dedupe_key,
+        })
+    }
 }
 
 /// `tokenCount`: a positive finite number, truncated; anything else is 0.
