@@ -1062,6 +1062,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn usage_period_is_independent_of_saved_preferences() {
+        let without_period = parse(r#"{"appearance":"light"}"#);
+        assert_eq!(without_period.appearance, Appearance::Light);
+        for saved in [
+            r#"{"appearance":"light","windowDays":30}"#,
+            r#"{"appearance":"light","windowDays":"invalid"}"#,
+        ] {
+            assert_eq!(parse(saved), without_period);
+        }
+    }
+
+    #[test]
     fn github_star_dismissal_survives_reloading_an_older_preferences_file() {
         let existing = r#"{"language":"ko","future":42}"#;
         let mut prefs = parse(existing);
