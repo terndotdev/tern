@@ -89,6 +89,7 @@ impl Database {
         if let Err(mismatch) = check(&connection).map_err(sqlite)? {
             return Err(OpenError::Mismatch(path, mismatch));
         }
+        ensure_project_defaults_columns(&connection).map_err(sqlite)?;
         refresh_statistics(&connection).map_err(sqlite)?;
         Ok(Self {
             path,
@@ -243,6 +244,29 @@ fn check(connection: &Connection) -> rusqlite::Result<Result<(), Mismatch>> {
     result
 }
 
+/// tern's additions are installed after the baseline check and leave its
+/// recorded migration ledger intact.
+fn ensure_project_defaults_columns(connection: &Connection) -> rusqlite::Result<()> {
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    for column in [
+        "tern_fallback_model_selection_json",
+        "tern_default_runtime_mode",
+    ] {
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('projection_projects') WHERE name = ?1)",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            transaction.execute(
+                &format!("ALTER TABLE projection_projects ADD COLUMN {column} TEXT"),
+                [],
+            )?;
+        }
+    }
+    transaction.commit()
+}
+
 /// Upstream drops collected statistics at every start, so the planner uses
 /// indexes by default.
 fn refresh_statistics(connection: &Connection) -> rusqlite::Result<()> {
@@ -299,6 +323,42 @@ mod tests {
             Database::open(dir.path()),
             Err(OpenError::Mismatch(_, Mismatch::Ledger { .. }))
         ));
+    }
+
+    #[test]
+    fn project_defaults_upgrade_preserves_an_existing_projects_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = Connection::open(dir.path().join(FILE_NAME)).unwrap();
+        connection.execute_batch(SCHEMA).unwrap();
+        let model = r#"{"instanceId":"codex","model":"existing-model"}"#;
+        connection.execute(
+            "INSERT INTO projection_projects \
+             (project_id, title, workspace_root, created_at, updated_at, scripts_json, \
+              default_model_selection_json, default_thread_env_mode) \
+             VALUES ('existing', 'Project', '/scratch/project', 'now', 'now', '[]', ?1, 'worktree')",
+            [model],
+        ).unwrap();
+        drop(connection);
+
+        for _ in 0..2 {
+            let db = Database::open(dir.path()).unwrap();
+            db.read(|tx| {
+                tx.query_row(
+                    "SELECT default_model_selection_json, default_thread_env_mode, \
+                     tern_fallback_model_selection_json, tern_default_runtime_mode \
+                     FROM projection_projects WHERE project_id = 'existing'",
+                    [],
+                    |row| {
+                        assert_eq!(row.get::<_, String>(0)?, model);
+                        assert_eq!(row.get::<_, String>(1)?, "worktree");
+                        assert_eq!(row.get::<_, Option<String>>(2)?, None);
+                        assert_eq!(row.get::<_, Option<String>>(3)?, None);
+                        Ok(())
+                    },
+                )
+            })
+            .unwrap();
+        }
     }
 
     #[test]

@@ -25,7 +25,7 @@ use tokio::sync::broadcast;
 use super::{secrets, settings_secrets};
 
 mod mcp_servers;
-mod new_thread_defaults;
+pub mod new_thread_defaults;
 mod source_control;
 
 const DEFAULTS: &str = include_str!("baseline/settings-defaults.json");

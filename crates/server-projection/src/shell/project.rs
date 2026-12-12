@@ -50,6 +50,8 @@ pub struct ProjectRow {
     archived_at: Cell,
     created_at: Cell,
     updated_at: Cell,
+    fallback_model_selection: Cell,
+    default_runtime_mode: Cell,
 }
 
 impl ProjectRow {
@@ -71,6 +73,8 @@ impl ProjectRow {
             archived_at: cell(12)?,
             created_at: cell(13)?,
             updated_at: cell(14)?,
+            fallback_model_selection: cell(15)?,
+            default_runtime_mode: cell(16)?,
         })
     }
 }
@@ -91,7 +95,8 @@ const COLUMNS: &str = "SELECT
         archived_at AS \"archivedAt\",
         created_at AS \"createdAt\",
         updated_at AS \"updatedAt\",
-        deleted_at AS \"deletedAt\"
+        tern_fallback_model_selection_json,
+        tern_default_runtime_mode
       FROM projection_projects";
 
 /// `listShells()`: every project not deleted, oldest first.
@@ -144,6 +149,10 @@ fn json_column(
     valid(encode_value(&exact_json(text(cell)?)?))
 }
 
+pub fn normalize_model_selection(value: &Value) -> Option<Value> {
+    encode(&MODEL_SELECTION, value)
+}
+
 /// `project`, with a refusal logged by the row's id.
 pub fn read(row: &ProjectRow) -> Result<Project, Unported> {
     project(row).inspect_err(|why| {
@@ -176,7 +185,7 @@ pub fn project(row: &ProjectRow) -> Result<Project, Unported> {
         "defaultModelSelection".to_owned(),
         match row.default_model_selection {
             Cell::Null => Value::Null,
-            ref cell => json_column(cell, |value| encode(&MODEL_SELECTION, value))?,
+            ref cell => json_column(cell, normalize_model_selection)?,
         },
     );
     after.insert(
@@ -228,6 +237,15 @@ pub fn project(row: &ProjectRow) -> Result<Project, Unported> {
         ("updatedAt", &row.updated_at),
     ] {
         after.insert(key.to_owned(), Value::String(text(cell)?.to_owned()));
+    }
+    if !matches!(row.fallback_model_selection, Cell::Null) {
+        after.insert(
+            "fallbackModelSelection".to_owned(),
+            json_column(&row.fallback_model_selection, normalize_model_selection)?,
+        );
+    }
+    if let Some(mode) = nullable_text(&row.default_runtime_mode)? {
+        after.insert("defaultRuntimeMode".to_owned(), mode.into());
     }
     Ok(Project {
         id,

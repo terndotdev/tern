@@ -250,6 +250,10 @@ fn settings_update(payload: &Value) -> Vec<String> {
 /// `requiredScopesForProjectMutation`.
 fn project_mutation(payload: &Value) -> Vec<String> {
     let mut required = vec![ORCHESTRATION_OPERATE.to_owned()];
+    if payload["type"] == "project.updateThreadDefaults" {
+        required.push(SETTINGS_WRITE.to_owned());
+        return required;
+    }
     if payload["type"] == "project.delete" || payload.get("scripts").is_none() {
         return required;
     }
@@ -322,6 +326,17 @@ mod tests {
             None
         );
         let read = held(&[ORCHESTRATION_READ]);
+        let defaults = json!({"type": "project.updateThreadDefaults", "defaults": {"defaultRuntimeMode": "full-access"}});
+        let project = |scopes: &[String]| missing("projects.mutate", Some(&defaults), scopes);
+        assert_eq!(project(&operate), Some(SETTINGS_WRITE.into()));
+        assert_eq!(
+            project(&held(&[SETTINGS_WRITE])),
+            Some(ORCHESTRATION_OPERATE.into())
+        );
+        assert_eq!(
+            project(&held(&[ORCHESTRATION_OPERATE, SETTINGS_WRITE])),
+            None
+        );
         let device_list = |payload: Value| missing("device.list", Some(&payload), &read);
         assert_eq!(device_list(json!({})), None);
         assert_eq!(

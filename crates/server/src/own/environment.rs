@@ -173,6 +173,7 @@ impl Environment {
                 "fileAttachments": { "maxUploadBytes": super::assets::MAX_FILE_BYTES },
                 "sideChats": true,
                 "newThreadDefaults": true,
+                "projectThreadDefaults": true,
                 "inlineMessageContext": true,
                 "threadSettlement": true,
                 "threadSnooze": true,
