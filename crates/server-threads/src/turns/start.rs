@@ -1254,11 +1254,17 @@ impl Turns {
         // The adapter receives the thread's MCP tools with the open, and reads the native
         // session from the same registry that issued its token.
         let facts = self.mcp_facts(&thread_id).await;
+        let background_wait = facts.is_some()
+            && adapter
+                .capabilities(instance_id)
+                .await
+                .is_ok_and(|capabilities| capabilities["tools"]["supportsBackgroundWait"] == true);
         let prepared = facts.as_ref().and_then(|(project, _, subagent)| {
             self.mcp.prepare(&crate::mcp::Prepare {
                 thread_id: &thread_id,
                 provider_instance_id: instance_id,
                 subagent: *subagent,
+                background_wait,
                 device: crate::mcp::device_tools(&self.settings(), project.as_deref()),
                 mac_app: tern_server_devices::mac_app::enabled(&self.settings()),
             })

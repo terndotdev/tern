@@ -1,5 +1,6 @@
 //! The agent tool catalog and handlers for the native MCP endpoint.
 
+mod background_wait;
 mod batch_creation;
 mod delegation;
 mod device;
@@ -142,6 +143,9 @@ impl AgentTools<'_> {
     }
 
     pub(crate) fn available(&self, name: &str) -> bool {
+        if name == "t3_background_wait" {
+            return matches!(&self.caller, Caller::Thread(caller) if caller.background_wait);
+        }
         if name.starts_with("mac_app_") {
             return self.mac_app_available();
         }
@@ -203,13 +207,14 @@ impl AgentTools<'_> {
                 "Unknown argument {unknown:?}. Accepted arguments: {accepted}."
             )));
         }
-        let normalized;
-        let input = if name == "create_threads" {
-            normalized = batch_creation::normalize(input.clone()).map_err(invalid)?;
-            &normalized
-        } else {
-            input
+        let normalized = match name {
+            "create_threads" => Some(batch_creation::normalize(input.clone()).map_err(invalid)?),
+            "t3_background_wait" => {
+                Some(background_wait::normalize(input_object.clone()).map_err(invalid)?)
+            }
+            _ => None,
         };
+        let input = normalized.as_ref().unwrap_or(input);
         if !valid(schema, input) {
             return Err(invalid(
                 "The arguments do not match the tool schema.".to_owned(),
@@ -230,6 +235,9 @@ impl AgentTools<'_> {
         }
         if name == "create_threads" {
             return Ok(tool_result(self.create_threads(input).await));
+        }
+        if name == "t3_background_wait" {
+            return Ok(tool_result(self.background_wait(input).await));
         }
         if name.starts_with("device_") {
             let result = self.device(name, input).await;

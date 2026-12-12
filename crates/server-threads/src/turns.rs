@@ -55,6 +55,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use self::batch::Batcher;
+pub use self::sessions::BackgroundWaitError;
 use crate::db::Database;
 use crate::reads::Viewers;
 use crate::settings::Settings;

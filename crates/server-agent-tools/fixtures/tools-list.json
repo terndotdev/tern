@@ -1936,6 +1936,59 @@
     }
   },
   {
+    "name": "t3_background_wait",
+    "title": "Wait on background work",
+    "description": "Keep this thread in Working while background work runs. Pass its task ID once started. Not for work left running (dev server, watcher). `waiting=false` clears. Doesn't stop tasks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 20
+        },
+        "waiting": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "taskIds"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "matched": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unmatched": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "matched",
+        "unmatched"
+      ],
+      "additionalProperties": true
+    },
+    "annotations": {
+      "title": "Wait on background work",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
     "name": "create_threads",
     "title": "Create tern threads",
     "description": "Create new top-level threads in this checkout. For one thread or a separate worktree, use `t3_thread_launch`. The new threads inherit the project, branch, and worktree.",

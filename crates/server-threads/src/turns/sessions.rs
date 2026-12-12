@@ -50,6 +50,13 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 /// thread, so it stays longer.
 const NO_NATIVE_RESUME_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
+#[derive(Debug, Clone, Copy)]
+pub enum BackgroundWaitError {
+    Unavailable,
+    Unsupported,
+    Failed,
+}
+
 struct ClosingSession<'a> {
     turns: &'a Turns,
     id: &'a str,
@@ -441,12 +448,74 @@ impl Turns {
         }
     }
 
+    /// Marks background work on the active provider thread, even between runs. Only the
+    /// credential issued to the session that holds that provider thread can change its waits.
+    pub(crate) async fn await_background_tasks(
+        &self,
+        caller: &crate::mcp::ThreadCaller,
+        task_ids: &[&str],
+        waiting: bool,
+    ) -> Result<Vec<String>, BackgroundWaitError> {
+        use BackgroundWaitError::{Failed, Unavailable, Unsupported};
+
+        if !caller.background_wait {
+            return Err(Unsupported);
+        }
+        let db = self.db.clone();
+        let thread = caller.thread_id.clone();
+        let provider_thread = tokio::task::spawn_blocking(move || {
+            db.read(|transaction| active_provider_thread(transaction, &thread, true))
+        })
+        .await
+        .map_err(|_| Unavailable)?
+        .map_err(|_| Unavailable)?
+        .ok_or(Unavailable)?;
+        let session_id = provider_thread
+            .get("providerSessionId")
+            .and_then(Value::as_str)
+            .ok_or(Unavailable)?;
+        let session = self
+            .sessions
+            .lock()
+            .await
+            .get(session_id)
+            .filter(|session| {
+                session.thread_id == caller.thread_id
+                    && session.instance_id == caller.provider_instance_id
+                    && !session.gone.load(Ordering::SeqCst)
+                    && !session.lost.load(Ordering::SeqCst)
+                    && session
+                        .mcp_credential
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .as_ref()
+                        .is_some_and(|(_, id)| *id == caller.credential_id)
+            })
+            .cloned()
+            .ok_or(Unavailable)?;
+        if !session.has_operation(Operation::AwaitBackgroundTasks) {
+            return Err(Unsupported);
+        }
+        let mut result = tokio::time::timeout(
+            Duration::from_secs(15),
+            session.runtime.run(
+                Operation::AwaitBackgroundTasks,
+                json!({ "providerThread": provider_thread, "taskIds": task_ids, "awaited": waiting }),
+            ),
+        )
+        .await
+        .map_err(|_| Failed)?
+        .map_err(|_| Failed)?;
+        let matched = result.get_mut("matched").ok_or(Failed)?.take();
+        serde_json::from_value(matched).map_err(|_| Failed)
+    }
+
     /// The `provider-session.apply-thread-title` effect.
     pub async fn apply_title(&self, thread_id: &str, title: &str) -> Result<(), String> {
         let db = self.db.clone();
         let thread = thread_id.to_owned();
         let provider_thread = tokio::task::spawn_blocking(move || {
-            db.read(|transaction| active_provider_thread(transaction, &thread))
+            db.read(|transaction| active_provider_thread(transaction, &thread, false))
         })
         .await
         .map_err(|error| error.to_string())?
@@ -820,6 +889,7 @@ fn provider_thread(
 fn active_provider_thread(
     transaction: &rusqlite::Transaction<'_>,
     thread_id: &str,
+    require_open: bool,
 ) -> rusqlite::Result<Option<Map<String, Value>>> {
     let stored: Option<String> = transaction
         .prepare_cached(
@@ -828,9 +898,11 @@ fn active_provider_thread(
              JOIN orchestration_v2_projection_provider_threads AS provider_thread \
                ON provider_thread.provider_thread_id = \
                  json_extract(thread.payload_json, '$.activeProviderThreadId') \
-             WHERE thread.thread_id = ?1",
+                 AND provider_thread.thread_id = thread.thread_id \
+             WHERE thread.thread_id = ?1 \
+               AND (NOT ?2 OR (thread.archived_at IS NULL AND thread.deleted_at IS NULL))",
         )?
-        .query_row([thread_id], |row| row.get(0))
+        .query_row(rusqlite::params![thread_id, require_open], |row| row.get(0))
         .optional()?;
     Ok(stored
         .and_then(|stored| serde_json::from_str::<Map<String, Value>>(&stored).ok())
