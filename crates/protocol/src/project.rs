@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{CommandId, ProjectId};
+use crate::server::NewThreadDefaultsPatch;
 
 /// Takes a [`ReadFileInput`] and returns a [`ReadFileResult`].
 pub const READ_FILE: &str = "projects.readFile";
@@ -250,6 +251,12 @@ pub enum ProjectMutation {
         command_id: CommandId,
         project_id: ProjectId,
         title: String,
+    },
+    #[serde(rename = "project.updateThreadDefaults", rename_all = "camelCase")]
+    UpdateThreadDefaults {
+        command_id: CommandId,
+        project_id: ProjectId,
+        defaults: NewThreadDefaultsPatch,
     },
     /// Removes the project from the server. Its folder stays on disk.
     #[serde(rename = "project.delete", rename_all = "camelCase")]

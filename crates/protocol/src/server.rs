@@ -75,6 +75,12 @@ impl ServerConfig {
             .as_ref()
             .is_some_and(|environment| environment.capabilities.new_thread_defaults)
     }
+
+    pub fn supports_project_thread_defaults(&self) -> bool {
+        self.environment
+            .as_ref()
+            .is_some_and(|environment| environment.capabilities.project_thread_defaults)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -103,6 +109,8 @@ pub struct EnvironmentCapabilities {
     /// automatic workspace, which is omitted from the settings response.
     #[serde(default)]
     pub new_thread_defaults: bool,
+    #[serde(default)]
+    pub project_thread_defaults: bool,
 }
 
 /// The server's settings. Only the ones tern shows are here.
@@ -280,15 +288,20 @@ pub struct SettingsPatch {
     /// Each entry replaces one MCP server whole, and `None` removes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<BTreeMap<String, Option<McpServerConfig>>>,
-    /// `Some(None)` clears the saved selection and returns to Automatic.
+    #[serde(flatten)]
+    pub new_thread_defaults: NewThreadDefaultsPatch,
+}
+
+/// A missing field stays as it was. A null clears the saved value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewThreadDefaultsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_model_selection: Option<Option<ModelSelection>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_model_selection: Option<Option<ModelSelection>>,
-    /// `Some(None)` restores the permission mode inherited from a recent thread.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_runtime_mode: Option<Option<String>>,
-    /// `Some(None)` clears the workspace choice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_thread_env_mode: Option<Option<ThreadEnvMode>>,
 }
@@ -559,9 +572,12 @@ mod tests {
     #[test]
     fn a_reset_sends_null_for_only_the_given_setting() {
         let patch = SettingsPatch {
-            default_model_selection: Some(None),
-            default_runtime_mode: Some(None),
-            default_thread_env_mode: Some(None),
+            new_thread_defaults: NewThreadDefaultsPatch {
+                default_model_selection: Some(None),
+                default_runtime_mode: Some(None),
+                default_thread_env_mode: Some(None),
+                ..NewThreadDefaultsPatch::default()
+            },
             ..SettingsPatch::default()
         };
         assert_eq!(

@@ -1,6 +1,7 @@
 //! What the backend reports, applied to the workspace.
 
 use super::*;
+use tern_protocol::shell::ShellStreamItem;
 use tern_protocol::thread::{ThreadChange, ThreadStreamItem};
 use tern_terminal::server::TerminalEvent;
 
@@ -69,6 +70,12 @@ impl Workspace {
                 return;
             }
             Event::Shell(item) => {
+                let project_change = matches!(
+                    item,
+                    ShellStreamItem::Snapshot { .. }
+                        | ShellStreamItem::ProjectUpdated { .. }
+                        | ShellStreamItem::ProjectRemoved { .. }
+                );
                 let changed = server.shell.apply(item);
                 if server.shell.synchronized {
                     static SYNCED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -96,6 +103,12 @@ impl Workspace {
                     self.drop_players_of_gone_threads(from, &present);
                 }
                 if active {
+                    if changed && project_change {
+                        self.apply_draft_workspace_default();
+                        if let Some((page, _)) = &self.settings {
+                            page.update(cx, SettingsPage::project_thread_defaults_changed);
+                        }
+                    }
                     // An unarchive or a delete shows here first. The archive
                     // has no stream of its own, so read it again.
                     if changed

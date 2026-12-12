@@ -272,6 +272,18 @@ pub fn dump(db: &Path, root: &Path, only: Option<&[&str]>) -> BTreeMap<String, V
         }
         for row in &mut objects {
             omit_run_failure_extension(&table, row);
+            // The recordings predate these columns. Keep any actual defaults in the
+            // comparison so a command that unexpectedly sets one still fails it.
+            if table == "projection_projects" {
+                for column in [
+                    "tern_fallback_model_selection_json",
+                    "tern_default_runtime_mode",
+                ] {
+                    if row.get(column).is_some_and(Value::is_null) {
+                        row.shift_remove(column);
+                    }
+                }
+            }
         }
         let mut rows: Vec<String> = objects
             .into_iter()

@@ -20,6 +20,14 @@ macro_rules! strings {
 
 strings! {
     title: "New threads", "새 스레드";
+    project_menu: "New Thread Defaults…", "새 스레드 기본값…";
+    project_title: "Project new-thread defaults", "프로젝트 새 스레드 기본값";
+    project_help: "Choose how new threads start in this project.", "이 프로젝트에서 새 스레드를 시작할 때 적용할 기본값이에요.";
+    project_model_help: "Choose a model and its options for new threads in this project.", "이 프로젝트에서 새 스레드에 사용할 모델과 옵션을 정해요.";
+    project_missing: "This project is unavailable on the active server.", "현재 서버에서 이 프로젝트를 찾을 수 없어요.";
+    project_source: "This project", "이 프로젝트";
+    global_source: "Global settings", "전역 설정";
+    inherit: "Use global setting", "전역 설정 사용";
     help: "Choose how new threads start on the active server.", "현재 서버에서 새 스레드를 시작할 때 적용할 기본값을 설정해요.";
     keywords: "default model fallback reasoning effort fast permissions workspace folder worktree", "기본 모델 대체 모델 추론 속도 빠른 모드 권한 작업 공간 폴더 워크트리";
     server: "Server", "서버";

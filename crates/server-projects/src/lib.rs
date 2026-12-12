@@ -10,7 +10,7 @@
 //! retry with the same command id gets the first outcome.
 //!
 //! Only the fields tern sends are applied: a create's title and folder, a
-//! rename, and a delete. Any other field upstream takes is refused with a
+//! rename, new-thread defaults and a delete. Any other field upstream takes is refused with a
 //! `ProjectMutationError` and nothing is written. Deleting a project that
 //! still has threads waits for thread deletion (PR 7b) and is refused too.
 
@@ -32,6 +32,7 @@ use crate::folders::Folder;
 use tern_server_projection::enrich::{Available, Enrichment};
 use tern_server_store::db::Database;
 use tern_server_store::settings::Settings;
+use tern_server_store::settings::new_thread_defaults;
 use tern_server_threads::threads::{self, Threads};
 
 /// How often reading a project brings its found repositories back in step
@@ -66,8 +67,11 @@ const NOT_APPLIED: &[(&str, &[&str])] = &[
             "archived",
         ],
     ),
+    ("project.updateThreadDefaults", &[]),
     ("project.delete", &[]),
 ];
+
+type DefaultsChanges = Vec<(&'static str, Value)>;
 
 pub struct Projects {
     db: Arc<Database>,
@@ -92,6 +96,7 @@ pub enum Mutation {
         command_id: String,
         project_id: String,
         title: Option<String>,
+        defaults: DefaultsChanges,
     },
     Delete {
         command_id: String,
@@ -127,6 +132,7 @@ enum Command {
         /// Only the server moves a project (`scratch`); tern never sends it.
         workspace_root: Option<String>,
         tracked_folders: Option<Vec<Folder>>,
+        defaults: DefaultsChanges,
     },
     Delete {
         command_id: String,
@@ -187,11 +193,14 @@ struct Row {
     created_at: String,
     updated_at: String,
     deleted_at: Option<String>,
+    fallback_model_selection_json: Option<String>,
+    default_runtime_mode: Option<String>,
 }
 
 const ROW_COLUMNS: &str = "project_id, title, workspace_root, default_model_selection_json, \
      default_thread_env_mode, auto_pull, favicon_path, project_icon_json, scripts_json, \
-     tracked_folders_json, pinned_at, archived_at, created_at, updated_at, deleted_at";
+     tracked_folders_json, pinned_at, archived_at, created_at, updated_at, deleted_at, \
+     tern_fallback_model_selection_json, tern_default_runtime_mode";
 
 impl Row {
     fn from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
@@ -211,6 +220,8 @@ impl Row {
             created_at: row.get(12)?,
             updated_at: row.get(13)?,
             deleted_at: row.get(14)?,
+            fallback_model_selection_json: row.get(15)?,
+            default_runtime_mode: row.get(16)?,
         })
     }
 
@@ -227,7 +238,7 @@ impl Row {
                 .and_then(|text| serde_json::from_str(text).ok())
                 .unwrap_or(Value::Null)
         };
-        json!({
+        let mut project = json!({
             "id": self.project_id,
             "title": self.title,
             "workspaceRoot": self.workspace_root,
@@ -245,7 +256,14 @@ impl Row {
             "createdAt": self.created_at,
             "updatedAt": self.updated_at,
             "deletedAt": self.deleted_at,
-        })
+        });
+        if self.fallback_model_selection_json.is_some() {
+            project["fallbackModelSelection"] = parsed(&self.fallback_model_selection_json);
+        }
+        if let Some(mode) = &self.default_runtime_mode {
+            project["defaultRuntimeMode"] = json!(mode);
+        }
+        project
     }
 }
 
@@ -476,6 +494,7 @@ fn plan(
             title,
             workspace_root,
             tracked_folders,
+            defaults,
             ..
         } => {
             if active.is_none() {
@@ -490,6 +509,9 @@ fn plan(
                 });
             }
             let mut payload = json!({ "projectId": project_id });
+            for (key, value) in defaults {
+                payload[*key] = value.clone();
+            }
             if let Some(title) = title {
                 payload["title"] = json!(title);
             }
@@ -706,6 +728,32 @@ fn apply(transaction: &Transaction<'_>, event: &Event) -> rusqlite::Result<()> {
             params![event.project_id, folders.to_string()],
         )?;
     }
+    for (key, column, is_json) in [
+        (
+            "defaultModelSelection",
+            "default_model_selection_json",
+            true,
+        ),
+        ("defaultThreadEnvMode", "default_thread_env_mode", false),
+        (
+            "fallbackModelSelection",
+            "tern_fallback_model_selection_json",
+            true,
+        ),
+        ("defaultRuntimeMode", "tern_default_runtime_mode", false),
+    ] {
+        if let Some(value) = payload.get(key) {
+            let stored = if is_json {
+                (!value.is_null()).then(|| value.to_string())
+            } else {
+                value.as_str().map(str::to_owned)
+            };
+            transaction.execute(
+                &format!("UPDATE projection_projects SET {column} = ?2 WHERE project_id = ?1"),
+                params![event.project_id, stored],
+            )?;
+        }
+    }
     transaction.execute(
         "UPDATE projection_projects SET updated_at = ?2 WHERE project_id = ?1",
         params![event.project_id, text("updatedAt")],
@@ -846,6 +894,7 @@ impl Projects {
                 command_id,
                 project_id,
                 title,
+                defaults,
             } => {
                 if self.read(project_id, false)?.is_none() {
                     return Err(Failure::NotFound);
@@ -857,6 +906,7 @@ impl Projects {
                         title: title.clone(),
                         workspace_root: None,
                         tracked_folders: None,
+                        defaults: defaults.clone(),
                     },
                     None,
                 )?;
@@ -1060,6 +1110,7 @@ impl Projects {
             title: None,
             workspace_root: None,
             tracked_folders: None,
+            defaults: Vec::new(),
         };
         // `row` was read before the scan: an update since may have changed
         // what the project tracks.
@@ -1076,6 +1127,7 @@ impl Projects {
                 title: None,
                 workspace_root: None,
                 tracked_folders: Some(tracked),
+                defaults: Vec::new(),
             })
         };
         self.commit(initial, Some(&refine)).map(|_| ())
@@ -1167,6 +1219,22 @@ fn decode(input: &Value) -> Result<Mutation, Value> {
                 command_id,
                 project_id,
                 title,
+                defaults: Vec::new(),
+            }
+        }
+        "project.updateThreadDefaults" => {
+            let Some(patch) = object.get("defaults").and_then(Value::as_object) else {
+                return fail("Project thread defaults must be an object.");
+            };
+            let defaults = match decode_defaults(patch) {
+                Ok(defaults) => defaults,
+                Err(message) => return fail(message),
+            };
+            Mutation::Update {
+                command_id,
+                project_id,
+                title: None,
+                defaults,
             }
         }
         _ => {
@@ -1182,6 +1250,20 @@ fn decode(input: &Value) -> Result<Mutation, Value> {
             }
         }
     })
+}
+
+fn decode_defaults(patch: &Map<String, Value>) -> Result<DefaultsChanges, &'static str> {
+    let mut changes = new_thread_defaults::changes(patch)?;
+    if changes.is_empty() || changes.len() != patch.len() {
+        return Err("Supply only fields for new-thread defaults.");
+    }
+    for (key, value) in &mut changes {
+        if matches!(*key, "defaultModelSelection" | "fallbackModelSelection") && !value.is_null() {
+            *value = tern_server_projection::shell::project::normalize_model_selection(value)
+                .ok_or("The model selection has an invalid instance or option.")?;
+        }
+    }
+    Ok(changes)
 }
 
 fn trimmed(object: &Map<String, Value>, key: &str) -> Option<String> {

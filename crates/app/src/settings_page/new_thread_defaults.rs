@@ -1,5 +1,6 @@
-//! Defaults for new threads on the settings page's active server.
+//! Defaults for new threads on a server or in one of its projects.
 
+mod page;
 mod text;
 
 use std::collections::BTreeMap;
@@ -8,12 +9,13 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_connections::servers::ServerKey;
+use tern_connections::servers::{ServerKey, ServerProject};
+use tern_protocol::project::{PROJECTS_MUTATE, ProjectMutation};
 use tern_protocol::server::{
-    NewThreadDefaults, OptionDescriptor, OptionKind, ServerSettings, SettingsPatch, ThreadEnvMode,
-    UPDATE_SETTINGS, UpdateSettingsInput,
+    NewThreadDefaults, NewThreadDefaultsPatch, OptionDescriptor, OptionKind, ServerSettings,
+    SettingsPatch, ThreadEnvMode, UPDATE_SETTINGS, UpdateSettingsInput,
 };
-use tern_protocol::shell::ModelSelection;
+use tern_protocol::shell::{ModelSelection, ProjectShell};
 use tern_providers::model_picker;
 use tern_providers::models::{self, ModelChoice, OptionValue};
 use tern_providers_interface::modes;
@@ -44,6 +46,19 @@ impl ModelRow {
             Self::Fallback => "new-thread-fallback",
         }
     }
+
+    fn project_selection(self, project: &ProjectShell) -> Option<&ModelSelection> {
+        match self {
+            Self::Default => project.default_model_selection.as_ref(),
+            Self::Fallback => project.fallback_model_selection.as_ref(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Target {
+    Server(ServerKey),
+    Project(ServerProject),
 }
 
 #[derive(Clone)]
@@ -54,8 +69,8 @@ enum Change {
 }
 
 impl Change {
-    fn patch(&self) -> SettingsPatch {
-        let mut patch = SettingsPatch::default();
+    fn patch(&self) -> NewThreadDefaultsPatch {
+        let mut patch = NewThreadDefaultsPatch::default();
         match self {
             Self::Model(ModelRow::Default, selection) => {
                 patch.default_model_selection = Some(selection.clone());
@@ -80,6 +95,16 @@ impl Change {
             Self::Permissions(mode) => &defaults.default_runtime_mode == mode,
         }
     }
+
+    fn confirmed_project(&self, project: &ProjectShell) -> bool {
+        match self {
+            Self::Model(row, wanted) => {
+                same_selection(row.project_selection(project), wanted.as_ref())
+            }
+            Self::Workspace(mode) => &project.default_thread_env_mode == mode,
+            Self::Permissions(mode) => &project.default_runtime_mode == mode,
+        }
+    }
 }
 
 fn same_selection(a: Option<&ModelSelection>, b: Option<&ModelSelection>) -> bool {
@@ -99,6 +124,7 @@ fn same_selection(a: Option<&ModelSelection>, b: Option<&ModelSelection>) -> boo
 
 pub(super) struct NewThreadsView {
     server: Option<ServerKey>,
+    project: Option<ServerProject>,
     request: u64,
     saving: bool,
     error: bool,
@@ -110,6 +136,7 @@ impl NewThreadsView {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
         Self {
             server: None,
+            project: None,
             request: 0,
             saving: false,
             error: false,
@@ -118,40 +145,91 @@ impl NewThreadsView {
         }
     }
 
+    pub(super) fn project_open(&self) -> bool {
+        self.project.is_some()
+    }
+
+    pub(super) fn set_project(&mut self, project: Option<ServerProject>, cx: &mut Context<Self>) {
+        if self.project != project {
+            self.project = project;
+            self.reset_request();
+            cx.notify();
+        }
+    }
+
+    fn reset_request(&mut self) {
+        self.request += 1;
+        self.saving = false;
+        self.error = false;
+    }
+
     fn sync_server(&mut self, cx: &mut Context<Self>) {
         let active = workspace::new_thread_settings(cx).map(|(server, _, _)| server);
         if self.server != active {
             self.server = active;
-            self.request += 1;
-            self.saving = false;
-            self.error = false;
+            self.reset_request();
         }
         cx.notify();
     }
 
-    fn save(&mut self, server: &ServerKey, change: Change, cx: &mut Context<Self>) {
-        if !workspace::new_thread_settings(cx)
-            .is_some_and(|(key, config, _)| &key == server && config.supports_new_thread_defaults())
-        {
+    fn save(&mut self, target: Target, change: Change, cx: &mut Context<Self>) {
+        let Some((server, config, _)) = workspace::new_thread_settings(cx) else {
             return;
-        }
+        };
+        let matches = match &target {
+            Target::Server(key) => {
+                key == &server && self.project.is_none() && config.supports_new_thread_defaults()
+            }
+            Target::Project(project) => {
+                self.project.as_ref() == Some(project)
+                    && config.supports_project_thread_defaults()
+                    && workspace::project_thread_settings(project, cx).is_some()
+            }
+        };
         let Some((active, backend)) = workspace::source_control_backend(cx) else {
             return;
         };
-        if &active != server || self.server.as_ref() != Some(server) || self.saving {
+        if !matches || active != server || self.server.as_ref() != Some(&server) || self.saving {
             return;
         }
         self.saving = true;
         self.error = false;
         self.request += 1;
         let request = self.request;
-        let answer = backend
-            .call::<_, ServerSettings>(UPDATE_SETTINGS, UpdateSettingsInput::patch(change.patch()));
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let saved = answer
-                .await
-                .is_ok_and(|result| result.is_ok_and(|settings| change.confirmed(&settings)));
+            let saved = match target {
+                Target::Server(_) => {
+                    let patch = SettingsPatch {
+                        new_thread_defaults: change.patch(),
+                        ..SettingsPatch::default()
+                    };
+                    backend
+                        .call::<_, ServerSettings>(
+                            UPDATE_SETTINGS,
+                            UpdateSettingsInput::patch(patch),
+                        )
+                        .await
+                        .is_ok_and(|result| {
+                            result.is_ok_and(|settings| change.confirmed(&settings))
+                        })
+                }
+                Target::Project(project) => {
+                    let mutation = ProjectMutation::UpdateThreadDefaults {
+                        command_id: tern_core::command::new_id(),
+                        project_id: project.id.clone(),
+                        defaults: change.patch(),
+                    };
+                    backend
+                        .call::<_, ProjectShell>(PROJECTS_MUTATE, mutation)
+                        .await
+                        .is_ok_and(|result| {
+                            result.is_ok_and(|reply| {
+                                reply.id == project.id && change.confirmed_project(&reply)
+                            })
+                        })
+                }
+            };
             let _ = this.update(cx, |this, cx| {
                 if this.request == request {
                     this.saving = false;
@@ -168,11 +246,11 @@ impl NewThreadsView {
         id: &'static str,
         label: impl Into<SharedString>,
         items: Vec<(String, bool, Change)>,
-        server: &ServerKey,
+        target: &Target,
         cx: &Context<Self>,
     ) -> AnyElement {
         let entity = cx.weak_entity();
-        let server = server.clone();
+        let target = target.clone();
         Button::new(id)
             .outline()
             .small()
@@ -183,14 +261,14 @@ impl NewThreadsView {
                 items.iter().fold(
                     menu.max_h(px(340.)).scrollable(true),
                     |menu, (label, selected, change)| {
-                        let (entity, server, change) =
-                            (entity.clone(), server.clone(), change.clone());
+                        let (entity, target, change) =
+                            (entity.clone(), target.clone(), change.clone());
                         menu.item(
                             PopupMenuItem::new(label.clone())
                                 .checked(*selected)
                                 .on_click(move |_, _, cx| {
                                     let _ = entity.update(cx, |this, cx| {
-                                        this.save(&server, change.clone(), cx)
+                                        this.save(target.clone(), change.clone(), cx)
                                     });
                                 }),
                         )
@@ -203,9 +281,10 @@ impl NewThreadsView {
     fn model_row(
         &self,
         row: ModelRow,
-        saved: &Option<Option<ModelSelection>>,
+        defaults: &NewThreadDefaults,
         models: &[ModelChoice],
-        server: &ServerKey,
+        target: &Target,
+        project: Option<&ProjectShell>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = text(cx);
@@ -213,9 +292,12 @@ impl NewThreadsView {
             ModelRow::Default => (t.model, t.model_help),
             ModelRow::Fallback => (t.fallback, t.fallback_help),
         };
-        let Some(saved) = saved else {
+        let global = row.saved(defaults);
+        let project_selection = project.and_then(|project| row.project_selection(project));
+        if project.is_none() && global.is_none() {
             return super::row(label, Some(help), muted(t.missing, cx), cx);
-        };
+        }
+        let saved = project_selection.or_else(|| global.as_ref().and_then(Option::as_ref));
         let current = saved
             .as_ref()
             .and_then(|saved| models.iter().find(|choice| choice.is(saved)));
@@ -227,15 +309,15 @@ impl NewThreadsView {
         let items = models
             .iter()
             .map(|model| {
-                let selected = saved.as_ref().is_some_and(|saved| model.is(saved));
-                let selection = if selected {
-                    saved.clone()
+                let same = saved.is_some_and(|saved| model.is(saved));
+                let selection = if same {
+                    saved.cloned()
                 } else {
                     Some(model.selection())
                 };
                 (
                     format!("{} / {}", model.provider, model.name),
-                    selected,
+                    same && (project.is_none() || project_selection.is_some()),
                     Change::Model(row, selection),
                 )
             })
@@ -244,23 +326,33 @@ impl NewThreadsView {
             ModelRow::Default => "new-thread-model-reset",
             ModelRow::Fallback => "new-thread-fallback-reset",
         };
-        let target = server.clone();
-        let reset = saved.is_some().then(|| {
-            look::icon_button(reset_id, Lucide::RotateCcw, t.reset)
+        let reset = if project.is_some() {
+            project_selection
+        } else {
+            saved
+        };
+        let reset = reset.map(|_| {
+            let target = target.clone();
+            let hint = if project.is_some() {
+                t.inherit
+            } else {
+                t.reset
+            };
+            look::icon_button(reset_id, Lucide::RotateCcw, hint)
                 .disabled(self.saving)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.save(&target, Change::Model(row, None), cx)
+                    this.save(target.clone(), Change::Model(row, None), cx)
                 }))
         });
         let selected = SharedString::from(selected.to_owned());
         let options = current
-            .zip(saved.as_ref())
+            .zip(saved)
             .map(|(choice, saved)| {
                 let layout = model_picker::layout(&choice.options);
                 [layout.reasoning, layout.speed]
                     .into_iter()
                     .flatten()
-                    .filter_map(|option| self.model_option(row, saved, option, server, cx))
+                    .filter_map(|option| self.model_option(row, saved, option, target, cx))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -270,14 +362,25 @@ impl NewThreadsView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(self.menu(row.id(), selected, items, server, cx))
+                    .child(self.menu(row.id(), selected, items, target, cx))
                     .children(reset),
             )
             .children(
                 (current.is_none() && saved.is_some()).then(|| muted(t.unavailable_model, cx)),
             )
             .children((!options.is_empty()).then(|| h_flex().gap_2().children(options)));
-        super::row(label, Some(help), control.into_any_element(), cx)
+        let help = if project.is_some() && matches!(row, ModelRow::Default) {
+            t.project_model_help
+        } else {
+            help
+        };
+        let control = with_source(
+            control.into_any_element(),
+            project,
+            project_selection.is_some(),
+            cx,
+        );
+        super::row(label, Some(help), control, cx)
     }
 
     fn model_option(
@@ -285,7 +388,7 @@ impl NewThreadsView {
         row: ModelRow,
         saved: &ModelSelection,
         option: &OptionDescriptor,
-        server: &ServerKey,
+        target: &Target,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let t = text(cx);
@@ -324,109 +427,33 @@ impl NewThreadsView {
             (ModelRow::Fallback, true) => "new-thread-fallback-effort",
             (ModelRow::Fallback, false) => "new-thread-fallback-speed",
         };
-        Some(self.menu(id, name(&current), items, server, cx))
+        Some(self.menu(id, name(&current), items, target, cx))
     }
 }
 
-impl Render for NewThreadsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = text(cx);
-        let Some((server, _, _)) = workspace::new_thread_settings(cx) else {
-            return v_flex().pt_2().child(muted(t.connect, cx));
-        };
-        if self.server.as_ref() != Some(&server) {
-            self.sync_server(cx);
-        }
-        let Some((_, config, models)) = workspace::new_thread_settings(cx) else {
-            return v_flex().pt_2().child(muted(t.connect, cx));
-        };
-        let defaults = &config.settings.new_thread_defaults;
-        let supported = config.supports_new_thread_defaults();
-        let workspace = defaults.default_thread_env_mode;
-        let view_workspace = if supported {
-            let options = [
-                (None, t.automatic),
-                (Some(ThreadEnvMode::Local), t.folder),
-                (Some(ThreadEnvMode::Worktree), t.worktree),
-            ];
-            let label = options
-                .iter()
-                .find(|(mode, _)| *mode == workspace)
-                .map_or(t.unknown_value, |(_, label)| *label);
-            let items = options
-                .into_iter()
-                .map(|(mode, label)| (label.to_owned(), mode == workspace, Change::Workspace(mode)))
-                .collect();
-            self.menu("new-thread-workspace", label, items, &server, cx)
-        } else {
-            muted(t.missing, cx)
-        };
-        let permissions = defaults.default_runtime_mode.as_deref();
-        let locale = tern_ui::text::locale(cx);
-        let view_permissions = if supported {
-            let mut items = vec![(
-                t.automatic.to_owned(),
-                permissions.is_none(),
-                Change::Permissions(None),
-            )];
-            items.extend(modes::RUNTIME_MODES.into_iter().map(|mode| {
-                (
-                    mode.label(locale).to_owned(),
-                    Some(mode.id) == permissions,
-                    Change::Permissions(Some(mode.id.to_owned())),
-                )
-            }));
-            let label = permissions.map_or(t.automatic, |permissions| {
-                modes::RUNTIME_MODES
-                    .iter()
-                    .find(|mode| mode.id == permissions)
-                    .map_or(t.unknown_value, |mode| mode.label(locale))
-            });
-            self.menu("new-thread-permissions", label, items, &server, cx)
-        } else {
-            muted(t.missing, cx)
-        };
-        let label = config
-            .environment
-            .as_ref()
-            .and_then(|env| env.label.as_deref())
-            .filter(|label| !label.is_empty())
-            .unwrap_or_else(|| server.label());
-        let no_model = None;
-        let model_default = if supported {
-            &defaults.default_model_selection
-        } else {
-            &no_model
-        };
-        let model_fallback = if supported {
-            &defaults.fallback_model_selection
-        } else {
-            &no_model
-        };
-        v_flex()
-            .child(muted(format!("{}  {label}", t.server), cx))
-            .children(self.error.then(|| {
-                div()
-                    .pt_2()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(t.save_failed)
-            }))
-            .child(self.model_row(ModelRow::Default, model_default, models, &server, cx))
-            .child(super::row(
-                t.workspace,
-                Some(t.workspace_help),
-                view_workspace,
-                cx,
-            ))
-            .child(self.model_row(ModelRow::Fallback, model_fallback, models, &server, cx))
-            .child(super::row(
-                t.permissions,
-                Some(t.permissions_help),
-                view_permissions,
-                cx,
-            ))
+fn with_source(
+    control: AnyElement,
+    project: Option<&ProjectShell>,
+    overridden: bool,
+    cx: &App,
+) -> AnyElement {
+    if project.is_none() {
+        return control;
     }
+    let t = text(cx);
+    v_flex()
+        .items_end()
+        .gap_1()
+        .child(control)
+        .child(muted(
+            if overridden {
+                t.project_source
+            } else {
+                t.global_source
+            },
+            cx,
+        ))
+        .into_any_element()
 }
 
 fn muted(label: impl Into<SharedString>, cx: &App) -> AnyElement {

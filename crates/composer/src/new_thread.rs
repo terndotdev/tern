@@ -5,8 +5,8 @@
 use jiff::Timestamp;
 use tern_protocol::command::{CreationSource, InitialMessage, LaunchThread, WorkspaceStrategy};
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
-use tern_protocol::server::{ServerConfig, ServerProvider};
-use tern_protocol::shell::{ModelSelection, ThreadShell};
+use tern_protocol::server::{ServerConfig, ServerProvider, ThreadEnvMode};
+use tern_protocol::shell::{ModelSelection, ProjectShell, ThreadShell};
 use uuid::Uuid;
 
 use tern_core::Shell;
@@ -102,18 +102,13 @@ fn available(selection: &ModelSelection, config: &ServerConfig, now: Timestamp) 
 }
 
 fn model(
-    shell: &Shell,
-    project: &ProjectId,
+    project: Option<&ProjectShell>,
     latest: Option<&ThreadShell>,
     config: Option<&ServerConfig>,
     restore: impl FnOnce(ModelSelection) -> ModelSelection,
     now: Timestamp,
 ) -> Option<ModelSelection> {
-    let project_model = shell
-        .projects
-        .iter()
-        .find(|candidate| &candidate.id == project)
-        .and_then(|project| project.default_model_selection.as_ref());
+    let project_model = project.and_then(|project| project.default_model_selection.as_ref());
     let recent = latest.map(|thread| &thread.model_selection);
     let providers = config.map_or(&[][..], |config| config.providers.as_slice());
     if let Some(config) = config.filter(|config| config.supports_new_thread_defaults()) {
@@ -122,16 +117,27 @@ fn model(
             .default_model_selection
             .as_ref()
             .and_then(Option::as_ref);
-        let fallback = defaults
-            .fallback_model_selection
-            .as_ref()
-            .and_then(Option::as_ref);
+        let project_defaults = project.filter(|_| config.supports_project_thread_defaults());
+        let fallback = project_defaults
+            .and_then(|project| project.fallback_model_selection.as_ref())
+            .or_else(|| {
+                defaults
+                    .fallback_model_selection
+                    .as_ref()
+                    .and_then(Option::as_ref)
+            });
         if let Some(primary) = project_model.or(global).or(recent) {
             if !providers.is_empty()
                 && !available(primary, config, now)
                 && let Some(fallback) = fallback.filter(|model| available(model, config, now))
             {
                 return Some(fallback.clone());
+            }
+            if project_defaults.is_some()
+                && project_model.is_some()
+                && (providers.is_empty() || can_offer(primary, config))
+            {
+                return Some(primary.clone());
             }
             if let Some(global) = global
                 && (project_model.is_none() || !can_offer(primary, config))
@@ -140,8 +146,36 @@ fn model(
                 return Some(global.clone());
             }
         }
+        if project_defaults.is_some() && project_model.is_some() && !providers.is_empty() {
+            // A removed project model may still have a usable provider.
+            // Continue with recent threads if there is no usable saved model.
+            let selection = recent
+                .filter(|selection| can_offer(selection, config))
+                .cloned();
+            return selection
+                .or_else(|| provider_status::first_usable(providers))
+                .or_else(|| project_model.or(recent).cloned())
+                .map(restore);
+        }
     }
     provider_status::usable_or_first(project_model.or(recent).cloned(), providers).map(restore)
+}
+
+/// Where a draft works when its composer has not chosen a workspace.
+pub fn default_workspace(
+    project: Option<&ProjectShell>,
+    config: Option<&ServerConfig>,
+) -> Option<ThreadEnvMode> {
+    let config = config?;
+    project
+        .filter(|_| config.supports_project_thread_defaults())
+        .and_then(|project| project.default_thread_env_mode)
+        .or_else(|| {
+            config
+                .supports_new_thread_defaults()
+                .then_some(config.settings.new_thread_defaults.default_thread_env_mode)
+                .flatten()
+        })
 }
 
 /// A title for the thread until the server names it: the first message on
@@ -192,14 +226,18 @@ fn resolve_at(
     now: Timestamp,
 ) -> Option<(ModelSelection, String, String)> {
     let latest = latest_thread(shell, project);
+    let project = shell
+        .projects
+        .iter()
+        .find(|candidate| &candidate.id == project);
     let model = overrides
         .model
         .clone()
-        .or_else(|| model(shell, project, latest, config, restore, now))?;
+        .or_else(|| model(project, latest, config, restore, now))?;
     let providers = config.map_or(&[][..], |config| config.providers.as_slice());
     let provider = provider_for(&model, providers);
     let inherited = latest.map_or(DEFAULT_RUNTIME_MODE, |thread| &thread.runtime_mode);
-    let saved = config
+    let global = config
         .filter(|config| config.supports_new_thread_defaults())
         .and_then(|config| {
             config
@@ -208,6 +246,10 @@ fn resolve_at(
                 .default_runtime_mode
                 .as_deref()
         });
+    let saved = project
+        .filter(|_| config.is_some_and(ServerConfig::supports_project_thread_defaults))
+        .and_then(|project| project.default_runtime_mode.as_deref())
+        .or(global);
     let requested = overrides
         .runtime_mode
         .as_deref()
@@ -659,6 +701,140 @@ mod tests {
         )
         .unwrap();
         assert_eq!(selection, model("small"));
+    }
+
+    #[test]
+    fn project_defaults_override_global_defaults_and_reset_to_inheritance() {
+        let mut shell = shell();
+        let project = shell.projects[0].id.clone();
+        let mut duplicate = shell.projects[0].clone();
+        duplicate.id = ProjectId("same-title".into());
+        shell.projects.push(duplicate.clone());
+        let mut config = with_defaults(providers("ready"));
+        config
+            .environment
+            .as_mut()
+            .unwrap()
+            .capabilities
+            .project_thread_defaults = true;
+        config.settings.new_thread_defaults.default_thread_env_mode = Some(ThreadEnvMode::Worktree);
+        let saved = ModelSelection(json!({
+            "instanceId": "codex", "model": "small",
+            "options": [{"id": "reasoningEffort", "value": "low"}],
+        }));
+        shell.projects[0].default_model_selection = Some(saved.clone());
+        shell.projects[0].default_runtime_mode = Some("approval-required".into());
+        shell.projects[0].default_thread_env_mode = Some(ThreadEnvMode::Local);
+        let resolve =
+            |shell: &Shell, project: &ProjectId, config: &ServerConfig, overrides: &Overrides| {
+                super::resolve(
+                    shell,
+                    project,
+                    overrides,
+                    Some(config),
+                    std::convert::identity,
+                )
+                .unwrap()
+            };
+        let automatic = Overrides::default();
+        let (model, permissions, _) =
+            super::resolve(&shell, &project, &automatic, Some(&config), |_| {
+                panic!("the project model must keep its settings")
+            })
+            .unwrap();
+        assert_eq!(model, saved);
+        assert_eq!(permissions, "approval-required");
+        assert_eq!(
+            default_workspace(Some(&shell.projects[0]), Some(&config)),
+            Some(ThreadEnvMode::Local)
+        );
+        let (global, permissions, _) = resolve(&shell, &duplicate.id, &config, &automatic);
+        assert_eq!(global.0["model"], "big");
+        assert_eq!(permissions, "auto-accept-edits");
+        assert_eq!(
+            default_workspace(Some(&duplicate), Some(&config)),
+            Some(ThreadEnvMode::Worktree)
+        );
+
+        let explicit = Overrides {
+            model: Some(claude("small")),
+            runtime_mode: Some("full-access".into()),
+            ..Overrides::default()
+        };
+        let (model, permissions, _) = resolve(&shell, &project, &config, &explicit);
+        assert_eq!(model, claude("small"));
+        assert_eq!(permissions, "full-access");
+
+        config
+            .environment
+            .as_mut()
+            .unwrap()
+            .capabilities
+            .project_thread_defaults = false;
+        let (model, permissions, _) = resolve(&shell, &project, &config, &automatic);
+        assert_eq!(model.0["model"], "small");
+        assert_eq!(permissions, "auto-accept-edits");
+        assert_eq!(
+            default_workspace(Some(&shell.projects[0]), Some(&config)),
+            Some(ThreadEnvMode::Worktree)
+        );
+        config
+            .environment
+            .as_mut()
+            .unwrap()
+            .capabilities
+            .project_thread_defaults = true;
+
+        shell.projects[0].default_model_selection = None;
+        shell.projects[0].default_runtime_mode = None;
+        shell.projects[0].default_thread_env_mode = None;
+        let (model, permissions, _) = resolve(&shell, &project, &config, &automatic);
+        assert_eq!(model, global);
+        assert_eq!(permissions, "auto-accept-edits");
+        assert_eq!(
+            default_workspace(Some(&shell.projects[0]), Some(&config)),
+            Some(ThreadEnvMode::Worktree)
+        );
+
+        config.settings.new_thread_defaults.default_model_selection = Some(None);
+        config.settings.new_thread_defaults.default_runtime_mode = None;
+        config.settings.new_thread_defaults.default_thread_env_mode = None;
+        shell.threads[1].model_selection = claude("big");
+        let (model, permissions, _) = resolve(&shell, &project, &config, &automatic);
+        assert_eq!(model, claude("big"));
+        assert_eq!(permissions, "approval-required");
+        assert_eq!(
+            default_workspace(Some(&shell.projects[0]), Some(&config)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_project_fallback_replaces_the_global_one_until_reset() {
+        let mut shell = shell();
+        let mut config = with_defaults(providers("signed out"));
+        config
+            .environment
+            .as_mut()
+            .unwrap()
+            .capabilities
+            .project_thread_defaults = true;
+        let project = shell.projects[0].id.clone();
+        let resolve = |shell: &Shell| {
+            super::resolve(
+                shell,
+                &project,
+                &Overrides::default(),
+                Some(&config),
+                std::convert::identity,
+            )
+            .unwrap()
+            .0
+        };
+        shell.projects[0].fallback_model_selection = Some(claude("big"));
+        assert_eq!(resolve(&shell), claude("big"));
+        shell.projects[0].fallback_model_selection = None;
+        assert_eq!(resolve(&shell), claude("small"));
     }
 
     #[test]

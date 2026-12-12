@@ -255,6 +255,7 @@ impl Projects {
             title: None,
             workspace_root: Some(to.to_owned()),
             tracked_folders: None,
+            defaults: Vec::new(),
         };
         self.commit(command, None)?;
         self.enrichment.invalidate([from, to]);

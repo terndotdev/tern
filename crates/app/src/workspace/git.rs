@@ -94,13 +94,18 @@ impl Workspace {
     }
 
     pub(super) fn apply_draft_workspace_default(&mut self) {
-        if self.draft.is_none() || self.git.workspace_overridden {
+        let Some(draft) = &self.draft else {
+            return;
+        };
+        if self.git.workspace_overridden {
             return;
         }
-        let mode = self
-            .server_config()
-            .filter(|config| config.supports_new_thread_defaults())
-            .and_then(|config| config.settings.new_thread_defaults.default_thread_env_mode);
+        let project = self
+            .shell()
+            .projects
+            .iter()
+            .find(|project| &project.id == draft);
+        let mode = tern_composer::new_thread::default_workspace(project, self.server_config());
         self.git.choice.workspace = if mode == Some(ThreadEnvMode::Worktree)
             && self.git.refs().is_none_or(|refs| refs.is_repo)
         {

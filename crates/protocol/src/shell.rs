@@ -111,6 +111,12 @@ pub struct ProjectShell {
     /// The model a new thread of this project starts with, if the project names one.
     #[serde(default)]
     pub default_model_selection: Option<ModelSelection>,
+    #[serde(default)]
+    pub default_thread_env_mode: Option<crate::server::ThreadEnvMode>,
+    #[serde(default)]
+    pub fallback_model_selection: Option<ModelSelection>,
+    #[serde(default)]
+    pub default_runtime_mode: Option<String>,
     /// The repository the project's folder belongs to, once the server
     /// resolved it. `None` for a folder outside any repository.
     #[serde(default)]

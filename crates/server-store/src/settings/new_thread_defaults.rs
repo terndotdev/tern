@@ -1,13 +1,11 @@
-//! Validates the global fields accepted by `server.updateSettings`.
+//! Validates new-thread defaults for a server or project.
 
 use serde_json::{Map, Value};
 use tern_server_wire::schema::js_trim;
 
 const MODELS: [&str; 2] = ["defaultModelSelection", "fallbackModelSelection"];
 
-pub(super) fn changes(
-    patch: &Map<String, Value>,
-) -> Result<Vec<(&'static str, Value)>, &'static str> {
+pub fn changes(patch: &Map<String, Value>) -> Result<Vec<(&'static str, Value)>, &'static str> {
     let mut changes = Vec::new();
     for key in MODELS {
         if let Some(value) = patch.get(key) {

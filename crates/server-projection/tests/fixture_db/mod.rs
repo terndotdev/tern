@@ -6,18 +6,17 @@
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
+use tern_server_store::db::{Database, FILE_NAME};
 use tern_server_store::{ReadError, Snapshot, Source};
-
-const BASELINE: &str = include_str!("../../../server-store/src/baseline/statev2-baseline.sql");
 
 /// A new database at the baseline under `dir`, and the connection that writes it.
 pub fn create(dir: &Path) -> (Reader, Connection) {
-    let path = dir.join("statev2.sqlite");
+    Database::open(dir).unwrap();
+    let path = dir.join(FILE_NAME);
     let writer = Connection::open(&path).unwrap();
     writer
         .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
         .unwrap();
-    writer.execute_batch(BASELINE).unwrap();
     (Reader(path), writer)
 }
 
