@@ -11,6 +11,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_backend::Backend;
+use tern_core::RpcError;
 use tern_core::tone::Tone;
 use tern_git::pull_request::{self, CheckGroup, DisplayState};
 use tern_protocol::ids::ProjectId;
@@ -19,25 +21,41 @@ use tern_protocol::pull_request::{
     ThreadPullRequestLink,
 };
 use tern_ui::copy_feedback::CopyButton;
-use tern_ui::look::{self, Spinner};
+use tern_ui::look::{self, SkeletonShape};
 
 use crate::changes_panel;
 use crate::text::{Text, t};
 
 /// What the panel asks of the workspace.
 pub enum PullRequestEvent {
-    /// The checks of a pull request, to fetch.
-    LoadChecks(PullRequestRef),
     /// Open the dialog that checks a pull request out for a new thread.
     CheckOut,
 }
 
 impl EventEmitter<PullRequestEvent> for PullRequestPanel {}
 
-enum Checks {
-    Loading,
-    Loaded(Vec<PullRequestCheck>),
-    Failed(SharedString),
+#[derive(Default)]
+struct Checks {
+    rows: Option<Vec<PullRequestCheck>>,
+    error: Option<SharedString>,
+    pending: bool,
+}
+
+impl Checks {
+    fn shows_skeleton(&self) -> bool {
+        self.pending && self.rows.is_none() && self.error.is_none()
+    }
+
+    fn finish(&mut self, result: Result<Option<PullRequestChecks>, String>) {
+        self.pending = false;
+        match result {
+            Ok(checks) => {
+                self.rows = Some(checks.map_or_else(Vec::new, |checks| checks.checks));
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error.into()),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -66,7 +84,9 @@ pub const CONTEXT: &str = "PullRequestPanel";
 
 pub struct PullRequestPanel {
     shown: Option<Shown>,
+    backend: Option<Backend>,
     checks: Checks,
+    checks_task: Option<Task<()>>,
     focus: FocusHandle,
 }
 
@@ -80,7 +100,9 @@ impl PullRequestPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             shown: None,
-            checks: Checks::Loading,
+            backend: None,
+            checks: Checks::default(),
+            checks_task: None,
             focus: cx.focus_handle(),
         }
     }
@@ -91,16 +113,31 @@ impl PullRequestPanel {
     pub fn show(
         &mut self,
         link: Option<(ProjectId, ThreadPullRequestLink)>,
+        backend: Option<Backend>,
         cx: &mut Context<Self>,
     ) {
         let shown = link.map(|(project, link)| Shown {
             reference: pull_request::reference(&link, project),
             link,
         });
-        if shown == self.shown {
+        let server_changed = match (&self.backend, &backend) {
+            (Some(before), Some(after)) => !before.same_backend(after),
+            (None, None) => false,
+            _ => true,
+        };
+        if !server_changed && shown == self.shown {
             return;
         }
-        let reload = shown.as_ref().map(Shown::version) != self.shown.as_ref().map(Shown::version);
+        let reload = server_changed
+            || shown.as_ref().map(Shown::version) != self.shown.as_ref().map(Shown::version);
+        if server_changed
+            || shown.as_ref().map(|shown| &shown.reference)
+                != self.shown.as_ref().map(|shown| &shown.reference)
+        {
+            self.checks = Checks::default();
+            self.checks_task = None;
+        }
+        self.backend = backend;
         self.shown = shown;
         if reload {
             self.refresh(cx);
@@ -109,28 +146,31 @@ impl PullRequestPanel {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if let Some(shown) = &self.shown {
-            self.checks = Checks::Loading;
-            cx.emit(PullRequestEvent::LoadChecks(shown.reference.clone()));
+        let Some(shown) = &self.shown else {
+            return;
+        };
+        #[cfg(debug_assertions)]
+        if let Some(result) = fake::checks(&shown.reference) {
+            self.checks.finish(result);
             cx.notify();
-        }
-    }
-
-    /// Takes in the checks of `reference`, unless another pull request shows
-    /// now.
-    pub fn receive(
-        &mut self,
-        reference: &PullRequestRef,
-        result: Result<Option<PullRequestChecks>, String>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.shown.as_ref().map(|shown| &shown.reference) != Some(reference) {
             return;
         }
-        self.checks = match result {
-            Ok(checks) => Checks::Loaded(checks.map(|checks| checks.checks).unwrap_or_default()),
-            Err(error) => Checks::Failed(error.into()),
+        let Some(backend) = &self.backend else {
+            return;
         };
+        let answer = backend.pull_request_checks(shown.reference.clone());
+        self.checks.pending = true;
+        // Replacing the task prevents older replies from reaching this view.
+        self.checks_task = Some(cx.spawn(async move |this, cx| {
+            let result = answer
+                .await
+                .unwrap_or(Err(RpcError::Interrupted))
+                .map_err(|error| error.to_string());
+            let _ = this.update(cx, |this, cx| {
+                this.checks.finish(result);
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -261,12 +301,12 @@ impl PullRequestPanel {
             .snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.checks_state);
-        let (state, counts) = match &self.checks {
-            Checks::Loaded(checks) => (
+        let (state, counts) = match &self.checks.rows {
+            Some(checks) => (
                 pull_request::checks_state(checks),
                 Some(pull_request::count(checks)),
             ),
-            _ => (reported, None),
+            None => (reported, None),
         };
         let summary = state.and_then(|state| {
             let label = match state {
@@ -290,34 +330,7 @@ impl PullRequestPanel {
                     .child(label),
             )
         });
-        let body = match &self.checks {
-            Checks::Loading => h_flex()
-                .gap_2()
-                .text_sm()
-                .text_color(muted)
-                .child(Spinner::new().small())
-                .child(t.loading_checks)
-                .into_any_element(),
-            Checks::Failed(error) => div()
-                .text_sm()
-                .text_color(theme.danger)
-                .child((t.could_not_load_checks)(error))
-                .into_any_element(),
-            Checks::Loaded(checks) if checks.is_empty() => div()
-                .text_sm()
-                .text_color(muted)
-                .child(t.no_checks)
-                .into_any_element(),
-            Checks::Loaded(checks) => v_flex()
-                .gap_0p5()
-                .children(
-                    pull_request::sorted(checks)
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, check)| check_row(index, check, t, cx)),
-                )
-                .into_any_element(),
-        };
+        let skeleton = self.checks.shows_skeleton();
         v_flex()
             .gap_2()
             .child(
@@ -330,7 +343,8 @@ impl PullRequestPanel {
                             .xsmall()
                             .icon(IconName::RefreshCw)
                             .tooltip(t.refresh_checks)
-                            .disabled(matches!(self.checks, Checks::Loading))
+                            .loading(self.checks.pending && !skeleton)
+                            .disabled(self.checks.pending)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
@@ -346,8 +360,60 @@ impl PullRequestPanel {
                     )))
                 },
             )
-            .child(body)
+            .children(self.checks.error.as_ref().map(|error| {
+                div()
+                    .text_sm()
+                    .text_color(theme.danger)
+                    .child((t.could_not_load_checks)(error))
+            }))
+            .children(skeleton.then(|| checks_skeleton(t.loading_checks, cx)))
+            .children(self.checks.rows.as_ref().map(|checks| {
+                if checks.is_empty() {
+                    div().text_sm().text_color(muted).child(t.no_checks)
+                } else {
+                    v_flex().gap_0p5().children(
+                        pull_request::sorted(checks)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, check)| check_row(index, check, t, cx)),
+                    )
+                }
+            }))
     }
+}
+
+fn checks_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
+    v_flex()
+        .id("checks-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
+        .gap_0p5()
+        .children(
+            [(0.6, 0.36), (0.44, 0.28), (0.52, 0.34)].map(|(name, detail)| {
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .px_1()
+                    .py_1()
+                    .child(look::skeleton(SkeletonShape::Line, cx).size_4().flex_none())
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap_1p5()
+                            .py_0p5()
+                            .child(
+                                look::skeleton(SkeletonShape::Line, cx)
+                                    .w(relative(name))
+                                    .h_3(),
+                            )
+                            .child(
+                                look::skeleton(SkeletonShape::Line, cx)
+                                    .w(relative(detail))
+                                    .h_2(),
+                            ),
+                    )
+            }),
+        )
 }
 
 impl Render for PullRequestPanel {
@@ -678,5 +744,62 @@ pub mod fake {
         let checks = serde_json::from_value(json!({ "state": state, "checks": checks }))
             .map_err(|error| error.to_string());
         Some(checks.map(Some))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Checks;
+    use tern_protocol::pull_request::{
+        CheckStatus, PullRequestCheck, PullRequestChecks, PullRequestState,
+    };
+
+    #[test]
+    fn skeleton_only_shows_before_the_first_answer() {
+        let mut checks = Checks::default();
+        assert!(!checks.shows_skeleton());
+        checks.pending = true;
+        assert!(checks.shows_skeleton());
+
+        checks.finish(Ok(None));
+        checks.pending = true;
+        assert!(!checks.shows_skeleton());
+        assert_eq!(checks.rows, Some(Vec::new()));
+
+        let check = PullRequestCheck {
+            name: "Build".into(),
+            status: CheckStatus::Success,
+            description: None,
+            url: None,
+            required: None,
+            placeholder: None,
+        };
+        checks.finish(Ok(Some(PullRequestChecks {
+            state: PullRequestState::Open,
+            checks: vec![check.clone()],
+        })));
+        checks.pending = true;
+        assert!(!checks.shows_skeleton());
+        assert_eq!(checks.rows.as_deref(), Some(std::slice::from_ref(&check)));
+        checks.finish(Err("Connection closed".into()));
+        assert_eq!(checks.rows, Some(vec![check]));
+        assert_eq!(checks.error.as_deref(), Some("Connection closed"));
+        assert!(!checks.pending);
+    }
+
+    #[test]
+    fn retry_keeps_the_first_read_error_visible() {
+        let mut checks = Checks {
+            pending: true,
+            ..Checks::default()
+        };
+        checks.finish(Err("Connection closed".into()));
+        checks.pending = true;
+        assert!(!checks.shows_skeleton());
+        assert_eq!(checks.error.as_deref(), Some("Connection closed"));
+        checks.finish(Ok(None));
+        assert_eq!(checks.rows, Some(Vec::new()));
+        assert!(checks.error.is_none());
+        assert!(!checks.pending);
     }
 }

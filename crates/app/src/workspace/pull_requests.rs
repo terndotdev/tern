@@ -59,7 +59,8 @@ impl Workspace {
             return;
         };
         let link = self.thread_pull_request();
-        panel.update(cx, |panel, cx| panel.show(link, cx));
+        let backend = self.backend().cloned();
+        panel.update(cx, |panel, cx| panel.show(link, backend, cx));
     }
 
     fn pull_request_event(
@@ -69,19 +70,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            PullRequestEvent::LoadChecks(reference) => {
-                #[cfg(debug_assertions)]
-                if let (Some(result), Some((panel, _))) = (
-                    pull_request_panel::fake::checks(reference),
-                    &self.pull_request,
-                ) {
-                    panel.update(cx, |panel, cx| panel.receive(reference, result, cx));
-                    return;
-                }
-                if let Some(backend) = self.backend() {
-                    backend.pull_request_checks(reference.clone());
-                }
-            }
             PullRequestEvent::CheckOut => self.open_checkout_dialog(window, cx),
         }
     }
