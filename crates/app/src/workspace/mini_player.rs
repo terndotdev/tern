@@ -276,6 +276,8 @@ impl Workspace {
         let title = screen.window_title(cx);
         let workspace = cx.weak_entity();
         let options = WindowOptions {
+            #[cfg(target_os = "linux")]
+            app_id: Some(crate::LINUX_APP_ID.into()),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(display, size, cx))),
             display_id: display,
             titlebar: Some(TitlebarOptions {
