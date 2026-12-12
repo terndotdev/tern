@@ -9,6 +9,7 @@ use tern_usage::format;
 use tern_usage::metric::Metric;
 use tern_usage::period::Period;
 use tern_usage::providers;
+use tern_usage::read::Body;
 
 use super::{PANEL_WIDTH, UsagePage, panel_inset};
 use crate::text::t;
@@ -125,8 +126,10 @@ impl UsagePage {
             cx,
         );
         let refresh = if self.metric.has_period() {
+            let first_read = self.reads.body(false) == Body::Loading;
             Button::new("usage-refresh")
-                .loading(self.reads.pending())
+                .disabled(first_read)
+                .loading(self.reads.pending() && !first_read)
                 .accessibility_label(text.refresh_usage)
                 .tooltip(text.refresh_usage)
                 .on_click(cx.listener(|page, _, _, cx| page.read(cx)))

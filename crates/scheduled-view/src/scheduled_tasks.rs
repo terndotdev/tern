@@ -34,7 +34,7 @@ use tern_scheduled::schedule::{self as schedules, Draft, Kind, Preset, Unit};
 use crate::host::{self, ScheduledState, ScheduledTasksShown, TaskChoices};
 use crate::text::t;
 use tern_scheduled::server::ScheduledTaskCall;
-use tern_ui::look::{self, Lucide};
+use tern_ui::look::{self, Lucide, SkeletonShape::*};
 use tern_ui::text;
 
 /// How many coming runs the form lists.
@@ -371,9 +371,7 @@ impl Render for ScheduledTasksView {
                 cx,
             ))
             .into_any_element(),
-            Some(ScheduledState::Loading) => {
-                placeholder(look::loading_state(st.loading, cx)).into_any_element()
-            }
+            Some(ScheduledState::Loading) => task_rows_skeleton(st.loading, cx).into_any_element(),
             Some(ScheduledState::Unavailable) => placeholder(look::empty_state(
                 Lucide::CalendarClock,
                 st.unavailable,
@@ -405,6 +403,42 @@ impl Render for ScheduledTasksView {
         };
         v_flex().w_full().child(header).children(error).child(body)
     }
+}
+
+fn task_rows_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
+    let border = cx.theme().border;
+    v_flex()
+        .id("scheduled-tasks-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
+        .w_full()
+        .border_t_1()
+        .border_color(border)
+        .children((0..2).map(|_| {
+            h_flex()
+                .w_full()
+                .min_h(px(64.))
+                .gap_6()
+                .py_2p5()
+                .border_b_1()
+                .border_color(border)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1p5()
+                        .child(look::skeleton(Pill, cx).w(rems(10.)).max_w_full().h_3p5())
+                        .child(look::skeleton(Pill, cx).w_full().max_w(px(384.)).h_2p5())
+                        .child(look::skeleton(Pill, cx).w(rems(12.)).max_w_full().h_2p5()),
+                )
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap_2()
+                        .child(look::skeleton(Pill, cx).w_9().h_5())
+                        .child(look::skeleton(Line, cx).size_6()),
+                )
+        }))
 }
 
 /// Where a task's runs work.

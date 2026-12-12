@@ -1,5 +1,6 @@
 use super::*;
 use gpui_kit::component::Sizable as _;
+use tern_ui::look::SkeletonShape::{Card, Line};
 
 /// The enclosing Settings page uses this to reset its detail scroll position.
 pub struct AccountPageChanged;
@@ -48,14 +49,66 @@ pub(super) fn status_dot(tone: Tone, cx: &App) -> Div {
     div().flex_none().size(px(6.)).rounded_full().bg(color)
 }
 
-fn waiting(state: Option<&ProvidersState>, cx: &App) -> AnyElement {
-    let pt = pt(cx);
-    let content = if state.is_some_and(|state| state.connected) {
-        look::loading_state(pt.loading, cx).into_any_element()
-    } else {
-        look::empty_state(Lucide::Bot, pt.disconnected, None, cx).into_any_element()
-    };
-    v_flex().py_6().child(content).into_any_element()
+fn awaiting_providers(state: Option<&ProvidersState>) -> bool {
+    state.is_some_and(|state| state.connected && state.providers.is_none())
+}
+
+fn disconnected(cx: &App) -> Div {
+    v_flex().py_6().child(look::empty_state(
+        Lucide::Bot,
+        pt(cx).disconnected,
+        None,
+        cx,
+    ))
+}
+
+fn provider_row_skeleton(cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .h_16()
+        .px_4()
+        .gap_3()
+        .rounded(px(look::RADIUS_XL))
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(look::skeleton(Card, cx).size_8().flex_none())
+        .child(
+            v_flex()
+                .min_w_0()
+                .gap_1p5()
+                .child(look::skeleton(Line, cx).w_24().h_3p5())
+                .child(look::skeleton(Line, cx).w_16().h_3()),
+        )
+}
+
+fn provider_card_skeleton(cx: &App) -> Stateful<Div> {
+    let border = cx.theme().border;
+    v_flex()
+        .id("provider-account-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(pt(cx).loading)
+        .w_full()
+        .rounded(px(look::RADIUS_XL))
+        .border_1()
+        .border_color(border)
+        .child(
+            h_flex()
+                .h_16()
+                .px_4()
+                .gap_3()
+                .child(look::skeleton(Card, cx).size_8())
+                .child(look::skeleton(Line, cx).w(rems(7.)).h_3p5()),
+        )
+        .children([0.38, 0.51, 0.44].map(|width| {
+            h_flex()
+                .h_12()
+                .px_4()
+                .justify_between()
+                .border_t_1()
+                .border_color(border)
+                .child(look::skeleton(Line, cx).w(relative(width)).h_3())
+                .child(look::skeleton(Card, cx).w_16().h_5())
+        }))
 }
 
 impl ProvidersView {
@@ -99,8 +152,9 @@ impl ProvidersView {
         state: Option<&ProvidersState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let known = state.filter(|state| state.providers.is_some());
-        let services: &[Service] = if known.is_some() {
+        let known = state.is_some_and(|state| state.providers.is_some());
+        let pending = awaiting_providers(state);
+        let services: &[Service] = if known || pending {
             &Service::ALL
         } else {
             &[Service::Claude]
@@ -109,12 +163,18 @@ impl ProvidersView {
             .w_full()
             .gap_3()
             .pt_2()
-            .children(known.is_none().then(|| waiting(state, cx)))
-            .children(
-                services
-                    .iter()
-                    .map(|&service| self.summary_row(service, state, cx)),
-            )
+            .children((!known && !pending).then(|| disconnected(cx)))
+            .children(services.iter().map(|&service| {
+                match (pending, service) {
+                    (true, Service::Codex) => provider_row_skeleton(cx)
+                        .id("provider-list-loading")
+                        .role(Role::ProgressIndicator)
+                        .aria_label(pt(cx).loading)
+                        .into_any_element(),
+                    (true, Service::Google) => provider_row_skeleton(cx).into_any_element(),
+                    _ => self.summary_row(service, state, cx),
+                }
+            }))
             .into_any_element()
     }
 
@@ -249,7 +309,10 @@ impl ProvidersView {
                 }
             }
             None if service == Service::Claude => vec![self.accounts_card(cx)],
-            None => vec![waiting(state, cx)],
+            None if awaiting_providers(state) => {
+                vec![provider_card_skeleton(cx).into_any_element()]
+            }
+            None => vec![disconnected(cx).into_any_element()],
         };
         v_flex()
             .w_full()
@@ -258,5 +321,25 @@ impl ProvidersView {
             .child(header)
             .children(cards)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProvidersState, awaiting_providers};
+
+    #[test]
+    fn provider_placeholders_wait_only_for_a_connected_servers_first_list() {
+        assert!(!awaiting_providers(None));
+        let mut state = ProvidersState::default();
+        assert!(!awaiting_providers(Some(&state)));
+        state.connected = true;
+        assert!(awaiting_providers(Some(&state)));
+
+        state.providers = Some(Vec::new());
+        state.refreshing.insert("codex".into());
+        assert!(!awaiting_providers(Some(&state)));
+        state.connected = false;
+        assert!(!awaiting_providers(Some(&state)));
     }
 }

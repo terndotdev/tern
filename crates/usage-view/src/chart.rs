@@ -14,7 +14,7 @@ use tern_usage::metric::Figure;
 use tern_usage::summary::Overview;
 
 /// The plot's height, as upstream's `h-56`.
-const PLOT_HEIGHT: f32 = 224.;
+pub(crate) const PLOT_HEIGHT: f32 = 224.;
 /// Room over the top gridline, as upstream's `PLOT_TOP` of 260.
 const PLOT_TOP: f32 = 224. * 8. / 260.;
 /// The scale's column, as upstream's `w-14`.

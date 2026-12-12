@@ -136,12 +136,9 @@ impl Reads {
     pub fn body(&self, has_tokens: bool) -> Body {
         match &self.shown {
             Some(_) if has_tokens => Body::Overview,
-            _ if self.pending => Body::Loading,
-            // A read that failed after an empty one says so, rather than
-            // passing the old answer off as the new one.
-            None => Body::Problem,
-            Some(_) if self.problem.is_some() => Body::Problem,
             Some(_) => Body::Empty,
+            None if self.pending && self.problem.is_none() => Body::Loading,
+            None => Body::Problem,
         }
     }
 }
@@ -209,20 +206,28 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_answer_shows_loading_while_rereading_and_a_failure_after_it() {
+    fn an_empty_answer_stays_visible_while_rereading_and_after_a_failure() {
         let mut reads = Reads::default();
         let id = reads.start();
         reads.finish(id, Ok(answer(Period::Week, CONTRACT_VERSION)));
         assert_eq!(reads.body(false), Body::Empty);
         let again = reads.start();
-        assert_eq!(reads.body(false), Body::Loading);
+        assert_eq!(reads.body(false), Body::Empty);
         reads.finish(again, Err(Problem::Failed("disk".into())));
-        assert_eq!(reads.body(false), Body::Problem);
+        assert_eq!(reads.body(false), Body::Empty);
+        assert_eq!(reads.problem(), Some(&Problem::Failed("disk".into())));
+    }
 
+    #[test]
+    fn retrying_the_first_failure_keeps_the_problem_visible() {
         let mut never = Reads::default();
         let id = never.start();
-        never.finish(id, Err(Problem::Unsupported));
+        never.finish(id, Err(Problem::Failed("disk".into())));
         assert_eq!(never.body(false), Body::Problem);
+        let retry = never.start();
+        assert_eq!(never.body(false), Body::Problem);
+        never.finish(retry, Ok(answer(Period::Week, CONTRACT_VERSION)));
+        assert_eq!(never.body(false), Body::Empty);
     }
 
     #[test]
