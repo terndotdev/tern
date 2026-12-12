@@ -20,6 +20,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 - Write code that is kind to the people who use it and read it, leaving no loose ends: handle every failure and edge case, tell the user plainly what went wrong and what to do next, and keep the code easy to follow. Take the extra time rather than cutting corners.
 - Keep OS-specific APIs (AppKit and WKWebView, GTK and WebKitGTK, Win32 and WebView2, Keychain, Secret Service and Credential Manager, Unix process groups and sockets) in a platform module behind `cfg(target_os = ...)`, `cfg(unix)` or `cfg(windows)`, so shared logic and the UI crates build on every platform, and give the platforms without one a fallback that says plainly what is missing.
 - Put a module in `<module>.rs` beside its folder, never in `<module>/mod.rs`. Clippy's `mod_module_files` lint enforces it.
+- How errors are handled, when a dependency or `unsafe` is acceptable, what a finished change has run and how it is reported are in `docs/rust.md`.
 
 ## Porting
 
