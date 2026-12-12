@@ -39,6 +39,10 @@ pub trait Host: Sized + 'static {
     fn palette_shell(&self) -> &Shell;
     /// Every thread, in the sidebar's order with every shelf and group open.
     fn palette_threads(&self, cx: &App) -> Vec<&ThreadShell>;
+
+    fn palette_branch<'a>(&'a self, thread: &'a ThreadShell) -> Option<&'a str> {
+        thread.branch.as_deref()
+    }
     /// The threads the sidebar lists first, in its order, which the jump
     /// shortcuts open.
     fn jump_threads(&self, cx: &App) -> Vec<ThreadId>;
@@ -185,6 +189,9 @@ pub struct CommandPalette<H: Host> {
 
 impl<H: Host> CommandPalette<H> {
     fn new(workspace: WeakEntity<H>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        if let Some(owner) = workspace.upgrade() {
+            cx.observe(&owner, |_, _, cx| cx.notify()).detach();
+        }
         Self {
             workspace,
             state: cx.new(|cx| CommandState::new(window, cx)),
@@ -255,7 +262,10 @@ impl<H: Host> CommandPalette<H> {
             threads
                 .iter()
                 .map(|thread| {
-                    let subject = ThreadSubject::new(thread, project_title(&thread.project_id));
+                    let subject = ThreadSubject {
+                        branch: workspace.palette_branch(thread),
+                        ..ThreadSubject::new(thread, project_title(&thread.project_id))
+                    };
                     let open = workspace.palette_selected() == Some(&thread.id);
                     candidate(
                         Key::Thread(thread.id.clone()),
@@ -300,7 +310,11 @@ impl<H: Host> CommandPalette<H> {
                                     project_title(&thread.project_id)
                                         .map(|title| title.to_owned().into())
                                         .into_iter()
-                                        .chain(thread.branch.clone().map(Into::into))
+                                        .chain(
+                                            workspace
+                                                .palette_branch(thread)
+                                                .map(|branch| branch.to_owned().into()),
+                                        )
                                         .collect();
                                 if workspace.palette_selected() == Some(id) {
                                     details.push(t.current_thread.into());

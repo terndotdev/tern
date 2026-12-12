@@ -59,7 +59,11 @@ impl DraftGit {
 
     /// The branches listed, once they arrived.
     pub(super) fn refs(&self) -> Option<&Refs> {
-        self.refs.as_ref().map(|(_, refs)| refs)
+        let asked = self.asked.as_ref()?;
+        self.refs
+            .as_ref()
+            .filter(|(cwd, _)| cwd == asked)
+            .map(|(_, refs)| refs)
     }
 
     /// Whether the project is in a repository, once that is known.
@@ -88,7 +92,8 @@ impl Workspace {
     /// Whether the new thread on screen can choose its workspace and branch:
     /// its project is in a repository.
     pub(super) fn draft_offers_git(&self) -> bool {
-        self.draft.is_some() && self.git.is_repo()
+        self.draft.is_some()
+            && (matches!(self.git.choice.workspace, Place::Worktree(_)) || self.git.is_repo())
     }
 
     /// Asks for the branches of the folder the new thread works in.
@@ -138,11 +143,7 @@ impl Workspace {
             _ => None,
         };
         if let Some(previous) = branches::previous_worktree(self.shell(), &project, current) {
-            let choice = Choice {
-                workspace: Place::Worktree(previous.worktree_path),
-                branch: previous.branch,
-            };
-            self.set_draft_workspace(choice, cx);
+            self.set_draft_workspace(previous.choice(), cx);
         }
     }
 
@@ -330,18 +331,8 @@ impl Workspace {
                             },
                         )
                         .when_some(previous.clone(), |menu, previous| {
-                            let label = match &previous.branch {
-                                Some(branch) => (t.previous_worktree_on)(branch),
-                                None => t.previous_worktree.to_owned(),
-                            };
-                            menu.item(item(
-                                label,
-                                false,
-                                Choice {
-                                    workspace: Place::Worktree(previous.worktree_path),
-                                    branch: previous.branch,
-                                },
-                            ))
+                            let label = t.previous_worktree.to_owned();
+                            menu.item(item(label, false, previous.choice()))
                         })
                 })
                 .on_open_change(super::settings::picker_opened(&opened, Picker::Workspace))
@@ -404,6 +395,7 @@ fn branch_list(workspace: &WeakEntity<Workspace>, cx: &mut App) -> AnyElement {
         .unwrap_or_default();
     let create = refs.and_then(|refs| branches::new_branch(&query, &refs.refs, &this.git.choice));
     let selected = match &this.git.choice.workspace {
+        Place::Worktree(_) => refs.and_then(Refs::current).map(str::to_owned),
         Place::NewWorktree => this.git.choice.branch.clone().or_else(|| {
             refs.and_then(|refs| branches::default_base(&refs.refs))
                 .map(str::to_owned)

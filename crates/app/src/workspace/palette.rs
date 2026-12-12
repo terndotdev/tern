@@ -354,6 +354,10 @@ impl Host for Workspace {
             .collect()
     }
 
+    fn palette_branch<'a>(&'a self, thread: &'a ThreadShell) -> Option<&'a str> {
+        self.checkout_for(thread, true).matching_branch(thread)
+    }
+
     fn jump_threads(&self, cx: &App) -> Vec<ThreadId> {
         self.listing(cx).threads().take(9).cloned().collect()
     }
@@ -391,6 +395,7 @@ impl Host for Workspace {
         if self.servers.is_empty() {
             return;
         }
+        self.refresh_worktree_branches(None);
         pickers::open_palette(cx.weak_entity(), window, cx);
     }
 

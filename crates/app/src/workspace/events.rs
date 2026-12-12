@@ -53,6 +53,9 @@ impl Workspace {
                 server.status = status;
                 self.sidebar_epoch += 1;
                 if active {
+                    if self.status() != Some(&ConnectionStatus::Connected) {
+                        self.forget_git_reads();
+                    }
                     // Whether a change can reach the server shows on the AI services.
                     self.show_providers(cx);
                     if connection_changed && let Some(listing) = &self.listing {
@@ -381,7 +384,12 @@ impl Workspace {
                 return;
             }
             Event::Refs(cwd, result) => self.receive_refs(cwd, result),
-            Event::GitStatus(cwd, result) => self.receive_git_status(cwd, result),
+            Event::GitStatus {
+                request,
+                cwd,
+                local_only,
+                result,
+            } => self.receive_git_status(cwd, request, local_only, result, cx),
             Event::GitProgress(step) => self.git_progress(step, cx),
             Event::GitActionEnded { action_id, error } => {
                 self.git_action_ended(&action_id, error, cx)

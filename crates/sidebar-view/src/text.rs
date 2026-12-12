@@ -129,7 +129,11 @@ pub struct Text {
     pub clear_selection: &'static str,
 
     // A thread's hover card.
-    pub hover_branch_mismatch: &'static str,
+    pub branch_checking: &'static str,
+    pub branch_detached: &'static str,
+    pub branch_unavailable: &'static str,
+    pub branch_recorded: fn(&str) -> String,
+    pub branch_expected: fn(&str) -> String,
     /// The agents that ran the thread before, listed.
     pub hover_handed_off_from: fn(&str) -> String,
     pub hover_terminals: fn(usize) -> String,
@@ -257,7 +261,11 @@ static EN: Text = Text {
     archive_count: |count| format!("Archive {count}"),
     clear_selection: "Clear Selection",
 
-    hover_branch_mismatch: "You're currently checked out on another branch.",
+    branch_checking: "Checking branch…",
+    branch_detached: "Detached HEAD",
+    branch_unavailable: "Branch unavailable",
+    branch_recorded: |branch| format!("Recorded as {branch}"),
+    branch_expected: |branch| format!("Thread expects {branch}"),
     hover_handed_off_from: |names| format!("Handed off from {names}"),
     hover_terminals: |count| {
         if count == 1 {
@@ -386,7 +394,11 @@ static KO: Text = Text {
     archive_count: |count| format!("{count}개 보관"),
     clear_selection: "선택 해제",
 
-    hover_branch_mismatch: "지금 다른 브랜치가 체크아웃되어 있어요.",
+    branch_checking: "브랜치 확인 중…",
+    branch_detached: "분리된 HEAD",
+    branch_unavailable: "브랜치를 확인할 수 없어요",
+    branch_recorded: |branch| format!("기록된 브랜치 {branch}"),
+    branch_expected: |branch| format!("스레드가 작업하던 브랜치 {branch}"),
     hover_handed_off_from: |names| format!("{names}에서 넘겨받음"),
     hover_terminals: |count| format!("터미널 프로세스 {count}개 실행 중"),
     hover_usage_limit: "한도 도달",

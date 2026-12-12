@@ -206,7 +206,12 @@ pub enum Event {
     /// The branches of a folder, or why they could not be listed.
     Refs(String, Result<ListRefsResult, String>),
     /// A folder's repository state, or why it could not be read.
-    GitStatus(String, Result<VcsStatus, String>),
+    GitStatus {
+        request: u64,
+        cwd: String,
+        local_only: bool,
+        result: Result<VcsStatus, String>,
+    },
     /// A step of a running Git action.
     GitProgress(ActionProgressEvent),
     /// A Git action's stream ended, with why it failed when the server
@@ -317,7 +322,11 @@ enum Request {
         PreparePullRequestThreadInput,
         oneshot::Sender<Result<PreparePullRequestThreadResult, String>>,
     ),
-    GitStatus(String),
+    GitStatus {
+        request: u64,
+        cwd: String,
+        local_only: bool,
+    },
     RunGitAction(RunStackedActionInput),
     McpSignInStart(
         McpSignInStartInput,
@@ -795,8 +804,12 @@ impl Backend {
 
     /// Reads the repository state of `cwd` again. It arrives as
     /// [`Event::GitStatus`].
-    pub fn git_status(&self, cwd: String) {
-        let _ = self.requests.send(Request::GitStatus(cwd));
+    pub fn git_status(&self, request: u64, cwd: String, local_only: bool) {
+        let _ = self.requests.send(Request::GitStatus {
+            request,
+            cwd,
+            local_only,
+        });
     }
 
     /// Runs a Git action. Its steps arrive as [`Event::GitProgress`], and
@@ -1444,16 +1457,16 @@ async fn session(
                         let _ = events.send(Event::Refs(cwd, result));
                     });
                 }
-                Request::GitStatus(cwd) => {
+                Request::GitStatus { request, cwd, local_only } => {
                     let connection = connection.clone();
                     let events = events.clone();
                     tokio::spawn(async move {
-                        let input = StatusInput { cwd: cwd.clone() };
+                        let input = StatusInput { cwd: cwd.clone(), local_only };
                         let result = connection
                             .call::<VcsStatus>(VCS_REFRESH_STATUS, input)
                             .await
                             .map_err(|error| error.to_string());
-                        let _ = events.send(Event::GitStatus(cwd, result));
+                        let _ = events.send(Event::GitStatus { request, cwd, local_only, result });
                     });
                 }
                 Request::RunGitAction(input) => {

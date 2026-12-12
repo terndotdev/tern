@@ -61,6 +61,7 @@ pub struct Actions {
     pub start: OnStart,
     pub refresh: OnToggle,
     pub filter: OnFilter,
+    pub thread_rest: Option<OnOpen>,
 }
 
 /// What the board shows, read when the sidebar draws.
@@ -389,10 +390,15 @@ fn thread_row(
         )
         .children(row_actions(row_id.clone(), buttons, cx))
         .on_click(move |_, window, cx| open(&id, window, cx));
+    let on_rest = actions.thread_rest.clone().map(|rest| {
+        let id = row.id.clone();
+        Rc::new(move |window: &mut Window, cx: &mut App| rest(&id, window, cx))
+            as tern_ui::hover_card::OnRest
+    });
     hover_card_on(
         element,
         row_id,
-        None,
+        on_rest,
         |cx| {
             let card = thread_card(&row.id, cx)
                 .unwrap_or_else(|| HoverCard::new(row.title.clone()))

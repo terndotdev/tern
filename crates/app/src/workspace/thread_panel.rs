@@ -135,6 +135,7 @@ impl Workspace {
         self.thread_panel_hover.cancel();
         if open && !self.thread_panel_open {
             self.limits_shown(cx);
+            self.refresh_git();
         }
         self.thread_panel_open = open;
         cx.notify();
@@ -571,7 +572,11 @@ impl Workspace {
 
     /// The branch, its pull request, the changes and the Git actions.
     fn render_git_section(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
-        let status = self.git_status().filter(|status| status.is_repo)?.clone();
+        let thread = self.selected_thread().filter(|_| self.draft.is_none())?;
+        let checkout = self.checkout_for(thread, true);
+        let status = self.git_status().filter(|status| status.is_repo);
+        let branch = tern_sidebar_view::hover_card::branch_label(thread, checkout, cx)?;
+        let recorded = tern_sidebar_view::hover_card::branch_context(thread, checkout, cx);
         let t = t(cx);
         let theme = cx.theme();
         let (muted, success, danger, hover) = (
@@ -581,18 +586,16 @@ impl Workspace {
             theme.accent,
         );
         let mono = theme.mono_font_family.clone();
-        let branch = status
-            .ref_name
-            .clone()
-            .unwrap_or_else(|| t.detached_head.to_owned());
-        let standing = if status.has_upstream {
-            Some(format!("↑{} ↓{}", status.ahead_count, status.behind_count))
-        } else if status.has_primary_remote && status.ref_name.is_some() {
-            Some(t.not_on_remote.to_owned())
-        } else {
-            None
-        };
-        let summary = standing.unwrap_or_else(|| branch.clone());
+        let standing = status.and_then(|status| {
+            if status.has_upstream {
+                Some(format!("↑{} ↓{}", status.ahead_count, status.behind_count))
+            } else if status.has_primary_remote && status.ref_name.is_some() {
+                Some(t.not_on_remote.to_owned())
+            } else {
+                None
+            }
+        });
+        let summary = standing.unwrap_or_else(|| branch.to_string());
         let branch_row = row(
             Icon::empty().path("icons/git-branch.svg"),
             div()
@@ -604,6 +607,20 @@ impl Workspace {
                 .into_any_element(),
             cx,
         );
+        let checkout_context = recorded.map(|recorded| {
+            let warning = cx.theme().warning;
+            row(
+                Icon::empty()
+                    .path("icons/circle-alert.svg")
+                    .text_color(warning),
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(recorded)
+                    .into_any_element(),
+                cx,
+            )
+        });
         let pull_request = self.thread_pull_request().map(|(_, link)| {
             let state = link.snapshot.as_ref().map_or(
                 tern_git::pull_request::DisplayState::Open,
@@ -641,45 +658,48 @@ impl Workspace {
             .hover(move |style| style.bg(hover))
             .on_click(cx.listener(|this, _, window, cx| this.open_pull_request(window, cx)))
         });
-        let tree = &status.working_tree;
-        let files = tree.files.len();
-        let changes = row(
-            Lucide::FileDiff.into(),
-            SharedString::from(if files == 0 && !status.has_working_tree_changes {
-                t.no_changes.to_owned()
-            } else {
-                (t.files_changed)(files)
-            }),
-            cx,
-        )
-        .id("thread-panel-changes")
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover))
-        .when(tree.insertions > 0 || tree.deletions > 0, |this| {
-            this.child(
-                h_flex()
-                    .flex_none()
-                    .gap_1()
-                    .font_family(mono.clone())
-                    .text_xs()
-                    .child(
-                        div()
-                            .text_color(success)
-                            .child(format!("+{}", tree.insertions)),
-                    )
-                    .child(
-                        div()
-                            .text_color(danger)
-                            .child(format!("−{}", tree.deletions)),
-                    ),
+        let changes = status.map(|status| {
+            let tree = &status.working_tree;
+            let files = tree.files.len();
+            row(
+                Lucide::FileDiff.into(),
+                SharedString::from(if files == 0 && !status.has_working_tree_changes {
+                    t.no_changes.to_owned()
+                } else {
+                    (t.files_changed)(files)
+                }),
+                cx,
             )
-        })
-        .on_click(cx.listener(|this, _, _, cx| this.open_changes(None, cx)));
+            .id("thread-panel-changes")
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .when(tree.insertions > 0 || tree.deletions > 0, |this| {
+                this.child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1()
+                        .font_family(mono.clone())
+                        .text_xs()
+                        .child(
+                            div()
+                                .text_color(success)
+                                .child(format!("+{}", tree.insertions)),
+                        )
+                        .child(
+                            div()
+                                .text_color(danger)
+                                .child(format!("−{}", tree.deletions)),
+                        ),
+                )
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.open_changes(None, cx)))
+        });
         let actions = self.render_git_actions(cx);
         let body = v_flex()
             .child(branch_row)
+            .children(checkout_context)
             .children(pull_request)
-            .child(changes)
+            .children(changes)
             .children(actions)
             .into_any_element();
         Some((body, summary))

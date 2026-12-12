@@ -95,6 +95,9 @@ pub struct CreateRefResult {
 #[serde(rename_all = "camelCase")]
 pub struct StatusInput {
     pub cwd: String,
+    /// Read the checkout without fetching or looking up a pull request.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local_only: bool,
 }
 
 /// A folder's repository: its branch, its uncommitted changes, and how it

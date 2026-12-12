@@ -53,6 +53,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.refresh_worktree_branches(None);
         if let Some(listing) = self
             .listing
             .as_ref()
@@ -107,6 +108,14 @@ impl Workspace {
     /// Whether `kind`'s page shows.
     pub(super) fn listing_shows(&self, kind: ListingKind) -> bool {
         self.listing.as_ref().map(Listing::kind) == Some(kind)
+    }
+
+    pub(super) fn notify_listing_branches(&self, cx: &mut App) {
+        match &self.listing {
+            Some(Listing::Pulls(page)) => page.update(cx, |_, cx| cx.notify()),
+            Some(Listing::Issues(page)) => page.update(cx, |_, cx| cx.notify()),
+            None => {}
+        }
     }
 
     pub(super) fn render_listing(listing: &Listing) -> AnyElement {
@@ -168,7 +177,9 @@ pub fn install_listings(cx: &mut App) {
             workspace.backend().cloned()
         },
         projects: |cx| workspace(cx).map_or_else(Vec::new, |w| w.read(cx).list_projects()),
-        threads: |cx| workspace(cx).map_or_else(Vec::new, |w| w.read(cx).shell().threads.clone()),
+        threads: |cx| {
+            workspace(cx).map_or_else(Vec::new, |w| w.read(cx).threads_with_current_branches())
+        },
         open_thread: |thread, window, cx| {
             if let Some(workspace) = workspace(cx) {
                 workspace.update(cx, |workspace, cx| {

@@ -84,9 +84,9 @@ fn shown_pull_requests(thread: &ThreadShell) -> usize {
 }
 
 /// Whether `thread` has something to show for `item`.
-fn shows(thread: &ThreadShell, item: Item) -> bool {
+fn shows(thread: &ThreadShell, has_branch: bool, item: Item) -> bool {
     match item {
-        Item::Branch => thread.branch.is_some(),
+        Item::Branch => has_branch,
         Item::PullRequest => shown_pull_requests(thread) > 0,
         Item::Spacer => false,
         _ => true,
@@ -94,10 +94,15 @@ fn shows(thread: &ThreadShell, item: Item) -> bool {
 }
 
 /// How many lines `thread`'s card shows.
-pub fn card_lines(settings: &SidebarSettings, thread: &ThreadShell, grouped: bool) -> usize {
+pub fn card_lines(
+    settings: &SidebarSettings,
+    thread: &ThreadShell,
+    has_branch: bool,
+    grouped: bool,
+) -> usize {
     settings
         .row_layout
-        .row_lines(grouped, |item| shows(thread, item))
+        .row_lines(grouped, |item| shows(thread, has_branch, item))
         .count()
 }
 
@@ -119,6 +124,7 @@ pub fn card_height(lines: usize) -> Pixels {
 pub struct Card<'a> {
     pub id: SharedString,
     pub thread: &'a ThreadShell,
+    pub branch: Option<SharedString>,
     /// The thread's project, whose badge and name it shows.
     pub project: Option<&'a ProjectShell>,
     /// The name of the machine the thread runs on.
@@ -141,6 +147,7 @@ pub fn card(card: Card<'_>, cx: &App) -> Stateful<Div> {
     let Card {
         id,
         thread,
+        branch,
         project,
         machine,
         agent,
@@ -153,9 +160,10 @@ pub fn card(card: Card<'_>, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let locale = text::locale(cx);
     let now = Timestamp::now();
+    let has_branch = branch.is_some();
     let row_lines = settings
         .row_layout
-        .row_lines(grouped, |item| shows(thread, item));
+        .row_lines(grouped, |item| shows(thread, has_branch, item));
     let pinned = thread.pinned_at.is_some();
     let item = |item: Item, cx: &App| -> Option<AnyElement> {
         let theme = cx.theme();
@@ -212,7 +220,7 @@ pub fn card(card: Card<'_>, cx: &App) -> Stateful<Div> {
                         .size_3()
                         .flex_none(),
                 )
-                .child(div().min_w_0().truncate().child(thread.branch.clone()?))
+                .child(div().min_w_0().truncate().child(branch.clone()?))
                 .into_any_element(),
             Item::PullRequest => {
                 let count = shown_pull_requests(thread);
