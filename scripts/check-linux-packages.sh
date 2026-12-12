@@ -21,6 +21,10 @@ install -Dm755 "$root/scripts/install-linux.sh" "$scratch/scripts/install-linux.
 install -Dm755 "$root/scripts/check-linux-installation.sh" "$scratch/scripts/check-linux-installation.sh"
 install -Dm644 "$root/scripts/smoke-server.mjs" "$scratch/scripts/smoke-server.mjs"
 install -Dm644 "$root/bridge/test/fixtures/fake-claude.mjs" "$scratch/bridge/test/fixtures/fake-claude.mjs"
+# The packages ship no Claude Agent SDK; the container is offline, so the
+# smoke checks get the pinned one here and put it where tern-server installs it.
+"$root/scripts/stage-claude-sdk.sh" "$scratch/claude-agent-sdk"
+chmod -R a+rX "$scratch/claude-agent-sdk"
 
 # makepkg needs fakeroot and refuses to run as root. --nodeps is appropriate
 # for repackaging binaries here. A fresh Arch container resolves the Depends.

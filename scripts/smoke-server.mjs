@@ -9,6 +9,13 @@
 // Claude row shows the fake's account and command only if the adapter answered `initialize` and
 // ran the SDK.
 //
+// tern ships no Claude Agent SDK: tern-server installs it into `tools/claude-agent-sdk/<version>`
+// in its base folder when the person asks. With TERN_SMOKE_CLAUDE_SDK naming the pinned SDK's
+// package folder (as npm installs it in bridge/), the check puts it there first, as that install
+// leaves it, and expects the probe. Without it, it expects Claude to say the SDK is not installed,
+// which the adapter answers only once it started. A release build takes no other registry, so the
+// install itself is tested by crates/server/tests/claude_pipe.rs, not here.
+//
 // The server runs with `HOME`, `TMPDIR` and the base folder inside the scratch folder and a
 // `PATH` of only Node, the fake `claude` and the system tools, whose shell profiles set the same
 // `PATH`, since the server puts its login shell's `PATH` first: it never reaches the developer's
@@ -17,6 +24,7 @@
 // usage: node scripts/smoke-server.mjs <tern-server> <packed adapter> <empty scratch folder>
 // Use "-" for the adapter path to test the server's installed lookup.
 // TERN_NODE names the Node that runs the adapter (default: this Node).
+// TERN_SMOKE_CLAUDE_SDK names the pinned Claude Agent SDK's package folder to install first.
 // --seed-linux-profile leaves a test profile for the native package upgrade check.
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -58,6 +66,7 @@ const env = {
 };
 fs.mkdirSync(env.XDG_RUNTIME_DIR, { mode: 0o700 });
 if (bridge !== "-") env.TERN_BRIDGE = bridge;
+const sdk = installSdk(process.env.TERN_SMOKE_CLAUDE_SDK);
 const child = spawn(
   server,
   ["--listen", "127.0.0.1:0", "--own", base, "--app-session", "--no-dev-session", "--exit-with-stdin"],
@@ -105,13 +114,20 @@ async function check(address) {
   answered = true;
   const names = providers.map((provider) => provider.driver ?? provider.instanceId).join(", ");
   console.log(`smoke: the server answered in ${Date.now() - started} ms with ${providers.length} providers (${names})`);
-  // The fake Claude Code's command reaches the row only through the adapter's probe.
   const claude = providers.find((provider) => provider.driver === "claudeAgent");
-  const probed = claude?.slashCommands?.some((command) => command?.name === "fake");
-  if (!probed) {
-    fail(`Claude was not checked through the adapter: ${JSON.stringify(claude).slice(0, 2_000)}`);
+  if (sdk !== undefined) {
+    // The fake Claude Code's command reaches the row only through the adapter's probe.
+    const probed = claude?.slashCommands?.some((command) => command?.name === "fake");
+    if (!probed) {
+      fail(`Claude was not checked through the adapter: ${JSON.stringify(claude).slice(0, 2_000)}`);
+    }
+    console.log(`smoke: the Claude adapter answered and ran the installed SDK ${sdk}`);
+  } else {
+    if (!claude?.message?.startsWith("The Claude Agent SDK is not installed.")) {
+      fail(`Claude did not say its SDK is missing: ${JSON.stringify(claude).slice(0, 2_000)}`);
+    }
+    console.log("smoke: the Claude adapter answered and said the SDK is not installed");
   }
-  console.log("smoke: the Claude adapter answered and ran the SDK");
   if (profile) await seedLinuxProfile(socket, address);
   socket.close();
   child.removeAllListeners("exit");
@@ -125,6 +141,18 @@ async function check(address) {
   }
   clearTimeout(deadline);
   console.log("smoke: tern-server stopped");
+}
+
+/** Puts the SDK package folder `folder` where tern-server installs it, returning its version, or
+ * `undefined` without one. */
+function installSdk(folder) {
+  if (folder === undefined || folder === "") return undefined;
+  const manifest = JSON.parse(fs.readFileSync(path.join(folder, "package.json"), "utf8"));
+  if (manifest.name !== "@anthropic-ai/claude-agent-sdk") {
+    throw new Error(`${folder} is not the Claude Agent SDK's package folder`);
+  }
+  fs.cpSync(folder, path.join(base, "tools", "claude-agent-sdk", manifest.version), { recursive: true });
+  return manifest.version;
 }
 
 function call(socket, id, tag, payload) {

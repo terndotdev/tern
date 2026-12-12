@@ -11,7 +11,18 @@ lib=/usr/lib/tern-desktop
 app_id=io.github.terndotdev.tern
 
 as_test_user() {
-	runuser -u package-test -- env -i HOME="$scratch" PATH=/usr/bin:/bin TERN_KEYCHAIN=off "$@"
+	runuser -u package-test -- env -i HOME="$scratch" PATH=/usr/bin:/bin TERN_KEYCHAIN=off \
+		TERN_SMOKE_CLAUDE_SDK=/check/claude-agent-sdk "$@"
+}
+
+# tern does not redistribute the Claude Agent SDK, so no package may hold it.
+check_no_sdk() {
+	local found
+	found="$(find "$lib" -path '*claude-agent-sdk*' -print -quit)"
+	if [[ -n "$found" ]]; then
+		echo "The package ships the Claude Agent SDK: $found" >&2
+		exit 1
+	fi
 }
 
 case "$package" in
@@ -67,6 +78,7 @@ launch() {
 cd "$scratch"
 test "$(installed_version)" = "$previous"
 check_owner
+check_no_sdk
 as_test_user env TERN_NODE=/usr/bin/node /check/node /check/scripts/smoke-server.mjs \
 	"$lib/tern-server" - "$scratch/profile-check" --seed-linux-profile
 check_profile
@@ -76,12 +88,14 @@ test "$(installed_version)" = "$previous"
 install_package
 test "$(installed_version)" = "$expected"
 check_owner
+check_no_sdk
 check_profile
 launch
 
 install_package
 test "$(installed_version)" = "$expected"
 check_owner
+check_no_sdk
 check_profile
 
 remove_package
