@@ -1,5 +1,5 @@
-//! The wide work board: the sidebar's board laid out as upstream's issues
-//! page lays out its list (`IssuesPage.tsx`, `IssueRow.tsx`), for a right
+//! The wide work board: the project's threads and issues laid out as
+//! upstream's issues page lays out its list (`IssuesPage.tsx`, `IssueRow.tsx`), for a right
 //! panel tab, a card floating over the conversation, or a window of its
 //! own. Over the lists, counts read off the thread list and the last read
 //! of the issues say how the project stands at a glance: threads running,
@@ -21,7 +21,7 @@ use tern_work_board::spot::Spot;
 use tern_work_board::summary::{Assignees, Progress, Summary};
 use tern_work_board::work::{WorkRow, WorkState};
 
-use crate::board::{checks, chip, pull_request, pull_request_number, state_color, state_glyph};
+use crate::marks::{checks, chip, pull_request, pull_request_number, state_color, state_glyph};
 use crate::text::{Text, t};
 
 /// The labels an issue's row shows, as upstream's row does; the rest count
@@ -50,7 +50,8 @@ pub enum Event {
     Move(Option<Spot>),
 }
 
-/// What the board shows, which the app works out as the sidebar's board.
+/// What the board shows, which the app works out from the thread list and
+/// the issues.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub rows: Vec<WorkRow>,

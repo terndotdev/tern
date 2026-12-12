@@ -1,6 +1,6 @@
 [package]
 name = "tern-work-board-view"
-description = "The work board's views, the sidebar's section and the wide board, and their text"
+description = "The work board's views, the wide board in the right panel, a card or a window, and their text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

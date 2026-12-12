@@ -1,8 +1,8 @@
-//! The work board's views and text: the section at the top of the sidebar
-//! (`board`), and the wide board a right panel tab, a floating card or a
-//! window of its own shows (`panel`). The app hands them the rows and
-//! does what a click asks.
+//! The work board's views and text: the wide board a right panel tab, a
+//! floating card or a window of its own shows (`panel`), and the marks its
+//! rows share (`marks`). The app hands it the rows and does what a click
+//! asks.
 
-pub mod board;
+mod marks;
 pub mod panel;
 pub mod text;

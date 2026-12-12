@@ -86,9 +86,6 @@ pub struct Prefs {
     pub collapsed_groups: BTreeSet<String>,
     /// How wide the sidebar is, in whole pixels.
     pub sidebar_width: u16,
-    /// Whether the work board at the top of the sidebar shows its rows, or
-    /// only its heading.
-    pub work_board_open: bool,
     /// Which issues the work board lists.
     pub work_board_filter: Filter,
     /// The threads started from an issue on the work board, oldest first,
@@ -160,7 +157,6 @@ impl Default for Prefs {
             sidebar: SidebarSettings::default(),
             collapsed_groups: BTreeSet::new(),
             sidebar_width: width::DEFAULT as u16,
-            work_board_open: true,
             work_board_filter: Filter::All,
             work_board_started: Vec::new(),
             device_frame: true,
@@ -432,10 +428,6 @@ fn parse(text: &str) -> Prefs {
                 .and_then(serde_json::Value::as_f64)
                 .map(|width| width as f32),
         ) as u16,
-        work_board_open: value
-            .get("workBoardOpen")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true),
         work_board_filter: match value.get("workBoardIssues").and_then(|v| v.as_str()) {
             Some("mine") => Filter::Mine,
             _ => Filter::All,
@@ -519,14 +511,16 @@ fn strings(value: Option<&serde_json::Value>) -> impl Iterator<Item = &str> {
 }
 
 /// Keys of settings tern no longer has: pairing with, starting and fronting
-/// the server it used to connect to on this Mac.
-const RETIRED: [&str; 6] = [
+/// the server it used to connect to on this Mac, and folding the work board
+/// that sat at the top of the sidebar.
+const RETIRED: [&str; 7] = [
     "localServerAutoConnect",
     "localServerAutoStart",
     "localServerKeepRunning",
     "localServerViaTernServer",
     "localServerOwn",
     "t3CliPath",
+    "workBoardOpen",
 ];
 
 /// `existing`, the file as it was, with `prefs` written over it. Fields tern
@@ -608,7 +602,6 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
             json!(prefs.usage_providers.hidden()),
         ),
         ("usageProviderOrder", json!(prefs.usage_providers.order())),
-        ("workBoardOpen", json!(prefs.work_board_open)),
         (
             "workBoardIssues",
             json!(match prefs.work_board_filter {
@@ -748,11 +741,6 @@ pub fn set_thread_panel_pinned(pinned: bool, cx: &mut App) {
 /// Changes the thread panel's sections, and keeps them for the next launch.
 pub fn update_thread_sections(cx: &mut App, change: impl FnOnce(&mut SectionChoices)) {
     update(cx, |prefs| change(&mut prefs.thread_sections));
-}
-
-/// Opens or folds the work board, and keeps it for the next launch.
-pub fn set_work_board_open(open: bool, cx: &mut App) {
-    update(cx, |prefs| prefs.work_board_open = open);
 }
 
 /// Picks which issues the work board lists, and keeps it for the next
@@ -1298,7 +1286,6 @@ mod tests {
             claude_return_to_higher: true,
             collapsed_groups: ["folder:/work/tern".to_owned()].into(),
             sidebar_width: 320,
-            work_board_open: false,
             work_board_filter: Filter::Mine,
             work_board_started: vec![(
                 ThreadId("thread-1".into()),
@@ -1355,5 +1342,27 @@ mod tests {
             assert!(!text.contains(name), "{text}");
         }
         assert_eq!(parse(&text).node_path.as_deref(), Some("/opt/node"));
+    }
+
+    #[test]
+    fn the_work_board_keeps_its_settings_without_the_sidebar_fold() {
+        // A file from when the work board also sat folded at the top of the
+        // sidebar.
+        let old = r#"{"workBoardOpen": false, "workBoardIssues": "mine", "workBoardStarted": [{"thread": "thread-1", "repository": "example/tern", "number": 543}]}"#;
+        let prefs = parse(old);
+        assert_eq!(prefs.work_board_filter, Filter::Mine);
+        assert_eq!(
+            prefs.work_board_started,
+            vec![(
+                ThreadId("thread-1".into()),
+                Started {
+                    repository: "example/tern".into(),
+                    number: 543,
+                },
+            )]
+        );
+        let text = merged(Some(old), &prefs);
+        assert!(!text.contains("workBoardOpen"), "{text}");
+        assert_eq!(parse(&text), prefs);
     }
 }
