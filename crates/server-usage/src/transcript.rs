@@ -256,7 +256,5 @@ fn parse(line: &[u8], markers: &[&str], state: &mut State, out: &mut Vec<Record>
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
+    memchr::memmem::find(haystack, needle).is_some()
 }

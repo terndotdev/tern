@@ -18,6 +18,7 @@ hyper.workspace = true
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-roots"] }
 hyper-util.workspace = true
 jiff.workspace = true
+memchr = "2"
 regex = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde.workspace = true
