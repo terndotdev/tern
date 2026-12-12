@@ -128,7 +128,7 @@ pub fn primary_modifier(modifiers: Modifiers) -> bool {
 
 /// Every command tern binds, in the order the settings list them, with the
 /// shortcut tern gives it. The ids are upstream's where it has the command.
-pub static SHORTCUTS: [Shortcut; 72] = [
+pub static SHORTCUTS: [Shortcut; 74] = [
     shortcut!(
         General,
         "app.quit",
@@ -414,6 +414,22 @@ pub static SHORTCUTS: [Shortcut; 72] = [
         Some(tern_usage_view::CONTEXT),
         tern_usage_view::ShowQuarter,
         |locale l| (tern_usage_view::text::text(l).show_period)(tern_usage::period::Period::Quarter)
+    ),
+    shortcut!(
+        Threads,
+        "usage.cost",
+        Some("c"),
+        Some(tern_usage_view::CONTEXT),
+        tern_usage_view::ShowCost,
+        |locale l| (tern_usage_view::text::text(l).show_metric)(tern_usage::metric::Metric::Cost)
+    ),
+    shortcut!(
+        Threads,
+        "usage.tokens",
+        Some("t"),
+        Some(tern_usage_view::CONTEXT),
+        tern_usage_view::ShowTokens,
+        |locale l| (tern_usage_view::text::text(l).show_metric)(tern_usage::metric::Metric::Tokens)
     ),
     shortcut!(
         Threads,
