@@ -421,7 +421,7 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
         ],
         Item::UsageComparison => {
             let usage = providers_text(cx).comparison;
-            [usage.title, usage.help, usage.open]
+            [usage.title, usage.help, usage.keywords]
         }
         Item::AutoResumeLimited => [
             t.setting_auto_resume_limited,
@@ -1019,17 +1019,6 @@ impl SettingsPage {
                 view.update(cx, |view, cx| view.open_form(None, window, cx))
             });
         }
-        cx.notify();
-    }
-
-    pub fn show_usage_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_theme_editor(cx);
-        self.reset_provider_detail(cx);
-        self.cancel_recording(cx);
-        self.chosen = Section::UsageLimits;
-        self.search
-            .update(cx, |search, cx| search.set_value("", window, cx));
-        self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
 

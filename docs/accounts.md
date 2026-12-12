@@ -146,7 +146,7 @@ Without this, tern knows an account's limits only from while the CLI was signed 
 
 ## Comparing limits
 
-**Compare Account Usage** in the thread panel opens **Usage limits** in Settings. The comparison shows saved Claude accounts alongside the current server's agent instances. It uses the limits already reported to the app. Opening it does not check a sign-in or refresh an account. The refresh on Claude Code's card does (above), and its readings show here through the same saved accounts.
+**Usage limits** in Settings shows the comparison. It shows saved Claude accounts alongside the current server's agent instances. It uses the limits already reported to the app. Opening it does not check a sign-in or refresh an account. The refresh on Claude Code's card does (above), and its readings show here through the same saved accounts.
 
 A saved Claude account can show the last successful reading matched to its sign-in, including any model-specific windows. Older saved readings may only have shared windows. The view labels cached readings and dates each known reset. It keeps the recorded percentage visible after a reset and marks that window as elapsed while it waits for a new reading.
 

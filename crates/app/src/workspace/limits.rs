@@ -90,33 +90,13 @@ impl Workspace {
                 )
                 .into_any_element()
         };
-        let menu = workspace.clone();
-        let label = tern_providers_view::text::t(cx).comparison.open;
         let body = div()
             .id("thread-limits")
             .pb_1()
             .child(body)
-            .child(
-                Button::new("compare-account-usage")
-                    .ghost()
-                    .xsmall()
-                    .label(label)
-                    .on_click(move |_, window, cx| {
-                        let _ =
-                            workspace.update(cx, |this, cx| this.open_usage_comparison(window, cx));
-                    }),
-            )
-            .context_menu(move |menu_, window, cx| limits_menu(menu_, &menu, window, cx))
+            .context_menu(move |menu, window, cx| limits_menu(menu, &workspace, window, cx))
             .into_any_element();
         Some(body)
-    }
-
-    fn open_usage_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_thread_popover(cx);
-        self.open_settings(window, cx);
-        if let Some((page, _)) = &self.settings {
-            page.update(cx, |page, cx| page.show_usage_comparison(window, cx));
-        }
     }
 
     /// An agent's limits in the section: its mark and name, with Claude's
