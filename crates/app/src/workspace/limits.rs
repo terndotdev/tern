@@ -746,7 +746,7 @@ fn use_reset_dialog(
 }
 
 /// Asks before letting the server read a provider's sign-in.
-fn allow_access_dialog(
+pub(super) fn allow_access_dialog(
     workspace: WeakEntity<Workspace>,
     instance: String,
     driver: String,
