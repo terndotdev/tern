@@ -28,8 +28,13 @@ pub enum Availability {
 #[derive(Debug)]
 pub struct Source {
     pub service: Service,
+    /// The agent instance on the server it is read through, if any.
+    pub instance_id: Option<String>,
     pub name: String,
     pub email: Option<String>,
+    /// Its plan as its sign-in names it, such as `default_claude_max_5x`
+    /// or "ChatGPT Pro 200 Subscription".
+    pub plan: Option<String>,
     pub active: bool,
     pub availability: Availability,
     pub reading: Option<Reading>,
@@ -110,8 +115,13 @@ pub fn sources(
             });
         sources.push(Source {
             service: Service::Claude,
+            instance_id: shared.map(|provider| provider.instance_id.clone()),
             name: account.name().to_owned(),
             email: account.email.clone(),
+            plan: account
+                .plan
+                .clone()
+                .or_else(|| shared.and_then(|p| p.auth.as_ref()?.label.clone())),
             active,
             availability: if shared.is_none() && reading.is_some() {
                 Availability::Reported
@@ -165,8 +175,10 @@ pub fn sources(
             }
             sources.push(Source {
                 service,
+                instance_id: Some(id.clone()),
                 name: accounts::name(saved.get(&id), provider).unwrap_or(id),
                 email: provider.and_then(|p| p.auth.as_ref()?.email.clone()),
+                plan: provider.and_then(|p| p.auth.as_ref()?.label.clone()),
                 active: false,
                 availability,
                 reading: reading(report, !connected || availability != Availability::Reported),
