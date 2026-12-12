@@ -2,6 +2,8 @@
 
 This page designs steps 5 and 6 of [the server plan](server.md): how `crates/server` comes to own the database, orchestration, and the services tied to it. It also holds the audit of step 4 (auth) and the baseline later PRs measure against. Upstream paths are under `upstream/apps/server/src` unless they name a package, and refer to the baseline in `UPSTREAM_REF` (`9677111`).
 
+The `own_*` differential harnesses this page names, which compared own mode with a scratch upstream, were removed on 2026-12-12, once matching upstream stopped being a goal. What each checked that tern decides itself moved to tests that run without upstream ([CI](ci.md#tests-that-need-node)); the sections below keep what they found at the time.
+
 ## What moves, and why as one block
 
 The audit in [What waits for orchestration](server.md#what-waits-for-orchestration) found that these share state and must end up behind one owner: orchestration-v2 (event store, projections, commands, shell and thread subscriptions, thread launch, settlement, resource cleanup), `ProjectStore` and `KnownWorkspaces`, storage cleanup, the terminal manager, `VcsStatusBroadcaster` and the Git actions, review, the device hub, and the MCP tool server agents use. Upstream's `orchestration-v2` alone is about 98k lines without tests; with the services above the block is about 250k.
@@ -635,7 +637,7 @@ On 2026-12-02 against upstream `9677111`, both rounds showed no difference in ta
 
 ### The copy step
 
-Removed in PR 17a with the copy of the T3 home ([decided](#decided-own-mode-starts-fresh)). The differential harnesses still copy a stopped scratch upstream's `statev2.sqlite` into own mode's folder before they compare, with a test-only copy in `crates/server/tests/harness` (`VACUUM INTO` a snapshot, then a check of its ledger against the baseline), as `own::copy::copy_database` did.
+Removed in PR 17a with the copy of the T3 home ([decided](#decided-own-mode-starts-fresh)). The differential harnesses copied a stopped scratch upstream's `statev2.sqlite` into own mode's folder before they compared, with a test-only copy in `crates/server/tests/harness` (`VACUUM INTO` a snapshot, then a check of its ledger against the baseline), as `own::copy::copy_database` did.
 
 ### Settings and keybindings in own mode
 
@@ -1005,7 +1007,7 @@ Orchestration does not record sessions: events carry `createdBy` and `creationSo
 - tern and T3 Code share nothing: no database, settings, secrets, environment id, attachments or automations. Threads made in one app do not show in the other.
 - tern's baseline no longer has to follow the user's T3 Code version; only tern's own database has to match tern's baseline.
 - A folder that an earlier tern filled with a copy (PR 16) keeps it; nothing is copied again. Its No project still pointed at `~/.t3/scratch`, so own mode moves it when it opens ([below](#a-copied-no-project)).
-- The schema stays upstream's, so the differential harnesses still build databases from a scratch upstream and compare own mode with it. That is test code, not a link to T3 Code.
+- The schema stays upstream's. Until 2026-12-12 the differential harnesses built databases from a scratch upstream and compared own mode with it; that was test code, not a link to T3 Code.
 
 Before, own mode took one copy of the live `~/.t3/userdata` at the cutover (decided on 2026-12-02), so T3 Code kept running beside tern on its own data. The option not taken then was sharing the live folder with T3 Code.
 

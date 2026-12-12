@@ -343,7 +343,7 @@ Six small edges pointed the wrong way, and each step moved the item they named d
 - **The device hub proxy** (`own/devices.rs`) is an HTTP route over `Own` and the routes' helpers in `own/http.rs`.
 - **The provider registry's pass-through** (`own/providers.rs`, 433 lines) passes RPCs to the provider registry and keeps the registry's last list for the config stream; it reads `Turns` and is small enough that a crate would cost more than it saves.
 - **The scheduled tasks' tests that open `Own`** (`own/scheduled_tasks_tests.rs`) run beside it; the one that does not (`a_task_without_a_mode_continues_a_thread_it_is_given`) stays in `tern-server-scheduled`, so `Upsert` stays private.
-- **Every `own_*` differential harness, `tests/own.rs`, `tests/exit.rs` and `tests/bridge.rs`** run the binary or the fake program, which only `tern-server`'s tests can name (`CARGO_BIN_EXE_*`).
+- **The integration tests in `tests/`, such as `tests/own.rs`, `tests/exit.rs` and `tests/bridge.rs`,** run the binary or the fake program, which only `tern-server`'s tests can name (`CARGO_BIN_EXE_*`).
 - **`baseline.rs` holds both `SCHEMA_VERSION` and `PROJECTION_SCHEMA_VERSION`**, both upstream's `ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION`; folding them into one was left out of the moves.
 
 ### Steps (done)
