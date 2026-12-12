@@ -51,7 +51,7 @@ static KO: Text = Text { tab: "기기", /* … */ };
 pub fn t(cx: &App) -> &'static Text { tern_ui::text::pick(cx, &EN, &KO) }
 ```
 
-GPUI-free logic that writes text takes a `Locale`, as `timestamps` and `snooze` do. `tern-ui` keeps only the words its own controls draw, and holds no table of its own. A word two features show is kept in each, or in the interface of the feature it belongs to. Each feature's view crate has its table in `src/text.rs`: devices, terminal, Git, Docker, the scheduled tasks, the providers, the servers, the sidebar, the composer, the conversation, search, the notifications and the work board. The views the app still draws (the menu bar, the settings page and its shortcuts, the model picker, the thread panel and the dialogs) have theirs in `crates/app/src/l10n.rs`, which moved there from `tern-ui` in stage 15.
+GPUI-free logic that writes text takes a `Locale`, as `timestamps` and `snooze` do. `tern-ui` keeps only the words its own controls draw, and holds no table of its own. A word two features show is kept in each, or in the interface of the feature it belongs to. Each feature's view crate has its table in `src/text.rs`: devices, terminal, Git, Docker, the scheduled tasks, the providers, the servers, the sidebar, the composer, the conversation, search, the notifications, the work board and the Usage page. The views the app still draws (the menu bar, the settings page and its shortcuts, the model picker, the thread panel and the dialogs) have theirs in `crates/app/src/l10n.rs`, which moved there from `tern-ui` in stage 15.
 
 ## Crates
 
@@ -96,6 +96,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-listings` | Feature, logic | The workspace's Pull Requests and Issues pages without their views: the search box's qualifiers (`query`), the pull requests' order and groups with their sizes read later (`pulls`), the issues' pages and groups (`issues`), when a read is current and what a failed one says (`read`), and the threads a row links (`links`). Fake pull requests, issues and threads behind `testing`, and in a debug build. |
 | `tern-listings-view` | Feature, view | The workspace's Pull Requests and Issues pages (`pulls_page`, `issues_page`) with their search, menus, rows and an item's detail beside them (`pull_detail`, `issue_detail`), the key context and `ClosePage` Esc sends, the functions the app hands them (`host::Host`), and the pages' text. Example `pages`. |
 | `tern-usage` | Feature, logic | The Usage page without its views: the periods and the window each asks `server.getUsageSummary` for (`period`), the providers' names, colors and order and the provider picker (`providers`), what an answer sums to for the providers shown (`summary`), the chart's scale and curves (`chart`), how tokens, shares, days and hours read (`format`), and which read lands and what the page draws in each state (`read`). A made-up answer behind `testing`, and in a debug build. |
+| `tern-usage-view` | Feature, view | The Usage page over the whole window (`page`, `overlay`) with its pickers, totals, chart (`chart`), share bar and tables, the key context, `ClosePage` and the period actions, the functions the app hands it (`host::Host`), and its text. Example `usage`. |
 | `tern-core` | Core | The connection to a server and the shell state kept from it, ported from `upstream/packages/client-runtime`, and the small types and commands several features share. |
 | `tern-backend` | Core | Runs the connection off the UI thread, with a generic call and subscribe a feature sends its own calls and streams through, and work on the connection at its start (`on_connect`) or at once (`with_connection`). It dials where its `Route` leads, at the server's address or at the server tern runs on this Mac, and moves the connection when the route changes. |
 | `tern-command-output` | Core | Command output, which the conversation and the Docker tab both show: the ANSI parsing and the styled lines, with GPUI highlights behind its `view` feature. |
@@ -168,6 +169,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-listings` | |
 | | `tern-listings-view` | `tern-listings`, `tern-backend` |
 | | `tern-usage` | |
+| | `tern-usage-view` | `tern-usage`, `tern-backend` |
 | | `tern-search` | |
 | | `tern-search-view` | `tern-search`, `tern-sidebar-interface`, `tern-backend`, `tern-sidebar` (dev) |
 | | `tern-sidebar` | |
