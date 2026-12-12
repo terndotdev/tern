@@ -232,9 +232,6 @@ pub enum Event {
     /// machine, by its path: a signed URL that needs no token, or why the
     /// server would not sign one.
     MediaUrl(String, Result<String, String>),
-    /// A pull request's checks, `None` when the host reports none, or why
-    /// they did not load.
-    PullRequestChecks(PullRequestRef, Result<Option<PullRequestChecks>, String>),
     /// The server's scheduled tasks, whole, each time they change.
     ScheduledTasks(ScheduledTaskList),
     /// The server refused or ended the scheduled task stream, as one
@@ -303,7 +300,6 @@ enum Request {
     },
     LoadOlder(ThreadId, String),
     TurnDiff(ThreadId, (u64, u64)),
-    PullRequestChecks(PullRequestRef),
     ResolvePullRequestRef(
         PullRequestRefInput,
         oneshot::Sender<Result<ResolvedPullRequest, String>>,
@@ -420,6 +416,11 @@ pub struct Backend {
 }
 
 impl Backend {
+    /// Whether both handles use the same backend thread.
+    pub fn same_backend(&self, other: &Self) -> bool {
+        self.requests.same_channel(&other.requests)
+    }
+
     /// Follows the server's shell until the UI goes away, reconnecting whenever
     /// the connection drops. Each connection goes where `route` leads, and
     /// moves when it changes. The server is kept told how `presence` is, so
@@ -813,10 +814,12 @@ impl Backend {
         let _ = self.requests.send(Request::TurnDiff(thread, range));
     }
 
-    /// Fetches a pull request's checks. They arrive as
-    /// [`Event::PullRequestChecks`].
-    pub fn pull_request_checks(&self, reference: PullRequestRef) {
-        let _ = self.requests.send(Request::PullRequestChecks(reference));
+    /// Fetches a pull request's checks for the view that requested them.
+    pub fn pull_request_checks(
+        &self,
+        reference: PullRequestRef,
+    ) -> oneshot::Receiver<Result<Option<PullRequestChecks>, RpcError>> {
+        self.call(PULL_REQUESTS_CHECKS, reference)
     }
 
     /// Looks up the pull request a typed reference names.
@@ -1314,20 +1317,6 @@ async fn session(
                             Err(error) => Event::CommandFailed(error.to_string()),
                         };
                         let _ = events.send(event);
-                    });
-                }
-                Request::PullRequestChecks(reference) => {
-                    let connection = connection.clone();
-                    let events = events.clone();
-                    tokio::spawn(async move {
-                        let result = connection
-                            .call::<Option<PullRequestChecks>>(
-                                PULL_REQUESTS_CHECKS,
-                                reference.clone(),
-                            )
-                            .await
-                            .map_err(|error| error.to_string());
-                        let _ = events.send(Event::PullRequestChecks(reference, result));
                     });
                 }
                 Request::McpSignInStart(input, reply) => {

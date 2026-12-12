@@ -369,12 +369,6 @@ impl Workspace {
                 }
                 return;
             }
-            Event::PullRequestChecks(reference, result) => {
-                if let Some((panel, _)) = &self.pull_request {
-                    panel.update(cx, |panel, cx| panel.receive(&reference, result, cx));
-                }
-                return;
-            }
             Event::OlderPage {
                 thread,
                 cursor,
