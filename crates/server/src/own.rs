@@ -66,6 +66,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
+use futures_util::future::BoxFuture;
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
@@ -75,6 +76,7 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
 use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
@@ -619,6 +621,12 @@ impl Own {
     }
 }
 
+/// Shares one Tokio task harness across own mode's unit-output I/O tasks.
+#[track_caller]
+fn spawn_boxed(task: BoxFuture<'static, ()>) -> JoinHandle<()> {
+    tokio::spawn(task)
+}
+
 /// Accepts connections until the listener fails.
 pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> {
     if own.environment().is_none() {
@@ -631,7 +639,7 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
         own.environment().map(|environment| environment.id.as_str()),
     );
     let access = Arc::downgrade(&own.access);
-    tokio::spawn(async move {
+    spawn_boxed(Box::pin(async move {
         let mut every = tokio::time::interval(access::REPLAY_MARKER_PRUNE_EVERY);
         loop {
             every.tick().await;
@@ -640,11 +648,11 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
             };
             let _ = tokio::task::spawn_blocking(move || access.prune_replay_markers()).await;
         }
-    });
+    }));
     loop {
         let (stream, peer) = listener.accept().await?;
         let own = own.clone();
-        tokio::spawn(async move {
+        spawn_boxed(Box::pin(async move {
             let service = service_fn(move |request: Request<Incoming>| {
                 let own = own.clone();
                 async move {
@@ -681,7 +689,7 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
             {
                 tracing::debug!(%peer, %error, "connection ended with an error");
             }
-        });
+        }));
     }
 }
 
@@ -718,7 +726,7 @@ async fn answer(mut request: Request<Incoming>, own: Arc<Own>) -> Response<Body>
         return plain(StatusCode::UPGRADE_REQUIRED, "Upgrade required");
     };
     let upgrade = hyper::upgrade::on(&mut request);
-    tokio::spawn(async move {
+    spawn_boxed(Box::pin(async move {
         let Ok(upgraded) = upgrade.await else { return };
         let config = WebSocketConfig::default()
             .max_message_size(None)
@@ -727,7 +735,7 @@ async fn answer(mut request: Request<Incoming>, own: Arc<Own>) -> Response<Body>
             WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(config))
                 .await;
         socket::serve(socket, own, session).await;
-    });
+    }));
     Response::builder()
         .status(StatusCode::SWITCHING_PROTOCOLS)
         .header(header::CONNECTION, "upgrade")

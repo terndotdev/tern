@@ -29,7 +29,7 @@ use tern_server_providers::drivers::codex::codex_instance;
 use tern_server_providers::manifest::Refresh;
 use tokio::sync::{mpsc, watch};
 
-use super::threads::Answer;
+use super::{spawn_boxed, threads::Answer};
 
 pub(crate) use start::{Started, claude_sdk_without_node};
 
@@ -470,7 +470,7 @@ impl Providers {
             _ => return Err(Answer::Defect(format!("{method} is not a provider stream"))),
         };
         let (sender, events) = mpsc::unbounded_channel();
-        let task = tokio::spawn(async move {
+        let task = spawn_boxed(Box::pin(async move {
             let mut stream = stream;
             while let Some(item) = stream.next().await {
                 let event = match item {
@@ -485,7 +485,7 @@ impl Providers {
                 }
             }
             let _ = sender.send(StreamEvent::End(Answer::Exit(Ok(Value::Null))));
-        });
+        }));
         Ok(Subscription {
             events,
             task: task.abort_handle(),
