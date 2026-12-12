@@ -12,6 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+pub mod fake_provider;
 pub mod replay;
 
 use futures_util::{SinkExt, StreamExt};
@@ -668,6 +669,26 @@ pub fn source_bridge(node: &Path) -> tern_server::bridge::Command {
         panic!("{missing}");
     }
     own::source_bridge(node)
+}
+
+/// An empty scratch folder for one test, removed when the guard drops, and its canonical path.
+pub fn scratch() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    (dir, path)
+}
+
+/// The Node a test runs: `TERN_NODE`, or the first `node` on `PATH`.
+pub fn node() -> PathBuf {
+    if let Some(node) = std::env::var_os("TERN_NODE") {
+        return PathBuf::from(node);
+    }
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .map(|dir| dir.join("node"))
+        .find(|node| node.is_file())
+        .expect("Node is on PATH, or TERN_NODE names it")
 }
 
 pub fn scratch_dir() -> PathBuf {
