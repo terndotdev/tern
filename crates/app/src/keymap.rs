@@ -744,7 +744,10 @@ pub fn apply(cx: &mut App) {
         let context = shortcut.command.context;
         // Unshifted Ctrl+letters go to the shell. The terminal also keeps
         // its own Ctrl+Shift+A and Ctrl+Shift+F over the app defaults.
-        let shell_key = keys.ctrl
+        // Find explicitly passes the key on in the terminal. Its binding
+        // must also match when a page's focused control has left the tree.
+        let shell_key = shortcut.command.id != "chat.find"
+            && keys.ctrl
             && !keys.cmd
             && !keys.alt
             && !keys.shift
@@ -797,11 +800,27 @@ pub fn set(overrides: Overrides, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use crate::FindInThread;
     use crate::keybindings::{self, Overrides};
+    use gpui_kit::{Keystroke, TestAppContext};
     use tern_l10n::Locale;
 
     // Not a glob: gpui's own `test` would stand in for the standard one.
-    use super::{SHORTCUTS, commands};
+    use super::{SHORTCUTS, apply, commands};
+
+    #[gpui_kit::test]
+    fn find_is_bound_when_no_control_has_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            apply(cx);
+            let key = Keystroke::parse(primary_key!("f")).unwrap();
+            let (bindings, _) = cx.key_bindings().borrow().bindings_for_input(&[key], &[]);
+            assert!(
+                bindings
+                    .iter()
+                    .any(|binding| binding.action().as_any().is::<FindInThread>())
+            );
+        });
+    }
 
     #[test]
     fn every_default_reads_and_none_conflict() {

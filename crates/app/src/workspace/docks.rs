@@ -268,11 +268,15 @@ impl Workspace {
             )
     }
 
-    pub(super) fn focus_after_collapse(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn dock_hides_conversation(&self, cx: &App) -> bool {
         let panels = prefs::get(cx).panels;
         let tools_fill = self.panel_tabs.is_shown() && panels.tools.mode == PanelMode::Maximized;
         let drawer_fill = self.drawer_is_open() && panels.terminal.mode == PanelMode::Maximized;
-        if tools_fill || drawer_fill {
+        tools_fill || drawer_fill
+    }
+
+    pub(super) fn focus_after_collapse(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dock_hides_conversation(cx) {
             window.focus(&self.focus_handle, cx);
         } else {
             self.thread_view
