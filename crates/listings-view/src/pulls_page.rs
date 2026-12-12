@@ -831,7 +831,7 @@ impl Render for PullRequestsPage {
             .size_full()
             .min_w_0()
             .bg(theme.background)
-            .child(common::header("pulls-back", text.pull_requests, text, cx))
+            .child(common::header(text.pull_requests, cx))
             .child(
                 h_flex()
                     .flex_1()

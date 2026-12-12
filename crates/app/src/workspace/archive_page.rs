@@ -126,16 +126,6 @@ impl Workspace {
                     .gap_3()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(
-                        Button::new("archive-back")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ArrowLeft)
-                            .label(t.back_to_threads)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.close_archive(window, cx)),
-                            ),
-                    )
                     .child(div().text_sm().child(t.archived_threads)),
             )
             .child(
