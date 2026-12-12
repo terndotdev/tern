@@ -1936,6 +1936,227 @@
     }
   },
   {
+    "name": "create_threads",
+    "title": "Create tern threads",
+    "description": "Create new top-level threads in this checkout. For one thread or a separate worktree, use `t3_thread_launch`. The new threads inherit the project, branch, and worktree.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threads": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120000
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "target": {
+                "type": "object",
+                "properties": {
+                  "providerInstanceId": {
+                    "type": "string",
+                    "description": "Provider instance id from `orchestrator_capabilities`."
+                  },
+                  "driverKind": {
+                    "type": "string",
+                    "description": "Prefer `providerInstanceId`."
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "options": {
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "value": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                {
+                                  "type": "boolean"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "value"
+                          ]
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "boolean"
+                            }
+                          ]
+                        }
+                      }
+                    ],
+                    "description": "Ids vary by provider; see `orchestrator_capabilities`. Given values override inherited. [] or {} clears."
+                  },
+                  "environmentId": {
+                    "type": "string",
+                    "description": "Defaults to the calling thread's environment."
+                  },
+                  "projectId": {
+                    "type": "string",
+                    "description": "Defaults to the calling thread's project."
+                  }
+                }
+              },
+              "runtimeMode": {
+                "type": "string",
+                "enum": [
+                  "inherit",
+                  "approval-required",
+                  "auto-accept-edits",
+                  "auto",
+                  "full-access"
+                ]
+              },
+              "interactionMode": {
+                "type": "string",
+                "enum": [
+                  "inherit",
+                  "default",
+                  "plan"
+                ]
+              }
+            }
+          }
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Reuse it to retry the same call. A new call gets a new key."
+        }
+      },
+      "required": [
+        "threads"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "threads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "threadId": {
+                "type": "string"
+              },
+              "link": {
+                "type": "string"
+              },
+              "runId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "idle",
+                  "preparing",
+                  "queued",
+                  "starting",
+                  "running",
+                  "waiting",
+                  "completed",
+                  "failed",
+                  "cancelled",
+                  "interrupted",
+                  "rolled_back"
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "createdBy": {
+                "type": "string",
+                "enum": [
+                  "user",
+                  "agent",
+                  "system"
+                ]
+              },
+              "creationSource": {
+                "type": "string",
+                "enum": [
+                  "web",
+                  "mobile",
+                  "mcp",
+                  "provider",
+                  "server"
+                ]
+              },
+              "providerInstanceId": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "threadId",
+              "runId",
+              "status",
+              "title",
+              "createdBy",
+              "creationSource",
+              "providerInstanceId",
+              "model"
+            ]
+          }
+        }
+      },
+      "required": [
+        "threads"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Create tern threads",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
     "name": "t3_thread_list",
     "title": "List T3 threads",
     "description": "List threads newest first, in one project or with `allProjects`. Page with `cursor`.",

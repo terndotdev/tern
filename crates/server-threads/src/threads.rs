@@ -15,6 +15,7 @@
 //! for upstream's per-thread locks.
 
 pub mod agents;
+pub mod batch_creation;
 pub(crate) mod command;
 mod continuations;
 pub mod control;

@@ -470,6 +470,7 @@ fn decode_as(input: &Value, caller: Caller) -> Result<Launch, Undecoded> {
             created_by,
             creation_source,
             tool_overrides,
+            link_origin: None,
         },
         message,
         limit,
@@ -571,7 +572,7 @@ pub fn is_scratch_root(state_dir: &Path, root: &str) -> bool {
 }
 
 /// The run a command created, and whether it still waits on its workspace.
-fn command_run(
+pub(super) fn command_run(
     transaction: &Transaction<'_>,
     command_id: &str,
 ) -> rusqlite::Result<Option<(String, bool)>> {
@@ -1406,40 +1407,15 @@ impl Threads {
         if launch.strategy == (Strategy::Root { branch: None }) {
             create.branch = current_branch(root).map_or(Value::Null, |branch| json!(branch));
         }
-        let created = intake::create(transaction, &launch.thread_id, &create, now)?;
-        let plan = match (created, &launch.message) {
-            (Err(refusal), _) => Err(refusal),
-            (Ok(plan), None) => Ok(plan),
-            (Ok(mut plan), Some(message)) => {
-                // `threadCreateInitialMessage`: the message is decided against the thread the
-                // command creates, which the savepoint holds only while it is decided.
-                transaction.execute_batch("SAVEPOINT launch")?;
-                let decided = match plan.events[0].thread.as_ref() {
-                    Some(created) => thread::write(transaction, created).and_then(|()| {
-                        intake::message(
-                            transaction,
-                            &launch.thread_id,
-                            &launch.command_id,
-                            message,
-                            self.turns.as_ref(),
-                            now,
-                        )
-                    }),
-                    None => Ok(Err(Refusal::NotApplied(
-                        "a thread Rust cannot write exactly".to_owned(),
-                    ))),
-                };
-                transaction.execute_batch("ROLLBACK TO launch; RELEASE launch")?;
-                match decided? {
-                    Ok(message_plan) => {
-                        plan.events.extend(message_plan.events);
-                        plan.effects.extend(message_plan.effects);
-                        Ok(plan)
-                    }
-                    Err(refusal) => Err(refusal),
-                }
-            }
-        };
+        let plan = intake::create_with_message(
+            transaction,
+            &launch.thread_id,
+            &launch.command_id,
+            &create,
+            launch.message.as_ref(),
+            self.turns.as_ref(),
+            now,
+        )?;
         let operation = if launch.message.is_some() {
             "dispatch-message"
         } else {

@@ -34,6 +34,7 @@ pub struct Create {
     pub creation_source: String,
     /// `toolOverrides`: an agent's launch hands the new thread its caller's tools.
     pub tool_overrides: Option<Value>,
+    pub link_origin: Option<Value>,
 }
 
 /// `DispatchModeLimit`: the modes of the agent a command is sent for, which the thread it
@@ -755,6 +756,7 @@ pub fn decode_create(object: &Map<String, Value>) -> Result<Create, Undecoded> {
         created_by: literal(object, "createdBy", ACTORS)?,
         creation_source: literal(object, "creationSource", SOURCES)?,
         tool_overrides: None,
+        link_origin: None,
     })
 }
 
@@ -1004,6 +1006,9 @@ pub fn create(
     if let Some(overrides) = &create.tool_overrides {
         fields.push(("toolOverrides", overrides.clone()));
     }
+    if let Some(origin) = &create.link_origin {
+        fields.push(("linkOrigin", origin.clone()));
+    }
     fields.extend([
         ("activeProviderThreadId", Value::Null),
         ("pullRequests", json!([])),
@@ -1037,6 +1042,40 @@ pub fn create(
         }],
         ..Plan::default()
     }))
+}
+
+/// Decide an initial message against the new thread before committing either one.
+pub(crate) fn create_with_message(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    command_id: &str,
+    create: &Create,
+    initial: Option<&Message>,
+    providers: &dyn Providers,
+    now: i64,
+) -> rusqlite::Result<Result<Plan, Refusal>> {
+    let mut plan = match self::create(transaction, thread_id, create, now)? {
+        Ok(plan) => plan,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let Some(initial) = initial else {
+        return Ok(Ok(plan));
+    };
+    let Some(thread) = plan.events[0].thread.as_ref() else {
+        return Ok(Err(not_applied("a thread Rust cannot write exactly")));
+    };
+    transaction.execute_batch("SAVEPOINT create_with_message")?;
+    let decided = thread::write(transaction, thread)
+        .and_then(|()| message(transaction, thread_id, command_id, initial, providers, now));
+    transaction.execute_batch("ROLLBACK TO create_with_message; RELEASE create_with_message")?;
+    match decided? {
+        Ok(message) => {
+            plan.events.extend(message.events);
+            plan.effects.extend(message.effects);
+            Ok(Ok(plan))
+        }
+        Err(refusal) => Ok(Err(refusal)),
+    }
 }
 
 /// `modelSwitchSince`: the change of model a new run brings, measured from the latest run the

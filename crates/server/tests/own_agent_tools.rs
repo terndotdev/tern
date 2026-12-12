@@ -1,6 +1,8 @@
 //! Own mode's MCP tool server (`/mcp`): the tool catalog it serves, checked against the one
 //! recorded from upstream (`recorded_tool_catalog`).
 
+#[path = "own_agent_tools/batch_creation.rs"]
+mod batch_creation;
 mod common;
 #[path = "own_agent_tools/interrupt.rs"]
 mod interrupt;
