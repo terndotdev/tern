@@ -17,13 +17,14 @@
 // usage: node scripts/smoke-server.mjs <tern-server> <packed adapter> <empty scratch folder>
 // Use "-" for the adapter path to test the server's installed lookup.
 // TERN_NODE names the Node that runs the adapter (default: this Node).
+// --seed-linux-profile leaves a test profile for the native package upgrade check.
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
-const [server, bridge, scratchArg] = process.argv.slice(2);
+const [server, bridge, scratchArg, mode] = process.argv.slice(2);
 if (!server || !bridge || !scratchArg) {
   console.error("usage: node scripts/smoke-server.mjs <tern-server> <packed adapter> <scratch>");
   process.exit(2);
@@ -36,7 +37,8 @@ if (fs.readdirSync(scratch).length > 0) throw new Error(`${scratch} must be empt
 const home = path.join(scratch, "home");
 const tmp = path.join(scratch, "tmp");
 const bin = path.join(scratch, "bin");
-const base = path.join(scratch, "base");
+const profile = mode === "--seed-linux-profile" ? path.join(home, "Library/Application Support/tern") : undefined;
+const base = profile ? path.join(profile, "server") : path.join(scratch, "base");
 for (const dir of [home, tmp, bin]) fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(bin, "claude"), `#!/bin/sh\nexec "${node}" "${fakeClaude}" "$@"\n`, { mode: 0o755 });
 const PATH = `${bin}:${path.dirname(node)}:/usr/bin:/bin`;
@@ -47,7 +49,13 @@ for (const profile of [".zshenv", ".zprofile", ".zshrc", ".profile", ".bash_prof
 const TIMEOUT_MS = 90_000;
 const deadline = setTimeout(() => fail(`no answer in ${TIMEOUT_MS / 1000} s`), TIMEOUT_MS);
 const log = fs.createWriteStream(path.join(scratch, "server.log"));
-const env = { HOME: home, TMPDIR: tmp, PATH, TERN_NODE: node, TERN_KEYCHAIN: "off" };
+const env = {
+  HOME: home, TMPDIR: tmp, PATH, TERN_NODE: node, TERN_KEYCHAIN: "off",
+  XDG_CONFIG_HOME: path.join(scratch, "config"), XDG_DATA_HOME: path.join(scratch, "data"),
+  XDG_CACHE_HOME: path.join(scratch, "cache"), XDG_STATE_HOME: path.join(scratch, "state"),
+  XDG_RUNTIME_DIR: path.join(scratch, "runtime"), T3CODE_HOME: path.join(scratch, "t3"),
+};
+fs.mkdirSync(env.XDG_RUNTIME_DIR, { mode: 0o700 });
 if (bridge !== "-") env.TERN_BRIDGE = bridge;
 const child = spawn(
   server,
@@ -88,18 +96,7 @@ async function check(address) {
   let answered = false;
   socket.addEventListener("error", () => answered || fail("the socket failed"));
   await new Promise((resolve) => socket.addEventListener("open", resolve, { once: true }));
-  const exit = await new Promise((resolve) => {
-    socket.addEventListener("message", (event) => {
-      const messages = [JSON.parse(event.data)].flat();
-      for (const message of messages) {
-        if (message._tag === "Ping") socket.send(JSON.stringify({ _tag: "Pong" }));
-        if (message._tag === "Exit" && message.requestId === "1") resolve(message.exit);
-      }
-    });
-    socket.send(
-      JSON.stringify({ _tag: "Request", id: "1", tag: "server.refreshProviders", payload: {}, headers: [] }),
-    );
-  });
+  const exit = await call(socket, "1", "server.refreshProviders", {});
   const providers = exit?._tag === "Success" ? exit.value?.providers : undefined;
   if (!Array.isArray(providers) || providers.length === 0) {
     fail(`server.refreshProviders answered no providers: ${JSON.stringify(exit).slice(0, 2_000)}`);
@@ -114,6 +111,7 @@ async function check(address) {
     fail(`Claude was not checked through the adapter: ${JSON.stringify(claude).slice(0, 2_000)}`);
   }
   console.log("smoke: the Claude adapter answered and ran the SDK");
+  if (profile) await seedLinuxProfile(socket, address);
   socket.close();
   child.removeAllListeners("exit");
   // Closing its standard input stops it, as the app's exit does.
@@ -122,4 +120,51 @@ async function check(address) {
   if (code !== 0) fail(`tern-server stopped with ${code}`);
   clearTimeout(deadline);
   console.log("smoke: tern-server stopped");
+}
+
+function call(socket, id, tag, payload) {
+  return new Promise((resolve) => {
+    function onMessage(event) {
+      const messages = [JSON.parse(event.data)].flat();
+      for (const message of messages) {
+        if (message._tag === "Ping") socket.send(JSON.stringify({ _tag: "Pong" }));
+        if (message._tag === "Exit" && message.requestId === id) {
+          socket.removeEventListener("message", onMessage);
+          resolve(message.exit);
+        }
+      }
+    }
+    socket.addEventListener("message", onMessage);
+    socket.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
+  });
+}
+
+async function seedLinuxProfile(socket, address) {
+  async function success(id, tag, payload) {
+    const reply = await call(socket, id, tag, payload);
+    if (reply?._tag !== "Success") fail(`could not seed the Linux profile via ${tag}`);
+    return reply.value;
+  }
+  const workspaceRoot = path.join(scratch, "project");
+  fs.mkdirSync(workspaceRoot);
+  await success("2", "projects.mutate", {
+    type: "project.create", commandId: "fixture-project", projectId: "package-check",
+    title: "Linux package check", workspaceRoot,
+  });
+  await success("3", "orchestration.dispatchCommand", {
+    type: "thread.create", commandId: "fixture-thread", threadId: "package-check-thread",
+    projectId: "package-check", title: "Stored Linux thread", createdBy: "user", creationSource: "web",
+    modelSelection: { instanceId: "claudeAgent", model: "fake" }, runtimeMode: "approval-required",
+    interactionMode: "default", branch: null, worktreePath: null,
+  });
+  const body = "Stored Linux attachment";
+  const upload = await success("4", "attachments.createUploadUrl", {
+    type: "file", name: "package-check.txt", mimeType: "text/plain", sizeBytes: Buffer.byteLength(body),
+  });
+  const response = await fetch(new URL(upload.relativeUrl, `http://${address}`), { method: "POST", body });
+  if (!response.ok) fail(`could not write the Linux profile attachment: HTTP ${response.status}`);
+  fs.writeFileSync(path.join(profile, "settings.json"), JSON.stringify({
+    appearance: "dark", localServerPort: 3774, localServersDismissed: ["ws://127.0.0.1:3773"],
+  }));
+  console.log("smoke: seeded an existing Linux profile with a thread, attachment and settings");
 }
