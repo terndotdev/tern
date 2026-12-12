@@ -50,7 +50,7 @@ impl ModelRow {
 enum Change {
     Model(ModelRow, Option<ModelSelection>),
     Workspace(Option<ThreadEnvMode>),
-    Permissions(String),
+    Permissions(Option<String>),
 }
 
 impl Change {
@@ -77,7 +77,7 @@ impl Change {
                 .as_ref()
                 .is_some_and(|actual| same_selection(actual.as_ref(), wanted.as_ref())),
             Self::Workspace(mode) => &defaults.default_thread_env_mode == mode,
-            Self::Permissions(mode) => defaults.default_runtime_mode.as_ref() == Some(mode),
+            Self::Permissions(mode) => &defaults.default_runtime_mode == mode,
         }
     }
 }
@@ -361,27 +361,27 @@ impl Render for NewThreadsView {
         } else {
             muted(t.missing, cx)
         };
-        let permissions = if supported {
-            defaults.default_runtime_mode.as_deref()
-        } else {
-            None
-        };
+        let permissions = defaults.default_runtime_mode.as_deref();
         let locale = tern_ui::text::locale(cx);
-        let view_permissions = if let Some(permissions) = permissions {
-            let items = modes::RUNTIME_MODES
-                .into_iter()
-                .map(|mode| {
-                    (
-                        mode.label(locale).to_owned(),
-                        mode.id == permissions,
-                        Change::Permissions(mode.id.to_owned()),
-                    )
-                })
-                .collect();
-            let label = modes::RUNTIME_MODES
-                .iter()
-                .find(|mode| mode.id == permissions)
-                .map_or(t.unknown_value, |mode| mode.label(locale));
+        let view_permissions = if supported {
+            let mut items = vec![(
+                t.automatic.to_owned(),
+                permissions.is_none(),
+                Change::Permissions(None),
+            )];
+            items.extend(modes::RUNTIME_MODES.into_iter().map(|mode| {
+                (
+                    mode.label(locale).to_owned(),
+                    Some(mode.id) == permissions,
+                    Change::Permissions(Some(mode.id.to_owned())),
+                )
+            }));
+            let label = permissions.map_or(t.automatic, |permissions| {
+                modes::RUNTIME_MODES
+                    .iter()
+                    .find(|mode| mode.id == permissions)
+                    .map_or(t.unknown_value, |mode| mode.label(locale))
+            });
             self.menu("new-thread-permissions", label, items, &server, cx)
         } else {
             muted(t.missing, cx)

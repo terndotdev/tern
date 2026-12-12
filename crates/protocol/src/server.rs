@@ -285,8 +285,9 @@ pub struct SettingsPatch {
     pub default_model_selection: Option<Option<ModelSelection>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_model_selection: Option<Option<ModelSelection>>,
+    /// `Some(None)` restores the permission mode inherited from a recent thread.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub default_runtime_mode: Option<String>,
+    pub default_runtime_mode: Option<Option<String>>,
     /// `Some(None)` clears the workspace choice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_thread_env_mode: Option<Option<ThreadEnvMode>>,
@@ -559,12 +560,13 @@ mod tests {
     fn a_reset_sends_null_for_only_the_given_setting() {
         let patch = SettingsPatch {
             default_model_selection: Some(None),
+            default_runtime_mode: Some(None),
             default_thread_env_mode: Some(None),
             ..SettingsPatch::default()
         };
         assert_eq!(
             serde_json::to_value(UpdateSettingsInput::patch(patch)).unwrap(),
-            json!({"patch": {"defaultModelSelection": null, "defaultThreadEnvMode": null}})
+            json!({"patch": {"defaultModelSelection": null, "defaultRuntimeMode": null, "defaultThreadEnvMode": null}})
         );
     }
 }

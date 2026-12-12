@@ -192,7 +192,7 @@ async fn a_refused_change_fails_with_a_settings_error() {
         request(
             1,
             "server.updateSettings",
-            json!({ "patch": { "defaultRuntimeMode": "auto" } }),
+            json!({ "patch": { "defaultRuntimeMode": "elevated" } }),
         ),
     )
     .await;

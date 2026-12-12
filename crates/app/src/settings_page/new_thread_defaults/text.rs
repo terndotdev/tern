@@ -31,7 +31,7 @@ strings! {
     workspace: "Workspace", "작업 공간";
     workspace_help: "Choose where new threads work. A project without Git uses its folder.", "새 스레드가 작업할 위치를 정해요. Git을 쓰지 않는 프로젝트는 기존 폴더에서 시작해요.";
     permissions: "Permissions", "권한";
-    permissions_help: "Set the permissions for a new thread. You can change them in the composer.", "새 스레드의 기본 권한을 정해요. 입력창에서 스레드별로 바꿀 수 있어요.";
+    permissions_help: "Automatic follows a recent thread’s permissions. You can change them in the composer.", "‘자동’은 최근 스레드의 권한을 사용해요. 입력창에서 스레드별로 바꿀 수 있어요.";
     automatic: "Automatic", "자동";
     folder: "Project folder", "프로젝트 폴더";
     worktree: "New worktree", "새 워크트리";

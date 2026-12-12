@@ -15,12 +15,15 @@ pub(super) fn changes(
         }
     }
     if let Some(value) = patch.get("defaultRuntimeMode") {
-        match value.as_str() {
-            Some("approval-required" | "auto-accept-edits" | "auto" | "full-access") => {
-                changes.push(("defaultRuntimeMode", value.clone()));
-            }
-            _ => return Err("defaultRuntimeMode must name a supported permission mode"),
+        if !value.is_null()
+            && !matches!(
+                value.as_str(),
+                Some("approval-required" | "auto-accept-edits" | "auto" | "full-access")
+            )
+        {
+            return Err("defaultRuntimeMode must name a supported permission mode or be null");
         }
+        changes.push(("defaultRuntimeMode", value.clone()));
     }
     if let Some(value) = patch.get("defaultThreadEnvMode") {
         match value {

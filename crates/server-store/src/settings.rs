@@ -138,10 +138,14 @@ impl Settings {
         local_provider_defaults: bool,
     ) -> Arc<Self> {
         let path = path.into();
-        let defaults = match serde_json::from_str(DEFAULTS) {
+        let mut defaults = match serde_json::from_str(DEFAULTS) {
             Ok(Value::Object(defaults)) => defaults,
             _ => unreachable!("the recorded defaults are an object"),
         };
+        // The baseline's full-access is an upstream default. An existing
+        // tern install with no saved mode should still inherit a recent
+        // thread's permissions, so only an explicit setting fixes the mode.
+        defaults.remove("defaultRuntimeMode");
         let secrets_dir = secrets::dir(path.parent().unwrap_or(Path::new(".")));
         let file = read(&path);
         let settings = Arc::new(Self {
@@ -310,8 +314,8 @@ impl Settings {
         }
         let invalid = |cause: &str| self.error("normalize", Some(cause.to_owned()), None);
         for (key, value) in new_thread_defaults::changes(&input.patch).map_err(invalid)? {
-            // An unset workspace is omitted from the wire for older clients.
-            if key == "defaultThreadEnvMode" && value.is_null() {
+            // Unset scalar defaults are omitted from the wire.
+            if matches!(key, "defaultThreadEnvMode" | "defaultRuntimeMode") && value.is_null() {
                 file.remove(key);
             } else {
                 self.set(&mut file, key, value);
@@ -1407,6 +1411,25 @@ mod tests {
             assert_eq!(error["operation"], "normalize");
             assert!(!settings.path().exists());
         }
+    }
+
+    #[tokio::test]
+    async fn full_access_is_saved_only_when_explicitly_selected() {
+        let (_dir, settings) = settings();
+        assert!(settings.current().get("defaultRuntimeMode").is_none());
+        let saved = settings
+            .update(&json!({"patch": {"defaultRuntimeMode": "full-access"}}))
+            .await
+            .unwrap();
+        assert_eq!(saved["defaultRuntimeMode"], "full-access");
+        assert_eq!(file(&settings)["defaultRuntimeMode"], "full-access");
+
+        let reset = settings
+            .update(&json!({"patch": {"defaultRuntimeMode": null}}))
+            .await
+            .unwrap();
+        assert!(reset.get("defaultRuntimeMode").is_none());
+        assert_eq!(file(&settings), json!({}));
     }
 
     #[tokio::test]

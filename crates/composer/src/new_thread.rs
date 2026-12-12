@@ -745,6 +745,28 @@ mod tests {
     }
 
     #[test]
+    fn automatic_permissions_preserve_inheritance_after_a_server_upgrade() {
+        let shell = shell();
+        let project = shell.projects[0].id.clone();
+        let mut config = with_defaults(providers("ready"));
+        let runtime = |config: &ServerConfig| {
+            super::resolve(
+                &shell,
+                &project,
+                &Overrides::default(),
+                Some(config),
+                std::convert::identity,
+            )
+            .unwrap()
+            .1
+        };
+        config.settings.new_thread_defaults.default_runtime_mode = None;
+        assert_eq!(runtime(&config), "approval-required");
+        config.settings.new_thread_defaults.default_runtime_mode = Some("full-access".into());
+        assert_eq!(runtime(&config), "full-access");
+    }
+
+    #[test]
     fn the_title_is_the_first_message_on_one_line() {
         assert_eq!(title("  fix the\n\n  build  "), "fix the build");
         assert_eq!(title(""), "New thread");
