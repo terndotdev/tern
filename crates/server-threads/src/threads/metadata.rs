@@ -27,7 +27,7 @@ pub struct UpdateError {
 }
 
 impl UpdateError {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub(super) fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -126,7 +126,7 @@ fn dispatch_failure(outcome: Outcome) -> UpdateError {
 }
 
 /// Check fresh ownership and modes before applying the command or replaying its receipt.
-fn authorize(
+pub(super) fn authorize(
     transaction: &Transaction<'_>,
     thread_id: &str,
     limit: &Limit,

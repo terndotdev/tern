@@ -22,6 +22,7 @@ pub mod control;
 pub(crate) mod decide;
 pub mod delegation;
 pub(crate) mod effects;
+pub mod issues;
 pub mod launch;
 pub mod legacy_worktrees;
 pub mod limit_recovery;
