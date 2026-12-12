@@ -48,14 +48,14 @@ check_package() {
 				apt-get install -yq --no-install-recommends "$1"
 				dpkg-query -S /usr/bin/tern-desktop
 				apt-get install -yq --no-install-recommends dbus desktop-file-utils fonts-dejavu-core \
-					mesa-vulkan-drivers openbox procps wmctrl xauth xdotool xvfb
+					mesa-vulkan-drivers openbox procps xauth xdotool xvfb
 				;;
 			*.pkg.tar.zst)
 				pacman -Syu --noconfirm
 				pacman -U --noconfirm "$1"
 				pacman -Qo /usr/bin/tern-desktop
 				pacman -S --needed --noconfirm dbus desktop-file-utils openbox procps-ng \
-					ttf-dejavu vulkan-swrast wmctrl xdotool xorg-server-xvfb xorg-xauth
+					ttf-dejavu vulkan-swrast xdotool xorg-server-xvfb xorg-xauth
 				;;
 		esac
 		useradd -m -d /tmp/package-test -s /bin/bash package-test

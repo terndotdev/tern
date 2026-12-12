@@ -76,8 +76,8 @@ wait_for() {
 	done
 }
 window_ready() {
-	window="$(xdotool search --all --onlyvisible --pid "$app" --class '^io\.github\.terndotdev\.tern$')" &&
-		wmctrl -l | grep -q "^$(printf '0x%08x' "$window") "
+	window="$(xdotool search --all --limit 1 --onlyvisible --pid "$app" \
+		--class '^io\.github\.terndotdev\.tern$')"
 }
 adapter_ready() {
 	server="$(pgrep -P "$app" -x tern-server)" &&
@@ -93,7 +93,9 @@ wait_for window_ready
 test "$(readlink -f "/proc/$app/exe")" = "$lib/tern"
 wait_for adapter_ready
 echo "smoke: installed launcher used the packaged server and adapter with $(/usr/bin/node --version)"
-wmctrl -ic "$(printf '0x%08x' "$window")"
+# Openbox handles Alt+F4 by asking this window to close.
+xdotool windowactivate --sync "$window"
+xdotool key alt+F4
 wait_for all_closed
 wait "$app"
 app=
