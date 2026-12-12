@@ -150,6 +150,7 @@ impl IssuesPage {
             return;
         }
         let Some(backend) = host::backend(cx) else {
+            self._read = None;
             self.reads.finish(id);
             self.problem = Some(Problem::Offline);
             cx.notify();

@@ -35,6 +35,13 @@ impl Listing {
             Self::Issues(page) => page.focus_handle(cx).focus(window, cx),
         }
     }
+
+    pub(super) fn refresh(&self, cx: &mut App) {
+        match self {
+            Self::Pulls(page) => page.update(cx, |page, cx| page.refresh(cx)),
+            Self::Issues(page) => page.update(cx, |page, cx| page.refresh(cx)),
+        }
+    }
 }
 
 impl Workspace {
@@ -46,16 +53,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match &self.listing {
-            Some(Listing::Pulls(page)) if kind == ListingKind::Pulls => {
-                page.update(cx, |page, cx| page.refresh(cx));
-                return;
-            }
-            Some(Listing::Issues(page)) if kind == ListingKind::Issues => {
-                page.update(cx, |page, cx| page.refresh(cx));
-                return;
-            }
-            _ => {}
+        if let Some(listing) = self
+            .listing
+            .as_ref()
+            .filter(|listing| listing.kind() == kind)
+        {
+            listing.refresh(cx);
+            return;
         }
         // The page takes the archive's or the other page's place, and going
         // back goes where that would have.
@@ -155,7 +159,14 @@ fn workspace(cx: &App) -> Option<Entity<Workspace>> {
 /// Lets the pages reach the active server, its projects and threads.
 pub fn install_listings(cx: &mut App) {
     cx.set_global(Host {
-        backend: |cx| workspace(cx)?.read(cx).backend().cloned(),
+        backend: |cx| {
+            let workspace = workspace(cx)?;
+            let workspace = workspace.read(cx);
+            if workspace.status() != Some(&ConnectionStatus::Connected) {
+                return None;
+            }
+            workspace.backend().cloned()
+        },
         projects: |cx| workspace(cx).map_or_else(Vec::new, |w| w.read(cx).list_projects()),
         threads: |cx| workspace(cx).map_or_else(Vec::new, |w| w.read(cx).shell().threads.clone()),
         open_thread: |thread, window, cx| {

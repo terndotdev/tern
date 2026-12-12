@@ -39,12 +39,15 @@ impl Workspace {
                 return;
             }
             Event::Status(status) => {
+                let connected = status == ConnectionStatus::Connected;
+                let connection_changed =
+                    connected != (server.status == ConnectionStatus::Connected);
                 // The next connection sends the open thread again from a snapshot.
                 if active && status == ConnectionStatus::Connecting {
                     self.thread_view.update(cx, ThreadView::reset);
                     self.side_view.update(cx, ThreadView::reset);
                 }
-                if status != ConnectionStatus::Connected {
+                if !connected {
                     server.limits_timer = None;
                 }
                 server.status = status;
@@ -52,6 +55,9 @@ impl Workspace {
                 if active {
                     // Whether a change can reach the server shows on the AI services.
                     self.show_providers(cx);
+                    if connection_changed && let Some(listing) = &self.listing {
+                        listing.refresh(cx);
+                    }
                 }
                 cx.notify();
                 return;
