@@ -5,6 +5,7 @@
 //! the user declines, or the install fails, it goes back to its composer
 //! with the reason.
 
+use super::threads::{self, ThreadLaunch};
 use super::*;
 use tern_backend::SetupCall;
 use tern_protocol::provider_setup::{InstallPhase, SetupInput};
@@ -30,8 +31,10 @@ pub(super) struct Wait {
 enum Held {
     /// A message to a thread, after the commands that go before it.
     Send(Box<Command>, Vec<Outgoing>, Vec<Command>),
-    /// The first message of a new thread on the active server.
-    StartThread(String, Vec<Outgoing>, ThreadId),
+    /// The first message of a new thread, with what it starts as it was
+    /// when sent: its project, settings and worktree, so a draft opened
+    /// elsewhere meanwhile does not take it.
+    Launch(Box<ThreadLaunch>, Vec<Outgoing>),
 }
 
 impl Workspace {
@@ -65,15 +68,20 @@ impl Workspace {
                 )
             }
             ThreadViewEvent::StartThread(text, images, thread, message) => {
-                let instance = self
-                    .draft
-                    .clone()
-                    .and_then(|project| self.draft_settings(&project, &self.draft_overrides))
-                    .and_then(|(model, _, _)| instance_of(&model));
-                (
-                    instance,
+                // One that cannot start goes on, to say why.
+                let Ok(launch) = self.new_thread_launch(
+                    text,
+                    !images.is_empty(),
+                    thread.clone(),
                     message.clone(),
-                    Held::StartThread(text.clone(), images.clone(), thread.clone()),
+                    cx,
+                ) else {
+                    return false;
+                };
+                (
+                    instance_of(&launch.launch.model_selection),
+                    message.clone(),
+                    Held::Launch(Box::new(launch), images.clone()),
                 )
             }
             _ => return false,
@@ -315,15 +323,15 @@ impl Workspace {
                     give_back_message(&wait.view, &wait.message, t(cx).not_connected.into(), cx)
                 }
             },
-            // A new thread starts from the draft on screen, so only while
-            // its server is still the one the window works on.
-            Held::StartThread(text, images, thread) => {
-                if self.servers.is_active(&wait.server) {
-                    self.start_thread(&text, images, thread, wait.message, cx)
-                } else {
+            Held::Launch(launch, images) => match self.servers.get(&wait.server) {
+                Some(server) => {
+                    let backend = server.backend.clone();
+                    threads::send_launch(&backend, *launch, images, cx)
+                }
+                None => {
                     give_back_message(&wait.view, &wait.message, t(cx).not_connected.into(), cx)
                 }
-            }
+            },
         }
     }
 }
