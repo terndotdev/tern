@@ -429,6 +429,27 @@ pub fn auth_method(provider: Option<&ServerProvider>) -> Option<AuthMethodLabel>
         .map(AuthMethodLabel::Named)
 }
 
+/// A plan as the Usage page names it, from the server's sign-in label
+/// ("Claude Max Subscription" reads "Claude Max") or from the tier or the
+/// subscription a saved Claude sign-in keeps (`default_claude_max_5x` reads
+/// "Claude Max 5x").
+pub fn plan_label(plan: &str) -> String {
+    let raw = plan.trim().to_ascii_lowercase();
+    let tier = raw.strip_prefix("default_").unwrap_or(&raw);
+    let tier = tier.strip_prefix("claude_").unwrap_or(tier);
+    let known = match tier {
+        "pro" => "Claude Pro",
+        "max" => "Claude Max",
+        "max_5x" => "Claude Max 5x",
+        "max_20x" => "Claude Max 20x",
+        "ultra" => "Claude Ultra",
+        "team" => "Claude Team",
+        "enterprise" => "Claude Enterprise",
+        _ => return plan_name(plan),
+    };
+    known.to_owned()
+}
+
 /// A plan as the card names it: "Claude Max", not "Claude Max
 /// Subscription", since the card already says it is signed in.
 fn plan_name(label: &str) -> String {
@@ -1490,6 +1511,13 @@ mod tests {
         // A label that is only the word, or has it elsewhere, stays.
         assert_eq!(plan_name("Subscription"), "Subscription");
         assert_eq!(plan_name("Subscription Pro"), "Subscription Pro");
+        // The Usage page names a saved Claude sign-in's tier as a plan.
+        assert_eq!(plan_label("default_claude_max_20x"), "Claude Max 20x");
+        assert_eq!(plan_label("pro"), "Claude Pro");
+        assert_eq!(
+            plan_label("ChatGPT Pro 200 Subscription"),
+            "ChatGPT Pro 200"
+        );
         let typed = provider(
             "antigravity",
             "antigravity",

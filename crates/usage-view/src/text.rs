@@ -85,6 +85,34 @@ pub struct Text {
     pub allow: &'static str,
     pub unread_provider: fn(&str) -> String,
     pub malformed: fn(u64) -> String,
+    pub limits: Limits,
+}
+
+/// The limits tab's text, as upstream's `UsageLimitsPooled`.
+pub struct Limits {
+    pub empty: &'static str,
+    pub resets_now: &'static str,
+    pub resets_soon: &'static str,
+    /// When a window resets, then how long until it.
+    pub resets_at: fn(&str, &str) -> String,
+    pub plan: &'static str,
+    pub signed_in: &'static str,
+    pub left_label: &'static str,
+    pub resets: &'static str,
+    pub even_pace: &'static str,
+    pub even_pace_value: fn(u32) -> String,
+    pub restores: &'static str,
+    pub restores_value: fn(u32) -> String,
+    pub cached: &'static str,
+    /// The resets banked, with what they reset when the provider has
+    /// several kinds.
+    pub banked: fn(Option<&str>, u64) -> String,
+    pub expires_in: fn(&str) -> String,
+    pub use_credit: &'static str,
+    pub using: &'static str,
+    pub using_credit: &'static str,
+    pub manage_usage: &'static str,
+    pub chatgpt_hint: &'static str,
 }
 
 static EN: Text = Text {
@@ -202,6 +230,32 @@ static EN: Text = Text {
             format!("{count} malformed records were skipped, so the totals may be short.")
         }
     },
+    limits: Limits {
+        empty: "No agent on this server reports subscription limits.",
+        resets_now: "Resets now",
+        resets_soon: "Resets momentarily",
+        resets_at: |at, wait| format!("{at} (in {wait})"),
+        plan: "Plan",
+        signed_in: "Signed in",
+        left_label: "Left",
+        resets: "Resets",
+        even_pace: "Even pace",
+        even_pace_value: |left| format!("{left}% left by now"),
+        restores: "Restores",
+        restores_value: |percent| format!("+{percent}% of the pool"),
+        cached: "Last reading kept. It may be out of date.",
+        banked: |kind, count| match kind {
+            Some(kind) => format!("{kind}: {count} left"),
+            None if count == 1 => "1 reset credit banked".into(),
+            None => format!("{count} reset credits banked"),
+        },
+        expires_in: |wait| format!("Expires in {wait}"),
+        use_credit: "Use",
+        using: "Using…",
+        using_credit: "Using reset credit…",
+        manage_usage: "Manage usage",
+        chatgpt_hint: "View usage in ChatGPT with your connected account.",
+    },
 };
 
 static KO: Text = Text {
@@ -306,5 +360,30 @@ static KO: Text = Text {
     },
     malformed: |count| {
         format!("형식이 잘못된 기록 {count}개를 건너뛰어서 합계가 실제보다 적을 수 있어요.")
+    },
+    limits: Limits {
+        empty: "이 서버에는 구독 한도를 알리는 에이전트가 없어요.",
+        resets_now: "지금 재설정돼요",
+        resets_soon: "곧 재설정돼요",
+        resets_at: |at, wait| format!("{at} ({wait} 후)"),
+        plan: "플랜",
+        signed_in: "로그인",
+        left_label: "남은 양",
+        resets: "재설정",
+        even_pace: "고르게 쓰면",
+        even_pace_value: |left| format!("지금 {left}% 남음"),
+        restores: "돌아오는 양",
+        restores_value: |percent| format!("전체의 +{percent}%"),
+        cached: "마지막으로 읽은 값이에요. 지금과 다를 수 있어요.",
+        banked: |kind, count| match kind {
+            Some(kind) => format!("{kind}: {count}개 남음"),
+            None => format!("재설정 크레딧 {count}개"),
+        },
+        expires_in: |wait| format!("{wait} 후 만료"),
+        use_credit: "사용",
+        using: "사용 중…",
+        using_credit: "재설정 크레딧을 쓰는 중…",
+        manage_usage: "사용량 관리",
+        chatgpt_hint: "연결한 계정으로 ChatGPT에서 사용량을 볼 수 있어요.",
     },
 };

@@ -239,6 +239,9 @@ pub struct Workspace {
     usage: Option<Entity<tern_usage_view::page::UsagePage>>,
     /// Where focus was before the Usage page opened, to go back to.
     focus_before_usage: Option<FocusHandle>,
+    /// The reset credit redeemed from the Usage page last, and what the
+    /// server answered, while the page shows.
+    usage_reset: Option<tern_usage::limits::ResetStatus>,
     /// Tells the server the user sees the selected thread.
     visits: VisitTracker,
     /// A visit held back by the throttle.
@@ -598,6 +601,7 @@ impl Workspace {
             focus_before_listing: None,
             usage: None,
             focus_before_usage: None,
+            usage_reset: None,
             models: Vec::new(),
             draft_overrides: new_thread::Overrides::default(),
             model_options: prefs::get(cx).model_options,

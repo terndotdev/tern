@@ -4,10 +4,15 @@
 
 use std::collections::BTreeSet;
 
+use tern_protocol::server::AuthStatus;
 use tern_protocol::usage::{
     PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEX, UsageAccessRequest,
 };
-use tern_providers::provider_settings::Service;
+use tern_providers::claude_accounts::plan_size;
+use tern_providers::provider_settings::{self, Service};
+use tern_providers::usage_comparison::{Availability, Source};
+use tern_providers::usage_limits;
+use tern_usage::limits::{Account, Choice, codex_capacity};
 use tern_usage_view::host::Host;
 use tern_usage_view::page::UsagePage;
 
@@ -32,6 +37,7 @@ impl Workspace {
         if self.usage.take().is_none() {
             return;
         }
+        self.usage_reset = None;
         match self.focus_before_usage.take() {
             Some(before) => before.focus(window, cx),
             None => self.focus_handle.focus(window, cx),
@@ -74,17 +80,163 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// Every account the comparison lists, as the limits tab pools them:
+    /// the saved Claude accounts with their last readings, and the active
+    /// server's agent instances with their reset credits and usage pages.
+    fn limit_accounts(&self, cx: &App) -> Vec<Account> {
+        let locale = text::locale(cx);
+        let server = self.servers.active_key().and_then(|key| {
+            self.server_names()
+                .into_iter()
+                .find(|(named, _)| named == key)
+                .map(|(_, name)| name)
+        });
+        let config = self
+            .servers
+            .active()
+            .and_then(|server| server.config.as_ref());
+        let reports = self.servers.active().map(|server| &server.usage_reports);
+        self.usage_comparison(cx)
+            .into_iter()
+            .filter_map(|source| {
+                let instance = source.instance_id.as_deref();
+                let provider = config
+                    .and_then(|config| provider_settings::provider(&config.providers, instance?));
+                let report = instance.and_then(|id| reports?.get(id));
+                let signed_in = provider
+                    .and_then(|p| p.auth.as_ref())
+                    .is_some_and(|auth| auth.status == AuthStatus::Authenticated);
+                let external_usage = report
+                    .and_then(|report| report.external_usage.clone())
+                    .filter(|_| signed_in);
+                // Only what reported windows pools; a usage page shows
+                // for the others too, as upstream's links do.
+                let reading = source
+                    .reading
+                    .as_ref()
+                    .filter(|_| source.availability == Availability::Reported);
+                if reading.is_none() && external_usage.is_none() {
+                    return None;
+                }
+                Some(account(
+                    &source,
+                    reading,
+                    report,
+                    external_usage,
+                    server
+                        .as_ref()
+                        .filter(|_| instance.is_some() && provider.is_some()),
+                    locale,
+                ))
+            })
+            .collect()
+    }
+
+    /// Asks before redeeming a reset credit from the Usage page, as the
+    /// thread panel's limits do, and shows on the page what it did.
+    fn use_reset_from_page(
+        &mut self,
+        instance: String,
+        choice: Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let t = t(cx);
+        let body = match (choice.label, choice.description) {
+            (Some(label), Some(description)) => (t.use_reset_option_body)(&label, &description),
+            _ => t.use_reset_body.to_owned(),
+        };
+        limits::use_reset_dialog(
+            cx.weak_entity(),
+            instance,
+            choice.credit_id,
+            body,
+            true,
+            window,
+            cx,
+        );
+    }
+}
+
+/// One comparison source as the pools take it.
+fn account(
+    source: &Source,
+    reading: Option<&tern_providers::usage_comparison::Reading>,
+    report: Option<&tern_protocol::usage_limits::UsageLimits>,
+    external_usage: Option<tern_protocol::usage_limits::ExternalUsage>,
+    server: Option<&String>,
+    locale: tern_l10n::Locale,
+) -> Account {
+    let provider = provider_of(source.service);
+    let capacity = source
+        .plan
+        .as_deref()
+        .and_then(|plan| match source.service {
+            Service::Claude => Some(plan_size(Some(plan))),
+            Service::Codex => codex_capacity(plan),
+            Service::Google => None,
+        });
+    let windows = reading.map_or_else(Vec::new, |reading| {
+        usage_limits::ordered(&reading.windows)
+            .into_iter()
+            .map(|window| {
+                let label = usage_limits::label(window, locale);
+                let label = match locale {
+                    tern_l10n::Locale::English => label,
+                    tern_l10n::Locale::Korean => label.replace(" · ", " / "),
+                };
+                tern_protocol::usage_limits::UsageWindow {
+                    label,
+                    ..window.clone()
+                }
+            })
+            .collect()
+    });
+    let now = jiff::Timestamp::now();
+    Account {
+        key: source
+            .instance_id
+            .clone()
+            .unwrap_or_else(|| format!("{}:{}", provider, source.name)),
+        provider: provider.to_owned(),
+        // An email is shown masked, as everywhere tern shows one.
+        name: if source.name.contains('@') {
+            provider_settings::mask_email(&source.name)
+        } else {
+            source.name.clone()
+        },
+        email: source.email.clone(),
+        plan: source.plan.as_deref().map(provider_settings::plan_label),
+        capacity,
+        signed_in: server.cloned().into_iter().collect(),
+        redeem: report
+            .filter(|report| report.reset_credits.is_some())
+            .and(source.instance_id.clone()),
+        cached: reading.is_some_and(|reading| reading.is_cached(now)),
+        checked_at: reading.and_then(|reading| reading.checked_at.parse().ok()),
+        windows,
+        reset_credits: report.and_then(|report| report.reset_credits.clone()),
+        external_usage,
+        message: report
+            .and_then(|report| report.unavailable.as_ref())
+            .and_then(|unavailable| unavailable.message.clone()),
+    }
+}
+
+/// The name the usage answer gives `service`'s agent.
+fn provider_of(service: Service) -> &'static str {
+    match service {
+        Service::Claude => PROVIDER_CLAUDE,
+        Service::Codex => PROVIDER_CODEX,
+        Service::Google => PROVIDER_ANTIGRAVITY,
+    }
+}
+
 /// The limits tab: the comparison of every saved Claude account and agent
 /// instance that Settings showed, without the agents the page hides.
 fn render_limits(hidden: &BTreeSet<String>, cx: &App) -> AnyElement {
-    let shown = |service: Service| {
-        let provider = match service {
-            Service::Claude => PROVIDER_CLAUDE,
-            Service::Codex => PROVIDER_CODEX,
-            Service::Google => PROVIDER_ANTIGRAVITY,
-        };
-        !hidden.contains(provider)
-    };
+    let shown = |service: Service| !hidden.contains(provider_of(service));
     let mut sources = workspace(cx).map_or_else(Vec::new, |workspace| {
         workspace.read(cx).usage_comparison(cx)
     });
@@ -120,6 +272,21 @@ pub fn install_usage(cx: &mut App) {
         },
         mark: tern_providers_view::usage::provider_icon,
         limits: render_limits,
+        limit_accounts: |cx| {
+            workspace(cx).map_or_else(Vec::new, |workspace| workspace.read(cx).limit_accounts(cx))
+        },
+        use_reset: |instance, choice, window, cx| {
+            if let Some(workspace) = workspace(cx) {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.use_reset_from_page(instance, choice, window, cx)
+                });
+            }
+        },
+        reset_status: |cx| workspace(cx)?.read(cx).usage_reset.clone(),
+        window_row: |window, label, cx| {
+            tern_providers_view::usage::window_row(window, label, text::locale(cx), cx)
+        },
+        email: tern_providers_view::email::masked,
         refresh_limits: |cx| {
             if let Some(workspace) = workspace(cx) {
                 workspace.update(cx, |workspace, cx| workspace.refresh_limits(cx));

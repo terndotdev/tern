@@ -2,11 +2,13 @@
 //! each asks the server for (`period`), whether it measures cost or tokens
 //! (`metric`), the providers it shows and the picker that hides them
 //! (`providers`), the numbers it draws from an answer (`summary`, `chart`),
+//! the agents' limits pooled by provider (`limits`),
 //! how it writes them (`format`) and which read it takes (`read`).
 //! The page is in `tern-usage-view`.
 
 pub mod chart;
 pub mod format;
+pub mod limits;
 pub mod metric;
 pub mod model;
 pub mod period;

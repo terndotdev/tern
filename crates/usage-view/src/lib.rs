@@ -1,12 +1,14 @@
 //! The Usage page, as upstream's `UsagePage`: a full-window overlay over the
 //! workspace with what the active server's agents cost at API prices and the
 //! tokens they processed, by provider, day or hour, type and model, and
-//! their usage limits (`page`), and its chart (`chart`).
+//! their usage limits (`page`), its chart (`chart`) and the limits pooled by
+//! agent (`limits`).
 //! The app opens it, puts its functions in [`host::Host`] and binds Esc to
 //! [`ClosePage`] in its key context, [`CONTEXT`].
 
 mod chart;
 pub mod host;
+mod limits;
 pub mod page;
 pub mod text;
 

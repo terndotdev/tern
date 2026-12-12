@@ -78,6 +78,21 @@ pub fn percent(share: f64) -> String {
     format!("{percent:.1}%")
 }
 
+/// A time to wait, short, as upstream's `formatDuration`: "2d 3h", "3h 5m"
+/// or "5m" in English, "2일 3시간", "3시간 5분" or "5분" in Korean.
+pub fn duration(millis: i64, locale: Locale) -> String {
+    let minutes = millis.max(0) / 60_000;
+    let (days, hours, minutes) = (minutes / 1_440, minutes % 1_440 / 60, minutes % 60);
+    match (locale, days > 0, hours > 0) {
+        (Locale::English, true, _) => format!("{days}d {hours}h"),
+        (Locale::English, false, true) => format!("{hours}h {minutes}m"),
+        (Locale::English, false, false) => format!("{minutes}m"),
+        (Locale::Korean, true, _) => format!("{days}일 {hours}시간"),
+        (Locale::Korean, false, true) => format!("{hours}시간 {minutes}분"),
+        (Locale::Korean, false, false) => format!("{minutes}분"),
+    }
+}
+
 /// A day or an hour, short: "Dec 12" or "12월 12일", "3 PM" or "오후 3시".
 pub fn slot(slot: Slot, zone: &TimeZone, locale: Locale) -> String {
     match slot {
