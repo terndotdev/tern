@@ -65,6 +65,15 @@ const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 const PROBE_TIMEOUT_VARIABLE: &str = "T3CODE_ANTIGRAVITY_PROBE_TIMEOUT_MS";
 /// What the existing mode asks of a user whose agy has no sign-in, or one agy refused.
 pub(crate) const LOCAL_SIGN_IN: &str = "Run `agy acp --login` in a terminal, then refresh.";
+
+/// The existing mode's stored sign-ins agy refused, by digest.
+#[derive(Debug, Default)]
+struct Refusal {
+    /// Refused, until the user signs in again or asks to try it once more.
+    refused: Option<String>,
+    /// Being tried once more by the user's retry, which alone reads it until the retry ends.
+    retrying: Option<String>,
+}
 /// How long to wait before reading a sign-in that just went missing again: a Keychain lookup can
 /// miss for a moment, and agy rewrites its token file in place.
 const SIGN_IN_REREAD_DELAYS: [Duration; 2] =
@@ -203,6 +212,7 @@ impl Driver for AntigravityDriver {
                 snapshot: OnceLock::new(),
                 local_auth: Mutex::default(),
                 refused_sign_in: Mutex::default(),
+                local_retry: Mutex::default(),
                 latch: Mutex::default(),
                 rejections: Mutex::default(),
                 usage: Mutex::default(),
@@ -257,10 +267,13 @@ pub(crate) struct Core {
     snapshot: OnceLock<Weak<ManagedSnapshot>>,
     /// The existing mode's sign-in, as the last check read it.
     pub local_auth: Mutex<LocalAuth>,
-    /// The digest of the existing mode's stored sign-in that agy last refused. Until the user
-    /// signs in again it reads as no sign-in, so the checks that follow neither start agy on it
-    /// again nor show it as signed in.
-    refused_sign_in: Mutex<Option<String>>,
+    /// The existing mode's stored sign-in that agy last refused, and the one the user's retry
+    /// is trying. Until the user signs in again a refused sign-in reads as no sign-in, so the
+    /// checks that follow neither start agy on it again nor show it as signed in.
+    refused_sign_in: Mutex<Refusal>,
+    /// The user's retry of the existing mode's sign-in while it runs. Every refresh asked for
+    /// meanwhile waits for it, so agy is tried once however many ask at once.
+    pub(crate) local_retry: Mutex<Option<catalog::Retry>>,
     /// The existing mode's first model load (`makeInitialCatalogLatch`).
     pub latch: Mutex<catalog::Latch>,
     pub rejections: Mutex<Rejections>,
@@ -440,24 +453,38 @@ impl Core {
     pub(crate) fn local_signed_out(&self) {
         let refused = std::mem::take(&mut *lock(&self.local_auth)).stored;
         if refused.is_some() {
-            *lock(&self.refused_sign_in) = refused;
+            lock(&self.refused_sign_in).refused = refused;
         }
         lock(&self.latch).reset();
         self.clear_account();
     }
 
-    /// A refresh the user asked for tries the stored sign-in agy refused once more.
-    pub(crate) fn retry_refused_sign_in(&self) {
-        *lock(&self.refused_sign_in) = None;
+    /// The user's retry starts: the refused sign-in is tried once more, by that retry alone.
+    pub(crate) fn start_retrying_refused_sign_in(&self) {
+        let mut refusal = lock(&self.refused_sign_in);
+        refusal.retrying = refusal.refused.take();
     }
 
-    /// `auth`, or no sign-in when it is the one agy refused.
-    fn unless_refused(&self, auth: LocalAuth) -> LocalAuth {
-        if auth.stored.is_some() && *lock(&self.refused_sign_in) == auth.stored {
-            LocalAuth::default()
-        } else {
-            auth
-        }
+    /// The user's retry ended. A sign-in agy refused again is refused once more by then
+    /// ([`Core::local_signed_out`]); after any other end the checks read it as they find it.
+    pub(crate) fn stop_retrying_refused_sign_in(&self) {
+        lock(&self.refused_sign_in).retrying = None;
+    }
+
+    /// Whether the user's retry of a refused sign-in runs; it alone decides that sign-in.
+    fn retrying_refused_sign_in(&self) -> bool {
+        lock(&self.refused_sign_in).retrying.is_some()
+    }
+
+    /// `auth`, or no sign-in when it is the one agy refused, or the one the user's retry is
+    /// trying and `retry` is not that retry.
+    fn unless_refused(&self, auth: LocalAuth, retry: bool) -> LocalAuth {
+        let hidden = {
+            let refusal = lock(&self.refused_sign_in);
+            auth.stored.is_some()
+                && (refusal.refused == auth.stored || (!retry && refusal.retrying == auth.stored))
+        };
+        if hidden { LocalAuth::default() } else { auth }
     }
 
     /// `resolveProviderProbeTimeoutMs`: a variable may only lengthen the probe's time.
@@ -539,6 +566,12 @@ impl Core {
     /// stays missing for a moment, so a Keychain lookup that misses once or a token file read
     /// while agy rewrites it does not sign the user out and drop the limits shown.
     pub(crate) async fn read_local_auth(&self) -> LocalAuth {
+        self.read_local_auth_as(false).await
+    }
+
+    /// [`Core::read_local_auth`], as the user's retry of a refused sign-in when `retry`, which
+    /// alone reads the sign-in it tries.
+    pub(crate) async fn read_local_auth_as(&self, retry: bool) -> LocalAuth {
         let read = || async {
             let auth = probe::read_local_auth(
                 &self.settings.environment,
@@ -546,7 +579,7 @@ impl Core {
                 self.shared.options.keychain.as_ref(),
             )
             .await;
-            self.unless_refused(auth)
+            self.unless_refused(auth, retry)
         };
         let auth = read().await;
         if auth.authenticated || !lock(&self.local_auth).authenticated {
@@ -588,12 +621,17 @@ impl Core {
             };
         }
         let auth = self.read_local_auth().await;
-        let signed_in = auth.authenticated;
-        *lock(&self.local_auth) = auth;
-        if signed_in {
-            catalog::trigger_initial(self);
-        } else {
-            lock(&self.latch).reset();
+        // While the user's retry tries a refused sign-in, it alone decides it: a check that
+        // started agy too would try the sign-in twice, and one that reset the load would make
+        // the retry drop the models it loads.
+        if !self.retrying_refused_sign_in() {
+            let signed_in = auth.authenticated;
+            *lock(&self.local_auth) = auth;
+            if signed_in {
+                catalog::trigger_initial(self);
+            } else {
+                lock(&self.latch).reset();
+            }
         }
         Probe::Ready {
             version,

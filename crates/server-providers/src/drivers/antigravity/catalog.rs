@@ -4,6 +4,9 @@
 //! load runs once per sign-in (`makeInitialCatalogLatch`).
 
 use std::sync::Arc;
+
+use futures_util::FutureExt;
+use futures_util::future::{BoxFuture, Shared};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -342,8 +345,7 @@ pub(crate) async fn publish(
 /// `refreshModels`: the models read again; the error says why not, in words for the person.
 pub(crate) async fn refresh_models(core: &Arc<Core>) -> Result<(), String> {
     if !core.managed() {
-        core.retry_refused_sign_in();
-        return refresh_local(core, None).await;
+        return retry_local(core).await;
     }
     // Registered before the work starts, so a sign-in that begins meanwhile stops it.
     let running: Arc<std::sync::OnceLock<tokio::task::AbortHandle>> = Arc::default();
@@ -404,11 +406,49 @@ fn refresh_failure_detail(error: &AcpError) -> String {
     }
 }
 
-/// The existing mode's `runRefreshModels`, for `epoch` or the current one.
+/// The user's refresh in the existing mode while it runs, shared by every refresh asked for
+/// meanwhile.
+pub(crate) type Retry = Shared<BoxFuture<'static, Result<(), String>>>;
+
+/// A refresh the user asked for in the existing mode. It tries a stored sign-in agy refused
+/// once more, once however many refreshes ask at the same time, and the checks that run
+/// meanwhile leave that sign-in to it. It runs on its own task, so a caller that goes away does
+/// not leave the sign-in waiting on a retry that never ends.
+async fn retry_local(core: &Arc<Core>) -> Result<(), String> {
+    let retry = {
+        let mut slot = lock(&core.local_retry);
+        match slot.as_ref() {
+            Some(running) => running.clone(),
+            None => {
+                core.start_retrying_refused_sign_in();
+                let task = tokio::spawn({
+                    let core = core.clone();
+                    async move {
+                        let result = refresh_local(&core, None).await;
+                        core.stop_retrying_refused_sign_in();
+                        *lock(&core.local_retry) = None;
+                        result
+                    }
+                });
+                let retry =
+                    async move { task.await.unwrap_or_else(|_| Err(REFRESH_FAILED.into())) }
+                        .boxed()
+                        .shared();
+                *slot = Some(retry.clone());
+                retry
+            }
+        }
+    };
+    retry.await
+}
+
+/// The existing mode's `runRefreshModels`: the first load for `epoch`, or the user's retry for
+/// the current one.
 async fn refresh_local(core: &Arc<Core>, epoch: Option<u64>) -> Result<(), String> {
+    let retry = epoch.is_none();
     let run = async {
         let epoch = epoch.unwrap_or_else(|| lock(&core.latch).epoch);
-        let auth = core.read_local_auth().await;
+        let auth = core.read_local_auth_as(retry).await;
         if !auth.authenticated {
             *lock(&core.local_auth) = auth;
             lock(&core.latch).reset();
