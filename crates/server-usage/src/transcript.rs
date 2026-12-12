@@ -6,26 +6,35 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use crate::claude;
 use crate::record::Record;
+use crate::{claude, codex};
 
 /// Which transcripts a folder holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Format {
     Claude,
+    Codex,
 }
 
 impl Format {
     pub fn provider(self) -> &'static str {
         match self {
             Self::Claude => tern_protocol::usage::PROVIDER_CLAUDE,
+            Self::Codex => tern_protocol::usage::PROVIDER_CODEX,
         }
     }
 
     fn markers(self) -> &'static [&'static str] {
         match self {
             Self::Claude => claude::MARKERS,
+            Self::Codex => codex::MARKERS,
         }
+    }
+
+    /// Whether one session's records can be in several files: a Codex rollout moved after it
+    /// was read leaves a copy in both places.
+    pub fn shares_sessions_across_files(self) -> bool {
+        matches!(self, Self::Codex)
     }
 }
 
@@ -33,18 +42,21 @@ impl Format {
 #[derive(Debug, Clone, PartialEq)]
 pub enum State {
     Claude(claude::State),
+    Codex(Box<codex::State>),
 }
 
 impl State {
     pub fn new(format: Format) -> Self {
         match format {
             Format::Claude => Self::Claude(claude::State::default()),
+            Format::Codex => Self::Codex(Box::default()),
         }
     }
 
     fn parse_line(&mut self, line: &str, out: &mut Vec<Record>) {
         match self {
             Self::Claude(state) => claude::parse_line(line, state, out),
+            Self::Codex(state) => codex::parse_line(line, state, out),
         }
     }
 
@@ -52,6 +64,7 @@ impl State {
     pub fn malformed(&self) -> &[i64] {
         match self {
             Self::Claude(state) => &state.malformed,
+            Self::Codex(state) => &state.malformed,
         }
     }
 }
@@ -219,6 +232,7 @@ pub fn read(path: &Path, format: Format, resume: Option<&Position>) -> io::Resul
         // An unfinished Claude line is not JSON yet, which says nothing about the record.
         malformed: match format {
             Format::Claude => committed.malformed().to_vec(),
+            Format::Codex => state.malformed().to_vec(),
         },
         position: Position {
             offset,
