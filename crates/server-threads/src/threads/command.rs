@@ -81,6 +81,8 @@ pub enum Kind {
     ModelSelectionSet {
         model_selection: Value,
         plan: Option<crate::turns::selection::Plan>,
+        /// MCP checked which options the target already held before dispatch.
+        expected_selection: Option<Value>,
     },
     /// `runtime-request.respond` with a decision or answers.
     RuntimeRequestRespond {
@@ -521,6 +523,7 @@ pub fn decode(input: &Value) -> Result<Command, Refused> {
             Ok(model_selection) => Kind::ModelSelectionSet {
                 model_selection,
                 plan: None,
+                expected_selection: None,
             },
             Err(None) => return Err(invalid()),
             Err(Some(what)) => return Err(not_applied(what)),
