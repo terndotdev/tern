@@ -1,0 +1,60 @@
+//! What the page reads from the app and asks of it: the active server, a
+//! provider's mark, allowing a provider's usage and closing the page. The
+//! app puts its functions in [`Host`].
+
+use gpui_kit::{AnyElement, App, Global, Window, div, prelude::*};
+use tern_backend::Backend;
+use tern_protocol::usage::UsageAccessRequest;
+
+/// How the page reaches the app.
+#[derive(Clone, Copy)]
+pub struct Host {
+    /// The active server's backend while connected.
+    pub backend: fn(&App) -> Option<Backend>,
+    /// A provider driver's mark at a size, as the providers' views draw it.
+    pub mark: fn(Option<&str>, f32, &App) -> AnyElement,
+    /// Asks the user to let the server read a provider's usage files.
+    pub allow_access: fn(UsageAccessRequest, &mut Window, &mut App),
+    /// Closes the page, back to the view it covered.
+    pub close: fn(&mut Window, &mut App),
+    /// Reads made-up usage in place of the server's, as the example does. A
+    /// debug build also does with `TERN_FAKE_USAGE` set.
+    pub fake: bool,
+}
+
+impl Global for Host {}
+
+fn host(cx: &App) -> Option<Host> {
+    cx.try_global::<Host>().copied()
+}
+
+pub(crate) fn backend(cx: &App) -> Option<Backend> {
+    (host(cx)?.backend)(cx)
+}
+
+pub(crate) fn mark(driver: &str, size: f32, cx: &App) -> AnyElement {
+    match host(cx) {
+        Some(host) => (host.mark)(Some(driver).filter(|d| !d.is_empty()), size, cx),
+        None => div().into_any_element(),
+    }
+}
+
+pub(crate) fn allow_access(request: UsageAccessRequest, window: &mut Window, cx: &mut App) {
+    if let Some(host) = host(cx) {
+        (host.allow_access)(request, window, cx);
+    }
+}
+
+pub(crate) fn close(window: &mut Window, cx: &mut App) {
+    if let Some(host) = host(cx) {
+        (host.close)(window, cx);
+    }
+}
+
+/// The made-up answers a debug build reads in place of the server's, if it
+/// does: the kind `TERN_FAKE_USAGE` names, or data when the host asks.
+#[cfg(debug_assertions)]
+pub(crate) fn fake(cx: &App) -> Option<tern_usage::testing::Fake> {
+    use tern_usage::testing::Fake;
+    Fake::from_env().or_else(|| host(cx).filter(|host| host.fake).map(|_| Fake::Data))
+}

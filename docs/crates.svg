@@ -119,6 +119,8 @@
 <path d="M1109.0,394 C1109.0,444.0 559.0,444.0 559.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-terminal → tern-backend</title></path>
 <path d="M1109.0,214 C1109.0,354.0 559.0,354.0 559.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-terminal-view → tern-backend</title></path>
 <path d="M1109.0,214 L1109.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-terminal-view → tern-terminal</title></path>
+<path d="M2459.0,214 C2459.0,354.0 559.0,354.0 559.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-usage-view → tern-backend</title></path>
+<path d="M2459.0,214 L2459.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-usage-view → tern-usage</title></path>
 <path d="M2609.0,214 L2609.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-work-board-view → tern-work-board</title></path>
 <rect x="1343.0" y="46" width="132" height="34" rx="6" fill="#ffffff" stroke="#7c5cc4" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1409.0" y="67.0">tern</tspan></text>
@@ -250,6 +252,8 @@
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2259.0" y="649.0">tern-ui</tspan></text>
 <rect x="2393.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2459.0" y="381.0">tern-usage</tspan></text>
+<rect x="2393.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2459.0" y="201.0">tern-usage-view</tspan></text>
 <rect x="2543.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2609.0" y="381.0">tern-work-board</tspan></text>
 <rect x="2543.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>

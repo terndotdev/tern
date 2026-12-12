@@ -67,7 +67,8 @@ pub(super) enum Shown {
 /// What the sidebar's bottom row holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FooterRow {
-    /// Settings, Pull requests, Issues and the archive as icon buttons.
+    /// Settings, Pull requests, Issues, Usage and the archive as icon
+    /// buttons.
     Icons,
     /// One wide Back button to the view the page replaced, as upstream's
     /// footer on a utility page (`SidebarUtilityMenu`).
@@ -784,6 +785,15 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_listing(listings::ListingKind::Issues, window, cx)
                 })),
+            )
+            .child(
+                icon(
+                    "sidebar-usage",
+                    Icon::empty().path("icons/chart-no-axes-column.svg"),
+                    tern_usage_view::text::t(cx).usage,
+                )
+                .disabled(!connected)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_usage(window, cx))),
             )
             .child(
                 icon(

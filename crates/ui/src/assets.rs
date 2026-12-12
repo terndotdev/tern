@@ -21,6 +21,7 @@ gpui_kit::assets::icon_assets!(
         Box,
         Brain,
         CalendarClock,
+        ChartNoAxesColumn,
         Camera,
         ChevronsDownUp,
         CircleAlert,

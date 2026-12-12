@@ -61,6 +61,9 @@ impl Workspace {
                     if connection_changed && let Some(listing) = &self.listing {
                         listing.refresh(cx);
                     }
+                    if connection_changed {
+                        self.refresh_usage(cx);
+                    }
                 }
                 cx.notify();
                 return;
@@ -165,6 +168,8 @@ impl Workspace {
                     // Hidden models and the user's order are settings.
                     self.apply_providers(cx);
                     self.show_settings(settings, cx);
+                    // A provider's usage access is a setting.
+                    self.refresh_usage(cx);
                 }
                 return;
             }

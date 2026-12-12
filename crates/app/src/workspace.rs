@@ -60,11 +60,11 @@ use crate::thread_view::{
 };
 use crate::{
     AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread, NextThread,
-    OpenIssues, OpenPullRequestInNewThread, OpenPullRequests, PreviousThread, RegenerateTitle,
-    StashChanges, SteerQueued, ToggleBranchPicker, ToggleChanges, ToggleDevices, ToggleDocker,
-    ToggleModePicker, ToggleModelPicker, TogglePin, ToggleProjectSearch, TogglePullRequest,
-    ToggleSettle, ToggleSidebar, ToggleSourceControl, ToggleSuggestions, ToggleThreadPanel,
-    ToggleWorkspacePicker, UndoThreadAction, UsePreviousWorktree,
+    OpenIssues, OpenPullRequestInNewThread, OpenPullRequests, OpenUsage, PreviousThread,
+    RegenerateTitle, StashChanges, SteerQueued, ToggleBranchPicker, ToggleChanges, ToggleDevices,
+    ToggleDocker, ToggleModePicker, ToggleModelPicker, TogglePin, ToggleProjectSearch,
+    TogglePullRequest, ToggleSettle, ToggleSidebar, ToggleSourceControl, ToggleSuggestions,
+    ToggleThreadPanel, ToggleWorkspacePicker, UndoThreadAction, UsePreviousWorktree,
 };
 use tern_backend::{Backend, ConnectionStatus, Event};
 use tern_conversation_view::file_panel::{self, FilePanel};
@@ -126,6 +126,7 @@ mod terminals;
 mod thread_panel;
 mod threads;
 mod title_bar;
+mod usage;
 mod work_board;
 pub use title_bar::TRAFFIC_LIGHT_POSITION;
 
@@ -142,6 +143,7 @@ pub(crate) use mcp_sign_in::{mcp_sign_in_request, sign_in_from_settings};
 pub use providers::install_providers;
 pub use scheduled::{install_scheduled, open_thread, thread_title};
 pub use tern_connections_view::front::finish_fronts;
+pub use usage::install_usage;
 
 /// A server tern follows, and what it sent.
 struct Server {
@@ -227,6 +229,10 @@ pub struct Workspace {
     listing: Option<listings::Listing>,
     /// Where focus was before the page opened, to go back to.
     focus_before_listing: Option<FocusHandle>,
+    /// The Usage page while it shows over the window.
+    usage: Option<Entity<tern_usage_view::page::UsagePage>>,
+    /// Where focus was before the Usage page opened, to go back to.
+    focus_before_usage: Option<FocusHandle>,
     /// Tells the server the user sees the selected thread.
     visits: VisitTracker,
     /// A visit held back by the throttle.
@@ -572,6 +578,8 @@ impl Workspace {
             focus_before_archive: None,
             listing: None,
             focus_before_listing: None,
+            usage: None,
+            focus_before_usage: None,
             models: Vec::new(),
             draft_overrides: new_thread::Overrides::default(),
             git,
@@ -948,6 +956,10 @@ impl Workspace {
             saved::set_active(key.origin());
         }
         self.enter_server(cx);
+        // The page reads the server that is active now.
+        if let Some(page) = &self.usage {
+            page.update(cx, |page, cx| page.restart(cx));
+        }
     }
 
     /// Lets go of what the window shows of the active server, whose ids mean
@@ -1598,6 +1610,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenIssues, window, cx| {
                 this.toggle_listing(listings::ListingKind::Issues, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &OpenUsage, window, cx| this.toggle_usage(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleDocker, _, cx| this.toggle_docker(cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleDevices, window, cx| this.toggle_devices(window, cx)),
@@ -1742,6 +1755,12 @@ impl Render for Workspace {
                 ),
             })
             .children(self.render_file_notice(cx))
+            // Over everything else, as upstream's `AppRouteModal`.
+            .children(
+                self.usage
+                    .as_ref()
+                    .map(|page| tern_usage_view::page::overlay(page, cx)),
+            )
             .children(crate::perf::frame_probe())
     }
 }

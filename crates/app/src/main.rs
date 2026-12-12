@@ -51,6 +51,8 @@ gpui_kit::actions!(
         /// Shows the issues of every project in place of the conversation,
         /// or goes back from them.
         OpenIssues,
+        /// Shows the Usage page over the window, or closes it.
+        OpenUsage,
         /// Opens a new thread in the project on screen.
         NewThread,
         /// Opens the connect form to pair with one more server.
@@ -298,6 +300,7 @@ pub(crate) fn set_menus(cx: &mut App) {
                 OpenPullRequests,
             ),
             MenuItem::action(tern_listings_view::text::t(cx).issues, OpenIssues),
+            MenuItem::action(tern_usage_view::text::t(cx).usage, OpenUsage),
         ]),
         Menu::new(t.menu_thread).items([
             MenuItem::action(sidebar_text(cx).pin_or_unpin, TogglePin),
@@ -402,6 +405,7 @@ fn main() {
             workspace::model_picker::init(cx);
             workspace::install_scheduled(cx);
             workspace::install_listings(cx);
+            workspace::install_usage(cx);
             workspace::install_providers(cx);
             keymap::apply(cx);
             tern_notifications_view::mutes::load(cx);

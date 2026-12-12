@@ -99,7 +99,7 @@ macro_rules! shortcut {
 
 /// Every command tern binds, in the order the settings list them, with the
 /// shortcut tern gives it. The ids are upstream's where it has the command.
-pub static SHORTCUTS: [Shortcut; 66] = [
+pub static SHORTCUTS: [Shortcut; 72] = [
     shortcut!(General, "app.quit", Some("cmd-q"), None, Quit, |t| t
         .menu_quit),
     shortcut!(
@@ -326,6 +326,54 @@ pub static SHORTCUTS: [Shortcut; 66] = [
         None,
         OpenIssues,
         |locale l| tern_listings_view::text::text(l).open_issues
+    ),
+    shortcut!(
+        Threads,
+        "usage.open",
+        Some("cmd-u"),
+        None,
+        OpenUsage,
+        |locale l| tern_usage_view::text::text(l).open_usage
+    ),
+    shortcut!(
+        Threads,
+        "usage.close",
+        Some("escape"),
+        Some(tern_usage_view::CONTEXT),
+        tern_usage_view::ClosePage,
+        |locale l| tern_usage_view::text::text(l).close_usage
+    ),
+    shortcut!(
+        Threads,
+        "usage.period.day",
+        None,
+        Some(tern_usage_view::CONTEXT),
+        tern_usage_view::ShowPastDay,
+        |locale l| (tern_usage_view::text::text(l).show_period)(tern_usage::period::Period::Day)
+    ),
+    shortcut!(
+        Threads,
+        "usage.period.week",
+        None,
+        Some(tern_usage_view::CONTEXT),
+        tern_usage_view::ShowWeek,
+        |locale l| (tern_usage_view::text::text(l).show_period)(tern_usage::period::Period::Week)
+    ),
+    shortcut!(
+        Threads,
+        "usage.period.month",
+        None,
+        Some(tern_usage_view::CONTEXT),
+        tern_usage_view::ShowMonth,
+        |locale l| (tern_usage_view::text::text(l).show_period)(tern_usage::period::Period::Month)
+    ),
+    shortcut!(
+        Threads,
+        "usage.period.quarter",
+        None,
+        Some(tern_usage_view::CONTEXT),
+        tern_usage_view::ShowQuarter,
+        |locale l| (tern_usage_view::text::text(l).show_period)(tern_usage::period::Period::Quarter)
     ),
     shortcut!(
         Threads,
