@@ -88,9 +88,8 @@ impl UsagePage {
             .min_w_0()
             .gap_3()
             .child(breadcrumb_text(text.usage.into()).flex_none())
-            .when_some(host::server_label(cx), |this, label| {
-                this.child(slash()).child(breadcrumb_text(label.into()))
-            })
+            .child(slash())
+            .child(self.server_menu(cx))
             .child(slash())
             .child(self.provider_picker(cx));
 
@@ -260,6 +259,31 @@ impl UsagePage {
                     .into_any_element()
             }
         }
+    }
+
+    fn server_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        let label = host::server_label(cx)
+            .unwrap_or_else(|| crate::prices::server_menu_label(cx).to_owned());
+        let page = cx.weak_entity();
+        let model_prices = crate::prices::menu_label(cx);
+        Button::new("usage-server")
+            .ghost()
+            .small()
+            .h(px(20.))
+            .px_0()
+            .min_w(px(40.))
+            .max_w_full()
+            .flex_shrink(1.)
+            .label(label)
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                let page = page.clone();
+                menu.item(
+                    PopupMenuItem::new(model_prices).on_click(move |_, window, cx| {
+                        crate::prices::open(page.clone(), None, window, cx);
+                    }),
+                )
+            })
     }
 
     fn provider_picker(&self, cx: &Context<Self>) -> impl IntoElement {

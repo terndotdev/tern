@@ -13,6 +13,7 @@ pub(super) fn open(
     row: &ModelRow,
     requested: Figure,
     zone: &TimeZone,
+    page: WeakEntity<UsagePage>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -63,9 +64,28 @@ pub(super) fn open(
             .title(title)
             .child(content.clone());
         if row.unpriced_tokens > 0.0 {
-            dialog.footer(div().text_xs().text_color(theme.muted_foreground).child(
-                (text.unpriced_tokens)(&written(row.unpriced_tokens, Figure::Tokens)),
-            ))
+            let page = page.clone();
+            let model = row.model.clone();
+            dialog.footer(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap_2()
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                        (text.unpriced_tokens)(&written(row.unpriced_tokens, Figure::Tokens)),
+                    ))
+                    .child(
+                        Button::new("usage-model-set-price")
+                            .primary()
+                            .small()
+                            .label(crate::prices::set_price_label(cx))
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                crate::prices::open(page.clone(), Some(model.clone()), window, cx);
+                            }),
+                    ),
+            )
         } else {
             dialog
         }

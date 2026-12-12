@@ -90,7 +90,9 @@ use tern_protocol::vcs::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
+mod live;
 mod route;
+pub use live::Session;
 pub use route::Route;
 
 const RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -276,6 +278,7 @@ enum Request {
     SearchThreads(String),
     /// A feature's call, sent on the connection.
     Call(Call),
+    CallOn(Arc<()>, Call),
     /// A feature's stream, followed on this connection and each one after.
     Subscribe(Follow),
     /// A feature's work on its state.
@@ -426,6 +429,7 @@ impl SetupCall {
 #[derive(Debug, Clone)]
 pub struct Backend {
     requests: mpsc::UnboundedSender<Request>,
+    sessions: watch::Receiver<Option<live::Advertised>>,
 }
 
 impl Backend {
@@ -440,6 +444,7 @@ impl Backend {
     ) -> (Self, mpsc::UnboundedReceiver<Event>) {
         let (events, receiver) = mpsc::unbounded_channel();
         let (requests, mut pending) = mpsc::unbounded_channel();
+        let (live, sessions) = watch::channel(None);
         std::thread::Builder::new()
             .name("tern-backend".into())
             .spawn(move || {
@@ -450,12 +455,12 @@ impl Backend {
                 runtime.block_on(async {
                     tokio::select! {
                         () = events.closed() => {}
-                        () = run(&endpoint, &mut route, &events, &mut pending, &mut presence) => {}
+                        () = run(&endpoint, &mut route, &events, &mut pending, &mut presence, live) => {}
                     }
                 });
             })
             .expect("failed to start the backend thread");
-        (Self { requests }, receiver)
+        (Self { requests, sessions }, receiver)
     }
 
     /// A backend with no server behind it: what is sent to it goes nowhere,
@@ -463,14 +468,21 @@ impl Backend {
     #[cfg(feature = "testing")]
     pub fn unconnected() -> Self {
         let (requests, _) = mpsc::unbounded_channel();
-        Self { requests }
+        Self {
+            requests,
+            sessions: watch::channel(None).1,
+        }
     }
 
     /// A backend that records dispatched commands without opening a connection.
     #[cfg(feature = "testing")]
     pub fn record_dispatches() -> (Self, impl FnMut() -> Vec<Command>) {
         let (requests, mut received) = mpsc::unbounded_channel();
-        (Self { requests }, move || {
+        let backend = Self {
+            requests,
+            sessions: watch::channel(None).1,
+        };
+        (backend, move || {
             std::iter::from_fn(|| received.try_recv().ok())
                 .filter_map(|request| match request {
                     Request::Dispatch(command, _, _) => Some(command),
@@ -909,6 +921,7 @@ async fn run(
     events: &mpsc::UnboundedSender<Event>,
     requests: &mut mpsc::UnboundedReceiver<Request>,
     presence: &mut watch::Receiver<Presence>,
+    live: watch::Sender<Option<live::Advertised>>,
 ) {
     // Kept across connections, so a reconnect picks the threads up again.
     let mut open = None;
@@ -924,8 +937,11 @@ async fn run(
         let reason = match Connection::connect(&dialed).await {
             Ok(connection) => {
                 let reporter = connection.clone();
+                let id = Arc::new(());
                 let session = session(
                     connection,
+                    &id,
+                    &live,
                     &dialed,
                     events,
                     requests,
@@ -936,12 +952,17 @@ async fn run(
                     &mut connects,
                     &mut setup,
                 );
-                tokio::select! {
-                    reason = session => reason,
+                let result = tokio::select! {
+                    reason = session => Some(reason),
                     never = report_presence(&reporter, presence) => match never {},
                     // The session drops with its streams, and the next one
                     // starts from snapshots where the route leads now.
-                    () = route::moved(route, endpoint, &dialed) => continue,
+                    () = route::moved(route, endpoint, &dialed) => None,
+                };
+                live.send_replace(None);
+                match result {
+                    Some(reason) => reason,
+                    None => continue,
                 }
             }
             Err(ConnectError::Refused { status: 401, .. }) => {
@@ -997,6 +1018,8 @@ fn report_activity(connection: &Connection, presence: &Presence) {
 #[allow(clippy::too_many_arguments)]
 async fn session(
     connection: Connection,
+    id: &Arc<()>,
+    live: &watch::Sender<Option<live::Advertised>>,
     endpoint: &Endpoint,
     events: &mpsc::UnboundedSender<Event>,
     requests: &mut mpsc::UnboundedReceiver<Request>,
@@ -1078,6 +1101,10 @@ async fn session(
             Some(work) = followed.next() => work(features, &connection, endpoint, &feature_events),
             Some(event) = next_config(&mut config) => match event {
                 Ok(ConfigStreamEvent::Snapshot { config }) => {
+                    live.send_replace(Some(live::Advertised {
+                        id: id.clone(),
+                        environment: config.environment.clone(),
+                    }));
                     let _ = events.send(Event::Config(*config));
                 }
                 Ok(ConfigStreamEvent::ProviderStatuses { payload }) => {
@@ -1107,6 +1134,11 @@ async fn session(
             },
             Some(request) = requests.recv() => match request {
                 Request::Call(call) => call(&connection),
+                Request::CallOn(expected, call) => {
+                    if Arc::ptr_eq(id, &expected) {
+                        call(&connection);
+                    }
+                }
                 Request::Subscribe(follow) => {
                     followed.extend(follow(&connection));
                     follows.push(follow);
