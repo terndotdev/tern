@@ -1,0 +1,381 @@
+//! The Pull Requests and Issues pages' text, in English and Korean. How it
+//! reads is in `docs/l10n.md`.
+
+use gpui_kit::App;
+use tern_l10n::Locale;
+use tern_listings::pulls::{Group, Sort};
+use tern_protocol::issue_list::{IssueInvolvement, IssueListSort, IssueListState};
+use tern_protocol::pull_request_list::{PullRequestInvolvement, PullRequestListState};
+
+pub fn t(cx: &App) -> &'static Text {
+    tern_ui::text::pick(cx, &EN, &KO)
+}
+
+pub fn text(locale: Locale) -> &'static Text {
+    tern_l10n::pick(locale, &EN, &KO)
+}
+
+pub struct Text {
+    pub pull_requests: &'static str,
+    pub issues: &'static str,
+    pub back_to_threads: &'static str,
+    pub open_pull_requests: &'static str,
+    pub project_gone: &'static str,
+    pub search_pull_requests: &'static str,
+    pub search_issues: &'static str,
+    pub refresh_pull_requests: &'static str,
+    pub refresh_issues: &'static str,
+    pub sort: &'static str,
+    pub filters: &'static str,
+    pub view: &'static str,
+    pub grouped: &'static str,
+    pub list: &'static str,
+    pub state: &'static str,
+    pub involvement: &'static str,
+    pub project: &'static str,
+    pub all_projects: &'static str,
+    pub labels: &'static str,
+    pub no_labels_listed: &'static str,
+    pub all: &'static str,
+    pub open: &'static str,
+    pub closed: &'static str,
+    pub merged: &'static str,
+    pub draft: &'static str,
+    pub reviewing: &'static str,
+    pub authored: &'static str,
+    pub assigned: &'static str,
+    pub mentioned: &'static str,
+    pub recently_updated: &'static str,
+    pub newest_created: &'static str,
+    pub merge_readiness: &'static str,
+    pub blocked_on_me: &'static str,
+    pub newest_shown: &'static str,
+    pub oldest_shown: &'static str,
+    pub largest_shown: &'static str,
+    pub smallest_shown: &'static str,
+    pub review_requested: &'static str,
+    pub others: &'static str,
+    pub no_pull_requests: &'static str,
+    pub no_pull_requests_hint: &'static str,
+    pub pull_requests_unread: &'static str,
+    pub unread_projects_hint: &'static str,
+    pub no_issues: &'static str,
+    pub no_issues_hint: &'static str,
+    pub nothing_under_filters: &'static str,
+    pub pull_requests_widen_hint: &'static str,
+    pub issues_widen_hint: &'static str,
+    pub nothing_matches: fn(&str) -> String,
+    pub pull_requests_search_hint: &'static str,
+    pub issues_search_hint: &'static str,
+    pub clear_search: &'static str,
+    pub check_again: &'static str,
+    pub no_projects: &'static str,
+    pub no_projects_pull_requests_hint: &'static str,
+    pub no_projects_issues_hint: &'static str,
+    pub unsupported: &'static str,
+    pub unsupported_hint: &'static str,
+    pub offline: &'static str,
+    pub loading_pull_requests: &'static str,
+    pub loading_issues: &'static str,
+    pub load_more_pull_requests: &'static str,
+    pub load_more_issues: &'static str,
+    pub loading_more: &'static str,
+    pub showing_last: fn(&str) -> String,
+    pub retry: &'static str,
+    pub open_on_github: &'static str,
+    pub close_detail: &'static str,
+    pub loading_detail: &'static str,
+    pub no_description: &'static str,
+    pub threads: &'static str,
+    pub no_threads: &'static str,
+    pub start_thread: &'static str,
+    pub reviewers: &'static str,
+    pub checks: &'static str,
+    pub no_checks: &'static str,
+    pub comments: &'static str,
+    pub closing_pull_requests: &'static str,
+    pub conflicts: &'static str,
+    pub approved: &'static str,
+    pub changes_requested: &'static str,
+    pub review_required: &'static str,
+    pub files_changed: fn(u64) -> String,
+    pub comment_count: fn(u64) -> String,
+    pub more_comments: fn(u64) -> String,
+    pub opened_by: fn(&str) -> String,
+    pub review_prompt: fn(u64, &str, &str) -> String,
+    pub resolve_prompt: fn(&str, &str, &str) -> String,
+    pub minutes_ago: fn(i64) -> String,
+    pub hours_ago: fn(i64) -> String,
+    pub days_ago: fn(i64) -> String,
+    pub just_now: &'static str,
+}
+
+impl Text {
+    pub fn pull_state(&self, state: PullRequestListState) -> &'static str {
+        match state {
+            PullRequestListState::All => self.all,
+            PullRequestListState::Open => self.open,
+            PullRequestListState::Closed => self.closed,
+            PullRequestListState::Merged => self.merged,
+        }
+    }
+
+    pub fn pull_involvement(&self, involvement: PullRequestInvolvement) -> &'static str {
+        match involvement {
+            PullRequestInvolvement::All => self.all,
+            PullRequestInvolvement::Reviewing => self.reviewing,
+            PullRequestInvolvement::Authored => self.authored,
+        }
+    }
+
+    pub fn issue_state(&self, state: IssueListState) -> &'static str {
+        match state {
+            IssueListState::All => self.all,
+            IssueListState::Open => self.open,
+            IssueListState::Closed => self.closed,
+        }
+    }
+
+    pub fn issue_involvement(&self, involvement: IssueInvolvement) -> &'static str {
+        match involvement {
+            IssueInvolvement::All => self.all,
+            IssueInvolvement::Assigned => self.assigned,
+            IssueInvolvement::Authored => self.authored,
+            IssueInvolvement::Mentioned => self.mentioned,
+        }
+    }
+
+    pub fn pull_sort(&self, sort: Sort) -> &'static str {
+        match sort {
+            Sort::Ready => self.merge_readiness,
+            Sort::Blocked => self.blocked_on_me,
+            Sort::Updated => self.recently_updated,
+            Sort::Newest => self.newest_shown,
+            Sort::Oldest => self.oldest_shown,
+            Sort::Largest => self.largest_shown,
+            Sort::Smallest => self.smallest_shown,
+        }
+    }
+
+    pub fn issue_sort(&self, sort: IssueListSort) -> &'static str {
+        match sort {
+            IssueListSort::Updated => self.recently_updated,
+            IssueListSort::Created => self.newest_created,
+        }
+    }
+
+    pub fn group(&self, group: Group) -> Option<&'static str> {
+        match group {
+            Group::Authored => Some(self.authored),
+            Group::ReviewRequested => Some(self.review_requested),
+            Group::Others => Some(self.others),
+            Group::All => None,
+        }
+    }
+}
+
+static EN: Text = Text {
+    pull_requests: "Pull requests",
+    issues: "Issues",
+    back_to_threads: "Back to threads",
+    open_pull_requests: "Open pull requests",
+    project_gone: "That project is no longer in this workspace",
+    search_pull_requests: "Search pull requests, or filter with label:bug",
+    search_issues: "Search issues, or filter with label:bug",
+    refresh_pull_requests: "Refresh pull requests",
+    refresh_issues: "Refresh issues",
+    sort: "Sort",
+    filters: "Filters",
+    view: "View",
+    grouped: "Grouped",
+    list: "List",
+    state: "State",
+    involvement: "Involvement",
+    project: "Project",
+    all_projects: "All projects",
+    labels: "Labels",
+    no_labels_listed: "No labels on the rows shown",
+    all: "All",
+    open: "Open",
+    closed: "Closed",
+    merged: "Merged",
+    draft: "Draft",
+    reviewing: "Reviewing",
+    authored: "Authored",
+    assigned: "Assigned",
+    mentioned: "Mentioned",
+    recently_updated: "Recently updated",
+    newest_created: "Newest",
+    merge_readiness: "Merge readiness",
+    blocked_on_me: "Blocked on me",
+    newest_shown: "Newest shown",
+    oldest_shown: "Oldest shown",
+    largest_shown: "Largest shown",
+    smallest_shown: "Smallest shown",
+    review_requested: "Review requested",
+    others: "Others",
+    no_pull_requests: "No pull requests",
+    no_pull_requests_hint: "Pull requests from every project in this workspace appear here.",
+    pull_requests_unread: "Couldn't read pull requests",
+    unread_projects_hint: "Fix what each project above needs, then check again.",
+    no_issues: "No issues",
+    no_issues_hint: "Issues from every project in this workspace appear here.",
+    nothing_under_filters: "Nothing under these filters",
+    pull_requests_widen_hint: "Widen the state, involvement or project filter to see more.",
+    issues_widen_hint: "Widen the state, involvement or project filter, or take a label out of the search.",
+    nothing_matches: |query| format!("Nothing matches “{query}”"),
+    pull_requests_search_hint: "The hosts were searched for it. Try fewer words, or search by number, author or branch.",
+    issues_search_hint: "The hosts were searched for it. Try fewer words, or another label.",
+    clear_search: "Clear search",
+    check_again: "Check again",
+    no_projects: "No projects in this workspace",
+    no_projects_pull_requests_hint: "Add a project, and the pull requests from its repository appear here.",
+    no_projects_issues_hint: "Add a project, and the issues from its repository appear here.",
+    unsupported: "This server can't list them",
+    unsupported_hint: "Update the server, or connect to this Mac's own server.",
+    offline: "Connect to a server to see them.",
+    loading_pull_requests: "Loading pull requests",
+    loading_issues: "Loading issues",
+    load_more_pull_requests: "Load more pull requests",
+    load_more_issues: "Load more issues",
+    loading_more: "Loading more",
+    showing_last: |error| format!("{error} Showing the last ones loaded."),
+    retry: "Retry",
+    open_on_github: "Open on GitHub",
+    close_detail: "Close",
+    loading_detail: "Loading",
+    no_description: "No description provided.",
+    threads: "Threads",
+    no_threads: "No thread works on it yet.",
+    start_thread: "Start thread",
+    reviewers: "Reviewers",
+    checks: "Checks",
+    no_checks: "No checks reported",
+    comments: "Comments",
+    closing_pull_requests: "Pull requests that close it",
+    conflicts: "Conflicts",
+    approved: "Approved",
+    changes_requested: "Changes requested",
+    review_required: "Review required",
+    files_changed: |count| {
+        if count == 1 {
+            "1 file".to_owned()
+        } else {
+            format!("{count} files")
+        }
+    },
+    comment_count: |count| {
+        if count == 1 {
+            "1 comment".to_owned()
+        } else {
+            format!("{count} comments")
+        }
+    },
+    more_comments: |count| format!("{count} earlier comments on GitHub"),
+    opened_by: |login| format!("opened by {login}"),
+    review_prompt: |number, title, url| format!("Review pull request #{number}: {title}\n\n{url}"),
+    resolve_prompt: |key, title, url| format!("Resolve GitHub issue {key}: {title}\n\n{url}"),
+    minutes_ago: |count| format!("{count}m ago"),
+    hours_ago: |count| format!("{count}h ago"),
+    days_ago: |count| format!("{count}d ago"),
+    just_now: "just now",
+};
+
+static KO: Text = Text {
+    pull_requests: "풀 리퀘스트",
+    issues: "이슈",
+    back_to_threads: "스레드로 돌아가기",
+    open_pull_requests: "풀 리퀘스트 열기",
+    project_gone: "이 프로젝트는 이제 작업 공간에 없어요",
+    search_pull_requests: "풀 리퀘스트 검색, label:bug로 거르기",
+    search_issues: "이슈 검색, label:bug로 거르기",
+    refresh_pull_requests: "풀 리퀘스트 새로고침",
+    refresh_issues: "이슈 새로고침",
+    sort: "정렬",
+    filters: "필터",
+    view: "보기",
+    grouped: "묶어 보기",
+    list: "목록",
+    state: "상태",
+    involvement: "관여",
+    project: "프로젝트",
+    all_projects: "모든 프로젝트",
+    labels: "라벨",
+    no_labels_listed: "보이는 항목에 라벨이 없어요",
+    all: "전체",
+    open: "열림",
+    closed: "닫힘",
+    merged: "병합됨",
+    draft: "초안",
+    reviewing: "리뷰 중",
+    authored: "내가 작성",
+    assigned: "나에게 할당",
+    mentioned: "나를 언급",
+    recently_updated: "최근 업데이트순",
+    newest_created: "최신순",
+    merge_readiness: "병합 준비순",
+    blocked_on_me: "내 차례 먼저",
+    newest_shown: "최신순",
+    oldest_shown: "오래된순",
+    largest_shown: "큰 변경순",
+    smallest_shown: "작은 변경순",
+    review_requested: "리뷰 요청됨",
+    others: "그 외",
+    no_pull_requests: "풀 리퀘스트가 없어요",
+    no_pull_requests_hint: "이 작업 공간의 모든 프로젝트에 있는 풀 리퀘스트가 여기에 보여요.",
+    pull_requests_unread: "풀 리퀘스트를 읽지 못했어요",
+    unread_projects_hint: "위 프로젝트마다 알려 주는 문제를 해결한 뒤 다시 확인해 주세요.",
+    no_issues: "이슈가 없어요",
+    no_issues_hint: "이 작업 공간의 모든 프로젝트에 있는 이슈가 여기에 보여요.",
+    nothing_under_filters: "이 필터에 맞는 항목이 없어요",
+    pull_requests_widen_hint: "상태, 관여, 프로젝트 필터를 넓히면 더 보여요.",
+    issues_widen_hint: "상태, 관여, 프로젝트 필터를 넓히거나 검색에서 라벨을 빼 보세요.",
+    nothing_matches: |query| format!("“{query}”와 일치하는 항목이 없어요"),
+    pull_requests_search_hint: "호스트에서 검색했어요. 단어를 줄이거나 번호, 작성자, 브랜치로 검색해 보세요.",
+    issues_search_hint: "호스트에서 검색했어요. 단어를 줄이거나 다른 라벨로 검색해 보세요.",
+    clear_search: "검색 지우기",
+    check_again: "다시 확인",
+    no_projects: "이 작업 공간에 프로젝트가 없어요",
+    no_projects_pull_requests_hint: "프로젝트를 추가하면 저장소의 풀 리퀘스트가 여기에 보여요.",
+    no_projects_issues_hint: "프로젝트를 추가하면 저장소의 이슈가 여기에 보여요.",
+    unsupported: "이 서버는 목록을 보여 줄 수 없어요",
+    unsupported_hint: "서버를 업데이트하거나 이 Mac의 서버에 연결하세요.",
+    offline: "서버에 연결하면 보여요.",
+    loading_pull_requests: "풀 리퀘스트를 불러오는 중",
+    loading_issues: "이슈를 불러오는 중",
+    load_more_pull_requests: "풀 리퀘스트 더 불러오기",
+    load_more_issues: "이슈 더 불러오기",
+    loading_more: "더 불러오는 중",
+    showing_last: |error| format!("{error} 마지막으로 불러온 목록을 보여 줘요."),
+    retry: "다시 시도",
+    open_on_github: "GitHub에서 열기",
+    close_detail: "닫기",
+    loading_detail: "불러오는 중",
+    no_description: "설명이 없어요.",
+    threads: "스레드",
+    no_threads: "아직 작업 중인 스레드가 없어요.",
+    start_thread: "스레드 시작",
+    reviewers: "리뷰어",
+    checks: "검사",
+    no_checks: "보고된 검사가 없어요",
+    comments: "댓글",
+    closing_pull_requests: "이 이슈를 닫는 풀 리퀘스트",
+    conflicts: "충돌",
+    approved: "승인됨",
+    changes_requested: "변경 요청됨",
+    review_required: "리뷰 필요",
+    files_changed: |count| format!("파일 {count}개"),
+    comment_count: |count| format!("댓글 {count}개"),
+    more_comments: |count| format!("이전 댓글 {count}개는 GitHub에 있어요"),
+    opened_by: |login| format!("{login}님이 열었어요"),
+    review_prompt: |number, title, url| {
+        format!("풀 리퀘스트 #{number}를 리뷰해 주세요: {title}\n\n{url}")
+    },
+    resolve_prompt: |key, title, url| {
+        format!("GitHub 이슈 {key}을 해결해 주세요: {title}\n\n{url}")
+    },
+    minutes_ago: |count| format!("{count}분 전"),
+    hours_ago: |count| format!("{count}시간 전"),
+    days_ago: |count| format!("{count}일 전"),
+    just_now: "방금",
+};

@@ -91,7 +91,7 @@ impl Workspace {
     /// be about.
     fn thread_panel_available(&self) -> bool {
         self.settings.is_none()
-            && self.archive.is_none()
+            && !self.page_shows()
             && (self.draft.is_some()
                 || self.selected_thread().is_some()
                 || self.opened_subagent_title.is_some())

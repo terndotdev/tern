@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 use tern_core::RpcError;
+use tern_protocol::pull_request_list::ListProjectError;
 
 /// How a page lays its rows out: in groups under headings, or one list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -86,11 +87,73 @@ impl Reads {
     }
 }
 
+/// Projects the server could not read for the same reason, such as GitHub
+/// being signed out or out of requests, which a page names with that reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// The projects' titles, in the order the server listed them.
+    pub projects: Vec<String>,
+    pub message: String,
+}
+
+/// The projects a list answer could not read, one line for each reason in
+/// the order the server first gave it, so a sign-in every project needs
+/// reads once.
+pub fn failures(errors: &[ListProjectError]) -> Vec<Failure> {
+    let mut failures: Vec<Failure> = Vec::new();
+    for error in errors {
+        match failures
+            .iter_mut()
+            .find(|failure| failure.message == error.message)
+        {
+            Some(failure) => {
+                if !failure.projects.contains(&error.project_title) {
+                    failure.projects.push(error.project_title.clone());
+                }
+            }
+            None => failures.push(Failure {
+                projects: vec![error.project_title.clone()],
+                message: error.message.clone(),
+            }),
+        }
+    }
+    failures
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn projects_failing_for_one_reason_share_a_line() {
+        let error = |project: &str, message: &str| ListProjectError {
+            project_id: tern_protocol::ids::ProjectId(project.into()),
+            project_title: project.into(),
+            message: message.into(),
+        };
+        let sign_in = "Sign in to GitHub to read it: run gh auth login.";
+        let failures = failures(&[
+            error("tern", sign_in),
+            error("demo", "GitHub is out of requests for now."),
+            error("site", sign_in),
+            error("tern", sign_in),
+        ]);
+        assert_eq!(
+            failures,
+            vec![
+                Failure {
+                    projects: vec!["tern".into(), "site".into()],
+                    message: sign_in.into(),
+                },
+                Failure {
+                    projects: vec!["demo".into()],
+                    message: "GitHub is out of requests for now.".into(),
+                },
+            ]
+        );
+    }
 
     #[test]
     fn only_the_newest_read_lands() {

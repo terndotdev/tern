@@ -49,6 +49,7 @@ tern-explorer.workspace = true
 tern-explorer-view.workspace = true
 tern-git.workspace = true
 tern-git-view.workspace = true
+tern-listings-view.workspace = true
 tern-notifications.workspace = true
 tern-notifications-view.workspace = true
 tern-preview.workspace = true

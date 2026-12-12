@@ -12,6 +12,7 @@ gpui_kit::assets::icon_assets!(
         Archive,
         ArchiveRestore,
         ArrowDownToLine,
+        ArrowDownUp,
         ArrowLeftRight,
         ArrowRightLeft,
         ArrowUpRight,

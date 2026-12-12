@@ -200,7 +200,7 @@ impl Workspace {
             return;
         };
         self.select(None, cx);
-        self.leave_archive();
+        self.leave_page();
         self.draft = Some(project);
         self.issue_draft = None;
         // A draft has no terminals of its own.

@@ -20,7 +20,12 @@ impl Workspace {
         }
         self.archive_loaded = false;
         self.archive = Some(ArchivedShellSnapshot::default());
-        self.focus_before_archive = window.focused(cx);
+        // The archive takes a page's place, and going back goes where the
+        // page would have.
+        self.focus_before_archive = match self.listing.take() {
+            Some(_) => self.focus_before_listing.take(),
+            None => window.focused(cx),
+        };
         self.archive_focus.focus(window, cx);
         cx.notify();
     }
@@ -46,11 +51,19 @@ impl Workspace {
         }
     }
 
-    /// Leaves the archive for a view the user picked elsewhere, such as a
-    /// thread in the sidebar, which takes focus itself.
-    pub(super) fn leave_archive(&mut self) {
+    /// Leaves the archive or the Pull Requests page for a view the user
+    /// picked elsewhere, such as a thread in the sidebar, which takes focus
+    /// itself.
+    pub(super) fn leave_page(&mut self) {
         self.archive = None;
         self.focus_before_archive = None;
+        self.listing = None;
+        self.focus_before_listing = None;
+    }
+
+    /// Whether a page shows in place of the conversation.
+    pub(super) fn page_shows(&self) -> bool {
+        self.archive.is_some() || self.listing.is_some()
     }
 
     pub(super) fn render_archive_page(

@@ -60,8 +60,8 @@ use crate::thread_view::{
 };
 use crate::{
     AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread, NextThread,
-    OpenPullRequestInNewThread, PreviousThread, RegenerateTitle, StashChanges, SteerQueued,
-    ToggleBranchPicker, ToggleChanges, ToggleDevices, ToggleDocker, ToggleModePicker,
+    OpenPullRequestInNewThread, OpenPullRequests, PreviousThread, RegenerateTitle, StashChanges,
+    SteerQueued, ToggleBranchPicker, ToggleChanges, ToggleDevices, ToggleDocker, ToggleModePicker,
     ToggleModelPicker, TogglePin, ToggleProjectSearch, TogglePullRequest, ToggleSettle,
     ToggleSidebar, ToggleSourceControl, ToggleSuggestions, ToggleThreadPanel,
     ToggleWorkspacePicker, UndoThreadAction, UsePreviousWorktree,
@@ -101,6 +101,7 @@ mod git;
 mod git_actions;
 mod launcher;
 mod limits;
+mod listings;
 #[cfg(target_os = "macos")]
 mod mac_app;
 mod mcp_sign_in;
@@ -134,6 +135,7 @@ use menus::FileAction;
 pub const CONTEXT: &str = "Workspace";
 pub use archive_page::CONTEXT as ARCHIVE_CONTEXT;
 pub use file_saves::{close_when_saved, finish_file_saves, quit_when_saved};
+pub use listings::install_listings;
 pub use mcp_sign_in::McpSignIns;
 pub(crate) use mcp_sign_in::{mcp_sign_in_request, sign_in_from_settings};
 pub use providers::install_providers;
@@ -219,6 +221,10 @@ pub struct Workspace {
     archive_focus: FocusHandle,
     /// Where focus was before the archive opened, to go back to.
     focus_before_archive: Option<FocusHandle>,
+    /// The Pull Requests page while it shows in place of the conversation.
+    listing: Option<listings::Listing>,
+    /// Where focus was before the page opened, to go back to.
+    focus_before_listing: Option<FocusHandle>,
     /// Tells the server the user sees the selected thread.
     visits: VisitTracker,
     /// A visit held back by the throttle.
@@ -557,6 +563,8 @@ impl Workspace {
             archive_loaded: false,
             archive_focus: cx.focus_handle(),
             focus_before_archive: None,
+            listing: None,
+            focus_before_listing: None,
             models: Vec::new(),
             draft_overrides: new_thread::Overrides::default(),
             git,
@@ -954,6 +962,9 @@ impl Workspace {
         self.regenerating.clear();
         self.archive = None;
         self.archive_loaded = false;
+        // The page lists the server it was opened on.
+        self.listing = None;
+        self.focus_before_listing = None;
         self.error = None;
         self.message_search = None;
         self._search_wait = None;
@@ -1056,7 +1067,7 @@ impl Workspace {
     /// Moves focus to the sidebar's thread search.
     fn focus_thread_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_hidden = false;
-        self.leave_archive();
+        self.leave_page();
         self.search.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -1080,8 +1091,8 @@ impl Workspace {
 
     fn select(&mut self, thread: Option<ThreadId>, cx: &mut Context<Self>) {
         if thread.is_some() {
-            // A thread picked in the sidebar takes the archive's place.
-            self.leave_archive();
+            // A thread picked in the sidebar takes the page's place.
+            self.leave_page();
         }
         if self.selected == thread && self.draft.is_none() {
             return;
@@ -1346,10 +1357,10 @@ impl Workspace {
     fn focus_on(&self, active: bool, cx: &App) -> impl Fn(&ThreadId) -> Focus + use<> {
         let app_in_front = tern_notifications_view::notify::app_in_front(cx);
         let window_active = self.window_active;
-        // The thread on screen: not one behind the settings, the archive or
-        // a new thread's draft.
+        // The thread on screen: not one behind the settings, a page or a new
+        // thread's draft.
         let on_screen =
-            (active && self.settings.is_none() && self.archive.is_none() && self.draft.is_none())
+            (active && self.settings.is_none() && !self.page_shows() && self.draft.is_none())
                 .then(|| self.selected.clone())
                 .flatten();
         move |thread| {
@@ -1432,7 +1443,7 @@ impl Render for Workspace {
         // The wide work board follows the thread list and the issues, and
         // goes once it shows nowhere.
         self.sync_work_board(cx);
-        let show_workspace = self.settings.is_none() && self.archive.is_none();
+        let show_workspace = self.settings.is_none() && !self.page_shows();
         self.remember_panel_visibility(cx);
         if show_workspace {
             self.restore_terminal_drawer();
@@ -1574,6 +1585,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &TogglePullRequest, window, cx| {
                 this.toggle_pull_request(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &OpenPullRequests, window, cx| {
+                this.toggle_listing(listings::ListingKind::Pulls, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleDocker, _, cx| this.toggle_docker(cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleDevices, window, cx| this.toggle_devices(window, cx)),
@@ -1676,9 +1690,10 @@ impl Render for Workspace {
                         .flex_1()
                         .min_h_0()
                         .children(sidebar)
-                        .map(|this| match &self.archive {
-                            Some(archive) => this.child(self.render_archive_page(archive, cx)),
-                            None => this.children(main.map(|main| {
+                        .map(|this| match (&self.archive, &self.listing) {
+                            (Some(archive), _) => this.child(self.render_archive_page(archive, cx)),
+                            (None, Some(listing)) => this.child(Self::render_listing(listing)),
+                            (None, None) => this.children(main.map(|main| {
                                 div().flex_1().min_w_0().min_h_0().h_full().child(main)
                             })),
                         })

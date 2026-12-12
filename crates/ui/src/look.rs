@@ -272,8 +272,16 @@ pub fn empty_state(
 /// each name in ‘ ’ as an on-screen option or button, in `foreground` at
 /// medium weight without the quotes.
 pub fn with_code(text: &str, cx: &App) -> StyledText {
+    with_code_after("", text, cx)
+}
+
+/// [`with_code`] after `lead`, which is drawn as written: a name such as a
+/// project's title, whose backticks and quotes are its own, before a
+/// message that marks its parts, such as a server's reason naming a
+/// command.
+pub fn with_code_after(lead: &str, text: &str, cx: &App) -> StyledText {
     let theme = cx.theme();
-    let (plain, marks) = help_marks(text);
+    let (plain, marks) = help_marks_after(lead, text);
     let code = HighlightStyle {
         color: Some(theme.foreground),
         background_color: Some(theme.muted),
@@ -307,6 +315,18 @@ enum Mark {
     Code,
     /// An on-screen option or button, written in ‘ ’.
     Option,
+}
+
+/// `lead` as written, then [`help_marks`] of `text`, with each marked part
+/// where it lies after `lead`.
+fn help_marks_after(lead: &str, text: &str) -> (String, Vec<(Range<usize>, Mark)>) {
+    let (rest, marks) = help_marks(text);
+    let shift = lead.len();
+    let marks = marks
+        .into_iter()
+        .map(|(range, mark)| (range.start + shift..range.end + shift, mark))
+        .collect();
+    (format!("{lead}{rest}"), marks)
 }
 
 /// `text` without the backticks and quotes that mark its parts, and where
@@ -575,7 +595,7 @@ mod tests {
         point, px,
     };
 
-    use super::{Mark, help_marks, stop_button};
+    use super::{Mark, help_marks, help_marks_after, stop_button};
 
     #[gpui_kit::test]
     fn stop_button_takes_no_second_click_while_stopping(cx: &mut TestAppContext) {
@@ -617,6 +637,27 @@ mod tests {
             .map(|(range, mark)| (plain[range].to_owned(), mark))
             .collect();
         (plain, parts)
+    }
+
+    #[test]
+    fn a_lead_stays_as_written_before_a_message_that_marks_code() {
+        let (plain, marks) = help_marks_after(
+            "tern, `demo`: ",
+            "GitHub CLI is not signed in. Run `gh auth login`, then check again.",
+        );
+        assert_eq!(
+            plain,
+            "tern, `demo`: GitHub CLI is not signed in. Run gh auth login, then check again."
+        );
+        let [(code, Mark::Code)] = marks.as_slice() else {
+            panic!("one code part, got {marks:?}");
+        };
+        assert_eq!(&plain[code.clone()], "gh auth login");
+        assert_eq!(
+            &plain[..code.start],
+            "tern, `demo`: GitHub CLI is not signed in. Run "
+        );
+        assert_eq!(&plain[code.end..], ", then check again.");
     }
 
     #[test]

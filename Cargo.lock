@@ -8137,6 +8137,7 @@ dependencies = [
  "tern-git",
  "tern-git-view",
  "tern-l10n",
+ "tern-listings-view",
  "tern-notifications",
  "tern-notifications-view",
  "tern-preview",
@@ -8426,6 +8427,20 @@ dependencies = [
  "serde_json",
  "tern-core",
  "tern-protocol",
+]
+
+[[package]]
+name = "tern-listings-view"
+version = "0.0.0"
+dependencies = [
+ "gpui-kit",
+ "jiff",
+ "tern-backend",
+ "tern-core",
+ "tern-l10n",
+ "tern-listings",
+ "tern-protocol",
+ "tern-ui",
 ]
 
 [[package]]

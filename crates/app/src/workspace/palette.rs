@@ -11,8 +11,8 @@ use crate::prefs::{Appearance, Language};
 use crate::{
     AppearanceDark, AppearanceLight, AppearanceSystem, LanguageEnglish, LanguageKorean,
     LanguageSystem, NewScheduledTask, OpenFilesInBrowser, OpenFilesInFinder, OpenFilesInTern,
-    OpenFilesWithDefaultApp, OpenScheduledTasks, OpenSettings, Quit, ToggleNotifications,
-    ToggleThreadPanel,
+    OpenFilesWithDefaultApp, OpenPullRequests, OpenScheduledTasks, OpenSettings, Quit,
+    ToggleNotifications, ToggleThreadPanel,
 };
 
 /// The commands that do something for what is on screen, in the menu bar's
@@ -45,6 +45,11 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
             search_text(cx).menu_go_to_file,
             t.menu_go,
             Box::new(ToggleFilePicker),
+        ),
+        command(
+            tern_listings_view::text::t(cx).open_pull_requests,
+            t.menu_go,
+            Box::new(OpenPullRequests),
         ),
         command(
             sidebar_text(cx).undo_thread_action,

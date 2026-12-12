@@ -39,6 +39,8 @@
 <path d="M809.0,360 C809.0,330 659.0,330 659.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"><title>tern-git → tern-conversation</title></path>
 <path d="M809.0,214 C809.0,354.0 534.0,354.0 534.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-git-view → tern-backend</title></path>
 <path d="M809.0,214 L809.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-git-view → tern-git</title></path>
+<path d="M2309.0,214 C2309.0,354.0 534.0,354.0 534.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-listings-view → tern-backend</title></path>
+<path d="M2309.0,214 L2309.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-listings-view → tern-listings</title></path>
 <path d="M1559.0,214 L1559.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-notifications-view → tern-notifications</title></path>
 <path d="M1409.0,394 C1409.0,444.0 534.0,444.0 534.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-preview → tern-backend</title></path>
 <path d="M1409.0,214 C1409.0,354.0 534.0,354.0 534.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-preview-view → tern-backend</title></path>
@@ -160,6 +162,8 @@
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1334.0" y="649.0">tern-l10n</tspan></text>
 <rect x="2243.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2309.0" y="381.0">tern-listings</tspan></text>
+<rect x="2243.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2309.0" y="201.0">tern-listings-view</tspan></text>
 <rect x="1493.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1559.0" y="381.0">tern-notifications</tspan></text>
 <rect x="1493.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
