@@ -1,8 +1,9 @@
 //! The Usage page on made-up usage, without a server:
 //! `cargo run -p tern-usage-view --example usage`. Set `TERN_FAKE_USAGE` to
 //! `empty`, `failed`, `unsupported`, `loading` or `access` for the page's
-//! other states, and `TERN_FAKE_USAGE_DELAY_MS` to watch a reread. Closing
-//! the page and allowing access print what they would do.
+//! other states, and `TERN_FAKE_USAGE_DELAY_MS` to watch a reread. C, T and
+//! L switch between the cost, the tokens and the limits, which only the app
+//! draws. Closing the page and allowing access print what they would do.
 
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Theme};
 use gpui_kit::*;
@@ -21,15 +22,29 @@ fn main() {
                 backend: |_| None,
                 // The app draws each provider's logo; the example a glyph.
                 mark: |_, size, _| Icon::new(IconName::Bot).size(px(size)).into_any_element(),
+                // The app draws the agents' limits from its servers; the
+                // example has none.
+                limits: |_, cx| {
+                    div()
+                        .py_12()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("The app shows each agent's usage limits here.")
+                        .into_any_element()
+                },
+                refresh_limits: |_| println!("refresh the limits"),
+                limits_refreshing: |_| false,
                 allow_access: |request, _, _| println!("allow {}'s usage", request.instance_id),
                 close: |_, _| println!("close the page"),
                 fake: true,
             });
-            cx.bind_keys([KeyBinding::new(
-                "escape",
-                tern_usage_view::ClosePage,
-                Some(tern_usage_view::CONTEXT),
-            )]);
+            let context = Some(tern_usage_view::CONTEXT);
+            cx.bind_keys([
+                KeyBinding::new("escape", tern_usage_view::ClosePage, context),
+                KeyBinding::new("c", tern_usage_view::ShowCost, context),
+                KeyBinding::new("t", tern_usage_view::ShowTokens, context),
+                KeyBinding::new("l", tern_usage_view::ShowLimits, context),
+            ]);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,

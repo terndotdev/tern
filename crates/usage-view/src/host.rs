@@ -1,6 +1,8 @@
 //! What the page reads from the app and asks of it: the active server, a
-//! provider's mark, allowing a provider's usage and closing the page. The
-//! app puts its functions in [`Host`].
+//! provider's mark, the agents' usage limits, allowing a provider's usage
+//! and closing the page. The app puts its functions in [`Host`].
+
+use std::collections::BTreeSet;
 
 use gpui_kit::{AnyElement, App, Global, Window, div, prelude::*};
 use tern_backend::Backend;
@@ -13,6 +15,13 @@ pub struct Host {
     pub backend: fn(&App) -> Option<Backend>,
     /// A provider driver's mark at a size, as the providers' views draw it.
     pub mark: fn(Option<&str>, f32, &App) -> AnyElement,
+    /// The agents' usage limits, as Settings used to show them, leaving out
+    /// the providers hidden (by the names the usage answer gives them).
+    pub limits: fn(&BTreeSet<String>, &App) -> AnyElement,
+    /// Asks the active server for the limits again.
+    pub refresh_limits: fn(&mut App),
+    /// Whether a refresh of the limits is out.
+    pub limits_refreshing: fn(&App) -> bool,
     /// Asks the user to let the server read a provider's usage files.
     pub allow_access: fn(UsageAccessRequest, &mut Window, &mut App),
     /// Closes the page, back to the view it covered.
@@ -37,6 +46,23 @@ pub(crate) fn mark(driver: &str, size: f32, cx: &App) -> AnyElement {
         Some(host) => (host.mark)(Some(driver).filter(|d| !d.is_empty()), size, cx),
         None => div().into_any_element(),
     }
+}
+
+pub(crate) fn limits(hidden: &BTreeSet<String>, cx: &App) -> AnyElement {
+    match host(cx) {
+        Some(host) => (host.limits)(hidden, cx),
+        None => div().into_any_element(),
+    }
+}
+
+pub(crate) fn refresh_limits(cx: &mut App) {
+    if let Some(host) = host(cx) {
+        (host.refresh_limits)(cx);
+    }
+}
+
+pub(crate) fn limits_refreshing(cx: &App) -> bool {
+    host(cx).is_some_and(|host| (host.limits_refreshing)(cx))
 }
 
 pub(crate) fn allow_access(request: UsageAccessRequest, window: &mut Window, cx: &mut App) {

@@ -3,6 +3,7 @@
 //! stacked), on a scale of round ticks, drawn as monotone curves so a line
 //! never overshoots a day's value.
 
+use crate::metric::Figure;
 use crate::summary::Overview;
 
 /// The gridlines the scale aims for over its peak.
@@ -48,16 +49,15 @@ pub fn scale(peak: f64) -> Scale {
     Scale { max, ticks }
 }
 
-/// The scale of `overview`'s chart: the largest single provider's day, since
-/// the series are not stacked.
-pub fn overview_scale(overview: &Overview) -> Scale {
+/// The scale of `overview`'s chart in `figure`: the largest single
+/// provider's day, since the series are not stacked.
+pub fn overview_scale(overview: &Overview, figure: Figure) -> Scale {
     let peak = overview
         .periods
         .iter()
-        .flat_map(|row| row.by_provider.iter().copied())
-        .max()
-        .unwrap_or(0);
-    scale(peak as f64)
+        .flat_map(|row| row.values(figure))
+        .fold(0.0, f64::max);
+    scale(peak)
 }
 
 /// A cubic Bézier piece of a curve, in the chart's own units.
@@ -147,6 +147,10 @@ mod tests {
         assert_eq!(small.max, 8.0);
         assert_eq!(small.ticks, [0.0, 2.0, 4.0, 6.0, 8.0]);
         assert_eq!(scale(1250.0).max, 1500.0);
+        // Dollars under one step by cents.
+        let cents = scale(0.37);
+        assert!((cents.max - 0.4).abs() < 1e-9);
+        assert_eq!(cents.ticks.len(), 5);
     }
 
     #[test]

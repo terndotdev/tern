@@ -31,8 +31,6 @@ pub struct Text {
 pub struct UsageComparison {
     pub title: &'static str,
     pub help: &'static str,
-    /// Words Settings' search also finds the comparison by.
-    pub keywords: &'static str,
     pub empty: &'static str,
     pub cached: &'static str,
     pub checked: fn(&str) -> String,
@@ -413,7 +411,6 @@ static EN: Text = Text {
     comparison: &UsageComparison {
         title: "Account usage",
         help: "Compare the latest reported limits for saved Claude accounts and agent instances.",
-        keywords: "Compare Account Usage",
         empty: "Account and instance usage will appear here when available.",
         cached: "Last known",
         checked: |at| format!("Checked {at}"),
@@ -633,7 +630,6 @@ static KO: Text = Text {
     comparison: &UsageComparison {
         title: "계정별 사용량",
         help: "저장한 Claude 계정과 에이전트 인스턴스의 최근 사용량을 비교해요.",
-        keywords: "계정별 사용량 비교",
         empty: "사용량을 확인하면 여기에 표시해요.",
         cached: "마지막 기록",
         checked: |at| format!("{at} 확인"),

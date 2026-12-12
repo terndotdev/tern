@@ -1,7 +1,7 @@
 //! The daily (or hourly) chart, as upstream's `UsageProviderChart`: a scale
 //! of round ticks on the left, gridlines, each provider's area at 12% and
 //! its 2px line, the first, middle and last day under it, and under the
-//! pointer a line with the day's tokens by provider.
+//! pointer a line with the day's cost or tokens by provider.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -10,6 +10,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_usage::chart::{self, Scale};
 use tern_usage::format;
+use tern_usage::metric::Figure;
 use tern_usage::summary::Overview;
 
 /// The plot's height, as upstream's `h-56`.
@@ -31,15 +32,16 @@ pub(crate) struct Hover {
 /// What the chart calls as the pointer moves over the plot or leaves it.
 pub(crate) type OnHover = Rc<dyn Fn(Option<Hover>, &mut Window, &mut App)>;
 
-/// One provider's series: its color and each day's tokens.
+/// One provider's series: its color and each day's figure.
 pub(crate) struct Series {
     pub color: Hsla,
-    pub values: Vec<u64>,
+    pub values: Vec<f64>,
 }
 
 /// What the chart draws, built by the page from its overview.
 pub(crate) struct Chart<'a> {
     pub overview: &'a Overview,
+    pub figure: Figure,
     /// One for each of the overview's providers, in its order.
     pub series: Vec<Series>,
     /// Each day's or hour's label.
@@ -59,9 +61,17 @@ fn y_of(value: f64, max: f64, height: f32) -> f32 {
     height - (value / max) as f32 * (height - PLOT_TOP)
 }
 
+/// `value` as the chart's figure writes it.
+fn written(value: f64, figure: Figure) -> String {
+    match figure {
+        Figure::Cost => format::usd(value),
+        Figure::Tokens => format::tokens(value.max(0.0).round() as u64),
+    }
+}
+
 pub(crate) fn render(chart: Chart<'_>, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let scale = chart::overview_scale(chart.overview);
+    let scale = chart::overview_scale(chart.overview, chart.figure);
     let count = chart.labels.len();
     let muted = theme.muted_foreground;
     let label = |text: String| {
@@ -79,11 +89,7 @@ pub(crate) fn render(chart: Chart<'_>, cx: &App) -> AnyElement {
         .h(px(PLOT_HEIGHT))
         .children(scale.ticks.iter().map(|&tick| {
             let y = y_of(tick, scale.max, PLOT_HEIGHT);
-            let text = if tick == 0.0 {
-                "0".to_owned()
-            } else {
-                format::tokens(tick as u64)
-            };
+            let text = written(tick, chart.figure);
             div()
                 .absolute()
                 .right_0()
@@ -122,14 +128,14 @@ fn plot(chart: Chart<'_>, scale: Scale, cx: &App) -> AnyElement {
     let grid = theme.border;
     let hover_line = theme.muted_foreground;
     let count = chart.labels.len();
-    let series: Vec<(Hsla, Vec<u64>, u64)> = {
-        let mut series: Vec<(Hsla, Vec<u64>, u64)> = chart
+    let series: Vec<(Hsla, Vec<f64>, f64)> = {
+        let mut series: Vec<(Hsla, Vec<f64>, f64)> = chart
             .series
             .iter()
             .map(|s| (s.color, s.values.clone(), s.values.iter().sum()))
             .collect();
         // The largest first, so the smaller ones are drawn over it.
-        series.sort_by_key(|s| std::cmp::Reverse(s.2));
+        series.sort_by(|a, b| b.2.total_cmp(&a.2));
         series
     };
     let hover_index = chart.hover.map(|hover| hover.index);
@@ -166,7 +172,7 @@ fn plot(chart: Chart<'_>, scale: Scale, cx: &App) -> AnyElement {
                 let points: Vec<(f32, f32)> = values
                     .iter()
                     .enumerate()
-                    .map(|(index, value)| (index as f32 * step, y_of(*value as f64, max, height)))
+                    .map(|(index, value)| (index as f32 * step, y_of(*value, max, height)))
                     .collect();
                 let segments = chart::curve(&points);
                 let Some(first) = segments.first() else {
@@ -245,7 +251,7 @@ fn plot(chart: Chart<'_>, scale: Scale, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The day's tokens by provider and their total, beside the pointer and
+/// The day's figures by provider and their total, beside the pointer and
 /// flipped to stay inside the plot.
 fn tooltip(chart: &Chart<'_>, hover: Hover, cx: &App) -> Option<AnyElement> {
     let theme = cx.theme();
@@ -266,10 +272,11 @@ fn tooltip(chart: &Chart<'_>, hover: Hover, cx: &App) -> Option<AnyElement> {
     } else {
         y - gap - height
     };
-    let figure = |value: u64| {
+    let shown = chart.figure;
+    let figure = |value: f64| {
         div()
             .text_color(theme.foreground)
-            .child(format::tokens(value))
+            .child(written(value, shown))
     };
     Some(
         v_flex()
@@ -292,7 +299,7 @@ fn tooltip(chart: &Chart<'_>, hover: Hover, cx: &App) -> Option<AnyElement> {
                     .text_color(theme.muted_foreground)
                     .child(chart.labels.get(hover.index).cloned().unwrap_or_default()),
             )
-            .children(chart.overview.providers.iter().zip(&row.by_provider).map(
+            .children(chart.overview.providers.iter().zip(row.values(shown)).map(
                 |(provider, value)| {
                     let shown = tern_usage::providers::presentation(&provider.provider);
                     h_flex()
@@ -305,7 +312,7 @@ fn tooltip(chart: &Chart<'_>, hover: Hover, cx: &App) -> Option<AnyElement> {
                                 .child(crate::host::mark(shown.driver, 12., cx))
                                 .child(tern_usage::providers::label(&provider.provider).to_owned()),
                         )
-                        .child(figure(*value))
+                        .child(figure(value))
                 },
             ))
             .child(
@@ -320,7 +327,7 @@ fn tooltip(chart: &Chart<'_>, hover: Hover, cx: &App) -> Option<AnyElement> {
                             .text_color(theme.muted_foreground)
                             .child(chart.total_label),
                     )
-                    .child(figure(row.total)),
+                    .child(figure(row.total_in(shown))),
             )
             .into_any_element(),
     )

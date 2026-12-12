@@ -1,13 +1,14 @@
-//! The Usage page, as upstream's `UsagePage` without its cost: over the whole
-//! window, a header with the provider and period pickers, then the token
-//! total and each provider's share beside the daily chart, the totals, the
-//! tokens by type and the model and day tables.
+//! The Usage page, as upstream's `UsagePage`: over the whole window, a header
+//! with the provider and period pickers and the cost or tokens switch, then
+//! the total and each provider's share beside the daily chart, the totals,
+//! the cost or tokens by type and the model and day tables.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -16,6 +17,7 @@ use jiff::tz::TimeZone;
 use tern_protocol::usage::{CONTRACT_VERSION, GET_SUMMARY, UsageSummary, UsageSummaryInput};
 use tern_ui::look;
 use tern_usage::format;
+use tern_usage::metric::{Figure, Metric};
 use tern_usage::period::{self, Period};
 use tern_usage::providers::{self, Picker, Tint};
 use tern_usage::read::{Answer, Body, Problem, Reads};
@@ -23,7 +25,10 @@ use tern_usage::summary::{self, Note, Overview};
 
 use crate::chart::{self, Hover};
 use crate::text::t;
-use crate::{ClosePage, ShowMonth, ShowPastDay, ShowQuarter, ShowWeek, host};
+use crate::{
+    ClosePage, ShowCost, ShowLimits, ShowMonth, ShowPastDay, ShowQuarter, ShowTokens, ShowWeek,
+    host,
+};
 
 /// The widest the content runs, as upstream's `WorkspacePageContainer`'s
 /// `wide` (`max-w-5xl`).
@@ -36,11 +41,13 @@ const PANEL_HEIGHT: f32 = 960.;
 /// The figures' opacity while the answer shown is for another period.
 const FADED: f32 = 0.4;
 
-/// The choices the page reopens with while the app runs. The first open
-/// uses [`Period::default()`].
+/// The choices the page reopens with while the app runs: the period, the
+/// metric and the providers. The first open uses [`Period::default()`] and
+/// [`Metric::default()`].
 #[derive(Clone, Default)]
 struct Remembered {
     period: Period,
+    metric: Metric,
     picker: Picker,
 }
 
@@ -57,6 +64,7 @@ enum Breakdown {
 pub struct UsagePage {
     focus: FocusHandle,
     period: Period,
+    metric: Metric,
     picker: Picker,
     zone: TimeZone,
     zone_name: String,
@@ -69,6 +77,9 @@ pub struct UsagePage {
     hover: Option<Hover>,
     plot: Rc<Cell<Option<Bounds<Pixels>>>>,
     _read: Option<Task<()>>,
+    /// Draws the limits again every 30 seconds while they show, so how
+    /// long until each resets stays current.
+    _limits_clock: Option<Task<()>>,
 }
 
 impl UsagePage {
@@ -79,6 +90,7 @@ impl UsagePage {
         let mut page = Self {
             focus: cx.focus_handle(),
             period: remembered.period,
+            metric: remembered.metric,
             picker: remembered.picker,
             zone,
             zone_name,
@@ -89,10 +101,14 @@ impl UsagePage {
             hover: None,
             plot: Rc::default(),
             _read: None,
+            _limits_clock: None,
         };
         // The page shows loading from its first frame.
         page.reads.start();
         page.read_soon(cx);
+        if page.metric == Metric::Limits {
+            page.show_limits(cx);
+        }
         page
     }
 
@@ -129,8 +145,44 @@ impl UsagePage {
     fn remember(&self, cx: &mut Context<Self>) {
         cx.set_global(Remembered {
             period: self.period,
+            metric: self.metric,
             picker: self.picker.clone(),
         });
+    }
+
+    /// Shows `metric`. The answer carries both the cost and the tokens, so
+    /// switching between them reads nothing again.
+    fn set_metric(&mut self, metric: Metric, cx: &mut Context<Self>) {
+        if metric == self.metric {
+            return;
+        }
+        self.metric = metric;
+        self.hover = None;
+        self.remember(cx);
+        if metric == Metric::Limits {
+            self.show_limits(cx);
+        } else {
+            self._limits_clock = None;
+        }
+        cx.notify();
+    }
+
+    /// Asks the server for the limits again, as upstream does when the
+    /// limits show, and keeps their times current while they do. On the
+    /// app's next turn, as the page opens while the app updates the
+    /// workspace, which the refresh updates.
+    fn show_limits(&mut self, cx: &mut Context<Self>) {
+        cx.defer(host::refresh_limits);
+        self._limits_clock = Some(cx.spawn(async |page, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+                if page.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     fn set_period(&mut self, period: Period, cx: &mut Context<Self>) {
@@ -258,6 +310,13 @@ impl UsagePage {
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let text = t(cx);
+        let metrics = segmented(
+            "usage-metric",
+            Metric::ALL.map(|metric| (metric, (text.metric_label)(metric))),
+            self.metric,
+            |page, metric, cx| page.set_metric(metric, cx),
+            cx,
+        );
         let theme = cx.theme();
         let listed = self.listed();
         let page = cx.weak_entity();
@@ -334,10 +393,24 @@ impl UsagePage {
                     })
                 }
             });
+        // The limits are always current, so they have no period or window.
+        let has_period = self.metric.has_period();
         let range = self
             .reads
             .shown()
+            .filter(|_| has_period)
             .map(|answer| format::window(&answer.input, &self.zone, tern_ui::text::locale(cx)));
+        let refresh = if has_period {
+            Button::new("usage-refresh")
+                .loading(self.reads.pending())
+                .tooltip(text.refresh_usage)
+                .on_click(cx.listener(|page, _, _, cx| page.read(cx)))
+        } else {
+            Button::new("usage-refresh-limits")
+                .loading(host::limits_refreshing(cx))
+                .tooltip(text.refresh_limits)
+                .on_click(|_, _, cx| host::refresh_limits(cx))
+        };
         h_flex()
             .flex_none()
             .min_h(px(48.))
@@ -375,17 +448,14 @@ impl UsagePage {
                             .child(range)
                     })),
             )
-            .child(periods)
+            // The period sits before the metric, so hiding it for the
+            // limits never moves the switch.
+            .when(has_period, |this| this.child(periods))
+            .child(div().flex_none().ml_1().child(metrics))
             .child(
                 // The button stays while it turns, so nothing moves when a
                 // read starts or ends.
-                Button::new("usage-refresh")
-                    .ghost()
-                    .small()
-                    .icon(IconName::RotateCw)
-                    .loading(self.reads.pending())
-                    .tooltip(text.refresh_usage)
-                    .on_click(cx.listener(|page, _, _, cx| page.read(cx))),
+                refresh.ghost().small().icon(IconName::RotateCw),
             )
             .child(
                 look::icon_button("usage-close", IconName::Close, text.close)
@@ -395,6 +465,9 @@ impl UsagePage {
     }
 
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.metric == Metric::Limits {
+            return host::limits(self.picker.hidden(), cx);
+        }
         let text = t(cx);
         let has_tokens = self.overview.as_ref().is_some_and(|o| !o.is_empty());
         match self.reads.body(has_tokens) {
@@ -456,16 +529,39 @@ impl UsagePage {
         let text = t(cx);
         let locale = tern_ui::text::locale(cx);
         let theme = cx.theme().clone();
+        let Some(figure) = self.metric.figure() else {
+            return div().into_any_element();
+        };
         let faded = self.reads.showing_other(&self.asked);
-        let figure = |element: Div| element.when(faded, |this| this.opacity(FADED));
+        let fade = |element: Div| element.when(faded, |this| this.opacity(FADED));
         let shown_input = self
             .reads
             .shown()
             .map(|answer| answer.input.clone())
             .unwrap_or_else(|| self.asked.clone());
         let hourly = period::is_hourly(&shown_input);
+        let muted = |line: String| {
+            div()
+                .flex_none()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(line)
+        };
 
-        // The total and the providers.
+        // The total, what it counts and, for the cost, what it leaves out.
+        let unpriced = (figure == Figure::Cost && overview.costs.unpriced_share > 0.0).then(|| {
+            let note: SharedString =
+                (text.unpriced_note)(&format::percent(overview.costs.unpriced_share)).into();
+            div()
+                .id("usage-unpriced")
+                .flex_none()
+                .child(
+                    Icon::new(IconName::Info)
+                        .size_3()
+                        .text_color(theme.muted_foreground),
+                )
+                .tooltip(move |window, cx| Tooltip::new(note.clone()).build(window, cx))
+        });
         let side = v_flex()
             .w(px(SIDE_WIDTH))
             .flex_none()
@@ -473,23 +569,40 @@ impl UsagePage {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(figure(
+                    .child(fade(
                         div()
                             .text_size(px(36.))
                             .line_height(px(40.))
                             .font_semibold()
                             .text_color(theme.foreground)
-                            .child(format::tokens(overview.total)),
+                            .child(written(overview.total_in(figure), figure)),
                     ))
-                    .child(figure(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child((text.sessions)(&format::count(overview.sessions))),
-                    )),
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(fade(muted((text.sessions)(&format::count(
+                                overview.sessions,
+                            )))))
+                            .when(figure == Figure::Cost, |this| {
+                                this.child(muted(text.api_estimate.to_owned()))
+                            })
+                            .children(unpriced),
+                    ),
             )
-            .children(overview.providers.iter().map(|row| {
+            .children(overview.ranked_providers(figure).into_iter().map(|row| {
                 let shown = providers::presentation(&row.provider);
+                // Its share in the figure shown, then the other one.
+                let (share, other) = match figure {
+                    Figure::Cost => (
+                        (text.share_of_cost)(&format::percent(row.cost_share)),
+                        (text.token_count)(&format::tokens(row.tokens)),
+                    ),
+                    Figure::Tokens => (
+                        (text.share_of_tokens)(&format::percent(row.token_share)),
+                        format::usd(row.cost),
+                    ),
+                };
                 v_flex()
                     .gap_1()
                     .child(
@@ -517,7 +630,7 @@ impl UsagePage {
                                             .truncate()
                                             .child(providers::label(&row.provider).to_owned()),
                                     )
-                                    .child(figure(
+                                    .child(fade(
                                         div()
                                             .flex_none()
                                             .text_size(px(11.))
@@ -525,20 +638,17 @@ impl UsagePage {
                                             .child((text.sessions)(&format::count(row.sessions))),
                                     )),
                             )
-                            .child(figure(
+                            .child(fade(
                                 div()
                                     .flex_none()
                                     .text_sm()
                                     .font_medium()
                                     .text_color(theme.foreground)
-                                    .child(format::tokens(row.tokens)),
+                                    .child(written(row.value(figure), figure)),
                             )),
                     )
-                    .child(figure(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child((text.share_of_tokens)(&format::percent(row.share))),
+                    .child(fade(
+                        h_flex().gap_2().child(muted(share)).child(muted(other)),
                     ))
             }));
 
@@ -552,7 +662,13 @@ impl UsagePage {
                 values: overview
                     .periods
                     .iter()
-                    .map(|period| period.by_provider.get(index).copied().unwrap_or(0))
+                    .map(|period| {
+                        period
+                            .values(figure)
+                            .get(index)
+                            .copied()
+                            .unwrap_or_default()
+                    })
                     .collect(),
             })
             .collect();
@@ -565,6 +681,7 @@ impl UsagePage {
         let chart = chart::render(
             chart::Chart {
                 overview,
+                figure,
                 series,
                 labels,
                 faded,
@@ -582,76 +699,138 @@ impl UsagePage {
             },
             cx,
         );
+        let chart_heading = match (figure, hourly) {
+            (Figure::Cost, false) => text.daily_cost,
+            (Figure::Cost, true) => text.hourly_cost,
+            (Figure::Tokens, false) => text.daily_tokens,
+            (Figure::Tokens, true) => text.hourly_tokens,
+        };
         let chart = v_flex()
             .flex_1()
             .min_w_0()
             .gap_3()
-            .child(heading(
-                if hourly {
-                    text.hourly_tokens
-                } else {
-                    text.daily_tokens
-                },
-                &theme,
-            ))
+            .child(heading(chart_heading, &theme))
             .child(chart);
 
-        // The totals. Cache savings join them with the cost (PR 3).
+        // The totals, in both metrics.
         let totals = v_flex().gap_2().child(heading(text.totals, &theme)).child(
-            h_flex()
-                .py_1()
-                .gap_6()
-                .children(
-                    [
-                        (text.processed_tokens, overview.total),
-                        (text.cached_input, overview.tokens.cached_input_tokens),
-                        (text.uncached_input, overview.tokens.uncached_input_tokens),
-                        (text.output, overview.tokens.output_tokens),
-                    ]
-                    .map(|(label, value)| {
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(label),
-                            )
-                            .child(figure(
-                                div()
-                                    .text_base()
-                                    .font_medium()
-                                    .text_color(theme.foreground)
-                                    .child(format::tokens(value)),
-                            ))
-                    }),
-                )
-                // The fifth column upstream gives cache savings.
-                .child(div().flex_1()),
+            h_flex().py_1().gap_6().children(
+                [
+                    (text.processed_tokens, format::tokens(overview.total)),
+                    (
+                        text.cached_input,
+                        format::tokens(overview.tokens.cached_input_tokens),
+                    ),
+                    (
+                        text.uncached_input,
+                        format::tokens(overview.tokens.uncached_input_tokens),
+                    ),
+                    (text.output, format::tokens(overview.tokens.output_tokens)),
+                    (
+                        text.cache_savings,
+                        format::usd(overview.costs.cache_savings),
+                    ),
+                ]
+                .map(|(label, value)| {
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(label),
+                        )
+                        .child(fade(
+                            div()
+                                .text_base()
+                                .font_medium()
+                                .text_color(theme.foreground)
+                                .child(value),
+                        ))
+                }),
+            ),
         );
 
-        let tokens = &overview.tokens;
-        let by_type = share_bar(
-            text.tokens_by_type,
-            vec![
-                (text.input, tokens.uncached_input_tokens, ink(&theme, 0.60)),
-                (
-                    text.cache_read,
-                    tokens.cached_input_tokens,
-                    ink(&theme, 0.30),
-                ),
-                (
-                    text.cache_write,
-                    tokens.cache_creation_tokens,
-                    ink(&theme, 0.72),
-                ),
-                (text.output, tokens.output_tokens, ink(&theme, 1.0)),
-            ],
-            faded,
-            &theme,
-        );
+        // The tokens by type, or the cost by type and by speed.
+        let usd = move |value: f64| format::usd(value);
+        let tokens_written = |value: f64| format::tokens(value.max(0.0).round() as u64);
+        let (left, right) = match figure {
+            Figure::Tokens => {
+                let tokens = &overview.tokens;
+                let left = share_bar(
+                    text.tokens_by_type,
+                    vec![
+                        (
+                            text.input,
+                            tokens.uncached_input_tokens as f64,
+                            ink(&theme, 0.60),
+                        ),
+                        (
+                            text.cache_read,
+                            tokens.cached_input_tokens as f64,
+                            ink(&theme, 0.30),
+                        ),
+                        (
+                            text.cache_write,
+                            tokens.cache_creation_tokens as f64,
+                            ink(&theme, 0.72),
+                        ),
+                        (text.output, tokens.output_tokens as f64, ink(&theme, 1.0)),
+                    ],
+                    &tokens_written,
+                    None,
+                    faded,
+                    &theme,
+                );
+                (left, None)
+            }
+            Figure::Cost => {
+                let cost = overview.costs.by_type;
+                let left = share_bar(
+                    text.cost_by_type,
+                    vec![
+                        (text.input, cost.input, ink(&theme, 0.60)),
+                        (text.cache_read, cost.cache_read, ink(&theme, 0.30)),
+                        (text.cache_write, cost.cache_write, ink(&theme, 0.72)),
+                        (text.output, cost.output, ink(&theme, 1.0)),
+                        (text.other, cost.other, ink(&theme, 0.44)),
+                    ],
+                    &usd,
+                    None,
+                    faded,
+                    &theme,
+                );
+                let speed = overview.costs.by_speed;
+                let right = speed.any_faster().then(|| {
+                    let premium = h_flex()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(text.premium)
+                        .child(
+                            div()
+                                .text_color(theme.foreground)
+                                .child(format::usd(speed.premium)),
+                        )
+                        .into_any_element();
+                    share_bar(
+                        text.cost_by_speed,
+                        vec![
+                            (text.standard, speed.standard, ink(&theme, 0.34)),
+                            (text.fast, speed.fast, ink(&theme, 0.66)),
+                            (text.ultrafast, speed.ultrafast, ink(&theme, 1.0)),
+                        ],
+                        &usd,
+                        Some(premium),
+                        faded,
+                        &theme,
+                    )
+                });
+                (left, right)
+            }
+        };
 
         v_flex()
             .gap_6()
@@ -659,10 +838,10 @@ impl UsagePage {
             .child(totals)
             .child(
                 h_flex()
+                    .items_start()
                     .gap_12()
-                    .child(div().flex_1().min_w_0().child(by_type))
-                    // The other half is upstream's cost by speed (PR 3).
-                    .child(div().flex_1()),
+                    .child(div().flex_1().min_w_0().children(left))
+                    .child(div().flex_1().min_w_0().children(right.flatten())),
             )
             .child(self.render_breakdown(hourly, faded, cx))
             .into_any_element()
@@ -675,13 +854,21 @@ impl UsagePage {
         let text = t(cx);
         let theme = cx.theme().clone();
         let locale = tern_ui::text::locale(cx);
+        let figure = self.metric.figure().unwrap_or(Figure::Tokens);
         let time_label = if hourly { text.hour } else { text.day };
         let toggle = segmented(
+            "usage-breakdown",
             [
                 (Breakdown::Model, text.model),
                 (Breakdown::Time, time_label),
             ],
             self.breakdown,
+            |page, breakdown, cx| {
+                if page.breakdown != breakdown {
+                    page.breakdown = breakdown;
+                    cx.notify();
+                }
+            },
             cx,
         );
         let head = |label: &'static str, right: bool| {
@@ -705,7 +892,7 @@ impl UsagePage {
         };
         let table = match self.breakdown {
             Breakdown::Model => {
-                let peak = overview.model_peak().max(1);
+                let peak = overview.model_peak(figure);
                 v_flex()
                     .text_sm()
                     .child(
@@ -714,76 +901,88 @@ impl UsagePage {
                             .border_color(theme.border)
                             .child(div().w(px(36.)).pl_2().child(head("#", false)))
                             .child(div().flex_1().child(head(text.model, false)))
+                            .child(div().w(px(104.)).child(head(text.cost, true)))
                             .child(div().w(px(96.)).child(head(text.share, true)))
                             .child(div().w(px(96.)).pr_2().child(head(text.tokens, true))),
                     )
-                    .children(overview.models.iter().enumerate().map(|(index, model)| {
-                        let shown = providers::presentation(&model.provider);
-                        let width = (model.tokens as f32 / peak as f32).max(0.0);
-                        h_flex()
-                            .id(SharedString::from(format!(
-                                "usage-model-{}-{}",
-                                model.provider, model.model
-                            )))
-                            .py_2p5()
-                            .items_start()
-                            .border_b_1()
-                            .border_color(theme.border.opacity(0.5))
-                            .hover(|this| this.bg(theme.muted.opacity(0.5)))
-                            .child(
+                    .children(overview.ranked_models(figure).into_iter().enumerate().map(
+                        |(index, model)| {
+                            let shown = providers::presentation(&model.provider);
+                            let value = model.value(figure);
+                            // A model with nothing in the figure has no bar.
+                            let bar = (value > 0.0 && peak > 0.0).then(|| {
                                 div()
-                                    .w(px(36.))
-                                    .pl_2()
-                                    .pt_0p5()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child((index + 1).to_string()),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1p5()
-                                    .child(
-                                        h_flex()
-                                            .gap_2()
-                                            .text_color(theme.foreground)
-                                            .child(host::mark(shown.driver, 14., cx))
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .child(model.model.clone()),
-                                            ),
-                                    )
+                                    .h(px(2.))
+                                    .w_full()
+                                    .max_w(px(192.))
+                                    .when(faded, |this| this.opacity(FADED))
                                     .child(
                                         div()
-                                            .h(px(2.))
-                                            .w_full()
-                                            .max_w(px(192.))
-                                            .when(faded, |this| this.opacity(FADED))
-                                            .child(
-                                                div()
-                                                    .h_full()
-                                                    .min_w(px(8.))
-                                                    .w(relative(width))
-                                                    .rounded_full()
-                                                    .bg(tint(shown.tint, &theme)),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .w(px(96.))
-                                    .child(cell(format::percent(model.share), false)),
-                            )
-                            .child(
-                                div()
-                                    .w(px(96.))
-                                    .pr_2()
-                                    .child(cell(format::tokens(model.tokens), false)),
-                            )
-                    }))
+                                            .h_full()
+                                            .min_w(px(8.))
+                                            .w(relative((value / peak) as f32))
+                                            .rounded_full()
+                                            .bg(tint(shown.tint, &theme)),
+                                    )
+                            });
+                            let cost = if model.cost_unknown() {
+                                cell(text.unpriced.to_owned(), false)
+                            } else {
+                                cell(format::usd(model.cost), true)
+                            };
+                            let share = model.share(figure).map(format::percent);
+                            h_flex()
+                                .id(SharedString::from(format!(
+                                    "usage-model-{}-{}",
+                                    model.provider, model.model
+                                )))
+                                .py_2p5()
+                                .items_start()
+                                .border_b_1()
+                                .border_color(theme.border.opacity(0.5))
+                                .hover(|this| this.bg(theme.muted.opacity(0.5)))
+                                .child(
+                                    div()
+                                        .w(px(36.))
+                                        .pl_2()
+                                        .pt_0p5()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child((index + 1).to_string()),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1p5()
+                                        .child(
+                                            h_flex()
+                                                .gap_2()
+                                                .text_color(theme.foreground)
+                                                .child(host::mark(shown.driver, 14., cx))
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .child(model.model.clone()),
+                                                ),
+                                        )
+                                        .children(bar),
+                                )
+                                .child(div().w(px(104.)).child(cost))
+                                .child(
+                                    div()
+                                        .w(px(96.))
+                                        .child(cell(share.unwrap_or_default(), false)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(96.))
+                                        .pr_2()
+                                        .child(cell(format::tokens(model.tokens), false)),
+                                )
+                        },
+                    ))
             }
             Breakdown::Time => {
                 let column = |label: String, right: bool| {
@@ -797,6 +996,8 @@ impl UsagePage {
                         .when(right, |this| this.text_right())
                         .child(label)
                 };
+                // Each agent's cost, the day's cost and its tokens, as
+                // upstream's day table.
                 v_flex()
                     .text_sm()
                     .child(
@@ -819,7 +1020,8 @@ impl UsagePage {
                                     .child(host::mark(driver, 12., cx))
                                     .child(providers::label(&row.provider).to_owned())
                             }))
-                            .child(column(text.total.to_owned(), true).pr_2()),
+                            .child(column(text.total.to_owned(), true))
+                            .child(column(text.tokens.to_owned(), true).pr_2()),
                     )
                     .children(overview.active_periods().map(|row| {
                         h_flex()
@@ -834,20 +1036,27 @@ impl UsagePage {
                                     .text_color(theme.foreground)
                                     .child(format::slot(row.slot, &self.zone, locale)),
                             )
-                            .children(row.by_provider.iter().map(|value| {
+                            .children(row.cost_by_provider.iter().map(|value| {
                                 div()
                                     .flex_1()
                                     .min_w(px(88.))
                                     .pl_4()
-                                    .child(cell(format::tokens(*value), false))
+                                    .child(cell(format::usd(*value), false))
                             }))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w(px(88.))
                                     .pl_4()
+                                    .child(cell(format::usd(row.cost), true)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(88.))
+                                    .pl_4()
                                     .pr_2()
-                                    .child(cell(format::tokens(row.total), true)),
+                                    .child(cell(format::tokens(row.total), false)),
                             )
                     }))
             }
@@ -868,6 +1077,10 @@ impl UsagePage {
     /// The lines over the overview: why the last read failed, what the
     /// server could not read, and the providers waiting for access.
     fn render_notices(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // They are about the usage read, which the limits do not show.
+        if self.metric == Metric::Limits {
+            return Vec::new();
+        }
         let text = t(cx);
         let theme = cx.theme().clone();
         let mut notices = Vec::new();
@@ -957,6 +1170,13 @@ impl Render for UsagePage {
             .on_action(
                 cx.listener(|page, _: &ShowQuarter, _, cx| page.set_period(Period::Quarter, cx)),
             )
+            .on_action(cx.listener(|page, _: &ShowCost, _, cx| page.set_metric(Metric::Cost, cx)))
+            .on_action(
+                cx.listener(|page, _: &ShowTokens, _, cx| page.set_metric(Metric::Tokens, cx)),
+            )
+            .on_action(
+                cx.listener(|page, _: &ShowLimits, _, cx| page.set_metric(Metric::Limits, cx)),
+            )
             .size_full()
             .min_w_0()
             // The overlay's rounded panel draws the fill; a fill here would
@@ -1043,64 +1263,79 @@ fn ink(theme: &Theme, share: f32) -> Hsla {
 }
 
 /// A share bar, as upstream's `UsageShareBar`: the parts' shares as one 8px
-/// bar, then a legend with each part's figure.
+/// bar, then a legend with each part's figure as `written` writes it, and
+/// `aside` across from the label. With nothing to share it draws nothing.
 fn share_bar(
     label: &'static str,
-    parts: Vec<(&'static str, u64, Hsla)>,
+    parts: Vec<(&'static str, f64, Hsla)>,
+    written: &dyn Fn(f64) -> String,
+    aside: Option<AnyElement>,
     faded: bool,
     theme: &Theme,
-) -> AnyElement {
+) -> Option<AnyElement> {
     let parts: Vec<_> = parts
         .into_iter()
-        .filter(|(_, value, _)| *value > 0)
+        .filter(|(_, value, _)| *value > 0.0)
         .collect();
-    let total: u64 = parts.iter().map(|(_, value, _)| value).sum();
+    let total: f64 = parts.iter().map(|(_, value, _)| value).sum();
+    if total <= 0.0 {
+        return None;
+    }
     let last = parts.len().saturating_sub(1);
-    v_flex()
-        .min_w_0()
-        .gap_2p5()
-        .child(heading(label, theme))
-        .child(
-            h_flex()
-                .h_2()
-                .gap_0p5()
-                .when(faded, |this| this.opacity(FADED))
-                .children(parts.iter().enumerate().map(|(index, (_, value, color))| {
-                    // Each part's share of the bar, as upstream's
-                    // `flex: value 1 0`.
-                    let share = *value as f32 / total.max(1) as f32;
-                    div()
-                        .h_full()
-                        .min_w_1()
-                        .flex_basis(px(0.))
-                        .flex_grow(share)
-                        .flex_shrink(1.)
-                        .rounded(px(2.))
-                        .when(index == 0, |this| this.rounded_l_full())
-                        .when(index == last, |this| this.rounded_r_full())
-                        .bg(*color)
-                })),
-        )
-        .child(
-            h_flex()
-                .flex_wrap()
-                .gap_x_4()
-                .gap_y_1()
-                .text_xs()
-                .children(parts.iter().map(|(label, value, color)| {
-                    h_flex()
-                        .gap_1p5()
-                        .child(div().size_2().rounded(px(2.)).bg(*color))
-                        .child(div().text_color(theme.muted_foreground).child(*label))
-                        .child(
-                            div()
-                                .text_color(theme.foreground)
-                                .when(faded, |this| this.opacity(FADED))
-                                .child(format::tokens(*value)),
-                        )
-                })),
-        )
-        .into_any_element()
+    Some(
+        v_flex()
+            .min_w_0()
+            .gap_2p5()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_baseline()
+                    .gap_3()
+                    .child(heading(label, theme))
+                    .children(aside),
+            )
+            .child(
+                h_flex()
+                    .h_2()
+                    .gap_0p5()
+                    .when(faded, |this| this.opacity(FADED))
+                    .children(parts.iter().enumerate().map(|(index, (_, value, color))| {
+                        // Each part's share of the bar, as upstream's
+                        // `flex: value 1 0`.
+                        let share = (*value / total) as f32;
+                        div()
+                            .h_full()
+                            .min_w_1()
+                            .flex_basis(px(0.))
+                            .flex_grow(share)
+                            .flex_shrink(1.)
+                            .rounded(px(2.))
+                            .when(index == 0, |this| this.rounded_l_full())
+                            .when(index == last, |this| this.rounded_r_full())
+                            .bg(*color)
+                    })),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_x_4()
+                    .gap_y_1()
+                    .text_xs()
+                    .children(parts.iter().map(|(label, value, color)| {
+                        h_flex()
+                            .gap_1p5()
+                            .child(div().size_2().rounded(px(2.)).bg(*color))
+                            .child(div().text_color(theme.muted_foreground).child(*label))
+                            .child(
+                                div()
+                                    .text_color(theme.foreground)
+                                    .when(faded, |this| this.opacity(FADED))
+                                    .child(written(*value)),
+                            )
+                    })),
+            )
+            .into_any_element(),
+    )
 }
 
 /// A note over the overview in `tone`, with an action at its end.
@@ -1147,11 +1382,22 @@ fn state(
         .into_any_element()
 }
 
+/// A figure as `figure` writes it: dollars to the cent, or tokens short.
+fn written(value: f64, figure: Figure) -> String {
+    match figure {
+        Figure::Cost => format::usd(value),
+        Figure::Tokens => format::tokens(value.max(0.0).round() as u64),
+    }
+}
+
 /// A segmented control, as upstream's `ToggleGroup variant="segmented"`:
-/// the options in a tinted track, the chosen one raised.
-fn segmented<const N: usize>(
-    options: [(Breakdown, &'static str); N],
-    current: Breakdown,
+/// the options in a tinted track, the chosen one raised. Picking one calls
+/// `pick` with it.
+fn segmented<T: Copy + PartialEq + std::fmt::Debug + 'static, const N: usize>(
+    id: &'static str,
+    options: [(T, &'static str); N],
+    current: T,
+    pick: fn(&mut UsagePage, T, &mut Context<UsagePage>),
     cx: &mut Context<UsagePage>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -1163,7 +1409,7 @@ fn segmented<const N: usize>(
         .children(options.into_iter().map(|(value, label)| {
             let chosen = value == current;
             div()
-                .id(SharedString::from(format!("usage-breakdown-{value:?}")))
+                .id(SharedString::from(format!("{id}-{value:?}")))
                 .px_2p5()
                 .py_0p5()
                 .rounded(theme.radius)
@@ -1180,12 +1426,7 @@ fn segmented<const N: usize>(
                             .hover(|this| this.text_color(theme.foreground))
                     }
                 })
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    if page.breakdown != value {
-                        page.breakdown = value;
-                        cx.notify();
-                    }
-                }))
+                .on_click(cx.listener(move |page, _, _, cx| pick(page, value, cx)))
                 .child(label)
         }))
         .into_any_element()

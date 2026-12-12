@@ -55,6 +55,16 @@ pub fn count(value: u64) -> String {
     out
 }
 
+/// US dollars to the cent with thousands separators, as upstream's
+/// `formatUsd` writes them in English: "$1,234.56". Korean writes them the
+/// same way.
+pub fn usd(value: f64) -> String {
+    let value = if value.is_finite() { value } else { 0.0 };
+    let cents = (value.abs() * 100.0).round() as u64;
+    let sign = if value < 0.0 && cents > 0 { "-" } else { "" };
+    format!("{sign}${}.{:02}", count(cents / 100), cents % 100)
+}
+
 /// A share as a percent with one decimal, as upstream's `formatPercent`: a
 /// share above zero never reads 0% and one short of the whole never 100%.
 pub fn percent(share: f64) -> String {
@@ -160,6 +170,18 @@ mod tests {
         assert_eq!(percent(0.4567), "45.7%");
         assert_eq!(percent(0.9999), ">99.9%");
         assert_eq!(percent(1.0), "100.0%");
+    }
+
+    #[test]
+    fn dollars_round_to_the_cent() {
+        assert_eq!(usd(0.0), "$0.00");
+        assert_eq!(usd(1234.567), "$1,234.57");
+        assert_eq!(usd(0.004), "$0.00");
+        assert_eq!(usd(1_000_000.0), "$1,000,000.00");
+        assert_eq!(usd(-2.5), "-$2.50");
+        // Half a cent below zero rounds to zero, without a sign.
+        assert_eq!(usd(-0.004), "$0.00");
+        assert_eq!(usd(f64::NAN), "$0.00");
     }
 
     #[test]

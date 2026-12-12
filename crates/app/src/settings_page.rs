@@ -43,7 +43,6 @@ use tern_notifications_view::text::t as notifications_text;
 use tern_providers_view::host::{AccountsShown, ProvidersShown};
 use tern_providers_view::provider_settings::{AccountPageChanged, ProvidersView};
 use tern_providers_view::text::t as providers_text;
-use tern_providers_view::usage_comparison;
 use tern_scheduled_view::scheduled_tasks::ScheduledTasksView;
 use tern_scheduled_view::text::t as scheduled_text;
 use tern_sidebar_view::text::{Text as SidebarText, t as sidebar_text};
@@ -100,7 +99,6 @@ enum Item {
     /// Whether agents may use the Mac app tab's window, on macOS.
     MacAppAgents,
     FollowUp,
-    UsageComparison,
     AutoResumeLimited,
     SnoozeLimited,
     GitCli,
@@ -255,11 +253,7 @@ impl Section {
                 items
             }
             Section::UsageLimits => {
-                vec![
-                    Item::UsageComparison,
-                    Item::AutoResumeLimited,
-                    Item::SnoozeLimited,
-                ]
+                vec![Item::AutoResumeLimited, Item::SnoozeLimited]
             }
             Section::Shortcuts => (0..crate::keymap::SHORTCUTS.len())
                 .map(Item::Shortcut)
@@ -434,10 +428,6 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             composer_text(cx).setting_follow_up_help,
             composer_text(cx).setting_follow_up_keywords,
         ],
-        Item::UsageComparison => {
-            let usage = providers_text(cx).comparison;
-            [usage.title, usage.help, usage.keywords]
-        }
         Item::AutoResumeLimited => [
             t.setting_auto_resume_limited,
             t.setting_auto_resume_limited_help,
@@ -603,7 +593,6 @@ pub struct SettingsPage {
     scroll: ScrollHandle,
     /// Scrolls the account page independently of the provider list.
     provider_detail_scroll: ScrollHandle,
-    usage_clock: Option<Task<()>>,
     /// Looks again now and then while the GitHub star card waits for this
     /// Mac's server.
     star_watch: Option<Task<()>>,
@@ -755,7 +744,6 @@ impl SettingsPage {
             themes: cx.new(themes::ThemesView::new),
             scroll,
             provider_detail_scroll: ScrollHandle::new(),
-            usage_clock: None,
             star_watch: None,
             _changes: [
                 typing,
@@ -1078,23 +1066,6 @@ impl SettingsPage {
         }
     }
 
-    fn keep_usage_times_current(&mut self, shown: bool, cx: &mut Context<Self>) {
-        if !shown {
-            self.usage_clock = None;
-        } else if self.usage_clock.is_none() {
-            self.usage_clock = Some(cx.spawn(async |page, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(30))
-                        .await;
-                    if page.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
-    }
-
     /// Takes focus, so Esc reaches the page.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus_handle.focus(window, cx);
@@ -1304,15 +1275,6 @@ impl SettingsPage {
         let prefs = prefs::get(cx);
         let [label, help, _] = item_texts(item, cx);
         let control = match item {
-            Item::UsageComparison => {
-                let sources = cx
-                    .try_global::<workspace::Links>()
-                    .and_then(|workspace::Links(link)| link.upgrade())
-                    .map_or_else(Vec::new, |workspace| {
-                        workspace.read(cx).usage_comparison(cx)
-                    });
-                return usage_comparison::render(&sources, cx);
-            }
             Item::CustomThemes => return self.render_custom_themes(label, help, cx),
             Item::Theme => choices(
                 "theme",
@@ -1706,7 +1668,6 @@ impl Render for SettingsPage {
         let shown = search::shown(self.chosen, &found);
         let provider_detail =
             shown == Some(Section::Providers) && self.providers.read(cx).account_page_open();
-        self.keep_usage_times_current(shown == Some(Section::UsageLimits), cx);
         let sections = self.render_sections(&found, shown, cx);
 
         let (title, content) = match shown {
