@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use tern_protocol::vcs::VcsStatus;
 
+use crate::git_actions::Reason;
+
 /// Where Homebrew and the Command Line Tools put `git`, for a Mac where it
 /// is not on `PATH`, as when tern starts from Finder.
 const KNOWN_BINARIES: [&str; 3] = [
@@ -334,6 +336,9 @@ pub enum Blocked {
     Busy,
     /// There are no working changes to stash.
     NoChanges,
+    /// The folder's state shown may be out of date, for this reason, so
+    /// whether it has changes to stash is not known.
+    Unsettled(Reason),
 }
 
 /// Where tern stands to run stash commands on a folder.
@@ -343,6 +348,8 @@ pub struct Context<'a> {
     pub local: bool,
     pub git_found: bool,
     pub status: Option<&'a VcsStatus>,
+    /// Why `status` may be out of date, as while it is read again.
+    pub unsettled: Option<Reason>,
     pub busy: bool,
 }
 
@@ -364,12 +371,14 @@ impl Context<'_> {
 
     /// Why the working changes cannot be stashed, if they cannot.
     pub fn push_blocked(&self) -> Option<Blocked> {
-        self.entries_blocked().or_else(|| {
-            (!self
-                .status
-                .is_some_and(|status| status.has_working_tree_changes))
-            .then_some(Blocked::NoChanges)
-        })
+        self.entries_blocked()
+            .or(self.unsettled.map(Blocked::Unsettled))
+            .or_else(|| {
+                (!self
+                    .status
+                    .is_some_and(|status| status.has_working_tree_changes))
+                .then_some(Blocked::NoChanges)
+            })
     }
 }
 
@@ -539,6 +548,7 @@ mod tests {
             local: true,
             git_found: true,
             status: Some(&clean),
+            unsettled: None,
             busy: false,
         };
         assert_eq!(context.push_blocked(), Some(Blocked::NoChanges));
@@ -549,6 +559,16 @@ mod tests {
             ..context
         };
         assert_eq!(context.push_blocked(), None);
+        // While the status is read again, the changes it shows may be gone.
+        let reading = Context {
+            unsettled: Some(Reason::NoStatus),
+            ..context
+        };
+        assert_eq!(
+            reading.push_blocked(),
+            Some(Blocked::Unsettled(Reason::NoStatus))
+        );
+        assert_eq!(reading.entries_blocked(), None);
         let busy = Context {
             busy: true,
             ..context
@@ -564,6 +584,7 @@ mod tests {
             local: false,
             git_found: true,
             status: Some(&dirty),
+            unsettled: None,
             busy: false,
         };
         assert_eq!(remote.push_blocked(), Some(Blocked::Remote));

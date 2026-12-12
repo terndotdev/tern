@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use tern_git::git_actions::Reason;
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::vcs::VcsStatus;
 use tern_sidebar::hover_card::Checkout;
@@ -36,7 +37,10 @@ fn request_id() -> u64 {
 #[derive(Default)]
 pub(super) struct GitReads {
     selected: Option<Selected>,
-    status: Option<VcsStatus>,
+    /// The last full status of the selected folder, with that folder. It
+    /// stays on screen while the folder is read again, so a reread changes
+    /// nothing until it answers.
+    status: Option<(String, VcsStatus)>,
     heads: HashMap<String, HeadRead>,
     queued: VecDeque<(String, u64)>,
     local_running: HashSet<u64>,
@@ -46,6 +50,15 @@ struct Selected {
     cwd: String,
     run_ended: Option<String>,
     request: u64,
+    read: StatusRead,
+}
+
+/// How the full read of the selected folder stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatusRead {
+    Pending,
+    Answered,
+    Failed,
 }
 
 /// A folder's checkout: the last answer, kept and shown while a new read
@@ -126,6 +139,81 @@ impl GitReads {
         self.heads.get(cwd).and_then(|read| read.pending)
     }
 
+    /// Starts the full read of the selected folder. Its last status stays
+    /// until the answer, while another folder's is dropped, so a folder
+    /// never shows another's changes.
+    fn select(&mut self, cwd: String, run_ended: Option<String>, request: u64) {
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|(folder, _)| *folder != cwd)
+        {
+            self.status = None;
+        }
+        self.start_head(cwd.clone(), request);
+        self.selected = Some(Selected {
+            cwd,
+            run_ended,
+            request,
+            read: StatusRead::Pending,
+        });
+    }
+
+    /// Forgets the selected folder and its status.
+    fn deselect(&mut self) {
+        self.selected = None;
+        self.status = None;
+    }
+
+    /// Takes the full status `request` answered if it is the selected
+    /// folder's read under way, and says whether it was. A failed read keeps
+    /// the status shown.
+    fn finish_status(&mut self, request: u64, answer: Option<VcsStatus>) -> bool {
+        let Some(selected) = self
+            .selected
+            .as_mut()
+            .filter(|selected| selected.request == request)
+        else {
+            return false;
+        };
+        match answer {
+            Some(status) => {
+                selected.read = StatusRead::Answered;
+                self.status = Some((selected.cwd.clone(), status));
+            }
+            None => selected.read = StatusRead::Failed,
+        }
+        true
+    }
+
+    /// The full status shown for `cwd`, the selected folder: its last
+    /// answer, while the checkout read since agrees with it.
+    fn shown_status(&self, cwd: &str) -> Option<&VcsStatus> {
+        self.selected
+            .as_ref()
+            .filter(|selected| selected.cwd == cwd)?;
+        let (_, status) = self.status.as_ref().filter(|(folder, _)| folder == cwd)?;
+        self.heads
+            .get(cwd)
+            .is_some_and(|read| read.head == Some(Head::from_status(status)))
+            .then_some(status)
+    }
+
+    /// Why the status shown for `cwd` may be out of date, so that no Git
+    /// action starts from it: a read under way or one that failed.
+    fn unsettled(&self, cwd: &str) -> Option<Reason> {
+        let read = self
+            .selected
+            .as_ref()
+            .filter(|selected| selected.cwd == cwd)
+            .map_or(StatusRead::Pending, |selected| selected.read);
+        match read {
+            StatusRead::Pending => Some(Reason::NoStatus),
+            StatusRead::Failed => Some(Reason::ReadFailed),
+            StatusRead::Answered => None,
+        }
+    }
+
     /// Whether `cwd` needs a new read: one never read always does, one read
     /// before as `reread` says, and none while a read is under way.
     fn wants_read(&self, cwd: &str, reread: Reread, now: Instant) -> bool {
@@ -144,18 +232,21 @@ impl GitReads {
 }
 
 impl Workspace {
+    /// The Git status shown for the thread on screen: the last answer for
+    /// its folder, kept while the folder is read again. Whether an action
+    /// may start from it is [`Self::git_status_unsettled`].
     pub(super) fn git_status(&self) -> Option<&VcsStatus> {
         let (_, _, cwd) = self.git_target()?;
-        let reads = &self.thread_git.reads;
-        let selected = reads.selected.as_ref()?;
-        let status = reads.status.as_ref()?;
-        (selected.cwd == cwd
-            && self.status() == Some(&ConnectionStatus::Connected)
-            && reads
-                .heads
-                .get(&cwd)
-                .is_some_and(|read| read.head == Some(Head::from_status(status))))
-        .then_some(status)
+        if self.status() != Some(&ConnectionStatus::Connected) {
+            return None;
+        }
+        self.thread_git.reads.shown_status(&cwd)
+    }
+
+    /// Why the status shown for `cwd` may be out of date, if it may: no Git
+    /// action starts from it then.
+    pub(super) fn git_status_unsettled(&self, cwd: &str) -> Option<Reason> {
+        self.thread_git.reads.unsettled(cwd)
     }
 
     /// Reads the full Git status for the selected folder on selection and
@@ -177,17 +268,10 @@ impl Workspace {
                 return;
             }
             let request = request_id();
-            reads.selected = Some(Selected {
-                cwd: cwd.clone(),
-                run_ended,
-                request,
-            });
-            reads.status = None;
-            reads.start_head(cwd.clone(), request);
+            reads.select(cwd.clone(), run_ended, request);
             backend.git_status(request, cwd, false);
         } else {
-            self.thread_git.reads.selected = None;
-            self.thread_git.reads.status = None;
+            self.thread_git.reads.deselect();
         }
     }
 
@@ -358,21 +442,21 @@ impl Workspace {
             .selected
             .as_ref()
             .is_some_and(|selected| selected.cwd == cwd);
-        let is_selected_response = reads
-            .selected
-            .as_ref()
-            .is_some_and(|selected| selected.request == request);
         let head_changed = reads.finish_head(&cwd, request, answer, Instant::now());
-        if is_selected_response {
-            reads.status = status;
-        }
+        let is_selected_response = reads.finish_status(request, status);
+        // Only a checkout read can disagree with the full status: the full
+        // read answers both at once, and one that failed is not read again
+        // here, which would repeat it for as long as it fails. Meanwhile the
+        // status shows nothing, since it disagrees with the branch.
         let status_disagrees = is_selected
-            && reads.status.as_ref().is_some_and(|status| {
-                reads.heads.get(&cwd).is_some_and(|read| {
-                    read.head
-                        .as_ref()
-                        .is_some_and(|head| *head != Head::from_status(status))
-                })
+            && !is_selected_response
+            && reads.status.as_ref().is_some_and(|(folder, status)| {
+                *folder == cwd
+                    && reads.heads.get(&cwd).is_some_and(|read| {
+                        read.head
+                            .as_ref()
+                            .is_some_and(|head| *head != Head::from_status(status))
+                    })
             });
         if status_disagrees {
             // A checkout-only read may discover a change before the full
@@ -392,11 +476,99 @@ impl Workspace {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use tern_git::git_actions::Reason;
+    use tern_protocol::vcs::VcsStatus;
     use tern_sidebar::hover_card::Checkout;
 
     use super::{FRESH_FOR, GitReads, Head, Reread};
 
     const CWD: &str = "/scratch/worktree";
+    const OTHER: &str = "/scratch/other";
+
+    /// A repository on `main` with `files` changed.
+    fn status(files: bool) -> VcsStatus {
+        VcsStatus {
+            is_repo: true,
+            ref_name: Some("main".into()),
+            has_working_tree_changes: files,
+            ..VcsStatus::default()
+        }
+    }
+
+    /// Reads `cwd` as the selected folder and answers with `answer`.
+    fn read_selected(reads: &mut GitReads, cwd: &str, request: u64, answer: Option<VcsStatus>) {
+        reads.select(cwd.into(), None, request);
+        let head = answer.as_ref().map(Head::from_status);
+        reads.finish_head(cwd, request, head, Instant::now());
+        reads.finish_status(request, answer);
+    }
+
+    #[test]
+    fn a_reread_of_the_folder_keeps_its_status_but_holds_the_actions() {
+        let mut reads = GitReads::default();
+        reads.select(CWD.into(), None, 0);
+        assert_eq!(reads.shown_status(CWD), None);
+        assert_eq!(reads.unsettled(CWD), Some(Reason::NoStatus));
+        read_selected(&mut reads, CWD, 0, Some(status(true)));
+        assert_eq!(reads.unsettled(CWD), None);
+        // A finished run or a return to the window reads it again.
+        reads.select(CWD.into(), Some("run ended".into()), 1);
+        assert_eq!(reads.shown_status(CWD), Some(&status(true)));
+        assert_eq!(reads.unsettled(CWD), Some(Reason::NoStatus));
+        reads.finish_head(
+            CWD,
+            1,
+            Some(Head::from_status(&status(false))),
+            Instant::now(),
+        );
+        assert!(reads.finish_status(1, Some(status(false))));
+        assert_eq!(reads.shown_status(CWD), Some(&status(false)));
+        assert_eq!(reads.unsettled(CWD), None);
+    }
+
+    #[test]
+    fn another_folder_never_shows_the_last_ones_status() {
+        let mut reads = GitReads::default();
+        read_selected(&mut reads, CWD, 0, Some(status(true)));
+        reads.select(OTHER.into(), None, 1);
+        assert_eq!(reads.shown_status(OTHER), None);
+        assert_eq!(reads.unsettled(OTHER), Some(Reason::NoStatus));
+        // Going back reads it again from nothing.
+        reads.select(CWD.into(), None, 2);
+        assert_eq!(reads.shown_status(CWD), None);
+        // A folder that is not the selected one has no settled status.
+        assert_eq!(reads.unsettled(OTHER), Some(Reason::NoStatus));
+    }
+
+    #[test]
+    fn only_the_selected_read_under_way_answers_the_status() {
+        let mut reads = GitReads::default();
+        read_selected(&mut reads, CWD, 0, Some(status(false)));
+        reads.select(CWD.into(), None, 1);
+        reads.select(CWD.into(), None, 2);
+        assert!(!reads.finish_status(1, Some(status(true))));
+        assert!(!reads.finish_status(0, Some(status(true))));
+        assert_eq!(
+            reads.status.as_ref().map(|(_, status)| status),
+            Some(&status(false))
+        );
+        assert_eq!(reads.unsettled(CWD), Some(Reason::NoStatus));
+    }
+
+    #[test]
+    fn a_failed_reread_keeps_the_status_and_still_holds_the_actions() {
+        let mut reads = GitReads::default();
+        read_selected(&mut reads, CWD, 0, Some(status(true)));
+        read_selected(&mut reads, CWD, 1, None);
+        assert_eq!(reads.shown_status(CWD), Some(&status(true)));
+        assert_eq!(reads.unsettled(CWD), Some(Reason::ReadFailed));
+        // A failed first read shows nothing to act on.
+        read_selected(&mut reads, OTHER, 2, None);
+        assert_eq!(reads.shown_status(OTHER), None);
+        // The next read that answers settles it again.
+        read_selected(&mut reads, OTHER, 3, Some(status(false)));
+        assert_eq!(reads.unsettled(OTHER), None);
+    }
 
     fn shown(reads: &GitReads) -> Checkout<'_> {
         reads.heads[CWD].checkout()

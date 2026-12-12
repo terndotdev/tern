@@ -75,6 +75,7 @@ pub fn reason_text(reason: Reason, cx: &App) -> &'static str {
     match reason {
         Reason::Busy => t.git_busy,
         Reason::NoStatus => t.git_no_status,
+        Reason::ReadFailed => t.git_status_failed,
         Reason::Detached => t.git_detached,
         Reason::UpToDate => t.git_up_to_date,
         Reason::NothingToPush => t.git_nothing_to_push,
