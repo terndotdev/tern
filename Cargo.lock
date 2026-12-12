@@ -8640,6 +8640,7 @@ dependencies = [
  "tern-server-terminals",
  "tern-server-text-generation",
  "tern-server-threads",
+ "tern-server-usage",
  "tern-server-vcs",
  "tern-server-wire",
  "tokio",
@@ -9084,6 +9085,20 @@ dependencies = [
  "tracing",
  "unicode-properties",
  "uuid",
+]
+
+[[package]]
+name = "tern-server-usage"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tern-protocol",
+ "tern-server-provider",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

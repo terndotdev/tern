@@ -26,13 +26,13 @@ When a PR moves a method, it changes the row's class to Rust. When tern starts c
 
 | Class | Methods | tern calls |
 | :-- | --: | --: |
-| Rust | 23 | 14 |
+| Rust | 24 | 14 |
 | Cutover | 53 | 52 |
 | Stateless | 0 | 0 |
-| Not ported | 186 | 0 |
+| Not ported | 185 | 0 |
 | **Total** | **262** | **66** |
 
-- tern calls 66 methods. Fourteen are in Rust already; four other Rust methods (`server.probe`, `server.getHostResources`, `filesystem.getMetadata`, `projects.listIgnoredFiles`) serve upstream's web client, which the done checklist in `docs/server.md` uses, and five (`pullRequests.list`, `pullRequests.listStats`, `pullRequests.detail`, `issues.list`, `issues.detail`) are answered for the workspace's Pull Requests and Issues pages (#636) before tern calls them.
+- tern calls 66 methods. Fourteen are in Rust already; four other Rust methods (`server.probe`, `server.getHostResources`, `filesystem.getMetadata`, `projects.listIgnoredFiles`) serve upstream's web client, which the done checklist in `docs/server.md` uses, five (`pullRequests.list`, `pullRequests.listStats`, `pullRequests.detail`, `issues.list`, `issues.detail`) are answered for the workspace's Pull Requests and Issues pages (#636) before tern calls them, and `server.getUsageSummary` is answered for the Usage page (#674) before tern calls it.
 - Every method tern calls that is not in Rust touches state the upstream server owns. None is stateless, so **the cutover needs no throwaway upstream.** The stateless examples the plan named (speech, HTML rendering) are methods and routes tern does not call.
 - The 52 cutover methods spread over the PRs the tables name. Seven HTTP routes and the `t3` CLI are in [their own table](#http-routes-and-the-cli).
 
@@ -286,7 +286,7 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `server.getSettings` | unary | `orchestration:read` | none | Reads `settings.json` | Not ported | — |
 | `server.getStorageCleanupReport` | stream | `orchestration:read` | web | Reads storage cleanup reports | Not ported | — |
 | `server.getTraceDiagnostics` | unary | `diagnostics:read` | web | Reads trace files | Not ported | — |
-| `server.getUsageSummary` | unary | `diagnostics:read` | web | Reads token usage from transcripts | Not ported | — |
+| `server.getUsageSummary` | unary | `diagnostics:read` | web | Reads token usage from Claude's transcripts in the folders the user allowed | Rust | — |
 | `server.listTextGeneratorModels` | unary | `settings:write` † | web | Calls a text generator with a stored key | Not ported | — |
 | `server.prepareTriage` | unary | `orchestration:operate` | web | Starts an agent session on the server's logs | Not ported | — |
 | `server.reclaimDatabaseSpace` | unary | `environment:maintain` | web | Vacuums the database; restarts the server | Not ported | — |

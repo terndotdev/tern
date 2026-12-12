@@ -247,6 +247,16 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             })
             .await;
         }
+        "server.getUsageSummary" => {
+            let input: Value = payload
+                .and_then(|payload| serde_json::from_str(payload.get()).ok())
+                .unwrap_or(Value::Null);
+            start(socket, id, None, |socket, id, _| async move {
+                let outcome = crate::own::usage::summary(&socket.own, &input).await;
+                socket.finish(&id, outcome).await;
+            })
+            .await;
+        }
         "projects.mutate" => {
             let input: Value = payload
                 .and_then(|payload| serde_json::from_str(payload.get()).ok())

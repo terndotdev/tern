@@ -51,6 +51,7 @@ tern-server-store.workspace = true
 tern-server-terminals.workspace = true
 tern-server-text-generation.workspace = true
 tern-server-threads.workspace = true
+tern-server-usage.workspace = true
 tern-server-vcs.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util", "process", "rt-multi-thread", "signal"] }
