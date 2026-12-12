@@ -12,6 +12,8 @@ pub mod limits;
 pub mod metric;
 pub mod model;
 pub mod period;
+pub mod price_form;
+pub mod price_table;
 pub mod providers;
 pub mod read;
 pub mod summary;
