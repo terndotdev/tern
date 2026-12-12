@@ -377,6 +377,7 @@ impl ClaudeAccountsView {
         // The account in use already shows in the card above and as the
         // list's "in use" badge, so only the states those miss get a line.
         let current = match (&shown.signed_in, kept) {
+            (_, _) if shown.loading => None,
             (None, _) => Some(div().child(at.signed_out)),
             (Some(_), Some(_)) => None,
             (Some(_), None) => Some(div().child(at.current_not_kept)),
@@ -424,7 +425,9 @@ impl ClaudeAccountsView {
                 name.email(),
             ))
         });
-        let list = if accounts.is_empty() {
+        let list = if shown.loading {
+            saved_accounts_skeleton(at.loading, cx).into_any_element()
+        } else if accounts.is_empty() {
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
@@ -470,7 +473,7 @@ impl ClaudeAccountsView {
                 adding.as_ref().map(|adding| &adding.phase),
                 Some(Phase::Keeping)
             ))
-            .disabled(!shown.local || !connected || shown.busy || adding.is_some())
+            .disabled(!shown.local || !connected || shown.loading || shown.busy || adding.is_some())
             .on_click(|_, _, cx| host::add_claude_account(cx));
         let under = v_flex()
             .gap_2()
@@ -791,6 +794,38 @@ fn remove_dialog(account: &Account, window: &mut Window, cx: &mut App) {
                 true
             })
     });
+}
+
+fn saved_accounts_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
+    use look::SkeletonShape::{Card, Line, Pill};
+
+    let border = cx.theme().border;
+    v_flex()
+        .id("claude-accounts-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
+        .w_full()
+        .rounded(px(look::RADIUS_XL))
+        .border_1()
+        .border_color(border)
+        .children([true, false].map(|first| {
+            h_flex()
+                .min_h(px(60.))
+                .gap_2()
+                .px_2()
+                .when(!first, |row| row.border_t_1().border_color(border))
+                .child(look::skeleton(Line, cx).w_2().h_4().flex_none())
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1p5()
+                        .child(look::skeleton(Line, cx).w_32().h_3p5())
+                        .child(look::skeleton(Pill, cx).w_20().h_3()),
+                )
+                .child(look::skeleton(Card, cx).w_12().h_6().flex_none())
+                .child(look::skeleton(Line, cx).size_5().flex_none())
+        }))
 }
 
 impl Render for ClaudeAccountsView {

@@ -77,6 +77,8 @@ pub struct AddShown {
 #[derive(Debug, Clone, Default)]
 pub struct AccountsShown {
     pub accounts: Vec<Account>,
+    /// The local store has yet to return its first list.
+    pub loading: bool,
     /// The account the CLI is signed in to.
     pub signed_in: Option<String>,
     /// Whether the active server runs on this Mac.

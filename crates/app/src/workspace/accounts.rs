@@ -367,6 +367,7 @@ impl Workspace {
         });
         cx.set_global(ClaudeAddShown(adding));
         cx.set_global(AccountsShown {
+            loading: local && claude.list.is_none(),
             accounts: claude
                 .list
                 .as_ref()

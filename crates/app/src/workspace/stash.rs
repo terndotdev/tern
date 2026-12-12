@@ -16,6 +16,32 @@ use tern_git_view::stash as git_stash;
 
 use super::*;
 use tern_git_view::text::t;
+use tern_ui::look::SkeletonShape::{Line, Pill};
+
+fn stash_rows_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
+    v_flex()
+        .id("stashes-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
+        .w_full()
+        .p_1()
+        .gap_0p5()
+        .children([0.61, 0.49, 0.73].map(|width| {
+            v_flex()
+                .min_h(px(52.))
+                .justify_center()
+                .px_2()
+                .gap_1p5()
+                .child(look::skeleton(Line, cx).w(relative(width)).h_3p5())
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(look::skeleton(Pill, cx).w_12().h_2p5())
+                        .child(look::skeleton(Line, cx).w_16().h_2p5())
+                        .child(look::skeleton(Line, cx).w_9().h_2p5()),
+                )
+        }))
+}
 
 /// The stashes of the thread's folder, and the command running on them.
 #[derive(Default)]
@@ -121,6 +147,7 @@ impl Workspace {
         let folder = self.thread_folder().filter(|_| self.draft.is_none());
         self.stashes.folder = folder.clone();
         let (Some(folder), Some(git), true) = (folder, self.git_cli(cx), self.on_this_mac()) else {
+            self.stashes._list_task = None;
             self.stashes.list = None;
             return;
         };
@@ -134,6 +161,7 @@ impl Workspace {
                 if this.stashes.folder.as_deref() != Some(folder.as_str()) {
                     return;
                 }
+                this.stashes._list_task = None;
                 // The stash whose changes show is gone, as when another app
                 // dropped it.
                 if let (Ok(list), Some((panel, _))) = (&list, &this.changes) {
@@ -312,6 +340,7 @@ impl Workspace {
             )
             .child(
                 look::icon_button("refresh-stashes", Lucide::RefreshCw, t.refresh_stashes)
+                    .loading(self.stashes.list.is_some() && self.stashes._list_task.is_some())
                     .disabled(blocked.is_some_and(|reason| reason != Blocked::Busy))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.stashes.report = None;
@@ -344,7 +373,7 @@ impl Workspace {
                 look::empty_state(Lucide::Archive, t.stash_not_repo, None, cx).into_any_element()
             }
             _ => match &self.stashes.list {
-                None => look::loading_state(t.loading_stashes, cx).into_any_element(),
+                None => stash_rows_skeleton(t.loading_stashes, cx).into_any_element(),
                 Some(Err(error)) => div()
                     .p_3()
                     .text_sm()
