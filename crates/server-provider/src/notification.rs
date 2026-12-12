@@ -245,6 +245,95 @@ pub fn background_work_notification(reports: &[Report]) -> Option<Value> {
     }))
 }
 
+/// `delegatedTaskReport`: how a delegated task ended, as its wake reports it. `task` is the
+/// task's record, `None` when the parent no longer has it.
+fn delegated_task_report(task: Option<&serde_json::Map<String, Value>>) -> Report {
+    let field = |key: &str| task.and_then(|task| task.get(key)).and_then(Value::as_str);
+    let outcome = match field("status") {
+        Some("failed") => "failed",
+        Some("cancelled" | "interrupted") => "cancelled",
+        Some("completed") => "completed",
+        _ => "unknown",
+    };
+    // `task.title?.trim() || task.prompt`: a blank title falls back to the prompt.
+    let label = field("title")
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .or_else(|| field("prompt"));
+    Report {
+        kind: WorkKind::Subagent,
+        label: label.map(str::to_owned),
+        outcome,
+        child_thread_id: field("childThreadId").map(str::to_owned),
+        exit_code: None,
+    }
+}
+
+/// `delegatedCompletionNotification`: the notice a delegated completion's wake shows in place of
+/// its text. `tasks` are the parent's tasks that `parent_run_id` delegated.
+pub fn delegated_completion_notification(
+    task_ids: &[String],
+    parent_run_id: &str,
+    tasks: &[serde_json::Map<String, Value>],
+) -> Value {
+    let reports: Vec<Report> = task_ids
+        .iter()
+        .map(|id| {
+            delegated_task_report(
+                tasks
+                    .iter()
+                    .find(|task| task.get("id").and_then(Value::as_str) == Some(id)),
+            )
+        })
+        .collect();
+    let delegated_by_run = tasks
+        .iter()
+        .filter(|task| {
+            task.get("origin").and_then(Value::as_str) == Some("app_owned")
+                && task.get("runId").and_then(Value::as_str) == Some(parent_run_id)
+        })
+        .count();
+    let outcome = combined_outcome(&reports);
+    let verb = match outcome {
+        "failed" => "failed",
+        "cancelled" => "stopped",
+        _ => "finished",
+    };
+    if let [only] = reports.as_slice() {
+        let label = report_label(only.label.as_deref())
+            .map(|label| format!(" \"{label}\""))
+            .unwrap_or_default();
+        let mut source = json!({ "kind": "delegated_task", "taskIds": task_ids });
+        if let Some(child) = &only.child_thread_id {
+            source["childThreadId"] = json!(child);
+        }
+        return json!({
+            "source": source,
+            "outcome": outcome,
+            "summary": format!("Delegated task{label} {verb}"),
+        });
+    }
+    let labels: Vec<String> = reports
+        .iter()
+        .filter_map(|report| report_label(report.label.as_deref()))
+        .collect();
+    let count = if delegated_by_run > task_ids.len() {
+        format!("{} of {delegated_by_run}", task_ids.len())
+    } else {
+        task_ids.len().to_string()
+    };
+    let named = if labels.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", labels.join(", "))
+    };
+    json!({
+        "source": { "kind": "delegated_task", "taskIds": task_ids },
+        "outcome": outcome,
+        "summary": format!("{count} delegated tasks {verb}{named}"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,6 +398,40 @@ mod tests {
         assert_eq!(
             background_work_notification(&unnamed).unwrap()["summary"],
             "2 commands were stopped and 1 finished"
+        );
+    }
+
+    #[test]
+    fn a_delegated_wake_names_its_tasks_and_counts_the_run_s_others() {
+        let task = |id: &str, title: &str, status: &str| {
+            json!({ "id": id, "origin": "app_owned", "runId": "run:1", "title": title,
+                    "prompt": "Do it", "status": status, "childThreadId": format!("thread:{id}") })
+            .as_object()
+            .unwrap()
+            .clone()
+        };
+        let tasks = [
+            task("a", "Review", "completed"),
+            task("b", "  ", "failed"),
+            task("c", "Tests", "running"),
+        ];
+        assert_eq!(
+            delegated_completion_notification(&["a".into()], "run:1", &tasks),
+            json!({
+                "source": { "kind": "delegated_task", "taskIds": ["a"], "childThreadId": "thread:a" },
+                "outcome": "completed",
+                "summary": "Delegated task \"Review\" finished",
+            })
+        );
+        let two = delegated_completion_notification(&["a".into(), "b".into()], "run:1", &tasks);
+        assert_eq!(two["outcome"], "failed");
+        assert_eq!(
+            two["summary"],
+            "2 of 3 delegated tasks failed: Review, Do it"
+        );
+        assert_eq!(
+            two["source"],
+            json!({ "kind": "delegated_task", "taskIds": ["a", "b"] })
         );
     }
 

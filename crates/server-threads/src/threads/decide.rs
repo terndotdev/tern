@@ -939,11 +939,12 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
         ..Plan::default()
     };
     if let Kind::Archive = kind {
-        // Archive cancels queued and preparing runs and disposes delegated cohorts.
-        if work.cohorts() {
+        // Archive cancels queued and preparing runs. Stopping delegated tasks still at work, and
+        // disposing their cohorts, come with `task_cancel`.
+        if super::delegation::completion::work_under_way(transaction, id)? {
             return Ok(Err(not_applied(
-                "archiving a thread with delegated tasks",
-                "disposing delegated tasks is not ported yet",
+                "archiving a thread whose delegated tasks are still working or owe it a result",
+                "cancelling delegated tasks is not ported yet",
             )));
         }
         plan.events.extend(super::control::archive_cancellation(
@@ -1301,14 +1302,14 @@ fn delete(
 pub fn plan_deletion(
     transaction: &Transaction<'_>,
     thread: &Thread,
-    work: &Work,
+    _work: &Work,
     command_id: &str,
     now: i64,
 ) -> rusqlite::Result<Decided> {
-    if work.cohorts() {
+    if super::delegation::completion::work_under_way(transaction, thread.id())? {
         return Ok(Err(not_applied(
-            "deleting a thread with delegated tasks",
-            "disposing delegated tasks is not ported yet",
+            "deleting a thread whose delegated tasks are still working or owe it a result",
+            "cancelling delegated tasks is not ported yet",
         )));
     }
     let attachment_ids = match records::attachment_ids(transaction, thread.id())? {

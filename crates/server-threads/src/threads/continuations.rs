@@ -13,8 +13,9 @@
 //! - **An archived or deleted thread** takes none: the adapter is told to drop the offer
 //!   (`clearIfCurrent`), and so it is when the dispatch fails.
 //!
-//! A delegated task's completion offer comes from the orchestrator itself, which own mode does
-//! not deliver yet (part 2 of the delegation tools), so an offer that carries one is dropped.
+//! A delegated task's completion is not offered through an adapter in own mode: the server
+//! dispatches its wake itself (`threads::delegation::follow`), so an offer that carries one,
+//! which only another server could have made, is dropped.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -116,6 +117,7 @@ impl Offer {
                     "summary": "Background activity updated",
                 })
             })),
+            delegated_completion: None,
             restart_continuation_of: None,
             manual_continuation_of: None,
             usage_limit_continuation_of: None,
@@ -232,6 +234,7 @@ impl Threads {
             offer.guard.0.clear_if_current();
             return;
         }
+        // The server dispatches delegated wakes itself (`threads::delegation::follow`).
         if offer.delegated {
             tracing::warn!(
                 thread = offer.thread_id,

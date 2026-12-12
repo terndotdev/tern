@@ -341,6 +341,12 @@ impl Own {
             .follow_pull_requests(self.source_control.clone());
     }
 
+    /// Follows delegated tasks (`recoverDelegatedTasks`, then the reactions to their runs): a
+    /// task takes its result when its child's work ends, and its parent is woken.
+    pub fn follow_delegations(&self) {
+        self.threads.follow_delegations();
+    }
+
     /// Starts the scheduled task runner (`ScheduledTaskService`): runs a restart left are
     /// recorded as interrupted, then due tasks start every five seconds.
     pub fn run_scheduled_tasks(&self) {

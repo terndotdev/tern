@@ -1,5 +1,5 @@
 //! Delegated tasks on own mode's `/mcp` (`orchestrator_capabilities`, `delegate_task` and
-//! `task_status`, part 1 of the delegation tools).
+//! `task_status`).
 //!
 //! `the_tools_act_only_for_a_running_thread` needs no Node: it checks what tern decides before a
 //! delegation is written. An outside MCP client neither sees nor calls `delegate_task` and
@@ -7,12 +7,16 @@
 //! wait, an unknown task, and any task while its thread runs nothing.
 //!
 //! `differential` runs `fixtures/fake-claude.mjs` on Claude's adapter in a scratch upstream and
-//! in own mode. A prompt that says DELEGATE makes the agent delegate a task through its
-//! thread's credential, read it with `task_status` and retry the delegation with the same
-//! `clientRequestId`, then keep its turn running; the child's task says SLOW, so its run keeps
-//! running too. Once both runs run, the harness compares every table and the three answers.
-//! The completion delivered to the parent and the parent's settle while a task runs are part 2,
-//! so the script stops before either. Run it with an installed upstream checkout and Node:
+//! in own mode, one thread at a time, and compares every table and the tools' answers:
+//!
+//! - DELEGATE: the agent delegates a task, reads it with `task_status`, retries the delegation
+//!   with the same `clientRequestId`, and keeps its turn running; the child's task says SLOW,
+//!   so its run keeps running too.
+//! - DELEGATE-WAKE: the agent delegates and ends its turn; when the child answers, the task
+//!   takes its result, the parent is woken with it, and the task is delivered when the woken
+//!   turn ends.
+//!
+//! Run it with an installed upstream checkout and Node:
 //!
 //! ```sh
 //! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> \
@@ -46,6 +50,11 @@ const AGENT: &str = concat!(
 /// How many bytes of the prompt a Claude session counted.
 static BYTES_USED: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r#"bytesUsed(\\?"):\d+"#).unwrap());
+/// A checkpoint's ref names its thread by a digest, and a delegated child's id holds the MCP
+/// session's random id.
+static CHECKPOINT_REF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"refs/t3/orchestration-v2/checkpoints/[A-Za-z0-9_=-]+/").unwrap()
+});
 
 /// An MCP session on one server.
 struct McpClient {
@@ -265,38 +274,27 @@ fn bridge_command(node: &Path, scratch: &Path) -> bridge::Command {
     command
 }
 
-/// Waits until the delegated child's run and the parent's both run, and the agent answered all
-/// three tool calls.
-async fn delegated(db: &Path, log: &Path) {
+/// Waits until `sql` holds in the database and the agent answered `answers` tool calls.
+async fn until(db: &Path, log: &Path, sql: &str, answers: usize, what: &str) {
     let started = Instant::now();
     loop {
-        let running: bool =
+        let holds: bool =
             Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .ok()
                 .and_then(|connection| {
                     connection
-                        .query_row(
-                            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs \
-                           WHERE thread_id LIKE 'thread:delegated-task:%' AND status = 'running') \
-                         AND EXISTS (SELECT 1 FROM orchestration_v2_projection_runs \
-                           WHERE thread_id = 't-del' AND status = 'running')",
-                            [],
-                            |row| row.get(0),
-                        )
+                        .query_row(sql, [], |row| row.get(0))
                         .optional()
                         .ok()
                         .flatten()
                 })
                 .unwrap_or(false);
-        if running && tool_answers(log).len() == 3 {
-            // Let the last snapshots land.
-            tokio::time::sleep(Duration::from_millis(500)).await;
+        if holds && tool_answers(log).len() >= answers {
+            // Let the last snapshots and effects land.
+            tokio::time::sleep(Duration::from_millis(1500)).await;
             return;
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(120),
-            "the delegation did not run"
-        );
+        assert!(started.elapsed() < Duration::from_secs(120), "{what}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -310,18 +308,93 @@ fn tool_answers(log: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// Creates `thread` and sends it `text`.
+async fn start(socket: &mut Socket, id: u64, thread: &str, text: &str) -> Vec<Value> {
+    let create = json!({ "type": "thread.create", "commandId": format!("s-{thread}"), "threadId": thread, "projectId": "p-del", "title": "Delegating", "createdBy": "user", "creationSource": "web", "modelSelection": { "instanceId": INSTANCE, "model": "claude-sonnet-4-6" }, "runtimeMode": "full-access", "interactionMode": "default", "branch": null, "worktreePath": null });
+    let message = json!({ "type": "message.dispatch", "commandId": format!("s-{thread}-m0"), "threadId": thread, "messageId": format!("m-{thread}-0"), "text": text, "attachments": [], "createdBy": "user", "creationSource": "web", "dispatchMode": { "type": "start_immediately" }, "deliveryIntent": "auto" });
+    vec![
+        call(socket, id, DISPATCH, &create).await,
+        call(socket, id + 1, DISPATCH, &message).await,
+    ]
+}
+
+/// The child threads of `thread`'s tasks, in SQL.
+fn task_of(thread: &str) -> String {
+    format!(
+        "SELECT 1 FROM orchestration_v2_projection_subagents WHERE thread_id = '{thread}' AND origin = 'app_owned'"
+    )
+}
+
 async fn script(address: &str, db: &Path, log: &Path) -> Vec<Value> {
     let mut socket = open(address).await;
-    let create = json!({ "type": "thread.create", "commandId": "s-del", "threadId": "t-del", "projectId": "p-del", "title": "Delegating", "createdBy": "user", "creationSource": "web", "modelSelection": { "instanceId": INSTANCE, "model": "claude-sonnet-4-6" }, "runtimeMode": "full-access", "interactionMode": "default", "branch": null, "worktreePath": null });
-    let message = json!({ "type": "message.dispatch", "commandId": "s-del-m0", "threadId": "t-del", "messageId": "m-del-0", "text": "Split the work. DELEGATE", "attachments": [], "createdBy": "user", "creationSource": "web", "dispatchMode": { "type": "start_immediately" }, "deliveryIntent": "auto" });
-    let replies = vec![
-        call(&mut socket, 1, DISPATCH, &create).await,
-        call(&mut socket, 2, DISPATCH, &message).await,
-    ];
-    delegated(db, log).await;
-    let mut answers = replies;
+    let mut answers = start(&mut socket, 1, "t-del", "Split the work. DELEGATE").await;
+    until(
+        db,
+        log,
+        "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs \
+           WHERE thread_id LIKE 'thread:delegated-task:%' AND status = 'running') \
+         AND EXISTS (SELECT 1 FROM orchestration_v2_projection_runs \
+           WHERE thread_id = 't-del' AND status = 'running')",
+        3,
+        "the delegation did not run",
+    )
+    .await;
+    answers.extend(start(&mut socket, 3, "t-wake", "Split the work. DELEGATE-WAKE").await);
+    until(
+        db,
+        log,
+        &format!(
+            "SELECT (SELECT COUNT(*) FROM orchestration_v2_projection_runs \
+               WHERE thread_id = 't-wake' AND status = 'completed') = 2 \
+             AND EXISTS ({} AND completion_delivery_state = 'delivered') \
+             AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs \
+               WHERE thread_id = 't-wake' \
+                 AND json_type(payload_json, '$.delegatedCompletion.delivery') = 'object')",
+            task_of("t-wake")
+        ),
+        4,
+        "the completion did not wake the parent",
+    )
+    .await;
     answers.extend(tool_answers(log));
     answers
+}
+
+/// The events with the event a subagent's `promptSequence` names given by its place in its own
+/// thread's stream, which does not depend on how the parent's and the child's events interleave.
+fn in_own_stream(rows: Vec<String>) -> Vec<String> {
+    let events: Vec<Value> = rows
+        .iter()
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    let places: std::collections::BTreeMap<i64, String> = events
+        .iter()
+        .filter_map(|event| {
+            Some((
+                event["sequence"].as_i64()?,
+                format!(
+                    "{}#{}",
+                    event["stream_id"].as_str()?,
+                    event["stream_version"]
+                ),
+            ))
+        })
+        .collect();
+    events
+        .into_iter()
+        .map(|mut event| {
+            let payload = event["payload_json"]
+                .as_str()
+                .and_then(|payload| serde_json::from_str::<Value>(payload).ok());
+            if let Some(mut payload) = payload
+                && let Some(sequence) = payload.get("promptSequence").and_then(Value::as_i64)
+            {
+                payload["promptSequence"] = json!(places.get(&sequence));
+                event["payload_json"] = json!(payload.to_string());
+            }
+            event.to_string()
+        })
+        .collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -384,6 +457,7 @@ async fn differential() {
     std::fs::rename(&log, scratch.join("fake-claude.upstream.jsonl")).unwrap();
     let (own, own_address) = start_own(&own_base).await;
     own.attach_bridge(bridge_command(&node, &scratch));
+    own.follow_delegations();
     let own_answers = script(&own_address, own.db.path(), &log).await;
 
     let comparable = |db: &Path| -> std::collections::BTreeMap<String, Vec<String>> {
@@ -396,6 +470,29 @@ async fn differential() {
                     // tern's note on a message another thread's agent sent names no product,
                     // so the prompt the child's provider counts is shorter than upstream's.
                     .map(|row| BYTES_USED.replace_all(&row, "bytesUsed$1").into_owned())
+                    .map(|row| {
+                        CHECKPOINT_REF
+                            .replace_all(&row, "refs/t3/orchestration-v2/checkpoints/<thread>/")
+                            .into_owned()
+                    })
+                    .collect();
+                if table == "orchestration_events" {
+                    rows = in_own_stream(session_status_apart(rows));
+                }
+                // A receipt's sequence counts every thread's events, which the parent and the
+                // child write side by side.
+                if table == "orchestration_command_receipts" {
+                    rows = rows
+                        .into_iter()
+                        .map(|row| {
+                            let mut row: Value = serde_json::from_str(&row).unwrap();
+                            row["result_sequence"] = Value::Null;
+                            row.to_string()
+                        })
+                        .collect();
+                }
+                let mut rows: Vec<String> = rows
+                    .into_iter()
                     .map(|row| {
                         // The parent's and the child's turns write side by side, so where one
                         // thread's event lands among the other's depends on timing: each event
@@ -426,16 +523,10 @@ async fn differential() {
     )
     .unwrap();
     let mut differences = table_differences(&upstream_tables, &own_tables);
-    // A running task's `next` says how its agent learns of the end. Upstream's completion wakes
-    // the thread; own mode does not deliver completions until part 2, so its text differs.
-    let next = regex::Regex::new(r#"\\"next\\":\\"[^\\]*\\""#).unwrap();
     let normalized = |answers: &[Value]| -> Vec<Value> {
         answers
             .iter()
-            .map(|answer| {
-                let text = next.replace_all(&answer.to_string(), "").into_owned();
-                normalize_value(&serde_json::from_str(&text).unwrap(), &root)
-            })
+            .map(|answer| normalize_value(answer, &root))
             .collect()
     };
     differences.extend(reply_differences(

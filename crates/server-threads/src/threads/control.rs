@@ -145,15 +145,13 @@ pub(crate) fn scheduled(message: &Map<String, Value>) -> bool {
 }
 
 /// A message that waits and starts as a typed one does: the user's, a scheduled task's prompt,
-/// or an agent's (which only gains its sender note). Notifications and delegated completions
-/// are not ported.
+/// an agent's (which only gains its sender note), or a delegated task's wake. Notifications are
+/// not ported.
 pub(crate) fn starts_as_typed(message: &Map<String, Value>) -> bool {
     !automatic(message)
         || scheduled(message)
         || (text(message, "createdBy") == Some("agent")
-            && ["notification", "delegatedCompletion"]
-                .iter()
-                .all(|key| message.get(*key).is_none_or(Value::is_null)))
+            && message.get("notification").is_none_or(Value::is_null))
 }
 
 /// `isActiveRun`.
@@ -826,20 +824,11 @@ pub fn stop(
         return Ok(Ok(Plan::default()));
     }
     let thread_id = command.thread_id.as_str();
-    let work = super::records::read(transaction, thread_id)?;
-    // Delegated tasks are stopped through the delegation tools (`delegated-tasks.stop`); a
-    // provider's own subagents stop with the turn that runs them.
-    let delegated: bool = transaction
-        .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_subagents \
-               WHERE thread_id = ?1 AND origin = 'app_owned' \
-                 AND (child_thread_id IS NOT NULL \
-                   OR json_type(payload_json, '$.remoteChild') IS NOT NULL))",
-        )?
-        .query_row([thread_id], |row| row.get(0))?;
-    if delegated || work.cohorts() {
+    // Stopping delegated tasks comes with `task_cancel`; a thread whose tasks are done and
+    // delivered stops as any other.
+    if super::delegation::completion::work_under_way(transaction, thread_id)? {
         return Ok(Err(not_applied(
-            "stopping a thread with delegated tasks",
+            "stopping a thread whose delegated tasks are still working or owe it a result",
             "cancelling delegated tasks is not ported yet",
         )));
     }
@@ -1237,8 +1226,8 @@ pub fn queued_cancel(
                 .is_some_and(|context| context.get("guest").is_some())
     }) {
         return Ok(Err(not_applied(
-            "cancelling a delegated result or a guest's message",
-            "the delegation tools and guest links are not ported",
+            "cancelling a delegated result's wake or a guest's message",
+            "disposing one wake of delegated results and guest links are not ported",
         )));
     }
     Ok(Ok(Plan {

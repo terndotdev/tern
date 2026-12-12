@@ -88,6 +88,7 @@ fn steer_follow_up(
         queue: declined || notification.is_some(),
         delivery_intent: None,
         notification,
+        delegated_completion: None,
         restart_continuation_of: None,
         manual_continuation_of: None,
         usage_limit_continuation_of: None,
