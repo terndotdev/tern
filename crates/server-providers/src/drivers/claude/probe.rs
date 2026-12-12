@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tern_server_claude::adapter::instance::Instance as ClaudeSettings;
-use tern_server_claude::pipe::{ClaudeSdk, Probe};
+use tern_server_claude::pipe::{ClaudeSdk, Probe, SdkError};
 
 use super::models::{self, EffortCaps};
 
@@ -102,6 +102,8 @@ impl Capabilities {
 pub enum ProbeFailure {
     TimedOut(Duration),
     Failed(String),
+    /// The Claude Agent SDK is not installed.
+    SdkMissing,
 }
 
 /// Runs the probe within `timeout`: `usage` and `settings` read those too.
@@ -121,6 +123,7 @@ pub async fn run(
     let checked_at = super::now();
     match answer {
         Err(_) => Err(ProbeFailure::TimedOut(timeout)),
+        Ok(Err(SdkError::Missing)) => Err(ProbeFailure::SdkMissing),
         Ok(Err(error)) => {
             tracing::warn!(%error, "Claude capability probe failed.");
             Err(ProbeFailure::Failed(error.to_string()))

@@ -238,14 +238,16 @@ impl Installation {
             .remove(protected)
             .await
             .map_err(|error| error.for_instance(instance_id))?;
-        let same_driver: Vec<String> = self
+        let same_driver: Vec<(String, Arc<dyn crate::driver::Instance>)> = self
             .registry
             .live()
             .into_iter()
             .filter(|(_, entry, _)| entry["driver"] == admitted.driver.as_str())
-            .map(|(id, _, _)| id)
+            .map(|(id, _, instance)| (id, instance))
             .collect();
-        for id in same_driver {
+        // What an instance kept from the removed runtime no longer holds.
+        for (id, instance) in same_driver {
+            instance.invalidate_caches().await;
             self.registry.refresh_instance(&id).await;
         }
         Ok(admitted.installer.state())
@@ -271,11 +273,14 @@ impl Installation {
             if installer.admit(&config).is_err() || installer.custom_executable(&config) {
                 continue;
             }
-            let Some(refresh) = instance.refresh_models() else {
-                continue;
-            };
-            if let Err(error) = refresh.await {
-                tracing::warn!(instance_id = %id, %error, "could not read the provider's models after installing it");
+            match instance.refresh_models() {
+                Some(refresh) => {
+                    if let Err(error) = refresh.await {
+                        tracing::warn!(instance_id = %id, %error, "could not read the provider's models after installing it");
+                    }
+                }
+                // An instance with no models of its own to read checks the runtime afresh.
+                None => instance.invalidate_caches().await,
             }
             self.registry.refresh_instance(&id).await;
         }

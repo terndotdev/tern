@@ -404,6 +404,37 @@ async fn a_signed_out_or_failed_probe_says_what_to_do() {
     );
 }
 
+#[tokio::test]
+async fn without_the_sdk_a_check_says_to_install_it_and_nothing_stands_in() {
+    let scratch = scratch();
+    let installed = Arc::new(Mutex::new(true));
+    let script = installed.clone();
+    scratch.sdk.answer_probes(move |_| {
+        if *lock(&script) {
+            Ok(answer(json!({}), 0.0))
+        } else {
+            Err(SdkError::Missing)
+        }
+    });
+    let binary = scratch.released();
+    let instance = scratch.instance(json!({ "binaryPath": binary })).await;
+    let snapshot = instance.snapshot().refresh().await;
+    assert_eq!(snapshot["status"], "ready");
+    assert_eq!(snapshot["setup"]["canInstall"], true);
+
+    // The SDK removed, which drops what the instance kept: the answer before it is not shown
+    // in its place.
+    *lock(&installed) = false;
+    instance.invalidate_caches().await;
+    let snapshot = instance.snapshot().refresh().await;
+    assert_eq!(snapshot["status"], "error");
+    assert_eq!(
+        snapshot["message"],
+        tern_server_claude::pipe::SDK_MISSING_MESSAGE
+    );
+    assert_eq!(snapshot["setup"]["canInstall"], true);
+}
+
 fn sign_in(home: &Path, account: &str) {
     let config = json!({ "numStartups": 3, "oauthAccount": { "accountUuid": account, "organizationUuid": "org" } });
     std::fs::write(home.join(".claude.json"), config.to_string()).unwrap();

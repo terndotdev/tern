@@ -15,6 +15,7 @@
 mod account;
 pub(crate) mod models;
 mod probe;
+pub mod sdk;
 mod status;
 mod usage;
 mod version;
@@ -531,6 +532,8 @@ impl Shared {
                 *lock(&self.last_good) = Some((capabilities.clone(), generation));
                 Ok((capabilities, true))
             }
+            // Without the SDK nothing runs, so an earlier answer cannot stand in.
+            Err(ProbeFailure::SdkMissing) => Err(ProbeFailure::SdkMissing),
             Err(failure) => {
                 let last = lock(&self.last_good).take();
                 match last {

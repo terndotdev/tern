@@ -4,6 +4,8 @@
 
 use serde_json::{Map, Value, json};
 
+use tern_server_claude::pipe::SDK_MISSING_MESSAGE;
+
 use super::probe::{Capabilities, ProbeFailure};
 use super::version::Outcome;
 
@@ -52,7 +54,8 @@ pub fn provider(enabled: bool, checked_at: &str, lists: Lists, probe: Probe) -> 
     snapshot.insert("auth".into(), probe.auth);
     snapshot.insert(
         "setup".into(),
-        json!({ "canAuthenticate": false, "canInstall": false }),
+        // The Claude Agent SDK installs through `provider.install.*` (`sdk.rs`).
+        json!({ "canAuthenticate": false, "canInstall": true }),
     );
     snapshot.insert("checkedAt".into(), json!(checked_at));
     if let Some(message) = probe.message.filter(|message| !message.is_empty()) {
@@ -124,6 +127,14 @@ pub fn probe_failure(version: Option<String>, failure: &ProbeFailure) -> Probe {
             seconds(timeout.as_millis())
         ),
         ProbeFailure::Failed(_) => "Claude Agent CLI failed while checking account status.".into(),
+        ProbeFailure::SdkMissing => {
+            // Nothing runs until it is installed, so it is an error rather than a warning.
+            return Probe {
+                version,
+                message: Some(SDK_MISSING_MESSAGE.into()),
+                ..Probe::unchecked(true, "error", "")
+            };
+        }
     };
     Probe {
         version,
