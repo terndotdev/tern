@@ -1,7 +1,13 @@
 //! The Usage page, which shows over the whole window from the sidebar's
-//! footer, the Go menu, the command palette and its shortcut.
+//! footer, the Go menu, the command palette and its shortcut, with the
+//! agents' usage limits under its "한도" tab.
 
-use tern_protocol::usage::UsageAccessRequest;
+use std::collections::BTreeSet;
+
+use tern_protocol::usage::{
+    PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEX, UsageAccessRequest,
+};
+use tern_providers::provider_settings::Service;
 use tern_usage_view::host::Host;
 use tern_usage_view::page::UsagePage;
 
@@ -68,6 +74,24 @@ impl Workspace {
     }
 }
 
+/// The limits tab: the comparison of every saved Claude account and agent
+/// instance that Settings showed, without the agents the page hides.
+fn render_limits(hidden: &BTreeSet<String>, cx: &App) -> AnyElement {
+    let shown = |service: Service| {
+        let provider = match service {
+            Service::Claude => PROVIDER_CLAUDE,
+            Service::Codex => PROVIDER_CODEX,
+            Service::Google => PROVIDER_ANTIGRAVITY,
+        };
+        !hidden.contains(provider)
+    };
+    let mut sources = workspace(cx).map_or_else(Vec::new, |workspace| {
+        workspace.read(cx).usage_comparison(cx)
+    });
+    sources.retain(|source| shown(source.service));
+    tern_providers_view::usage_comparison::render(&sources, cx)
+}
+
 fn workspace(cx: &App) -> Option<Entity<Workspace>> {
     cx.try_global::<Links>()
         .and_then(|Links(workspace)| workspace.upgrade())
@@ -86,6 +110,21 @@ pub fn install_usage(cx: &mut App) {
             workspace.backend().cloned()
         },
         mark: tern_providers_view::usage::provider_icon,
+        limits: render_limits,
+        refresh_limits: |cx| {
+            if let Some(workspace) = workspace(cx) {
+                workspace.update(cx, |workspace, cx| workspace.refresh_limits(cx));
+            }
+        },
+        limits_refreshing: |cx| {
+            workspace(cx)
+                .and_then(|workspace| {
+                    let workspace = workspace.read(cx);
+                    let server = workspace.servers.active()?;
+                    Some(server.limits_refresh.is_shown())
+                })
+                .unwrap_or(false)
+        },
         allow_access: |request, window, cx| {
             if let Some(workspace) = workspace(cx) {
                 workspace.update(cx, |workspace, cx| {

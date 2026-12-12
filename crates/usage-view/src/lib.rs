@@ -1,7 +1,7 @@
 //! The Usage page, as upstream's `UsagePage`: a full-window overlay over the
 //! workspace with what the active server's agents cost at API prices and the
-//! tokens they processed, by provider, day or hour, type and model (`page`),
-//! and its chart (`chart`).
+//! tokens they processed, by provider, day or hour, type and model, and
+//! their usage limits (`page`), and its chart (`chart`).
 //! The app opens it, puts its functions in [`host::Host`] and binds Esc to
 //! [`ClosePage`] in its key context, [`CONTEXT`].
 
@@ -11,7 +11,7 @@ pub mod page;
 pub mod text;
 
 /// The page's key context, where Esc closes it, the period keys pick a
-/// period and C and T pick the cost or the tokens.
+/// period and C, T and L pick the cost, the tokens or the limits.
 pub const CONTEXT: &str = "UsagePage";
 
 gpui_kit::actions!(
@@ -30,6 +30,8 @@ gpui_kit::actions!(
         /// Measures the cost.
         ShowCost,
         /// Measures the tokens.
-        ShowTokens
+        ShowTokens,
+        /// Shows the agents' usage limits.
+        ShowLimits
     ]
 );

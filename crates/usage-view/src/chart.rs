@@ -8,10 +8,9 @@ use std::rc::Rc;
 
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_l10n::Locale;
 use tern_usage::chart::{self, Scale};
 use tern_usage::format;
-use tern_usage::metric::Metric;
+use tern_usage::metric::Figure;
 use tern_usage::summary::Overview;
 
 /// The plot's height, as upstream's `h-56`.
@@ -42,8 +41,7 @@ pub(crate) struct Series {
 /// What the chart draws, built by the page from its overview.
 pub(crate) struct Chart<'a> {
     pub overview: &'a Overview,
-    pub metric: Metric,
-    pub locale: Locale,
+    pub figure: Figure,
     /// One for each of the overview's providers, in its order.
     pub series: Vec<Series>,
     /// Each day's or hour's label.
@@ -63,17 +61,17 @@ fn y_of(value: f64, max: f64, height: f32) -> f32 {
     height - (value / max) as f32 * (height - PLOT_TOP)
 }
 
-/// `value` as the chart's metric writes it.
-fn written(value: f64, metric: Metric, locale: Locale) -> String {
-    match metric {
-        Metric::Cost => format::usd(value, locale),
-        Metric::Tokens => format::tokens(value.max(0.0).round() as u64),
+/// `value` as the chart's figure writes it.
+fn written(value: f64, figure: Figure) -> String {
+    match figure {
+        Figure::Cost => format::usd(value),
+        Figure::Tokens => format::tokens(value.max(0.0).round() as u64),
     }
 }
 
 pub(crate) fn render(chart: Chart<'_>, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let scale = chart::overview_scale(chart.overview, chart.metric);
+    let scale = chart::overview_scale(chart.overview, chart.figure);
     let count = chart.labels.len();
     let muted = theme.muted_foreground;
     let label = |text: String| {
@@ -91,7 +89,7 @@ pub(crate) fn render(chart: Chart<'_>, cx: &App) -> AnyElement {
         .h(px(PLOT_HEIGHT))
         .children(scale.ticks.iter().map(|&tick| {
             let y = y_of(tick, scale.max, PLOT_HEIGHT);
-            let text = written(tick, chart.metric, chart.locale);
+            let text = written(tick, chart.figure);
             div()
                 .absolute()
                 .right_0()
@@ -274,11 +272,11 @@ fn tooltip(chart: &Chart<'_>, hover: Hover, cx: &App) -> Option<AnyElement> {
     } else {
         y - gap - height
     };
-    let (metric, locale) = (chart.metric, chart.locale);
+    let shown = chart.figure;
     let figure = |value: f64| {
         div()
             .text_color(theme.foreground)
-            .child(written(value, metric, locale))
+            .child(written(value, shown))
     };
     Some(
         v_flex()
@@ -301,7 +299,7 @@ fn tooltip(chart: &Chart<'_>, hover: Hover, cx: &App) -> Option<AnyElement> {
                     .text_color(theme.muted_foreground)
                     .child(chart.labels.get(hover.index).cloned().unwrap_or_default()),
             )
-            .children(chart.overview.providers.iter().zip(row.values(metric)).map(
+            .children(chart.overview.providers.iter().zip(row.values(shown)).map(
                 |(provider, value)| {
                     let shown = tern_usage::providers::presentation(&provider.provider);
                     h_flex()
@@ -329,7 +327,7 @@ fn tooltip(chart: &Chart<'_>, hover: Hover, cx: &App) -> Option<AnyElement> {
                             .text_color(theme.muted_foreground)
                             .child(chart.total_label),
                     )
-                    .child(figure(row.total_in(metric))),
+                    .child(figure(row.total_in(shown))),
             )
             .into_any_element(),
     )

@@ -14,11 +14,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use tern_l10n::Locale;
 use tern_protocol::usage::{CONTRACT_VERSION, GET_SUMMARY, UsageSummary, UsageSummaryInput};
 use tern_ui::look;
 use tern_usage::format;
-use tern_usage::metric::Metric;
+use tern_usage::metric::{Figure, Metric};
 use tern_usage::period::{self, Period};
 use tern_usage::providers::{self, Picker, Tint};
 use tern_usage::read::{Answer, Body, Problem, Reads};
@@ -26,7 +25,10 @@ use tern_usage::summary::{self, Note, Overview};
 
 use crate::chart::{self, Hover};
 use crate::text::t;
-use crate::{ClosePage, ShowCost, ShowMonth, ShowPastDay, ShowQuarter, ShowTokens, ShowWeek, host};
+use crate::{
+    ClosePage, ShowCost, ShowLimits, ShowMonth, ShowPastDay, ShowQuarter, ShowTokens, ShowWeek,
+    host,
+};
 
 /// The widest the content runs, as upstream's `WorkspacePageContainer`'s
 /// `wide` (`max-w-5xl`).
@@ -75,6 +77,9 @@ pub struct UsagePage {
     hover: Option<Hover>,
     plot: Rc<Cell<Option<Bounds<Pixels>>>>,
     _read: Option<Task<()>>,
+    /// Draws the limits again every 30 seconds while they show, so how
+    /// long until each resets stays current.
+    _limits_clock: Option<Task<()>>,
 }
 
 impl UsagePage {
@@ -96,10 +101,14 @@ impl UsagePage {
             hover: None,
             plot: Rc::default(),
             _read: None,
+            _limits_clock: None,
         };
         // The page shows loading from its first frame.
         page.reads.start();
         page.read_soon(cx);
+        if page.metric == Metric::Limits {
+            page.show_limits(cx);
+        }
         page
     }
 
@@ -141,8 +150,8 @@ impl UsagePage {
         });
     }
 
-    /// Measures `metric`. The answer already carries both, so nothing is
-    /// read again.
+    /// Shows `metric`. The answer carries both the cost and the tokens, so
+    /// switching between them reads nothing again.
     fn set_metric(&mut self, metric: Metric, cx: &mut Context<Self>) {
         if metric == self.metric {
             return;
@@ -150,7 +159,30 @@ impl UsagePage {
         self.metric = metric;
         self.hover = None;
         self.remember(cx);
+        if metric == Metric::Limits {
+            self.show_limits(cx);
+        } else {
+            self._limits_clock = None;
+        }
         cx.notify();
+    }
+
+    /// Asks the server for the limits again, as upstream does when the
+    /// limits show, and keeps their times current while they do. On the
+    /// app's next turn, as the page opens while the app updates the
+    /// workspace, which the refresh updates.
+    fn show_limits(&mut self, cx: &mut Context<Self>) {
+        cx.defer(host::refresh_limits);
+        self._limits_clock = Some(cx.spawn(async |page, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+                if page.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     fn set_period(&mut self, period: Period, cx: &mut Context<Self>) {
@@ -361,10 +393,24 @@ impl UsagePage {
                     })
                 }
             });
+        // The limits are always current, so they have no period or window.
+        let has_period = self.metric.has_period();
         let range = self
             .reads
             .shown()
+            .filter(|_| has_period)
             .map(|answer| format::window(&answer.input, &self.zone, tern_ui::text::locale(cx)));
+        let refresh = if has_period {
+            Button::new("usage-refresh")
+                .loading(self.reads.pending())
+                .tooltip(text.refresh_usage)
+                .on_click(cx.listener(|page, _, _, cx| page.read(cx)))
+        } else {
+            Button::new("usage-refresh-limits")
+                .loading(host::limits_refreshing(cx))
+                .tooltip(text.refresh_limits)
+                .on_click(|_, _, cx| host::refresh_limits(cx))
+        };
         h_flex()
             .flex_none()
             .min_h(px(48.))
@@ -402,18 +448,14 @@ impl UsagePage {
                             .child(range)
                     })),
             )
-            .child(periods)
+            // The period sits before the metric, so hiding it for the
+            // limits never moves the switch.
+            .when(has_period, |this| this.child(periods))
             .child(div().flex_none().ml_1().child(metrics))
             .child(
                 // The button stays while it turns, so nothing moves when a
                 // read starts or ends.
-                Button::new("usage-refresh")
-                    .ghost()
-                    .small()
-                    .icon(IconName::RotateCw)
-                    .loading(self.reads.pending())
-                    .tooltip(text.refresh_usage)
-                    .on_click(cx.listener(|page, _, _, cx| page.read(cx))),
+                refresh.ghost().small().icon(IconName::RotateCw),
             )
             .child(
                 look::icon_button("usage-close", IconName::Close, text.close)
@@ -423,6 +465,9 @@ impl UsagePage {
     }
 
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.metric == Metric::Limits {
+            return host::limits(self.picker.hidden(), cx);
+        }
         let text = t(cx);
         let has_tokens = self.overview.as_ref().is_some_and(|o| !o.is_empty());
         match self.reads.body(has_tokens) {
@@ -484,9 +529,11 @@ impl UsagePage {
         let text = t(cx);
         let locale = tern_ui::text::locale(cx);
         let theme = cx.theme().clone();
-        let metric = self.metric;
+        let Some(figure) = self.metric.figure() else {
+            return div().into_any_element();
+        };
         let faded = self.reads.showing_other(&self.asked);
-        let figure = |element: Div| element.when(faded, |this| this.opacity(FADED));
+        let fade = |element: Div| element.when(faded, |this| this.opacity(FADED));
         let shown_input = self
             .reads
             .shown()
@@ -502,7 +549,7 @@ impl UsagePage {
         };
 
         // The total, what it counts and, for the cost, what it leaves out.
-        let unpriced = (metric == Metric::Cost && overview.costs.unpriced_share > 0.0).then(|| {
+        let unpriced = (figure == Figure::Cost && overview.costs.unpriced_share > 0.0).then(|| {
             let note: SharedString =
                 (text.unpriced_note)(&format::percent(overview.costs.unpriced_share)).into();
             div()
@@ -522,38 +569,38 @@ impl UsagePage {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(figure(
+                    .child(fade(
                         div()
                             .text_size(px(36.))
                             .line_height(px(40.))
                             .font_semibold()
                             .text_color(theme.foreground)
-                            .child(written(overview.total_in(metric), metric, locale)),
+                            .child(written(overview.total_in(figure), figure)),
                     ))
                     .child(
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(figure(muted((text.sessions)(&format::count(
+                            .child(fade(muted((text.sessions)(&format::count(
                                 overview.sessions,
                             )))))
-                            .when(metric == Metric::Cost, |this| {
+                            .when(figure == Figure::Cost, |this| {
                                 this.child(muted(text.api_estimate.to_owned()))
                             })
                             .children(unpriced),
                     ),
             )
-            .children(overview.ranked_providers(metric).into_iter().map(|row| {
+            .children(overview.ranked_providers(figure).into_iter().map(|row| {
                 let shown = providers::presentation(&row.provider);
-                // Its share in the metric, then the other figure.
-                let (share, other) = match metric {
-                    Metric::Cost => (
+                // Its share in the figure shown, then the other one.
+                let (share, other) = match figure {
+                    Figure::Cost => (
                         (text.share_of_cost)(&format::percent(row.cost_share)),
                         (text.token_count)(&format::tokens(row.tokens)),
                     ),
-                    Metric::Tokens => (
+                    Figure::Tokens => (
                         (text.share_of_tokens)(&format::percent(row.token_share)),
-                        format::usd(row.cost, locale),
+                        format::usd(row.cost),
                     ),
                 };
                 v_flex()
@@ -583,7 +630,7 @@ impl UsagePage {
                                             .truncate()
                                             .child(providers::label(&row.provider).to_owned()),
                                     )
-                                    .child(figure(
+                                    .child(fade(
                                         div()
                                             .flex_none()
                                             .text_size(px(11.))
@@ -591,16 +638,16 @@ impl UsagePage {
                                             .child((text.sessions)(&format::count(row.sessions))),
                                     )),
                             )
-                            .child(figure(
+                            .child(fade(
                                 div()
                                     .flex_none()
                                     .text_sm()
                                     .font_medium()
                                     .text_color(theme.foreground)
-                                    .child(written(row.value(metric), metric, locale)),
+                                    .child(written(row.value(figure), figure)),
                             )),
                     )
-                    .child(figure(
+                    .child(fade(
                         h_flex().gap_2().child(muted(share)).child(muted(other)),
                     ))
             }));
@@ -617,7 +664,7 @@ impl UsagePage {
                     .iter()
                     .map(|period| {
                         period
-                            .values(metric)
+                            .values(figure)
                             .get(index)
                             .copied()
                             .unwrap_or_default()
@@ -634,8 +681,7 @@ impl UsagePage {
         let chart = chart::render(
             chart::Chart {
                 overview,
-                metric,
-                locale,
+                figure,
                 series,
                 labels,
                 faded,
@@ -653,11 +699,11 @@ impl UsagePage {
             },
             cx,
         );
-        let chart_heading = match (metric, hourly) {
-            (Metric::Cost, false) => text.daily_cost,
-            (Metric::Cost, true) => text.hourly_cost,
-            (Metric::Tokens, false) => text.daily_tokens,
-            (Metric::Tokens, true) => text.hourly_tokens,
+        let chart_heading = match (figure, hourly) {
+            (Figure::Cost, false) => text.daily_cost,
+            (Figure::Cost, true) => text.hourly_cost,
+            (Figure::Tokens, false) => text.daily_tokens,
+            (Figure::Tokens, true) => text.hourly_tokens,
         };
         let chart = v_flex()
             .flex_1()
@@ -682,7 +728,7 @@ impl UsagePage {
                     (text.output, format::tokens(overview.tokens.output_tokens)),
                     (
                         text.cache_savings,
-                        format::usd(overview.costs.cache_savings, locale),
+                        format::usd(overview.costs.cache_savings),
                     ),
                 ]
                 .map(|(label, value)| {
@@ -696,7 +742,7 @@ impl UsagePage {
                                 .text_color(theme.muted_foreground)
                                 .child(label),
                         )
-                        .child(figure(
+                        .child(fade(
                             div()
                                 .text_base()
                                 .font_medium()
@@ -708,10 +754,10 @@ impl UsagePage {
         );
 
         // The tokens by type, or the cost by type and by speed.
-        let usd = move |value: f64| format::usd(value, locale);
+        let usd = move |value: f64| format::usd(value);
         let tokens_written = |value: f64| format::tokens(value.max(0.0).round() as u64);
-        let (left, right) = match metric {
-            Metric::Tokens => {
+        let (left, right) = match figure {
+            Figure::Tokens => {
                 let tokens = &overview.tokens;
                 let left = share_bar(
                     text.tokens_by_type,
@@ -740,7 +786,7 @@ impl UsagePage {
                 );
                 (left, None)
             }
-            Metric::Cost => {
+            Figure::Cost => {
                 let cost = overview.costs.by_type;
                 let left = share_bar(
                     text.cost_by_type,
@@ -766,7 +812,7 @@ impl UsagePage {
                         .child(
                             div()
                                 .text_color(theme.foreground)
-                                .child(format::usd(speed.premium, locale)),
+                                .child(format::usd(speed.premium)),
                         )
                         .into_any_element();
                     share_bar(
@@ -808,7 +854,7 @@ impl UsagePage {
         let text = t(cx);
         let theme = cx.theme().clone();
         let locale = tern_ui::text::locale(cx);
-        let metric = self.metric;
+        let figure = self.metric.figure().unwrap_or(Figure::Tokens);
         let time_label = if hourly { text.hour } else { text.day };
         let toggle = segmented(
             "usage-breakdown",
@@ -846,7 +892,7 @@ impl UsagePage {
         };
         let table = match self.breakdown {
             Breakdown::Model => {
-                let peak = overview.model_peak(metric);
+                let peak = overview.model_peak(figure);
                 v_flex()
                     .text_sm()
                     .child(
@@ -859,11 +905,11 @@ impl UsagePage {
                             .child(div().w(px(96.)).child(head(text.share, true)))
                             .child(div().w(px(96.)).pr_2().child(head(text.tokens, true))),
                     )
-                    .children(overview.ranked_models(metric).into_iter().enumerate().map(
+                    .children(overview.ranked_models(figure).into_iter().enumerate().map(
                         |(index, model)| {
                             let shown = providers::presentation(&model.provider);
-                            let value = model.value(metric);
-                            // A model with nothing in the metric has no bar.
+                            let value = model.value(figure);
+                            // A model with nothing in the figure has no bar.
                             let bar = (value > 0.0 && peak > 0.0).then(|| {
                                 div()
                                     .h(px(2.))
@@ -882,9 +928,9 @@ impl UsagePage {
                             let cost = if model.cost_unknown() {
                                 cell(text.unpriced.to_owned(), false)
                             } else {
-                                cell(format::usd(model.cost, locale), true)
+                                cell(format::usd(model.cost), true)
                             };
-                            let share = model.share(metric).map(format::percent);
+                            let share = model.share(figure).map(format::percent);
                             h_flex()
                                 .id(SharedString::from(format!(
                                     "usage-model-{}-{}",
@@ -995,14 +1041,14 @@ impl UsagePage {
                                     .flex_1()
                                     .min_w(px(88.))
                                     .pl_4()
-                                    .child(cell(format::usd(*value, locale), false))
+                                    .child(cell(format::usd(*value), false))
                             }))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w(px(88.))
                                     .pl_4()
-                                    .child(cell(format::usd(row.cost, locale), true)),
+                                    .child(cell(format::usd(row.cost), true)),
                             )
                             .child(
                                 div()
@@ -1031,6 +1077,10 @@ impl UsagePage {
     /// The lines over the overview: why the last read failed, what the
     /// server could not read, and the providers waiting for access.
     fn render_notices(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // They are about the usage read, which the limits do not show.
+        if self.metric == Metric::Limits {
+            return Vec::new();
+        }
         let text = t(cx);
         let theme = cx.theme().clone();
         let mut notices = Vec::new();
@@ -1123,6 +1173,9 @@ impl Render for UsagePage {
             .on_action(cx.listener(|page, _: &ShowCost, _, cx| page.set_metric(Metric::Cost, cx)))
             .on_action(
                 cx.listener(|page, _: &ShowTokens, _, cx| page.set_metric(Metric::Tokens, cx)),
+            )
+            .on_action(
+                cx.listener(|page, _: &ShowLimits, _, cx| page.set_metric(Metric::Limits, cx)),
             )
             .size_full()
             .min_w_0()
@@ -1329,11 +1382,11 @@ fn state(
         .into_any_element()
 }
 
-/// A figure as `metric` writes it: dollars to the cent, or tokens short.
-fn written(value: f64, metric: Metric, locale: Locale) -> String {
-    match metric {
-        Metric::Cost => format::usd(value, locale),
-        Metric::Tokens => format::tokens(value.max(0.0).round() as u64),
+/// A figure as `figure` writes it: dollars to the cent, or tokens short.
+fn written(value: f64, figure: Figure) -> String {
+    match figure {
+        Figure::Cost => format::usd(value),
+        Figure::Tokens => format::tokens(value.max(0.0).round() as u64),
     }
 }
 

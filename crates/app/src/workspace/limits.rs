@@ -437,7 +437,7 @@ impl Workspace {
     }
 
     /// Asks the active server to read every provider's limits again.
-    fn refresh_limits(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_limits(&mut self, cx: &mut Context<Self>) {
         if let Some(server) = self.servers.active_mut()
             && server.status == ConnectionStatus::Connected
         {

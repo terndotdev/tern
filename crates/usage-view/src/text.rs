@@ -21,6 +21,7 @@ pub struct Text {
     pub close: &'static str,
     pub close_usage: &'static str,
     pub refresh_usage: &'static str,
+    pub refresh_limits: &'static str,
     pub period_label: fn(Period) -> &'static str,
     pub show_period: fn(Period) -> &'static str,
     pub metric_label: fn(Metric) -> &'static str,
@@ -90,6 +91,7 @@ static EN: Text = Text {
     close: "Close (Esc)",
     close_usage: "Close Usage",
     refresh_usage: "Refresh usage",
+    refresh_limits: "Refresh limits",
     period_label: |period| match period {
         Period::Day => "Past 24h",
         Period::Week => "7 days",
@@ -105,10 +107,12 @@ static EN: Text = Text {
     metric_label: |metric| match metric {
         Metric::Cost => "Cost",
         Metric::Tokens => "Tokens",
+        Metric::Limits => "Limits",
     },
     show_metric: |metric| match metric {
         Metric::Cost => "Show Usage Cost",
         Metric::Tokens => "Show Usage Tokens",
+        Metric::Limits => "Show Usage Limits",
     },
     providers_label: |label| match label {
         PickerLabel::All => "All providers".into(),
@@ -202,6 +206,7 @@ static KO: Text = Text {
     close: "닫기 (Esc)",
     close_usage: "사용량 닫기",
     refresh_usage: "사용량 새로고침",
+    refresh_limits: "사용량 한도 새로고침",
     period_label: |period| match period {
         Period::Day => "지난 24시간",
         Period::Week => "7일",
@@ -217,10 +222,12 @@ static KO: Text = Text {
     metric_label: |metric| match metric {
         Metric::Cost => "비용",
         Metric::Tokens => "토큰",
+        Metric::Limits => "한도",
     },
     show_metric: |metric| match metric {
         Metric::Cost => "사용량 비용 보기",
         Metric::Tokens => "사용량 토큰 보기",
+        Metric::Limits => "사용량 한도 보기",
     },
     providers_label: |label| match label {
         PickerLabel::All => "모든 에이전트".into(),

@@ -1,4 +1,5 @@
-//! The read-only comparison in Usage Limits settings.
+//! The read-only comparison of saved Claude accounts and agent instances,
+//! under the Usage page's limits tab.
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
