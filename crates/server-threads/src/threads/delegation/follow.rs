@@ -11,9 +11,11 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use jiff::Timestamp;
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use super::commands::{self, Resolution};
 use super::completion::{self, at, text};
@@ -27,6 +29,8 @@ use crate::turns::intake::Message;
 /// A followed event: its sequence, thread, type, payload id and status, and, for a provider
 /// thread, whether background work it reports holds the thread open.
 type Followed = (i64, String, String, Option<String>, Option<String>, bool);
+
+const RECOVERY_RETRY: Duration = Duration::from_secs(30);
 
 fn now() -> String {
     iso(Timestamp::now().as_millisecond())
@@ -124,24 +128,44 @@ impl Threads {
         let this = self.clone();
         let mut changes = self.db.changes();
         runtime.spawn(async move {
-            let reader = this.clone();
-            let cursor = tokio::task::spawn_blocking(move || {
-                reader.db.snapshot(|snapshot| {
-                    snapshot.query_row(
-                        "SELECT COALESCE(MAX(sequence), 0) FROM orchestration_events",
-                        [],
-                        |row| row.get::<_, i64>(0),
-                    )
+            let mut cursor = loop {
+                let reader = this.clone();
+                let cursor = tokio::task::spawn_blocking(move || {
+                    reader.db.snapshot(|snapshot| {
+                        snapshot.query_row(
+                            "SELECT COALESCE(MAX(sequence), 0) FROM orchestration_events",
+                            [],
+                            |row| row.get::<_, i64>(0),
+                        )
+                    })
                 })
-            })
-            .await;
-            let Ok(Ok(mut cursor)) = cursor else {
-                tracing::warn!("the delegated tasks' events could not be followed");
-                this.delegations_followed.store(false, Ordering::SeqCst);
-                return;
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|read| read.map_err(|error| error.to_string()));
+                match cursor {
+                    Ok(cursor) => break cursor,
+                    Err(error) => {
+                        tracing::error!(%error, "retrying after a delegated task event cursor read failed");
+                        tokio::time::sleep(RECOVERY_RETRY).await;
+                    }
+                }
             };
-            this.recover_delegations().await;
-            while changes.changed().await.is_ok() {
+            let mut recovered = this.recover_delegations().await;
+            let retry = tokio::time::sleep(RECOVERY_RETRY);
+            tokio::pin!(retry);
+            loop {
+                tokio::select! {
+                    () = &mut retry, if !recovered => {
+                        recovered = this.recover_delegations().await;
+                        retry.as_mut().reset(Instant::now() + RECOVERY_RETRY);
+                        continue;
+                    }
+                    changed = changes.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                }
                 let reader = this.clone();
                 let read = tokio::task::spawn_blocking(move || reader.followed_after(cursor)).await;
                 let events = match read {
@@ -211,8 +235,11 @@ impl Threads {
                 status,
                 Some("completed" | "failed" | "cancelled" | "interrupted" | "rolled_back")
             );
-        if ended && let Some(run_id) = id {
-            self.finish_delegated_wake(thread_id, run_id).await;
+        if ended
+            && let Some(run_id) = id
+            && let Err(error) = self.finish_delegated_wake(thread_id, run_id).await
+        {
+            tracing::warn!(%error, thread = thread_id, run = run_id, "a delegated wake was not delivered");
         }
         // A child's task ends with its last run, or with the work that run left: background
         // tasks its provider thread reports, and tasks it delegated in turn.
@@ -221,8 +248,9 @@ impl Threads {
             && (ended
                 || status == Some("waiting")
                 || matches!(kind, "provider-thread.updated" | "subagent.updated"))
+            && let Err(error) = self.sync_delegated_child(thread_id).await
         {
-            self.sync_delegated_child(thread_id).await;
+            tracing::warn!(%error, child = thread_id, "a delegated task could not be finalized");
         }
         if sweeps(kind, child, id, status, holds) {
             self.sweep_thread(thread_id).await;
@@ -239,7 +267,7 @@ impl Threads {
 
     /// `recoverDelegatedTasks`: the tasks whose child ended while the server was down get their
     /// results, and the wakes still owed are dispatched or delivered.
-    async fn recover_delegations(self: &Arc<Self>) {
+    async fn recover_delegations(self: &Arc<Self>) -> bool {
         let this = self.clone();
         let read = tokio::task::spawn_blocking(move || {
             this.db.snapshot(|snapshot| {
@@ -247,7 +275,8 @@ impl Threads {
                     .prepare(
                         "SELECT DISTINCT child_thread_id FROM orchestration_v2_projection_subagents \
                          WHERE origin = 'app_owned' AND child_thread_id IS NOT NULL \
-                           AND (status IN ('pending', 'running', 'waiting') OR result IS NULL)",
+                           AND (status IN ('pending', 'running', 'waiting') \
+                             OR json_extract(payload_json, '$.result') IS NULL)",
                     )?
                     .query_map([], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -261,26 +290,42 @@ impl Threads {
                 Ok::<_, rusqlite::Error>((children, cohorts))
             })
         })
-        .await;
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|read| read.map_err(|error| error.to_string()));
         let (children, cohorts) = match read {
-            Ok(Ok(read)) => read,
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "the delegated tasks could not be recovered");
-                return;
+            Ok(read) => read,
+            Err(error) => {
+                tracing::error!(%error, "retrying delegated task recovery after a read failed");
+                return false;
             }
-            Err(_) => return,
         };
+        let mut recovered = true;
         for child in children {
-            self.sync_delegated_child(&child).await;
+            if let Err(error) = self.sync_delegated_child(&child).await {
+                tracing::error!(%error, %child, "retrying after a delegated task could not be recovered");
+                recovered = false;
+            }
         }
         for (thread_id, run_id) in cohorts {
-            self.recover_wake(&thread_id, &run_id).await;
+            if let Err(error) = self.recover_wake(&thread_id, &run_id).await {
+                tracing::error!(%error, thread = thread_id, run = run_id, "retrying after a delegated wake could not be recovered");
+                recovered = false;
+            }
         }
+        if recovered {
+            tracing::debug!("delegated task recovery finished");
+        }
+        recovered
     }
 
     /// A cohort's wake that ended while the server was down delivers its tasks; one never
     /// dispatched is dispatched.
-    async fn recover_wake(self: &Arc<Self>, thread_id: &str, parent_run_id: &str) {
+    async fn recover_wake(
+        self: &Arc<Self>,
+        thread_id: &str,
+        parent_run_id: &str,
+    ) -> Result<(), String> {
         let (this, thread, run) = (self.clone(), thread_id.to_owned(), parent_run_id.to_owned());
         let wake_run = tokio::task::spawn_blocking(move || {
             this.db.read(|transaction| {
@@ -302,35 +347,32 @@ impl Threads {
                     }))
             })
         })
-        .await;
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
         match wake_run {
-            Ok(Ok(Some(wake_run))) => {
+            Some(wake_run) => {
                 let ended = matches!(
                     text(&wake_run, "status"),
                     Some("completed" | "failed" | "cancelled" | "interrupted" | "rolled_back")
                 );
                 if ended && let Some(run_id) = text(&wake_run, "id") {
-                    self.finish_delegated_wake(thread_id, run_id).await;
+                    self.finish_delegated_wake(thread_id, run_id).await?;
                 }
+                Ok(())
             }
-            Ok(Ok(None)) => self.offer_delivery(thread_id, parent_run_id).await,
-            Ok(Err(error)) => {
-                tracing::warn!(%error, thread = thread_id, "a delegated wake could not be read")
-            }
-            Err(_) => {}
+            None => self.offer_delivery(thread_id, parent_run_id).await,
         }
     }
 
     /// `finalizeAppOwnedSubagent`: the child's task takes its result once its work is done, the
     /// finished delegate's session is let go, and the parent's wake goes out when it is due.
-    pub(crate) async fn sync_delegated_child(self: &Arc<Self>, child_id: &str) {
+    async fn sync_delegated_child(self: &Arc<Self>, child_id: &str) -> Result<(), String> {
         let (this, child) = (self.clone(), child_id.to_owned());
         let synced = tokio::task::spawn_blocking(move || {
-            let finalized = this
-                .db
-                .write(|transaction| completion::finalize(transaction, &child, &now()))?;
-            if finalized.is_some() {
-                this.db.write(|transaction| {
+            this.db.write(|transaction| {
+                let finalized = completion::finalize(transaction, &child, &now())?;
+                if finalized.is_some() {
                     for (command_id, plan) in completion::release_plans(transaction, &child)? {
                         commit(
                             transaction,
@@ -340,49 +382,48 @@ impl Threads {
                             &plan,
                         )?;
                     }
-                    Ok::<_, rusqlite::Error>(())
-                })?;
-            }
-            Ok::<_, rusqlite::Error>(finalized)
-        })
-        .await;
-        match synced {
-            Ok(Ok(Some(finalized))) => {
-                self.run_effects_later(child_id);
-                if let Some(run_id) = finalized.offer {
-                    self.offer_delivery(&finalized.parent_id, &run_id).await;
                 }
-            }
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(%error, child = child_id, "a delegated task's result was not recorded");
-            }
-            Err(error) => {
-                tracing::warn!(%error, child = child_id, "a delegated task's result was not recorded");
+                Ok::<_, rusqlite::Error>(finalized)
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+        if let Some(finalized) = synced {
+            self.run_effects_later(child_id);
+            if let Some(run_id) = finalized.offer {
+                self.offer_delivery(&finalized.parent_id, &run_id).await?;
             }
         }
+        Ok(())
     }
 
-    async fn finish_delegated_wake(self: &Arc<Self>, thread_id: &str, run_id: &str) {
+    async fn finish_delegated_wake(
+        self: &Arc<Self>,
+        thread_id: &str,
+        run_id: &str,
+    ) -> Result<(), String> {
         let (this, thread, run) = (self.clone(), thread_id.to_owned(), run_id.to_owned());
         let finished = tokio::task::spawn_blocking(move || {
             this.db
                 .write(|transaction| completion::finish_wake(transaction, &thread, &run, &now()))
         })
-        .await;
-        match finished {
-            Ok(Ok(Some(Some(parent_run)))) => self.offer_delivery(thread_id, &parent_run).await,
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(%error, thread = thread_id, run = run_id, "a delegated wake was not delivered");
-            }
-            Err(_) => {}
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+        if let Some(Some(parent_run)) = finished {
+            self.offer_delivery(thread_id, &parent_run).await?;
         }
+        Ok(())
     }
 
     /// `offerDelegatedCompletionDelivery`: the wake the cohort of `parent_run_id` reserved,
     /// dispatched as the thread's message unless it was already, or no longer can be.
-    pub(crate) async fn offer_delivery(self: &Arc<Self>, thread_id: &str, parent_run_id: &str) {
+    async fn offer_delivery(
+        self: &Arc<Self>,
+        thread_id: &str,
+        parent_run_id: &str,
+    ) -> Result<(), String> {
         let (this, thread_key, run) =
             (self.clone(), thread_id.to_owned(), parent_run_id.to_owned());
         let due = tokio::task::spawn_blocking(move || {
@@ -421,14 +462,11 @@ impl Threads {
                 )))
             })
         })
-        .await;
-        let (message_id, generation, task_ids) = match due {
-            Ok(Ok(Some(due))) => due,
-            Ok(Ok(None)) | Err(_) => return,
-            Ok(Err(error)) => {
-                tracing::warn!(%error, thread = thread_id, "a delegated wake could not be read");
-                return;
-            }
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+        let Some((message_id, generation, task_ids)) = due else {
+            return Ok(());
         };
         let command = Command {
             command_id: ids::allocate_command("delegated-completion", "dispatch"),
@@ -440,9 +478,7 @@ impl Threads {
                 &task_ids,
             ))),
         };
-        if let Some(error) = refusal(self.dispatch_command(command, None).await) {
-            tracing::warn!(thread = thread_id, %error, "a delegated task's wake was not dispatched");
-        }
+        refusal(self.dispatch_command(command, None).await).map_or(Ok(()), Err)
     }
 
     /// `offerDelegatedCompletionDeliveries`: every wake the thread's cohorts reserved.
@@ -460,8 +496,10 @@ impl Threads {
             .iter()
             .filter(|run| at(run, "delegatedCompletion")["delivery"].is_object())
         {
-            if let Some(run_id) = text(run, "id") {
-                self.offer_delivery(thread_id, run_id).await;
+            if let Some(run_id) = text(run, "id")
+                && let Err(error) = self.offer_delivery(thread_id, run_id).await
+            {
+                tracing::warn!(%error, thread = thread_id, run = run_id, "a delegated task's wake was not dispatched");
             }
         }
     }
@@ -623,7 +661,9 @@ impl Threads {
         if let Some(error) = refusal(self.dispatch_command(command, None).await) {
             return Err(error);
         }
-        self.sync_delegated_child(child_id).await;
+        if let Err(error) = self.sync_delegated_child(child_id).await {
+            tracing::warn!(%error, child = child_id, "a delegated task could not be finalized");
+        }
         Ok(())
     }
 
