@@ -31,6 +31,7 @@ const QUERY: &str = "query IssueDetail($owner:String!,$name:String!,$number:Int!
     author{login avatarUrl ... on User{name}} \
     assignees(first:10){nodes{login name avatarUrl}} \
     labels(first:20){nodes{name color description}} \
+    milestone{number title dueOn} \
     comments(last:$comments){totalCount pageInfo{hasPreviousPage startCursor} \
     nodes{id body createdAt url author{login avatarUrl ... on User{name}}}} \
     closedByPullRequestsReferences(first:10 includeClosedPrs:true){\
