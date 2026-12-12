@@ -25,6 +25,7 @@ pub(crate) mod effects;
 pub mod launch;
 pub mod legacy_worktrees;
 pub mod limit_recovery;
+pub mod metadata;
 mod opens;
 pub mod pull_requests;
 pub mod watches;

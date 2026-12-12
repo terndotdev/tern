@@ -11,6 +11,7 @@ mod project;
 mod pull_request;
 mod thread;
 mod thread_interrupt;
+mod thread_metadata;
 mod thread_settings;
 mod timeline;
 
@@ -212,6 +213,9 @@ impl AgentTools<'_> {
             "t3_background_wait" => {
                 Some(background_wait::normalize(input_object.clone()).map_err(invalid)?)
             }
+            "t3_thread_update" => {
+                Some(thread_metadata::normalize(input_object.clone()).map_err(invalid)?)
+            }
             _ => None,
         };
         let input = normalized.as_ref().unwrap_or(input);
@@ -232,6 +236,9 @@ impl AgentTools<'_> {
         }
         if name == "t3_thread_interrupt" {
             return Ok(tool_result(self.interrupt_thread(input).await));
+        }
+        if name == "t3_thread_update" {
+            return Ok(tool_result(self.update_thread(input).await));
         }
         if name == "create_threads" {
             return Ok(tool_result(self.create_threads(input).await));
