@@ -243,6 +243,7 @@ fn main() {
             gpui_kit::open_window(options, cx, |window, cx| {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
+                tern_ui::surfaces::apply_backdrop(cx);
                 cx.new(|_| Example::new())
             })
             .expect("failed to open the example window");
