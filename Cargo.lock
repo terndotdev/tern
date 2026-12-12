@@ -9240,6 +9240,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-usage"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "serde_json",
+ "tern-core",
+ "tern-l10n",
+ "tern-protocol",
+]
+
+[[package]]
 name = "tern-work-board"
 version = "0.0.0"
 dependencies = [

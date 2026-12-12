@@ -1,0 +1,27 @@
+[package]
+name = "tern-usage"
+description = "The Usage page's logic: its periods, the token totals it shows, its pickers and its reads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md.
+[package.metadata.tern]
+layer = "feature"
+feature = "usage"
+part = "logic"
+
+[features]
+# A made-up answer for the page's example.
+testing = []
+
+[dependencies]
+jiff.workspace = true
+serde_json.workspace = true
+tern-core.workspace = true
+tern-l10n.workspace = true
+tern-protocol.workspace = true
+
+[lints]
+workspace = true
