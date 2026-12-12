@@ -270,7 +270,7 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `server.getHostResources` | unary | `orchestration:read` | web | Reads host load and the disk where upstream keeps its data | Rust | 2 (done) |
 | `server.probe` | unary | `orchestration:read` | web | Nothing; answers the server time | Rust | 1 (server.md, done) |
 | `server.reportClientActivity` | unary | `orchestration:read` | tern (backend), web, mobile | Writes in-memory client activity leases (`BackgroundPolicy`) that gate background work | Cutover | 15 (own mode: 15a, through the bridge) |
-| `server.updateSettings` | unary | `settings:write` † | tern (backend and New threads settings), web, MCP: environment (`t3_environment_preferences_update`) | Writes `settings.json`; global new-thread model, fallback, workspace and permissions are available on servers advertising `newThreadDefaults` | Cutover | 8 (own mode: the changes tern sends) |
+| `server.updateSettings` | unary | `settings:write` † | tern (backend and New threads settings), web, MCP: environment (`t3_environment_preferences_update`) | Writes `settings.json`; global new-thread model, fallback, workspace and permissions are available on servers advertising `newThreadDefaults`. Custom prices and model mappings merge by model ID, with null removing an entry (#720). | Cutover | 8 (own mode: the changes tern sends) |
 | `subscribeServerConfig` | stream | `orchestration:read` | tern (backend), web, MCP: environment, theme | Reads `settings.json`, `keybindings.json`, provider statuses, usage limit sources, themes and host pressure | Cutover | 8 (own mode: snapshot and settings), 14, 15 (own mode: 15a, provider statuses and secrets) |
 | `cloud.getRelayClientStatus` | unary | `relay:read` | web | Reads the relay client install | Not ported | — |
 | `cloud.installRelayClient` | stream | `relay:write` | web | Installs the relay client | Not ported | — |
@@ -284,10 +284,10 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `server.getProcessDiagnostics` | unary | `diagnostics:read` | web | Reads the server's child processes | Not ported | — |
 | `server.getProcessResourceHistory` | unary | `diagnostics:read` | web | Reads in-memory process history | Not ported | — |
 | `server.getResourceTelemetryHistory` | unary | `diagnostics:read` | web | Reads in-memory telemetry history | Not ported | — |
-| `server.getSettings` | unary | `orchestration:read` | none | Reads `settings.json` | Not ported | — |
+| `server.getSettings` | unary | `orchestration:read` | none | Reads effective server settings, including custom prices and model mappings, with credentials redacted as on `subscribeServerConfig` (#720). | Rust | — |
 | `server.getStorageCleanupReport` | stream | `orchestration:read` | web | Reads storage cleanup reports | Not ported | — |
 | `server.getTraceDiagnostics` | unary | `diagnostics:read` | web | Reads trace files | Not ported | — |
-| `server.getUsageSummary` | unary | `diagnostics:read` | web | Reads token usage from Claude's and Codex's transcripts and Antigravity's conversations in the folders the user allowed. API estimates use the public LiteLLM price list and its last good cache. A fresh offline install falls back to five exact model rates from the 2026-12-12 catalog, identified by the pinned source and absent fetch time. | Rust | — |
+| `server.getUsageSummary` | unary | `diagnostics:read` | web | Reads token usage from Claude's and Codex's transcripts and Antigravity's conversations in the folders the user allowed. Each summary applies the server's current model mappings and custom prices, including to cached records. Automatic estimates use the last good public LiteLLM catalog. A fresh offline install uses five exact model rates from the pinned 2026-12-12 catalog. | Rust | — |
 | `server.listTextGeneratorModels` | unary | `settings:write` † | web | Calls a text generator with a stored key | Not ported | — |
 | `server.prepareTriage` | unary | `orchestration:operate` | web | Starts an agent session on the server's logs | Not ported | — |
 | `server.reclaimDatabaseSpace` | unary | `environment:maintain` | web | Vacuums the database; restarts the server | Not ported | — |

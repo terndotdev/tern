@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tern_protocol::usage::{
     COST_MODEL_PRICED, COST_PROVIDER_REPORTED, COST_UNPRICED, PRICING_FRESH, READ_INVALID_WINDOW,
-    SOURCE_MISSING, SOURCE_OK, SOURCE_PARTIAL, UsageBucket, UsageModelFilter, UsageModelSelector,
-    UsageResolution, UsageSummary, UsageSummaryInput, UsageTokenTotals,
+    SOURCE_MISSING, SOURCE_OK, SOURCE_PARTIAL, UsageBucket, UsageModelFilter, UsageModelPrices,
+    UsageModelSelector, UsageResolution, UsageSummary, UsageSummaryInput, UsageTokenTotals,
 };
 
 use crate::Usage;
@@ -104,6 +104,103 @@ async fn summary(usage: &Usage, input: UsageSummaryInput, resolved: Resolved) ->
         .summary_offline(input, resolved, Default::default())
         .await
         .expect("a summary")
+}
+
+#[tokio::test]
+async fn reprices_cached_records_after_mapping_override_and_reset() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("app/synthetic.jsonl");
+    let at = "2026-12-10T01:00:00Z";
+    let mut preview = claude(at, "a", "preview", "one", [10, 100, 20, 5]);
+    preview["costUSD"] = json!(2.0);
+    preview["message"]["usage"]["speed"] = json!("fast");
+    write_lines(
+        &path,
+        &[preview, claude(at, "a", "example", "two", [10, 0, 0, 5])],
+    );
+    let original = std::fs::read(&path).unwrap();
+    let usage = Usage::new("host".into());
+    let day = "2026-12-10";
+    let request = input(day, day);
+    let read = |request, snapshot, prices| {
+        usage.summary_offline_with_prices(
+            request,
+            folders(&[(Format::Claude, root.path())]),
+            snapshot,
+            prices,
+        )
+    };
+    let catalog = || {
+        Snapshot::synthetic(json!({
+            "example": { "input_cost_per_token": 0.001, "output_cost_per_token": 0.002 }
+        }))
+    };
+    let initial = read(request.clone(), catalog(), UsageModelPrices::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        bucket(&initial, day, "preview").cost_source,
+        COST_PROVIDER_REPORTED
+    );
+    assert_eq!(bucket(&initial, day, "preview").cost_usd, 2.0);
+    assert!((bucket(&initial, day, "example").cost_usd - 0.020).abs() < 1e-12);
+
+    let mut settings: UsageModelPrices = serde_json::from_value(json!({
+        "usageModelAliases": {"preview": "example"}
+    }))
+    .unwrap();
+    let mapped = read(request.clone(), catalog(), settings.clone())
+        .await
+        .unwrap();
+    let model = bucket(&mapped, day, "example");
+    assert_eq!(mapped.buckets.len(), 1);
+    assert_eq!(model.records, 2);
+    assert!((model.cost_usd - 2.020).abs() < 1e-12);
+
+    settings.usage_price_overrides = serde_json::from_value(json!({
+        "example": {
+            "inputCostPerMillionTokens": 1000,
+            "outputCostPerMillionTokens": 3000,
+            "cacheReadCostPerMillionTokens": 0
+        },
+        "preview": {"inputCostPerMillionTokens": 0, "outputCostPerMillionTokens": 0}
+    }))
+    .unwrap();
+    let mut filtered = request.clone();
+    filtered.model_filter = Some(UsageModelFilter {
+        include: Some(vec![UsageModelSelector {
+            model: "preview".into(),
+            provider: None,
+        }]),
+        exclude: None,
+    });
+    let overridden = read(filtered, Snapshot::Unavailable, settings)
+        .await
+        .unwrap();
+    let model = bucket(&overridden, day, "example");
+    assert_eq!(overridden.buckets.len(), 1);
+    assert_eq!(model.records, 1);
+    assert_eq!(model.totals, totals([10, 100, 20, 5, 0]));
+    assert_eq!(model.cost_source, COST_MODEL_PRICED);
+    assert!((model.cost_usd - 0.045).abs() < 1e-12);
+    assert!((model.cache_savings_usd - 0.10).abs() < 1e-12);
+    assert_eq!(model.speed_premium_usd, Some(0.0));
+    let categories = model.category_cost_usd.as_ref().unwrap();
+    assert_eq!(
+        (
+            categories.input,
+            categories.output,
+            categories.cache_read,
+            categories.cache_write
+        ),
+        (0.01, 0.015, 0.0, 0.02)
+    );
+
+    let reset = read(request, catalog(), UsageModelPrices::default())
+        .await
+        .unwrap();
+    assert_eq!(reset.buckets, initial.buckets);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
 }
 
 #[tokio::test]

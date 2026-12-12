@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tern_protocol::usage::UsageModelPrices;
 use tokio::sync::broadcast;
 
 use super::{secrets, settings_secrets};
@@ -27,12 +28,13 @@ use super::{secrets, settings_secrets};
 mod mcp_servers;
 pub mod new_thread_defaults;
 mod source_control;
+mod usage_prices;
 
 const DEFAULTS: &str = include_str!("baseline/settings-defaults.json");
 const TEXT_GENERATION: &str = include_str!("baseline/text-generation.json");
 
-/// Patch keys own mode applies. Upstream's patch has many more; those are
-/// refused, so no change is half applied.
+/// Patch keys decoded as JSON. Usage price maps are decoded separately to preserve duplicate
+/// rows for validation. Unknown keys are refused before any settings are written.
 const APPLIED: &[&str] = &[
     "promptSuggestionsEnabled",
     "setModelFavorites",
@@ -95,7 +97,7 @@ pub struct Settings {
 #[serde(rename_all = "camelCase")]
 struct UpdateInput {
     #[serde(default)]
-    patch: Map<String, Value>,
+    patch: usage_prices::Patch,
     #[serde(default)]
     provider_instance_mutation: Option<Mutation>,
 }
@@ -241,6 +243,7 @@ impl Settings {
             idle_compaction(file, &mut settings);
         }
         source_control::normalize_writing(&mut settings);
+        usage_prices::normalize(&mut settings);
         resolve_text_generation(&mut settings);
         settings
     }
@@ -253,7 +256,29 @@ impl Settings {
     /// Applies `server.updateSettings`. The error is a `ServerSettingsError`
     /// as upstream encodes it.
     pub async fn update(&self, input: &Value) -> Result<Value, Value> {
+        let input = UpdateInput::deserialize(input)
+            .map_err(|cause| self.error("normalize", Some(cause.to_string()), None))?;
         self.update_inner(input, None).await
+    }
+
+    /// Decode the original RPC payload so duplicate model rows can be detected.
+    pub async fn update_rpc(&self, input: &str) -> Result<Value, Value> {
+        // The socket's scope check reads named fields in this object.
+        if !input.trim_start().starts_with('{') {
+            return Err(self.error(
+                "normalize",
+                Some("The settings request must be an object.".into()),
+                None,
+            ));
+        }
+        let input = serde_json::from_str(input)
+            .map_err(|cause| self.error("normalize", Some(cause.to_string()), None))?;
+        self.update_inner(input, None).await
+    }
+
+    /// The current user prices, with mappings resolved to the terminal model for summaries.
+    pub fn usage_pricing(settings: &Value) -> UsageModelPrices {
+        usage_prices::for_summary(settings)
     }
 
     /// Saves a GitHub App session only if its predecessor is still current.
@@ -265,7 +290,8 @@ impl Settings {
         let patch = json!({"patch": {"sourceControlHosts": {"github": {
             "signIns": {"github.com": session.unwrap_or_default()}
         }}}});
-        self.update_inner(&patch, Some(expected))
+        let input = UpdateInput::deserialize(&patch).expect("a GitHub session is a settings patch");
+        self.update_inner(input, Some(expected))
             .await
             .map(|v| !v.is_null())
     }
@@ -285,7 +311,7 @@ impl Settings {
 
     async fn update_inner(
         &self,
-        input: &Value,
+        input: UpdateInput,
         github_session: Option<Option<&str>>,
     ) -> Result<Value, Value> {
         let _writing = self.writing.lock().await;
@@ -293,10 +319,9 @@ impl Settings {
         let file = read(&self.path);
         *self.file.lock().expect("file lock") = file.clone();
         let mut file = file.map_err(|cause| self.error("read-file", Some(cause), None))?;
-        let input: UpdateInput = serde_json::from_value(input.clone())
-            .map_err(|cause| self.error("normalize", Some(cause.to_string()), None))?;
         if let Some(key) = input
             .patch
+            .other
             .keys()
             .find(|key| !APPLIED.contains(&key.as_str()))
         {
@@ -313,7 +338,11 @@ impl Settings {
             return Ok(Value::Null);
         }
         let invalid = |cause: &str| self.error("normalize", Some(cause.to_owned()), None);
-        for (key, value) in new_thread_defaults::changes(&input.patch).map_err(invalid)? {
+        for (key, value) in input.patch.apply(&current).map_err(invalid)? {
+            self.set(&mut file, key, value);
+        }
+        let patch = input.patch.other;
+        for (key, value) in new_thread_defaults::changes(&patch).map_err(invalid)? {
             // Unset scalar defaults are omitted from the wire.
             if matches!(key, "defaultThreadEnvMode" | "defaultRuntimeMode") && value.is_null() {
                 file.remove(key);
@@ -321,7 +350,7 @@ impl Settings {
                 self.set(&mut file, key, value);
             }
         }
-        if let Some(patch) = input.patch.get("sourceControlHosts") {
+        if let Some(patch) = patch.get("sourceControlHosts") {
             let hosts = source_control::hosts(
                 &current["sourceControlHosts"],
                 patch,
@@ -330,12 +359,12 @@ impl Settings {
             .map_err(invalid)?;
             self.set(&mut file, "sourceControlHosts", hosts);
         }
-        if let Some(patch) = input.patch.get("sourceControlWritingStyle") {
+        if let Some(patch) = patch.get("sourceControlWritingStyle") {
             let style = source_control::writing(&current["sourceControlWritingStyle"], patch)
                 .map_err(invalid)?;
             self.set(&mut file, "sourceControlWritingStyle", style);
         }
-        if let Some(model) = input.patch.get("sourceControlWriterModelSelection") {
+        if let Some(model) = patch.get("sourceControlWriterModelSelection") {
             source_control::model(model).map_err(invalid)?;
             self.set(
                 &mut file,
@@ -344,17 +373,17 @@ impl Settings {
             );
         }
 
-        if let Some(patch) = input.patch.get("mcpServers") {
+        if let Some(patch) = patch.get("mcpServers") {
             let servers = mcp_servers::servers(&current["mcpServers"], patch)
                 .map_err(|cause| invalid(&cause))?;
             self.set(&mut file, "mcpServers", servers);
         }
 
-        if let Some(enabled) = input.patch.get("promptSuggestionsEnabled") {
+        if let Some(enabled) = patch.get("promptSuggestionsEnabled") {
             self.set(&mut file, "promptSuggestionsEnabled", enabled.clone());
         }
         for key in FLAGS {
-            match input.patch.get(*key) {
+            match patch.get(*key) {
                 None => {}
                 Some(Value::Bool(value)) => self.set(&mut file, key, Value::Bool(*value)),
                 Some(_) => {
@@ -366,7 +395,7 @@ impl Settings {
                 }
             }
         }
-        if let Some(changes) = input.patch.get("setModelFavorites") {
+        if let Some(changes) = patch.get("setModelFavorites") {
             let changes: Vec<FavoriteChange> = serde_json::from_value(changes.clone())
                 .map_err(|cause| self.error("normalize", Some(cause.to_string()), None))?;
             let favorites = apply_favorites(&current["favorites"], &changes);

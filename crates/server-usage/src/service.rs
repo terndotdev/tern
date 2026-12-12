@@ -10,15 +10,15 @@ use std::time::Instant;
 use jiff::Timestamp;
 use tern_protocol::usage::{
     CONTRACT_VERSION, READ_INVALID_WINDOW, READ_SCAN_FAILED, SOURCE_MISSING, SOURCE_OK,
-    SOURCE_PARTIAL, UsageReadError, UsageResolution, UsageSource, UsageSourceFingerprint,
-    UsageSummary, UsageSummaryInput,
+    SOURCE_PARTIAL, UsageModelPrices, UsageReadError, UsageResolution, UsageSource,
+    UsageSourceFingerprint, UsageSummary, UsageSummaryInput,
 };
 use tokio::sync::Mutex;
 
 use crate::aggregate::{self, Aggregator, Days, Window};
 use crate::antigravity;
 use crate::price_catalog::{Catalog, Snapshot};
-use crate::pricing::RateTable;
+use crate::pricing::{Pricing, RateTable};
 use crate::record::{Record, merge_copies};
 use crate::sources::{Folder, Resolved};
 use crate::transcript::{self, Format, Position};
@@ -74,6 +74,7 @@ impl Usage {
         input: UsageSummaryInput,
         resolved: Resolved,
         state_dir: &Path,
+        custom_prices: UsageModelPrices,
     ) -> Result<UsageSummary, UsageReadError> {
         let window = window(&input)?;
         let prices = if resolved.folders.is_empty() && resolved.antigravity.is_empty() {
@@ -81,7 +82,8 @@ impl Usage {
         } else {
             self.catalog.read(state_dir).await
         };
-        self.scan(input, resolved, window, prices).await
+        self.scan(input, resolved, window, prices, custom_prices)
+            .await
     }
 
     #[cfg(test)]
@@ -91,8 +93,21 @@ impl Usage {
         resolved: Resolved,
         prices: Snapshot,
     ) -> Result<UsageSummary, UsageReadError> {
+        self.summary_offline_with_prices(input, resolved, prices, UsageModelPrices::default())
+            .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn summary_offline_with_prices(
+        &self,
+        input: UsageSummaryInput,
+        resolved: Resolved,
+        prices: Snapshot,
+        custom_prices: UsageModelPrices,
+    ) -> Result<UsageSummary, UsageReadError> {
         let window = window(&input)?;
-        self.scan(input, resolved, window, prices).await
+        self.scan(input, resolved, window, prices, custom_prices)
+            .await
     }
 
     async fn scan(
@@ -101,12 +116,21 @@ impl Usage {
         resolved: Resolved,
         window: Span,
         prices: Snapshot,
+        custom_prices: UsageModelPrices,
     ) -> Result<UsageSummary, UsageReadError> {
         let kept = self.kept.clone().lock_owned().await;
         let host_id = self.host_id.clone();
         tokio::task::spawn_blocking(move || {
             let mut kept = kept;
-            scan(&mut kept, &host_id, input, window, resolved, prices)
+            scan(
+                &mut kept,
+                &host_id,
+                input,
+                window,
+                resolved,
+                prices,
+                custom_prices,
+            )
         })
         .await
         .map_err(|error| {
@@ -233,6 +257,7 @@ fn scan(
     span: Span,
     resolved: Resolved,
     prices: Snapshot,
+    custom_prices: UsageModelPrices,
 ) -> UsageSummary {
     let started = Instant::now();
     let model_filter = aggregate::canonical_filter(input.model_filter.clone());
@@ -245,7 +270,7 @@ fn scan(
             hourly: span.hourly,
         },
         model_filter.clone(),
-        prices.rates().unwrap_or(&empty_rates),
+        Pricing::new(prices.rates().unwrap_or(&empty_rates), &custom_prices),
     );
 
     let mut scanned: Vec<Scanned> = resolved

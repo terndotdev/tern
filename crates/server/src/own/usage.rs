@@ -8,6 +8,7 @@ use tern_protocol::usage::{
     READ_INVALID_WINDOW, READ_SCAN_FAILED, UsageReadError, UsageSummaryInput,
 };
 use tern_server_providers::instances::config;
+use tern_server_store::settings::Settings;
 use tern_server_usage::sources::{self, Instance};
 
 use super::{Outcome, Own};
@@ -56,7 +57,12 @@ pub async fn summary(own: &Own, input: &Value) -> Outcome {
         },
     );
     own.usage
-        .summary(input, resolved, &state_dir)
+        .summary(
+            input,
+            resolved,
+            &state_dir,
+            Settings::usage_pricing(&settings),
+        )
         .await
         .map(|summary| serde_json::to_value(summary).unwrap_or(Value::Null))
         .map_err(|error| error.to_value())

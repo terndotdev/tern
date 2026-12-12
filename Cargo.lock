@@ -9029,6 +9029,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tern-protocol",
  "tern-server-wire",
  "tokio",
  "tracing",

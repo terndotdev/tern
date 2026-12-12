@@ -1,12 +1,15 @@
 //! LiteLLM's per-token rates and the API estimate for one usage record.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::Value;
-use tern_protocol::usage::{PROVIDER_ANTIGRAVITY, UsageCategoryCost, UsageTokenTotals};
+use tern_protocol::usage::{
+    PROVIDER_ANTIGRAVITY, UsageCategoryCost, UsageModelPriceOverride, UsageModelPrices,
+    UsageTokenTotals,
+};
 
 use crate::antigravity;
 use crate::record::{Record, Speed};
@@ -75,6 +78,32 @@ struct ModelRates {
 }
 
 impl ModelRates {
+    fn custom(price: &UsageModelPriceOverride) -> Option<Self> {
+        let input = price.input_cost_per_million_tokens.as_f64()? / 1_000_000.0;
+        let output = price.output_cost_per_million_tokens.as_f64()? / 1_000_000.0;
+        let custom_cache = |price: &Option<serde_json::Number>| {
+            price
+                .as_ref()
+                .and_then(serde_json::Number::as_f64)
+                .map_or(input, |price| price / 1_000_000.0)
+        };
+        let write = custom_cache(&price.cache_write_cost_per_million_tokens);
+        Some(Self {
+            base: SpeedRates {
+                standard: TokenRates {
+                    input,
+                    output,
+                    read: custom_cache(&price.cache_read_cost_per_million_tokens),
+                    write,
+                    write_1h: write,
+                },
+                fast: None,
+                ultrafast: None,
+            },
+            tiers: Vec::new(),
+        })
+    }
+
     fn at(&self, speed: Speed, totals: &UsageTokenTotals) -> TokenRates {
         let prompt = totals
             .uncached_input_tokens
@@ -258,19 +287,60 @@ impl RateTable {
         self.0.get(key)
     }
 
-    pub(crate) fn price(&self, record: &Record) -> Priced {
-        let reported = record.reported_cost_usd.filter(|cost| cost.is_finite());
+    fn for_record(&self, record: &Record, mapped: bool) -> Option<&ModelRates> {
+        let exact = || self.lookup(&record.model);
+        if record.provider != PROVIDER_ANTIGRAVITY {
+            return exact();
+        }
+        let provider = || self.lookup(&antigravity::rate_model(&record.model));
+        // A mapping deliberately names a different model. Prefer its own catalog entry.
+        if mapped {
+            exact().or_else(provider)
+        } else {
+            provider().or_else(exact)
+        }
+    }
+}
+
+/// Price each summary from the current settings, even if the records were already cached.
+pub(crate) struct Pricing<'a> {
+    catalog: &'a RateTable,
+    overrides: HashMap<&'a str, ModelRates>,
+    aliases: &'a BTreeMap<String, String>,
+}
+
+impl<'a> Pricing<'a> {
+    pub(crate) fn new(catalog: &'a RateTable, settings: &'a UsageModelPrices) -> Self {
+        Self {
+            catalog,
+            overrides: settings
+                .usage_price_overrides
+                .iter()
+                .filter_map(|(model, price)| Some((model.as_str(), ModelRates::custom(price)?)))
+                .collect(),
+            aliases: &settings.usage_model_aliases,
+        }
+    }
+
+    pub(crate) fn map_model(&self, record: &mut Record) -> bool {
+        let Some(model) = self.aliases.get(&record.model) else {
+            return false;
+        };
+        record.model.clone_from(model);
+        true
+    }
+
+    pub(crate) fn price(&self, record: &Record, mapped: bool) -> Priced {
+        let custom = self.overrides.get(record.model.trim());
+        let reported = record
+            .reported_cost_usd
+            .filter(|cost| custom.is_none() && cost.is_finite());
         let unsplit = Priced {
             cost_usd: reported,
             reported: reported.is_some(),
             ..Priced::default()
         };
-        let rate = if record.provider == PROVIDER_ANTIGRAVITY {
-            self.lookup(&antigravity::rate_model(&record.model))
-                .or_else(|| self.lookup(&record.model))
-        } else {
-            self.lookup(&record.model)
-        };
+        let rate = custom.or_else(|| self.catalog.for_record(record, mapped));
         let Some(rate) = rate else {
             return unsplit;
         };
