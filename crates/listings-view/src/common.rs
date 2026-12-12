@@ -8,10 +8,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 use tern_core::timestamps::Ago;
-use tern_listings::read::{Failure, Problem};
+use tern_listings::read::{Failure, Problem, ViewMode};
 use tern_protocol::pull_request_list::PullRequestLabel;
 use tern_ui::github_label::github_label;
-use tern_ui::look;
+use tern_ui::look::{self, SkeletonShape::*};
 
 use crate::text::Text;
 
@@ -19,6 +19,95 @@ use crate::text::Text;
 pub(crate) const LIST_WIDTH: f32 = 960.;
 /// The labels a row shows; the detail shows them all.
 pub(crate) const ROW_LABELS: usize = 3;
+
+pub(crate) fn list_skeleton(mode: ViewMode, label: &'static str, cx: &App) -> Stateful<Div> {
+    let rows = |widths: &[f32]| {
+        v_flex()
+            .gap_0p5()
+            .when(mode == ViewMode::Grouped, |group| {
+                group.child(
+                    h_flex()
+                        .h_5()
+                        .px_1()
+                        .gap_2()
+                        .child(look::skeleton(Line, cx).w_24().h_2())
+                        .child(look::skeleton(Line, cx).w_3().h_2()),
+                )
+            })
+            .children(widths.iter().map(|width| {
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap_2()
+                    .px_2()
+                    .py_1p5()
+                    .child(look::skeleton(Pill, cx).size_4().mt_0p5().flex_none())
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .gap_0p5()
+                            .child(
+                                h_flex()
+                                    .h_5()
+                                    .gap_1p5()
+                                    .child(look::skeleton(Line, cx).w_8().h_2p5())
+                                    .child(look::skeleton(Line, cx).w(relative(*width)).h_3()),
+                            )
+                            .child(
+                                h_flex()
+                                    .h_4()
+                                    .gap_1p5()
+                                    .child(look::skeleton(Line, cx).w_16().h_2())
+                                    .child(look::skeleton(Pill, cx).w_12().h_2()),
+                            ),
+                    )
+            }))
+    };
+    v_flex()
+        .id("listing-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
+        .debug_selector(|| "listing-loading".into())
+        .w_full()
+        .gap_3()
+        .child(rows(&[0.55, 0.72, 0.46]))
+        .child(rows(&[0.64, 0.49, 0.69]))
+}
+
+pub(crate) fn detail_skeleton(
+    id: &'static str,
+    label: &'static str,
+    rows: usize,
+    cx: &App,
+) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
+        .gap_4()
+        .child(
+            v_flex()
+                .gap_1p5()
+                .child(look::skeleton(Line, cx).w_16().h_2())
+                .children([0.55, 0.68, 0.44].into_iter().take(rows).map(|width| {
+                    h_flex()
+                        .h_5()
+                        .gap_2()
+                        .child(look::skeleton(Pill, cx).size_3p5())
+                        .child(look::skeleton(Line, cx).w(relative(width)).h_2p5())
+                })),
+        )
+        .child(
+            v_flex()
+                .gap_2()
+                .child(look::skeleton(Line, cx).w_20().h_2())
+                .children(
+                    [0.93, 0.86, 0.62]
+                        .map(|width| look::skeleton(Line, cx).w(relative(width)).h_2p5()),
+                ),
+        )
+}
 
 /// The page's top row: the page's name, 48px as the archive's. As
 /// upstream's `WorkspacePageHeader`, it has no way back; the sidebar's

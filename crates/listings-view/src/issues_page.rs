@@ -47,6 +47,7 @@ pub struct IssuesPage {
     selected: Option<issues::Key>,
     detail: Option<(issues::Key, Detail)>,
     _read: Option<Task<()>>,
+    detail_read: u64,
     _detail: Option<Task<()>>,
     _settle: Option<Task<()>>,
     _search: Subscription,
@@ -71,6 +72,7 @@ impl IssuesPage {
             selected: None,
             detail: None,
             _read: None,
+            detail_read: 0,
             _detail: None,
             _settle: None,
             _search: subscription,
@@ -97,6 +99,7 @@ impl IssuesPage {
     /// refreshes a page while it updates the workspace, which the host reads
     /// for the server, and reading an entity while it updates panics.
     fn read_soon(&mut self, cx: &mut Context<Self>) {
+        self._settle = None;
         let page = cx.weak_entity();
         cx.defer(move |cx| {
             let _ = page.update(cx, |page, cx| page.read(false, cx));
@@ -105,10 +108,9 @@ impl IssuesPage {
 
     fn search_changed(&mut self, cx: &mut Context<Self>) {
         let typed = self.search.read(cx).value().to_string();
-        if typed == self.query.search {
+        if !self.change_query(|query| query.search = typed, cx) {
             return;
         }
-        self.query.search = typed;
         self._settle = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLE).await;
             let _ = this.update(cx, |this, cx| this.read(false, cx));
@@ -116,19 +118,33 @@ impl IssuesPage {
     }
 
     fn set_query(&mut self, change: impl FnOnce(&mut IssuesQuery), cx: &mut Context<Self>) {
-        let before = self.query.clone();
-        change(&mut self.query);
-        if self.query == before {
-            return;
-        }
-        if (IssuesQuery {
-            mode: before.mode,
-            ..self.query.clone()
-        }) != before
-        {
+        if self.change_query(change, cx) {
             self.read(false, cx);
         }
-        cx.notify();
+    }
+
+    /// A different server query starts without the previous query's rows,
+    /// pagination or selection, even during the typing delay.
+    fn change_query(
+        &mut self,
+        change: impl FnOnce(&mut IssuesQuery),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let before = self.query.input(None);
+        change(&mut self.query);
+        let changed = before != self.query.input(None);
+        if changed {
+            self.reads.start(false);
+            self._read = None;
+            self._settle = None;
+            self.issues = Default::default();
+            self.problem = None;
+            self.errors.clear();
+            self.close_detail(cx);
+        } else {
+            cx.notify();
+        }
+        changed
     }
 
     fn set_search(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -154,6 +170,7 @@ impl IssuesPage {
             self.errors.clear();
             let fake = tern_listings::testing::issues_for(&self.query.input(cursors));
             self.issues.take(fake, more);
+            self.retain_detail(cx);
             cx.notify();
             return;
         }
@@ -180,6 +197,7 @@ impl IssuesPage {
                         }
                         this.errors.extend(errors);
                         this.issues.take(result, more);
+                        this.retain_detail(cx);
                     }
                     Ok(Err(error)) => this.problem = Some(Problem::of(&error)),
                     Err(_) => this.problem = Some(Problem::Offline),
@@ -196,6 +214,8 @@ impl IssuesPage {
             self.close_detail(cx);
             return;
         }
+        self.detail_read += 1;
+        let id = self.detail_read;
         self.selected = Some(key.clone());
         self.detail = Some((key.clone(), Detail::Loading));
         #[cfg(debug_assertions)]
@@ -217,7 +237,7 @@ impl IssuesPage {
         self._detail = Some(cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
-                if this.selected.as_ref() != Some(&key) {
+                if id != this.detail_read || this.selected.as_ref() != Some(&key) {
                     return;
                 }
                 let detail = match answer {
@@ -233,6 +253,18 @@ impl IssuesPage {
             });
         }));
         cx.notify();
+    }
+
+    fn retain_detail(&mut self, cx: &mut Context<Self>) {
+        if let Some(selected) = &self.selected
+            && !self
+                .issues
+                .entries()
+                .iter()
+                .any(|entry| &issues::key(entry) == selected)
+        {
+            self.close_detail(cx);
+        }
     }
 
     fn close_detail(&mut self, cx: &mut Context<Self>) {
@@ -419,7 +451,8 @@ impl IssuesPage {
             common::refresh(
                 "issues-refresh",
                 text.refresh_issues,
-                self.reads.loading_first_page(),
+                self.reads.loading_first_page()
+                    && (self.issues.result.is_some() || self.problem.is_some()),
                 move |_, cx| {
                     let _ = page.update(cx, |page, cx| page.read(false, cx));
                 },
@@ -476,8 +509,7 @@ impl IssuesPage {
         );
         match body {
             Body::Loading => {
-                return tern_ui::look::loading_state(text.loading_issues, cx)
-                    .py(px(64.))
+                return common::list_skeleton(self.query.mode, text.loading_issues, cx)
                     .into_any_element();
             }
             Body::Problem => return self.render_problem(cx),

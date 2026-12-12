@@ -1,8 +1,9 @@
 use gpui_kit::{TestAppContext, VisualTestContext, px};
+use tern_listings::{pulls, testing};
 use tern_protocol::ids::ProjectId;
 use tern_protocol::pull_request_list::{ListProjectError, PullRequestListResult};
 
-use super::PullRequestsPage;
+use super::{Detail, PullRequestsPage};
 use crate::host;
 
 fn assert_empty_hint(cx: &mut VisualTestContext, has_action: bool) {
@@ -53,7 +54,18 @@ fn empty_and_failed_pull_request_lists_keep_hints_without_a_retry_button(cx: &mu
     cx.update(|window, cx| {
         page.update(cx, |page, cx| {
             page.set_search("sample search".into(), window, cx);
+            assert!(page.pulls.result.is_none());
         });
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("listing-loading").is_some());
+    assert!(cx.debug_bounds("listing-empty-hint").is_none());
+    page.update(cx, |page, cx| {
+        page._settle = None;
+        let id = page.reads.start(false);
+        assert!(page.reads.finish(id));
+        page.pulls.take(PullRequestListResult::default(), false);
+        cx.notify();
     });
     assert_empty_hint(cx, true);
 
@@ -63,15 +75,28 @@ fn empty_and_failed_pull_request_lists_keep_hints_without_a_retry_button(cx: &mu
             assert!(page.query.search.is_empty());
         });
     });
-    assert_empty_hint(cx, false);
-
-    let refresh = page.update(cx, |page, cx| {
+    let initial = page.update(cx, |page, cx| {
+        page._settle = None;
         cx.notify();
         page.reads.start(false)
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.debug_bounds("listing-loading").is_some());
     assert!(cx.debug_bounds("listing-empty-hint").is_none());
+
+    page.update(cx, |page, cx| {
+        assert!(page.reads.finish(initial));
+        page.pulls.take(PullRequestListResult::default(), false);
+        cx.notify();
+    });
+    assert_empty_hint(cx, false);
+
+    let refresh = page.update(cx, |page, cx| {
+        cx.notify();
+        page.reads.start(false)
+    });
+    assert_empty_hint(cx, false);
+    assert!(cx.debug_bounds("listing-loading").is_none());
 
     page.update(cx, |page, cx| {
         assert!(page.reads.finish(refresh));
@@ -83,4 +108,31 @@ fn empty_and_failed_pull_request_lists_keep_hints_without_a_retry_button(cx: &mu
         cx.notify();
     });
     assert_empty_hint(cx, false);
+}
+
+#[gpui_kit::test]
+fn a_new_query_disposes_the_old_list_and_detail_during_the_debounce(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (page, cx) = cx.add_window_view(PullRequestsPage::new);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        page.update(cx, |page, cx| {
+            page.problem = None;
+            page.pulls.take(testing::pull_requests(), false);
+            let key = pulls::key(&page.pulls.entries()[0]);
+            page.selected = Some(key.clone());
+            page.detail = Some((key, Detail::Loading));
+            let refresh = page.reads.start(false);
+            assert!(!page.pulls.entries().is_empty());
+            assert!(page.render_detail(cx).is_some());
+
+            page.set_search("another query".to_owned(), window, cx);
+
+            assert!(page.pulls.result.is_none());
+            assert!(page.selected.is_none());
+            assert!(page.detail.is_none());
+            assert!(!page.reads.finish(refresh));
+            assert!(page.reads.loading_first_page());
+        });
+    });
 }
