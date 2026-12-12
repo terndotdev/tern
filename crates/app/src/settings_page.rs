@@ -91,6 +91,7 @@ enum Item {
     RowReset,
     OpenFiles,
     Notifications,
+    InAppNotifications,
     DeviceFrame,
     AutoFloat,
     Xcode,
@@ -231,7 +232,7 @@ impl Section {
             .chain([Item::RowReset])
             .collect(),
             Section::Files => vec![Item::OpenFiles],
-            Section::Notifications => vec![Item::Notifications],
+            Section::Notifications => vec![Item::Notifications, Item::InAppNotifications],
             Section::Devices => vec![Item::DeviceFrame, Item::AutoFloat, Item::Xcode],
             Section::Integrations => vec![Item::GitCli, Item::DockerCli],
             Section::SourceControl => vec![Item::SourceControl],
@@ -392,6 +393,11 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             notifications_text(cx).setting_notifications,
             notifications_text(cx).setting_notifications_help,
             notifications_text(cx).setting_notifications_keywords,
+        ],
+        Item::InAppNotifications => [
+            notifications_text(cx).setting_in_app,
+            notifications_text(cx).setting_in_app_help,
+            notifications_text(cx).setting_in_app_keywords,
         ],
         Item::DeviceFrame => [
             d.setting_device_frame,
@@ -1495,6 +1501,10 @@ impl SettingsPage {
                     .into_any_element();
                 return row(label, Some(help), control, cx);
             }
+            Item::InAppNotifications => Switch::new("in-app-notifications")
+                .checked(prefs.in_app_notifications)
+                .on_change(|on, _, cx| prefs::set_in_app_notifications(*on, cx))
+                .into_any_element(),
             Item::Suggestions => {
                 // Unknown until the server sends its settings.
                 let on = cx

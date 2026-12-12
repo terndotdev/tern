@@ -9,6 +9,8 @@ use tern_notifications::mode::NotificationMode;
 pub struct Prefs {
     /// How tern says a thread finished or needs the user.
     pub mode: NotificationMode,
+    /// Whether the focused window shows alerts from other threads.
+    pub in_app: bool,
 }
 
 impl Global for Prefs {}

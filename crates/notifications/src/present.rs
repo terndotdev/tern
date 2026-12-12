@@ -8,6 +8,7 @@
 //! its own: an alert about the thread the user is looking at in the active
 //! main window says nothing, as they see it happen. The rules are in `docs/notifications.md`.
 
+use crate::AlertKind;
 use crate::mode::NotificationMode;
 
 /// Where the user is when an alert arrives, as it bears on that alert's
@@ -64,9 +65,91 @@ pub fn presentation(mode: NotificationMode, muted: bool, focus: Focus) -> Presen
     }
 }
 
+/// In-app delivery has its own switch, independent of sounds and banners.
+pub fn show_toast(enabled: bool, muted: bool, focus: Focus, viewing_page: bool) -> bool {
+    enabled
+        && !muted
+        && match focus {
+            Focus::Away => false,
+            Focus::Elsewhere => true,
+            // A page over the conversation also covers the thread.
+            Focus::OnThread => viewing_page,
+        }
+}
+
+/// Completions are brief. An alert that may need a follow-up stays available.
+pub fn toast_timeout(kind: AlertKind) -> Option<std::time::Duration> {
+    (kind == AlertKind::Completed).then_some(std::time::Duration::from_secs(5))
+}
+
+/// What makes an in-app alert obsolete. The keys include the server because
+/// threads on different servers can share the same id.
+pub enum DismissToasts {
+    All,
+    Thread(String),
+    Server(String),
+}
+
+impl DismissToasts {
+    pub fn matches(&self, key: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Thread(thread) => key == thread,
+            Self::Server(server) => key
+                .split_once('#')
+                .is_some_and(|(origin, _)| origin == server),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_in_app_switch_only_shows_unmuted_alerts_elsewhere_in_tern() {
+        for focus in [Focus::Away, Focus::Elsewhere, Focus::OnThread] {
+            for viewing_page in [false, true] {
+                assert!(!show_toast(false, false, focus, viewing_page));
+                assert!(!show_toast(true, true, focus, viewing_page));
+                assert_eq!(
+                    show_toast(true, false, focus, viewing_page),
+                    focus == Focus::Elsewhere || (focus == Focus::OnThread && viewing_page),
+                );
+            }
+        }
+        assert!(show_toast(true, false, Focus::of(true, false, true), false));
+    }
+
+    #[test]
+    fn opening_or_muting_a_thread_dismisses_only_its_own_toast() {
+        let close = DismissToasts::Thread("ws://host:3000#same".into());
+        assert!(close.matches("ws://host:3000#same"));
+        assert!(!close.matches("ws://host:3000#another"));
+        assert!(!close.matches("ws://host:3001#same"));
+    }
+
+    #[test]
+    fn removing_a_server_dismisses_its_threads_and_switching_off_dismisses_all() {
+        let close = DismissToasts::Server("ws://host:3000".into());
+        assert!(close.matches("ws://host:3000#same"));
+        assert!(close.matches("ws://host:3000#another"));
+        assert!(!close.matches("ws://host:3001#same"));
+        assert!(DismissToasts::All.matches("ws://host:3001#same"));
+    }
+
+    #[test]
+    fn only_completions_time_out() {
+        assert!(toast_timeout(AlertKind::Completed).is_some());
+        for kind in [
+            AlertKind::Approval,
+            AlertKind::Input,
+            AlertKind::Limited,
+            AlertKind::Failed,
+        ] {
+            assert!(toast_timeout(kind).is_none());
+        }
+    }
 
     #[test]
     fn another_window_of_tern_in_front_is_not_away() {

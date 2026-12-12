@@ -53,6 +53,7 @@ pub struct Prefs {
     /// How tern says a thread finished or needs the user: a macOS
     /// notification, a sound, both or neither.
     pub notification_mode: NotificationMode,
+    pub in_app_notifications: bool,
     /// How wide the conversation and the composer grow.
     pub chat_width: ChatWidth,
     /// Whether a newline in the composer continues a Markdown list.
@@ -143,6 +144,7 @@ impl Default for Prefs {
             github_star_prompt_dismissed: false,
             // macOS still asks the user before the first one shows.
             notification_mode: NotificationMode::default(),
+            in_app_notifications: false,
             chat_width: ChatWidth::default(),
             continue_markdown_lists: true,
             text_size: TextSize::default(),
@@ -363,6 +365,9 @@ fn parse(text: &str) -> Prefs {
                     .map(NotificationMode::from_switch)
             })
             .unwrap_or_default(),
+        in_app_notifications: value["inAppNotificationsEnabled"]
+            .as_bool()
+            .unwrap_or_default(),
         chat_width: key("chatWidth")
             .and_then(ChatWidth::from_key)
             .unwrap_or_default(),
@@ -544,6 +549,10 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
             json!(prefs.github_star_prompt_dismissed),
         ),
         ("notificationMode", json!(prefs.notification_mode.key())),
+        (
+            "inAppNotificationsEnabled",
+            json!(prefs.in_app_notifications),
+        ),
         ("chatWidth", json!(prefs.chat_width.key())),
         (
             "continueMarkdownLists",
@@ -730,6 +739,13 @@ pub fn set_notification_mode(mode: NotificationMode, cx: &mut App) {
         tern_notifications_view::notify::seen(cx);
     }
     update(cx, |prefs| prefs.notification_mode = mode);
+}
+
+pub fn set_in_app_notifications(enabled: bool, cx: &mut App) {
+    update(cx, |prefs| prefs.in_app_notifications = enabled);
+    if !enabled {
+        tern_notifications_view::toast::forget(tern_notifications::present::DismissToasts::All, cx);
+    }
 }
 
 /// Keeps the thread panel beside the conversation or lets it open as a
@@ -1042,6 +1058,7 @@ pub fn install(prefs: Prefs, cx: &mut App) {
     });
     cx.set_global(tern_notifications_view::prefs::Prefs {
         mode: prefs.notification_mode,
+        in_app: prefs.in_app_notifications,
     });
     cx.set_global(tern_docker_view::prefs::Prefs {
         docker_cli: prefs.docker_cli.clone(),
@@ -1285,6 +1302,7 @@ mod tests {
             chat_width: ChatWidth::Full,
             text_size: TextSize::new(18).unwrap(),
             notification_mode: NotificationMode::Sound,
+            in_app_notifications: true,
             panel_tools: ToolLayout::from_keys(["device"], ["explorer"]),
             thread_panel_pinned: true,
             thread_sections: SectionChoices::from_keys(["tasks"], ["git"], ["limits"]),

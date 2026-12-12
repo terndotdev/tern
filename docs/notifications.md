@@ -1,6 +1,6 @@
 # Notifications
 
-How tern tells the user that a thread finished or needs them: a desktop banner on macOS or Linux, plus a sound and the Dock count on macOS. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (desktop delivery and its text).
+How tern tells the user that a thread finished or needs them: an in-app alert, a desktop banner on macOS or Linux, plus a sound and the Dock count on macOS. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (delivery and its text).
 
 ## When a thread tells the user
 
@@ -23,8 +23,15 @@ The notification mode in Settings, Notifications picks a sound, a desktop banner
 - Upstream plays the sound wherever the user is and shows a desktop notification only while none of its windows has focus. The last row is tern's own: the user watches that thread finish or ask, so a sound or banner about it only repeats what is on screen. "Showing that thread" means the thread is open on the active server, with no settings page, archive or new thread's draft in front of it.
 - "tern is in front" is the app, not one window: a screen popped out into a window of its own, a sheet or a panel in front counts too (`Focus::of`). With one of those active the thread in the main window may be covered, so its sound still plays.
 - macOS asks tern before it shows each notification, and tern answers with none while it is in front. This catches a notification handed to macOS just as the user came back, and those that waited for the user's answer about notifications (see Permission).
-- Every other thread still sounds while tern is in front. Upstream shows an in-app toast there; tern has no toasts yet, so it shows nothing but the sound, as before.
 - The sound comes from tern (`NSSound`), not from the notification, so it plays even where macOS does not allow notifications.
+
+## In-app notifications
+
+**In-app notifications** in Settings, Notifications is a separate switch, off by default as upstream's `inAppNotificationsEnabled`. It works with every desktop notification mode, including Off and Sound only, and requires no system permission.
+
+With the switch on, a toast appears in the front tern window when the user is on another thread, on a page or in a separate tern window. Its icon and title distinguish completion, failure, usage limit, approval and input. The second line names the thread. A completion closes after five seconds. Its timer pauses when the window is inactive or the stack is hovered or focused. The other alerts stay until dismissed.
+
+**Open thread** opens the named thread on its server. Opening the thread by another route, muting it, removing its server or turning off in-app notifications also clears the affected toasts. Upstream can stack several alerts for one thread. tern replaces the earlier alert for the same thread on the same server. A toast does not count on the Dock badge.
 
 ## Linux banners
 

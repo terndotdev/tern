@@ -1,7 +1,6 @@
-//! Notifications' views: the desktop notifications, the sounds and the Dock
-//! badge that tell the user a thread finished or needs them (`notify`), the
-//! threads the user muted (`mutes`), the setting the app keeps in step
-//! (`prefs`), and their text (`text`).
+//! Notifications' views: desktop delivery, sounds and the Dock badge
+//! (`notify`), in-app alerts (`toast`), muted threads (`mutes`), and the
+//! settings and text they share (`prefs` and `text`).
 
 #[cfg(target_os = "macos")]
 mod dock;
@@ -17,5 +16,6 @@ pub mod prefs;
 #[cfg(target_os = "macos")]
 mod sound;
 pub mod text;
+pub mod toast;
 #[cfg(target_os = "macos")]
 mod user_notifications;
