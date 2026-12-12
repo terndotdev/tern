@@ -25,6 +25,7 @@ use tokio::sync::broadcast;
 use super::{secrets, settings_secrets};
 
 mod mcp_servers;
+mod new_thread_defaults;
 mod source_control;
 
 const DEFAULTS: &str = include_str!("baseline/settings-defaults.json");
@@ -45,6 +46,10 @@ const APPLIED: &[&str] = &[
     "sourceControlWritingStyle",
     "sourceControlWriterModelSelection",
     "mcpServers",
+    "defaultModelSelection",
+    "fallbackModelSelection",
+    "defaultRuntimeMode",
+    "defaultThreadEnvMode",
 ];
 /// The keys of `APPLIED` that are booleans written as they come (`device.configure` writes them).
 const FLAGS: &[&str] = &[
@@ -304,6 +309,14 @@ impl Settings {
             return Ok(Value::Null);
         }
         let invalid = |cause: &str| self.error("normalize", Some(cause.to_owned()), None);
+        for (key, value) in new_thread_defaults::changes(&input.patch).map_err(invalid)? {
+            // An unset workspace is omitted from the wire for older clients.
+            if key == "defaultThreadEnvMode" && value.is_null() {
+                file.remove(key);
+            } else {
+                self.set(&mut file, key, value);
+            }
+        }
         if let Some(patch) = input.patch.get("sourceControlHosts") {
             let hosts = source_control::hosts(
                 &current["sourceControlHosts"],
@@ -1325,12 +1338,75 @@ mod tests {
     async fn other_changes_are_refused_and_nothing_is_written() {
         let (_dir, settings) = settings();
         let error = settings
-            .update(&json!({ "patch": { "promptSuggestionsEnabled": true, "defaultRuntimeMode": "auto" } }))
+            .update(
+                &json!({ "patch": { "promptSuggestionsEnabled": true, "defaultAutoPull": true } }),
+            )
             .await
             .unwrap_err();
         assert_eq!(error["_tag"], json!("ServerSettingsError"));
         assert_eq!(error["operation"], json!("normalize"));
         assert!(!settings.path().exists());
+    }
+
+    #[tokio::test]
+    async fn new_thread_defaults_are_published_persisted_and_reset_individually() {
+        let (dir, settings) = settings();
+        let mut updates = settings.subscribe();
+        let model = json!({
+            "instanceId": "codex", "model": "gpt",
+            "options": [{"id": "reasoningEffort", "value": "high"}, {"id": "fastMode", "value": true}],
+        });
+        let fallback = json!({"instanceId": "claude", "model": "sonnet"});
+        let saved = settings
+            .update(&json!({"patch": {
+                "defaultModelSelection": model,
+                "fallbackModelSelection": fallback,
+                "defaultRuntimeMode": "approval-required",
+                "defaultThreadEnvMode": "worktree",
+            }}))
+            .await
+            .unwrap();
+        assert_eq!(updates.try_recv().unwrap(), saved);
+        assert_eq!(saved["defaultModelSelection"], model);
+        assert_eq!(file(&settings)["fallbackModelSelection"], fallback);
+        settings.reload();
+        assert_eq!(settings.current(), saved);
+
+        let reset = settings
+            .update(&json!({"patch": {
+                "defaultModelSelection": null,
+                "defaultThreadEnvMode": null,
+            }}))
+            .await
+            .unwrap();
+        assert_eq!(reset["defaultModelSelection"], Value::Null);
+        assert!(reset.get("defaultThreadEnvMode").is_none());
+        assert_eq!(reset["fallbackModelSelection"], fallback);
+        assert_eq!(reset["defaultRuntimeMode"], "approval-required");
+        assert!(
+            !file(&settings)
+                .as_object()
+                .unwrap()
+                .contains_key("defaultModelSelection")
+        );
+        drop(dir);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_new_thread_default_refuses_the_entire_patch() {
+        let (_dir, settings) = settings();
+        for bad in [
+            json!({"defaultThreadEnvMode": "remote"}),
+            json!({"defaultRuntimeMode": "elevated"}),
+            json!({"defaultModelSelection": {"instanceId": "codex", "model": " "}}),
+            json!({"fallbackModelSelection": {"instanceId": "codex", "model": "gpt", "options": 4}}),
+        ] {
+            let mut patch = bad;
+            patch["promptSuggestionsEnabled"] = json!(true);
+            let error = settings.update(&json!({"patch": patch})).await.unwrap_err();
+            assert_eq!(error["operation"], "normalize");
+            assert!(!settings.path().exists());
+        }
     }
 
     #[tokio::test]
