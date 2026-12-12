@@ -1,7 +1,7 @@
 //! What both pages draw alike: the header, the toolbar's menus, the empty
 //! and failed states, the labels and the times rows show.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -20,9 +20,10 @@ pub(crate) const LIST_WIDTH: f32 = 960.;
 /// The labels a row shows; the detail shows them all.
 pub(crate) const ROW_LABELS: usize = 3;
 
-/// The page's top row: back to the threads, then the page's name, 48px as
-/// the archive's.
-pub(crate) fn header(id: &'static str, title: &'static str, text: &'static Text, cx: &App) -> Div {
+/// The page's top row: the page's name, 48px as the archive's. As
+/// upstream's `WorkspacePageHeader`, it has no way back; the sidebar's
+/// footer, Esc and the Go menu go back.
+pub(crate) fn header(title: &'static str, cx: &App) -> Div {
     let theme = cx.theme();
     h_flex()
         .flex_none()
@@ -31,14 +32,6 @@ pub(crate) fn header(id: &'static str, title: &'static str, text: &'static Text,
         .gap_3()
         .border_b_1()
         .border_color(theme.border)
-        .child(
-            Button::new(id)
-                .ghost()
-                .small()
-                .icon(IconName::ArrowLeft)
-                .label(text.back_to_threads)
-                .on_click(|_, window, cx| crate::host::back(window, cx)),
-        )
         .child(div().text_sm().font_medium().child(title))
 }
 

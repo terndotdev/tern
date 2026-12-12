@@ -27,6 +27,37 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
+/// What shows in place of the conversation, as the sidebar's footer sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shown {
+    Thread,
+    Archive,
+    PullRequests,
+    Issues,
+    Settings,
+}
+
+/// What the sidebar's bottom row holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FooterRow {
+    /// Settings, Pull requests, Issues and the archive as icon buttons.
+    Icons,
+    /// One wide Back button to the view the page replaced, as upstream's
+    /// footer on a utility page (`SidebarUtilityMenu`).
+    Back,
+}
+
+/// The footer's row for what shows: the Back button on the archive and the
+/// Pull Requests and Issues pages, the icons otherwise, and none while
+/// Settings shows, which draws its own sidebar with its own way back.
+pub(super) fn footer_row(shown: Shown) -> Option<FooterRow> {
+    match shown {
+        Shown::Thread => Some(FooterRow::Icons),
+        Shown::Archive | Shown::PullRequests | Shown::Issues => Some(FooterRow::Back),
+        Shown::Settings => None,
+    }
+}
+
 /// Header actions handle their own clicks without activating the row around them.
 fn header_actions() -> Stateful<Div> {
     h_flex()
@@ -751,16 +782,42 @@ impl Workspace {
         )
     }
 
+    /// What shows in place of the conversation.
+    fn shown(&self) -> Shown {
+        if self.settings.is_some() {
+            Shown::Settings
+        } else if self.archive.is_some() {
+            Shown::Archive
+        } else if self.listing_shows(listings::ListingKind::Pulls) {
+            Shown::PullRequests
+        } else if self.listing_shows(listings::ListingKind::Issues) {
+            Shown::Issues
+        } else {
+            Shown::Thread
+        }
+    }
+
+    /// Goes back from the archive or a listing page to the view it replaced,
+    /// as Esc does.
+    fn leave_page_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.archive.is_some() {
+            self.close_archive(window, cx);
+        } else {
+            self.close_listing(window, cx);
+        }
+    }
+
     /// The footer: news and errors, the servers, and a row of the app's
-    /// pages.
+    /// pages, or the Back button while one of them shows.
     fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> Div {
+        let row = match footer_row(self.shown()) {
+            Some(FooterRow::Back) => self.render_footer_back(cx).into_any_element(),
+            Some(FooterRow::Icons) => self.render_footer_icons(cx).into_any_element(),
+            None => div().into_any_element(),
+        };
         let t = t(cx);
         let st = sidebar_text(cx);
         let theme = cx.theme();
-        let connected = self.backend().is_some();
-        let icon = |id: &'static str, icon: Icon, tooltip: &'static str| {
-            look::icon_button(id, icon, tooltip).size(px(32.))
-        };
         // The notes start where the list's headings' words do (10px margin
         // and 8px padding), so they read as one column.
         let notes = v_flex()
@@ -871,26 +928,30 @@ impl Workspace {
                         })),
                 )
             });
-        let archive_tooltip = if self.archive.is_some() {
-            st.back_to_threads
-        } else {
-            st.archived_threads
-        };
+        v_flex()
+            .w_full()
+            .flex_none()
+            .gap_1()
+            .pt_1()
+            .pb_1()
+            .border_t_1()
+            .border_color(theme.sidebar_border)
+            .child(notes)
+            .child(row)
+    }
+
+    /// Upstream's footer: 32px buttons, 4px apart, Settings then the
+    /// workspace's pull requests and issues, then the archive. The thread's
+    /// own pull request opens from the menus, the palette and the tool panel.
+    fn render_footer_icons(&self, cx: &mut Context<Self>) -> Div {
+        let t = t(cx);
+        let st = sidebar_text(cx);
         let listings = tern_listings_view::text::t(cx);
-        let pulls_tooltip = if self.listing_shows(listings::ListingKind::Pulls) {
-            listings.back_to_threads
-        } else {
-            listings.pull_requests
+        let connected = self.backend().is_some();
+        let icon = |id: &'static str, icon: Icon, tooltip: &'static str| {
+            look::icon_button(id, icon, tooltip).size(px(32.))
         };
-        let issues_tooltip = if self.listing_shows(listings::ListingKind::Issues) {
-            listings.back_to_threads
-        } else {
-            listings.issues
-        };
-        // Upstream's footer: 32px buttons, 4px apart, Settings then the
-        // workspace's pull requests and issues. The thread's own pull request
-        // opens from the menus, the palette and the tool panel.
-        let icons = h_flex()
+        h_flex()
             .px_2()
             .gap_1()
             .child(
@@ -905,7 +966,7 @@ impl Workspace {
                 icon(
                     "sidebar-pull-requests",
                     Icon::empty().path("icons/git-pull-request.svg"),
-                    pulls_tooltip,
+                    listings.pull_requests,
                 )
                 .disabled(!connected)
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -916,7 +977,7 @@ impl Workspace {
                 icon(
                     "sidebar-issues",
                     Icon::empty().path("icons/circle-dot.svg"),
-                    issues_tooltip,
+                    listings.issues,
                 )
                 .disabled(!connected)
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -924,20 +985,40 @@ impl Workspace {
                 })),
             )
             .child(
-                icon("sidebar-archive", IconName::Inbox.into(), archive_tooltip)
-                    .disabled(!connected)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_archive(window, cx))),
-            );
-        v_flex()
-            .w_full()
-            .flex_none()
-            .gap_1()
-            .pt_1()
-            .pb_1()
-            .border_t_1()
-            .border_color(theme.sidebar_border)
-            .child(notes)
-            .child(icons)
+                icon(
+                    "sidebar-archive",
+                    IconName::Inbox.into(),
+                    st.archived_threads,
+                )
+                .disabled(!connected)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_archive(window, cx))),
+            )
+    }
+
+    /// Upstream's Back button on a utility page (`SidebarMenuButton`): the
+    /// row's full width, 32px high, an arrow and the word in medium muted
+    /// text, filled only under the pointer. Going back needs no server, so it
+    /// stays enabled while the server is away.
+    fn render_footer_back(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let (muted, foreground) = (theme.muted_foreground, theme.sidebar_foreground);
+        div().px_2().child(
+            h_flex()
+                .id("sidebar-back")
+                .w_full()
+                .h(px(32.))
+                .px_2()
+                .gap_2()
+                .rounded(theme.radius)
+                .text_sm()
+                .font_medium()
+                .text_color(muted.opacity(0.8))
+                .cursor_pointer()
+                .hover(|this| this.bg(look::hover_fill(cx)).text_color(foreground))
+                .on_click(cx.listener(|this, _, window, cx| this.leave_page_back(window, cx)))
+                .child(Icon::new(IconName::ArrowLeft).size_4())
+                .child(div().min_w_0().truncate().child(sidebar_text(cx).back)),
+        )
     }
 
     /// Draws the list's row at `index`.

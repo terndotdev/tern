@@ -731,7 +731,7 @@ impl Render for IssuesPage {
             .size_full()
             .min_w_0()
             .bg(theme.background)
-            .child(common::header("issues-back", text.issues, text, cx))
+            .child(common::header(text.issues, cx))
             .child(
                 h_flex()
                     .flex_1()
