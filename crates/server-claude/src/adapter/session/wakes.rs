@@ -50,6 +50,8 @@ pub(crate) struct Wakes {
     pub route: Option<(String, String)>,
     /// Background commands still running, oldest first (`pendingBackgroundTasksByNativeThread`).
     pub roster: Vec<Value>,
+    /// The live query that reported the roster.
+    roster_query: Option<u64>,
     /// Subagents Claude runs in the background (`backgroundedSubagentTaskIds`).
     pub backgrounded: HashSet<String>,
     /// The call each command started from, oldest first, so one Claude moves to the background
@@ -140,9 +142,17 @@ impl Wakes {
     /// without completing takes its background work with it.
     pub(crate) fn forget_background_work(&mut self) {
         self.roster.clear();
+        self.roster_query = None;
         self.awaited.clear();
         self.eligible.clear();
         self.tombstones.clear();
+    }
+
+    fn own_roster(&mut self, query: Option<u64>) {
+        if self.roster_query != query {
+            self.forget_background_work();
+            self.roster_query = query;
+        }
     }
 }
 
@@ -181,6 +191,55 @@ pub(crate) fn is_root_turn_frame(message: &Value) -> bool {
 }
 
 impl Session {
+    /// `awaitBackgroundTasks`: update the live query's task marks and publish the resulting
+    /// roster under the same lock that reads Claude's task frames.
+    pub(crate) fn await_background_tasks(&self, input: &Value) -> Value {
+        let thread = &input["providerThread"];
+        let native = thread["nativeThreadRef"]["nativeId"].as_str();
+        let waiting = input["awaited"] == true;
+        let mut state = self.lock();
+        let live = state.live.as_ref().is_some_and(|query| {
+            !query.stopping
+                && Some(query.native_thread_id.as_str()) == native
+                && Some(query.number) == state.wakes.roster_query
+        });
+        let owns_thread = state.active_turn.as_ref().map_or_else(
+            || {
+                native
+                    .and_then(|native| state.last_provider_thread.get(native))
+                    .is_some_and(|last| last.get("id") == thread.get("id"))
+            },
+            |turn| {
+                Some(turn.native_thread_id.as_str()) == native
+                    && Some(turn.provider_thread_id()) == thread["id"].as_str()
+            },
+        );
+        if !live || !owns_thread {
+            return json!({ "matched": [] });
+        }
+        let mut seen = HashSet::new();
+        let matched = input["taskIds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|id| {
+                seen.insert(*id) && state.wakes.roster.iter().any(|task| task["taskId"] == *id)
+            })
+            .collect::<Vec<_>>();
+        for id in &matched {
+            if waiting {
+                state.wakes.awaited.insert((*id).to_owned());
+            } else {
+                state.wakes.awaited.remove(*id);
+            }
+        }
+        if !matched.is_empty() {
+            self.emit_roster(&mut state);
+        }
+        json!({ "matched": matched })
+    }
+
     /// `applyBackgroundTaskRosterMessage`: background work a frame starts or ends, on the
     /// roster and in the reports. Returns whether the roster is to be published again.
     pub(crate) fn read_background_work(&self, state: &mut State, message: &Value) -> bool {
@@ -193,6 +252,9 @@ impl Session {
                 let Some(listed) = message["tasks"].as_array() else {
                     return false;
                 };
+                state
+                    .wakes
+                    .own_roster(state.live.as_ref().map(|query| query.number));
                 let tasks: Vec<Value> = listed
                     .iter()
                     .filter_map(|entry| self.listed_task(state, entry))
@@ -216,6 +278,9 @@ impl Session {
                 if message["is_backgrounded"] == false {
                     return false;
                 }
+                state
+                    .wakes
+                    .own_roster(state.live.as_ref().map(|query| query.number));
                 let task = self.background_task(state, task_id, message, tool_use_id);
                 Self::upsert_roster(state, task);
                 true
