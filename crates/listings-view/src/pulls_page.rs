@@ -29,6 +29,9 @@ use crate::text::{Text, t};
 /// How long the search waits for typing to stop before it reads.
 const SETTLE: Duration = Duration::from_millis(350);
 
+#[cfg(test)]
+mod tests;
+
 /// A pull request's detail, read when its row is picked.
 pub(crate) enum Detail {
     Loading,
@@ -254,7 +257,7 @@ impl PullRequestsPage {
                 let detail = match answer {
                     Ok(Ok(detail)) => Detail::Loaded(Box::new(detail)),
                     Ok(Err(error)) => {
-                        let (line, _) = common::problem_line(&Problem::of(&error), t(cx));
+                        let line = common::problem_line(&Problem::of(&error), t(cx));
                         Detail::Failed(line)
                     }
                     Err(_) => Detail::Failed(t(cx).offline.to_owned()),
@@ -448,7 +451,7 @@ impl PullRequestsPage {
             common::refresh(
                 "pulls-refresh",
                 text.refresh_pull_requests,
-                self.reads.loading() && !self.reads.loading_more(),
+                self.reads.loading_first_page(),
                 move |_, cx| {
                     let _ = page.update(cx, |page, cx| page.read(false, cx));
                 },
@@ -508,6 +511,7 @@ impl PullRequestsPage {
         match body {
             Body::Loading => {
                 return tern_ui::look::loading_state(text.loading_pull_requests, cx)
+                    .debug_selector(|| "listing-loading".into())
                     .py(px(64.))
                     .into_any_element();
             }
@@ -521,15 +525,9 @@ impl PullRequestsPage {
             list = list.child(common::failures(&failures, cx));
         }
         if let Some(problem) = &self.problem {
-            let (line, _) = common::problem_line(problem, text);
-            let page = page.clone();
             list = list.child(common::notice(
-                "pulls-retry",
-                line,
+                common::problem_line(problem, text),
                 text,
-                move |_, cx| {
-                    let _ = page.update(cx, |page, cx| page.read(false, cx));
-                },
                 cx,
             ));
         }
@@ -565,41 +563,21 @@ impl PullRequestsPage {
         list.into_any_element()
     }
 
-    fn render_problem(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_problem(&self, cx: &App) -> AnyElement {
         let text = t(cx);
-        let page = cx.weak_entity();
-        let problem = self.problem.clone().unwrap_or(Problem::Offline);
-        let (title, hint) = match &problem {
-            Problem::Unsupported => (
-                text.unsupported.to_owned(),
-                text.unsupported_hint.to_owned(),
-            ),
-            Problem::Offline => (
-                text.pull_requests_unread.to_owned(),
-                text.offline.to_owned(),
-            ),
-            Problem::Failed(detail) => (text.pull_requests_unread.to_owned(), detail.clone()),
-        };
-        common::empty(
+        common::list_problem(
             Icon::empty().path("icons/git-pull-request.svg"),
-            title,
-            hint,
-            vec![common::small_button(
-                "pulls-again",
-                text.check_again,
-                move |_, cx| {
-                    let _ = page.update(cx, |page, cx| page.read(false, cx));
-                },
-            )],
+            text.pull_requests_unread,
+            self.problem.as_ref(),
+            text,
             cx,
         )
     }
 
     /// Nothing to show because projects could not be read: what each one
     /// needs, rather than saying there are no pull requests.
-    fn render_failed(&self, failures: &[read::Failure], cx: &mut Context<Self>) -> AnyElement {
+    fn render_failed(&self, failures: &[read::Failure], cx: &App) -> AnyElement {
         let text = t(cx);
-        let page = cx.weak_entity();
         v_flex()
             .w_full()
             .gap_3()
@@ -608,13 +586,7 @@ impl PullRequestsPage {
                 Icon::empty().path("icons/git-pull-request.svg"),
                 text.pull_requests_unread,
                 text.unread_projects_hint,
-                vec![common::small_button(
-                    "pulls-again",
-                    text.check_again,
-                    move |_, cx| {
-                        let _ = page.update(cx, |page, cx| page.read(false, cx));
-                    },
-                )],
+                None,
                 cx,
             ))
             .into_any_element()
@@ -626,18 +598,12 @@ impl PullRequestsPage {
         let text = t(cx);
         let page = cx.weak_entity();
         let icon = Icon::empty().path("icons/git-pull-request.svg");
-        let again = {
-            let page = page.clone();
-            common::small_button("pulls-again", text.check_again, move |_, cx| {
-                let _ = page.update(cx, |page, cx| page.read(false, cx));
-            })
-        };
         if !host::fake(cx) && host::projects(cx).is_empty() {
             return common::empty(
                 icon,
                 text.no_projects,
                 text.no_projects_pull_requests_hint,
-                vec![],
+                None,
                 cx,
             );
         }
@@ -652,7 +618,7 @@ impl PullRequestsPage {
                 icon,
                 (text.nothing_matches)(&shown),
                 text.pull_requests_search_hint,
-                vec![clear, again],
+                Some(clear),
                 cx,
             );
         }
@@ -667,13 +633,12 @@ impl PullRequestsPage {
                     let _ = page.update(cx, |page, cx| page.read(true, cx));
                 })
             });
-        let buttons = more.into_iter().chain([again]).collect();
         if self.query.filtered() {
             common::empty(
                 icon,
                 text.nothing_under_filters,
                 text.pull_requests_widen_hint,
-                buttons,
+                more,
                 cx,
             )
         } else {
@@ -681,7 +646,7 @@ impl PullRequestsPage {
                 icon,
                 text.no_pull_requests,
                 text.no_pull_requests_hint,
-                buttons,
+                more,
                 cx,
             )
         }

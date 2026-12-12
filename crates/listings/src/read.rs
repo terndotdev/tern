@@ -76,9 +76,9 @@ impl Reads {
         true
     }
 
-    /// Whether a read is out.
-    pub fn loading(&self) -> bool {
-        self.pending
+    /// Whether the read out replaces the list from its first page.
+    pub fn loading_first_page(&self) -> bool {
+        self.pending && !self.more
     }
 
     /// Whether the read out loads more after what is shown.
@@ -90,7 +90,7 @@ impl Reads {
 /// What a page draws under its toolbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Body {
-    /// The first read is out and nothing is held yet.
+    /// A first-page read is out and there are no rows to keep showing.
     Loading,
     /// No read gave a list: why.
     Problem,
@@ -106,21 +106,17 @@ pub enum Body {
 impl Reads {
     /// What the page draws, from whether it holds a list, the rows of it
     /// shown, whether the last read failed and whether projects could not
-    /// be read. A read that is out changes it only while nothing is held.
+    /// be read. A first-page read shows loading when there are no rows.
     pub fn body(&self, held: bool, shown: usize, problem: bool, failures: bool) -> Body {
-        if !held {
-            return if self.loading() {
-                Body::Loading
-            } else {
-                Body::Problem
-            };
-        }
-        if shown > 0 {
+        if held && shown > 0 {
             return Body::Rows;
+        }
+        if self.loading_first_page() {
+            return Body::Loading;
         }
         // A read that failed after an empty one says so, rather than
         // passing the old answer off as the new one.
-        if problem {
+        if !held || problem {
             Body::Problem
         } else if failures {
             Body::Failed
@@ -189,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn the_empty_state_shows_only_when_nothing_is_held_to_keep() {
+    fn a_first_page_read_replaces_empty_and_failed_states_until_it_finishes() {
         let mut reads = Reads::default();
         let id = reads.start(false);
         reads.finish(id);
@@ -198,9 +194,14 @@ mod tests {
         assert_eq!(reads.body(true, 0, true, true), Body::Problem);
         assert_eq!(reads.body(false, 0, true, false), Body::Problem);
 
-        // An empty list stays as it is while a read is out, rather than
-        // turning into the first read's loading state.
-        reads.start(false);
+        let refreshed = reads.start(false);
+        assert_eq!(reads.body(true, 0, false, false), Body::Loading);
+        assert_eq!(reads.body(true, 0, false, true), Body::Loading);
+        assert_eq!(reads.body(true, 0, true, false), Body::Loading);
+        reads.finish(refreshed);
+        assert_eq!(reads.body(true, 0, true, false), Body::Problem);
+
+        reads.start(true);
         assert_eq!(reads.body(true, 0, false, false), Body::Empty);
     }
 
@@ -237,12 +238,13 @@ mod tests {
     fn only_the_newest_read_lands() {
         let mut reads = Reads::default();
         let first = reads.start(false);
+        assert!(reads.loading_first_page());
         let second = reads.start(true);
         assert!(reads.loading_more());
         assert!(!reads.finish(first));
-        assert!(reads.loading());
+        assert!(reads.loading_more());
         assert!(reads.finish(second));
-        assert!(!reads.loading());
+        assert!(!reads.loading_more());
     }
 
     #[test]
