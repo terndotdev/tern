@@ -38,6 +38,7 @@ fn folders(folders: &[(Format, &Path)]) -> Resolved {
                 dir: dir.to_path_buf(),
             })
             .collect(),
+        antigravity: Vec::new(),
         access_requests: Vec::new(),
     }
 }
@@ -686,6 +687,7 @@ fn reads_only_allowed_instances_and_asks_about_unanswered_ones() {
             home: &home,
             cwd: Path::new("/"),
             environment: &environment,
+            state_dir: Path::new("/nowhere/userdata"),
         },
     );
     assert_eq!(
@@ -736,6 +738,7 @@ fn names_codex_home_as_codex_does() {
             home: &home,
             cwd: Path::new("/"),
             environment: &environment,
+            state_dir: Path::new("/nowhere/userdata"),
         },
     );
     assert_eq!(

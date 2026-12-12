@@ -16,6 +16,7 @@ use tern_protocol::usage::{
 use tokio::sync::Mutex;
 
 use crate::aggregate::{self, Aggregator, Days, Window};
+use crate::antigravity;
 use crate::record::{Record, merge_copies};
 use crate::sources::{Folder, Resolved};
 use crate::transcript::{self, Format, Position};
@@ -43,18 +44,26 @@ struct Cached {
     position: Position,
 }
 
+/// What the reads keep between scans.
+#[derive(Default)]
+struct Kept {
+    /// Transcripts by path.
+    files: HashMap<PathBuf, Cached>,
+    antigravity: antigravity::Cache,
+}
+
 /// Reads usage, one scan at a time: a second request waits for the first and then finds its
 /// files already read.
 pub struct Usage {
     host_id: String,
-    files: Arc<Mutex<HashMap<PathBuf, Cached>>>,
+    kept: Arc<Mutex<Kept>>,
 }
 
 impl Usage {
     pub fn new(host_id: String) -> Self {
         Self {
             host_id,
-            files: Arc::default(),
+            kept: Arc::default(),
         }
     }
 
@@ -66,11 +75,11 @@ impl Usage {
         resolved: Resolved,
     ) -> Result<UsageSummary, UsageReadError> {
         let window = window(&input)?;
-        let files = self.files.clone().lock_owned().await;
+        let kept = self.kept.clone().lock_owned().await;
         let host_id = self.host_id.clone();
         tokio::task::spawn_blocking(move || {
-            let mut files = files;
-            scan(&mut files, &host_id, input, window, resolved)
+            let mut kept = kept;
+            scan(&mut kept, &host_id, input, window, resolved)
         })
         .await
         .map_err(|error| {
@@ -180,14 +189,18 @@ struct FileRecords {
 
 /// One folder as the scan left it.
 struct Scanned {
-    folder: Folder,
+    provider: &'static str,
+    dir: PathBuf,
+    /// Whether one session's records can be in several of its files.
+    shares_sessions: bool,
     /// `None` when the folder is not there.
     files: Option<Vec<FileRecords>>,
-    unread: u64,
+    /// What could not be read, when something could not.
+    unread: Option<String>,
 }
 
 fn scan(
-    cache: &mut HashMap<PathBuf, Cached>,
+    kept: &mut Kept,
     host_id: &str,
     input: UsageSummaryInput,
     span: Span,
@@ -205,21 +218,29 @@ fn scan(
         model_filter.clone(),
     );
 
-    let scanned: Vec<Scanned> = resolved
+    let mut scanned: Vec<Scanned> = resolved
         .folders
         .into_iter()
-        .map(|folder| scan_folder(cache, folder, &span, &mut aggregator))
+        .map(|folder| scan_folder(&mut kept.files, folder, &span, &mut aggregator))
         .collect();
+    scanned.extend(scan_antigravity(
+        &mut kept.antigravity,
+        resolved.antigravity,
+        &span,
+        &mut aggregator,
+    ));
 
     let shared = shared_sessions(&scanned);
     let mut sources = Vec::new();
     for Scanned {
-        folder,
+        provider,
+        dir,
+        shares_sessions,
         files,
         unread,
     } in scanned
     {
-        let source_path = folder.dir.display().to_string();
+        let source_path = dir.display().to_string();
         let mut scanned_files = 0;
         let mut skipped_files = 0;
         let mut malformed = 0;
@@ -236,9 +257,7 @@ fn scan(
             for mut record in file.records {
                 // A moved rollout leaves a copy of its session in each place: count the copy
                 // once, but keep equal events that repeat within one file.
-                if folder.format.shares_sessions_across_files()
-                    && shared.contains(&record.session_id)
-                {
+                if shares_sessions && shared.contains(&record.session_id) {
                     let key = serde_json::json!([
                         record.provider,
                         record.session_id,
@@ -265,7 +284,8 @@ fn scan(
         }
         sources.push(source(
             host_id,
-            &folder,
+            provider,
+            &dir,
             missing && scanned_files == 0,
             unread,
             SourceCounts {
@@ -309,9 +329,11 @@ fn scan_folder(
         // The folder went away with its files.
         cache.retain(|path, entry| entry.format != folder.format || !path.starts_with(&folder.dir));
         return Scanned {
-            folder,
+            provider: folder.format.provider(),
+            dir: folder.dir,
+            shares_sessions: folder.format.shares_sessions_across_files(),
             files: None,
-            unread: 0,
+            unread: None,
         };
     }
     let listing = transcript::list(&folder.dir);
@@ -361,10 +383,58 @@ fn scan_folder(
         }
     }
     Scanned {
-        folder,
+        provider: folder.format.provider(),
+        dir: folder.dir,
+        shares_sessions: folder.format.shares_sessions_across_files(),
         files: Some(files),
-        unread,
+        unread: (unread > 0).then(|| {
+            format!("{unread} transcript path(s) could not be read; usage may be incomplete.")
+        }),
     }
+}
+
+/// Reads the Antigravity conversations folders together, since one call can be in databases
+/// under several of them, and hands on each folder's records in the window.
+fn scan_antigravity(
+    cache: &mut antigravity::Cache,
+    dirs: Vec<PathBuf>,
+    span: &Span,
+    aggregator: &mut Aggregator,
+) -> Vec<Scanned> {
+    if dirs.is_empty() {
+        return Vec::new();
+    }
+    let read = antigravity::read(&dirs, span.oldest_mtime_ms, cache);
+    dirs.into_iter()
+        .zip(read)
+        .map(|(dir, folder)| {
+            let files = (dir.is_dir() || folder.failed).then(|| {
+                folder
+                    .files
+                    .into_iter()
+                    .map(|records| FileRecords {
+                        records: records
+                            .into_iter()
+                            .filter(|record| {
+                                record.dedupe_key.is_some()
+                                    || aggregator.in_window(record.timestamp_ms)
+                            })
+                            .collect(),
+                        malformed: 0,
+                    })
+                    .collect()
+            });
+            Scanned {
+                provider: tern_protocol::usage::PROVIDER_ANTIGRAVITY,
+                dir,
+                shares_sessions: false,
+                files,
+                unread: folder
+                    .failed
+                    .then(|| "Some Antigravity history could not be read.".to_owned()),
+            }
+        })
+        .collect()
 }
 
 /// The file's records, read again only when it changed, and from where the last read stopped
@@ -436,7 +506,7 @@ fn shared_sessions(scanned: &[Scanned]) -> HashSet<String> {
     let mut shared = HashSet::new();
     let files = scanned
         .iter()
-        .filter(|scanned| scanned.folder.format.shares_sessions_across_files())
+        .filter(|scanned| scanned.shares_sessions)
         .flat_map(|scanned| scanned.files.iter().flatten());
     for (index, file) in files.enumerate() {
         for record in &file.records {
@@ -466,20 +536,18 @@ struct SourceCounts {
 
 fn source(
     host_id: &str,
-    folder: &Folder,
+    provider: &str,
+    dir: &Path,
     missing: bool,
-    unread: u64,
+    unread: Option<String>,
     counts: SourceCounts,
 ) -> UsageSource {
     let mut messages = Vec::new();
     if missing {
         messages.push("No transcript directory on this environment.".to_owned());
     }
-    if unread > 0 {
-        messages.push(format!(
-            "{unread} transcript path(s) could not be read; usage may be incomplete."
-        ));
-    }
+    let partial = unread.is_some() || counts.malformed > 0;
+    messages.extend(unread);
     if counts.malformed > 0 {
         messages.push(format!(
             "{} malformed or inconsistent usage record(s) were skipped; usage may be incomplete.",
@@ -488,7 +556,7 @@ fn source(
     }
     let status = if missing {
         SOURCE_MISSING
-    } else if unread > 0 || counts.malformed > 0 {
+    } else if partial {
         SOURCE_PARTIAL
     } else {
         SOURCE_OK
@@ -496,9 +564,9 @@ fn source(
     UsageSource {
         fingerprint: UsageSourceFingerprint {
             host_id: host_id.to_owned(),
-            provider: folder.format.provider().to_owned(),
-            resolved_home_path: folder.dir.display().to_string(),
-            volume_id: volume_id(&folder.dir),
+            provider: provider.to_owned(),
+            resolved_home_path: dir.display().to_string(),
+            volume_id: volume_id(dir),
             physical_source_id: None,
         },
         status: status.into(),
