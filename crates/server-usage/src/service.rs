@@ -422,6 +422,8 @@ fn scan_antigravity(
                             .collect(),
                         malformed: 0,
                     })
+                    // A database whose calls all count elsewhere is not a file of this folder.
+                    .filter(|file| !file.records.is_empty())
                     .collect()
             });
             Scanned {

@@ -191,13 +191,19 @@ async fn counts_a_call_once_across_rows_and_stores_and_a_retry_apart() {
             .iter()
             .all(|bucket| bucket.provider == "antigravity")
     );
-    let statuses: Vec<(&str, u64)> = answer
+    let statuses: Vec<(&str, u64, u64)> = answer
         .sources
         .iter()
-        .map(|source| (source.status.as_str(), source.scanned_files))
+        .map(|source| {
+            (
+                source.status.as_str(),
+                source.scanned_files,
+                source.skipped_files,
+            )
+        })
         .collect();
     // The copy's folder keeps nothing: the call counts where it was first found.
-    assert_eq!(statuses, [(SOURCE_OK, 1), (SOURCE_OK, 0)]);
+    assert_eq!(statuses, [(SOURCE_OK, 1, 0), (SOURCE_OK, 0, 0)]);
 }
 
 #[tokio::test]
@@ -329,4 +335,55 @@ fn reads_allowed_profiles_and_never_an_unread_instances_profile() {
     assert_eq!(resolved.access_requests.len(), 1);
     assert_eq!(resolved.access_requests[0].instance_id, "antigravity-new");
     assert!(resolved.access_requests[0].paths.is_empty());
+}
+
+/// tern reads the fake conversations in `tests/fixtures/transcripts/antigravity` as an upstream
+/// server did when they were recorded
+/// (`crates/protocol/tests/fixtures/usage-summary-antigravity.jsonl`): the same folders in the
+/// same order, the same calls counted once, the same model names, days and sessions.
+#[tokio::test]
+async fn sums_as_the_recorded_upstream_answer() {
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/transcripts/antigravity");
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    crate::tests::copy_tree(&fixtures, &home.join(".gemini/antigravity-cli"));
+    let environment = std::collections::HashMap::new();
+    let resolved = sources::resolve(
+        &[Instance {
+            id: "antigravity".into(),
+            entry: json!({ "driver": "antigravity", "enabled": true, "usageAccess": "allowed" }),
+            enabled: true,
+        }],
+        &sources::Host {
+            home: &home,
+            cwd: root.path(),
+            environment: &environment,
+            state_dir: &root.path().join("base/userdata"),
+        },
+    );
+    let frames: Vec<serde_json::Value> =
+        include_str!("../../../protocol/tests/fixtures/usage-summary-antigravity.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .map(|line| serde_json::from_str(line["frame"].as_str().unwrap()).unwrap())
+            .collect();
+    let request: UsageSummaryInput = serde_json::from_value(frames[0]["payload"].clone()).unwrap();
+    let theirs: UsageSummary = serde_json::from_value(frames[1]["exit"]["value"].clone()).unwrap();
+    let ours = Usage::new("host".into())
+        .summary(request, resolved)
+        .await
+        .unwrap();
+    assert_eq!(crate::tests::counted(&ours), crate::tests::counted(&theirs));
+    let folders = |summary: &UsageSummary| -> Vec<String> {
+        summary
+            .sources
+            .iter()
+            .map(|source| {
+                let path = &source.fingerprint.resolved_home_path;
+                path[path.find("/home/").or_else(|| path.find("/base/")).unwrap()..].to_owned()
+            })
+            .collect()
+    };
+    assert_eq!(folders(&ours), folders(&theirs));
 }
