@@ -111,6 +111,7 @@ impl Caller {
     }
 }
 
+type CallFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, (i32, String)>> + Send + 'a>>;
 type ToolResult = Result<Value, String>;
 
 fn text<'a>(value: &'a Value, field: &str) -> &'a str {
@@ -165,10 +166,7 @@ impl AgentTools<'_> {
             || self.caller.thread_id().is_some()
     }
 
-    pub fn call<'a>(
-        &'a self,
-        params: &'a Value,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, (i32, String)>> + Send + 'a>> {
+    pub fn call<'a>(&'a self, params: &'a Value) -> CallFuture<'a> {
         Box::pin(self.call_inner(params))
     }
 
