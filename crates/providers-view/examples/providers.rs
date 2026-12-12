@@ -173,9 +173,8 @@ fn main() {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
                 let scroll = ScrollHandle::new();
-                let accounts_at = ScrollAnchor::for_handle(scroll.clone());
                 cx.new(|cx| Example {
-                    section: cx.new(|cx| ProvidersView::new(accounts_at, window, cx)),
+                    section: cx.new(|cx| ProvidersView::new(window, cx)),
                     scroll,
                 })
             })

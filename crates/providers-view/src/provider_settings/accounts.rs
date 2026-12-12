@@ -1,6 +1,6 @@
-//! The Claude accounts, as rows of Claude Code's card in the providers
-//! settings: the account the CLI is signed in to, each account kept in the
-//! user's order with its last known limits, a handle to drag it to another
+//! The Claude accounts in Claude Code's settings: the account the CLI is
+//! signed in to, each account in the user's order with its last known
+//! limits, a handle to drag it to another
 //! place, a switch and a menu to rename or remove it, then whether tern
 //! switches on a usage limit, how it picks the account and whether it goes
 //! back up the order. "Add Account" signs the CLI in to another account in a
@@ -305,19 +305,16 @@ pub struct ClaudeAccountsView {
     dragging: Option<usize>,
     /// How wide the list was last drawn, which the dragged row takes.
     list_width: Rc<Cell<Pixels>>,
-    /// Where the settings scroll to when the accounts are asked for.
-    anchor: ScrollAnchor,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ClaudeAccountsView {
-    pub fn new(anchor: ScrollAnchor, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             renaming: None,
             drop_at: None,
             dragging: None,
             list_width: Rc::new(Cell::new(px(560.))),
-            anchor,
             _subscriptions: vec![
                 cx.observe_global_in::<AccountsShown>(window, |_, _, cx| cx.notify()),
                 cx.observe_global_in::<ClaudeAddShown>(window, |_, _, cx| cx.notify()),
@@ -859,7 +856,6 @@ impl Render for ClaudeAccountsView {
         v_flex()
             .id("claude-accounts")
             .w_full()
-            .anchor_scroll(Some(self.anchor.clone()))
             .child(self.render_accounts(&shown, accounts, cx))
             .child(auto_switch)
             .child(mode)

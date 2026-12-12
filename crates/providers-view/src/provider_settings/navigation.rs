@@ -1,0 +1,262 @@
+use super::*;
+use gpui_kit::component::Sizable as _;
+
+/// The enclosing Settings page uses this to reset its detail scroll position.
+pub struct AccountPageChanged;
+
+impl EventEmitter<AccountPageChanged> for ProvidersView {}
+
+pub(super) struct AccountNavigation {
+    pub(super) service: Option<Service>,
+    overview: [FocusHandle; 3],
+    back: FocusHandle,
+}
+
+impl AccountNavigation {
+    pub(super) fn new(cx: &App) -> Self {
+        Self {
+            service: None,
+            overview: Service::ALL.map(|_| cx.focus_handle()),
+            back: cx.focus_handle(),
+        }
+    }
+}
+
+pub(super) fn status_text(status: Status, pt: &ProviderStrings) -> &'static str {
+    match status {
+        Status::Checking => pt.status_checking,
+        Status::Disabled => pt.status_disabled,
+        Status::NotInstalled => pt.status_not_installed,
+        Status::SignedOut => pt.status_signed_out,
+        Status::SignInUnchecked => pt.status_unchecked,
+        Status::NeedsAttention => pt.status_attention,
+        Status::Unavailable => pt.status_unavailable,
+        Status::SignedIn => pt.status_signed_in,
+        Status::Available => pt.status_available,
+    }
+}
+
+pub(super) fn status_dot(tone: Tone, cx: &App) -> Div {
+    let theme = cx.theme();
+    let color = match tone {
+        Tone::Ready => theme.success,
+        Tone::Warning => theme.warning,
+        Tone::Error => theme.danger,
+        Tone::Neutral => theme.muted_foreground,
+        Tone::Disabled => theme.muted_foreground.opacity(0.5),
+    };
+    div().flex_none().size(px(6.)).rounded_full().bg(color)
+}
+
+fn waiting(state: Option<&ProvidersState>, cx: &App) -> AnyElement {
+    let pt = pt(cx);
+    let content = if state.is_some_and(|state| state.connected) {
+        look::loading_state(pt.loading, cx).into_any_element()
+    } else {
+        look::empty_state(Lucide::Bot, pt.disconnected, None, cx).into_any_element()
+    };
+    v_flex().py_6().child(content).into_any_element()
+}
+
+impl ProvidersView {
+    pub fn account_page_open(&self) -> bool {
+        self.navigation.service.is_some()
+    }
+
+    pub fn show_claude_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_account_page(Service::Claude, window, cx);
+    }
+
+    pub fn reset_account_page(&mut self, cx: &mut Context<Self>) {
+        if self.navigation.service.take().is_some() {
+            cx.emit(AccountPageChanged);
+            cx.notify();
+        }
+    }
+
+    pub fn back_to_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(service) = self.navigation.service else {
+            return false;
+        };
+        self.reset_account_page(cx);
+        if service != Service::Claude && shown(cx).is_none_or(|state| state.providers.is_none()) {
+            self.navigation.overview[slot(Service::Claude)].focus(window, cx);
+        } else {
+            self.navigation.overview[slot(service)].focus(window, cx);
+        }
+        true
+    }
+
+    fn open_account_page(&mut self, service: Service, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation.service = Some(service);
+        self.navigation.back.focus(window, cx);
+        cx.emit(AccountPageChanged);
+        cx.notify();
+    }
+
+    pub(super) fn render_overview(
+        &self,
+        state: Option<&ProvidersState>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let known = state.filter(|state| state.providers.is_some());
+        let services: &[Service] = if known.is_some() {
+            &Service::ALL
+        } else {
+            &[Service::Claude]
+        };
+        v_flex()
+            .w_full()
+            .gap_3()
+            .pt_2()
+            .children(known.is_none().then(|| waiting(state, cx)))
+            .children(
+                services
+                    .iter()
+                    .map(|&service| self.summary_row(service, state, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn summary_row(
+        &self,
+        service: Service,
+        state: Option<&ProvidersState>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pt = pt(cx);
+        let theme = cx.theme();
+        let providers = state.and_then(|state| state.providers.as_deref());
+        let instances = state.map_or_else(Vec::new, |state| {
+            provider_accounts::instances(service, providers.unwrap_or_default(), &state.saved)
+        });
+        let (status, tone) = match (state, providers, instances.first()) {
+            (Some(state), Some(providers), Some(first)) => {
+                let driver = driver_of(state, &first.id, service);
+                let enabled = settings::is_enabled(state.saved.get(&first.id), &driver);
+                let provider = settings::provider(providers, &first.id);
+                (
+                    status_text(settings::status(provider, enabled), pt),
+                    settings::tone(provider, enabled),
+                )
+            }
+            (_, Some(_), None) => (pt.google_not_added, Tone::Neutral),
+            (Some(state), None, _) if state.connected => (pt.status_checking, Tone::Neutral),
+            _ => (pt.status_disconnected, Tone::Neutral),
+        };
+        let count = if service == Service::Claude {
+            host::accounts_shown(cx).accounts.len()
+        } else {
+            instances.len().saturating_sub(1)
+        };
+        let count_label = (count > 0).then(|| {
+            if service == Service::Claude {
+                (pt.saved_accounts_count)(count)
+            } else {
+                (pt.other_accounts_count)(count)
+            }
+        });
+        let details = count_label
+            .as_ref()
+            .map_or_else(|| status.to_owned(), |count| format!("{status}. {count}"));
+        let label = format!("{}. {details}", (pt.account_page_title)(name(service)));
+        Button::new(SharedString::from(format!("accounts-{}", service.driver())))
+            .ghost()
+            .with_size(px(64.))
+            .rounded(px(look::RADIUS_XL))
+            .w_full()
+            .min_h(px(60.))
+            .px_4()
+            .border_1()
+            .border_color(theme.border)
+            .accessibility_label(label)
+            .track_focus(&self.navigation.overview[slot(service)])
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_account_page(service, window, cx);
+            }))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_3()
+                    .child(mark(service, cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_sm().font_semibold().child(name(service)))
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(status_dot(tone, cx))
+                                    .child(div().min_w_0().truncate().child(status))
+                                    .children(count_label.map(|label| div().ml_1p5().child(label))),
+                            ),
+                    )
+                    .child(
+                        Icon::new(Lucide::ChevronRight)
+                            .size_4()
+                            .flex_none()
+                            .text_color(theme.muted_foreground),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_account_page(
+        &mut self,
+        service: Service,
+        state: Option<&ProvidersState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pt = pt(cx);
+        let header = h_flex()
+            .gap_2()
+            .child(
+                look::icon_button(
+                    "back-to-providers",
+                    Lucide::ChevronLeft,
+                    pt.back_to_providers,
+                )
+                .track_focus(&self.navigation.back)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.back_to_overview(window, cx);
+                })),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_semibold()
+                    .child((pt.account_page_title)(name(service))),
+            );
+        let cards = match state.and_then(|state| Some((state, state.providers.as_deref()?))) {
+            Some((state, providers)) => {
+                let instances = provider_accounts::instances(service, providers, &state.saved);
+                if instances.is_empty() {
+                    vec![self.google_to_add(state, cx)]
+                } else {
+                    instances
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, instance)| {
+                            self.card(service, instance, index == 0, state, window, cx)
+                        })
+                        .collect()
+                }
+            }
+            None if service == Service::Claude => vec![self.accounts_card(cx)],
+            None => vec![waiting(state, cx)],
+        };
+        v_flex()
+            .w_full()
+            .gap_4()
+            .pt_2()
+            .child(header)
+            .children(cards)
+            .into_any_element()
+    }
+}

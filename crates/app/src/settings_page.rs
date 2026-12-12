@@ -40,7 +40,7 @@ use tern_git_view::text::t as git_text;
 use tern_notifications_view::notify::{self, NotificationPermission, Permission};
 use tern_notifications_view::text::t as notifications_text;
 use tern_providers_view::host::{AccountsShown, ProvidersShown};
-use tern_providers_view::provider_settings::ProvidersView;
+use tern_providers_view::provider_settings::{AccountPageChanged, ProvidersView};
 use tern_providers_view::text::t as providers_text;
 use tern_providers_view::usage_comparison;
 use tern_scheduled_view::scheduled_tasks::ScheduledTasksView;
@@ -581,13 +581,13 @@ pub struct SettingsPage {
     themes: Entity<themes::ThemesView>,
     /// Scrolls the shown section.
     scroll: ScrollHandle,
-    /// Where the Claude accounts are in the providers section.
-    accounts_at: ScrollAnchor,
+    /// Scrolls the account page independently of the provider list.
+    provider_detail_scroll: ScrollHandle,
     usage_clock: Option<Task<()>>,
     /// Looks again now and then while the GitHub star card waits for this
     /// Mac's server.
     star_watch: Option<Task<()>>,
-    _changes: [Subscription; 13],
+    _changes: [Subscription; 14],
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -598,6 +598,7 @@ impl SettingsPage {
         let typing = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 this.dismiss_theme_editor(cx);
+                this.reset_provider_detail(cx);
                 cx.notify();
             }
         });
@@ -700,7 +701,12 @@ impl SettingsPage {
             }
         });
         let scroll = ScrollHandle::new();
-        let accounts_at = ScrollAnchor::for_handle(scroll.clone());
+        let providers = cx.new(|cx| ProvidersView::new(window, cx));
+        let account_page = cx.subscribe(&providers, |this, _, _: &AccountPageChanged, cx| {
+            this.provider_detail_scroll
+                .set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        });
         let mut page = Self {
             focus_handle: cx.focus_handle(),
             search,
@@ -722,12 +728,12 @@ impl SettingsPage {
             git_check: GitCheck::Checking,
             _git_check_task: None,
             scheduled: cx.new(ScheduledTasksView::new),
-            providers: cx.new(|cx| ProvidersView::new(accounts_at.clone(), window, cx)),
+            providers,
             mcp_servers: cx.new(mcp_servers::McpServersView::new),
             source_control: cx.new(|cx| source_control::SourceControlView::new(window, cx)),
             themes: cx.new(themes::ThemesView::new),
             scroll,
-            accounts_at,
+            provider_detail_scroll: ScrollHandle::new(),
             usage_clock: None,
             star_watch: None,
             _changes: [
@@ -742,6 +748,7 @@ impl SettingsPage {
                 git_typing,
                 asking,
                 usage_providers,
+                account_page,
                 accounts,
                 star,
             ],
@@ -979,27 +986,27 @@ impl SettingsPage {
         )
     }
 
-    /// Shows the Claude accounts, in Claude Code's card among the providers.
+    /// Opens Claude Code's accounts from the thread's usage controls.
     pub fn show_claude_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_theme_editor(cx);
         self.chosen = Section::Providers;
         self.cancel_recording(cx);
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
+        self.providers
+            .update(cx, |view, cx| view.show_claude_accounts(window, cx));
         cx.notify();
-        // The anchor learns where the accounts are in the frame that draws
-        // the section, and the scroll waits for it.
-        let accounts_at = self.accounts_at.clone();
-        window.on_next_frame(move |window, cx| {
-            accounts_at.scroll_to(window, cx);
-            window.on_next_frame(|window, _| window.refresh());
-        });
+    }
+
+    fn reset_provider_detail(&self, cx: &mut App) {
+        self.providers.update(cx, ProvidersView::reset_account_page);
     }
 
     /// Shows the scheduled tasks, and the form for a new one when `new`
     /// says so.
     pub fn show_scheduled_tasks(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_theme_editor(cx);
+        self.reset_provider_detail(cx);
         self.chosen = Section::ScheduledTasks;
         self.cancel_recording(cx);
         self.search
@@ -1017,6 +1024,7 @@ impl SettingsPage {
 
     pub fn show_usage_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_theme_editor(cx);
+        self.reset_provider_detail(cx);
         self.cancel_recording(cx);
         self.chosen = Section::UsageLimits;
         self.search
@@ -1029,6 +1037,7 @@ impl SettingsPage {
     /// GitHub star card asks again when it shows next.
     pub fn show_source_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_theme_editor(cx);
+        self.reset_provider_detail(cx);
         self.cancel_recording(cx);
         self.chosen = Section::SourceControl;
         self.search
@@ -1124,8 +1133,7 @@ impl SettingsPage {
         self.themes.update(cx, |view, cx| view.dismiss(cx))
     }
 
-    /// Esc puts away a shortcut being changed first, then leaves the search
-    /// field, then the page.
+    /// Esc leaves the focused editor or detail page before closing Settings.
     fn escape(&mut self, _: &crate::CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_recording() {
             self.cancel_recording(cx);
@@ -1140,6 +1148,12 @@ impl SettingsPage {
         }
         if self.dismiss_theme_editor(cx) {
             self.focus_handle.focus(window, cx);
+            return;
+        }
+        if self
+            .providers
+            .update(cx, |view, cx| view.back_to_overview(window, cx))
+        {
             return;
         }
         cx.emit(SettingsEvent::Close);
@@ -1203,6 +1217,7 @@ impl SettingsPage {
                                 if section != Section::Appearance {
                                     this.dismiss_theme_editor(cx);
                                 }
+                                this.reset_provider_detail(cx);
                                 this.chosen = section;
                                 this.cancel_recording(cx);
                                 cx.notify();
@@ -1674,6 +1689,8 @@ impl Render for SettingsPage {
         );
         let found = search::find(&query, &searchable);
         let shown = search::shown(self.chosen, &found);
+        let provider_detail =
+            shown == Some(Section::Providers) && self.providers.read(cx).account_page_open();
         self.keep_usage_times_current(shown == Some(Section::UsageLimits), cx);
         let sections = self.render_sections(&found, shown, cx);
 
@@ -1726,18 +1743,20 @@ impl Render for SettingsPage {
                         .pb_24()
                         // The section's title and what it holds, as Orca
                         // heads a group of settings.
-                        .child(
-                            v_flex()
-                                .gap_1()
-                                .pb_2()
-                                .child(div().text_sm().font_semibold().child(section.title(cx)))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(section.help(cx)),
-                                ),
-                        )
+                        .when(!provider_detail, |this| {
+                            this.child(
+                                v_flex()
+                                    .gap_1()
+                                    .pb_2()
+                                    .child(div().text_sm().font_semibold().child(section.title(cx)))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(section.help(cx)),
+                                    ),
+                            )
+                        })
                         .children(body)
                         .children(star_card)
                         .into_any_element(),
@@ -1817,7 +1836,11 @@ impl Render for SettingsPage {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
+                            .track_scroll(if provider_detail {
+                                &self.provider_detail_scroll
+                            } else {
+                                &self.scroll
+                            })
                             .flex()
                             .flex_col()
                             .items_center()
