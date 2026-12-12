@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::ProjectId;
 use crate::pull_request_list::{ListProjectError, PullRequestActor, PullRequestLabel};
+use crate::work_board::Milestone;
 
 /// Takes an [`IssueListInput`] and returns an [`IssueListResult`].
 pub const ISSUES_LIST: &str = "issues.list";
@@ -120,6 +121,10 @@ pub struct IssueListEntry {
     pub labels: Vec<PullRequestLabel>,
     #[serde(default)]
     pub comment_count: u64,
+    /// tern's own: the milestone the issue is in. Upstream's issues carry
+    /// none, and a server older than this field leaves it out.
+    #[serde(default)]
+    pub milestone: Option<Milestone>,
     pub project_id: ProjectId,
     pub project_title: String,
 }

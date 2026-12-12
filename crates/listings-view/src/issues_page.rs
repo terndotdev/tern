@@ -620,8 +620,8 @@ impl IssuesPage {
     }
 
     /// A row as upstream's `IssueRow`: the state glyph, then the number and
-    /// title, over the project, the labels, the assignees, the comments and
-    /// the age.
+    /// title, over the project, the milestone, the labels, the assignees,
+    /// the comments and the age.
     fn render_row(&self, entry: &IssueListEntry, cx: &mut Context<Self>) -> AnyElement {
         let text = t(cx);
         let theme = cx.theme();
@@ -671,6 +671,10 @@ impl IssuesPage {
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
                             .child(div().flex_none().child(entry.project_title.clone()))
+                            .children(
+                                issues::milestone(entry, issue_detail::today())
+                                    .map(|mark| issue_detail::milestone_tag(&mark, cx)),
+                            )
                             .child(common::labels(&entry.labels, common::ROW_LABELS, cx))
                             .children(
                                 (!assignees.is_empty())

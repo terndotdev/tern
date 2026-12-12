@@ -6,6 +6,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use tern_protocol::ids::ProjectId;
 use tern_protocol::issue_list::{
     IssueInvolvement, IssueListEntry, IssueListInput, IssueListResult, IssueListSort,
@@ -76,6 +79,51 @@ pub fn reference(entry: &IssueListEntry) -> IssueRef {
         scope: entry.scope.clone(),
         key: entry.key.clone(),
     }
+}
+
+/// An issue's milestone as its row and its detail name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MilestoneMark {
+    /// The milestone's title as GitHub has it, such as `1.20261212.0`,
+    /// never shortened.
+    pub title: String,
+    /// The day it is due, when it has one.
+    pub due: Option<Due>,
+}
+
+/// The day a milestone is due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Due {
+    pub date: Date,
+    /// Whether it falls in `today`'s year, so the year can be left out.
+    pub this_year: bool,
+}
+
+/// The milestone `entry` is in, `None` when it is in none or the server is
+/// older than the field. GitHub keeps a due date as that day's midnight in
+/// UTC, so the day is read in UTC: read in the local zone, a user west of
+/// UTC would see the day before. A due date that does not parse is left out
+/// rather than shown wrong.
+pub fn milestone(entry: &IssueListEntry, today: Date) -> Option<MilestoneMark> {
+    let milestone = entry.milestone.as_ref()?;
+    if milestone.title.trim().is_empty() {
+        return None;
+    }
+    let due = milestone
+        .due_on
+        .as_deref()
+        .and_then(|due| due.parse::<Timestamp>().ok())
+        .map(|due| {
+            let date = due.to_zoned_datetime(TimeZone::UTC).date();
+            Due {
+                date,
+                this_year: date.year() == today.year(),
+            }
+        });
+    Some(MilestoneMark {
+        title: milestone.title.clone(),
+        due,
+    })
 }
 
 /// The issues read so far.
@@ -187,6 +235,39 @@ mod tests {
             .map(|row| row.key.clone())
             .collect();
         assert_eq!(keys, ["7", "636", "620", "590"]);
+    }
+
+    #[test]
+    fn a_milestone_reads_with_its_title_as_is_and_its_day_in_utc() {
+        let rows = testing::issues().entries;
+        let row = |key: &str| rows.iter().find(|row| row.key == key).unwrap();
+        let today = jiff::civil::date(2026, 12, 12);
+        assert_eq!(
+            milestone(row("636"), today),
+            Some(MilestoneMark {
+                title: "1.20261212.0".into(),
+                due: Some(Due {
+                    date: jiff::civil::date(2026, 12, 12),
+                    this_year: true,
+                }),
+            })
+        );
+        assert_eq!(
+            milestone(row("620"), today),
+            Some(MilestoneMark {
+                title: "Backlog".into(),
+                due: None,
+            })
+        );
+        assert_eq!(milestone(row("590"), today), None);
+        let next_year = jiff::civil::date(2027, 1, 2);
+        assert_eq!(
+            milestone(row("636"), next_year).and_then(|mark| mark.due),
+            Some(Due {
+                date: jiff::civil::date(2026, 12, 12),
+                this_year: false,
+            })
+        );
     }
 
     #[test]

@@ -17,6 +17,7 @@ part = "logic"
 testing = []
 
 [dependencies]
+jiff.workspace = true
 serde_json.workspace = true
 tern-core.workspace = true
 tern-protocol.workspace = true

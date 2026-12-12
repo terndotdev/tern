@@ -35,6 +35,7 @@ const QUERY: &str = "query WorkspaceIssues($q:String!,$first:Int!,$after:String)
     author{login avatarUrl ... on User{name}} \
     assignees(first:10){nodes{login name avatarUrl}} \
     labels(first:20){nodes{name color description}} \
+    milestone{number title dueOn} \
     comments{totalCount}}}}}";
 
 impl Reads {
@@ -217,6 +218,14 @@ pub(super) fn summary(
     let assignees = list("assignees", &|person| {
         Some(actor(person)).filter(|a| !a.is_null())
     });
+    // tern's own field: upstream's issues carry no milestone.
+    let milestone = &node["milestone"];
+    let milestone = milestone["number"].as_u64().and_then(|number| {
+        Some(json!({
+            "number": number, "title": milestone["title"].as_str()?,
+            "dueOn": milestone["dueOn"].as_str(),
+        }))
+    });
     Some(json!({
         "tracker": "github",
         "host": host,
@@ -233,6 +242,7 @@ pub(super) fn summary(
         "assignees": assignees,
         "labels": labels,
         "commentCount": node["comments"]["totalCount"].as_u64().unwrap_or(0),
+        "milestone": milestone,
         "projectId": project_id,
         "projectTitle": project_title,
     }))
@@ -275,8 +285,13 @@ mod tests {
             "assignees": {"nodes": [{"login": "octocat"}, {"name": "ghost"}]},
             "labels": {"nodes": [{"name": "bug", "color": "d73a4a"}]},
             "comments": {"totalCount": 3},
+            "milestone": {"number": 4, "title": "1.20261212.0", "dueOn": "2026-12-12T00:00:00Z"},
         });
         let row = entry(&node, &chunk).expect("a row of a listed repository");
+        assert_eq!(
+            row["milestone"],
+            json!({"number": 4, "title": "1.20261212.0", "dueOn": "2026-12-12T00:00:00Z"})
+        );
         assert_eq!(row["displayKey"], "#636");
         assert_eq!(row["state"]["closeReason"], "not_planned");
         assert_eq!(row["author"], Value::Null);

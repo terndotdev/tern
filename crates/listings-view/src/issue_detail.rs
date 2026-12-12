@@ -7,6 +7,10 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use tern_listings::issues::{self, MilestoneMark};
 use tern_listings::links;
 use tern_protocol::issue_list::{IssueDetail, IssueListEntry};
 
@@ -50,6 +54,12 @@ pub(crate) fn render(
         .when(entry.comment_count > 0, |this| {
             this.child(div().child((text.comment_count)(entry.comment_count)))
         });
+    let milestone = issues::milestone(entry, today()).map(|mark| {
+        let due = mark.due.map(|due| (text.due)(due));
+        milestone_tag(&mark, cx)
+            .text_color(theme.foreground)
+            .children(due.map(|due| div().text_color(theme.muted_foreground).child(due)))
+    });
     let closing = loaded.map_or(&[][..], |detail| &detail.linked_pull_requests[..]);
     let threads = host::threads(cx);
     let linked = links::issue_threads(entry, closing, &threads);
@@ -102,6 +112,7 @@ pub(crate) fn render(
                         .child(entry.title.clone()),
                 )
                 .child(meta)
+                .children(milestone.map(|line| line.text_xs()))
                 .when(!assignees.is_empty(), |this| {
                     this.child(
                         div()
@@ -142,6 +153,30 @@ pub(crate) fn render(
         body.into_any_element(),
         cx,
     )
+}
+
+/// Today in the system's time zone, against which a due date leaves out its
+/// year.
+pub(crate) fn today() -> Date {
+    Timestamp::now()
+        .to_zoned_datetime(TimeZone::system())
+        .date()
+}
+
+/// An issue's milestone: the calendar-clock icon the work board heads a
+/// milestone with, then its title in full. It is plain text, never a pill,
+/// so it does not read as one more label, and it never shrinks.
+pub(crate) fn milestone_tag(mark: &MilestoneMark, cx: &App) -> Div {
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .child(
+            Icon::empty()
+                .path("icons/calendar-clock.svg")
+                .size_3()
+                .text_color(cx.theme().muted_foreground),
+        )
+        .child(mark.title.clone())
 }
 
 fn loaded_sections(mut body: Div, detail: &IssueDetail, cx: &App) -> Div {
