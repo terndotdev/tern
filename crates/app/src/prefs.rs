@@ -55,6 +55,8 @@ pub struct Prefs {
     pub notification_mode: NotificationMode,
     /// How wide the conversation and the composer grow.
     pub chat_width: ChatWidth,
+    /// Whether a newline in the composer continues a Markdown list.
+    pub continue_markdown_lists: bool,
     /// The size of tern's text, which everything measured in rems follows.
     pub text_size: TextSize,
     /// How the tool panel and terminal drawer are laid out.
@@ -145,6 +147,7 @@ impl Default for Prefs {
             // macOS still asks the user before the first one shows.
             notification_mode: NotificationMode::default(),
             chat_width: ChatWidth::default(),
+            continue_markdown_lists: true,
             text_size: TextSize::default(),
             panels: PanelLayouts::default(),
             panel_tools: ToolLayout::default(),
@@ -367,6 +370,10 @@ fn parse(text: &str) -> Prefs {
         chat_width: key("chatWidth")
             .and_then(ChatWidth::from_key)
             .unwrap_or_default(),
+        continue_markdown_lists: value
+            .get("continueMarkdownLists")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
         text_size: value
             .get("textSize")
             .and_then(serde_json::Value::as_u64)
@@ -544,6 +551,10 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
         ),
         ("notificationMode", json!(prefs.notification_mode.key())),
         ("chatWidth", json!(prefs.chat_width.key())),
+        (
+            "continueMarkdownLists",
+            json!(prefs.continue_markdown_lists),
+        ),
         ("textSize", json!(prefs.text_size.get())),
         (
             "panelToolOrder",
@@ -894,6 +905,10 @@ pub fn set_chat_width(choice: ChatWidth, cx: &mut App) {
     update(cx, |prefs| prefs.chat_width = choice);
 }
 
+pub fn set_continue_markdown_lists(on: bool, cx: &mut App) {
+    update(cx, |prefs| prefs.continue_markdown_lists = on);
+}
+
 /// Sets the size of tern's text, keeps it for the next launch, and redraws.
 pub fn set_text_size(choice: TextSize, cx: &mut App) {
     update(cx, |prefs| prefs.text_size = choice);
@@ -1175,6 +1190,15 @@ mod tests {
                 ..Prefs::default()
             }
         );
+    }
+
+    #[test]
+    fn list_continuation_is_on_for_old_prefs_and_saves_an_explicit_off() {
+        let old = r#"{"appearance":"dark","chatWidth":"wide"}"#;
+        let mut prefs = parse(old);
+        assert!(prefs.continue_markdown_lists);
+        prefs.continue_markdown_lists = false;
+        assert_eq!(parse(&merged(Some(old), &prefs)), prefs);
     }
 
     #[test]

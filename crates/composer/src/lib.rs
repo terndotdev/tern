@@ -9,6 +9,7 @@ pub mod composer_attachments;
 pub mod composer_menu;
 pub mod dispatch;
 pub mod drafts;
+pub mod list_continuation;
 pub mod new_thread;
 pub mod relocate;
 pub mod side_chat;
