@@ -32,7 +32,7 @@ When a PR moves a method, it changes the row's class to Rust. When tern starts c
 | Not ported | 185 | 0 |
 | **Total** | **262** | **66** |
 
-- tern calls 66 methods. Fourteen are in Rust already; four other Rust methods (`server.probe`, `server.getHostResources`, `filesystem.getMetadata`, `projects.listIgnoredFiles`) serve upstream's web client, which the done checklist in `docs/server.md` uses, five (`pullRequests.list`, `pullRequests.listStats`, `pullRequests.detail`, `issues.list`, `issues.detail`) are answered for the workspace's Pull Requests and Issues pages (#636) before tern calls them, and `server.getUsageSummary` is answered for the Usage page (#674) before tern calls it.
+- tern calls 66 methods. Fourteen are in Rust already; four other Rust methods (`server.probe`, `server.getHostResources`, `filesystem.getMetadata`, `projects.listIgnoredFiles`) serve upstream's web client, which the done checklist in `docs/server.md` uses, five (`pullRequests.list`, `pullRequests.listStats`, `pullRequests.detail`, `issues.list`, `issues.detail`) are answered for the workspace's Pull Requests and Issues pages (#636) before tern calls them, and `server.getUsageSummary` is answered for the Usage page (#674), whose cost metric (#718) sums the costs, cache savings and unpriced records the server fills in each bucket; the page prices nothing itself.
 - Every method tern calls that is not in Rust touches state the upstream server owns. None is stateless, so **the cutover needs no throwaway upstream.** The stateless examples the plan named (speech, HTML rendering) are methods and routes tern does not call.
 - The 52 cutover methods spread over the PRs the tables name. Seven HTTP routes and the `t3` CLI are in [their own table](#http-routes-and-the-cli).
 
