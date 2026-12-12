@@ -45,6 +45,23 @@ pub struct ThreadCaller {
     pub mac_app: bool,
 }
 
+impl ThreadCaller {
+    /// A provider may act during a run or while its native subagent is still running.
+    pub fn owns_shell(&self, shell: &serde_json::Value) -> bool {
+        shell["archivedAt"].is_null()
+            && shell["providerInstanceId"] == self.provider_instance_id
+            && (!shell["activeRunId"].is_null()
+                || shell["pendingBackgroundTasks"]
+                    .as_array()
+                    .is_some_and(|tasks| {
+                        tasks.iter().any(|task| {
+                            task["kind"] == "subagent"
+                                && task["providerInstanceId"] == self.provider_instance_id
+                        })
+                    }))
+    }
+}
+
 struct Record {
     caller: ThreadCaller,
     issued_at_ms: i64,

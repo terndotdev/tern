@@ -4201,6 +4201,143 @@
     }
   },
   {
+    "name": "t3_thread_update",
+    "description": "Rename a thread (action: 'rename' with title) or regenerate its title (action: 'regenerate_title'). Omit threadId to update your own thread.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "rename",
+            "regenerate_title"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "New concise display title. Required only when action is rename."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable idempotency key to reuse when retrying this mutation."
+        },
+        "environmentId": {
+          "type": "string",
+          "description": "Current environment ID. Omit to use this environment."
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "rename",
+            "regenerate_title"
+          ]
+        },
+        "commandId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "title": {
+          "type": "string"
+        },
+        "titleRegeneration": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "requestId": {
+                  "type": "string"
+                },
+                "startedAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "requestId",
+                "startedAt"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "linkedPullRequest": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "projectId": {
+                  "type": "string"
+                },
+                "repository": {
+                  "type": "string"
+                },
+                "number": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "projectId",
+                "repository",
+                "number",
+                "url"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "action",
+        "commandId",
+        "sequence",
+        "title",
+        "titleRegeneration",
+        "linkedPullRequest",
+        "updatedAt"
+      ],
+      "additionalProperties": true
+    },
+    "annotations": {
+      "title": "Update thread metadata",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
     "name": "t3_thread_interrupt",
     "description": "Interrupt a top-level thread's running turn. No `runId`: newest running turn. No effect when idle. For a delegate, use `task_cancel`.",
     "inputSchema": {
