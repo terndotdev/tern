@@ -91,6 +91,11 @@ pub enum Kind {
     /// `thread.stop`.
     Stop {
         reason: Option<String>,
+        /// `stopDelegatedTasks`: the thread's delegated tasks stop after it (not `false`).
+        stop_delegated: bool,
+        /// A cancel of the parent's task (parent thread, task) that this Stop of its child
+        /// carries: the marker of the run it stopped commits with it (`cancelDelegatedTask`).
+        cancels: Option<(String, String)>,
     },
     /// `subagent.stop` on one provider-native task.
     SubagentStop {
@@ -552,11 +557,16 @@ pub fn decode(input: &Value) -> Result<Command, Refused> {
                 Some(Value::String(reason)) => Some(reason.clone()),
                 Some(_) => return Err(invalid()),
             };
-            match object.get("stopDelegatedTasks") {
-                None | Some(Value::Bool(_)) => {}
+            let stop_delegated = match object.get("stopDelegatedTasks") {
+                None => true,
+                Some(Value::Bool(stop)) => *stop,
                 Some(_) => return Err(invalid()),
+            };
+            Kind::Stop {
+                reason,
+                stop_delegated,
+                cancels: None,
             }
-            Kind::Stop { reason }
         }
         "subagent.stop" => Kind::SubagentStop {
             run_id: trimmed(object, "runId").ok_or_else(invalid)?,

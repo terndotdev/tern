@@ -1,10 +1,10 @@
-//! Delegated tasks on own mode's `/mcp` (`orchestrator_capabilities`, `delegate_task` and
-//! `task_status`).
+//! Delegated tasks on own mode's `/mcp` (`orchestrator_capabilities`, `delegate_task`,
+//! `task_status` and `task_cancel`).
 //!
 //! `the_tools_act_only_for_a_running_thread` needs no Node: it checks what tern decides before a
-//! delegation is written. An outside MCP client neither sees nor calls `delegate_task` and
-//! `task_status`, and a thread's agent is refused a task in another project or environment, a
-//! wait, an unknown task, and any task while its thread runs nothing.
+//! delegation is written. An outside MCP client neither sees nor calls the task tools, and a
+//! thread's agent is refused a task in another project or environment, an unknown task, and any
+//! task while its thread runs nothing.
 //!
 //! `differential` runs `fixtures/fake-claude.mjs` on Claude's adapter in a scratch upstream and
 //! in own mode, one thread at a time, and compares every table and the tools' answers:
@@ -13,8 +13,11 @@
 //!   with the same `clientRequestId`, and keeps its turn running; the child's task says SLOW,
 //!   so its run keeps running too.
 //! - DELEGATE-WAKE: the agent delegates and ends its turn; when the child answers, the task
-//!   takes its result, the parent is woken with it, and the task is delivered when the woken
-//!   turn ends.
+//!   takes its result, the parent is woken with it, and the woken turn reads it with
+//!   `task_status`, which acknowledges it.
+//! - DELEGATE-WAIT: `mode: "wait"` holds the call until the child answers.
+//! - DELEGATE-CANCEL: the agent cancels a running task with `task_cancel`; the child's turn is
+//!   interrupted and the task ends with no wake.
 //!
 //! Run it with an installed upstream checkout and Node:
 //!
@@ -179,8 +182,9 @@ async fn the_tools_act_only_for_a_running_thread() {
     let mut outside = McpClient::open(port(&address), &issued.token).await;
     let names = outside.names().await;
     assert!(names.contains(&"orchestrator_capabilities".to_owned()));
-    assert!(!names.contains(&"delegate_task".to_owned()), "{names:?}");
-    assert!(!names.contains(&"task_status".to_owned()), "{names:?}");
+    for hidden in ["delegate_task", "task_status", "task_cancel"] {
+        assert!(!names.contains(&hidden.to_owned()), "{names:?}");
+    }
     assert_eq!(
         outside
             .refusal("delegate_task", json!({ "task": "Survey" }))
@@ -191,9 +195,9 @@ async fn the_tools_act_only_for_a_running_thread() {
     let (token, _) = own.turns.mcp.issue("t-demo", "codex", false, false, false);
     let mut agent = McpClient::open(port(&address), &token).await;
     let names = agent.names().await;
-    assert!(
-        names.contains(&"delegate_task".to_owned()) && names.contains(&"task_status".to_owned())
-    );
+    for tool in ["delegate_task", "task_status", "task_cancel"] {
+        assert!(names.contains(&tool.to_owned()), "{names:?}");
+    }
     for (arguments, code) in [
         (
             json!({ "task": "Survey", "target": { "projectId": "p-other" } }),
@@ -201,10 +205,6 @@ async fn the_tools_act_only_for_a_running_thread() {
         ),
         (
             json!({ "task": "Survey", "target": { "environmentId": "elsewhere" } }),
-            "invalid_request",
-        ),
-        (
-            json!({ "task": "Survey", "mode": "wait" }),
             "invalid_request",
         ),
         // The thread runs nothing, so its agent cannot be delegating.
@@ -216,12 +216,12 @@ async fn the_tools_act_only_for_a_running_thread() {
             "{arguments}"
         );
     }
-    assert_eq!(
-        agent
-            .refusal("task_status", json!({ "taskId": "node:none" }))
-            .await,
-        "task_not_found"
-    );
+    for tool in ["task_status", "task_cancel"] {
+        assert_eq!(
+            agent.refusal(tool, json!({ "taskId": "node:none" })).await,
+            "task_not_found"
+        );
+    }
     let capabilities = agent
         .post(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "orchestrator_capabilities", "arguments": {} } }))
         .await;
@@ -346,18 +346,101 @@ async fn script(address: &str, db: &Path, log: &Path) -> Vec<Value> {
         &format!(
             "SELECT (SELECT COUNT(*) FROM orchestration_v2_projection_runs \
                WHERE thread_id = 't-wake' AND status = 'completed') = 2 \
-             AND EXISTS ({} AND completion_delivery_state = 'delivered') \
+             AND EXISTS ({} AND completion_delivery_state = 'acknowledged') \
              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs \
                WHERE thread_id = 't-wake' \
                  AND json_type(payload_json, '$.delegatedCompletion.delivery') = 'object')",
             task_of("t-wake")
         ),
-        4,
+        5,
         "the completion did not wake the parent",
+    )
+    .await;
+    answers.extend(start(&mut socket, 5, "t-wait", "Split the work. DELEGATE-WAIT").await);
+    until(
+        db,
+        log,
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs \
+               WHERE thread_id = 't-wait' AND status = 'completed') \
+             AND EXISTS ({} AND completion_delivery_state = 'acknowledged')",
+            task_of("t-wait")
+        ),
+        6,
+        "the wait did not return the result",
+    )
+    .await;
+    answers.extend(
+        start(
+            &mut socket,
+            7,
+            "t-cancel",
+            "Split the work. DELEGATE-CANCEL",
+        )
+        .await,
+    );
+    until(
+        db,
+        log,
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs \
+               WHERE thread_id = 't-cancel' AND status = 'completed') \
+             AND EXISTS ({} AND status = 'interrupted')",
+            task_of("t-cancel")
+        ),
+        9,
+        "the cancel did not end the task",
     )
     .await;
     answers.extend(tool_answers(log));
     answers
+}
+
+/// The events with a finished child's automatic settle placed after its last run's checkpoint
+/// capture when the two meet in its stream. Upstream sweeps the child on its session's release
+/// and again on the capture's run update, so whether it settles before the capture or after it
+/// depends on how long the capture takes; own mode waits for the capture.
+fn settled_after_capture(rows: Vec<String>) -> Vec<String> {
+    let mut events: Vec<Value> = rows
+        .iter()
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    let command = |event: &Value| event["command_id"].as_str().unwrap_or_default().to_owned();
+    let mut streams: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+    for (index, event) in events.iter().enumerate() {
+        if event["stream_version"].is_i64() {
+            let stream = event["stream_id"].as_str().unwrap_or_default().to_owned();
+            streams.entry(stream).or_default().push(index);
+        }
+    }
+    for mut indices in streams.into_values() {
+        indices.sort_by_key(|&index| events[index]["stream_version"].as_i64());
+        let Some(at) = indices.iter().position(|&index| {
+            events[index]["event_type"] == "thread.settled"
+                && command(&events[index]).starts_with("server:auto-settle:")
+        }) else {
+            continue;
+        };
+        let capture = indices[at + 1..]
+            .iter()
+            .take_while(|&&index| {
+                command(&events[index]).starts_with("command:effect:checkpoint.capture:")
+            })
+            .count();
+        if capture == 0 {
+            continue;
+        }
+        let window = &indices[at..=at + capture];
+        let versions: Vec<Value> = window
+            .iter()
+            .map(|&index| events[index]["stream_version"].clone())
+            .collect();
+        let reordered: Vec<usize> = window[1..].iter().copied().chain([window[0]]).collect();
+        for (index, version) in reordered.into_iter().zip(versions) {
+            events[index]["stream_version"] = version;
+        }
+    }
+    events.iter().map(Value::to_string).collect()
 }
 
 /// The events with the event a subagent's `promptSequence` names given by its place in its own
@@ -457,6 +540,8 @@ async fn differential() {
     std::fs::rename(&log, scratch.join("fake-claude.upstream.jsonl")).unwrap();
     let (own, own_address) = start_own(&own_base).await;
     own.attach_bridge(bridge_command(&node, &scratch));
+    // A finished child settles as upstream settles it, at once.
+    own.settle_threads_automatically();
     own.follow_delegations();
     let own_answers = script(&own_address, own.db.path(), &log).await;
 
@@ -477,7 +562,7 @@ async fn differential() {
                     })
                     .collect();
                 if table == "orchestration_events" {
-                    rows = in_own_stream(session_status_apart(rows));
+                    rows = settled_after_capture(in_own_stream(session_status_apart(rows)));
                 }
                 // A receipt's sequence counts every thread's events, which the parent and the
                 // child write side by side.

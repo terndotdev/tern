@@ -23,6 +23,7 @@ tern-server-vcs.workspace = true
 url.workspace = true
 jiff.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 
 [lints]

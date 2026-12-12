@@ -143,7 +143,7 @@ impl AgentTools<'_> {
             return self.mac_app_available();
         }
         // `hiddenFromOutsideClients`: these act as the calling thread.
-        if matches!(name, "delegate_task" | "task_status") {
+        if matches!(name, "delegate_task" | "task_status" | "task_cancel") {
             return self.caller.thread_id().is_some();
         }
         !name.starts_with("device_") && !matches!(name, "tool_search" | "tool_call")
@@ -228,11 +228,12 @@ impl AgentTools<'_> {
         }
         if matches!(
             name,
-            "orchestrator_capabilities" | "delegate_task" | "task_status"
+            "orchestrator_capabilities" | "delegate_task" | "task_status" | "task_cancel"
         ) {
             let result = match name {
                 "orchestrator_capabilities" => self.capabilities(input).await,
                 "delegate_task" => self.delegate(input).await,
+                "task_cancel" => self.cancel_task(input).await,
                 _ => self.task_status(input).await,
             };
             // Their failures are `OrchestratorMcpFailure`s; a plain message is a read that failed.

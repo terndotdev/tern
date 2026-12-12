@@ -1883,6 +1883,59 @@
     }
   },
   {
+    "name": "task_cancel",
+    "title": "Cancel delegated task",
+    "description": "Stop one delegated task by `taskId`. Stops its running and queued turns, its delegates, and its PR watches, including later runs in its child thread. A finished task keeps its result.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "clientRequestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "taskId"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "cancel_requested",
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted"
+          ]
+        }
+      },
+      "required": [
+        "taskId",
+        "status"
+      ],
+      "additionalProperties": true
+    },
+    "annotations": {
+      "title": "Cancel delegated task",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
     "name": "t3_thread_list",
     "title": "List T3 threads",
     "description": "List threads newest first, in one project or with `allProjects`. Page with `cursor`.",

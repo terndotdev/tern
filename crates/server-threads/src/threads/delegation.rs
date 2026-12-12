@@ -10,10 +10,10 @@
 //! id answers from that receipt.
 //!
 //! What follows the request lives beside it: the task's result once its child is done and the
-//! wake that delivers it to the parent (`completion`, `follow`). Not ported yet: the commands
-//! the tools send about a task (acknowledging or disposing a delivery, the wake policy, a
-//! cancel), and follow-up messages to a delegated child, which intake refuses
-//! (`turns::intake`).
+//! wake that delivers it to the parent (`completion`, `follow`), and the commands the tools send
+//! about a task (`commands`: acknowledging or disposing a delivery, the wake policy, the marker
+//! a cancel commits). Follow-up messages to a delegated child are not ported yet: intake
+//! refuses them (`turns::intake`).
 
 use std::sync::Arc;
 
@@ -26,6 +26,7 @@ use super::thread::{self, Thread, iso};
 use super::{Threads, Undefined, commit, control, effects, insert_receipt, read_receipt, records};
 use crate::turns::{ids, intake};
 
+pub(crate) mod commands;
 pub(crate) mod completion;
 mod follow;
 

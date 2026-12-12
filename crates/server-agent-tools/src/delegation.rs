@@ -1,13 +1,15 @@
-//! Delegated tasks: `orchestrator_capabilities`, `delegate_task` and `task_status`, ported from
-//! `OrchestratorMcpService.capabilities`, `delegateTask` and `readTask` for tasks that run on
-//! this server.
+//! Delegated tasks: `orchestrator_capabilities`, `delegate_task`, `task_status` and
+//! `task_cancel`, ported from `OrchestratorMcpService.capabilities`, `delegateTask`, `readTask`,
+//! `awaitTask` and `cancelTask` for tasks that run on this server.
 //!
 //! A task's result reaches its parent through the server (`threads::delegation`): the parent's
-//! agent is woken when it ends.
+//! agent is woken when it ends, and `task_status` acknowledges a result it reads. `mode: "wait"`
+//! holds the call until the task ends, asks a question or needs an approval, or `timeoutMs`
+//! passes; a wait that ends without the result makes the task wake the parent instead.
 //!
-//! Not here yet: `mode: "wait"`, the acknowledgement `task_status` records when it reads a
-//! result, `task_cancel`, progress read from the child's own delegated tasks
-//! (`waiting_for_children`), and follow-up messages in a task's child thread.
+//! Not here yet: progress read from the child's own delegated tasks (`waiting_for_children`),
+//! follow-up messages in a task's child thread, and the check that a cancel does not stop a
+//! thread its user raised above this thread's modes.
 use serde_json::{Map, Value, json};
 use tern_server_threads::threads::delegation::{DelegationError, instance_enabled};
 use tern_server_wire::uri::encode_uri_component;
@@ -25,6 +27,26 @@ const SESSION_MODE_OPTION: &str = "_t3/session-mode";
 const TERMINAL: &[&str] = &["completed", "failed", "cancelled", "interrupted"];
 /// `ORCHESTRATOR_MCP_RUNNING_TASK_NEXT`: what a running task's answer tells its agent.
 const RUNNING_TASK_NEXT: &str = "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
+/// `DEFAULT_WAIT_TIMEOUT_MS` and `MAX_WAIT_TIMEOUT_MS`.
+const DEFAULT_WAIT_MS: u64 = 30_000;
+const MAX_WAIT_MS: u64 = 45_000;
+
+/// `stableCommandId`: a command the tools send, the same for the same request.
+fn stable_command_id(namespace: &str, operation: &str, key: &str) -> String {
+    format!(
+        "command:mcp:{}:{}:{}",
+        encode_uri_component(namespace),
+        encode_uri_component(operation),
+        encode_uri_component(key)
+    )
+}
+
+/// `endsTaskWait`: the task ended, asks a question or waits on an approval.
+fn ends_wait(result: &Value) -> bool {
+    result["hasPendingQuestion"] == true
+        || !result["pendingApproval"].is_null()
+        || TERMINAL.contains(&result["status"].as_str().unwrap_or_default())
+}
 
 /// An `OrchestratorMcpFailure` with its code.
 fn failure(code: &str, message: impl Into<String>) -> String {
@@ -764,12 +786,6 @@ impl AgentTools<'_> {
                 "Pass task: the work for the child agent.",
             ));
         }
-        if input["mode"] == "wait" {
-            return Err(failure(
-                "invalid_request",
-                "mode \"wait\" is not supported here yet. Delegate with mode \"async\", then read the task with task_status.",
-            ));
-        }
         let target = match &input["target"] {
             // Some providers send the whole target object as JSON text.
             Value::String(encoded) => serde_json::from_str::<Value>(encoded)
@@ -818,11 +834,7 @@ impl AgentTools<'_> {
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let command_id = format!(
-            "command:mcp:{}:delegate-task:{}",
-            encode_uri_component(self.caller.namespace()),
-            encode_uri_component(&key)
-        );
+        let command_id = stable_command_id(self.caller.namespace(), "delegate-task", &key);
         let replaying = self
             .threads
             .delegation_accepted(&command_id)
@@ -846,7 +858,8 @@ impl AgentTools<'_> {
             "parentRunId": run["id"], "parentNodeId": run["rootNodeId"],
             "task": task_prompt(input["role"].as_str(), task),
             "modelSelection": selection, "runtimeMode": runtime, "interactionMode": interaction,
-            "completionWake": "always",
+            // A wait reads the result itself, through the call that is held.
+            "completionWake": if input["mode"] == "wait" { "settled_only" } else { "always" },
         });
         if let Some(title) = input["title"]
             .as_str()
@@ -870,7 +883,62 @@ impl AgentTools<'_> {
                     format!("Unable to create delegated task: {message}"),
                 ),
             })?;
-        self.read_task(&caller.thread_id, &delegated.task_id).await
+        if input["mode"] == "wait" {
+            return self
+                .await_task(
+                    &caller.thread_id,
+                    &delegated.task_id,
+                    &key,
+                    input["timeoutMs"].as_u64(),
+                )
+                .await;
+        }
+        self.read_task(&caller.thread_id, &delegated.task_id, false, true)
+            .await
+    }
+
+    /// `awaitTask`: holds the call until the task ends its wait or the time is up. A wait that
+    /// ends without the result makes the task wake the parent when it ends.
+    async fn await_task(
+        &self,
+        parent_id: &str,
+        task_id: &str,
+        key: &str,
+        timeout_ms: Option<u64>,
+    ) -> ToolResult {
+        let timeout = std::time::Duration::from_millis(
+            timeout_ms.unwrap_or(DEFAULT_WAIT_MS).clamp(1, MAX_WAIT_MS),
+        );
+        let deadline = tokio::time::Instant::now() + timeout;
+        // Subscribed before the first read, so a change between them still wakes the wait.
+        let mut changes = self.threads.db().changes();
+        let waited = loop {
+            let read = self.read_task(parent_id, task_id, false, true).await?;
+            if ends_wait(&read) {
+                break Some(read);
+            }
+            match tokio::time::timeout_at(deadline, changes.changed()).await {
+                Ok(Ok(())) => continue,
+                _ => break None,
+            }
+        };
+        if let Some(read) = waited
+            .as_ref()
+            .filter(|read| TERMINAL.contains(&text(read, "status")))
+        {
+            return Ok(read.clone());
+        }
+        let command_id =
+            stable_command_id(self.caller.namespace(), "delegate-task-wake-policy", key);
+        if let Err(error) = self
+            .threads
+            .set_delegated_wake(&command_id, parent_id, task_id, "always")
+            .await
+        {
+            tracing::warn!(task = task_id, %error, "a delegated task's wake was not upgraded");
+        }
+        self.read_task(parent_id, task_id, waited.is_none(), true)
+            .await
     }
 
     /// The worktree an isolated child starts from: the parent checkout's commit, on the
@@ -928,12 +996,135 @@ impl AgentTools<'_> {
                 "task_status acts as the calling thread, so it needs an agent running inside tern. This MCP client signed in from outside a thread.",
             ));
         };
-        self.read_task(&caller.thread_id, text(input, "taskId"))
+        self.read_task(&caller.thread_id, text(input, "taskId"), false, true)
             .await
     }
 
-    /// `readTask` for a task on this server.
-    async fn read_task(&self, parent_id: &str, task_id: &str) -> ToolResult {
+    /// `cancelTask`: stops the task's child and what it delegated, cancels its queued turns, and
+    /// keeps a finished task's result. No wake reports a cancelled task.
+    pub(crate) async fn cancel_task(&self, input: &Value) -> ToolResult {
+        let Caller::Thread(caller) = &self.caller else {
+            return Err(failure(
+                "thread_credential_required",
+                "task_cancel acts as the calling thread, so it needs an agent running inside tern. This MCP client signed in from outside a thread.",
+            ));
+        };
+        let parent_id = caller.thread_id.as_str();
+        let task_id = text(input, "taskId");
+        let current = self.read_task(parent_id, task_id, false, false).await?;
+        let child_id = text(&current, "childThreadId").to_owned();
+        let key = input["clientRequestId"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let namespace = self.caller.namespace();
+        let reason = match input["reason"].as_str() {
+            None => "Stopped by an agent".to_owned(),
+            Some(reason) => format!("Stopped by an agent: {reason}"),
+        };
+        let records = self
+            .threads
+            .delegated_task(parent_id, task_id)
+            .map_err(|error| failure("orchestration_error", error))?
+            .unwrap_or_default();
+        let dispose = || async {
+            if records["task"]["completionDelivery"]["state"] == "disposed" {
+                return Ok(());
+            }
+            let command_id = stable_command_id(namespace, "cancel-task-completion-delivery", &key);
+            self.threads
+                .dispose_delegated_task(&command_id, parent_id, task_id)
+                .await
+                .map_err(|error| {
+                    failure(
+                        "orchestration_error",
+                        format!("Unable to dispose delegated task {task_id} completion delivery: {error}"),
+                    )
+                })
+        };
+        let stop = || async {
+            let command_id = stable_command_id(namespace, "cancel-task", &key);
+            self.threads
+                .cancel_delegated_task(&command_id, parent_id, task_id, &child_id, &reason)
+                .await
+                .map_err(|error| {
+                    failure(
+                        "task_not_cancellable",
+                        format!("Unable to stop delegated task {task_id}: {error}"),
+                    )
+                })?;
+            // Stop keeps the queue for Resume; a cancel takes the task's queued turns, the
+            // parent's follow-ups among them, off it.
+            let stopped = self
+                .threads
+                .delegated_task(parent_id, task_id)
+                .map_err(|error| failure("orchestration_error", error))?
+                .unwrap_or_default();
+            let queued = stopped["runs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|run| {
+                    run["status"] == "queued"
+                        && (run["delegatedTaskId"] == task_id
+                            || run["id"] == current["childRunId"]
+                            || stopped["userMessages"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .any(|message| {
+                                    message["id"] == run["userMessageId"]
+                                        && message["senderThreadId"] == parent_id
+                                }))
+                });
+            for run in queued {
+                let run_id = text(run, "id");
+                let command_id =
+                    stable_command_id(namespace, &format!("cancel-task-queued-run:{run_id}"), &key);
+                self.threads
+                    .cancel_delegated_queued_run(&command_id, &child_id, run_id)
+                    .await
+                    .map_err(|error| failure("orchestration_error", error))?;
+            }
+            Ok::<_, String>(())
+        };
+        let status = text(&current, "status");
+        if TERMINAL.contains(&status) {
+            // The child can still run work for another turn, so it is stopped either way.
+            stop().await?;
+            dispose().await?;
+            return Ok(json!({ "taskId": task_id, "status": status }));
+        }
+        let runs = records["runs"].as_array().map_or(&[][..], Vec::as_slice);
+        let interruptible = runs.iter().any(|run| {
+            matches!(
+                run["status"].as_str(),
+                Some("preparing" | "starting" | "running" | "waiting")
+            ) || (run["status"] == "queued"
+                && (run["delegatedTaskId"] == task_id || run["id"] == current["childRunId"]))
+        });
+        if current["workState"] != "waiting_for_children" && !interruptible {
+            return Err(failure(
+                "task_not_cancellable",
+                format!("Delegated task {task_id} has no interruptible child run."),
+            ));
+        }
+        stop().await?;
+        if let Err(error) = dispose().await {
+            tracing::warn!(task = task_id, %error, "a cancelled task's delivery was not disposed");
+        }
+        Ok(json!({ "taskId": task_id, "status": "cancel_requested" }))
+    }
+
+    /// `readTask` for a task on this server; `acknowledge`: a result it reads is the parent's,
+    /// so no wake reports it.
+    async fn read_task(
+        &self,
+        parent_id: &str,
+        task_id: &str,
+        wait_timed_out: bool,
+        acknowledge: bool,
+    ) -> ToolResult {
         let records = self
             .threads
             .delegated_task(parent_id, task_id)
@@ -974,9 +1165,36 @@ impl AgentTools<'_> {
                 ),
             ));
         };
-        Ok(task_result(&records, |child, title| {
-            self.link(child, title)
-        }))
+        let mut result = task_result(&records, |child, title| self.link(child, title));
+        result["waitTimedOut"] = json!(wait_timed_out);
+        let delivery = &records["task"]["completionDelivery"]["state"];
+        if acknowledge
+            && TERMINAL.contains(&text(&result, "status"))
+            && delivery != "acknowledged"
+            && delivery != "disposed"
+            && let Caller::Thread(caller) = &self.caller
+        {
+            let command_id = stable_command_id(
+                self.caller.namespace(),
+                "task-status-acknowledge",
+                &uuid::Uuid::new_v4().to_string(),
+            );
+            self.threads
+                .acknowledge_delegated_task(
+                    &command_id,
+                    parent_id,
+                    task_id,
+                    &caller.provider_instance_id,
+                )
+                .await
+                .map_err(|error| {
+                    failure(
+                        "orchestration_error",
+                        format!("Unable to acknowledge delegated task {task_id}: {error}"),
+                    )
+                })?;
+        }
+        Ok(result)
     }
 }
 
@@ -1305,7 +1523,11 @@ fn task_result(records: &Value, link: impl Fn(&str, &str) -> String) -> Value {
         "pendingApproval": approval,
         "waitTimedOut": false,
     });
-    if !(terminal || question || !result["pendingApproval"].is_null()) {
+    if !(terminal
+        || question
+        || !result["pendingApproval"].is_null()
+        || task["completionDelivery"]["state"] == "disposed")
+    {
         result["next"] = json!(RUNNING_TASK_NEXT);
     }
     result
