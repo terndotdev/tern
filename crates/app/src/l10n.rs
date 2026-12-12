@@ -34,7 +34,11 @@ pub fn option_name(cx: &App, id: &str, label: &str) -> String {
 /// The name of one choice of a model option, as [`option_name`] does for the
 /// option.
 pub fn choice_name(cx: &App, option: &str, id: &str, label: &str) -> String {
-    let korean = match (locale(cx), option, id) {
+    choice_name_in(locale(cx), option, id, label)
+}
+
+pub fn choice_name_in(locale: Locale, option: &str, id: &str, label: &str) -> String {
+    let korean = match (locale, option, id) {
         (Locale::Korean, "effort" | "reasoningEffort", choice) => match choice {
             "default" => Some("기본"),
             "none" => Some("없음"),

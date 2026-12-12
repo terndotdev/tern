@@ -9,13 +9,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui_kit::component::menu::ContextMenuExt as _;
+use tern_l10n::Locale;
+use tern_protocol::server::{OptionDescriptor, OptionKind};
 use tern_protocol::work_board::{WORK_BOARD_ISSUES, WorkBoardIssues, WorkBoardIssuesInput};
+use tern_providers::model_picker;
 use tern_sidebar::hover_card as hover_facts;
 use tern_sidebar::{Entry, Group, Heading, SidebarSettings, View, width};
 use tern_sidebar_view::card::{
     self, Card, GROUP_GAP, ROW_INSET, card_height, card_lines, heading_row,
 };
-use tern_sidebar_view::hover_card::{ThreadHover, thread_hover_card};
+use tern_sidebar_view::hover_card::{AgentModel, ThreadHover, thread_hover_card};
 use tern_ui::hover_card::{HoverCard, OnRest, hover_card_on};
 use tern_work_board::issues::{Filter, Section, Started};
 use tern_work_board::read::{self, Answer};
@@ -26,6 +29,35 @@ use super::*;
 
 #[cfg(test)]
 mod tests;
+
+/// The chosen effort, using the same choice labels as the composer. A
+/// selection can outlive its model's catalog or include a newer value.
+fn hover_effort(
+    selection: &ModelSelection,
+    options: &[OptionDescriptor],
+    locale: Locale,
+) -> Option<String> {
+    let reasoning = model_picker::layout(options).reasoning;
+    models::set_options(selection)
+        .into_iter()
+        .find_map(|(id, value)| {
+            let value = value.as_str()?;
+            if let Some(option) = reasoning.filter(|option| option.id == id)
+                && let OptionKind::Select { options, .. } = &option.kind
+            {
+                return Some(
+                    options
+                        .iter()
+                        .find(|choice| choice.id == value)
+                        .map_or_else(
+                            || value.to_owned(),
+                            |choice| crate::l10n::choice_name_in(locale, &id, value, &choice.label),
+                        ),
+                );
+            }
+            model_picker::is_reasoning_id(&id).then(|| value.to_owned())
+        })
+}
 
 /// What shows in place of the conversation, as the sidebar's footer sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -743,22 +775,29 @@ impl Workspace {
                 .get("model")
                 .and_then(|model| model.as_str())
                 .unwrap_or_default();
-            let model = provider
-                .models
-                .iter()
-                .find(|model| model.slug == slug)
-                .map_or_else(
-                    || slug.to_owned(),
-                    |model| {
-                        models::short_name(&model.name, model.short_name.as_deref(), Some(driver))
-                    },
-                );
-            let mark = tern_providers_view::usage::provider_icon(Some(driver), 12., cx);
-            Some((mark, model))
+            let model = provider.models.iter().find(|model| model.slug == slug);
+            let name = model.map_or_else(
+                || slug.to_owned(),
+                |model| models::short_name(&model.name, model.short_name.as_deref(), Some(driver)),
+            );
+            let options = model
+                .and_then(|model| model.capabilities.as_ref())
+                .map_or(&[][..], |capabilities| {
+                    capabilities.option_descriptors.as_slice()
+                });
+            let effort = hover_effort(&thread.model_selection, options, tern_ui::text::locale(cx));
+            let instance = provider
+                .display_name
+                .as_ref()
+                .filter(|_| hover_facts::names_instance(provider, providers))
+                .cloned();
+            Some(AgentModel {
+                mark: tern_providers_view::usage::provider_icon(Some(driver), 12., cx),
+                model: name,
+                instance,
+                effort,
+            })
         });
-        let named_instance = provider
-            .filter(|provider| hover_facts::names_instance(provider, providers))
-            .and_then(|provider| provider.display_name.clone());
         // Only the active server's folders are read.
         let checked_out = project
             .filter(|_| self.servers.is_active(server))
@@ -774,7 +813,6 @@ impl Workspace {
                     .map(|(_, name)| name),
                 checked_out,
                 agent,
-                instance: named_instance,
                 handed_off_from: hover_facts::handed_off_from(thread, providers),
                 terminals: owner.map_or(0, |owner| owner.terminals.running(&thread.id)),
             },

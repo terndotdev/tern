@@ -8,8 +8,45 @@ use gpui_kit::{
     AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, TestAppContext, Window, div, point, px,
 };
+use serde_json::json;
+use tern_l10n::Locale::{English, Korean};
+use tern_protocol::shell::ModelSelection;
 
-use super::header_actions;
+use super::{header_actions, hover_effort};
+
+#[test]
+fn hover_effort_uses_composer_labels_and_keeps_unlisted_values() {
+    let catalog = serde_json::from_value::<Vec<_>>(json!([{
+        "id": "effort", "label": "Reasoning effort", "type": "select",
+        "current_value": "high", "options": [{"id": "high", "label": "High"}],
+    }]))
+    .unwrap();
+    let explicit = ModelSelection(json!({"options": [{"id": "effort", "value": "high"}]}));
+    assert_eq!(
+        hover_effort(&explicit, &catalog, English).as_deref(),
+        Some("High")
+    );
+    assert_eq!(
+        hover_effort(&explicit, &catalog, Korean).as_deref(),
+        Some("높음")
+    );
+
+    let absent = ModelSelection(json!({"options": {"fastMode": true}}));
+    assert_eq!(hover_effort(&absent, &catalog, English), None);
+    assert_eq!(hover_effort(&absent, &catalog, Korean), None);
+
+    let unlisted = ModelSelection(json!({"options": {"effort": "future-level"}}));
+    for locale in [English, Korean] {
+        assert_eq!(
+            hover_effort(&unlisted, &catalog, locale).as_deref(),
+            Some("future-level")
+        );
+        assert_eq!(
+            hover_effort(&unlisted, &[], locale).as_deref(),
+            Some("future-level")
+        );
+    }
+}
 
 #[derive(Default)]
 struct Clicks {

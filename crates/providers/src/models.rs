@@ -244,7 +244,7 @@ impl OptionValue {
 
 /// The options `selection` sets, by id. Servers send them as a list of
 /// `{ id, value }`, and older ones as an object of id to value.
-pub(crate) fn set_options(selection: &ModelSelection) -> Vec<(String, Value)> {
+pub fn set_options(selection: &ModelSelection) -> Vec<(String, Value)> {
     match selection.0.get("options") {
         Some(Value::Array(options)) => options
             .iter()
