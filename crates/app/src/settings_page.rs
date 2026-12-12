@@ -22,6 +22,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_composer::dispatch::FollowUp;
+use tern_connections::servers::ServerProject;
 use tern_conversation::file_links::OpenWith;
 use tern_docker::{self as docker, Version};
 use tern_notifications::mode::NotificationMode;
@@ -617,6 +618,10 @@ impl SettingsPage {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t(cx).settings_search));
         let typing = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
+                if !this.search.read(cx).value().trim().is_empty() {
+                    this.new_threads
+                        .update(cx, |view, cx| view.set_project(None, cx));
+                }
                 this.dismiss_theme_editor(cx);
                 this.reset_provider_detail(cx);
                 cx.notify();
@@ -1043,6 +1048,33 @@ impl SettingsPage {
         cx.notify();
     }
 
+    pub(crate) fn show_project_thread_defaults(
+        &mut self,
+        project: ServerProject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.chosen = Section::NewThreads;
+        self.dismiss_theme_editor(cx);
+        self.reset_provider_detail(cx);
+        self.cancel_recording(cx);
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+        self.new_threads
+            .update(cx, |view, cx| view.set_project(Some(project), cx));
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn project_thread_defaults_changed(&mut self, cx: &mut Context<Self>) {
+        self.new_threads.update(cx, |view, cx| {
+            if view.project_open() {
+                cx.notify();
+            }
+        });
+    }
+
     /// Shows the source control settings, where GitHub is connected. The
     /// GitHub star card asks again when it shows next.
     pub fn show_source_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1229,6 +1261,8 @@ impl SettingsPage {
                                 }
                                 this.reset_provider_detail(cx);
                                 this.chosen = section;
+                                this.new_threads
+                                    .update(cx, |view, cx| view.set_project(None, cx));
                                 this.cancel_recording(cx);
                                 cx.notify();
                             }))
@@ -1711,6 +1745,14 @@ impl Render for SettingsPage {
 
         let (title, content) = match shown {
             Some(section) => {
+                let project_defaults =
+                    section == Section::NewThreads && self.new_threads.read(cx).project_open();
+                let (title, help) = if project_defaults {
+                    let text = new_thread_defaults::text(cx);
+                    (text.project_title, text.project_help)
+                } else {
+                    (section.title(cx), section.help(cx))
+                };
                 let items = found
                     .iter()
                     .find(|(found, _)| *found == section)
@@ -1751,7 +1793,7 @@ impl Render for SettingsPage {
                 let star_card = show_star_prompt.then(|| github_star::card(cx));
                 let theme = cx.theme();
                 (
-                    Some(section.title(cx)),
+                    Some(title),
                     v_flex()
                         .w_full()
                         .max_w(px(CONTENT_WIDTH))
@@ -1765,12 +1807,12 @@ impl Render for SettingsPage {
                                 v_flex()
                                     .gap_1()
                                     .pb_2()
-                                    .child(div().text_sm().font_semibold().child(section.title(cx)))
+                                    .child(div().text_sm().font_semibold().child(title))
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(section.help(cx)),
+                                            .child(help),
                                     ),
                             )
                         })

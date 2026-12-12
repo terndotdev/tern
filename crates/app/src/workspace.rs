@@ -1240,6 +1240,23 @@ impl Workspace {
         cx.notify();
     }
 
+    fn open_project_thread_defaults(
+        &mut self,
+        project: ServerProject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.servers.is_active(&project.server) {
+            return;
+        }
+        self.open_settings(window, cx);
+        if let Some((page, _)) = &self.settings {
+            page.update(cx, |page, cx| {
+                page.show_project_thread_defaults(project, window, cx)
+            });
+        }
+    }
+
     /// Goes back from the settings to where the user was.
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
@@ -1899,6 +1916,21 @@ pub(crate) fn new_thread_settings(cx: &App) -> Option<(ServerKey, &ServerConfig,
         workspace.server_config()?,
         &workspace.models,
     ))
+}
+
+pub(crate) fn project_thread_settings<'a>(
+    target: &ServerProject,
+    cx: &'a App,
+) -> Option<&'a tern_protocol::shell::ProjectShell> {
+    let workspace = cx.try_global::<Links>()?.0.upgrade()?.read(cx);
+    if !workspace.servers.is_active(&target.server) {
+        return None;
+    }
+    workspace
+        .shell()
+        .projects
+        .iter()
+        .find(|project| project.id == target.id)
 }
 
 /// What the menu of a link in the conversation offers.

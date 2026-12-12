@@ -287,6 +287,7 @@ pub(super) fn copy_text(text: &str, cx: &mut App) {
 #[derive(Clone)]
 pub(super) struct ProjectTarget {
     pub id: ProjectId,
+    pub server: ServerKey,
     pub title: SharedString,
     pub folder: SharedString,
     pub local: bool,
@@ -316,6 +317,8 @@ pub(super) fn project_menu(
             })
         };
     let folder = project.folder.clone();
+    let defaults_target = ServerProject::new(project.server.clone(), project.id.clone());
+    let workspace = project.workspace.clone();
     let reveal = project.local.then(|| {
         let folder = folder.clone();
         PopupMenuItem::new(t.reveal_in_finder)
@@ -355,6 +358,14 @@ pub(super) fn project_menu(
         // The workspace outlives its menus.
         let _ = workspace.update(cx, |this, cx| this.new_thread(id, cx));
     }))
+    .item(
+        PopupMenuItem::new(crate::settings_page::new_thread_defaults::text(cx).project_menu)
+            .on_click(move |_, window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.open_project_thread_defaults(defaults_target.clone(), window, cx);
+                });
+            }),
+    )
     .item(action(t.rename, rename_project_dialog))
     .item(PopupMenuItem::submenu(sidebar_text(cx).grouping, grouping))
     .separator()

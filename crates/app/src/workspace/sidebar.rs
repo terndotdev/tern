@@ -1012,6 +1012,7 @@ impl Workspace {
         });
         let target = project.map(|project| menus::ProjectTarget {
             id: project.id.clone(),
+            server: server.clone(),
             title: project.title.clone().into(),
             folder: project.workspace_root.clone().into(),
             local: self.on_this_mac(),
