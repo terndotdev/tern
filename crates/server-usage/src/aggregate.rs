@@ -1,16 +1,16 @@
 //! Summing records into day (or hour), provider, model and source buckets
-//! (`usageAggregation.ts`), with no price table yet: a record is priced only by the cost its
-//! provider reported, and is otherwise unpriced.
+//! (`usageAggregation.ts`). Duplicate records are combined before pricing.
 
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use tern_protocol::usage::{
-    COST_MODEL_PRICED, COST_PROVIDER_REPORTED, COST_UNPRICED, UsageBucket, UsageModelFilter,
-    UsageModelSelector, UsageTokenTotals,
+    COST_MODEL_PRICED, COST_PROVIDER_REPORTED, COST_UNPRICED, UsageBucket, UsageCategoryCost,
+    UsageModelFilter, UsageModelSelector, UsageTokenTotals,
 };
 
+use crate::pricing::RateTable;
 use crate::record::{Record, Speed, merge_copies};
 
 const QUARTER_HOUR_MS: i64 = 15 * 60 * 1000;
@@ -130,8 +130,11 @@ struct Key {
 struct Bucket {
     totals: UsageTokenTotals,
     cost_usd: f64,
-    fast_cost_usd: f64,
-    ultrafast_cost_usd: f64,
+    cache_savings_usd: f64,
+    category_cost_usd: Option<UsageCategoryCost>,
+    fast_cost_usd: Option<f64>,
+    ultrafast_cost_usd: Option<f64>,
+    speed_premium_usd: Option<f64>,
     records: u64,
     unpriced_records: u64,
     unpriced_tokens: u64,
@@ -140,23 +143,33 @@ struct Bucket {
 }
 
 impl Bucket {
-    fn accumulate(&mut self, record: &Record) {
+    fn accumulate(&mut self, record: &Record, rates: &RateTable) {
         self.totals.add(&record.totals);
         self.records += 1;
-        // With no price table, only a cost the provider reported prices a record.
-        match record.reported_cost_usd {
-            Some(cost) => {
-                self.cost_usd += cost;
-                self.provider_reported_records += 1;
-                match record.speed {
-                    Speed::Fast => self.fast_cost_usd += cost,
-                    Speed::Ultrafast => self.ultrafast_cost_usd += cost,
-                    Speed::Standard => {}
-                }
-            }
-            None => {
-                self.unpriced_records += 1;
-                self.unpriced_tokens += record.totals.total();
+        let priced = rates.price(record);
+        let Some(cost) = priced.cost_usd else {
+            self.unpriced_records += 1;
+            self.unpriced_tokens += record.totals.total();
+            return;
+        };
+        self.cost_usd += cost;
+        self.cache_savings_usd += priced.cache_savings_usd;
+        self.provider_reported_records += u64::from(priced.reported);
+        match record.speed {
+            Speed::Fast => *self.fast_cost_usd.get_or_insert(0.0) += cost,
+            Speed::Ultrafast => *self.ultrafast_cost_usd.get_or_insert(0.0) += cost,
+            Speed::Standard => {}
+        }
+        if let Some(categories) = priced.categories {
+            let held = self
+                .category_cost_usd
+                .get_or_insert_with(UsageCategoryCost::default);
+            held.input += categories.input;
+            held.cache_read += categories.cache_read;
+            held.cache_write += categories.cache_write;
+            held.output += categories.output;
+            if record.speed != Speed::Standard {
+                *self.speed_premium_usd.get_or_insert(0.0) += priced.speed_premium_usd;
             }
         }
     }
@@ -181,19 +194,25 @@ struct Held {
 
 /// `UsageAggregator`: deduplicates across the whole scan, since Claude copies records into
 /// resumed and forked transcripts.
-pub struct Aggregator {
+pub struct Aggregator<'a> {
     window: Window,
     filter: Option<UsageModelFilter>,
+    rates: &'a RateTable,
     keys: HashMap<Key, usize>,
     buckets: Vec<(Key, Bucket)>,
     held: HashMap<String, Held>,
 }
 
-impl Aggregator {
-    pub fn new(window: Window, filter: Option<UsageModelFilter>) -> Self {
+impl<'a> Aggregator<'a> {
+    pub(crate) fn new(
+        window: Window,
+        filter: Option<UsageModelFilter>,
+        rates: &'a RateTable,
+    ) -> Self {
         Self {
             window,
             filter,
+            rates,
             keys: HashMap::new(),
             buckets: Vec::new(),
             held: HashMap::new(),
@@ -235,7 +254,7 @@ impl Aggregator {
             }
             None => {
                 if let Some(index) = bucket {
-                    self.buckets[index].1.accumulate(&record);
+                    self.buckets[index].1.accumulate(&record, self.rates);
                 }
             }
         }
@@ -277,7 +296,7 @@ impl Aggregator {
     pub fn finish(mut self) -> Vec<UsageBucket> {
         for held in std::mem::take(&mut self.held).into_values() {
             if let Some(index) = held.bucket {
-                self.buckets[index].1.accumulate(&held.record);
+                self.buckets[index].1.accumulate(&held.record, self.rates);
             }
         }
         let mut buckets: Vec<UsageBucket> = self
@@ -291,12 +310,16 @@ impl Aggregator {
                 source_path: Some(key.source).filter(|source| !source.is_empty()),
                 totals: bucket.totals,
                 cost_usd: bucket.cost_usd,
-                cache_savings_usd: 0.0,
-                category_cost_usd: None,
-                fast_cost_usd: Some(round_usd(bucket.fast_cost_usd)).filter(|cost| *cost != 0.0),
-                ultrafast_cost_usd: Some(round_usd(bucket.ultrafast_cost_usd))
-                    .filter(|cost| *cost != 0.0),
-                speed_premium_usd: None,
+                cache_savings_usd: bucket.cache_savings_usd,
+                category_cost_usd: bucket.category_cost_usd.map(|cost| UsageCategoryCost {
+                    input: round_usd(cost.input),
+                    cache_read: round_usd(cost.cache_read),
+                    cache_write: round_usd(cost.cache_write),
+                    output: round_usd(cost.output),
+                }),
+                fast_cost_usd: bucket.fast_cost_usd.map(round_usd),
+                ultrafast_cost_usd: bucket.ultrafast_cost_usd.map(round_usd),
+                speed_premium_usd: bucket.speed_premium_usd.map(round_usd),
                 cost_source: bucket.cost_source().to_owned(),
                 records: bucket.records,
                 unpriced_records: bucket.unpriced_records,

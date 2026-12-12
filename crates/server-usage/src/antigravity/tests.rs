@@ -122,12 +122,13 @@ fn input() -> UsageSummaryInput {
 
 async fn summary(dirs: &[PathBuf]) -> UsageSummary {
     Usage::new("host".into())
-        .summary(
+        .summary_offline(
             input(),
             Resolved {
                 antigravity: dirs.to_vec(),
                 ..Resolved::default()
             },
+            Default::default(),
         )
         .await
         .unwrap()
@@ -371,7 +372,7 @@ async fn sums_as_the_recorded_upstream_answer() {
     let request: UsageSummaryInput = serde_json::from_value(frames[0]["payload"].clone()).unwrap();
     let theirs: UsageSummary = serde_json::from_value(frames[1]["exit"]["value"].clone()).unwrap();
     let ours = Usage::new("host".into())
-        .summary(request, resolved)
+        .summary_offline(request, resolved, Default::default())
         .await
         .unwrap();
     assert_eq!(crate::tests::counted(&ours), crate::tests::counted(&theirs));

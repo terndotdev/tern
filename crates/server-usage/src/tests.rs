@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tern_protocol::usage::{
-    COST_PROVIDER_REPORTED, COST_UNPRICED, READ_INVALID_WINDOW, SOURCE_MISSING, SOURCE_OK,
-    SOURCE_PARTIAL, UsageBucket, UsageModelFilter, UsageModelSelector, UsageResolution,
-    UsageSummary, UsageSummaryInput, UsageTokenTotals,
+    COST_MODEL_PRICED, COST_PROVIDER_REPORTED, COST_UNPRICED, PRICING_FRESH, READ_INVALID_WINDOW,
+    SOURCE_MISSING, SOURCE_OK, SOURCE_PARTIAL, UsageBucket, UsageModelFilter, UsageModelSelector,
+    UsageResolution, UsageSummary, UsageSummaryInput, UsageTokenTotals,
 };
 
 use crate::Usage;
+use crate::price_catalog::Snapshot;
 use crate::sources::{self, Folder, Instance, Resolved};
 use crate::transcript::Format;
 
@@ -99,7 +100,76 @@ fn bucket<'a>(summary: &'a UsageSummary, day: &str, model: &str) -> &'a UsageBuc
 }
 
 async fn summary(usage: &Usage, input: UsageSummaryInput, resolved: Resolved) -> UsageSummary {
-    usage.summary(input, resolved).await.expect("a summary")
+    usage
+        .summary_offline(input, resolved, Default::default())
+        .await
+        .expect("a summary")
+}
+
+#[tokio::test]
+async fn prices_deduplicated_records_and_counts_only_unknown_cost_as_unpriced() {
+    let root = tempfile::tempdir().unwrap();
+    let at = "2026-12-10T01:00:00Z";
+    let mut partial = claude(at, "first", "example", "shared", [10, 100, 0, 0]);
+    partial["message"]["usage"]["speed"] = json!("fast");
+    let mut complete = claude(at, "second", "example", "shared", [10, 100, 20, 5]);
+    complete["message"]["usage"]["speed"] = json!("fast");
+    let mut reported = claude(at, "second", "reported", "reported", [1, 2, 3, 4]);
+    reported["costUSD"] = json!(0.0);
+    write_lines(&root.path().join("app/a.jsonl"), &[partial]);
+    write_lines(
+        &root.path().join("app/b.jsonl"),
+        &[
+            complete,
+            reported,
+            claude(at, "second", "free", "free", [1, 2, 3, 4]),
+            claude(at, "second", "unknown", "unknown", [5, 6, 7, 8]),
+        ],
+    );
+    let catalog = Snapshot::synthetic(json!({
+        "example": {
+            "input_cost_per_token": 0.001,
+            "output_cost_per_token": 0.003,
+            "cache_read_input_token_cost": 0.0001,
+            "cache_creation_input_token_cost": 0.002,
+            "provider_specific_entry": { "fast": 2 }
+        },
+        "free": { "input_cost_per_token": 0, "output_cost_per_token": 0 },
+    }));
+    let answer = Usage::new("host".into())
+        .summary_offline(
+            input("2026-12-10", "2026-12-10"),
+            folders(&[(Format::Claude, root.path())]),
+            catalog,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(answer.pricing.status, PRICING_FRESH);
+    assert_eq!(answer.pricing.known_models, 2);
+    let example = bucket(&answer, "2026-12-10", "example");
+    assert_eq!(example.records, 1);
+    assert_eq!(example.totals, totals([10, 100, 20, 5, 0]));
+    assert_eq!(example.cost_source, COST_MODEL_PRICED);
+    assert!((example.cost_usd - 0.150).abs() < 1e-12);
+    assert!((example.cache_savings_usd - 0.180).abs() < 1e-12);
+    assert_eq!(example.fast_cost_usd, Some(0.150));
+    assert_eq!(example.speed_premium_usd, Some(0.075));
+    assert_eq!(example.category_cost_usd.unwrap().cache_write, 0.080);
+
+    let free = bucket(&answer, "2026-12-10", "free");
+    assert_eq!(free.cost_source, COST_MODEL_PRICED);
+    assert_eq!(free.cost_usd, 0.0);
+    assert_eq!(free.unpriced_tokens, Some(0));
+    assert_eq!(free.category_cost_usd, Some(Default::default()));
+    let reported = bucket(&answer, "2026-12-10", "reported");
+    assert_eq!(reported.cost_source, COST_PROVIDER_REPORTED);
+    assert_eq!(reported.unpriced_records, 0);
+    assert_eq!(reported.category_cost_usd, None);
+    let unknown = bucket(&answer, "2026-12-10", "unknown");
+    assert_eq!(unknown.cost_source, COST_UNPRICED);
+    assert_eq!(unknown.unpriced_records, 1);
+    assert_eq!(unknown.unpriced_tokens, Some(26));
 }
 
 #[tokio::test]
@@ -628,7 +698,11 @@ async fn says_a_missing_folder_is_missing() {
 async fn refuses_a_window_that_is_not_one() {
     let usage = Usage::new("host".into());
     let backwards = usage
-        .summary(input("2026-12-11", "2026-12-10"), Resolved::default())
+        .summary_offline(
+            input("2026-12-11", "2026-12-10"),
+            Resolved::default(),
+            Default::default(),
+        )
         .await
         .unwrap_err();
     assert_eq!(backwards.reason, READ_INVALID_WINDOW);
@@ -637,7 +711,7 @@ async fn refuses_a_window_that_is_not_one() {
     too_long.since_time = Some("2026-12-10T00:00:00Z".into());
     too_long.until_time = Some("2026-12-11T01:00:00Z".into());
     let error = usage
-        .summary(too_long, Resolved::default())
+        .summary_offline(too_long, Resolved::default(), Default::default())
         .await
         .unwrap_err();
     assert_eq!(error.reason, READ_INVALID_WINDOW);
@@ -833,7 +907,10 @@ async fn sums_as_the_recorded_upstream_answers() {
         let request: UsageSummaryInput =
             serde_json::from_value(pair[0]["payload"].clone()).unwrap();
         let exit = &pair[1]["exit"];
-        match usage.summary(request, resolved()).await {
+        match usage
+            .summary_offline(request, resolved(), Default::default())
+            .await
+        {
             Ok(ours) => {
                 let theirs: UsageSummary = serde_json::from_value(exit["value"].clone()).unwrap();
                 assert_eq!(counted(&ours), counted(&theirs));

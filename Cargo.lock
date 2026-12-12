@@ -9110,6 +9110,11 @@ dependencies = [
 name = "tern-server-usage"
 version = "0.0.0"
 dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
  "jiff",
  "regex",
  "rusqlite",

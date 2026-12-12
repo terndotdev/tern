@@ -9,14 +9,16 @@ use std::time::Instant;
 
 use jiff::Timestamp;
 use tern_protocol::usage::{
-    CONTRACT_VERSION, PRICING_UNAVAILABLE, READ_INVALID_WINDOW, READ_SCAN_FAILED, SOURCE_MISSING,
-    SOURCE_OK, SOURCE_PARTIAL, UsagePricing, UsageReadError, UsageResolution, UsageSource,
-    UsageSourceFingerprint, UsageSummary, UsageSummaryInput,
+    CONTRACT_VERSION, READ_INVALID_WINDOW, READ_SCAN_FAILED, SOURCE_MISSING, SOURCE_OK,
+    SOURCE_PARTIAL, UsageReadError, UsageResolution, UsageSource, UsageSourceFingerprint,
+    UsageSummary, UsageSummaryInput,
 };
 use tokio::sync::Mutex;
 
 use crate::aggregate::{self, Aggregator, Days, Window};
 use crate::antigravity;
+use crate::price_catalog::{Catalog, Snapshot};
+use crate::pricing::RateTable;
 use crate::record::{Record, merge_copies};
 use crate::sources::{Folder, Resolved};
 use crate::transcript::{self, Format, Position};
@@ -25,10 +27,6 @@ use crate::transcript::{self, Format, Position};
 /// still hold its records: the zone can be ahead of UTC, and a file's mtime is its last line.
 const MTIME_SLACK_MS: i64 = 36 * aggregate::HOUR_MS;
 const MAX_HOURLY_WINDOW_MS: i64 = 24 * aggregate::HOUR_MS;
-
-/// Where prices will come from once tern reads a price table.
-const PRICE_SOURCE: &str =
-    "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 
 /// The file naming this machine in usage answers, beside the server's other state.
 const HOST_ID_FILE: &str = "usage-host-id";
@@ -57,6 +55,7 @@ struct Kept {
 pub struct Usage {
     host_id: String,
     kept: Arc<Mutex<Kept>>,
+    catalog: Catalog,
 }
 
 impl Usage {
@@ -64,6 +63,7 @@ impl Usage {
         Self {
             host_id,
             kept: Arc::default(),
+            catalog: Catalog::default(),
         }
     }
 
@@ -73,13 +73,40 @@ impl Usage {
         &self,
         input: UsageSummaryInput,
         resolved: Resolved,
+        state_dir: &Path,
     ) -> Result<UsageSummary, UsageReadError> {
         let window = window(&input)?;
+        let prices = if resolved.folders.is_empty() && resolved.antigravity.is_empty() {
+            Snapshot::default()
+        } else {
+            self.catalog.read(state_dir).await
+        };
+        self.scan(input, resolved, window, prices).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn summary_offline(
+        &self,
+        input: UsageSummaryInput,
+        resolved: Resolved,
+        prices: Snapshot,
+    ) -> Result<UsageSummary, UsageReadError> {
+        let window = window(&input)?;
+        self.scan(input, resolved, window, prices).await
+    }
+
+    async fn scan(
+        &self,
+        input: UsageSummaryInput,
+        resolved: Resolved,
+        window: Span,
+        prices: Snapshot,
+    ) -> Result<UsageSummary, UsageReadError> {
         let kept = self.kept.clone().lock_owned().await;
         let host_id = self.host_id.clone();
         tokio::task::spawn_blocking(move || {
             let mut kept = kept;
-            scan(&mut kept, &host_id, input, window, resolved)
+            scan(&mut kept, &host_id, input, window, resolved, prices)
         })
         .await
         .map_err(|error| {
@@ -205,9 +232,11 @@ fn scan(
     input: UsageSummaryInput,
     span: Span,
     resolved: Resolved,
+    prices: Snapshot,
 ) -> UsageSummary {
     let started = Instant::now();
     let model_filter = aggregate::canonical_filter(input.model_filter.clone());
+    let empty_rates = RateTable::default();
     let mut aggregator = Aggregator::new(
         Window {
             days: Days::new(&input.time_zone),
@@ -216,6 +245,7 @@ fn scan(
             hourly: span.hourly,
         },
         model_filter.clone(),
+        prices.rates().unwrap_or(&empty_rates),
     );
 
     let mut scanned: Vec<Scanned> = resolved
@@ -306,12 +336,7 @@ fn scan(
         until_day: span.until_day,
         buckets,
         sources,
-        pricing: UsagePricing {
-            status: PRICING_UNAVAILABLE.into(),
-            source: PRICE_SOURCE.into(),
-            fetched_at: None,
-            known_models: 0,
-        },
+        pricing: prices.pricing(),
         scan_duration_ms: started.elapsed().as_millis() as u64,
         model_filter,
         access_requests: Some(resolved.access_requests),
@@ -323,7 +348,7 @@ fn scan_folder(
     cache: &mut HashMap<PathBuf, Cached>,
     folder: Folder,
     span: &Span,
-    aggregator: &mut Aggregator,
+    aggregator: &mut Aggregator<'_>,
 ) -> Scanned {
     if !folder.dir.is_dir() {
         // The folder went away with its files.
@@ -399,7 +424,7 @@ fn scan_antigravity(
     cache: &mut antigravity::Cache,
     dirs: Vec<PathBuf>,
     span: &Span,
-    aggregator: &mut Aggregator,
+    aggregator: &mut Aggregator<'_>,
 ) -> Vec<Scanned> {
     if dirs.is_empty() {
         return Vec::new();
