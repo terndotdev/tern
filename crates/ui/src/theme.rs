@@ -106,41 +106,6 @@ pub fn hover_card_shadow() -> Hsla {
     black().opacity(0.25)
 }
 
-/// The image viewer's colors. Upstream draws an image larger on black,
-/// with white controls, in either theme, so none of them is a theme color.
-pub struct Media {
-    /// Behind the image, `bg-black/75`.
-    pub backdrop: Hsla,
-    /// The caption under the image, `text-white/80`.
-    pub caption: Hsla,
-    /// The arrows' icons, `text-white/90`, and white on hover.
-    pub control: Hsla,
-    pub control_hover: Hsla,
-    /// The arrows' fill on hover, `bg-white/10`.
-    pub control_hover_fill: Hsla,
-    /// The close button, `bg-black/65` and `bg-black/80` on hover, with a
-    /// `ring-white/20`.
-    pub close_fill: Hsla,
-    pub close_hover_fill: Hsla,
-    pub close_ring: Hsla,
-    /// The box that says an image did not load, `bg-black`.
-    pub failure_fill: Hsla,
-}
-
-pub fn media() -> Media {
-    Media {
-        backdrop: black().opacity(0.75),
-        caption: white().opacity(0.8),
-        control: white().opacity(0.9),
-        control_hover: white(),
-        control_hover_fill: white().opacity(0.1),
-        close_fill: black().opacity(0.65),
-        close_hover_fill: black().opacity(0.8),
-        close_ring: white().opacity(0.2),
-        failure_fill: black(),
-    }
-}
-
 /// The fill of the user's message, T3 Code's `--message-surface`: a step
 /// past `accent`, so a user turn stands off the page. gpui-component has no
 /// theme color for it, so each theme in `tern.json` keeps it under

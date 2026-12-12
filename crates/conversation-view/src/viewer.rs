@@ -1,8 +1,8 @@
 //! The image viewer over the window, ported from upstream's
 //! `ExpandedImageDialog.tsx` and `ZoomableImage.tsx`
 //! (`upstream/apps/web/src/components/chat`): the image as large as fits on
-//! a black backdrop, its name and place among its images under it, arrows on
-//! either side and a close button in the corner.
+//! the shared dialog backdrop, its name and place among its images under
+//! it, arrows on either side and a close button in the corner.
 //!
 //! A click zooms in and out, a pinch or a Control-scroll zooms at the
 //! pointer, and a scroll or a drag pans. Left and Right step through the
@@ -267,7 +267,6 @@ impl<V: ImageHost> ImageViewer<V> {
     /// The image in its frame, or what shows while it is read or when it
     /// could not be.
     fn render_image(&mut self, room: Extent, cx: &mut Context<Self>) -> AnyElement {
-        let media = tern_ui::theme::media();
         let index = self.gallery.index();
         let theme = cx.theme();
         let (border, background, radius) = (theme.border, theme.background, theme.radius);
@@ -378,11 +377,11 @@ impl<V: ImageHost> ImageViewer<V> {
                 .rounded(radius)
                 .border_1()
                 .border_color(border.opacity(0.7))
-                .bg(media.failure_fill)
+                .bg(theme.popover)
                 .shadow_2xl()
                 .text_sm()
                 .text_center()
-                .text_color(media.control_hover)
+                .text_color(theme.popover_foreground)
                 .child(t(cx).image_unavailable)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -394,13 +393,21 @@ impl<V: ImageHost> ImageViewer<V> {
                     }),
                 )
                 .into_any_element(),
-            _ => Spinner::new().color(media.caption).into_any_element(),
+            _ => div()
+                .flex()
+                .size(px(CONTROL))
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .bg(theme.popover)
+                .child(Spinner::new().color(theme.popover_foreground))
+                .into_any_element(),
         }
     }
 
     /// The image's name and its place among the images, under it.
-    fn render_caption(&self, room: Extent) -> impl IntoElement {
-        let media = tern_ui::theme::media();
+    fn render_caption(&self, room: Extent, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
         let item = &self.items[self.gallery.index()];
         let text = format!(
             "{}{}",
@@ -411,8 +418,14 @@ impl<V: ImageHost> ImageViewer<V> {
             .id("image-viewer-caption")
             .mt_2()
             .max_w(px(room.width))
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
             .text_xs()
-            .text_color(media.caption)
+            .text_color(theme.popover_foreground)
             .truncate()
             .child(text)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -420,16 +433,19 @@ impl<V: ImageHost> ImageViewer<V> {
     }
 }
 
-/// One of the viewer's controls: a white icon on the dark backdrop, with a
-/// tooltip. Presses on it are its own, not the empty area's.
+/// One of the viewer's controls, on its own surface so it can be read over
+/// any dialog backdrop. It takes its own presses and shows a tooltip.
 fn control(
     id: &'static str,
     icon: Lucide,
     label: &'static str,
     close: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
 ) -> Stateful<Div> {
-    let media = tern_ui::theme::media();
+    let theme = cx.theme();
+    let hover = theme.popover.blend(theme.accent);
+    let hover_foreground = theme.accent_foreground;
     div()
         .id(id)
         .flex()
@@ -439,22 +455,12 @@ fn control(
         .justify_center()
         .rounded(px(8.))
         .cursor_pointer()
-        .map(|this| {
-            if close {
-                this.bg(media.close_fill)
-                    .text_color(media.control_hover)
-                    .border_1()
-                    .border_color(media.close_ring)
-                    .shadow_sm()
-                    .hover(move |style| style.bg(media.close_hover_fill))
-            } else {
-                this.text_color(media.control).hover(move |style| {
-                    style
-                        .bg(media.control_hover_fill)
-                        .text_color(media.control_hover)
-                })
-            }
-        })
+        .bg(theme.popover)
+        .text_color(theme.popover_foreground)
+        .border_1()
+        .border_color(theme.border)
+        .shadow_sm()
+        .hover(move |style| style.bg(hover).text_color(hover_foreground))
         .child(Icon::new(icon).size(if close { px(16.) } else { px(20.) }))
         .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -478,7 +484,7 @@ impl<V: ImageHost> Render for ImageViewer<V> {
         let box_left = (width - box_width) / 2.;
 
         let image = self.render_image(room, cx);
-        let caption = self.render_caption(room);
+        let caption = self.render_caption(room, cx);
         let t = t(cx);
         let steps = self.gallery.steps();
         let weak = cx.weak_entity();
@@ -506,6 +512,7 @@ impl<V: ImageHost> Render for ImageViewer<V> {
                 move |_, _, cx| {
                     let _ = on_close.update(cx, |this, cx| this.close(cx));
                 },
+                cx,
             )))
             .when(steps, |this| {
                 this.child(
@@ -521,6 +528,7 @@ impl<V: ImageHost> Render for ImageViewer<V> {
                             move |_, _, cx| {
                                 let _ = on_previous.update(cx, |this, cx| this.step(false, cx));
                             },
+                            cx,
                         )),
                 )
                 .child(
@@ -536,6 +544,7 @@ impl<V: ImageHost> Render for ImageViewer<V> {
                             move |_, _, cx| {
                                 let _ = on_next.update(cx, |this, cx| this.step(true, cx));
                             },
+                            cx,
                         )),
                 )
             });
@@ -573,7 +582,7 @@ impl<V: ImageHost> Render for ImageViewer<V> {
                 .occlude()
                 .w(viewport.width)
                 .h(viewport.height)
-                .bg(tern_ui::theme::media().backdrop)
+                .bg(cx.theme().overlay)
                 .on_action(cx.listener(|this, _: &CloseImageViewer, _, cx| this.close(cx)))
                 .on_action(cx.listener(|this, _: &ViewerLeft, _, cx| this.arrow(Arrow::Left, cx)))
                 .on_action(cx.listener(|this, _: &ViewerRight, _, cx| this.arrow(Arrow::Right, cx)))
