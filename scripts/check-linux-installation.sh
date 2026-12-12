@@ -16,7 +16,7 @@ as_test_user() {
 
 case "$package" in
 	*.deb)
-		install_package() { apt-get install --no-download --reinstall -yq "$package"; }
+		install_package() { apt-get install --reinstall -yq "$package"; }
 		remove_package() { apt-get remove -yq tern-desktop; }
 		installed_version() { dpkg-query -W -f='${Version}' tern-desktop; }
 		check_owner() { dpkg-query -S /usr/bin/tern-desktop; }
