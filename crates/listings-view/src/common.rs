@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 use tern_core::timestamps::Ago;
-use tern_listings::read::Problem;
+use tern_listings::read::{Failure, Problem};
 use tern_protocol::pull_request_list::PullRequestLabel;
 use tern_ui::github_label::github_label;
 use tern_ui::look;
@@ -168,6 +168,31 @@ pub(crate) fn notice(
                 .child((text.showing_last)(&message)),
         )
         .child(small_button(id, text.retry, retry))
+        .into_any_element()
+}
+
+/// The projects a read could not reach, a `danger` line for each reason
+/// naming them, as upstream lists `{projectTitle}: {message}` over the rows.
+pub(crate) fn failures(failures: &[Failure], cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    v_flex()
+        .w_full()
+        .gap_1()
+        .px_3()
+        .py_2()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(theme.danger.opacity(0.3))
+        .bg(theme.danger.opacity(0.08))
+        .text_xs()
+        .text_color(theme.danger)
+        .children(failures.iter().map(|failure| {
+            div().child(format!(
+                "{}: {}",
+                failure.projects.join(", "),
+                failure.message
+            ))
+        }))
         .into_any_element()
 }
 

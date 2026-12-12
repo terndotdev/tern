@@ -12,12 +12,12 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_listings::pulls::{self, Group, Pulls, PullsQuery, Sort};
 use tern_listings::query;
-use tern_listings::read::{Problem, Reads, ViewMode};
+use tern_listings::read::{self, Problem, Reads, ViewMode};
 use tern_protocol::pull_request::PullRequestRef;
 use tern_protocol::pull_request_list::{
-    PULL_REQUESTS_DETAIL, PULL_REQUESTS_LIST, PULL_REQUESTS_LIST_STATS, PullRequestDetail,
-    PullRequestInvolvement, PullRequestListEntry, PullRequestListResult, PullRequestListState,
-    PullRequestListStatsInput, PullRequestListStatsResult,
+    ListProjectError, PULL_REQUESTS_DETAIL, PULL_REQUESTS_LIST, PULL_REQUESTS_LIST_STATS,
+    PullRequestDetail, PullRequestInvolvement, PullRequestListEntry, PullRequestListResult,
+    PullRequestListState, PullRequestListStatsInput, PullRequestListStatsResult,
 };
 
 use crate::common::{self, LIST_WIDTH};
@@ -44,6 +44,8 @@ pub struct PullRequestsPage {
     reads: Reads,
     /// Why the last read gave nothing new; the rows of an earlier one stay.
     problem: Option<Problem>,
+    /// The projects the shown list could not read, and why.
+    errors: Vec<ListProjectError>,
     selected: Option<pulls::Key>,
     detail: Option<(pulls::Key, Detail)>,
     _read: Option<Task<()>>,
@@ -69,6 +71,7 @@ impl PullRequestsPage {
             pulls: Pulls::default(),
             reads: Reads::default(),
             problem: None,
+            errors: Vec::new(),
             selected: None,
             detail: None,
             _read: None,
@@ -77,7 +80,8 @@ impl PullRequestsPage {
             _settle: None,
             _search: subscription,
         };
-        page.read(false, cx);
+        page.reads.start(false);
+        page.read_soon(cx);
         page
     }
 
@@ -87,7 +91,17 @@ impl PullRequestsPage {
 
     /// Reads again from the first page, as the page does when it opens.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.read(false, cx);
+        self.read_soon(cx);
+    }
+
+    /// Reads on the app's next turn rather than now: the app opens and
+    /// refreshes a page while it updates the workspace, which the host reads
+    /// for the server, and reading an entity while it updates panics.
+    fn read_soon(&mut self, cx: &mut Context<Self>) {
+        let page = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = page.update(cx, |page, cx| page.read(false, cx));
+        });
     }
 
     fn search_changed(&mut self, cx: &mut Context<Self>) {
@@ -138,6 +152,7 @@ impl PullRequestsPage {
         if host::fake(cx) {
             self.reads.finish(id);
             self.problem = None;
+            self.errors.clear();
             let fake = tern_listings::testing::pull_requests_for(&self.query.input(cursors));
             self.pulls.take(fake, more);
             let asked = self.pulls.stats_wanted();
@@ -163,8 +178,13 @@ impl PullRequestsPage {
                     return;
                 }
                 match answer {
-                    Ok(Ok(result)) => {
+                    Ok(Ok(mut result)) => {
                         this.problem = None;
+                        let errors = std::mem::take(&mut result.errors);
+                        if !more {
+                            this.errors.clear();
+                        }
+                        this.errors.extend(errors);
                         this.pulls.take(result, more);
                         this.read_stats(cx);
                     }
@@ -486,10 +506,17 @@ impl PullRequestsPage {
             }
             return self.render_problem(cx);
         }
+        let failures = read::failures(&self.errors);
         if shown == 0 {
-            return self.render_empty(cx);
+            if failures.is_empty() {
+                return self.render_empty(cx);
+            }
+            return self.render_failed(&failures, cx);
         }
         let mut list = v_flex().w_full().gap_3();
+        if !failures.is_empty() {
+            list = list.child(common::failures(&failures, cx));
+        }
         if let Some(problem) = &self.problem {
             let (line, _) = common::problem_line(problem, text);
             let page = page.clone();
@@ -560,6 +587,31 @@ impl PullRequestsPage {
             )],
             cx,
         )
+    }
+
+    /// Nothing to show because projects could not be read: what each one
+    /// needs, rather than saying there are no pull requests.
+    fn render_failed(&self, failures: &[read::Failure], cx: &mut Context<Self>) -> AnyElement {
+        let text = t(cx);
+        let page = cx.weak_entity();
+        v_flex()
+            .w_full()
+            .gap_3()
+            .child(common::failures(failures, cx))
+            .child(common::empty(
+                Icon::empty().path("icons/git-pull-request.svg"),
+                text.pull_requests_unread,
+                text.unread_projects_hint,
+                vec![common::small_button(
+                    "pulls-again",
+                    text.check_again,
+                    move |_, cx| {
+                        let _ = page.update(cx, |page, cx| page.read(false, cx));
+                    },
+                )],
+                cx,
+            ))
+            .into_any_element()
     }
 
     /// Upstream's `PullRequestListEmptyState`: no projects, nothing matching
