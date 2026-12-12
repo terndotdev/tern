@@ -34,25 +34,34 @@ pub fn add_local_on_launch<H: Host>(this: &mut H, cx: &mut Context<H>) {
 /// Adds this Mac's server and connects to it. Beside other servers it joins
 /// the sidebar, leaving the one on screen.
 pub fn add_local<H: Host>(this: &mut H, cx: &mut Context<H>) {
+    if this.connect_form().saving_local {
+        return;
+    }
+    this.connect_form_mut().saving_local = true;
     let endpoint = Endpoint {
         origin: local_origin(cx),
         bearer_token: PLACEHOLDER_TOKEN.to_owned(),
     };
-    let beside = this.following_any();
-    let saved = if beside {
-        saved::add_beside(&endpoint)
-    } else {
-        saved::add(&endpoint)
-    };
-    if let Err(error) = saved {
-        this.show_notice((t(cx).connected_but_unsaved)(&error.to_string()).into());
-    }
-    prefs::set_local_dismissed(&endpoint.origin, false, cx);
-    if beside {
-        this.follow(endpoint, cx);
-    } else {
-        this.connect(endpoint, cx);
-    }
+    let saving = cx.background_executor().spawn(async move {
+        let result = saved::add_beside(&endpoint);
+        (endpoint, result)
+    });
+    cx.spawn(async move |this, cx| {
+        let (endpoint, result) = saving.await;
+        let _ = this.update(cx, |this, cx| {
+            this.connect_form_mut().saving_local = false;
+            if let Err(error) = result {
+                this.show_notice((t(cx).connected_but_unsaved)(&error.to_string()).into());
+            }
+            prefs::set_local_dismissed(&endpoint.origin, false, cx);
+            if this.following_any() {
+                this.follow(endpoint, cx);
+            } else {
+                this.connect(endpoint, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// What the connect form says about this Mac's server while tern does not

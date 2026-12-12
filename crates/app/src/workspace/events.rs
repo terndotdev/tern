@@ -18,7 +18,8 @@ impl Workspace {
         let event = match event {
             Event::Status(ConnectionStatus::Unauthorized) => {
                 // The token will not work again: the server has to be paired anew.
-                saved::remove_if_token(from.origin(), &server.token);
+                let local = from.origin() == tern_connections_view::local::local_origin(cx);
+                let token = (!local).then(|| server.token.clone());
                 let name = self
                     .server_names()
                     .into_iter()
@@ -32,8 +33,22 @@ impl Workspace {
                 } else {
                     self.notice = Some((t.server_session_rejected)(&name).into());
                 }
-                // tern runs this Mac's server, so it adds it again.
-                if from.origin() == tern_connections_view::local::local_origin(cx) {
+                if let Some(token) = token {
+                    let from = from.clone();
+                    let origin = from.origin().to_owned();
+                    let removal = cx
+                        .background_executor()
+                        .spawn(async move { saved::remove_if_token(&origin, &token) });
+                    cx.spawn(async move |this, cx| {
+                        if let Err(error) = removal.await {
+                            let _ = this.update(cx, |this, cx| {
+                                this.rejected_cleanup_failed(&from, &name, &error, cx);
+                            });
+                        }
+                    })
+                    .detach();
+                } else {
+                    // tern runs this Mac's server, so it adds it again.
                     tern_connections_view::local::add_local(self, cx);
                 }
                 cx.notify();
@@ -471,6 +486,30 @@ impl Workspace {
                     .update(cx, |view, cx| view.command_failed(reason, cx));
                 return;
             }
+        }
+        cx.notify();
+    }
+
+    fn rejected_cleanup_failed(
+        &mut self,
+        from: &ServerKey,
+        name: &str,
+        error: &std::io::Error,
+        cx: &mut Context<Self>,
+    ) {
+        if self.servers.contains(from) {
+            // The user already paired again while cleanup was pending.
+            return;
+        }
+        let t = servers_text(cx);
+        let failure = (t.session_remove_failed)(&error.to_string());
+        if self.servers.is_empty() && self.connect_form.error.as_deref() == Some(t.session_rejected)
+        {
+            self.connect_form.error = Some(format!("{} {failure}", t.session_rejected).into());
+        } else {
+            // Keep any error a newer pairing put on the connect form.
+            let rejected = (t.server_session_rejected)(name);
+            self.notice = Some(format!("{rejected} {failure}").into());
         }
         cx.notify();
     }
