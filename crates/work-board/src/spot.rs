@@ -1,4 +1,4 @@
-//! Where the wide work board shows beside the sidebar's section: a tab of
+//! Where the wide work board shows: a tab of
 //! the right panel, a card floating over the conversation, or a window of
 //! its own. It shows in one place at a time, so moving it there takes it
 //! from where it was, as upstream's preview pops out of its panel.
