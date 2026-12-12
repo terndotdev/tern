@@ -109,6 +109,15 @@ pub fn install_usage(cx: &mut App) {
             }
             workspace.backend().cloned()
         },
+        server_label: |cx| {
+            let workspace = workspace(cx)?;
+            let workspace = workspace.read(cx);
+            let active = workspace.servers.active_key()?;
+            workspace
+                .server_names()
+                .into_iter()
+                .find_map(|(key, name)| (&key == active).then_some(name))
+        },
         mark: tern_providers_view::usage::provider_icon,
         limits: render_limits,
         refresh_limits: |cx| {

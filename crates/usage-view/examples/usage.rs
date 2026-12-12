@@ -20,6 +20,7 @@ fn main() {
             cx.set_global(text::ChosenLocale(None));
             cx.set_global(Host {
                 backend: |_| None,
+                server_label: |_| Some("Example server".into()),
                 // The app draws each provider's logo; the example a glyph.
                 mark: |_, size, _| Icon::new(IconName::Bot).size(px(size)).into_any_element(),
                 // The app draws the agents' limits from its servers; the
@@ -70,11 +71,11 @@ fn main() {
 struct Example(Entity<UsagePage>);
 
 impl Render for Example {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .relative()
             .size_full()
             .bg(cx.theme().sidebar)
-            .child(page::overlay(&self.0, cx))
+            .child(page::overlay(&self.0, window, cx))
     }
 }

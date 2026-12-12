@@ -1,5 +1,5 @@
 //! The Usage page, as upstream's `UsagePage`: over the whole window, a header
-//! with the provider and period pickers and the cost or tokens switch, then
+//! with the provider, period and metric controls, then
 //! the total and each provider's share beside the daily chart, the totals,
 //! the cost or tokens by type and the model and day tables.
 
@@ -7,7 +7,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -29,6 +28,8 @@ use crate::{
     ClosePage, ShowCost, ShowLimits, ShowMonth, ShowPastDay, ShowQuarter, ShowTokens, ShowWeek,
     host,
 };
+
+mod header;
 
 /// The widest the content runs, as upstream's `WorkspacePageContainer`'s
 /// `wide` (`max-w-5xl`).
@@ -186,7 +187,7 @@ impl UsagePage {
     }
 
     fn set_period(&mut self, period: Period, cx: &mut Context<Self>) {
-        if period == self.period {
+        if !self.metric.has_period() || period == self.period {
             return;
         }
         self.period = period;
@@ -306,162 +307,6 @@ impl UsagePage {
                         .map(|s| s.fingerprint.provider.as_str()),
                 ),
         )
-    }
-
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let text = t(cx);
-        let metrics = segmented(
-            "usage-metric",
-            Metric::ALL.map(|metric| (metric, (text.metric_label)(metric))),
-            self.metric,
-            |page, metric, cx| page.set_metric(metric, cx),
-            cx,
-        );
-        let theme = cx.theme();
-        let listed = self.listed();
-        let page = cx.weak_entity();
-        let picker = {
-            let label = (text.providers_label)(&self.picker.label(&listed));
-            let all = self.picker.all_shown(&listed);
-            let choices: Vec<(String, bool)> = listed
-                .iter()
-                .map(|provider| (provider.clone(), self.picker.shows(provider)))
-                .collect();
-            let page = page.clone();
-            Button::new("usage-providers")
-                .ghost()
-                .small()
-                .label(label)
-                .dropdown_caret(true)
-                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu: PopupMenu, _, _| {
-                    let everyone = listed.clone();
-                    let page_all = page.clone();
-                    let menu = menu
-                        .item(
-                            PopupMenuItem::new(text.all_providers)
-                                .checked(all)
-                                .on_click(move |_, _, cx| {
-                                    let listed = everyone.clone();
-                                    let _ = page_all.update(cx, |page, cx| {
-                                        page.change_picker(|p| p.set_all(!all, &listed), cx)
-                                    });
-                                }),
-                        )
-                        .separator();
-                    choices.iter().fold(menu, |menu, (provider, shown)| {
-                        let page = page.clone();
-                        let id = provider.clone();
-                        let name = providers::label(provider).to_owned();
-                        let driver = providers::presentation(provider).driver;
-                        menu.item(
-                            // The agent's logo before its name, as upstream's
-                            // `ProviderMark` in the menu.
-                            PopupMenuItem::element(move |_, cx| {
-                                h_flex()
-                                    .gap_2()
-                                    .child(host::mark(driver, 14., cx))
-                                    .child(name.clone())
-                            })
-                            .checked(*shown)
-                            .on_click(move |_, _, cx| {
-                                let _ = page.update(cx, |page, cx| {
-                                    page.change_picker(|p| p.toggle(&id), cx)
-                                });
-                            }),
-                        )
-                    })
-                })
-        };
-        let current = self.period;
-        let periods = Button::new("usage-period")
-            .ghost()
-            .small()
-            .label((text.period_label)(current))
-            .dropdown_caret(true)
-            .dropdown_menu_with_anchor(Anchor::TopRight, {
-                let page = page.clone();
-                move |menu: PopupMenu, _, _| {
-                    Period::ALL.iter().fold(menu, |menu, &period| {
-                        let page = page.clone();
-                        menu.item(
-                            PopupMenuItem::new((text.period_label)(period))
-                                .checked(period == current)
-                                .on_click(move |_, _, cx| {
-                                    let _ = page.update(cx, |page, cx| page.set_period(period, cx));
-                                }),
-                        )
-                    })
-                }
-            });
-        // The limits are always current, so they have no period or window.
-        let has_period = self.metric.has_period();
-        let range = self
-            .reads
-            .shown()
-            .filter(|_| has_period)
-            .map(|answer| format::window(&answer.input, &self.zone, tern_ui::text::locale(cx)));
-        let refresh = if has_period {
-            Button::new("usage-refresh")
-                .loading(self.reads.pending())
-                .tooltip(text.refresh_usage)
-                .on_click(cx.listener(|page, _, _, cx| page.read(cx)))
-        } else {
-            Button::new("usage-refresh-limits")
-                .loading(host::limits_refreshing(cx))
-                .tooltip(text.refresh_limits)
-                .on_click(|_, _, cx| host::refresh_limits(cx))
-        };
-        h_flex()
-            .flex_none()
-            .min_h(px(48.))
-            .pl_5()
-            .pr_2()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_sm()
-                            .font_medium()
-                            .text_color(theme.foreground)
-                            .child(text.usage),
-                    )
-                    .child(
-                        Icon::new(IconName::ChevronRight)
-                            .size_3p5()
-                            .text_color(theme.muted_foreground.opacity(0.6)),
-                    )
-                    .child(picker)
-                    .children(range.map(|range| {
-                        div()
-                            .min_w_0()
-                            .ml_2()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(range)
-                    })),
-            )
-            // The period sits before the metric, so hiding it for the
-            // limits never moves the switch.
-            .when(has_period, |this| this.child(periods))
-            .child(div().flex_none().ml_1().child(metrics))
-            .child(
-                // The button stays while it turns, so nothing moves when a
-                // read starts or ends.
-                refresh.ghost().small().icon(IconName::RotateCw),
-            )
-            .child(
-                look::icon_button("usage-close", IconName::Close, text.close)
-                    .on_click(|_, window, cx| host::close(window, cx)),
-            )
-            .into_any_element()
     }
 
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1156,8 +1001,8 @@ impl Focusable for UsagePage {
 }
 
 impl Render for UsagePage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let header = self.render_header(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let header = self.render_header(window.viewport_size().width, cx);
         let notices = self.render_notices(cx);
         let body = self.render_body(cx);
         v_flex()
@@ -1204,11 +1049,9 @@ impl Render for UsagePage {
     }
 }
 
-/// The page over the whole window, as upstream's `AppRouteModal`: the
-/// window dimmed behind it, the page in a rounded panel 40px in from the
-/// window's edges, at most 1280 by 960. A press on the dimmed window closes
-/// it, as Esc and the close button do.
-pub fn overlay(page: &Entity<UsagePage>, cx: &App) -> AnyElement {
+/// The page over the dimmed window in a rounded panel at most 1280 by 960.
+/// A press on the dimmed window closes it, as Esc and the close button do.
+pub fn overlay(page: &Entity<UsagePage>, window: &Window, cx: &App) -> AnyElement {
     let theme = cx.theme();
     div()
         .id("usage-overlay")
@@ -1218,7 +1061,7 @@ pub fn overlay(page: &Entity<UsagePage>, cx: &App) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .p(px(40.))
+        .p(px(panel_inset(window.viewport_size().width.into())))
         .bg(theme.overlay)
         .on_mouse_down(MouseButton::Left, |_, window, cx| host::close(window, cx))
         .child(
@@ -1238,6 +1081,10 @@ pub fn overlay(page: &Entity<UsagePage>, cx: &App) -> AnyElement {
                 .child(page.clone()),
         )
         .into_any_element()
+}
+
+fn panel_inset(window_width: f32) -> f32 {
+    if window_width >= 1024. { 40. } else { 24. }
 }
 
 fn heading(label: &'static str, theme: &Theme) -> Div {

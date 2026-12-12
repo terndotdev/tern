@@ -18,7 +18,6 @@ pub fn text(locale: Locale) -> &'static Text {
 pub struct Text {
     pub usage: &'static str,
     pub open_usage: &'static str,
-    pub close: &'static str,
     pub close_usage: &'static str,
     pub refresh_usage: &'static str,
     pub refresh_limits: &'static str,
@@ -88,7 +87,6 @@ pub struct Text {
 static EN: Text = Text {
     usage: "Usage",
     open_usage: "Open Usage",
-    close: "Close (Esc)",
     close_usage: "Close Usage",
     refresh_usage: "Refresh usage",
     refresh_limits: "Refresh limits",
@@ -203,7 +201,6 @@ static EN: Text = Text {
 static KO: Text = Text {
     usage: "사용량",
     open_usage: "사용량 열기",
-    close: "닫기 (Esc)",
     close_usage: "사용량 닫기",
     refresh_usage: "사용량 새로고침",
     refresh_limits: "사용량 한도 새로고침",
