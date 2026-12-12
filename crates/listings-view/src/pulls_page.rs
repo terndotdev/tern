@@ -139,6 +139,8 @@ impl PullRequestsPage {
     fn set_search(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.search
             .update(cx, |input, cx| input.set_value(text, window, cx));
+        // Programmatic changes to the input do not emit InputEvent::Change.
+        self.search_changed(cx);
     }
 
     /// Reads the list: the first page, or the next one after what is shown.

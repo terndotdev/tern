@@ -126,6 +126,8 @@ impl IssuesPage {
     fn set_search(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.search
             .update(cx, |input, cx| input.set_value(text, window, cx));
+        // Programmatic changes to the input do not emit InputEvent::Change.
+        self.search_changed(cx);
     }
 
     fn read(&mut self, more: bool, cx: &mut Context<Self>) {

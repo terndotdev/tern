@@ -50,14 +50,22 @@ fn empty_and_failed_pull_request_lists_keep_hints_without_a_retry_button(cx: &mu
     assert_empty_hint(cx, false);
 
     // Search still offers its distinct Clear search action.
-    page.update(cx, |page, cx| {
-        page.query.search = "sample search".into();
-        cx.notify();
+    cx.update(|window, cx| {
+        page.update(cx, |page, cx| {
+            page.set_search("sample search".into(), window, cx);
+        });
     });
     assert_empty_hint(cx, true);
 
+    cx.update(|window, cx| {
+        page.update(cx, |page, cx| {
+            page.set_search(String::new(), window, cx);
+            assert!(page.query.search.is_empty());
+        });
+    });
+    assert_empty_hint(cx, false);
+
     let refresh = page.update(cx, |page, cx| {
-        page.query.search.clear();
         cx.notify();
         page.reads.start(false)
     });
