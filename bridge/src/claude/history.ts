@@ -6,13 +6,8 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import {
-  forkSession,
-  getSessionMessages,
-  getSubagentMessages,
-} from "@anthropic-ai/claude-agent-sdk";
-
 import { ErrorCode, RpcError } from "../protocol.ts";
+import { loadSdk } from "./sdk.ts";
 
 /** The command that runs one call in a child (`bin.ts`). */
 export const HISTORY_COMMAND = "claude-history";
@@ -39,6 +34,7 @@ function ownConfigDir(): string {
 
 /** Runs one call here. */
 export async function runHistory(method: HistoryMethod, params: HistoryParams): Promise<unknown> {
+  const { forkSession, getSessionMessages, getSubagentMessages } = await loadSdk();
   const dirOption = params.dir === undefined ? {} : { dir: params.dir };
   switch (method) {
     case "messages":
@@ -75,6 +71,8 @@ export async function history(method: HistoryMethod, params: HistoryParams): Pro
   if (params.configDir === undefined || NodePath.resolve(params.configDir) === ownConfigDir()) {
     return await runHistory(method, params);
   }
+  // The child finds the SDK as this program does; a missing one is said here, as itself.
+  await loadSdk();
   return await new Promise((resolve, reject) => {
     const child = NodeChildProcess.execFile(
       process.execPath,

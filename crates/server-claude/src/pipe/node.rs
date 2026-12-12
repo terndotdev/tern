@@ -18,8 +18,8 @@ use tokio::sync::mpsc;
 
 use super::{
     CallbackError, ClaudeSdk, Control, HistoryCall, HistoryTarget, PROTOCOL_VERSION, Probe, Query,
-    QueryCallbacks, QueryControl, QueryEnd, QueryEvent, QueryFailure, QueryStart, SdkAnswer,
-    SdkError, method,
+    QueryCallbacks, QueryControl, QueryEnd, QueryEvent, QueryFailure, QueryStart, SDK_MISSING,
+    SdkAnswer, SdkError, SdkInfo, method,
 };
 
 /// What a query ends with when the Node program exits under it.
@@ -317,6 +317,7 @@ impl NodePipe {
 fn sdk_error(method: &'static str) -> impl Fn(LinkError) -> SdkError {
     move |error| match error {
         LinkError::Start(reason) => SdkError::Unavailable(reason),
+        LinkError::Failed(error) if error.code == SDK_MISSING => SdkError::Missing,
         LinkError::Failed(error) => SdkError::Failed {
             method,
             message: error.message,
@@ -326,6 +327,18 @@ fn sdk_error(method: &'static str) -> impl Fn(LinkError) -> SdkError {
 }
 
 impl ClaudeSdk for NodePipe {
+    fn sdk(&self) -> SdkAnswer<SdkInfo> {
+        let bridge = self.bridge.clone();
+        Box::pin(async move {
+            let bridge = bridge.ok_or_else(|| SdkError::Unavailable("no Node program".into()))?;
+            let client = bridge
+                .client()
+                .await
+                .map_err(|error| SdkError::Unavailable(error.to_string()))?;
+            Ok(SdkInfo::from_initialize(&client.info))
+        })
+    }
+
     fn start(&self, start: QueryStart, callbacks: Arc<dyn QueryCallbacks>) -> SdkAnswer<Query> {
         let id = format!("q{}", self.next_query.fetch_add(1, Ordering::Relaxed));
         let (events, receiver) = mpsc::unbounded_channel();

@@ -1,17 +1,17 @@
 // The SDK queries this program runs for tern-server: one `query()` each, with its prompt queue,
 // its controls and the callbacks it forwards.
-import {
-  query,
-  type HookCallbackMatcher,
-  type HookEvent,
-  type Options,
-  type Query,
-  type SDKUserMessage,
+import type {
+  HookCallbackMatcher,
+  HookEvent,
+  Options,
+  Query,
+  SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 
 import { ErrorCode, RpcError, type Peer } from "../protocol.ts";
 import { signalProcessGroup, spawnClaudeProcessGroup } from "./process.ts";
 import { Ask, Notify } from "./protocol.ts";
+import type { Sdk } from "./sdk.ts";
 
 // Only a CLI that fails before its first message explains itself on stderr; tern-server reads
 // this much of it.
@@ -138,7 +138,8 @@ export class Queries {
     this.peer = peer;
   }
 
-  start(params: StartParams): void {
+  /** Starts query `params.queryId` with `sdk`, which the caller loaded. */
+  start(params: StartParams, { query }: Sdk): void {
     const { queryId } = params;
     if (this.running.has(queryId)) {
       throw new RpcError(ErrorCode.invalidParams, `query ${queryId} is already running`);

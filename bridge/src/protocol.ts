@@ -11,6 +11,8 @@ export const ErrorCode = {
   cancelled: -32800,
   /** The method ran and failed; `data` holds the failure. */
   failed: -32000,
+  /** The method needs the Claude Agent SDK, which is not installed (`claude/sdk.ts`). */
+  sdkMissing: -32010,
 } as const;
 
 export const CANCEL = "$/cancelRequest";

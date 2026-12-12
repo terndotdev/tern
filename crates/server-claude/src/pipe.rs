@@ -24,7 +24,11 @@ use tokio::sync::mpsc;
 /// The protocol the adapter and its Node program speak (`CLAUDE_PROTOCOL_VERSION` in
 /// `bridge/src/claude/protocol.ts`). Bump both with any change to a method, its params or its
 /// answer.
-pub const PROTOCOL_VERSION: u64 = 1;
+pub const PROTOCOL_VERSION: u64 = 2;
+
+/// The error a call that needs the SDK answers with while it is not installed
+/// (`ErrorCode.sdkMissing` in `bridge/src/protocol.ts`).
+pub const SDK_MISSING: i64 = -32010;
 
 /// The methods, by side.
 pub mod method {
@@ -58,6 +62,8 @@ pub mod method {
 pub enum SdkError {
     /// The Node program could not be started, or speaks another protocol.
     Unavailable(String),
+    /// The call needs the Claude Agent SDK, which is not installed ([`crate::sdk`]).
+    Missing,
     /// The call reached the SDK and failed, with its message.
     Failed {
         method: &'static str,
@@ -73,6 +79,7 @@ impl std::fmt::Display for SdkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unavailable(reason) => write!(f, "Claude's adapter is not available: {reason}"),
+            Self::Missing => f.write_str(SDK_MISSING_MESSAGE),
             Self::Failed { method, message } => write!(f, "{method} failed: {message}"),
             Self::NotRunning => f.write_str("the Claude query is not running"),
             Self::Closed => f.write_str("Claude's adapter stopped before it answered"),
@@ -81,6 +88,10 @@ impl std::fmt::Display for SdkError {
 }
 
 impl std::error::Error for SdkError {}
+
+/// What a call that needs the SDK says while it is not installed.
+pub const SDK_MISSING_MESSAGE: &str =
+    "The Claude Agent SDK is not installed. Install it from Claude Code in tern's settings.";
 
 /// An answer from the SDK.
 pub type SdkAnswer<T = Value> = BoxFuture<'static, Result<T, SdkError>>;
@@ -328,6 +339,33 @@ pub trait ClaudeSdk: Send + Sync + 'static {
 
     /// Reads or forks a session's files.
     fn history(&self, call: HistoryCall, target: HistoryTarget) -> SdkAnswer;
+
+    /// The SDK the Node program would run, as it said when it started. Starts it when it is not
+    /// running.
+    fn sdk(&self) -> SdkAnswer<SdkInfo> {
+        Box::pin(async { Err(SdkError::Unavailable("no Node program".into())) })
+    }
+}
+
+/// The SDK the Node program finds (`initialize`'s `sdkVersion` and `sdkSource`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SdkInfo {
+    /// `None` when it finds none.
+    pub version: Option<String>,
+    /// `installed` for the server's install ([`crate::sdk`]), `local` for `node_modules` beside
+    /// the program.
+    pub source: Option<String>,
+}
+
+impl SdkInfo {
+    /// Reads `initialize`'s answer.
+    pub fn from_initialize(answer: &Value) -> Self {
+        let text = |key: &str| answer[key].as_str().map(str::to_owned);
+        Self {
+            version: text("sdkVersion"),
+            source: text("sdkSource"),
+        }
+    }
 }
 
 #[cfg(test)]
