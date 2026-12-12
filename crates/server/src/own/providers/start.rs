@@ -26,7 +26,7 @@ use tern_server_providers::text_generation::TextRouter;
 use tern_server_providers::{Driver, Host, Registry};
 
 use super::{ForTurns, Providers};
-use crate::own::{Own, environment, turns};
+use crate::own::{Own, environment, spawn_boxed, turns};
 
 /// What runs once the registry started.
 pub(crate) struct Started {
@@ -141,14 +141,14 @@ impl Providers {
         own.turns
             .attach_providers(Arc::new(ForTurns(Arc::downgrade(self))));
         own.threads.text_generation().route_with(router);
-        tokio::spawn(async move { registry.start().await });
+        spawn_boxed(Box::pin(async move { registry.start().await }));
     }
 
     /// Copies each change of the registry's list into the one the config stream reads.
     fn follow(self: &Arc<Self>, registry: &Registry) {
         let mut changes = registry.changes();
         let providers = Arc::downgrade(self);
-        tokio::spawn(async move {
+        spawn_boxed(Box::pin(async move {
             loop {
                 let list = changes.borrow_and_update().clone();
                 let Some(providers) = providers.upgrade() else {
@@ -164,7 +164,7 @@ impl Providers {
                     return;
                 }
             }
-        });
+        }));
     }
 }
 
@@ -176,7 +176,7 @@ fn refresh_on_installed_version(
     registry: Weak<Registry>,
 ) {
     let mut changes = installer.changes();
-    tokio::spawn(async move {
+    spawn_boxed(Box::pin(async move {
         let Some(first) = changes.next().await else {
             return;
         };
@@ -199,7 +199,7 @@ fn refresh_on_installed_version(
                 registry.refresh_instance(&id).await;
             }
         }
-    });
+    }));
 }
 
 /// The sessions own mode runs, which a sign-in change stops (`stopSessions`): every live session

@@ -24,7 +24,8 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{
-    Outcome, Own, config, editors, providers, reads, scopes, shell, terminals, threads, turns,
+    Outcome, Own, config, editors, providers, reads, scopes, shell, spawn_boxed, terminals,
+    threads, turns,
 };
 use crate::auth::Verified;
 use crate::envelope::{self, RequestKey};
@@ -118,14 +119,14 @@ where
     tokio::pin!(invalidated);
     let (mut sink, mut stream) = socket.split();
     let (out, mut queue) = mpsc::channel::<Message>(QUEUE);
-    let mut writer = tokio::spawn(async move {
+    let mut writer = spawn_boxed(Box::pin(async move {
         while let Some(message) = queue.recv().await {
             if sink.send(message).await.is_err() {
                 return;
             }
         }
         let _ = sink.close().await;
-    });
+    }));
     let caller = providers::Caller {
         auth_session_id: session.clone(),
         rpc_client_id: NEXT_CLIENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -921,7 +922,7 @@ where
         None => (None, None),
     };
     let mut calls = socket.calls.lock().await;
-    let task = tokio::spawn(run(socket.clone(), id.clone(), receiver));
+    let task = spawn_boxed(Box::pin(run(socket.clone(), id.clone(), receiver)));
     calls.insert(
         id.clone(),
         Call {
