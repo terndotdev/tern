@@ -9131,6 +9131,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "jiff",
+ "memchr",
  "regex",
  "rusqlite",
  "serde",

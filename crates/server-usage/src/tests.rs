@@ -16,6 +16,8 @@ use crate::price_catalog::Snapshot;
 use crate::sources::{self, Folder, Instance, Resolved};
 use crate::transcript::Format;
 
+mod scan;
+
 fn input(since_day: &str, until_day: &str) -> UsageSummaryInput {
     UsageSummaryInput {
         since_day: since_day.into(),

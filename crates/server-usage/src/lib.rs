@@ -8,8 +8,10 @@
 
 pub mod aggregate;
 pub mod antigravity;
+mod cache;
 pub mod claude;
 pub mod codex;
+mod parallel;
 mod price_catalog;
 mod pricing;
 pub mod record;

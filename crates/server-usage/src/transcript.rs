@@ -1,16 +1,21 @@
 //! Finding transcripts under a folder and reading their records, from where the last read
 //! stopped when the file only grew (`usageTranscriptReader.ts`).
+//!
+//! What a read yields and where it stopped are kept on disk between restarts: raise
+//! `cache::PARSER_VERSION` when a change here, in `claude.rs` or in `codex.rs` changes either.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use serde::{Deserialize, Serialize};
+
 use crate::record::Record;
 use crate::{claude, codex};
 
 /// Which transcripts a folder holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Format {
     Claude,
     Codex,
@@ -39,7 +44,7 @@ impl Format {
 }
 
 /// What a file's earlier lines leave for the later ones.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum State {
     Claude(claude::State),
     Codex(Box<codex::State>),
@@ -144,7 +149,7 @@ fn modified_ms(metadata: &std::fs::Metadata) -> i64 {
 const GUARD_LENGTH: u64 = 64;
 
 /// Where a read stopped: after the last whole line, with the state those lines left.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Position {
     pub offset: u64,
     guard_hash: u32,
@@ -256,7 +261,5 @@ fn parse(line: &[u8], markers: &[&str], state: &mut State, out: &mut Vec<Record>
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
+    memchr::memmem::find(haystack, needle).is_some()
 }

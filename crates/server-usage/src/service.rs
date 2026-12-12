@@ -1,7 +1,9 @@
 //! `server.getUsageSummary` (`UsageService.ts`): reads the allowed folders' transcripts,
-//! keeping what each file held so the next read only stats unchanged files and reads grown ones
-//! from where it stopped, and sums them for the window asked for.
+//! several at a time, keeping what each file held, in memory and on disk ([`crate::cache`]), so
+//! the next read, after a restart too, only stats unchanged files and reads grown ones from
+//! where it stopped, and sums them for the window asked for.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,11 +19,13 @@ use tokio::sync::Mutex;
 
 use crate::aggregate::{self, Aggregator, Days, Window};
 use crate::antigravity;
+use crate::cache::{Cached, Key, Store};
+use crate::parallel;
 use crate::price_catalog::{Catalog, Snapshot};
 use crate::pricing::{Pricing, RateTable};
 use crate::record::{Record, merge_copies};
 use crate::sources::{Folder, Resolved};
-use crate::transcript::{self, Format, Position};
+use crate::transcript::{self, Listing};
 
 /// Transcripts written up to a day and a half before the window's first midnight in UTC can
 /// still hold its records: the zone can be ahead of UTC, and a file's mtime is its last line.
@@ -31,22 +35,13 @@ const MAX_HOURLY_WINDOW_MS: i64 = 24 * aggregate::HOUR_MS;
 /// The file naming this machine in usage answers, beside the server's other state.
 const HOST_ID_FILE: &str = "usage-host-id";
 
-/// What a file held when it was last read.
-struct Cached {
-    format: Format,
-    size: u64,
-    mtime_ms: i64,
-    records: Vec<Record>,
-    tail_records: Vec<Record>,
-    malformed: Vec<i64>,
-    position: Position,
-}
-
 /// What the reads keep between scans.
 #[derive(Default)]
 struct Kept {
-    /// Transcripts by path.
-    files: HashMap<PathBuf, Cached>,
+    /// Transcripts by path and format.
+    files: HashMap<Key, Cached>,
+    /// Where `files` is kept on disk, once a scan named the state folder.
+    store: Option<Store>,
     antigravity: antigravity::Cache,
 }
 
@@ -56,14 +51,21 @@ pub struct Usage {
     host_id: String,
     kept: Arc<Mutex<Kept>>,
     catalog: Catalog,
+    /// How many threads a scan reads with.
+    workers: usize,
 }
 
 impl Usage {
     pub fn new(host_id: String) -> Self {
+        Self::with_workers(host_id, parallel::workers())
+    }
+
+    pub(crate) fn with_workers(host_id: String, workers: usize) -> Self {
         Self {
             host_id,
             kept: Arc::default(),
             catalog: Catalog::default(),
+            workers,
         }
     }
 
@@ -82,8 +84,15 @@ impl Usage {
         } else {
             self.catalog.read(state_dir).await
         };
-        self.scan(input, resolved, window, prices, custom_prices)
-            .await
+        self.scan(
+            input,
+            resolved,
+            window,
+            prices,
+            custom_prices,
+            Some(state_dir.to_owned()),
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -106,8 +115,28 @@ impl Usage {
         custom_prices: UsageModelPrices,
     ) -> Result<UsageSummary, UsageReadError> {
         let window = window(&input)?;
-        self.scan(input, resolved, window, prices, custom_prices)
+        self.scan(input, resolved, window, prices, custom_prices, None)
             .await
+    }
+
+    /// The summary, with the parsed transcripts kept in `state_dir`.
+    #[cfg(test)]
+    pub(crate) async fn summary_offline_in(
+        &self,
+        input: UsageSummaryInput,
+        resolved: Resolved,
+        state_dir: &Path,
+    ) -> Result<UsageSummary, UsageReadError> {
+        let window = window(&input)?;
+        self.scan(
+            input,
+            resolved,
+            window,
+            Snapshot::default(),
+            UsageModelPrices::default(),
+            Some(state_dir.to_owned()),
+        )
+        .await
     }
 
     async fn scan(
@@ -117,14 +146,20 @@ impl Usage {
         window: Span,
         prices: Snapshot,
         custom_prices: UsageModelPrices,
+        state_dir: Option<PathBuf>,
     ) -> Result<UsageSummary, UsageReadError> {
         let kept = self.kept.clone().lock_owned().await;
         let host_id = self.host_id.clone();
+        let workers = self.workers;
         tokio::task::spawn_blocking(move || {
             let mut kept = kept;
+            if let Some(state_dir) = state_dir {
+                open_store(&mut kept, &state_dir, workers);
+            }
             scan(
                 &mut kept,
                 &host_id,
+                workers,
                 input,
                 window,
                 resolved,
@@ -137,6 +172,31 @@ impl Usage {
             UsageReadError::new(READ_SCAN_FAILED, format!("The usage scan stopped: {error}"))
         })
     }
+}
+
+/// Loads the transcripts kept in `state_dir` the first time a scan names it, leaving what this
+/// process read since alone.
+fn open_store(kept: &mut Kept, state_dir: &Path, workers: usize) {
+    if kept
+        .store
+        .as_ref()
+        .is_some_and(|store| store.is_in(state_dir))
+    {
+        return;
+    }
+    let started = Instant::now();
+    let store = Store::new(state_dir);
+    let loaded = store.load(workers);
+    let count = loaded.len();
+    for (key, cached) in loaded {
+        kept.files.entry(key).or_insert(cached);
+    }
+    tracing::debug!(
+        files = count,
+        load_ms = started.elapsed().as_millis() as u64,
+        "loaded the usage cache"
+    );
+    kept.store = Some(store);
 }
 
 /// This machine's name in usage answers, kept in `state_dir` so it stays the same when the
@@ -232,27 +292,37 @@ fn window(input: &UsageSummaryInput) -> Result<Span, UsageReadError> {
     })
 }
 
-/// One file's records in the window, as the scan hands them on.
-struct FileRecords {
-    records: Vec<Record>,
+/// One file's records in the window, as the scan hands them on: borrowed from the cache, or
+/// owned when nothing keeps them.
+struct FileRecords<'a> {
+    records: Vec<Cow<'a, Record>>,
     malformed: usize,
 }
 
 /// One folder as the scan left it.
-struct Scanned {
+struct Scanned<'a> {
     provider: &'static str,
     dir: PathBuf,
     /// Whether one session's records can be in several of its files.
     shares_sessions: bool,
     /// `None` when the folder is not there.
-    files: Option<Vec<FileRecords>>,
+    files: Option<Vec<FileRecords<'a>>>,
     /// What could not be read, when something could not.
     unread: Option<String>,
 }
 
+/// One transcripts folder as it was listed, before its files are read.
+struct Listed {
+    folder: Folder,
+    /// `None` when the folder is not there.
+    listing: Option<Listing>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn scan(
     kept: &mut Kept,
     host_id: &str,
+    workers: usize,
     input: UsageSummaryInput,
     span: Span,
     resolved: Resolved,
@@ -273,13 +343,26 @@ fn scan(
         Pricing::new(prices.rates().unwrap_or(&empty_rates), &custom_prices),
     );
 
-    let mut scanned: Vec<Scanned> = resolved
+    let listed: Vec<Listed> = resolved
         .folders
         .into_iter()
-        .map(|folder| scan_folder(&mut kept.files, folder, &span, &mut aggregator))
+        .map(|folder| Listed {
+            listing: folder.dir.is_dir().then(|| transcript::list(&folder.dir)),
+            folder,
+        })
+        .collect();
+    let refreshed = refresh(&mut kept.files, &listed, &span, workers);
+    let Kept {
+        files: cache,
+        store,
+        antigravity,
+    } = kept;
+    let mut scanned: Vec<Scanned> = listed
+        .iter()
+        .map(|listed| collect(cache, listed, &refreshed.failed, &span, &mut aggregator))
         .collect();
     scanned.extend(scan_antigravity(
-        &mut kept.antigravity,
+        antigravity,
         resolved.antigravity,
         &span,
         &mut aggregator,
@@ -309,10 +392,10 @@ fn scan(
             }
             scanned_files += 1;
             let mut occurrences: HashMap<String, u64> = HashMap::new();
-            for mut record in file.records {
+            for record in file.records {
                 // A moved rollout leaves a copy of its session in each place: count the copy
                 // once, but keep equal events that repeat within one file.
-                if shares_sessions && shared.contains(&record.session_id) {
+                let record = if shares_sessions && shared.contains(&record.session_id) {
                     let key = serde_json::json!([
                         record.provider,
                         record.session_id,
@@ -329,10 +412,18 @@ fn scan(
                     .to_string();
                     let occurrence = occurrences.entry(key.clone()).or_default();
                     *occurrence += 1;
+                    let mut record = record.into_owned();
                     record.dedupe_key = Some(format!("{key}:{occurrence}"));
-                }
-                let session_id = record.session_id.clone();
-                if aggregator.add(record, &source_path) && !session_id.is_empty() {
+                    Cow::Owned(record)
+                } else {
+                    record
+                };
+                let session_id = (!record.session_id.is_empty()
+                    && !sessions.contains(&record.session_id))
+                .then(|| record.session_id.clone());
+                if aggregator.add(record, &source_path)
+                    && let Some(session_id) = session_id
+                {
                     sessions.insert(session_id);
                 }
             }
@@ -353,6 +444,19 @@ fn scan(
     }
 
     let buckets = aggregator.finish();
+
+    let removed = prune(cache, &listed);
+    if let Some(store) = store {
+        persist(store, cache, &refreshed.changed, &removed, workers);
+    }
+    let scan_duration_ms = started.elapsed().as_millis() as u64;
+    tracing::debug!(
+        scan_duration_ms,
+        read = refreshed.changed.len(),
+        failed = refreshed.failed.len(),
+        kept = cache.len(),
+        "read usage"
+    );
     UsageSummary {
         contract_version: CONTRACT_VERSION,
         read_at: aggregate::iso_instant(Timestamp::now().as_millisecond()),
@@ -362,85 +466,201 @@ fn scan(
         buckets,
         sources,
         pricing: prices.pricing(),
-        scan_duration_ms: started.elapsed().as_millis() as u64,
+        scan_duration_ms,
         model_filter,
         access_requests: Some(resolved.access_requests),
     }
 }
 
-/// Reads one folder's changed files and hands on its records in the window.
-fn scan_folder(
-    cache: &mut HashMap<PathBuf, Cached>,
-    folder: Folder,
-    span: &Span,
-    aggregator: &mut Aggregator<'_>,
-) -> Scanned {
-    if !folder.dir.is_dir() {
-        // The folder went away with its files.
-        cache.retain(|path, entry| entry.format != folder.format || !path.starts_with(&folder.dir));
-        return Scanned {
-            provider: folder.format.provider(),
-            dir: folder.dir,
-            shares_sessions: folder.format.shares_sessions_across_files(),
-            files: None,
-            unread: None,
-        };
-    }
-    let listing = transcript::list(&folder.dir);
-    // A file that is gone takes its records with it.
-    let listed: HashSet<&Path> = listing
-        .files
-        .iter()
-        .map(|file| file.path.as_path())
-        .collect();
-    cache.retain(|path, entry| {
-        entry.format != folder.format
-            || !path.starts_with(&folder.dir)
-            || listed.contains(path.as_path())
-    });
+/// What [`refresh`] did.
+#[derive(Default)]
+struct Refreshed {
+    /// Transcripts that could not be read: they keep what they held at the last read.
+    failed: HashSet<Key>,
+    /// Transcripts read again, whose entries changed.
+    changed: Vec<Key>,
+}
 
-    let mut unread = listing.failed;
-    let mut files = Vec::new();
-    for file in &listing.files {
-        if file.mtime_ms < span.oldest_mtime_ms {
-            continue;
+/// Reads the listed transcripts in the window that are new or changed since they were last
+/// read, on up to `workers` threads, and keeps what they hold. Each is read from where the last
+/// read stopped when it only grew.
+fn refresh(
+    cache: &mut HashMap<Key, Cached>,
+    listed: &[Listed],
+    span: &Span,
+    workers: usize,
+) -> Refreshed {
+    struct Job<'a> {
+        key: Key,
+        file: &'a transcript::TranscriptFile,
+        resume: Option<&'a transcript::Position>,
+    }
+    let mut jobs = Vec::new();
+    let mut seen = HashSet::new();
+    for Listed { folder, listing } in listed {
+        for file in listing.iter().flat_map(|listing| &listing.files) {
+            if file.mtime_ms < span.oldest_mtime_ms {
+                continue;
+            }
+            let key = (file.path.clone(), folder.format);
+            let previous = cache.get(&key);
+            if previous
+                .is_some_and(|entry| entry.size == file.size && entry.mtime_ms == file.mtime_ms)
+                || !seen.insert(key.clone())
+            {
+                continue;
+            }
+            // Only a file that grew may go on; one the same size with a new time was rewritten.
+            let resume = previous
+                .filter(|entry| file.size > entry.size)
+                .map(|entry| &entry.position);
+            jobs.push(Job { key, file, resume });
         }
-        let entry = match read_file(cache, file, folder.format) {
-            Ok(entry) => entry,
-            Err(previous) => {
-                unread += 1;
-                let Some(previous) = previous else { continue };
-                previous
+    }
+    // The largest first, so one long file does not keep a thread busy after the others finish.
+    jobs.sort_by_key(|job| std::cmp::Reverse(job.file.size));
+    let parsed = parallel::map(workers, &jobs, |job| {
+        transcript::read(&job.file.path, job.key.1, job.resume)
+    });
+    let jobs: Vec<_> = jobs
+        .into_iter()
+        .map(|job| (job.key, job.file.size, job.file.mtime_ms))
+        .collect();
+
+    let mut refreshed = Refreshed::default();
+    for ((key, size, mtime_ms), parsed) in jobs.into_iter().zip(parsed) {
+        let parsed = match parsed {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                tracing::debug!(path = %key.0.display(), %error, "could not read a transcript");
+                refreshed.failed.insert(key);
+                continue;
             }
         };
-        // A keyed copy outside the window still claims its key, so a later copy is not counted.
-        let records: Vec<Record> = entry
-            .records
-            .iter()
-            .chain(&entry.tail_records)
-            .filter(|record| {
-                record.dedupe_key.is_some() || aggregator.in_window(record.timestamp_ms)
-            })
-            .cloned()
-            .collect();
-        let malformed = entry
-            .malformed
-            .iter()
-            .filter(|at| aggregator.in_window(**at))
-            .count();
-        if !records.is_empty() || malformed > 0 {
-            files.push(FileRecords { records, malformed });
-        }
+        let mut records = match cache.remove(&key) {
+            Some(previous) if parsed.resumed => previous.records,
+            _ => Vec::new(),
+        };
+        records.extend(parsed.records);
+        cache.insert(
+            key.clone(),
+            Cached {
+                size,
+                mtime_ms,
+                records: dedupe_within_file(records),
+                tail_records: parsed.tail_records,
+                // The state a read goes on with already holds the earlier malformed records.
+                malformed: parsed.malformed,
+                position: parsed.position,
+            },
+        );
+        refreshed.changed.push(key);
     }
+    refreshed
+}
+
+/// One folder's records in the window, borrowed from what its files held at their last read,
+/// in listing order.
+fn collect<'a>(
+    cache: &'a HashMap<Key, Cached>,
+    listed: &Listed,
+    failed: &HashSet<Key>,
+    span: &Span,
+    aggregator: &mut Aggregator<'_>,
+) -> Scanned<'a> {
+    let format = listed.folder.format;
+    let mut unread = 0;
+    let files = listed.listing.as_ref().map(|listing| {
+        unread = listing.failed;
+        let mut files = Vec::new();
+        for file in &listing.files {
+            if file.mtime_ms < span.oldest_mtime_ms {
+                continue;
+            }
+            let key = (file.path.clone(), format);
+            if failed.contains(&key) {
+                unread += 1;
+            }
+            let Some(entry) = cache.get(&key) else {
+                continue;
+            };
+            // A keyed copy outside the window still claims its key, so a later copy is not
+            // counted.
+            let records: Vec<Cow<'a, Record>> = entry
+                .records
+                .iter()
+                .chain(&entry.tail_records)
+                .filter(|record| {
+                    record.dedupe_key.is_some() || aggregator.in_window(record.timestamp_ms)
+                })
+                .map(Cow::Borrowed)
+                .collect();
+            let malformed = entry
+                .malformed
+                .iter()
+                .filter(|at| aggregator.in_window(**at))
+                .count();
+            if !records.is_empty() || malformed > 0 {
+                files.push(FileRecords { records, malformed });
+            }
+        }
+        files
+    });
     Scanned {
-        provider: folder.format.provider(),
-        dir: folder.dir,
-        shares_sessions: folder.format.shares_sessions_across_files(),
-        files: Some(files),
+        provider: format.provider(),
+        dir: listed.folder.dir.clone(),
+        shares_sessions: format.shares_sessions_across_files(),
+        files,
         unread: (unread > 0).then(|| {
             format!("{unread} transcript path(s) could not be read; usage may be incomplete.")
         }),
     }
+}
+
+/// Forgets the transcripts a folder no longer lists, and every one of a folder that went away,
+/// and returns them.
+fn prune(cache: &mut HashMap<Key, Cached>, listed: &[Listed]) -> Vec<Key> {
+    let mut removed = Vec::new();
+    for Listed { folder, listing } in listed {
+        let present: Option<HashSet<&Path>> = listing.as_ref().map(|listing| {
+            listing
+                .files
+                .iter()
+                .map(|file| file.path.as_path())
+                .collect()
+        });
+        cache.retain(|key, _| {
+            let keep = key.1 != folder.format
+                || !key.0.starts_with(&folder.dir)
+                || present
+                    .as_ref()
+                    .is_some_and(|present| present.contains(key.0.as_path()));
+            if !keep {
+                removed.push(key.clone());
+            }
+            keep
+        });
+    }
+    removed
+}
+
+/// Writes the entries a scan changed to disk, on up to `workers` threads, and removes the ones
+/// it forgot.
+fn persist(
+    store: &Store,
+    cache: &HashMap<Key, Cached>,
+    changed: &[Key],
+    removed: &[Key],
+    workers: usize,
+) {
+    for key in removed {
+        store.remove(key);
+    }
+    let entries: Vec<_> = changed
+        .iter()
+        .filter_map(|key| cache.get_key_value(key))
+        .collect();
+    parallel::map(workers, &entries, |(key, cached)| store.save(key, cached));
 }
 
 /// Reads the Antigravity conversations folders together, since one call can be in databases
@@ -450,7 +670,7 @@ fn scan_antigravity(
     dirs: Vec<PathBuf>,
     span: &Span,
     aggregator: &mut Aggregator<'_>,
-) -> Vec<Scanned> {
+) -> Vec<Scanned<'static>> {
     if dirs.is_empty() {
         return Vec::new();
     }
@@ -469,6 +689,7 @@ fn scan_antigravity(
                                 record.dedupe_key.is_some()
                                     || aggregator.in_window(record.timestamp_ms)
                             })
+                            .map(Cow::Owned)
                             .collect(),
                         malformed: 0,
                     })
@@ -487,51 +708,6 @@ fn scan_antigravity(
             }
         })
         .collect()
-}
-
-/// The file's records, read again only when it changed, and from where the last read stopped
-/// when it only grew. `Err` when it could not be read, with what it held at the last read if
-/// anything, so a passing failure does not drop its usage.
-fn read_file<'a>(
-    cache: &'a mut HashMap<PathBuf, Cached>,
-    file: &transcript::TranscriptFile,
-    format: Format,
-) -> Result<&'a Cached, Option<&'a Cached>> {
-    let previous = cache.get(&file.path).filter(|entry| entry.format == format);
-    if let Some(entry) = previous
-        && entry.size == file.size
-        && entry.mtime_ms == file.mtime_ms
-    {
-        return cache.get(&file.path).ok_or(None);
-    }
-    // Only a file that grew may go on; one the same size with a new time was rewritten.
-    let resume = previous
-        .filter(|entry| file.size > entry.size)
-        .map(|entry| &entry.position);
-    let parsed = match transcript::read(&file.path, format, resume) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            tracing::debug!(path = %file.path.display(), %error, "could not read a transcript");
-            return Err(cache.get(&file.path).filter(|entry| entry.format == format));
-        }
-    };
-    let mut records = match previous {
-        Some(entry) if parsed.resumed => entry.records.clone(),
-        _ => Vec::new(),
-    };
-    records.extend(parsed.records);
-    let entry = Cached {
-        format,
-        size: file.size,
-        mtime_ms: file.mtime_ms,
-        records: dedupe_within_file(records),
-        tail_records: parsed.tail_records,
-        // The state a read goes on with already holds the earlier malformed records.
-        malformed: parsed.malformed,
-        position: parsed.position,
-    };
-    cache.insert(file.path.clone(), entry);
-    cache.get(&file.path).ok_or(None)
 }
 
 /// `dedupeWithinFile`: copies of a keyed record in one file merge into the first.

@@ -8,6 +8,7 @@
 //! rewound snapshot is not billed twice. A snapshot that cannot be reconciled is skipped and
 //! counted as malformed.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tern_protocol::usage::{PROVIDER_CODEX, UsageTokenTotals};
 
@@ -27,7 +28,7 @@ pub const MARKERS: &[&str] = &[
 const FORK_COPY_MAX_GAP_MS: i64 = 1000;
 
 /// `CodexTokenUsage`: one snapshot's counters, checked to add up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Usage {
     input: u64,
     cached_input: u64,
@@ -118,21 +119,21 @@ fn read_usage(value: &Value) -> Option<Usage> {
 
 /// What a request is billed as is fixed when it is read, not when a later snapshot reconciles
 /// it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Attribution {
     timestamp_ms: i64,
     model: String,
     speed: Speed,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Unreported {
     attribution: Attribution,
     usage: Usage,
 }
 
 /// `CodexScanState`: what a rollout's earlier lines leave for the later ones.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     model: String,
     speed: Speed,

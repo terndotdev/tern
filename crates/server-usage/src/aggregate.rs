@@ -1,6 +1,7 @@
 //! Summing records into day (or hour), provider, model and source buckets
 //! (`usageAggregation.ts`). Duplicate records are combined before pricing.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
@@ -188,8 +189,7 @@ impl Bucket {
 struct Held {
     record: Record,
     mapped: bool,
-    /// `None` when the first copy fell outside the window: later copies are not counted either.
-    bucket: Option<usize>,
+    bucket: usize,
 }
 
 /// `UsageAggregator`: deduplicates across the whole scan, since Claude copies records into
@@ -200,7 +200,9 @@ pub struct Aggregator<'a> {
     pricing: Pricing<'a>,
     keys: HashMap<Key, usize>,
     buckets: Vec<(Key, Bucket)>,
-    held: HashMap<String, Held>,
+    /// Keyed records by key; `None` when the first copy fell outside the window, so later
+    /// copies are not counted either.
+    held: HashMap<String, Option<Held>>,
 }
 
 impl<'a> Aggregator<'a> {
@@ -225,25 +227,32 @@ impl<'a> Aggregator<'a> {
     }
 
     /// Adds a record read from `source`, and says whether it counted: a record the filter
-    /// leaves out, a later copy of a keyed record, or one outside the window does not.
-    pub fn add(&mut self, mut record: Record, source: &str) -> bool {
+    /// leaves out, a later copy of a keyed record, or one outside the window does not. A
+    /// borrowed record is copied only when it counts.
+    pub fn add(&mut self, record: Cow<'_, Record>, source: &str) -> bool {
         if !keeps(self.filter.as_ref(), &record) {
             return false;
         }
         if let Some(key) = &record.dedupe_key
             && let Some(held) = self.held.get_mut(key)
         {
-            if held.bucket.is_some() {
+            if let Some(held) = held {
                 merge_copies(&mut held.record, &record);
             }
             return false;
         }
+        let Some(slot) = self.slot(record.timestamp_ms) else {
+            // The first copy claims its key even outside the window.
+            if let Some(key) = &record.dedupe_key {
+                self.held.insert(key.clone(), None);
+            }
+            return false;
+        };
+        let mut record = record.into_owned();
         let mapped = self.pricing.map_model(&mut record);
-        let bucket = self.place(&record, source);
-        if let Some(index) = bucket
-            && !record.session_id.is_empty()
-        {
-            self.buckets[index]
+        let bucket = self.place(slot, &record, source);
+        if !record.session_id.is_empty() {
+            self.buckets[bucket]
                 .1
                 .sessions
                 .insert(record.session_id.clone());
@@ -253,39 +262,49 @@ impl<'a> Aggregator<'a> {
             Some(key) => {
                 self.held.insert(
                     key,
-                    Held {
+                    Some(Held {
                         record,
                         mapped,
                         bucket,
-                    },
+                    }),
                 );
             }
             None => {
-                if let Some(index) = bucket {
-                    self.buckets[index]
-                        .1
-                        .accumulate(&record, self.pricing.price(&record, mapped));
-                }
+                self.buckets[bucket]
+                    .1
+                    .accumulate(&record, self.pricing.price(&record, mapped));
             }
         }
-        bucket.is_some()
+        true
     }
 
-    fn place(&mut self, record: &Record, source: &str) -> Option<usize> {
+    /// The day, and for an hourly summary the hour, an instant counts in; `None` outside the
+    /// window, as [`Window::contains`] decides.
+    fn slot(&mut self, timestamp_ms: i64) -> Option<(String, Option<String>)> {
         let hour_start = match self.window.hourly {
             Some((since, until)) => {
-                if record.timestamp_ms < since || record.timestamp_ms >= until {
+                if timestamp_ms < since || timestamp_ms >= until {
                     return None;
                 }
-                let index = (record.timestamp_ms - since).div_euclid(HOUR_MS);
+                let index = (timestamp_ms - since).div_euclid(HOUR_MS);
                 Some(iso_instant(since + index * HOUR_MS))
             }
             None => None,
         };
-        let day = self.window.days.day(record.timestamp_ms);
+        let day = self.window.days.day(timestamp_ms);
         if hour_start.is_none() && (day < self.window.since_day || day > self.window.until_day) {
             return None;
         }
+        Some((day, hour_start))
+    }
+
+    /// The bucket a record in `slot` goes to, made the first time.
+    fn place(
+        &mut self,
+        (day, hour_start): (String, Option<String>),
+        record: &Record,
+        source: &str,
+    ) -> usize {
         let key = Key {
             day,
             hour_start,
@@ -294,22 +313,20 @@ impl<'a> Aggregator<'a> {
             source: source.to_owned(),
         };
         if let Some(index) = self.keys.get(&key) {
-            return Some(*index);
+            return *index;
         }
         let index = self.buckets.len();
         self.keys.insert(key.clone(), index);
         self.buckets.push((key, Bucket::default()));
-        Some(index)
+        index
     }
 
     /// The buckets, ordered by day, hour, provider and model.
     pub fn finish(mut self) -> Vec<UsageBucket> {
-        for held in std::mem::take(&mut self.held).into_values() {
-            if let Some(index) = held.bucket {
-                self.buckets[index]
-                    .1
-                    .accumulate(&held.record, self.pricing.price(&held.record, held.mapped));
-            }
+        for held in std::mem::take(&mut self.held).into_values().flatten() {
+            self.buckets[held.bucket]
+                .1
+                .accumulate(&held.record, self.pricing.price(&held.record, held.mapped));
         }
         let mut buckets: Vec<UsageBucket> = self
             .buckets
