@@ -214,14 +214,23 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let answer = probe(Timestamp::now());
             socket.send(envelope::success_exit(id, &answer)).await;
         }
-        "server.updateSettings" => {
-            let input: Value = payload
-                .and_then(|payload| serde_json::from_str(payload.get()).ok())
-                .unwrap_or(Value::Null);
+        tern_protocol::server::GET_SETTINGS => {
+            start(socket, id, None, |socket, id, _| async move {
+                let settings = socket.own.settings.clone();
+                match tokio::task::spawn_blocking(move || settings.for_client(&settings.current()))
+                    .await
+                {
+                    Ok(settings) => socket.finish(&id, Ok(settings)).await,
+                    Err(error) => socket.finish_defect(&id, &error.to_string()).await,
+                }
+            })
+            .await;
+        }
+        tern_protocol::server::UPDATE_SETTINGS => {
             start(socket, id, None, |socket, id, _| async move {
                 let settings = &socket.own.settings;
                 let outcome = settings
-                    .update(&input)
+                    .update_rpc(payload.as_deref().map_or("null", RawValue::get))
                     .await
                     .map(|updated| settings.for_client(&updated));
                 socket.finish(&id, outcome).await;

@@ -29,27 +29,58 @@ fn close(actual: f64, expected: f64) {
 }
 
 #[test]
+fn a_custom_rate_uses_one_cache_write_price_and_a_case_sensitive_model_id() {
+    let catalog = RateTable::default();
+    let settings: UsageModelPrices = serde_json::from_value(json!({
+        "usagePriceOverrides": {"Preview": {
+            "inputCostPerMillionTokens": 1000, "outputCostPerMillionTokens": 2000,
+            "cacheWriteCostPerMillionTokens": 3000
+        }}
+    }))
+    .unwrap();
+    let pricing = Pricing::new(&catalog, &settings);
+    let mut request = record("Preview");
+    request.speed = Speed::Ultrafast;
+    let priced = pricing.price(&request, false);
+    let split = priced.categories.unwrap();
+    close(split.cache_read, 0.020);
+    close(split.cache_write, 0.090);
+    close(priced.cost_usd.unwrap(), 0.200);
+    close(priced.cache_savings_usd, 0.0);
+    close(priced.speed_premium_usd, 0.0);
+    assert_eq!(pricing.price(&record("preview"), false).cost_usd, None);
+}
+
+#[test]
 fn built_in_catalog_prices_supported_models_and_keeps_other_usage_unpriced() {
     let snapshot = Snapshot::BuiltIn;
     let rates = snapshot.rates().unwrap();
+    let settings = UsageModelPrices::default();
+    let pricing = Pricing::new(rates, &settings);
     let mut claude = record("claude-opus-5-5");
     claude.speed = Speed::Fast;
-    close(rates.price(&claude).cost_usd.unwrap(), 0.002048);
+    close(pricing.price(&claude, false).cost_usd.unwrap(), 0.002048);
 
     let mut codex = Record {
         provider: PROVIDER_CODEX,
         ..record("gpt-5.5")
     };
-    close(rates.price(&codex).cost_usd.unwrap(), 0.001410);
+    close(pricing.price(&codex, false).cost_usd.unwrap(), 0.001410);
     codex.reported_cost_usd = Some(0.0);
-    assert_eq!(rates.price(&codex).cost_usd, Some(0.0));
+    assert_eq!(pricing.price(&codex, false).cost_usd, Some(0.0));
 
     let antigravity = Record {
         provider: PROVIDER_ANTIGRAVITY,
         ..record("gemini-3-flash-agent")
     };
-    close(rates.price(&antigravity).cost_usd.unwrap(), 0.000423);
-    assert_eq!(rates.price(&record("unlisted-model")).cost_usd, None);
+    close(
+        pricing.price(&antigravity, false).cost_usd.unwrap(),
+        0.000423,
+    );
+    assert_eq!(
+        pricing.price(&record("unlisted-model"), false).cost_usd,
+        None
+    );
 }
 
 #[test]
@@ -62,9 +93,11 @@ fn prices_categories_speed_and_cache_savings_without_charging_reasoning_twice() 
             "provider_specific_entry": { "fast": 2 }
         }
     }));
+    let settings = UsageModelPrices::default();
+    let pricing = Pricing::new(&rates, &settings);
     let mut request = record(" CLAUDE-EXAMPLE[1m] ");
     request.speed = Speed::Fast;
-    let fast = rates.price(&request);
+    let fast = pricing.price(&request, false);
     let split = fast.categories.unwrap();
     close(split.input, 0.020);
     close(split.cache_read, 0.004);
@@ -75,7 +108,7 @@ fn prices_categories_speed_and_cache_savings_without_charging_reasoning_twice() 
     close(fast.cache_savings_usd, 0.036);
 
     request.reported_cost_usd = Some(0.137);
-    let reported = rates.price(&request);
+    let reported = pricing.price(&request, false);
     assert!(reported.reported);
     close(reported.cost_usd.unwrap(), 0.137);
     close(reported.categories.unwrap().output, 0.080);
@@ -83,7 +116,7 @@ fn prices_categories_speed_and_cache_savings_without_charging_reasoning_twice() 
     close(reported.cache_savings_usd, 0.036);
 
     request.reported_cost_usd = Some(-0.137);
-    let credit = rates.price(&request);
+    let credit = pricing.price(&request, false);
     assert!(credit.reported);
     close(credit.cost_usd.unwrap(), -0.137);
     close(credit.categories.unwrap().output, -0.080);
@@ -98,13 +131,21 @@ fn long_context_tier_has_a_strict_threshold_and_uses_the_base_speed_rate_if_miss
             "input_cost_per_token_ultrafast": 0.005, "output_cost_per_token_ultrafast": 0.006
         }
     }));
+    let settings = UsageModelPrices::default();
+    let pricing = Pricing::new(&rates, &settings);
     let mut request = record("example");
     request.totals.uncached_input_tokens = 950;
-    close(rates.price(&request).categories.unwrap().input, 0.950);
+    close(
+        pricing.price(&request, false).categories.unwrap().input,
+        0.950,
+    );
     request.totals.uncached_input_tokens += 1;
-    close(rates.price(&request).categories.unwrap().input, 2.853);
+    close(
+        pricing.price(&request, false).categories.unwrap().input,
+        2.853,
+    );
     request.speed = Speed::Ultrafast;
-    let ultrafast = rates.price(&request);
+    let ultrafast = pricing.price(&request, false);
     close(ultrafast.categories.unwrap().input, 4.755);
     close(ultrafast.speed_premium_usd, 2.162);
 }
@@ -121,25 +162,30 @@ fn keeps_exact_and_first_party_prices_and_leaves_conflicting_bare_names_unpriced
         "missing-output": { "input_cost_per_token": 0 },
         "gemini/gemini-3-flash-preview": { "input_cost_per_token": 0.001, "output_cost_per_token": 0 }
     }));
+    let settings = UsageModelPrices::default();
+    let pricing = Pricing::new(&rates, &settings);
     close(
-        rates.price(&record("claude-example")).cost_usd.unwrap(),
+        pricing
+            .price(&record("claude-example"), false)
+            .cost_usd
+            .unwrap(),
         0.14,
     );
     close(
-        rates
-            .price(&record("bedrock/claude-example"))
+        pricing
+            .price(&record("bedrock/claude-example"), false)
             .cost_usd
             .unwrap(),
         0.34,
     );
     for name in ["ambiguous", "sonnet", "missing-output", "unknown"] {
         let mut request = record(name);
-        assert_eq!(rates.price(&request).cost_usd, None, "{name}");
+        assert_eq!(pricing.price(&request, false).cost_usd, None, "{name}");
         request.reported_cost_usd = Some(0.0);
-        assert_eq!(rates.price(&request).cost_usd, Some(0.0), "{name}");
-        assert_eq!(rates.price(&request).categories, None, "{name}");
+        assert_eq!(pricing.price(&request, false).cost_usd, Some(0.0), "{name}");
+        assert_eq!(pricing.price(&request, false).categories, None, "{name}");
     }
-    let free = rates.price(&record("free"));
+    let free = pricing.price(&record("free"), false);
     assert_eq!(free.cost_usd, Some(0.0));
     assert_eq!(free.categories, Some(UsageCategoryCost::default()));
 
@@ -147,5 +193,5 @@ fn keeps_exact_and_first_party_prices_and_leaves_conflicting_bare_names_unpriced
         provider: PROVIDER_ANTIGRAVITY,
         ..record("gemini-3-flash")
     };
-    close(rates.price(&antigravity).cost_usd.unwrap(), 0.060);
+    close(pricing.price(&antigravity, false).cost_usd.unwrap(), 0.060);
 }

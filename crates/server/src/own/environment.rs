@@ -174,6 +174,8 @@ impl Environment {
                 "sideChats": true,
                 "newThreadDefaults": true,
                 "projectThreadDefaults": true,
+                "usagePriceOverrides": true,
+                "usageModelAliases": true,
                 "inlineMessageContext": true,
                 "threadSettlement": true,
                 "threadSnooze": true,

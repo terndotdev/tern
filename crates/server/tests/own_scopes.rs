@@ -8,6 +8,8 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tern_protocol::server::{GET_SETTINGS, ServerSettings, UPDATE_SETTINGS};
+use tern_protocol::usage::GET_SUMMARY;
 use tern_server::own::access::{Client, Issue, SESSION_TTL_MS};
 use tern_server::own::{self, Own};
 use tokio::net::{TcpListener, TcpStream};
@@ -61,11 +63,14 @@ async fn open(own: &Arc<Own>, port: u16, scopes: &[String]) -> Socket {
 
 /// Sends one request and returns its exit, acknowledging chunks on the way.
 async fn call(socket: &mut Socket, id: u64, tag: &str, payload: &Value) -> Value {
-    let request = json!({ "_tag": "Request", "id": id.to_string(), "tag": tag, "payload": payload, "headers": [] });
-    socket
-        .send(Message::text(request.to_string()))
-        .await
-        .unwrap();
+    call_raw(socket, id, tag, &payload.to_string()).await
+}
+
+async fn call_raw(socket: &mut Socket, id: u64, tag: &str, payload: &str) -> Value {
+    let tag = json!(tag);
+    let request =
+        format!(r#"{{"_tag":"Request","id":"{id}","tag":{tag},"payload":{payload},"headers":[]}}"#);
+    socket.send(Message::text(request)).await.unwrap();
     let key = id.to_string();
     loop {
         let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
@@ -83,6 +88,74 @@ async fn call(socket: &mut Socket, id: u64, tag: &str, payload: &Value) -> Value
             }
         }
     }
+}
+
+#[tokio::test]
+async fn custom_prices_require_the_settings_scopes() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = Own::open(dir.path(), dir.path()).unwrap();
+    own.settings
+        .update(&json!({ "patch": { "mcpServers": { "fixture": {
+            "transport": { "type": "http", "url": "https://mcp.example.invalid/", "headers": [
+                { "name": "Authorization", "value": "fake-bearer", "sensitive": true }
+            ]}
+        }}}}))
+        .await
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(own::serve(listener, own.clone()));
+    let mut reader = open(&own, port, &["orchestration:read".into()]).await;
+    let mut writer = open(&own, port, &["settings:write".into()]).await;
+    let patch = json!({ "patch": {
+        "usagePriceOverrides": { "example": {
+            "inputCostPerMillionTokens": 1, "outputCostPerMillionTokens": 2
+        }},
+        "usageModelAliases": {"preview": "example"},
+    }});
+
+    async fn denied(socket: &mut Socket, method: &str, input: &Value, permission: &str) {
+        let failure = call(socket, 1, method, input).await;
+        assert_eq!(failure["_tag"], "Failure", "{failure}");
+        assert_eq!(
+            failure["cause"][0]["error"]["requiredPermission"], permission,
+            "{failure}"
+        );
+    }
+    denied(&mut reader, UPDATE_SETTINGS, &patch, "settings:write").await;
+    denied(&mut writer, GET_SETTINGS, &json!({}), "orchestration:read").await;
+    denied(&mut reader, GET_SUMMARY, &json!({}), "diagnostics:read").await;
+
+    let old = call(&mut reader, 2, GET_SETTINGS, &json!({})).await;
+    assert_eq!(old["value"]["usagePriceOverrides"], json!({}));
+    let updated = call(&mut writer, 2, UPDATE_SETTINGS, &patch).await;
+    assert_eq!(updated["_tag"], "Success", "{updated}");
+    let duplicate = call_raw(
+        &mut writer,
+        3,
+        UPDATE_SETTINGS,
+        r#"{"patch":{"usageModelAliases":{"preview":"wrong","preview":null}}}"#,
+    )
+    .await;
+    assert_eq!(duplicate["_tag"], "Failure", "{duplicate}");
+    assert_eq!(
+        duplicate["cause"][0]["error"]["_tag"], "ServerSettingsError",
+        "{duplicate}"
+    );
+
+    let read = call(&mut reader, 3, GET_SETTINGS, &json!({})).await;
+    assert_eq!(read["value"], updated["value"]);
+    assert!(!read.to_string().contains("fake-bearer"));
+    assert_eq!(
+        read["value"]["mcpServers"]["fixture"]["transport"]["headers"][0]["valueRedacted"],
+        true
+    );
+    let parsed: ServerSettings = serde_json::from_value(read["value"].clone()).unwrap();
+    assert_eq!(parsed.usage_prices.usage_price_overrides.len(), 1);
+    assert_eq!(
+        parsed.usage_prices.usage_model_aliases["preview"],
+        "example"
+    );
 }
 
 #[tokio::test]

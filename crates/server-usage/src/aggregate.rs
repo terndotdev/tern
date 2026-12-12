@@ -10,7 +10,7 @@ use tern_protocol::usage::{
     UsageModelFilter, UsageModelSelector, UsageTokenTotals,
 };
 
-use crate::pricing::RateTable;
+use crate::pricing::{Priced, Pricing};
 use crate::record::{Record, Speed, merge_copies};
 
 const QUARTER_HOUR_MS: i64 = 15 * 60 * 1000;
@@ -143,10 +143,9 @@ struct Bucket {
 }
 
 impl Bucket {
-    fn accumulate(&mut self, record: &Record, rates: &RateTable) {
+    fn accumulate(&mut self, record: &Record, priced: Priced) {
         self.totals.add(&record.totals);
         self.records += 1;
-        let priced = rates.price(record);
         let Some(cost) = priced.cost_usd else {
             self.unpriced_records += 1;
             self.unpriced_tokens += record.totals.total();
@@ -188,6 +187,7 @@ impl Bucket {
 /// A keyed record held until every copy of it is read.
 struct Held {
     record: Record,
+    mapped: bool,
     /// `None` when the first copy fell outside the window: later copies are not counted either.
     bucket: Option<usize>,
 }
@@ -197,7 +197,7 @@ struct Held {
 pub struct Aggregator<'a> {
     window: Window,
     filter: Option<UsageModelFilter>,
-    rates: &'a RateTable,
+    pricing: Pricing<'a>,
     keys: HashMap<Key, usize>,
     buckets: Vec<(Key, Bucket)>,
     held: HashMap<String, Held>,
@@ -207,12 +207,12 @@ impl<'a> Aggregator<'a> {
     pub(crate) fn new(
         window: Window,
         filter: Option<UsageModelFilter>,
-        rates: &'a RateTable,
+        pricing: Pricing<'a>,
     ) -> Self {
         Self {
             window,
             filter,
-            rates,
+            pricing,
             keys: HashMap::new(),
             buckets: Vec::new(),
             held: HashMap::new(),
@@ -226,7 +226,7 @@ impl<'a> Aggregator<'a> {
 
     /// Adds a record read from `source`, and says whether it counted: a record the filter
     /// leaves out, a later copy of a keyed record, or one outside the window does not.
-    pub fn add(&mut self, record: Record, source: &str) -> bool {
+    pub fn add(&mut self, mut record: Record, source: &str) -> bool {
         if !keeps(self.filter.as_ref(), &record) {
             return false;
         }
@@ -238,6 +238,7 @@ impl<'a> Aggregator<'a> {
             }
             return false;
         }
+        let mapped = self.pricing.map_model(&mut record);
         let bucket = self.place(&record, source);
         if let Some(index) = bucket
             && !record.session_id.is_empty()
@@ -250,11 +251,20 @@ impl<'a> Aggregator<'a> {
         match record.dedupe_key.clone() {
             // Keyed usage is counted in `finish`, once all its copies are merged.
             Some(key) => {
-                self.held.insert(key, Held { record, bucket });
+                self.held.insert(
+                    key,
+                    Held {
+                        record,
+                        mapped,
+                        bucket,
+                    },
+                );
             }
             None => {
                 if let Some(index) = bucket {
-                    self.buckets[index].1.accumulate(&record, self.rates);
+                    self.buckets[index]
+                        .1
+                        .accumulate(&record, self.pricing.price(&record, mapped));
                 }
             }
         }
@@ -296,7 +306,9 @@ impl<'a> Aggregator<'a> {
     pub fn finish(mut self) -> Vec<UsageBucket> {
         for held in std::mem::take(&mut self.held).into_values() {
             if let Some(index) = held.bucket {
-                self.buckets[index].1.accumulate(&held.record, self.rates);
+                self.buckets[index]
+                    .1
+                    .accumulate(&held.record, self.pricing.price(&held.record, held.mapped));
             }
         }
         let mut buckets: Vec<UsageBucket> = self
