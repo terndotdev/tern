@@ -439,7 +439,7 @@ impl Threads {
             Ok(Err(error)) => {
                 tracing::warn!(thread_id, command_id, %error, "auto-arm limit recovery failed");
             }
-            Err(_) => {}
+            Ok(Ok(Some(Outcome::InterruptUnchanged { .. }))) | Err(_) => {}
         }
     }
 }

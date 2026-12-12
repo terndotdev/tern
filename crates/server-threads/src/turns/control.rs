@@ -286,6 +286,33 @@ impl Turns {
         {
             return Err(invalid());
         }
+        let run_scoped = request["expectedRunId"].is_string();
+        if let Some(run_id) = request["expectedRunId"].as_str() {
+            let db = self.db.clone();
+            let (thread, run, attempt) = (
+                thread_id.to_owned(),
+                run_id.to_owned(),
+                turn["runAttemptId"].as_str().unwrap_or_default().to_owned(),
+            );
+            let active = tokio::task::spawn_blocking(move || {
+                db.read(|transaction| {
+                    transaction.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs \
+                         WHERE thread_id = ?1 AND run_id = ?2 \
+                           AND json_extract(payload_json, '$.activeAttemptId') = ?3 \
+                           AND status IN ('starting', 'running', 'waiting'))",
+                        [&thread, &run, &attempt],
+                        |row| row.get::<_, bool>(0),
+                    )
+                })
+            })
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error: rusqlite::Error| error.to_string())?;
+            if !active {
+                return Ok(());
+            }
+        }
         let Some(session) = self.live_session(&session_id).await else {
             tracing::warn!(
                 session = session_id,
@@ -294,24 +321,17 @@ impl Turns {
             return Ok(());
         };
         // Settled turns still reach the adapter, which alone knows whether background work is left.
-        let interrupted = session
-            .runtime
-            .run(
-                Operation::InterruptTurn,
-                if restart_runtime {
-                    json!({
-                        "providerThread": provider_thread,
-                        "providerTurnId": provider_turn_id,
-                        "requestRuntimeRestart": true,
-                    })
-                } else {
-                    json!({
-                        "providerThread": provider_thread,
-                        "providerTurnId": provider_turn_id,
-                    })
-                },
-            )
-            .await;
+        let mut input = json!({
+            "providerThread": provider_thread,
+            "providerTurnId": provider_turn_id,
+        });
+        if restart_runtime {
+            input["requestRuntimeRestart"] = json!(true);
+        }
+        if run_scoped {
+            input["requireActiveTurn"] = json!(true);
+        }
+        let interrupted = session.runtime.run(Operation::InterruptTurn, input).await;
         if let Err(error) = interrupted {
             let error = error.to_string();
             if already_stopped(&error) {

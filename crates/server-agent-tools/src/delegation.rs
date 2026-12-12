@@ -32,7 +32,7 @@ const DEFAULT_WAIT_MS: u64 = 30_000;
 const MAX_WAIT_MS: u64 = 45_000;
 
 /// `stableCommandId`: a command the tools send, the same for the same request.
-fn stable_command_id(namespace: &str, operation: &str, key: &str) -> String {
+pub(super) fn stable_command_id(namespace: &str, operation: &str, key: &str) -> String {
     format!(
         "command:mcp:{}:{}:{}",
         encode_uri_component(namespace),
@@ -49,7 +49,7 @@ fn ends_wait(result: &Value) -> bool {
 }
 
 /// An `OrchestratorMcpFailure` with its code.
-fn failure(code: &str, message: impl Into<String>) -> String {
+pub(super) fn failure(code: &str, message: impl Into<String>) -> String {
     json!({"_tag": "OrchestratorMcpFailure", "code": code, "message": message.into()}).to_string()
 }
 

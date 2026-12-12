@@ -32,6 +32,11 @@ impl Threads {
                 command.kind_name(),
                 &what,
             )),
+            Ok(Outcome::InterruptUnchanged { .. }) => Err(dispatch_error(
+                &command.command_id,
+                command.kind_name(),
+                &Cause::dispatch(command, None).to_json(),
+            )),
             Err(error) => {
                 let cause = Cause::dispatch(command, Some(error));
                 Err(dispatch_error(

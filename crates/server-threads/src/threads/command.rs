@@ -99,6 +99,11 @@ pub enum Kind {
         /// carries: the marker of the run it stopped commits with it (`cancelDelegatedTask`).
         cancels: Option<(String, String)>,
     },
+    /// The MCP interrupt. The public command decoder does not accept `run.interrupt`.
+    InterruptRun {
+        run_id: Option<String>,
+        reason: String,
+    },
     /// `subagent.stop` on one provider-native task.
     SubagentStop {
         run_id: String,
@@ -187,6 +192,7 @@ impl Command {
             Kind::ModelSelectionSet { .. } => "thread.model-selection.set",
             Kind::RuntimeRequestRespond { .. } => "runtime-request.respond",
             Kind::Stop { .. } => "thread.stop",
+            Kind::InterruptRun { .. } => "run.interrupt",
             Kind::SubagentStop { .. } => "subagent.stop",
             Kind::QueueResume { run_id: None } => "queue.resume",
             Kind::QueueResume { run_id: Some(_) } => "queued-run.start",

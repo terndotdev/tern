@@ -2,6 +2,8 @@
 //! recorded from upstream (`recorded_tool_catalog`).
 
 mod common;
+#[path = "own_agent_tools/interrupt.rs"]
+mod interrupt;
 
 use std::time::Duration;
 

@@ -170,9 +170,18 @@ pub use tern_server_wire::Answer;
 enum Outcome {
     /// The answer: the receipt's sequence.
     Accepted(i64),
+    /// An interrupt that found a terminal run or no active run and wrote nothing.
+    InterruptUnchanged {
+        run_id: Option<String>,
+        status: String,
+    },
     Failed(Cause),
     /// Own mode does not apply this yet; nothing was written.
     NotApplied(String),
+}
+
+fn interrupt_result(thread_id: &str, run_id: Option<&str>, status: &str) -> Value {
+    json!({"threadId": thread_id, "runId": run_id, "status": status})
 }
 
 const USER_FACING_SKIPPED: &[&str] = &[
@@ -798,6 +807,87 @@ impl Threads {
         self.dispatch_command(command, Some(limit)).await
     }
 
+    /// An MCP interruption, either of one run or with the desktop's Stop semantics.
+    pub async fn interrupt_thread(
+        self: &Arc<Self>,
+        thread_id: &str,
+        command_id: String,
+        run_id: Option<String>,
+        reason: String,
+        stop: bool,
+        limit: intake::Limit,
+    ) -> Answer {
+        let kind = if stop {
+            Kind::Stop {
+                reason: Some(reason.clone()),
+                stop_delegated: false,
+                cancels: None,
+            }
+        } else {
+            Kind::InterruptRun { run_id, reason }
+        };
+        let command = Command {
+            command_id,
+            thread_id: thread_id.to_owned(),
+            kind,
+        };
+        let result = self
+            .dispatch_command(command.clone(), Some(limit.clone()))
+            .await;
+        if !matches!(&result, Answer::Exit(Ok(value)) if value.get("sequence").is_some()) {
+            return result;
+        }
+        if stop
+            && let Kind::Stop { reason, .. } = &command.kind
+            && let Err(error) = self
+                .stop_delegated_tasks(
+                    thread_id,
+                    &command.command_id,
+                    reason.as_deref(),
+                    Some(&limit),
+                )
+                .await
+        {
+            tracing::warn!(%error, thread_id, "an agent could not stop the thread's delegates");
+            return Answer::Defect("Unable to stop the thread's delegates.".into());
+        }
+        // A receipt can be replayed after another run starts. Report the run named by
+        // the command's own events, even if the effect has already settled it.
+        let db = self.db.clone();
+        let recorded = tokio::task::spawn_blocking(move || {
+            db.read(|transaction| {
+                transaction
+                    .prepare_cached(
+                        "SELECT json_extract(metadata_json, '$.runId') \
+                         FROM orchestration_events WHERE command_id = ?1 AND stream_id = ?2 \
+                           AND ((event_type = 'run.updated' AND \
+                                 (json_extract(payload_json, '$.status') = 'interrupted' OR \
+                                  (NOT ?3 AND json_extract(payload_json, '$.status') = 'cancelled'))) \
+                             OR (event_type = 'turn-item.updated' AND \
+                                 json_extract(payload_json, '$.type') = 'run_interrupt_request' \
+                                 AND (NOT ?3 OR json_extract(payload_json, '$.providerTurnId') IS NOT NULL))) \
+                         ORDER BY sequence LIMIT 1",
+                    )?
+                    .query_row(params![command.command_id, command.thread_id, stop], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .optional()
+            })
+        })
+        .await;
+        match recorded {
+            Ok(Ok(Some(run_id))) => Answer::Exit(Ok(interrupt_result(
+                thread_id,
+                Some(&run_id),
+                "interrupt_requested",
+            ))),
+            Ok(Ok(None)) if stop => {
+                Answer::Exit(Ok(interrupt_result(thread_id, None, "no_active_run")))
+            }
+            _ => Answer::Defect("Unable to read the thread's interruption result.".into()),
+        }
+    }
+
     /// A decoded command, dispatched as `dispatch_with` dispatches one.
     pub(crate) async fn dispatch_command(
         self: &Arc<Self>,
@@ -982,7 +1072,7 @@ impl Threads {
             .await;
         }
         // Stop reaches only a session that is live.
-        let live = if matches!(command.kind, Kind::Stop { .. }) {
+        let live = if matches!(command.kind, Kind::Stop { .. } | Kind::InterruptRun { .. }) {
             self.turns.live_sessions().await
         } else {
             HashSet::new()
@@ -1017,7 +1107,9 @@ impl Threads {
                         queued_run_id: run_id.clone(),
                         ..Default::default()
                     }),
-                    Kind::Stop { .. } | Kind::QueuedRunCancel { .. } => Some(Default::default()),
+                    Kind::Stop { .. }
+                    | Kind::InterruptRun { .. }
+                    | Kind::QueuedRunCancel { .. } => Some(Default::default()),
                     _ => None,
                 };
                 if let Some(options) = started {
@@ -1037,6 +1129,11 @@ impl Threads {
                 }
                 Ok(json!({ "sequence": sequence }))
             }
+            Ok(Outcome::InterruptUnchanged { run_id, status }) => Ok(interrupt_result(
+                &command.thread_id,
+                run_id.as_deref(),
+                &status,
+            )),
             Ok(Outcome::Failed(cause)) => Err(dispatch_error(id, kind, &cause.to_json())),
             Ok(Outcome::NotApplied(what)) => Err(not_applied_error(id, kind, &what)),
             Err(error) => {
@@ -1193,6 +1290,26 @@ impl Threads {
                         (decided, _) => decided,
                     }
                 }
+                Kind::InterruptRun { run_id, reason } => match control::interrupt_run(
+                    transaction,
+                    command,
+                    run_id.as_deref(),
+                    reason,
+                    live,
+                    now,
+                )? {
+                    control::Interrupt::Decided(Err(Refusal::Failed { name, message })) => {
+                        return Ok(Outcome::Failed(Cause {
+                            name,
+                            message,
+                            cause: None,
+                        }));
+                    }
+                    control::Interrupt::Decided(decided) => decided,
+                    control::Interrupt::Unchanged { run_id, status } => {
+                        return Ok(Outcome::InterruptUnchanged { run_id, status });
+                    }
+                },
                 // Its owning provider confirmed the outcome before recording the receipt.
                 Kind::SubagentStop { .. } => Ok(Plan::default()),
                 Kind::QueueResume { run_id } => {
@@ -1417,7 +1534,7 @@ impl Threads {
             &|job| self.generate_title(job),
             &|command_id, reason| {
                 tokio::runtime::Handle::current()
-                    .block_on(self.stop_delegated_tasks(thread_id, command_id, reason))
+                    .block_on(self.stop_delegated_tasks(thread_id, command_id, reason, None))
             },
         )
     }

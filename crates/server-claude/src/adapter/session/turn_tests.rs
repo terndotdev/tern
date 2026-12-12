@@ -280,6 +280,38 @@ async fn a_query_that_exits_fails_its_turn_but_a_stop_interrupts_it() {
 }
 
 #[tokio::test]
+async fn an_interrupt_for_an_older_turn_serializes_with_start_and_leaves_the_current_query_open() {
+    let mut harness = harness();
+    harness
+        .session
+        .start_turn(turn_input("new", "Current request"))
+        .await
+        .unwrap();
+    prompt(&harness, 0).await;
+
+    let starting = harness.session.transition.lock().await;
+    let request = harness.session.interrupt_turn(json!({
+        "providerThread": { "id": "provider-thread-1" },
+        "providerTurnId": tern_server_provider::ids::provider_turn("claudeAgent", "turn:old"),
+        "requestRuntimeRestart": true,
+        "requireActiveTurn": true,
+    }));
+    tokio::pin!(request);
+    tokio::select! {
+        biased;
+        result = &mut request => panic!("interrupt bypassed the start permit: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    drop(starting);
+    request.await.unwrap();
+    let query = harness.sdk.query(0);
+    assert!(!query.sent().contains(&Sent::Control(Control::Interrupt)));
+    query.emit(success("Still running"));
+    let terminal = until_terminal(&mut harness.events).await;
+    assert_eq!(terminal.last().unwrap()["status"], "completed");
+}
+
+#[tokio::test]
 async fn a_usage_limit_fails_the_turn_until_its_reset() {
     let mut harness = harness();
     harness

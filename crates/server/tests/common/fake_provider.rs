@@ -193,10 +193,15 @@ impl SessionRuntime for FakeSession {
                     Ok(Value::Null)
                 }
                 Operation::InterruptTurn if paused => {
-                    let terminal = pending_terminal.lock().unwrap().take();
-                    let terminal = terminal
-                        .filter(|terminal| terminal["providerTurnId"] == input["providerTurnId"])
-                        .ok_or(AdapterError::Closed)?;
+                    let terminal = {
+                        let mut pending = pending_terminal.lock().unwrap();
+                        if !pending.as_ref().is_some_and(|terminal| {
+                            terminal["providerTurnId"] == input["providerTurnId"]
+                        }) {
+                            return Err(AdapterError::Closed);
+                        }
+                        pending.take().ok_or(AdapterError::Closed)?
+                    };
                     events
                         .send(SessionEvent::Event {
                             session_id,

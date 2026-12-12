@@ -3927,6 +3927,80 @@
     }
   },
   {
+    "name": "t3_thread_interrupt",
+    "description": "Interrupt a top-level thread's running turn. No `runId`: newest running turn. No effect when idle. For a delegate, use `task_cancel`.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "environmentId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "stop": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "interrupt_requested",
+            "no_active_run",
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted",
+            "rolled_back"
+          ]
+        }
+      },
+      "required": [
+        "threadId",
+        "runId",
+        "status"
+      ],
+      "additionalProperties": true
+    },
+    "annotations": {
+      "title": "Interrupt a thread",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
     "name": "t3_thread_organize",
     "title": "Organize a thread",
     "description": "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread. `snooze` needs `snoozedUntil`. Settling this thread applies at turn end. A failed turn or queued message leaves it active.",
