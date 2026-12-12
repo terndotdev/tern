@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use tern_protocol::provider_setup::{AuthInteraction, AuthMethod, AuthState, InstallState};
 use tern_protocol::server::{AuthStatus, ProviderStatus, ServerProvider};
 use tern_protocol::usage_limits::RefreshProvidersInput;
+use tern_providers_interface::provider_status::{CLAUDE_SDK_MISSING, lacks_claude_sdk};
 
 /// A card of the section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -823,6 +824,9 @@ pub fn install(
         .setup
         .as_ref()
         .is_some_and(|setup| setup.can_install);
+    if service == Service::Claude {
+        return claude_sdk(can_install, install);
+    }
     let installed = provider.installed
         || (!custom && install.is_some_and(|install| install.installed_version.is_some()));
     let phase = install.map(|install| install.phase);
@@ -916,12 +920,106 @@ pub fn install(
     }
 }
 
+/// Claude's runtime row, which is the Claude Agent SDK the server installs
+/// rather than the `claude` it runs: the server says the SDK is there in
+/// `installed_version`, its own copy or one it found (`source: "local"`).
+/// The version is pinned by the server, so it offers no update.
+fn claude_sdk(can_install: bool, install: Option<&InstallState>) -> Install {
+    use tern_protocol::provider_setup::InstallPhase;
+    let Some(state) = install else {
+        return Install {
+            line: InstallLine::Checking,
+            actions: Vec::new(),
+            cannot_install: !can_install,
+            message: None,
+        };
+    };
+    let version = state
+        .installed_version
+        .as_deref()
+        .and_then(|version| version_label(Some(version)));
+    let local = state.source.as_deref() == Some("local");
+    let installed = state.installed_version.is_some();
+    let failed = matches!(state.phase, InstallPhase::Failed | InstallPhase::Cancelled);
+    let line = match state.phase {
+        InstallPhase::Downloading => InstallLine::Downloading(
+            state.downloaded_bytes as f64 / MEGABYTE,
+            state.total_bytes.map(|total| total as f64 / MEGABYTE),
+        ),
+        InstallPhase::Extracting => InstallLine::Extracting,
+        InstallPhase::Verifying => InstallLine::Verifying,
+        _ if installed && local => InstallLine::UsingLocal(version),
+        _ if installed => InstallLine::Managed(version),
+        _ => InstallLine::NotInstalled,
+    };
+    let active = state.phase.is_active();
+    let mut actions = Vec::new();
+    if active {
+        if state.operation_id.is_some() {
+            actions.push(InstallAction::Cancel);
+        }
+    } else if can_install && !installed {
+        actions.push(if failed {
+            InstallAction::RetryInstall
+        } else {
+            InstallAction::Install
+        });
+    }
+    if !active && installed && !local && state.can_remove {
+        actions.push(InstallAction::Remove);
+    }
+    Install {
+        line,
+        actions,
+        cannot_install: !installed && !can_install,
+        message: (!active)
+            .then(|| state.message.clone())
+            .flatten()
+            .filter(|message| !message.trim().is_empty()),
+    }
+}
+
+/// Whether a turn on a provider can go for want of the Claude Agent SDK.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnSdk {
+    /// It goes: the provider is not Claude, its server does not install the
+    /// SDK, has not said yet, or has it.
+    Ready,
+    /// It waits for the user to install the SDK.
+    Missing,
+    /// It waits for the install under way.
+    Installing,
+}
+
+/// Whether a turn on `provider` waits for the Claude Agent SDK, from the
+/// install state its server sent, or before that from the provider's own
+/// status. When neither says it is missing, it does not wait.
+pub fn turn_sdk(provider: &ServerProvider, install: Option<&InstallState>) -> TurnSdk {
+    let claude = provider.driver.as_deref() == Some(CLAUDE);
+    let can_install = provider
+        .setup
+        .as_ref()
+        .is_some_and(|setup| setup.can_install);
+    match install {
+        Some(state) if claude && can_install && state.installed_version.is_none() => {
+            if state.phase.is_active() {
+                TurnSdk::Installing
+            } else {
+                TurnSdk::Missing
+            }
+        }
+        None if claude && can_install && lacks_claude_sdk(provider) => TurnSdk::Missing,
+        _ => TurnSdk::Ready,
+    }
+}
+
 /// Whether the card shows a runtime row: Google always, Codex when the
 /// server runs its own copy.
 pub fn has_runtime(service: Service, codex_mode: CodexMode) -> bool {
     match service {
         Service::Google => true,
         Service::Codex => codex_mode == CodexMode::Managed,
+        // The Claude Agent SDK's row depends on the server: `shows_runtime`.
         Service::Claude => false,
     }
 }
@@ -938,7 +1036,11 @@ pub fn shows_runtime(
 ) -> bool {
     match service {
         Service::Codex => codex_mode == CodexMode::Managed,
-        Service::Claude => false,
+        // Its row is the Claude Agent SDK, which a server that installs it says.
+        Service::Claude => provider
+            .setup
+            .as_ref()
+            .is_some_and(|setup| setup.can_install),
         Service::Google => {
             google_mode == GoogleMode::Managed
                 || provider
@@ -1030,6 +1132,15 @@ pub fn probe(path: &Path) -> PathKind {
 /// language: those of Google's ACP runtime and sign-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KnownMessage {
+    /// The Claude Agent SDK is not installed (`SDK_MISSING_MESSAGE` in
+    /// `tern-server-claude`).
+    ClaudeSdkMissing,
+    /// The SDK's download did not reach the npm registry.
+    ClaudeSdkUnreachable,
+    /// The SDK's download did not match the checksum tern pins.
+    ClaudeSdkChecksum,
+    /// The disk had no room for the SDK.
+    ClaudeSdkDiskFull,
     /// The Antigravity ACP runtime is not installed, or cannot be found.
     AcpRuntimeMissing,
     /// The ACP agent could not finish signing in.
@@ -1046,7 +1157,18 @@ pub enum KnownMessage {
 /// Which [`KnownMessage`] the server's `message` is, if any.
 pub fn known_message(message: &str) -> Option<KnownMessage> {
     let message = message.trim();
-    if message.starts_with("Antigravity ACP runtime is not installed") {
+    if message.starts_with(CLAUDE_SDK_MISSING) {
+        Some(KnownMessage::ClaudeSdkMissing)
+    } else if message.starts_with("Could not download the Claude Agent SDK from the npm registry.")
+    {
+        Some(KnownMessage::ClaudeSdkUnreachable)
+    } else if message.starts_with("The Claude Agent SDK download did not match the checksum") {
+        Some(KnownMessage::ClaudeSdkChecksum)
+    } else if message
+        .starts_with("There is not enough free disk space to install the Claude Agent SDK.")
+    {
+        Some(KnownMessage::ClaudeSdkDiskFull)
+    } else if message.starts_with("Antigravity ACP runtime is not installed") {
         Some(KnownMessage::AcpRuntimeMissing)
     } else if message == "The ACP agent could not complete authentication." {
         Some(KnownMessage::AcpAuthFailed)
@@ -1947,6 +2069,119 @@ mod tests {
         assert_eq!(
             install(Service::Codex, &missing, Some(&none), false, true).actions,
             vec![InstallAction::Install]
+        );
+    }
+
+    #[test]
+    fn claudes_row_is_the_sdk_whatever_claude_code_says() {
+        // Claude Code is installed, which says nothing of the SDK.
+        let claude = provider(
+            "claudeAgent",
+            "claudeAgent",
+            json!({ "installed": true, "status": "error", "setup": server_setup() }),
+        );
+        assert!(shows_runtime(
+            Service::Claude,
+            CodexMode::Existing,
+            GoogleMode::Existing,
+            &claude
+        ));
+        let missing = installing(json!({ "version": "0.3.321" }));
+        let row = install(Service::Claude, &claude, Some(&missing), false, true);
+        assert_eq!(row.line, InstallLine::NotInstalled);
+        assert_eq!(row.actions, vec![InstallAction::Install]);
+        // A failed install offers itself again, with the server's words.
+        let failed = installing(json!({ "phase": "failed", "message": "No network." }));
+        let row = install(Service::Claude, &claude, Some(&failed), false, true);
+        assert_eq!(row.actions, vec![InstallAction::RetryInstall]);
+        assert_eq!(row.message.as_deref(), Some("No network."));
+        // The server's own copy can be removed, never updated: the server pins it.
+        let installed = installing(json!({
+            "phase": "succeeded", "version": "0.3.321", "installedVersion": "0.3.321", "canRemove": true,
+        }));
+        let row = install(Service::Claude, &claude, Some(&installed), false, true);
+        assert_eq!(row.line, InstallLine::Managed(Some("v0.3.321".into())));
+        assert_eq!(row.actions, vec![InstallAction::Remove]);
+        // One the server found beside its adapter is used as it is.
+        let local = installing(
+            json!({ "installedVersion": "0.3.321", "source": "local", "canRemove": true }),
+        );
+        let row = install(Service::Claude, &claude, Some(&local), false, true);
+        assert_eq!(row.line, InstallLine::UsingLocal(Some("v0.3.321".into())));
+        assert!(row.actions.is_empty());
+        // A server that does not install it shows no row.
+        let older = provider("claudeAgent", "claudeAgent", json!({ "status": "ready" }));
+        assert!(!shows_runtime(
+            Service::Claude,
+            CodexMode::Existing,
+            GoogleMode::Existing,
+            &older
+        ));
+    }
+
+    #[test]
+    fn a_claude_turn_waits_for_the_sdk_only_when_the_server_says_it_has_none() {
+        let claude = provider(
+            "claudeAgent",
+            "claudeAgent",
+            json!({ "status": "error", "setup": server_setup() }),
+        );
+        let missing = installing(json!({ "version": "0.3.321" }));
+        assert_eq!(turn_sdk(&claude, Some(&missing)), TurnSdk::Missing);
+        let failed = installing(json!({ "phase": "failed", "message": "No network." }));
+        assert_eq!(turn_sdk(&claude, Some(&failed)), TurnSdk::Missing);
+        let downloading = installing(json!({ "phase": "downloading", "operationId": "op" }));
+        assert_eq!(turn_sdk(&claude, Some(&downloading)), TurnSdk::Installing);
+        // Not said yet, or installed: it goes.
+        assert_eq!(turn_sdk(&claude, None), TurnSdk::Ready);
+        // Before the install state comes, the provider's status says it.
+        let lacking = provider(
+            "claudeAgent",
+            "claudeAgent",
+            json!({
+                "status": "error", "setup": server_setup(),
+                "message": "The Claude Agent SDK is not installed. Install it from Claude Code in tern's settings.",
+            }),
+        );
+        assert_eq!(turn_sdk(&lacking, None), TurnSdk::Missing);
+        let local = installing(json!({ "installedVersion": "0.3.321", "source": "local" }));
+        assert_eq!(turn_sdk(&claude, Some(&local)), TurnSdk::Ready);
+        // Another provider, or a server that does not install the SDK.
+        let codex = provider("codex", "codex", json!({ "setup": server_setup() }));
+        assert_eq!(turn_sdk(&codex, Some(&missing)), TurnSdk::Ready);
+        let older = provider("claudeAgent", "claudeAgent", json!({ "status": "ready" }));
+        assert_eq!(turn_sdk(&older, Some(&missing)), TurnSdk::Ready);
+    }
+
+    #[test]
+    fn the_sdks_usual_failures_read_as_known_messages() {
+        // The words of `tern-server-claude` and the SDK's installer.
+        for (message, known) in [
+            (
+                "The Claude Agent SDK is not installed. Install it from Claude Code in tern's settings.",
+                KnownMessage::ClaudeSdkMissing,
+            ),
+            (
+                "Could not download the Claude Agent SDK from the npm registry. Check the network connection and any proxy settings, then try again.",
+                KnownMessage::ClaudeSdkUnreachable,
+            ),
+            (
+                "The Claude Agent SDK download did not match the checksum tern expects, so nothing was installed. Try again; if it keeps happening, the download is being changed on the way.",
+                KnownMessage::ClaudeSdkChecksum,
+            ),
+            (
+                "There is not enough free disk space to install the Claude Agent SDK. Free some space, then try again.",
+                KnownMessage::ClaudeSdkDiskFull,
+            ),
+        ] {
+            assert_eq!(known_message(message), Some(known), "{message}");
+        }
+        // One that names a path or a status is shown as the server says it.
+        assert_eq!(
+            known_message(
+                "The npm registry answered HTTP 503 for @anthropic-ai/claude-agent-sdk 0.3.321. Try again later."
+            ),
+            None
         );
     }
 
