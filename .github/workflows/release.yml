@@ -30,8 +30,7 @@ jobs:
       - name: Validate release source
         id: release
         env:
-          APPROVED_SDK_VERSION: ${{ vars.TERN_CLAUDE_SDK_REDISTRIBUTION_APPROVED }}
-          # Add a platform here together with its tested, rights-gated artifact producer.
+          # Add a platform here together with its tested artifact producer.
           READY_PLATFORMS: ""
         shell: python
         run: |
@@ -46,7 +45,7 @@ jobs:
           def git(*args):
               return subprocess.check_output(["git", *args], text=True, timeout=30).strip()
 
-          def release_inputs(event, ref, commit, version, approved_sdk, sdk, ready):
+          def release_inputs(event, ref, commit, version, ready):
               if not re.fullmatch(r"[0-9a-f]{40}", commit):
                   raise ValueError("Expected a full source commit SHA")
               if event == "workflow_dispatch" and ref == "refs/heads/main":
@@ -56,7 +55,7 @@ jobs:
               if event != "push" or tag is None or version != tag[1][1:]:
                   raise ValueError("Expected a release tag matching workspace version v1.YYYYMMDD.N")
               datetime.date.fromisoformat(f"{tag[2][:4]}-{tag[2][4:6]}-{tag[2][6:]}")
-              platforms = ready.split() if approved_sdk and approved_sdk == sdk else []
+              platforms = ready.split()
               if len(set(platforms)) != len(platforms) or set(platforms) - {"linux", "macos"}:
                   raise ValueError("Invalid release platform configuration")
               return {"ref": commit, "version": version, "tag": tag[1], "platforms": json.dumps(platforms)}
@@ -77,13 +76,13 @@ jobs:
               version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
               if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
                   raise ValueError("Invalid workspace version")
+              # tern-server installs the SDK version the lockfile pins, so it must be one exact version.
               sdk = json.loads(Path("bridge/package-lock.json").read_text())["packages"]
               sdk_name = "@anthropic-ai/claude-agent-sdk"
               locked = sdk[f"node_modules/{sdk_name}"]["version"]
               if sdk[""]["dependencies"][sdk_name] != locked or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", locked):
                   raise ValueError("The Claude Agent SDK dependency must match its locked version")
-              outputs = release_inputs(event, ref, commit, version, os.environ["APPROVED_SDK_VERSION"],
-                                       locked, os.environ["READY_PLATFORMS"])
+              outputs = release_inputs(event, ref, commit, version, os.environ["READY_PLATFORMS"])
               if not json.loads(outputs["platforms"]):
                   print("Smoke only: no release assets will be uploaded")
               with open(os.environ["GITHUB_OUTPUT"], "a") as out:

@@ -31,18 +31,22 @@ def workflow_step(name):
 class ReleaseSource(unittest.TestCase):
     release_inputs = staticmethod(workflow_step("Validate release source")["release_inputs"])
 
-    def test_matching_tag_requires_approval_for_exact_sdk_version(self):
-        for approval, expected in [("", []), ("0.3.320", []), ("0.3.321", ["macos", "linux"])]:
-            with self.subTest(approval=approval):
-                outputs = self.release_inputs("push", f"refs/tags/{TAG}", COMMIT, VERSION,
-                                              approval, "0.3.321", "macos linux")
+    def test_matching_tag_releases_the_ready_platforms(self):
+        for ready, expected in [("", []), ("macos", ["macos"]), ("macos linux", ["macos", "linux"])]:
+            with self.subTest(ready=ready):
+                outputs = self.release_inputs("push", f"refs/tags/{TAG}", COMMIT, VERSION, ready)
                 self.assertEqual(outputs["ref"], COMMIT)
                 self.assertEqual(outputs["tag"], TAG)
                 self.assertEqual(json.loads(outputs["platforms"]), expected)
 
-    def test_dispatch_is_smoke_only_even_with_approvals(self):
+    def test_unknown_or_repeated_platforms_are_refused(self):
+        for ready in ["windows", "macos macos"]:
+            with self.subTest(ready=ready), self.assertRaises(ValueError):
+                self.release_inputs("push", f"refs/tags/{TAG}", COMMIT, VERSION, ready)
+
+    def test_dispatch_is_smoke_only_even_with_ready_platforms(self):
         outputs = self.release_inputs("workflow_dispatch", "refs/heads/main", COMMIT, "0.0.0",
-                                      "0.3.321", "0.3.321", "macos linux")
+                                      "macos linux")
         self.assertEqual(outputs["tag"], "")
         self.assertEqual(json.loads(outputs["platforms"]), [])
 
@@ -57,7 +61,7 @@ class ReleaseSource(unittest.TestCase):
         ]:
             with self.subTest(event=event, ref=ref, commit=commit, version=version):
                 with self.assertRaises(ValueError):
-                    self.release_inputs(event, ref, commit, version, "0.3.321", "0.3.321", "linux")
+                    self.release_inputs(event, ref, commit, version, "linux")
 
 
 class FakeGitHub:

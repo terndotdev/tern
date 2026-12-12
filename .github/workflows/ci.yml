@@ -148,9 +148,11 @@ jobs:
 
   # tern's Claude adapter (bridge/), with its pinned packages and no
   # upstream: it type checks and its tests pass, it packs with exactly the
-  # files it should and answers its handshake, tern-server starts with the
-  # pack on a scratch base folder and checks Claude through it, and the pack
-  # answers its handshake on Node 18.14.0, the SDK's floor.
+  # files it should and no Claude Agent SDK and answers its handshake with and
+  # without one, tern-server starts with the pack on a scratch base folder and
+  # says the SDK is missing, then with the pinned SDK where its install puts it
+  # checks Claude through it, and the pack answers its handshake on Node
+  # 18.14.0, the SDK's floor.
   bridge:
     needs: changes
     if: needs.changes.outputs.bridge == 'true'
@@ -173,13 +175,15 @@ jobs:
       - if: ${{ !cancelled() }}
         run: |
           cargo build -p tern-server --locked
-          node scripts/smoke-server.mjs target/debug/tern-server "$RUNNER_TEMP/bridge" "$RUNNER_TEMP/smoke"
+          node scripts/smoke-server.mjs target/debug/tern-server "$RUNNER_TEMP/bridge" "$RUNNER_TEMP/smoke-without-sdk"
+          TERN_SMOKE_CLAUDE_SDK=bridge/node_modules/@anthropic-ai/claude-agent-sdk \
+            node scripts/smoke-server.mjs target/debug/tern-server "$RUNNER_TEMP/bridge" "$RUNNER_TEMP/smoke"
       - if: ${{ !cancelled() }}
         uses: actions/setup-node@v7
         with:
           node-version: 18.14.0
       - if: ${{ !cancelled() }}
-        run: node bridge/scripts/check-pack.mjs "$RUNNER_TEMP/bridge"
+        run: node bridge/scripts/check-pack.mjs "$RUNNER_TEMP/bridge" bridge/node_modules/@anthropic-ai/claude-agent-sdk
 
   # A missing runner can leave "abandoned" in needs even when the Jobs API
   # reports "cancelled". The read-only classifier needs the exact GitHub
