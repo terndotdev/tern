@@ -19,6 +19,7 @@ use tern_server_providers::background::Background;
 use tern_server_providers::drivers::acp_registry::AcpRegistryDriver;
 use tern_server_providers::drivers::antigravity::{self, AntigravityDriver};
 use tern_server_providers::drivers::claude::ClaudeDriver;
+use tern_server_providers::drivers::claude::sdk::{self as claude_sdk, SdkInstaller};
 use tern_server_providers::drivers::codex::{CodexDriver, Services};
 use tern_server_providers::install::{Installation, Installer, Resolve};
 use tern_server_providers::manifest::{Manifest, compatibility::SERVER_VERSION, fetch_published};
@@ -105,12 +106,22 @@ impl Providers {
         let registry = Registry::new(host.clone(), drivers);
         // One installer per driver and server: each reads its installation's state once.
         let antigravity_installer = antigravity.installer(host.clone());
+        // The Claude Agent SDK, which tern does not ship, installs from npm when the person asks.
+        let claude_installer = SdkInstaller::new(
+            &own.base_dir,
+            claude_sdk::registry(&std::env::vars().collect()),
+            claude.clone(),
+        );
         let resolve: Resolve = Arc::new(resolve_command_path);
         let installation = Installation::new(
             registry.clone(),
             vec![
                 ("codex", codex.installer(&host)),
                 (antigravity::DRIVER, antigravity_installer.clone()),
+                (
+                    tern_server_claude::adapter::instance::DRIVER,
+                    claude_installer,
+                ),
             ],
             resolve,
         );

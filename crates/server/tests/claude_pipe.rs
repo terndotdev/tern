@@ -11,16 +11,23 @@
 
 mod common;
 
-use std::path::Path;
+use std::io::{BufRead, BufReader, Write as _};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha512};
 use tern_server_claude::pipe::node::NodePipe;
 use tern_server_claude::pipe::{
-    CallbackAnswer, CallbackError, Callbacks, ClaudeSdk, Control, QueryCallbacks, QueryEvent,
-    QueryStart,
+    CallbackAnswer, CallbackError, Callbacks, ClaudeSdk, Control, Probe, QueryCallbacks,
+    QueryEvent, QueryStart,
 };
+use tern_server_claude::sdk::{self, Pin};
+use tern_server_providers::drivers::claude::sdk::{Registry, SdkInstaller};
+use tern_server_providers::install::Installer;
 
 use common::*;
 
@@ -145,4 +152,122 @@ async fn node_pipe() {
     .expect("the query ends");
     assert_eq!(end.error, None);
     pipe.shutdown().await;
+}
+
+/// The SDK's package as npm installed it in `bridge/`, packed as the registry serves it.
+fn packed_sdk() -> (String, Vec<u8>) {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../bridge/node_modules")
+        .join(sdk::PACKAGE);
+    let version = sdk::version_in(&folder).expect("the SDK is installed in bridge/");
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    builder.append_dir_all("package", &folder).unwrap();
+    (version, builder.into_inner().unwrap().finish().unwrap())
+}
+
+/// A registry on 127.0.0.1 that serves `tarball` at `path`.
+fn serve(path: String, tarball: Vec<u8>) -> Registry {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            let _ = reader.read_line(&mut request);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                line.clear();
+            }
+            let response = if request.split_whitespace().nth(1) == Some(path.as_str()) {
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    tarball.len()
+                );
+                [head.into_bytes(), tarball.clone()].concat()
+            } else {
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            };
+            let _ = reader.into_inner().write_all(&response);
+        }
+    });
+    Registry {
+        url,
+        https_only: false,
+    }
+}
+
+/// The adapter from source, told the server's SDK is in `folder`.
+fn adapter(node: &Path, home: &Path, folder: &Path) -> NodePipe {
+    let mut command = source_bridge(node)
+        .env(sdk::FOLDER_VARIABLE, folder)
+        .arg("claude-adapter");
+    command.env.push(("HOME".into(), home.to_owned().into()));
+    NodePipe::spawn(command)
+}
+
+/// The server installs the SDK from a registry, and the adapter runs that copy rather than the
+/// one beside it: it says so, and a probe through it reaches the fake Claude Code.
+#[tokio::test]
+#[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
+async fn the_adapter_runs_the_sdk_the_server_installed() {
+    let node = node();
+    let (_scratch, scratch) = scratch();
+    let base = scratch.join("base");
+    let (version, tarball) = packed_sdk();
+    let pin = Pin {
+        version: version.clone(),
+        sha512: Sha512::digest(&tarball).to_vec(),
+    };
+    let registry = serve(pin.tarball_url(""), tarball);
+    let folder: PathBuf = sdk::root(&base).join(&version);
+
+    let before = Arc::new(adapter(&node, &scratch, &folder));
+    let installer = SdkInstaller::with_pin(&base, pin, registry, before.clone());
+    let mut changes = installer.changes();
+    let state = changes.next().await.unwrap();
+    assert_eq!(
+        (&state["installedVersion"], &state["source"]),
+        (&json!(version), &json!("local")),
+        "from source, the adapter finds the SDK in node_modules: {state}"
+    );
+
+    let started = installer.start().await.unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(state) = changes.next().await {
+            let running = matches!(
+                state["phase"].as_str(),
+                Some("downloading" | "extracting" | "verifying")
+            );
+            if state["operationId"] == started["operationId"] && !running {
+                return state;
+            }
+        }
+        panic!("the install's states stopped");
+    })
+    .await
+    .expect("the install ends");
+    assert_eq!(ended["phase"], "succeeded", "{ended}");
+    assert_eq!(
+        (&ended["installedVersion"], &ended["source"]),
+        (&json!(version), &Value::Null)
+    );
+
+    let after = adapter(&node, &scratch, &folder);
+    let info = after.sdk().await.unwrap();
+    assert_eq!(info.version.as_deref(), Some(version.as_str()));
+    assert_eq!(info.source.as_deref(), Some("installed"));
+    let answer = after
+        .probe(Probe {
+            options: options(&node, &scratch),
+            usage: false,
+            settings: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(answer["init"]["account"]["email"], "fake@example.invalid");
+    after.shutdown().await;
+    before.shutdown().await;
 }
