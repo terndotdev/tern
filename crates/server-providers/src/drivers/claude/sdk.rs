@@ -25,7 +25,9 @@ use tokio::sync::watch;
 use crate::install::{InstallError, Installer};
 pub use files::Registry;
 
-/// The variable a debug build reads a local registry from, for tests.
+/// The variable a debug build reads a local registry from, for tests. A release build never
+/// reads it.
+#[cfg(debug_assertions)]
 const REGISTRY_VARIABLE: &str = "TERN_CLAUDE_SDK_REGISTRY";
 
 /// The registry to download from: npm's, or in a debug build a local one `environment` names in
