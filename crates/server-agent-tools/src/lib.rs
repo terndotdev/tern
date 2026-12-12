@@ -5,6 +5,7 @@ mod batch_creation;
 mod delegation;
 mod device;
 mod exposure;
+mod issues;
 mod mac_app;
 mod orchestrator;
 mod project;
@@ -221,6 +222,7 @@ impl AgentTools<'_> {
             name if scheduled::is_tool(name) => {
                 Some(scheduled::normalize(input_object.clone()).map_err(invalid)?)
             }
+            name if issues::is_tool(name) => Some(issues::normalize(input_object.clone())),
             _ => None,
         };
         let input = normalized.as_ref().unwrap_or(input);
@@ -253,6 +255,9 @@ impl AgentTools<'_> {
         }
         if scheduled::is_tool(name) {
             return Ok(tool_result(self.scheduled_task(name, input).await));
+        }
+        if issues::is_tool(name) {
+            return Ok(tool_result(self.issue_tool(name, input).await));
         }
         if name.starts_with("device_") {
             let result = self.device(name, input).await;

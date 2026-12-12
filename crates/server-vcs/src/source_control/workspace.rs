@@ -328,6 +328,16 @@ impl Reads {
         db: &Arc<Database>,
         scope: &Scope<'_>,
     ) -> Result<Workspace, ()> {
+        let listed = self.repositories(db, scope, None).await?;
+        Ok(Workspace::of(listed, scope.host))
+    }
+
+    pub(super) async fn repositories(
+        self: &Arc<Self>,
+        db: &Arc<Database>,
+        scope: &Scope<'_>,
+        wanted: Option<&Repository>,
+    ) -> Result<Vec<Listed>, ()> {
         let projects = projects(db).await?;
         let mut pending = projects
             .into_iter()
@@ -341,8 +351,11 @@ impl Reads {
                 && let Some(project) = pending.next()
             {
                 let reads = self.clone();
+                let wanted = wanted.cloned();
                 set.spawn(async move {
-                    let repository = reads.repository(&project.root).await;
+                    let repository = reads
+                        .repository_matching(&project.root, wanted.as_ref())
+                        .await;
                     repository.map(|repository| Listed {
                         project,
                         repository,
@@ -356,7 +369,7 @@ impl Reads {
                 listed.push(found);
             }
         }
-        Ok(Workspace::of(listed, scope.host))
+        Ok(listed)
     }
 }
 

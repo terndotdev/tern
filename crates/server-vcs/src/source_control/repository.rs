@@ -147,15 +147,22 @@ impl Reads {
     }
 
     pub(super) async fn target(&self, cwd: &str, remotes: &[Remote]) -> Option<Repository> {
+        self.target_matching(cwd, remotes, None).await
+    }
+
+    async fn target_matching(
+        &self,
+        cwd: &str,
+        remotes: &[Remote],
+        wanted: Option<&Repository>,
+    ) -> Option<Repository> {
         // gh's marked default wins, followed by upstream/github/origin.
         let preferred = remotes
             .iter()
             .find(|remote| remote.name == "origin")
             .or(remotes.first())?;
         let host = &preferred.repository.host;
-        if recognize_remote(&preferred.url) != Some("github")
-            && !self.client.has_cli_credential(host).await
-        {
+        if wanted.is_some_and(|wanted| &wanted.host != host) {
             return None;
         }
         let marked = self
@@ -176,11 +183,28 @@ impl Reads {
                 })
             })
             .unwrap_or(preferred);
+        if wanted.is_some_and(|wanted| {
+            !wanted.owner.eq_ignore_ascii_case(&remote.repository.owner)
+                || !wanted.name.eq_ignore_ascii_case(&remote.repository.name)
+        }) || (recognize_remote(&preferred.url) != Some("github")
+            && !self.client.has_cli_credential(host).await)
+        {
+            return None;
+        }
         Some(remote.repository.clone())
     }
 
     pub(super) async fn repository(&self, cwd: &str) -> Option<Repository> {
-        self.target(cwd, &self.remotes(cwd).await).await
+        self.repository_matching(cwd, None).await
+    }
+
+    pub(super) async fn repository_matching(
+        &self,
+        cwd: &str,
+        wanted: Option<&Repository>,
+    ) -> Option<Repository> {
+        self.target_matching(cwd, &self.remotes(cwd).await, wanted)
+            .await
     }
 
     async fn head(&self, cwd: &str, details: &Value) -> Option<StatusKey> {
