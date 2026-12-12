@@ -1,10 +1,10 @@
 # Work board
 
-The work board sits at the top of the sidebar's list, under the search, and scrolls with the list. It hides while the sidebar searches. It shows at a glance where the threads of the project on screen stand, then the open GitHub issues of the project's repository, each with the thread working on it. Upstream has no such board; it is tern's own, for running development as one coordinating thread that starts feature threads, with GitHub's issues and pull requests as the plan instead of a file kept by hand.
+The work board is a tab of the right panel, which also floats over the conversation or opens in a window of its own. It shows at a glance where the threads of the project on screen stand, then the open GitHub issues of the project's repository, each with the thread working on it. Upstream has no such board; it is tern's own, for running development as one coordinating thread that starts feature threads, with GitHub's issues and pull requests as the plan instead of a file kept by hand.
 
-The project on screen is the open thread's, else the project a new thread would start in, else the first project. The board folds to its heading with a click, and stays folded or open across launches (`workBoardOpen` in `settings.json`). With no thread to list and no issue to show it does not show.
+The project on screen is the open thread's, else the project a new thread would start in, else the first project. How it opens and moves is in [The wide board](#the-wide-board).
 
-The same board also opens wide, beside the conversation: see [The wide board](#the-wide-board).
+The board once also sat at the top of the sidebar's list, folding to its heading. It left the sidebar, as upstream's sidebar has no such block and the tab lists the same; the Issues page lists every issue with its milestone. The fold it kept (`workBoardOpen` in `settings.json`) is dropped from the file the next time tern saves its settings.
 
 ## Threads
 
@@ -23,11 +23,9 @@ Each thread of the project that is not settled, archived or kept out of the side
 
 The pull request is the one the Pull Request tab shows (`tern_git::pull_request::current`). The board lists the threads that need the user first (needs input, failed, usage limit, waiting for review), then those at work (working, waiting on CI, waiting to merge), then those done. Within each state, the most recently changed thread comes first.
 
-Resting the pointer on a row opens the thread's hover card, the one its sidebar row shows, with the whole title, and under it a section with its state and its pull request's number and checks.
-
 ### Controls
 
-Resting the pointer on a row also shows its buttons at the row's end:
+Resting the pointer on a row shows its buttons at the row's end:
 
 - **Settle** on a done thread, as the sidebar's Settle does: it leaves the board and the sidebar's active list.
 - **Open pull request** on a thread with one, which opens it in the browser.
@@ -40,7 +38,7 @@ A thread stopped on a usage limit or a failure opens with a click, where the thr
 
 Under the threads, the board lists the open issues of the project's GitHub repository. The server reads them with `workBoard.issues`, tern's own method (upstream's `issues.list` has neither milestones nor the pull requests that close an issue): the repository is the one the Pull Request tab reads (the remote `gh` marked, else `upstream`, `github` or `origin`), read with the GitHub credential the server already uses for pull requests. It reads at most 500 open issues, oldest first, and says so under the list when there are more.
 
-Each issue's row takes the shape of upstream's issue row (`IssueRow.tsx`): a state glyph, then its number and title, over a line of meta. The glyph is upstream's open issue, a dot in a circle in the open pull request's green, or the state icon of the thread working on it. The meta line holds that thread's state, the first two labels as GitHub's own label pills, not upstream's label badges (`docs/ui.md`, Labels under Surfaces) with `+N` for the rest, and the pull request: the thread's with its checks, or else the open one GitHub says closes the issue, as a number alone. Upstream's assignee avatars, comment count and update time are left out, as the sidebar has no room for them; the card lists the assignees.
+Each issue's row takes the shape of upstream's issue row (`IssueRow.tsx`): a state glyph, then its number and title, over a line of meta. The glyph is upstream's open issue, a dot in a circle in the open pull request's green, or the state icon of the thread working on it. The meta line holds that thread's state, the first three labels as GitHub's own label pills, not upstream's label badges (`docs/ui.md`, Labels under Surfaces) with `+N` for the rest, and the pull request: the thread's with its checks, or else the open one GitHub says closes the issue, as a number alone. Up to three assignees show at the row's end as initials; upstream's assignee pictures, comment count and update time are not in what the server reads, so they are left out.
 
 ### Matching a thread to an issue
 
@@ -67,12 +65,11 @@ Within a group, issues a thread works on come first, in the order the Threads li
 
 - A click on an issue opens the thread working on it, or, with none, starts a new thread in the project with its composer holding a request to resolve the issue, its title and its link. An unsent draft the new thread already held stays, with the request added under it (`tern_work_board::issues::with_prompt`). Nothing is sent until the user sends it.
 - Resting the pointer on an issue shows **Start thread** (when no thread works on it) and **Open on GitHub** at its end.
-- Resting the pointer opens its card: the whole title, its labels, assignees and milestone, and the thread or pull request on it.
 - **Refresh** at the Issues heading reads the issues again at once.
 
 ### When it reads
 
-The board reads the issues when a project comes on screen, folded or not, every five minutes while the board is open (so opening it five minutes or more after the last read reads at once), and on Refresh (`tern_work_board::read::Reads`). A read for a project that left the screen is dropped when it lands. A read in flight shows a spinner at the heading; the issues from the last read stay until the next one lands. Thread states need no read: they follow the thread list the server sends.
+The board reads the issues while it shows, in the panel, a card or a window: at once when it opens or another project comes on screen, every five minutes after that (so opening it five minutes or more after the last read reads at once), and on Refresh (`tern_work_board::read::Reads`). With no board showing, nothing lists the issues, so none are read; the last project's issues are forgotten when another comes on screen. A read for a project that left the screen is dropped when it lands. A read in flight shows a spinner at the heading; the issues from the last read stay until the next one lands. Thread states need no read: they follow the thread list the server sends.
 
 ### When it cannot
 
@@ -91,7 +88,7 @@ A debug build run with `TERN_FAKE_WORK_BOARD` set lists made-up threads in every
 
 ## The wide board
 
-"작업 현황" (W) in the right panel's launcher and "+" menu opens the board as a tab, wherever a project shows. It lists the same threads and issues as the sidebar's, in the same order and with the same clicks and buttons, laid out as upstream's issues page lays out its list, and keeps in view without scrolling away with the threads. How it looks is in `docs/ui.md` ("Work board" under the panel's tabs).
+"작업 현황" (W) in the right panel's launcher and "+" menu opens the board as a tab, wherever a project shows. It lists the threads and issues above, in that order and with those clicks and buttons, laid out as upstream's issues page lays out its list. How it looks is in `docs/ui.md` ("Work board" under the panel's tabs).
 
 ### Counts
 
@@ -112,7 +109,7 @@ Thread counts follow the thread list as it changes. The issue counts come with e
 
 The tab's header floats the board over the conversation or opens it in a window of its own, as the device tab does (`docs/ui.md`, "Floating windows"), and the card's pill or the window's header docks it back to the panel. It shows in one place at a time (`tern_work_board::spot`): floating closes its tab, its own window closes its card, and docking closes either. Its card is the project's, so it stays as the user moves between threads. Closing its tab, card or window closes it.
 
-A click on a thread or an issue in the card or the window opens it in the main window, which comes forward. While the board shows anywhere, it reads the issues on the five-minute clock as the open sidebar board does, and a card or a window keeps up with the threads every second while the main window is hidden behind others.
+A click on a thread or an issue in the card or the window opens it in the main window, which comes forward. While the board shows anywhere, it reads the issues on the five-minute clock, and a card or a window keeps up with the threads every second while the main window is hidden behind others.
 
 ## The queue file, removed
 
