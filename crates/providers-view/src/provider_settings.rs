@@ -1,7 +1,5 @@
-//! The providers section of the settings: a card for each of Codex, Claude
-//! Code and Google, with its status, its switch, its sign-in, its runtime,
-//! its models and its binary path. Claude Code's card also holds the Claude
-//! accounts tern keeps ([`accounts`]).
+//! The providers section of Settings, with summaries that open the settings
+//! and account controls for Codex, Claude Code and Google.
 //!
 //! Ported from `ProviderSettingsPanel.tsx`, `ProviderInstanceCard.tsx`,
 //! `ProviderAuthenticationSection.tsx`, `ProviderSetupSection.tsx`,
@@ -12,6 +10,9 @@
 
 pub mod accounts;
 mod add_account;
+mod navigation;
+
+pub use navigation::AccountPageChanged;
 
 use std::collections::{HashMap, HashSet};
 
@@ -94,15 +95,14 @@ pub struct ProvidersView {
     busy: HashSet<String>,
     /// Why an instance's last step failed.
     errors: HashMap<String, SharedString>,
-    /// The Claude accounts, in Claude Code's card.
+    /// The accounts Claude Code keeps on this computer.
     accounts: Entity<accounts::ClaudeAccountsView>,
+    navigation: navigation::AccountNavigation,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ProvidersView {
-    /// `accounts_at` marks where the Claude accounts are, for the page to
-    /// scroll to them.
-    pub fn new(accounts_at: ScrollAnchor, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let automatic = t(cx).automatic;
         let paths =
             Service::ALL.map(|_| cx.new(|cx| InputState::new(window, cx).placeholder(automatic)));
@@ -138,6 +138,7 @@ impl ProvidersView {
                 cx.notify();
             }),
         );
+        subscriptions.push(cx.observe_global::<host::AccountsShown>(|_, cx| cx.notify()));
         // Placeholders in the language the user picks.
         subscriptions.push(cx.observe_global_in::<Prefs>(window, |this, window, cx| {
             let automatic = t(cx).automatic;
@@ -158,7 +159,8 @@ impl ProvidersView {
             terminal,
             busy: HashSet::new(),
             errors: HashMap::new(),
-            accounts: cx.new(|cx| accounts::ClaudeAccountsView::new(accounts_at, window, cx)),
+            accounts: cx.new(|cx| accounts::ClaudeAccountsView::new(window, cx)),
+            navigation: navigation::AccountNavigation::new(cx),
             _subscriptions: subscriptions,
         };
         view.fill_paths(window, cx);
@@ -644,28 +646,11 @@ impl ProvidersView {
 
         let status = settings::status(provider, enabled);
         let tone = settings::tone(provider, enabled);
-        let dot = match tone {
-            Tone::Ready => theme.success,
-            Tone::Warning => theme.warning,
-            Tone::Error => theme.danger,
-            Tone::Neutral => theme.muted_foreground,
-            Tone::Disabled => theme.muted_foreground.opacity(0.5),
-        };
         let method = settings::auth_method(provider).map(|method| match method {
             AuthMethodLabel::CustomEndpoint => pt.custom_endpoint.to_owned(),
             AuthMethodLabel::Named(name) => name,
         });
-        let headline: SharedString = match status {
-            Status::Checking => pt.status_checking.into(),
-            Status::Disabled => pt.status_disabled.into(),
-            Status::NotInstalled => pt.status_not_installed.into(),
-            Status::SignedOut => pt.status_signed_out.into(),
-            Status::SignInUnchecked => pt.status_unchecked.into(),
-            Status::NeedsAttention => pt.status_attention.into(),
-            Status::Unavailable => pt.status_unavailable.into(),
-            Status::SignedIn => pt.status_signed_in.into(),
-            Status::Available => pt.status_available.into(),
-        };
+        let headline = navigation::status_text(status, pt);
         let version =
             settings::version_label(provider.and_then(|provider| provider.version.as_deref()));
         // What the server said is wrong, under the header.
@@ -755,7 +740,7 @@ impl ProvidersView {
                             .gap_1p5()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+                            .child(navigation::status_dot(tone, cx))
                             .child(div().min_w_0().truncate().child(headline))
                             // How it signs in, as a muted label of its own.
                             .when_some(
@@ -1750,8 +1735,7 @@ impl ProvidersView {
 }
 
 impl ProvidersView {
-    /// Claude Code's card while the providers are not known yet: its name
-    /// and the accounts, which live on this Mac.
+    /// Claude Code's detail card while the providers are not known yet.
     fn accounts_card(&self, cx: &App) -> AnyElement {
         let theme = cx.theme();
         v_flex()
@@ -1802,41 +1786,11 @@ fn mark(service: Service, cx: &App) -> AnyElement {
 
 impl Render for ProvidersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pt = pt(cx);
-        let state = match shown(cx) {
-            Some(state) if state.providers.is_some() => state,
-            state => {
-                let content = if state.is_some_and(|state| state.connected) {
-                    look::loading_state(pt.loading, cx).into_any_element()
-                } else {
-                    look::empty_state(Lucide::Bot, pt.disconnected, None, cx).into_any_element()
-                };
-                return v_flex()
-                    .w_full()
-                    .gap_4()
-                    .pt_2()
-                    .child(v_flex().py_6().child(content))
-                    .child(self.accounts_card(cx))
-                    .into_any_element();
-            }
-        };
-        let providers = state.providers.clone().unwrap_or_default();
-        let mut cards: Vec<AnyElement> = Vec::new();
-        for service in Service::ALL {
-            let instances = provider_accounts::instances(service, &providers, &state.saved);
-            if instances.is_empty() {
-                cards.push(self.google_to_add(&state, cx));
-            }
-            for (index, instance) in instances.into_iter().enumerate() {
-                cards.push(self.card(service, instance, index == 0, &state, window, cx));
-            }
+        let state = shown(cx);
+        match self.navigation.service {
+            Some(service) => self.render_account_page(service, state.as_ref(), window, cx),
+            None => self.render_overview(state.as_ref(), cx),
         }
-        v_flex()
-            .w_full()
-            .gap_4()
-            .pt_2()
-            .children(cards)
-            .into_any_element()
     }
 }
 
