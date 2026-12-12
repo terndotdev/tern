@@ -89,6 +89,8 @@ pub struct Section {
     pub filter: Filter,
     /// A read is under way.
     pub loading: bool,
+    /// The first read is under way and there is no answer to show yet.
+    pub first_read: bool,
     /// Why the last read failed, over the issues of the one before.
     pub problem: Option<Problem>,
     /// The repository has more open issues than the server read.
@@ -98,7 +100,7 @@ pub struct Section {
 impl Section {
     /// The section for what `reads` holds, or `None` when it has no
     /// section: a project without GitHub, a server that cannot list
-    /// issues, or a first read still under way. The other arguments are
+    /// issues, or before the first read starts. The other arguments are
     /// [`groups`]'s.
     pub fn of<K: PartialEq + Clone>(
         reads: &Reads<K>,
@@ -108,7 +110,8 @@ impl Section {
         started: &BTreeMap<ThreadId, Started>,
         pull_request: impl Fn(&[ThreadPullRequestLink]) -> Option<&ThreadPullRequestLink>,
     ) -> Option<Self> {
-        if reads.hidden || (reads.listing.is_none() && reads.problem.is_none()) {
+        let first_read = reads.loading && reads.listing.is_none() && reads.problem.is_none();
+        if reads.hidden || (!first_read && reads.listing.is_none() && reads.problem.is_none()) {
             return None;
         }
         let listing = reads.listing.as_ref();
@@ -119,6 +122,7 @@ impl Section {
             total: listing.map_or(0, |listing| listing.issues.len()),
             filter,
             loading: reads.loading,
+            first_read,
             problem: reads.problem,
             truncated: listing.is_some_and(|listing| listing.truncated),
         })
@@ -127,7 +131,7 @@ impl Section {
     /// Whether the board shows for this section alone: it has issues, or
     /// something to say.
     pub fn worth_showing(&self) -> bool {
-        self.total > 0 || self.problem.is_some()
+        self.first_read || self.total > 0 || self.problem.is_some()
     }
 
     /// The issues the filter keeps.
@@ -453,6 +457,56 @@ mod tests {
             &BTreeMap::new(),
             <[_]>::first,
         )
+    }
+
+    #[test]
+    fn first_issue_read_is_distinct_from_refresh_empty_and_failure() {
+        use crate::read::Answer;
+        use std::time::Instant;
+
+        let mut reads = Reads::default();
+        let now = Instant::now();
+        let project = ProjectId("tern".into());
+        let section = |reads: &Reads<&str>| {
+            Section::of(
+                reads,
+                Filter::All,
+                &[],
+                &project,
+                &BTreeMap::new(),
+                <[_]>::first,
+            )
+        };
+
+        assert!(section(&reads).is_none());
+        assert!(reads.due(Some(&"tern"), true, now));
+        reads.start(now);
+        let pending = section(&reads).unwrap();
+        assert!(pending.first_read && pending.worth_showing());
+
+        reads.finish(
+            &"tern",
+            Answer::Listing(listing(json!([issue(1, None, json!({}))]))),
+        );
+        reads.start(now);
+        let refreshing = section(&reads).unwrap();
+        assert!(refreshing.loading && !refreshing.first_read);
+        assert_eq!(refreshing.shown(), 1);
+
+        reads.finish(&"tern", Answer::Listing(listing(json!([]))));
+        reads.start(now);
+        let empty = section(&reads).unwrap();
+        assert!(empty.loading && !empty.first_read && !empty.worth_showing());
+
+        reads.finish(&"tern", Answer::Problem(Problem::RateLimited));
+        reads.start(now);
+        let failed = section(&reads).unwrap();
+        assert!(!failed.first_read && failed.worth_showing());
+        assert_eq!(failed.problem, Some(Problem::RateLimited));
+
+        reads.finish(&"tern", Answer::Hide);
+        reads.start(now);
+        assert!(section(&reads).is_none());
     }
 
     #[test]

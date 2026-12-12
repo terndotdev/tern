@@ -57,6 +57,12 @@ enum Load {
     Failed(SharedString),
 }
 
+impl Load {
+    fn keep_during_read(&self, same_scope: bool) -> bool {
+        same_scope && matches!(self, Self::Loaded(_) | Self::Failed(_))
+    }
+}
+
 /// What the Changes tab does to the stash whose changes show, from the
 /// buttons in its header.
 pub type StashActions = Rc<dyn Fn(Action, &mut Window, &mut App)>;
@@ -242,17 +248,19 @@ impl ChangesPanel {
             cx.notify();
         }
         if turns != self.turns {
+            let same_scope = self.chosen.resolve(&turns) == self.chosen.resolve(&self.turns);
             self.turns = turns;
-            self.refresh(cx);
+            self.refresh(same_scope, cx);
             cx.notify();
         }
     }
 
     /// Shows the changes `scope` holds.
     pub fn show(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        let same_scope = self.chosen == scope;
         self.chosen = scope;
         self.leave_stash(cx);
-        self.refresh(cx);
+        self.refresh(same_scope, cx);
         cx.notify();
     }
 
@@ -261,7 +269,7 @@ impl ChangesPanel {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         if self.stash.is_none() {
             self.range = None;
-            self.refresh(cx);
+            self.refresh(true, cx);
         }
     }
 
@@ -326,7 +334,10 @@ impl ChangesPanel {
     pub fn leave_stash(&mut self, cx: &mut Context<Self>) {
         if self.stash.take().is_some() {
             self.range = None;
-            self.refresh(cx);
+            self._indexing = None;
+            self.select_none();
+            self.load = Load::Nothing;
+            self.refresh(false, cx);
             cx.emit(ChangesEvent::StashLeft);
             cx.notify();
         }
@@ -334,7 +345,7 @@ impl ChangesPanel {
 
     /// Fetches the changes the scope holds now, unless they are the ones
     /// shown or on their way, or a stash shows in their place.
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    fn refresh(&mut self, same_scope: bool, cx: &mut Context<Self>) {
         if self.stash.is_some() {
             return;
         }
@@ -344,13 +355,18 @@ impl ChangesPanel {
         }
         self.range = range;
         self._indexing = None;
-        self.select_none();
-        match (&self.thread, range) {
-            (Some(thread), Some((from, to))) => {
-                self.load = Load::Loading;
-                cx.emit(ChangesEvent::Load(thread.clone(), (from, to)));
+        match (self.thread.clone(), range) {
+            (Some(thread), Some(range)) => {
+                if !self.load.keep_during_read(same_scope) {
+                    self.select_none();
+                    self.load = Load::Loading;
+                }
+                cx.emit(ChangesEvent::Load(thread, range));
             }
-            _ => self.load = Load::Nothing,
+            _ => {
+                self.select_none();
+                self.load = Load::Nothing;
+            }
         }
     }
 
@@ -653,7 +669,7 @@ impl Render for ChangesPanel {
                 cx,
             )
             .into_any_element(),
-            Load::Loading => look::loading_state(t.loading_changes, cx).into_any_element(),
+            Load::Loading => changes_skeleton(cx).into_any_element(),
             Load::Failed(error) => {
                 self.render_note((t.could_not_load_changes)(error), theme.danger)
             }
@@ -688,6 +704,51 @@ impl Render for ChangesPanel {
             .child(self.render_header(cx))
             .child(v_flex().flex_1().min_h_0().child(body))
     }
+}
+
+fn changes_skeleton(cx: &App) -> Div {
+    use look::SkeletonShape::{Line, Pill};
+
+    let border = cx.theme().border;
+    let file = |width| {
+        h_flex()
+            .h(px(FILE_ROW_HEIGHT))
+            .px_2()
+            .gap_2()
+            .child(look::skeleton(Line, cx).size_2())
+            .child(look::skeleton(Line, cx).w(px(width)).h_2().min_w_0())
+            .child(look::skeleton(Pill, cx).ml_auto().w_8().h_2())
+    };
+    v_flex()
+        .size_full()
+        .overflow_hidden()
+        .child(
+            v_flex()
+                .border_b_1()
+                .border_color(border)
+                .children([132., 184., 104.].map(file)),
+        )
+        .child(
+            div()
+                .h_6()
+                .px_3()
+                .flex()
+                .items_center()
+                .border_b_1()
+                .border_color(border)
+                .child(look::skeleton(Line, cx).w_32().h_2()),
+        )
+        .child(
+            v_flex()
+                .p_2()
+                .gap_2()
+                .children([55., 72., 46., 80., 56., 35.].map(|width| {
+                    h_flex()
+                        .gap_2()
+                        .child(look::skeleton(Line, cx).w_7().h_2().flex_none())
+                        .child(look::skeleton(Line, cx).w(relative(width / 100.)).h_2())
+                })),
+        )
 }
 
 fn format_line_count(count: u64) -> String {
@@ -867,8 +928,20 @@ fn line_row(
 
 #[cfg(test)]
 mod tests {
-    use super::{format_line_count, line_marks};
+    use super::{Load, Patch, Rc, format_line_count, line_marks};
     use tern_git::diff::LineMatch;
+
+    #[test]
+    fn a_reread_keeps_an_empty_diff_or_error_for_the_same_scope() {
+        for result in [
+            Load::Loaded(Rc::new(Patch::parse(""))),
+            Load::Failed("unavailable".into()),
+        ] {
+            assert!(result.keep_during_read(true));
+            assert!(!result.keep_during_read(false));
+        }
+        assert!(!Load::Nothing.keep_during_read(true));
+    }
 
     #[test]
     fn a_line_marks_its_own_matches_and_the_selected_one() {

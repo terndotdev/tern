@@ -471,7 +471,19 @@ impl FilePanel {
         let body = if picture {
             match drawn {
                 Some(Ok(drawn)) => picture_view(drawn),
-                _ => tern_ui::look::loading_state(t.loading, cx).into_any_element(),
+                _ => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(file_preview::FIT_MARGIN))
+                    .child(
+                        tern_ui::look::skeleton(tern_ui::look::SkeletonShape::Card, cx)
+                            .size_full()
+                            .max_w(px(320.))
+                            .max_h(px(220.)),
+                    )
+                    .into_any_element(),
             }
         } else if self.showing_markdown {
             let text = file_preview::mask_front_matter(&editor.read(cx).value());
