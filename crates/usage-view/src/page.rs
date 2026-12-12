@@ -999,7 +999,7 @@ pub fn overlay(page: &Entity<UsagePage>, cx: &App) -> AnyElement {
         .items_center()
         .justify_center()
         .p(px(40.))
-        .bg(tern_ui::theme::modal_backdrop())
+        .bg(theme.overlay)
         .on_mouse_down(MouseButton::Left, |_, window, cx| host::close(window, cx))
         .child(
             div()
