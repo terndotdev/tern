@@ -252,6 +252,13 @@ fn workspace(cx: &App) -> Option<Entity<Workspace>> {
 /// Lets the Usage page reach the active server, the providers' marks and
 /// the workspace.
 pub fn install_usage(cx: &mut App) {
+    cx.set_global(tern_usage_view::prices::Host {
+        targets: price_targets,
+        observe: |cx, notify| {
+            let workspace = workspace(cx)?;
+            Some(cx.observe(&workspace, move |_, cx| notify(cx)))
+        },
+    });
     cx.set_global(Host {
         backend: |cx| {
             let workspace = workspace(cx)?;
@@ -315,4 +322,30 @@ pub fn install_usage(cx: &mut App) {
         },
         fake: false,
     });
+}
+
+/// Price settings belong to the server that advertised them on this session.
+/// The Usage page's active server and provider filter do not direct writes.
+fn price_targets(cx: &App) -> Vec<tern_usage_view::prices::Target> {
+    let Some(workspace) = workspace(cx) else {
+        return Vec::new();
+    };
+    let workspace = workspace.read(cx);
+    workspace
+        .server_names()
+        .into_iter()
+        .filter_map(|(key, label)| {
+            let server = workspace.servers.get(&key)?;
+            let session = server.backend.session()?;
+            let capabilities = &session.environment()?.capabilities;
+            (server.status == ConnectionStatus::Connected
+                && capabilities.usage_price_overrides
+                && capabilities.usage_model_aliases)
+                .then(|| tern_usage_view::prices::Target {
+                    label,
+                    address: key.label().to_owned(),
+                    session,
+                })
+        })
+        .collect()
 }

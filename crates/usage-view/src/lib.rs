@@ -10,6 +10,7 @@ mod chart;
 pub mod host;
 mod limits;
 pub mod page;
+pub mod prices;
 pub mod text;
 
 /// The page's key context, where Esc closes it, the period keys pick a

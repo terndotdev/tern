@@ -826,7 +826,13 @@ impl UsagePage {
                                         .find(|row| row.provider == provider && row.model == name)
                                     {
                                         model_dialog::open(
-                                            answer, row, figure, &page.zone, window, cx,
+                                            answer,
+                                            row,
+                                            figure,
+                                            &page.zone,
+                                            cx.weak_entity(),
+                                            window,
+                                            cx,
                                         );
                                     }
                                 }))
