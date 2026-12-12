@@ -45,6 +45,49 @@ const ROW: f32 = 32.;
 /// Time to move between the title bar button and its card.
 const CLOSE_GRACE: Duration = Duration::from_millis(100);
 
+/// What decides where the card shows, apart from the workspace so its
+/// rules can be checked on their own.
+#[derive(Clone, Copy, Debug)]
+struct PanelFlags {
+    /// Whether the user opened the panel.
+    open: bool,
+    /// Whether the pin is on, as the prefs keep it.
+    pinned: bool,
+    /// Whether the screen shows a thread the panel can be about.
+    available: bool,
+    /// Whether the conversation has room for the pinned card beside it.
+    room: bool,
+}
+
+impl PanelFlags {
+    /// Whether the card shows pinned beside the conversation.
+    fn pinned_here(self) -> bool {
+        self.open && self.pinned && self.available && self.room
+    }
+
+    /// Whether the card shows as a popover under the top bar's button.
+    fn popover_open(self) -> bool {
+        self.open && self.available && !self.pinned_here()
+    }
+
+    /// Whether the card is a popover that closes as the pointer leaves it.
+    fn transient(self) -> bool {
+        self.open && self.available && !self.pinned
+    }
+
+    /// The flags once the pin turns `pinned`. Pinning keeps the card open,
+    /// beside the conversation where there is room. Unpinning closes it at
+    /// once: left open, it would show again as a popover under the button
+    /// that waits for the pointer to move before it closes.
+    fn pin(self, pinned: bool) -> Self {
+        Self {
+            open: pinned,
+            pinned,
+            ..self
+        }
+    }
+}
+
 pub(super) struct PanelHover {
     focus: FocusHandle,
     timer: Option<Task<()>>,
@@ -104,19 +147,23 @@ impl Workspace {
         width == 0. || width >= CARD_WIDTH + 2. * GAP + MIN_CHAT_WIDTH
     }
 
+    fn thread_panel_flags(&self, cx: &App) -> PanelFlags {
+        PanelFlags {
+            open: self.thread_panel_open,
+            pinned: prefs::get(cx).thread_panel_pinned,
+            available: self.thread_panel_available(),
+            room: self.room_for_pinned_card(),
+        }
+    }
+
     /// Whether the card shows pinned beside the conversation.
     pub(super) fn thread_panel_pinned_here(&self, cx: &App) -> bool {
-        self.thread_panel_open
-            && prefs::get(cx).thread_panel_pinned
-            && self.thread_panel_available()
-            && self.room_for_pinned_card()
+        self.thread_panel_flags(cx).pinned_here()
     }
 
     /// Whether the card shows as a popover under the top bar's button.
     fn thread_popover_open(&self, cx: &App) -> bool {
-        self.thread_panel_open
-            && self.thread_panel_available()
-            && !self.thread_panel_pinned_here(cx)
+        self.thread_panel_flags(cx).popover_open()
     }
 
     /// Whether the card shows in either form, for the clock that keeps its
@@ -151,13 +198,13 @@ impl Workspace {
 
     fn set_thread_panel_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
         self.thread_panel_hover.cancel();
+        self.thread_panel_open = self.thread_panel_flags(cx).pin(pinned).open;
         prefs::set_thread_panel_pinned(pinned, cx);
-        self.thread_panel_open = true;
         cx.notify();
     }
 
     fn thread_popover_is_transient(&self, cx: &App) -> bool {
-        self.thread_panel_shows() && !prefs::get(cx).thread_panel_pinned
+        self.thread_panel_flags(cx).transient()
     }
 
     pub(super) fn schedule_thread_popover_dismissal(
