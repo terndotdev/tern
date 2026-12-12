@@ -107,6 +107,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-server-codex` | Server, feature | The Codex app-server client, session and thread lifecycle, turn and tool projection, managed installer and private token broker (step 18l). |
 | `tern-server-claude` | Server, feature | Claude's adapter (step 18n): the pipe to the Claude agent SDK's Node program (`bridge/src/claude`), what a query starts with, and the adapter (`adapter`) that, as the step goes on, maps what upstream's `ClaudeAdapterV2.ts` makes of the SDK's messages. |
 | `tern-server-providers` | Server, feature | The provider registry (step 18o): each provider instance's status, models and usage limits on their schedule, sign-in, installation, the model manifest and the client activity leases that gate background checks, with the Claude, Codex, Antigravity and local ACP drivers. Text generation's routing (step 18p-1) chooses the instance that writes a text and prepares or runs it. `tern-server`'s `own/providers.rs` serves the provider RPCs over it. |
+| `tern-server-usage` | Server, feature | Token usage for `server.getUsageSummary`: Claude's transcripts read into records, from where the last read stopped when a file only grew (`transcript`, `claude`), the folders the provider instances name and the ones still waiting for the user's leave (`sources`), and the records summed by day or hour, provider, model and folder (`aggregate`, `service`). `tern-server`'s `own/usage.rs` answers the RPC over it. |
 | `tern-server-terminals` | Server, feature | Terminal sessions, PTY manager, history store, port discovery (`subscribeDiscoveredLocalServers`, `preview.stopLocalServer`), and project setup/settle scripts (`run_script`). |
 | `tern-server-threads` | Server, feature | Threads and turns in own mode: thread commands, their effects, launches and settlement (`threads`), and turns from a user's message to the settled run, with steering, forks, rollback and recovery (`turns`). |
 | `tern-server-vcs` | Server, feature | Git in own mode (refs, status, checkout and the `git` runner), a launch's worktrees (`worktrees`), GitHub source control reads (`source_control`), and pull request sync and watch decisions (`pull_requests`). |
@@ -190,6 +191,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-server-claude` | `tern-server-bridge`, `tern-server-files`, `tern-server-provider`, `tern-server-wire` |
 | | `tern-server-codex` | `tern-server-bridge`, `tern-server-provider`, `tern-server-store`, `tern-server-wire` |
 | | `tern-server-providers` | `tern-server-acp`, `tern-server-bridge`, `tern-server-claude`, `tern-server-codex`, `tern-server-provider`, `tern-server-store`, `tern-server-text-generation`, `tern-server-wire` |
+| | `tern-server-usage` | `tern-server-provider` |
 | | `tern-server-store` | |
 | | `tern-server-wire` | |
 | | `tern-server-files` | |
