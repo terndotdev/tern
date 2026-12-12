@@ -24,7 +24,7 @@ use crate::text::{DeviceStrings, t};
 use tern_backend::Backend;
 use tern_devices::server::{self as device_server, DeviceCall, DeviceCallError};
 use tern_ui::banner::{self, Banner, Tone};
-use tern_ui::look::{self, Lucide};
+use tern_ui::look::{self, Lucide, SkeletonShape};
 
 /// What the list asks of the workspace.
 pub enum DeviceListEvent {
@@ -38,6 +38,23 @@ impl EventEmitter<DeviceListEvent> for DeviceList {}
 struct Opening {
     thread: ThreadId,
     device: DeviceSummary,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Body {
+    FirstRead,
+    Action,
+    List,
+}
+
+fn body(loaded: bool, opening: bool, busy: bool) -> Body {
+    if opening || busy {
+        Body::Action
+    } else if !loaded {
+        Body::FirstRead
+    } else {
+        Body::List
+    }
 }
 
 pub struct DeviceList {
@@ -425,10 +442,10 @@ impl DeviceList {
             .into_any_element()
     }
 
-    fn render_loading(&self, cx: &App) -> AnyElement {
+    fn render_loading(&self, opening: Option<&Opening>, cx: &App) -> AnyElement {
         let strings = t(cx).devices;
         let theme = cx.theme();
-        let opening = self.opening.as_ref().map(|opening| &opening.device);
+        let opening = opening.map(|opening| &opening.device);
         let name: SharedString = opening.map_or(strings.menu.into(), |d| d.name.clone().into());
         let description = opening.map(|device| {
             format!(
@@ -545,7 +562,6 @@ impl Render for DeviceList {
             .opening
             .as_ref()
             .filter(|opening| Some(&opening.thread) == thread.as_ref());
-        let loading = opening.is_some() || readiness.busy || !self.loaded;
 
         let mut top: Vec<AnyElement> = Vec::new();
         for diagnostic in devices::diagnostics(&self.state) {
@@ -606,10 +622,10 @@ impl Render for DeviceList {
             ));
         }
 
-        let body = if loading {
-            self.render_loading(cx)
-        } else {
-            self.render_list(readiness.ready, cx)
+        let body = match body(self.loaded, opening.is_some(), readiness.busy) {
+            Body::FirstRead => list_skeleton(strings.finding, cx).into_any_element(),
+            Body::Action => self.render_loading(opening, cx),
+            Body::List => self.render_list(readiness.ready, cx),
         };
         let theme = cx.theme();
         v_flex()
@@ -626,6 +642,74 @@ impl Render for DeviceList {
             )
             .into_any_element()
     }
+}
+
+fn list_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
+    let border = cx.theme().border;
+    v_flex()
+        .id("devices-loading")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
+        .size_full()
+        .px_5()
+        .py_8()
+        .child(
+            v_flex()
+                .w_full()
+                .max_w(px(576.))
+                .mx_auto()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(look::skeleton(SkeletonShape::Line, cx).size_4().flex_none())
+                        .child(look::skeleton(SkeletonShape::Line, cx).h_3().w_24()),
+                )
+                .child(
+                    v_flex()
+                        .rounded(px(look::RADIUS_XL))
+                        .border_1()
+                        .border_color(border.opacity(0.7))
+                        .children([0.65, 0.5, 0.57].into_iter().enumerate().map(
+                            |(index, width)| {
+                                h_flex()
+                                    .gap_3()
+                                    .px_3()
+                                    .py_3()
+                                    .when(index > 0, |this| {
+                                        this.border_t_1().border_color(border.opacity(0.6))
+                                    })
+                                    .child(
+                                        look::skeleton(SkeletonShape::Card, cx)
+                                            .size_8()
+                                            .flex_none(),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_1p5()
+                                            .child(
+                                                look::skeleton(SkeletonShape::Line, cx)
+                                                    .w(relative(width))
+                                                    .h_3(),
+                                            )
+                                            .child(
+                                                look::skeleton(SkeletonShape::Line, cx)
+                                                    .w(relative(0.38))
+                                                    .h_2(),
+                                            ),
+                                    )
+                                    .child(
+                                        look::skeleton(SkeletonShape::Line, cx)
+                                            .h_6()
+                                            .w(px(56.))
+                                            .flex_none(),
+                                    )
+                            },
+                        )),
+                ),
+        )
 }
 
 impl DeviceList {
@@ -887,5 +971,22 @@ pub fn error_text(error: &DeviceCallError, name: &str, s: &DeviceStrings) -> Str
             _ => s.operation_failed,
         }
         .to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Body, body};
+
+    #[test]
+    fn a_snapshot_ends_the_skeleton_even_with_no_devices() {
+        assert_eq!(body(false, false, false), Body::FirstRead);
+        assert_eq!(body(true, false, false), Body::List);
+    }
+
+    #[test]
+    fn opening_or_starting_a_hub_keeps_action_progress() {
+        assert_eq!(body(true, true, false), Body::Action);
+        assert_eq!(body(true, false, true), Body::Action);
     }
 }
