@@ -126,6 +126,26 @@ pub struct ProviderStrings {
     pub remove_runtime: &'static str,
     pub remove_runtime_title: &'static str,
     pub remove_runtime_body: &'static str,
+    pub claude_sdk: &'static str,
+    pub claude_sdk_help: &'static str,
+    pub claude_sdk_checking: &'static str,
+    pub claude_sdk_local: fn(Option<&str>) -> String,
+    pub claude_sdk_installed: fn(Option<&str>) -> String,
+    /// What installing the SDK downloads, from where, onto which computer:
+    /// this Mac when the server is `None`, else the named server's.
+    pub claude_sdk_consent: fn(Option<&str>, Option<&str>) -> String,
+    pub claude_sdk_terms: &'static str,
+    pub claude_sdk_terms_link: &'static str,
+    pub claude_sdk_missing: &'static str,
+    pub claude_sdk_unreachable: &'static str,
+    pub claude_sdk_checksum: &'static str,
+    pub claude_sdk_disk_full: &'static str,
+    pub claude_sdk_remove: &'static str,
+    pub claude_sdk_remove_title: &'static str,
+    pub claude_sdk_remove_body: &'static str,
+    pub claude_sdk_install_title: &'static str,
+    pub claude_sdk_install_then_send: &'static str,
+    pub claude_sdk_send_waits: &'static str,
     pub codex_mode: &'static str,
     pub codex_mode_help: &'static str,
     pub codex_mode_existing: &'static str,
@@ -310,6 +330,43 @@ static EN: Text = Text {
         remove_runtime: "Remove Downloaded Runtime",
         remove_runtime_title: "Remove the downloaded runtime?",
         remove_runtime_body: "Sign-ins and thread history are kept.",
+        claude_sdk: "Claude Agent SDK",
+        claude_sdk_help: "Anthropic's SDK that tern runs Claude Code with. The server installs it when you need it.",
+        claude_sdk_checking: "Checking the SDK…",
+        claude_sdk_local: |version| match version {
+            Some(version) => format!("Uses the SDK in the Claude adapter's folder. {version}"),
+            None => "Uses the SDK in the Claude adapter's folder.".to_owned(),
+        },
+        claude_sdk_installed: |version| match version {
+            Some(version) => format!("Installed. {version}"),
+            None => "Installed.".to_owned(),
+        },
+        claude_sdk_consent: |version, server| {
+            let sdk = match version {
+                Some(version) => format!("Anthropic's Claude Agent SDK {version}"),
+                None => "Anthropic's Claude Agent SDK".to_owned(),
+            };
+            match server {
+                Some(server) => {
+                    format!(
+                        "Installing downloads {sdk} from the npm registry onto {server}'s computer."
+                    )
+                }
+                None => format!("Installing downloads {sdk} from the npm registry onto this Mac."),
+            }
+        },
+        claude_sdk_terms: "Anthropic's Commercial Terms govern its use.",
+        claude_sdk_terms_link: "Read the Commercial Terms",
+        claude_sdk_missing: "The Claude Agent SDK is not installed. Install it below.",
+        claude_sdk_unreachable: "Could not download the Claude Agent SDK from the npm registry. Check the network connection and any proxy settings, then try again.",
+        claude_sdk_checksum: "The download did not match the checksum tern expects, so nothing was installed. Try again. If it keeps happening, something on the network is changing the download.",
+        claude_sdk_disk_full: "There is not enough free disk space to install the Claude Agent SDK. Free some space, then try again.",
+        claude_sdk_remove: "Remove SDK",
+        claude_sdk_remove_title: "Remove the Claude Agent SDK?",
+        claude_sdk_remove_body: "Claude Code cannot run until it is installed again. Sign-ins and thread history are kept.",
+        claude_sdk_install_title: "Install the Claude Agent SDK?",
+        claude_sdk_install_then_send: "Claude Code needs it to run. Your message is sent once it is installed.",
+        claude_sdk_send_waits: "Install the Claude Agent SDK to send this to Claude Code.",
         codex_mode: "Run with",
         codex_mode_help: "Use your own Codex CLI and its sign-in. Or let the server install a copy that signs in with ChatGPT.",
         codex_mode_existing: "My Codex CLI",
@@ -509,11 +566,11 @@ static KO: Text = Text {
         runtime_help: "서버가 설치하고 실행하는 사본이에요.",
         runtime_checking: "런타임을 확인하는 중…",
         downloading: |done, total| match total {
-            Some(total) => format!("{total:.1}MB 중 {done:.1}MB 내려받는 중…"),
-            None => format!("{done:.1}MB 내려받는 중…"),
+            Some(total) => format!("{total:.1}MB 중 {done:.1}MB 다운받는 중…"),
+            None => format!("{done:.1}MB 다운받는 중…"),
         },
         extracting: "압축을 푸는 중…",
-        verifying_download: "내려받은 파일을 확인하는 중…",
+        verifying_download: "다운받은 파일을 확인하는 중…",
         installed: "설치했어요.",
         using_local: |version| match version {
             Some(version) => format!("이 컴퓨터에 설치된 Codex를 써요. {version}"),
@@ -525,7 +582,7 @@ static KO: Text = Text {
         },
         custom_unavailable: "아래에 정한 경로를 실행할 수 없어요.",
         custom_unchecked: "켜면 아래에 정한 경로를 확인해요.",
-        download_size: |size| format!("설치 안 됨. {size}MB를 내려받아요."),
+        download_size: |size| format!("설치 안 됨. {size}MB를 다운받아요."),
         not_installed: "설치 안 됨",
         cannot_install: "이 서버에서는 설치할 수 없어요. 아래에 경로를 정하세요.",
         install: "설치",
@@ -533,9 +590,48 @@ static KO: Text = Text {
         reinstall: "다시 설치",
         retry_install: "다시 시도",
         install_managed: "서버용 사본 설치",
-        remove_runtime: "내려받은 런타임 삭제",
-        remove_runtime_title: "내려받은 런타임을 삭제할까요?",
+        remove_runtime: "다운받은 런타임 삭제",
+        remove_runtime_title: "다운받은 런타임을 삭제할까요?",
         remove_runtime_body: "로그인과 스레드 기록은 남아요.",
+        claude_sdk: "Claude Agent SDK",
+        claude_sdk_help: "tern이 Claude Code를 실행할 때 쓰는 Anthropic의 SDK예요. 필요할 때 서버가 설치해요.",
+        claude_sdk_checking: "SDK를 확인하는 중…",
+        claude_sdk_local: |version| match version {
+            Some(version) => format!("Claude 어댑터 폴더에 있는 SDK를 써요. {version}"),
+            None => "Claude 어댑터 폴더에 있는 SDK를 써요.".to_owned(),
+        },
+        claude_sdk_installed: |version| match version {
+            Some(version) => format!("설치했어요. {version}"),
+            None => "설치했어요.".to_owned(),
+        },
+        claude_sdk_consent: |version, server| {
+            // A version such as v0.3.321 is read ending in a number, which
+            // takes 을; the name alone ends in SDK, which takes 를.
+            let sdk = match version {
+                Some(version) => format!("Anthropic의 Claude Agent SDK {version}을"),
+                None => "Anthropic의 Claude Agent SDK를".to_owned(),
+            };
+            match server {
+                Some(server) => {
+                    format!(
+                        "설치하면 {sdk} npm 레지스트리에서 {server} 서버의 컴퓨터로 다운받아요."
+                    )
+                }
+                None => format!("설치하면 {sdk} npm 레지스트리에서 이 Mac으로 다운받아요."),
+            }
+        },
+        claude_sdk_terms: "사용에는 Anthropic의 상용 약관(Commercial Terms)이 적용돼요.",
+        claude_sdk_terms_link: "상용 약관 보기",
+        claude_sdk_missing: "Claude Agent SDK가 설치되지 않았어요. 아래에서 설치하세요.",
+        claude_sdk_unreachable: "npm 레지스트리에서 Claude Agent SDK를 다운받지 못했어요. 네트워크 연결과 프록시 설정을 확인한 뒤 다시 시도하세요.",
+        claude_sdk_checksum: "다운받은 파일이 tern이 확인하는 체크섬과 달라서 설치하지 않았어요. 다시 시도하세요. 계속 그러면 네트워크에서 파일이 바뀌고 있는 거예요.",
+        claude_sdk_disk_full: "Claude Agent SDK를 설치할 디스크 공간이 부족해요. 공간을 비운 뒤 다시 시도하세요.",
+        claude_sdk_remove: "SDK 삭제",
+        claude_sdk_remove_title: "Claude Agent SDK를 삭제할까요?",
+        claude_sdk_remove_body: "다시 설치할 때까지 Claude Code를 실행할 수 없어요. 로그인과 스레드 기록은 남아요.",
+        claude_sdk_install_title: "Claude Agent SDK를 설치할까요?",
+        claude_sdk_install_then_send: "Claude Code를 실행하려면 필요해요. 설치가 끝나면 메시지를 보내요.",
+        claude_sdk_send_waits: "Claude Code로 보내려면 Claude Agent SDK를 설치하세요.",
         codex_mode: "실행 방식",
         codex_mode_help: "내 Codex CLI와 그 로그인을 써요. 또는 서버가 설치한 사본에 ChatGPT로 로그인해요.",
         codex_mode_existing: "내 Codex CLI",
