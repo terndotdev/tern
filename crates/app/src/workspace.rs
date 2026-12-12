@@ -30,7 +30,8 @@ use tern_core::{Endpoint, Shell, command, is_settled};
 use tern_git::changes::Scope;
 use tern_l10n::Locale;
 use tern_notifications::Notifier;
-use tern_notifications::present::Focus;
+use tern_notifications::present::{DismissToasts, Focus};
+use tern_notifications_view::toast;
 use tern_protocol::command::Command;
 use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, RunId, ThreadId};
@@ -524,8 +525,16 @@ impl Workspace {
         // device's frames, a terminal's output or any other view drawing
         // again does not lay its rows out again. It draws the workspace's
         // composer controls, so it draws again whenever the workspace does.
-        let thread_view_follows = cx.observe_self(|this, cx| {
+        let mut previous_route = None;
+        let thread_view_follows = cx.observe_self(move |this, cx| {
             this.thread_view.update(cx, |_, cx| cx.notify());
+            let route = this.toast_thread();
+            if route != previous_route {
+                if let Some(thread) = &route {
+                    toast::forget(DismissToasts::Thread(thread.key()), cx);
+                }
+                previous_route = route;
+            }
         });
         let window_activation = cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
@@ -540,6 +549,9 @@ impl Workspace {
                 // changed in System Settings whether tern may notify.
                 tern_notifications_view::notify::seen(cx);
                 tern_notifications_view::notify::refresh_permission(cx);
+                if let Some(thread) = this.toast_thread() {
+                    toast::forget(DismissToasts::Thread(thread.key()), cx);
+                }
                 // Work outside tern, such as a commit in a terminal, shows on return.
                 this.refresh_git();
                 if Self::sidebar_shows_branches(cx) {
@@ -1084,6 +1096,7 @@ impl Workspace {
         self.servers.remove(key);
         let threads = format!("{}#", key.0);
         tern_notifications_view::notify::forget(|counted| counted.starts_with(&threads), cx);
+        toast::forget(DismissToasts::Server(key.0.clone()), cx);
         self.sidebar_epoch += 1;
         if active {
             if let Some(next) = self.servers.active_key() {
@@ -1180,6 +1193,22 @@ impl Workspace {
             self.select_on(thread, cx);
         }
         listed
+    }
+
+    pub fn open_toast_thread(
+        &mut self,
+        identifier: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_notified(identifier, cx) {
+            self.close_usage(window, cx);
+            self.focus_before_settings = None;
+            self.focus_handle.focus(window, cx);
+            if !window.is_window_active() {
+                window.activate_window();
+            }
+        }
     }
 
     /// How "Add project" picks a folder on the active server.
@@ -1402,6 +1431,18 @@ impl Workspace {
                 on_screen.as_ref() == Some(thread),
             )
         }
+    }
+
+    /// The route the user has opened, regardless of which window has focus.
+    fn toast_thread(&self) -> Option<ServerThread> {
+        if self.settings.is_some()
+            || self.page_shows()
+            || self.draft.is_some()
+            || self.usage.is_some()
+        {
+            return None;
+        }
+        self.thread_key()
     }
 
     fn selected_thread(&self) -> Option<&ThreadShell> {

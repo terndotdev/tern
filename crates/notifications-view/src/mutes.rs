@@ -4,6 +4,7 @@
 
 use gpui_kit::{App, Global};
 use tern_notifications::mutes::{self, Mutes};
+use tern_notifications::present::DismissToasts;
 
 #[derive(Debug, Default)]
 struct Muted(Mutes);
@@ -26,5 +27,6 @@ pub fn toggle(key: String, cx: &mut App) {
     cx.default_global::<Muted>().0.toggle(key.clone());
     if is_muted(&key, cx) {
         crate::notify::forget(|counted| counted == key, cx);
+        crate::toast::forget(DismissToasts::Thread(key), cx);
     }
 }

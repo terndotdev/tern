@@ -185,7 +185,7 @@ impl Screen {
 
 impl Workspace {
     /// The thread on screen, among every server's.
-    fn thread_key(&self) -> Option<ServerThread> {
+    pub(super) fn thread_key(&self) -> Option<ServerThread> {
         Some(ServerThread::new(
             self.servers.active_key()?.clone(),
             self.selected.clone()?,

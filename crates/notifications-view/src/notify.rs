@@ -78,7 +78,7 @@ impl Click {
     }
 }
 
-fn title(kind: AlertKind, t: &Text) -> &'static str {
+pub(crate) fn title(kind: AlertKind, t: &Text) -> &'static str {
     match kind {
         AlertKind::Completed => t.thread_completed,
         AlertKind::Approval => t.approval_needed,

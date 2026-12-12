@@ -52,6 +52,8 @@ Dialogs and palettes are placed against the whole window, not the main area besi
 
 ## Look
 
+**Thread notifications.** Foreground alerts appear in a compact stack at the top right of the active tern window, above the conversation or page. Each card has a status icon, the thread title, **Open thread** and a close button. Hover or focus expands the stack and pauses completion timers. The cards appear without moving keyboard focus. See [Notifications](notifications.md) for delivery and dismissal.
+
 The colors below are T3 Code's, from `upstream/apps/web/src/index.css` and its components in `upstream/apps/web/src/components/ui`. Upstream writes them as Tailwind colors in oklch, `color-mix()` and `--alpha()`; tern keeps them as hex, with alpha where upstream mixes with transparent. Each value names the variable it comes from. The accent color keeps tern's own values.
 
 The type, spacing, corners and controls below are T3 Code's too, from the same `index.css` and `components/ui`.

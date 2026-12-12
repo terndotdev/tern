@@ -419,6 +419,21 @@ fn open_clicked(click: tern_notifications_view::notify::Click, cx: &mut App) {
     }
 }
 
+fn open_toast_thread(key: &str, cx: &mut App) {
+    let Some(&MainWindow(window)) = cx.try_global::<MainWindow>() else {
+        return;
+    };
+    let Some(workspace::Links(workspace)) = cx.try_global::<workspace::Links>() else {
+        return;
+    };
+    let workspace = workspace.clone();
+    let _ = window.update(cx, |_, window, cx| {
+        let _ = workspace.update(cx, |workspace, cx| {
+            workspace.open_toast_thread(key, window, cx)
+        });
+    });
+}
+
 #[cfg(target_os = "linux")]
 const LINUX_APP_ID: &str = "io.github.terndotdev.tern";
 
@@ -428,6 +443,7 @@ fn main() {
         .with_assets(tern_ui::assets::AppAssets)
         .run(|cx| {
             gpui_kit::init(cx);
+            tern_notifications_view::toast::install(open_toast_thread, cx);
             // A tooltip that takes over from another one shows in its own
             // place at once, so its text and key binding do not slide.
             TooltipDefaults::new()
@@ -573,6 +589,7 @@ fn main() {
             })
             .expect("failed to open the main window");
             cx.set_global(MainWindow(main_window));
+            tern_notifications_view::toast::set_main_window(main_window, cx);
             cx.activate(true);
         });
 }
