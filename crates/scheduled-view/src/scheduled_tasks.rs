@@ -794,7 +794,9 @@ impl TaskForm {
                             .on_click(move |_, _, cx| {
                                 let picked = picked.clone();
                                 let _ = form.update(cx, |form, cx| {
-                                    form.model = Some(picked.selection());
+                                    let current = form.model(cx);
+                                    form.model =
+                                        Some(host::task_model(&picked, current.as_ref(), cx));
                                     // A mode its provider lacks would fail each run.
                                     let supported =
                                         modes::runtime_modes(picked.runtime_modes.as_deref());

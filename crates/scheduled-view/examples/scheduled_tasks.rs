@@ -73,6 +73,7 @@ fn main() {
                 backend: |_| None,
                 task_choices,
                 default_task_model,
+                task_model: |choice, _, _| choice.selection(),
                 latest_run_thread: |_, _| None,
                 open_thread: |_, _, _| {},
                 default_base: |_| (None, true),

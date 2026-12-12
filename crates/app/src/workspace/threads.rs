@@ -244,10 +244,11 @@ impl Workspace {
         };
         // The issue on the work board this thread was started from, if any.
         let issue = self.issue_draft.clone();
+        let overrides = self.draft_overrides_for(&project);
         match new_thread::launch(
             self.shell(),
             project,
-            &self.draft_overrides,
+            &overrides,
             self.providers(),
             workspace,
             text,

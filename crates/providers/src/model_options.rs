@@ -145,6 +145,20 @@ impl RememberedOptions {
         }
         selection
     }
+
+    /// `selection` with the options last chosen for its model, when
+    /// `models` offers it, as [`Self::selection`] picks them. A model that
+    /// is not offered keeps `selection` as it is.
+    ///
+    /// For a selection the user did not just pick, such as the one a new
+    /// thread takes from the latest thread, which may have been started
+    /// without the options the user chose for its model.
+    pub fn restore(&self, selection: ModelSelection, models: &[ModelChoice]) -> ModelSelection {
+        match models.iter().find(|choice| choice.is(&selection)) {
+            Some(choice) => self.selection(choice, Some(&selection)),
+            None => selection,
+        }
+    }
 }
 
 /// Whether `choice` offers option `id` with `value`: a choice the picker
@@ -311,6 +325,72 @@ mod tests {
                 .0
                 .get("options"),
             None
+        );
+    }
+
+    #[test]
+    fn a_new_thread_on_a_favorite_takes_its_remembered_options() {
+        // Effort and fast mode set on the favorite in the picker.
+        let opus = choice("claude", "opus", vec![effort(&["low", "high"]), fast()]);
+        let mut remembered = RememberedOptions::default();
+        pick(
+            &mut remembered,
+            &opus,
+            None,
+            &[
+                ("reasoningEffort", OptionValue::Choice("low".into())),
+                ("serviceTier", OptionValue::Flag(true)),
+            ],
+        );
+        // A new thread follows the latest thread, here one started on the
+        // same model without options, so it would show the defaults.
+        let latest = ModelSelection(json!({ "instanceId": "claude", "model": "opus" }));
+        let models = [opus.clone()];
+        let restored = remembered.restore(latest.clone(), &models);
+        assert_eq!(
+            option_value(&restored, &opus.options[0]),
+            OptionValue::Choice("low".into())
+        );
+        assert_eq!(
+            option_value(&restored, &opus.options[1]),
+            OptionValue::Flag(true)
+        );
+        // Also over the other options the latest thread was started with.
+        let latest_high = with_option(
+            &latest,
+            "reasoningEffort",
+            OptionValue::Choice("high".into()),
+        );
+        assert_eq!(remembered.restore(latest_high, &models), restored);
+        // A model the user set nothing for keeps the thread's options.
+        let sonnet = choice("claude", "sonnet", vec![effort(&["low", "high"])]);
+        let on_sonnet = ModelSelection(json!({
+            "instanceId": "claude", "model": "sonnet",
+            "options": [{ "id": "reasoningEffort", "value": "high" }],
+        }));
+        assert_eq!(
+            remembered.restore(on_sonnet.clone(), &[opus.clone(), sonnet]),
+            on_sonnet
+        );
+        // A model no provider offers now stays as it is.
+        assert_eq!(remembered.restore(latest.clone(), &[]), latest);
+    }
+
+    #[test]
+    fn a_restored_option_the_model_no_longer_offers_is_left_out() {
+        let mut remembered = RememberedOptions::default();
+        remembered.remember(&ModelSelection(json!({
+            "instanceId": "claude", "model": "opus",
+            "options": [
+                { "id": "reasoningEffort", "value": "max" },
+                { "id": "serviceTier", "value": true },
+            ],
+        })));
+        let opus = choice("claude", "opus", vec![effort(&["low", "high"]), fast()]);
+        let latest = ModelSelection(json!({ "instanceId": "claude", "model": "opus" }));
+        assert_eq!(
+            remembered.restore(latest, &[opus]).0["options"],
+            json!([{ "id": "serviceTier", "value": true }])
         );
     }
 
