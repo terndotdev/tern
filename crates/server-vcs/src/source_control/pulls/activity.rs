@@ -265,36 +265,10 @@ async fn review_threads(
                 .collect();
         }
         for row in rows(connection) {
-            let Some(path) = text(row, "path") else {
-                continue;
-            };
-            let Some(id) = text(row, "id") else { continue };
-            let page = &row["comments"];
-            let loaded = rows(page).count() as u64;
-            let comments = rows(page)
-                .filter_map(|comment| thread_comment(comment, viewer))
-                .collect::<Vec<_>>();
-            let next_comments_cursor = next_cursor(page)?;
-            if comments.is_empty() && next_comments_cursor.is_none() {
-                continue;
+            if let Some((entry, remarks)) = review_thread(row, viewer)? {
+                out.remarks.extend(remarks);
+                out.entries.push(entry);
             }
-            let count = page["totalCount"]
-                .as_u64()
-                .unwrap_or(loaded)
-                .saturating_sub(loaded - comments.len() as u64);
-            for comment in &comments {
-                let mut remark = comment.clone();
-                remark["path"] = json!(path);
-                remark["kind"] = json!("review-comment");
-                remark["reviewState"] = Value::Null;
-                out.remarks.push(remark);
-            }
-            out.entries.push(json!({
-                "id": id, "path": path, "line": row["line"].as_u64().filter(|line| *line > 0),
-                "side": if row["diffSide"] == "LEFT" { "left" } else { "right" },
-                "isResolved": row["isResolved"] == true, "isOutdated": row["isOutdated"] == true,
-                "comments": comments, "commentCount": count, "nextCommentsCursor": next_comments_cursor,
-            }));
         }
         cursor = page_cursor(connection, cursor)?;
         if cursor.is_none() {
@@ -303,6 +277,48 @@ async fn review_threads(
         }
     }
     Ok(out)
+}
+
+/// A review thread's entry and its comments as remarks, or `None` for a thread without a path or
+/// id, or with nothing to show. A thread whose first page is all minimized still has an entry
+/// when more comments follow, so the watch can read them from its cursor.
+fn review_thread(row: &Value, viewer: Option<&str>) -> Result<Option<(Value, Vec<Value>)>, Error> {
+    let Some(path) = text(row, "path") else {
+        return Ok(None);
+    };
+    let Some(id) = text(row, "id") else {
+        return Ok(None);
+    };
+    let page = &row["comments"];
+    let loaded = rows(page).count() as u64;
+    let comments = rows(page)
+        .filter_map(|comment| thread_comment(comment, viewer))
+        .collect::<Vec<_>>();
+    let next_comments_cursor = next_cursor(page)?;
+    if comments.is_empty() && next_comments_cursor.is_none() {
+        return Ok(None);
+    }
+    let count = page["totalCount"]
+        .as_u64()
+        .unwrap_or(loaded)
+        .saturating_sub(loaded - comments.len() as u64);
+    let remarks = comments
+        .iter()
+        .map(|comment| {
+            let mut remark = comment.clone();
+            remark["path"] = json!(path);
+            remark["kind"] = json!("review-comment");
+            remark["reviewState"] = Value::Null;
+            remark
+        })
+        .collect();
+    let entry = json!({
+        "id": id, "path": path, "line": row["line"].as_u64().filter(|line| *line > 0),
+        "side": if row["diffSide"] == "LEFT" { "left" } else { "right" },
+        "isResolved": row["isResolved"] == true, "isOutdated": row["isOutdated"] == true,
+        "comments": comments, "commentCount": count, "nextCommentsCursor": next_comments_cursor,
+    });
+    Ok(Some((entry, remarks)))
 }
 
 fn thread_comment(row: &Value, viewer: Option<&str>) -> Option<Value> {
@@ -411,4 +427,61 @@ fn reactions(row: &Value, viewer: Option<&str>) -> Vec<Value> {
         let actors = logins.into_iter().filter(|login| !viewer.is_some_and(|viewer| login.eq_ignore_ascii_case(viewer))).collect::<Vec<_>>();
         (count > 0).then(|| json!({"content": content, "count": count, "actors": actors, "viewerHasReacted": group["viewerHasReacted"] == true}))
     }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thread(nodes: Vec<Value>, total: u64, next: Option<&str>) -> Value {
+        json!({
+            "id": "thread", "path": "src/lib.rs", "line": 7, "diffSide": "RIGHT",
+            "comments": {
+                "totalCount": total,
+                "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next },
+                "nodes": nodes,
+            },
+        })
+    }
+
+    fn comment(id: &str, minimized: bool) -> Value {
+        json!({
+            "id": id, "body": "A remark.", "createdAt": "2026-12-01T00:00:00Z",
+            "isMinimized": minimized, "author": { "__typename": "User", "login": "octo" },
+            "reactionGroups": [],
+        })
+    }
+
+    #[test]
+    fn a_thread_whose_first_page_is_all_minimized_keeps_its_cursor() {
+        let hidden = (0..10).map(|index| comment(&format!("hidden-{index}"), true));
+        let row = thread(hidden.collect(), 11, Some("review-tail"));
+        let (entry, remarks) = review_thread(&row, None).unwrap().unwrap();
+        assert_eq!(entry["comments"], json!([]));
+        assert_eq!(entry["commentCount"], 1);
+        assert_eq!(entry["nextCommentsCursor"], "review-tail");
+        assert!(remarks.is_empty());
+    }
+
+    #[test]
+    fn a_thread_with_only_minimized_comments_and_no_more_pages_is_left_out() {
+        let row = thread(vec![comment("hidden", true)], 1, None);
+        assert!(review_thread(&row, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_visible_comment_counts_and_becomes_a_remark_on_its_path() {
+        let row = thread(
+            vec![comment("hidden", true), comment("shown", false)],
+            2,
+            None,
+        );
+        let (entry, remarks) = review_thread(&row, None).unwrap().unwrap();
+        assert_eq!(entry["commentCount"], 1);
+        assert_eq!(entry["nextCommentsCursor"], Value::Null);
+        assert_eq!(remarks.len(), 1);
+        assert_eq!(remarks[0]["id"], "shown");
+        assert_eq!(remarks[0]["path"], "src/lib.rs");
+        assert_eq!(remarks[0]["kind"], "review-comment");
+    }
 }
