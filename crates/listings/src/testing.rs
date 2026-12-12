@@ -3,7 +3,10 @@
 //! place of the server's. Behind the `testing` feature, or in a debug build.
 
 use serde_json::{Value, json};
-use tern_protocol::issue_list::{IssueDetail, IssueListResult};
+use tern_protocol::issue_list::{
+    IssueDetail, IssueInvolvement, IssueListInput, IssueListResult, IssueListState,
+    IssueStateCategory,
+};
 use tern_protocol::pull_request::PullRequestState;
 use tern_protocol::pull_request_list::{
     PullRequestDetail, PullRequestInvolvement, PullRequestListEntry, PullRequestListInput,
@@ -229,7 +232,7 @@ fn issue(
         "key": number.to_string(), "displayKey": format!("#{number}"),
         "title": title,
         "url": format!("https://github.com/{repository}/issues/{number}"),
-        "author": {"login": "opficdev", "name": null, "avatarUrl": null},
+        "author": {"login": "dana", "name": null, "avatarUrl": null},
         "state": {"category": "open", "name": "Open"},
         "createdAt": created, "updatedAt": updated, "closedAt": null,
         "assignees": [], "labels": [], "commentCount": 0,
@@ -239,6 +242,58 @@ fn issue(
         base.extend(extra);
     }
     base
+}
+
+/// The fake issues a host would answer `input` with: those in its state,
+/// involvement, project, labels, assignee and text, and nothing past the
+/// first page. Nobody is mentioned in them.
+pub fn issues_for(input: &IssueListInput) -> IssueListResult {
+    let mut result = issues();
+    if input.cursors.is_some() {
+        result.entries.clear();
+    }
+    let text = input.query.as_deref().unwrap_or_default().to_lowercase();
+    let login = |name: &str| {
+        if name == "@me" {
+            VIEWER.to_owned()
+        } else {
+            name.to_owned()
+        }
+    };
+    let assignee = input.assignee.as_deref().map(login);
+    result.entries.retain(|entry| {
+        let state = match input.state {
+            IssueListState::All => true,
+            IssueListState::Open => entry.state.category == IssueStateCategory::Open,
+            IssueListState::Closed => entry.state.category == IssueStateCategory::Closed,
+        };
+        let assigned = |who: &str| entry.assignees.iter().any(|a| a.login == who);
+        let involvement = match input.involvement.unwrap_or_default() {
+            IssueInvolvement::All => true,
+            IssueInvolvement::Assigned => assigned(VIEWER),
+            IssueInvolvement::Authored => entry.author.as_ref().is_some_and(|a| a.login == VIEWER),
+            IssueInvolvement::Mentioned => false,
+        };
+        let project = input
+            .project_id
+            .as_ref()
+            .is_none_or(|project| entry.project_id == *project);
+        let labelled = input.labels.iter().all(|name| {
+            entry
+                .labels
+                .iter()
+                .any(|label| label.name.eq_ignore_ascii_case(name))
+        });
+        let assignee = assignee.as_deref().is_none_or(assigned);
+        state
+            && involvement
+            && project
+            && labelled
+            && assignee
+            && entry.title.to_lowercase().contains(&text)
+    });
+    result.next_cursors.clear();
+    result
 }
 
 /// Four open issues of two projects.

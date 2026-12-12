@@ -882,9 +882,14 @@ impl Workspace {
         } else {
             listings.pull_requests
         };
+        let issues_tooltip = if self.listing_shows(listings::ListingKind::Issues) {
+            listings.back_to_threads
+        } else {
+            listings.issues
+        };
         // Upstream's footer: 32px buttons, 4px apart, Settings then the
-        // workspace's pull requests. The thread's own pull request opens from
-        // the menus, the palette and the tool panel.
+        // workspace's pull requests and issues. The thread's own pull request
+        // opens from the menus, the palette and the tool panel.
         let icons = h_flex()
             .px_2()
             .gap_1()
@@ -905,6 +910,17 @@ impl Workspace {
                 .disabled(!connected)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_listing(listings::ListingKind::Pulls, window, cx)
+                })),
+            )
+            .child(
+                icon(
+                    "sidebar-issues",
+                    Icon::empty().path("icons/circle-dot.svg"),
+                    issues_tooltip,
+                )
+                .disabled(!connected)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_listing(listings::ListingKind::Issues, window, cx)
                 })),
             )
             .child(

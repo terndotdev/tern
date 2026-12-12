@@ -60,10 +60,10 @@ use crate::thread_view::{
 };
 use crate::{
     AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread, NextThread,
-    OpenPullRequestInNewThread, OpenPullRequests, PreviousThread, RegenerateTitle, StashChanges,
-    SteerQueued, ToggleBranchPicker, ToggleChanges, ToggleDevices, ToggleDocker, ToggleModePicker,
-    ToggleModelPicker, TogglePin, ToggleProjectSearch, TogglePullRequest, ToggleSettle,
-    ToggleSidebar, ToggleSourceControl, ToggleSuggestions, ToggleThreadPanel,
+    OpenIssues, OpenPullRequestInNewThread, OpenPullRequests, PreviousThread, RegenerateTitle,
+    StashChanges, SteerQueued, ToggleBranchPicker, ToggleChanges, ToggleDevices, ToggleDocker,
+    ToggleModePicker, ToggleModelPicker, TogglePin, ToggleProjectSearch, TogglePullRequest,
+    ToggleSettle, ToggleSidebar, ToggleSourceControl, ToggleSuggestions, ToggleThreadPanel,
     ToggleWorkspacePicker, UndoThreadAction, UsePreviousWorktree,
 };
 use tern_backend::{Backend, ConnectionStatus, Event};
@@ -221,7 +221,8 @@ pub struct Workspace {
     archive_focus: FocusHandle,
     /// Where focus was before the archive opened, to go back to.
     focus_before_archive: Option<FocusHandle>,
-    /// The Pull Requests page while it shows in place of the conversation.
+    /// The Pull Requests or Issues page while it shows in place of the
+    /// conversation.
     listing: Option<listings::Listing>,
     /// Where focus was before the page opened, to go back to.
     focus_before_listing: Option<FocusHandle>,
@@ -1587,6 +1588,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &OpenPullRequests, window, cx| {
                 this.toggle_listing(listings::ListingKind::Pulls, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenIssues, window, cx| {
+                this.toggle_listing(listings::ListingKind::Issues, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleDocker, _, cx| this.toggle_docker(cx)))
             .on_action(
