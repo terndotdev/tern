@@ -5,12 +5,76 @@
 //! tern's server and one from an upstream server merge alike. A provider, cost source or status
 //! this version does not know stays a string rather than failing the whole answer.
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Number, Value};
 
 /// Takes a [`UsageSummaryInput`] and returns a [`UsageSummary`], or fails with a
 /// [`UsageReadError`]. Needs the `diagnostics:read` scope.
 pub const GET_SUMMARY: &str = "server.getUsageSummary";
+
+/// The custom pricing settings of the server that reads the usage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModelPrices {
+    #[serde(default)]
+    pub usage_price_overrides: BTreeMap<String, UsageModelPriceOverride>,
+    #[serde(default)]
+    pub usage_model_aliases: BTreeMap<String, String>,
+}
+
+/// Changes by model ID. An omitted model stays as it was, and a null entry removes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModelPricesPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_price_overrides: Option<BTreeMap<String, Option<UsageModelPriceOverride>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_model_aliases: Option<BTreeMap<String, Option<String>>>,
+}
+
+/// USD per million tokens. Omitted cache rates use the input rate.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModelPriceOverride {
+    #[serde(deserialize_with = "token_price")]
+    pub input_cost_per_million_tokens: Number,
+    #[serde(deserialize_with = "token_price")]
+    pub output_cost_per_million_tokens: Number,
+    #[serde(
+        default,
+        deserialize_with = "present_token_price",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_read_cost_per_million_tokens: Option<Number>,
+    #[serde(
+        default,
+        deserialize_with = "present_token_price",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_write_cost_per_million_tokens: Option<Number>,
+}
+
+fn token_price<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Number, D::Error> {
+    let price = Number::deserialize(deserializer)?;
+    if price
+        .as_f64()
+        .is_some_and(|price| price.is_finite() && price >= 0.0)
+    {
+        Ok(price)
+    } else {
+        Err(serde::de::Error::custom(
+            "Use a finite non-negative number for a token price.",
+        ))
+    }
+}
+
+fn present_token_price<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Number>, D::Error> {
+    token_price(deserializer).map(Some)
+}
 
 /// `USAGE_CONTRACT_VERSION`: bumped for incompatible [`UsageSummary`] changes.
 pub const CONTRACT_VERSION: u32 = 6;

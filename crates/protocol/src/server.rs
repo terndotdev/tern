@@ -10,10 +10,14 @@ use serde::{Deserialize, Serialize};
 use crate::mcp::McpServerConfig;
 use crate::shell::ModelSelection;
 use crate::source_control::{SourceControlHosts, WriterModel, WritingStyle};
+use crate::usage::{UsageModelPrices, UsageModelPricesPatch};
 use crate::usage_limits::{self, UsageLimits};
 
 /// Returns a [`ServerConfig`].
 pub const GET_CONFIG: &str = "server.getConfig";
+
+/// Takes an empty object and returns the redacted [`ServerSettings`].
+pub const GET_SETTINGS: &str = "server.getSettings";
 
 /// Streams [`ConfigStreamEvent`]s, starting with the whole config.
 pub const SUBSCRIBE_SERVER_CONFIG: &str = "subscribeServerConfig";
@@ -111,6 +115,10 @@ pub struct EnvironmentCapabilities {
     pub new_thread_defaults: bool,
     #[serde(default)]
     pub project_thread_defaults: bool,
+    #[serde(default)]
+    pub usage_price_overrides: bool,
+    #[serde(default)]
+    pub usage_model_aliases: bool,
 }
 
 /// The server's settings. Only the ones tern shows are here.
@@ -158,6 +166,8 @@ pub struct ServerSettings {
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
     #[serde(flatten)]
     pub new_thread_defaults: NewThreadDefaults,
+    #[serde(flatten)]
+    pub usage_prices: UsageModelPrices,
 }
 
 /// A server's defaults for ordinary new threads. A missing model key and
@@ -290,6 +300,8 @@ pub struct SettingsPatch {
     pub mcp_servers: Option<BTreeMap<String, Option<McpServerConfig>>>,
     #[serde(flatten)]
     pub new_thread_defaults: NewThreadDefaultsPatch,
+    #[serde(flatten)]
+    pub usage_prices: UsageModelPricesPatch,
 }
 
 /// A missing field stays as it was. A null clears the saved value.
