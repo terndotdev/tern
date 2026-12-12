@@ -15,7 +15,9 @@ tier = "feature"
 jiff.workspace = true
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json.workspace = true
+tern-server-mcp.workspace = true
 tern-server-projects.workspace = true
+tern-server-projection.workspace = true
 tern-server-store.workspace = true
 tern-server-threads.workspace = true
 tern-server-wire.workspace = true

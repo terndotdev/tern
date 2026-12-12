@@ -9015,6 +9015,8 @@ dependencies = [
  "jiff",
  "rusqlite",
  "serde_json",
+ "tern-server-mcp",
+ "tern-server-projection",
  "tern-server-projects",
  "tern-server-store",
  "tern-server-threads",
