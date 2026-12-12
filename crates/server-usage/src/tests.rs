@@ -38,6 +38,7 @@ fn folders(folders: &[(Format, &Path)]) -> Resolved {
                 dir: dir.to_path_buf(),
             })
             .collect(),
+        antigravity: Vec::new(),
         access_requests: Vec::new(),
     }
 }
@@ -686,6 +687,7 @@ fn reads_only_allowed_instances_and_asks_about_unanswered_ones() {
             home: &home,
             cwd: Path::new("/"),
             environment: &environment,
+            state_dir: Path::new("/nowhere/userdata"),
         },
     );
     assert_eq!(
@@ -736,6 +738,7 @@ fn names_codex_home_as_codex_does() {
             home: &home,
             cwd: Path::new("/"),
             environment: &environment,
+            state_dir: Path::new("/nowhere/userdata"),
         },
     );
     assert_eq!(
@@ -758,7 +761,7 @@ fn names_codex_home_as_codex_does() {
 }
 
 /// Copies a folder of fake transcripts into `to`.
-fn copy_tree(from: &Path, to: &Path) {
+pub(crate) fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap().flatten() {
         let target = to.join(entry.file_name());
@@ -772,7 +775,7 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// The token counts, records and sessions of each bucket, and the counts and status of each
 /// source, without what depends on the machine or on prices.
-fn counted(summary: &UsageSummary) -> (Vec<Value>, Vec<Value>) {
+pub(crate) fn counted(summary: &UsageSummary) -> (Vec<Value>, Vec<Value>) {
     let buckets = summary
         .buckets
         .iter()

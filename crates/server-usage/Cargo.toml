@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-usage"
-description = "tern-server's token usage: Claude's and Codex's transcripts read into records and summed by day, hour, provider and model for server.getUsageSummary"
+description = "tern-server's token usage: Claude's and Codex's transcripts and Antigravity's conversations read into records and summed by day, hour, provider and model for server.getUsageSummary"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,8 +13,11 @@ tier = "feature"
 
 [dependencies]
 jiff.workspace = true
+regex = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11"
 tern-protocol.workspace = true
 tern-server-provider.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }

@@ -51,6 +51,7 @@ pub async fn summary(own: &Own, input: &Value) -> Outcome {
             home: &home,
             cwd: &own.cwd,
             environment: &environment,
+            state_dir: &own.state_dir(),
         },
     );
     own.usage
