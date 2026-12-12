@@ -41,26 +41,38 @@ fn continuation_input(attempt: &str) -> Value {
 #[tokio::test]
 async fn background_wait_changes_the_live_roster_between_turns() {
     let mut harness = harness();
-    let turn = turn_input("a1", "run the checks");
     let runtime = ClaudeSessionRuntime {
         session: harness.session.clone(),
         opened: Opened::default(),
     };
     let operation = Operation::AwaitBackgroundTasks;
     assert!(runtime.supports(operation));
-    harness.session.start_turn(turn.clone()).await.unwrap();
+    harness
+        .session
+        .start_turn(turn_input("a1", "run the checks"))
+        .await
+        .unwrap();
     prompt(&harness, 0).await;
     let query = harness.sdk.query(0);
+    query.emit(json!({
+        "type": "system", "subtype": "init", "session_id": "native-replacement",
+    }));
     query.emit(json!({
         "type": "system", "subtype": "task_started", "task_id": "checks",
         "task_type": "local_bash", "is_backgrounded": true, "description": "Run checks",
     }));
     query.emit(success("Checks started."));
-    until_terminal(&mut harness.events).await;
+    let events = until_terminal(&mut harness.events).await;
     assert!(harness.session.lock().active_turn.is_none());
 
+    let threads = of_type(&events, "provider_thread.updated");
+    let provider_thread = &threads.last().unwrap()["providerThread"];
+    assert_eq!(
+        provider_thread["nativeThreadRef"]["nativeId"],
+        "native-replacement"
+    );
     let mut wait = json!({
-        "providerThread": turn["providerThread"], "taskIds": ["checks", "gone", "checks"],
+        "providerThread": provider_thread, "taskIds": ["checks", "gone", "checks"],
         "awaited": true,
     });
     let mut wrong_thread = wait.clone();

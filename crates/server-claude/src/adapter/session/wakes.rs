@@ -198,23 +198,29 @@ impl Session {
         let native = thread["nativeThreadRef"]["nativeId"].as_str();
         let waiting = input["awaited"] == true;
         let mut state = self.lock();
-        let live = state.live.as_ref().is_some_and(|query| {
-            !query.stopping
-                && Some(query.native_thread_id.as_str()) == native
-                && Some(query.number) == state.wakes.roster_query
-        });
+        let Some(query) = native
+            .and_then(|native| state.live_query_for(native))
+            .filter(|query| Some(query.number) == state.wakes.roster_query)
+        else {
+            return json!({ "matched": [] });
+        };
+        let native = &query.native_thread_id;
+        let provider_thread_id = thread["id"].as_str();
         let owns_thread = state.active_turn.as_ref().map_or_else(
             || {
-                native
-                    .and_then(|native| state.last_provider_thread.get(native))
-                    .is_some_and(|last| last.get("id") == thread.get("id"))
+                state
+                    .last_provider_thread
+                    .get(native)
+                    .and_then(|last| last.get("id"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| Some(id) == provider_thread_id)
             },
             |turn| {
-                Some(turn.native_thread_id.as_str()) == native
-                    && Some(turn.provider_thread_id()) == thread["id"].as_str()
+                &turn.native_thread_id == native
+                    && Some(turn.provider_thread_id()) == provider_thread_id
             },
         );
-        if !live || !owns_thread {
+        if !owns_thread {
             return json!({ "matched": [] });
         }
         let mut seen = HashSet::new();
