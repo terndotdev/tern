@@ -367,6 +367,9 @@ pub fn run(
                             provider_turn_id: field("providerTurnId"),
                         },
                     });
+                    if claimed.request["expectedRunId"].is_string() {
+                        turns.start_queued(thread_id, &Default::default());
+                    }
                 }
                 interrupted
             }

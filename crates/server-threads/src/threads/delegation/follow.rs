@@ -23,7 +23,7 @@ use crate::threads::command::{Command, Kind};
 use crate::threads::thread::{self, iso};
 use crate::threads::{Answer, Threads, commit, control, launch};
 use crate::turns::ids;
-use crate::turns::intake::Message;
+use crate::turns::intake::{Limit, Message};
 
 /// A committed event the reactions follow: its sequence, thread, type, payload id and status.
 /// A followed event: its sequence, thread, type, payload id and status, and, for a provider
@@ -647,7 +647,7 @@ impl Threads {
         child_id: &str,
         reason: &str,
     ) -> Result<(), String> {
-        self.stop_delegated_tasks(child_id, command_id, Some(reason))
+        self.stop_delegated_tasks(child_id, command_id, Some(reason), None)
             .await?;
         let command = Command {
             command_id: command_id.to_owned(),
@@ -692,6 +692,7 @@ impl Threads {
         thread_id: &'a str,
         command_id: &'a str,
         reason: Option<&'a str>,
+        limit: Option<&'a Limit>,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(async move {
             let (this, thread) = (self.clone(), thread_id.to_owned());
@@ -714,13 +715,17 @@ impl Threads {
                             cancels: None,
                         },
                     };
-                    if let Some(error) = refusal(self.dispatch_command(command, None).await) {
+                    if let Some(error) =
+                        refusal(self.dispatch_command(command, limit.cloned()).await)
+                    {
                         tracing::warn!(parent = thread_id, child, %error, "a delegated task did not stop");
                         failures.push(error);
                     }
                 }
                 if delegates
-                    && let Err(error) = self.stop_delegated_tasks(&child, command_id, reason).await
+                    && let Err(error) = self
+                        .stop_delegated_tasks(&child, command_id, reason, limit)
+                        .await
                 {
                     failures.push(error);
                 }

@@ -8,6 +8,7 @@ mod orchestrator;
 mod project;
 mod pull_request;
 mod thread;
+mod thread_interrupt;
 mod thread_settings;
 mod timeline;
 
@@ -212,6 +213,9 @@ impl AgentTools<'_> {
         }
         if name == "tool_search" && self.exposure_mode.is_some() {
             return Ok(tool_result(Ok(self.search(text(input, "query")))));
+        }
+        if name == "t3_thread_interrupt" {
+            return Ok(tool_result(self.interrupt_thread(input).await));
         }
         if name.starts_with("device_") {
             let result = self.device(name, input).await;

@@ -1444,9 +1444,14 @@ pub(crate) fn runs_after(
 
 /// Which cohorts a command disposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Disposal {
+pub(crate) enum Disposal<'a> {
     /// Stop (`holdStoppedThread`): the deliveries still owed, `stopped`.
     Stop,
+    /// A run interrupt disposes only its own cohort and the one that woke it.
+    Interrupt {
+        run_id: &'a str,
+        parent_run_id: Option<&'a str>,
+    },
     /// Archive (`disposeAllDelegatedCompletionCohorts`): every cohort, and the runs of tasks not
     /// settled yet, `disposed`.
     Archive,
@@ -1460,7 +1465,7 @@ pub(crate) fn dispose_cohorts(
     transaction: &Transaction<'_>,
     thread_id: &str,
     runs: &[Record],
-    disposal: Disposal,
+    disposal: Disposal<'_>,
     now: &str,
     events: &mut Vec<Event>,
 ) -> rusqlite::Result<()> {
@@ -1468,6 +1473,7 @@ pub(crate) fn dispose_cohorts(
         .into_iter()
         .filter(|task| text(task, "origin") == Some("app_owned"))
         .collect();
+    let stopping = matches!(disposal, Disposal::Stop | Disposal::Interrupt { .. });
     let run_active = |run_id: &str| {
         runs.iter().any(|run| {
             text(run, "id") == Some(run_id)
@@ -1481,14 +1487,14 @@ pub(crate) fn dispose_cohorts(
         .iter()
         .filter(|run| {
             run.get("delegatedCompletion").is_some_and(|cohort| {
-                cohort.is_object() && (disposal != Disposal::Stop || cohort["delivery"].is_object())
+                cohort.is_object() && (!stopping || cohort["delivery"].is_object())
             })
         })
         .filter_map(|run| text(run, "id").map(str::to_owned))
         .collect();
     for task in &tasks {
         let counts = match disposal {
-            Disposal::Stop => !delivery_settled(task),
+            Disposal::Stop | Disposal::Interrupt { .. } => !delivery_settled(task),
             // `settledSubagent`: ended, delivered, and its run done.
             Disposal::Archive => {
                 !(task_terminal(task)
@@ -1504,11 +1510,14 @@ pub(crate) fn dispose_cohorts(
             cohort_runs.push(run_id.to_owned());
         }
     }
-    let disposition = if disposal == Disposal::Stop {
-        "stopped"
-    } else {
-        "disposed"
-    };
+    if let Disposal::Interrupt {
+        run_id,
+        parent_run_id,
+    } = disposal
+    {
+        cohort_runs.retain(|id| id == run_id || Some(id.as_str()) == parent_run_id);
+    }
+    let disposition = if stopping { "stopped" } else { "disposed" };
     for run_id in cohort_runs {
         let Some(run) = runs.iter().find(|run| text(run, "id") == Some(&run_id)) else {
             continue;
@@ -1530,7 +1539,7 @@ pub(crate) fn dispose_cohorts(
         events.push(run_event(thread_id, run_with_cohort(run, next), now));
         // Stop takes the queued wake off the queue too; archive and delete cancel it with the
         // rest of the queue.
-        if disposal == Disposal::Stop
+        if stopping
             && let Some(message_id) =
                 previous.and_then(|cohort| cohort["delivery"]["messageId"].as_str())
             && let Some(wake) = message(transaction, thread_id, message_id)?

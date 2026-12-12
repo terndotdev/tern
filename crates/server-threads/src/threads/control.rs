@@ -865,6 +865,81 @@ pub fn stop(
     Ok(Ok(plan))
 }
 
+pub(super) enum Interrupt {
+    Decided(Decided),
+    Unchanged {
+        run_id: Option<String>,
+        status: String,
+    },
+}
+
+/// Select and interrupt within the command transaction, so a run ending and advancing
+/// its queue cannot change the target of an explicit interruption.
+pub(super) fn interrupt_run(
+    transaction: &Transaction<'_>,
+    command: &Command,
+    requested: Option<&str>,
+    reason: &str,
+    live_sessions: &HashSet<String>,
+    now: i64,
+) -> rusqlite::Result<Interrupt> {
+    let thread = match load(transaction, &command.thread_id)? {
+        Ok(thread) if !thread.deleted() => thread,
+        Ok(_) => return Ok(Interrupt::Decided(Err(Refusal::Missing))),
+        Err(refusal) => return Ok(Interrupt::Decided(Err(refusal))),
+    };
+    let records = runs(transaction, &command.thread_id)?;
+    if let Some(id) = requested {
+        let Some(run) = records.iter().find(|run| text(run, "id") == Some(id)) else {
+            return Ok(Interrupt::Decided(Err(Refusal::Failed {
+                name: "ThreadManagementRunNotFoundError",
+                message: format!("Run {id} was not found in thread {}.", command.thread_id),
+            })));
+        };
+        match text(run, "status").unwrap_or_default() {
+            "queued" => {
+                return queued_cancel(transaction, command, id, now).map(Interrupt::Decided);
+            }
+            status @ ("completed" | "failed" | "cancelled" | "interrupted" | "rolled_back") => {
+                return Ok(Interrupt::Unchanged {
+                    run_id: Some(id.into()),
+                    status: status.into(),
+                });
+            }
+            _ => {}
+        }
+    }
+    let active = records.iter().rfind(|run| is_active(run));
+    let Some(run) = active.filter(|run| requested.is_none() || text(run, "id") == requested) else {
+        return Ok(match requested {
+            None => Interrupt::Unchanged {
+                run_id: None,
+                status: "no_active_run".into(),
+            },
+            Some(id) => Interrupt::Decided(Err(Refusal::Failed {
+                name: "ThreadManagementThreadNotInterruptibleError",
+                message: format!("Run {id} is not interruptible."),
+            })),
+        });
+    };
+    interrupt_target(
+        transaction,
+        Interruption {
+            command,
+            thread: &thread,
+            runs: &records,
+            run,
+            reason,
+            live_sessions,
+            now: &iso(now),
+            events: Vec::new(),
+            background: false,
+            stop: false,
+        },
+    )
+    .map(Interrupt::Decided)
+}
+
 fn stop_thread(
     transaction: &Transaction<'_>,
     command: &Command,
@@ -1007,6 +1082,53 @@ fn stop_thread(
             "stopping a run while its workspace is prepared",
         )));
     }
+    interrupt_target(
+        transaction,
+        Interruption {
+            command,
+            thread: &thread,
+            runs: &runs,
+            run,
+            reason,
+            live_sessions,
+            now: &now_iso,
+            events,
+            background,
+            stop: true,
+        },
+    )
+}
+
+struct Interruption<'a> {
+    command: &'a Command,
+    thread: &'a Thread,
+    runs: &'a [Map<String, Value>],
+    run: &'a Map<String, Value>,
+    reason: &'a str,
+    live_sessions: &'a HashSet<String>,
+    now: &'a str,
+    events: Vec<Event>,
+    background: bool,
+    stop: bool,
+}
+
+fn interrupt_target(
+    transaction: &Transaction<'_>,
+    target: Interruption<'_>,
+) -> rusqlite::Result<Decided> {
+    let Interruption {
+        command,
+        thread,
+        runs,
+        run,
+        reason,
+        live_sessions,
+        now: now_iso,
+        mut events,
+        background,
+        stop,
+    } = target;
+    let thread_id = command.thread_id.as_str();
     let run_id = text(run, "id").unwrap_or_default();
     let instance = text(run, "providerInstanceId");
     let root = match text(run, "rootNodeId") {
@@ -1018,6 +1140,11 @@ fn stop_thread(
         None => None,
     };
     let (Some(root), Some(provider_thread)) = (root, provider_thread) else {
+        if !stop {
+            return Ok(Err(Refusal::Dispatch(format!(
+                "Run {run_id} is not interruptible."
+            ))));
+        }
         return Ok(Err(not_applied(
             "stopping a run whose root node or provider thread is missing",
             "not ported",
@@ -1062,7 +1189,7 @@ fn stop_thread(
             .as_ref()
             .map_or(Value::Null, |turn| turn["id"].clone()),
         reason,
-        &now_iso,
+        now_iso,
     );
     let request_id = text(&request, "id").unwrap_or_default().to_owned();
     let event = |kind: &'static str, payload: Map<String, Value>| {
@@ -1072,14 +1199,48 @@ fn stop_thread(
             Some(run_id),
             root_id,
             instance,
-            &now_iso,
+            now_iso,
             payload,
         )
+    };
+    let stop_remaining = |events: &mut Vec<Event>| {
+        if stop {
+            return hold_stopped(
+                transaction,
+                thread,
+                &command.command_id,
+                runs,
+                reason,
+                now_iso,
+                events,
+            );
+        }
+        let source = match text(run, "userMessageId") {
+            Some(id) => message(transaction, thread_id, id)?,
+            None => None,
+        };
+        let parent_run_id = source
+            .as_ref()
+            .and_then(|source| source.get("delegatedCompletion"))
+            .and_then(|completion| completion["parentRunId"].as_str());
+        let runs = super::delegation::completion::runs_after(transaction, thread_id, events)?;
+        super::delegation::completion::dispose_cohorts(
+            transaction,
+            thread_id,
+            &runs,
+            super::delegation::completion::Disposal::Interrupt {
+                run_id,
+                parent_run_id,
+            },
+            now_iso,
+            events,
+        )?;
+        Ok(Ok(()))
     };
     let Some(provider_turn) = provider_turn else {
         if !matches!(
             text(run, "status"),
-            Some("preparing" | "starting" | "running")
+            Some("preparing" | "starting" | "running" | "waiting")
         ) {
             return Ok(Err(Refusal::Dispatch(format!(
                 "Run {run_id} is not interruptible."
@@ -1120,22 +1281,14 @@ fn stop_thread(
         events.push(event("turn-item.updated", result));
         events.push(event(
             "run-attempt.updated",
-            settled(&attempt, "interrupted", &now_iso),
+            settled(&attempt, "interrupted", now_iso),
         ));
         events.push(event(
             "node.updated",
-            settled(&root, "interrupted", &now_iso),
+            settled(&root, "interrupted", now_iso),
         ));
-        events.push(event("run.updated", settled(run, "interrupted", &now_iso)));
-        if let Err(refusal) = hold_stopped(
-            transaction,
-            &thread,
-            &command.command_id,
-            &runs,
-            reason,
-            &now_iso,
-            &mut events,
-        )? {
+        events.push(event("run.updated", settled(run, "interrupted", now_iso)));
+        if let Err(refusal) = stop_remaining(&mut events)? {
             return Ok(Err(refusal));
         }
         return Ok(Ok(Plan {
@@ -1148,25 +1301,18 @@ fn stop_thread(
             ..Plan::default()
         }));
     };
-    let Some(session_id) = text(&provider_thread, "providerSessionId") else {
+    let session_id = text(&provider_thread, "providerSessionId");
+    if stop && session_id.is_none() {
         return Ok(Err(Refusal::Dispatch(format!(
             "Provider thread {} has no active provider session.",
             text(&provider_thread, "id").unwrap_or_default()
         ))));
-    };
-    if !live_sessions.contains(session_id) {
+    }
+    let Some(session_id) = session_id.filter(|id| live_sessions.contains(*id)) else {
         // Nothing is left to stop, and no terminal will come: the run settles here.
         let reason = text(&request, "message").unwrap_or_default().to_owned();
         events.push(event("turn-item.updated", request));
-        if let Err(refusal) = hold_stopped(
-            transaction,
-            &thread,
-            &command.command_id,
-            &runs,
-            &reason,
-            &now_iso,
-            &mut events,
-        )? {
+        if let Err(refusal) = stop_remaining(&mut events)? {
             return Ok(Err(refusal));
         }
         let mut effects = Vec::new();
@@ -1179,7 +1325,7 @@ fn stop_thread(
                 provider_turn: &provider_turn,
                 provider_thread: &provider_thread,
                 reason: &reason,
-                now: &now_iso,
+                now: now_iso,
             },
             &mut events,
             &mut effects,
@@ -1187,11 +1333,11 @@ fn stop_thread(
         settle_background_work(
             transaction,
             thread_id,
-            &runs,
+            runs,
             text(&provider_thread, "id"),
             run.get("ordinal").and_then(Value::as_i64).unwrap_or(0),
             live_sessions,
-            &now_iso,
+            now_iso,
             &mut events,
         )?;
         return Ok(Ok(Plan {
@@ -1199,19 +1345,20 @@ fn stop_thread(
             effects,
             ..Plan::default()
         }));
-    }
+    };
     let provider_turn_id = text(&provider_turn, "id").unwrap_or_default();
     events.push(event("turn-item.updated", request));
-    if let Err(refusal) = hold_stopped(
-        transaction,
-        &thread,
-        &command.command_id,
-        &runs,
-        reason,
-        &now_iso,
-        &mut events,
-    )? {
+    if let Err(refusal) = stop_remaining(&mut events)? {
         return Ok(Err(refusal));
+    }
+    let mut request = json!({
+        "type": "provider-turn.interrupt",
+        "providerSessionId": session_id,
+        "providerThreadId": provider_thread["id"],
+        "providerTurnId": provider_turn_id,
+    });
+    if !stop {
+        request["expectedRunId"] = json!(run_id);
     }
     Ok(Ok(Plan {
         events,
@@ -1220,12 +1367,7 @@ fn stop_thread(
                 "effect:{}:provider-turn.interrupt:{provider_turn_id}",
                 command.command_id
             ),
-            request: json!({
-                "type": "provider-turn.interrupt",
-                "providerSessionId": session_id,
-                "providerThreadId": provider_thread["id"],
-                "providerTurnId": provider_turn_id,
-            }),
+            request,
         }],
         ..Plan::default()
     }))
@@ -2120,9 +2262,11 @@ pub fn background_settle(
         }
     }
     // A new turn may have started since Stop; its work is not this Stop's.
-    let newer = runs
-        .iter()
-        .any(|run| text(run, "id") != text(stopped, "id") && is_active(run));
+    let newer = runs.iter().any(|run| {
+        run["ordinal"].as_i64() > stopped["ordinal"].as_i64()
+            && text(run, "status") != Some("queued")
+            && (is_active(run) || text(run, "startedAt").is_some())
+    });
     if !newer {
         settle_background_work(
             transaction,

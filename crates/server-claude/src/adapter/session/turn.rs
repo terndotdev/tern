@@ -793,6 +793,13 @@ impl Session {
     /// `interruptTurn`: Claude is told to stop and its query closed; the turn ends as
     /// interrupted once the query's frames end.
     pub(crate) async fn interrupt_turn(&self, input: Value) -> Result<Value, AdapterError> {
+        let require_active = input["requireActiveTurn"] == true;
+        // Keep Start from reusing this query between the turn ID check and the interrupt.
+        let _transition = if require_active {
+            Some(self.transition.lock().await)
+        } else {
+            None
+        };
         let provider_thread_id = input["providerThread"]["id"]
             .as_str()
             .unwrap_or_default()
@@ -811,6 +818,9 @@ impl Session {
                 .active_turn
                 .as_ref()
                 .map(|turn| turn.provider_turn_id.clone());
+            if require_active && active.as_deref() != Some(provider_turn_id.as_str()) {
+                return Ok(Value::Null);
+            }
             if active.is_none() && input["requestRuntimeRestart"] == true {
                 let native = input["providerThread"]["nativeThreadRef"]["nativeId"].as_str();
                 match state.live.as_mut() {

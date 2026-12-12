@@ -709,6 +709,10 @@ The `tools/list` catalog lives in `crates/server-agent-tools/fixtures`. The nati
 
 `t3_thread_configure` reads the target's model and modes or dispatches the native model-selection command. Writes require an authorized MCP client or a thread credential that can still act for its provider. Both modes stay in place, and the target's modes and validated model selection are checked again where the command commits.
 
+`t3_thread_interrupt` selects the newest active run or the supplied `runId`. A terminal run returns its recorded status, an explicitly named queued run is cancelled, and an idle thread returns `no_active_run`. The server selects the run and checks the target's mode limit in the command transaction. The provider interrupt carries the selected attempt's turn ID, and a retry with the same `clientRequestId` reports the run the original command reached. Ordinary queued messages can still start and pull request watches keep running.
+
+With `stop: true`, the tool applies thread Stop. It holds the queue, ends the watches and stops the thread's delegated tasks within the caller's mode limits. It ignores `runId` and reports the run reached by that Stop. The client RPC continues to accept `thread.stop` and refuse `run.interrupt`.
+
 ## Phase 3: cutover
 
 tern starts `tern-server` in own mode instead of the upstream server and the proxy. The bridge runs the providers. Rust writes upstream's schema and never migrates it, so upstream at the same baseline still opens the file Rust wrote, which the differential harnesses rely on. Since PR 17a there is no rollback to the proxy: a database off tern's baseline makes own mode refuse to start, and tern says so.
