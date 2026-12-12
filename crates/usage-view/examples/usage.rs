@@ -1,0 +1,64 @@
+//! The Usage page on made-up usage, without a server:
+//! `cargo run -p tern-usage-view --example usage`. Set `TERN_FAKE_USAGE` to
+//! `empty`, `failed`, `unsupported`, `loading` or `access` for the page's
+//! other states, and `TERN_FAKE_USAGE_DELAY_MS` to watch a reread. Closing
+//! the page and allowing access print what they would do.
+
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Theme};
+use gpui_kit::*;
+use tern_ui::text;
+use tern_usage_view::host::Host;
+use tern_usage_view::page::{self, UsagePage};
+
+fn main() {
+    gpui_kit::application()
+        .with_assets(tern_ui::assets::AppAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            cx.set_global(text::SystemLocale(text::system_locale()));
+            cx.set_global(text::ChosenLocale(None));
+            cx.set_global(Host {
+                backend: |_| None,
+                // The app draws each provider's logo; the example a glyph.
+                mark: |_, size, _| Icon::new(IconName::Bot).size(px(size)).into_any_element(),
+                allow_access: |request, _, _| println!("allow {}'s usage", request.instance_id),
+                close: |_, _| println!("close the page"),
+                fake: true,
+            });
+            cx.bind_keys([KeyBinding::new(
+                "escape",
+                tern_usage_view::ClosePage,
+                Some(tern_usage_view::CONTEXT),
+            )]);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1440.), px(960.)),
+                    cx,
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                tern_ui::theme::install(cx);
+                Theme::sync_system_appearance(Some(window), cx);
+                let page = cx.new(|cx| UsagePage::new(window, cx));
+                page.read(cx).focus_handle().clone().focus(window, cx);
+                cx.new(|_| Example(page))
+            })
+            .expect("failed to open the example window");
+            cx.activate(true);
+        });
+}
+
+/// A window with the page over it, as the app shows it over the workspace.
+struct Example(Entity<UsagePage>);
+
+impl Render for Example {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .relative()
+            .size_full()
+            .bg(cx.theme().sidebar)
+            .child(page::overlay(&self.0, cx))
+    }
+}

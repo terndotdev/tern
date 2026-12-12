@@ -93,6 +93,7 @@ tern-terminal-view = { path = "crates/terminal-view" }
 tern-l10n = { path = "crates/l10n" }
 tern-ui = { path = "crates/ui" }
 tern-usage = { path = "crates/usage" }
+tern-usage-view = { path = "crates/usage-view" }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 tokio-tungstenite = "0.30"

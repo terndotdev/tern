@@ -1,0 +1,228 @@
+//! The Usage page's text, in English and Korean. How it reads is in
+//! `docs/l10n.md`.
+
+use gpui_kit::App;
+use tern_l10n::Locale;
+use tern_usage::period::Period;
+use tern_usage::providers::PickerLabel;
+
+pub fn t(cx: &App) -> &'static Text {
+    tern_ui::text::pick(cx, &EN, &KO)
+}
+
+pub fn text(locale: Locale) -> &'static Text {
+    tern_l10n::pick(locale, &EN, &KO)
+}
+
+pub struct Text {
+    pub usage: &'static str,
+    pub open_usage: &'static str,
+    pub close: &'static str,
+    pub close_usage: &'static str,
+    pub refresh_usage: &'static str,
+    pub period_label: fn(Period) -> &'static str,
+    pub show_period: fn(Period) -> &'static str,
+    pub providers_label: fn(&PickerLabel) -> String,
+    pub all_providers: &'static str,
+    pub sessions: fn(&str) -> String,
+    pub share_of_tokens: fn(&str) -> String,
+    pub daily_tokens: &'static str,
+    pub hourly_tokens: &'static str,
+    pub totals: &'static str,
+    pub processed_tokens: &'static str,
+    pub cached_input: &'static str,
+    pub uncached_input: &'static str,
+    pub output: &'static str,
+    pub tokens_by_type: &'static str,
+    pub input: &'static str,
+    pub cache_read: &'static str,
+    pub cache_write: &'static str,
+    pub breakdown: &'static str,
+    pub model: &'static str,
+    pub day: &'static str,
+    pub hour: &'static str,
+    pub share: &'static str,
+    pub tokens: &'static str,
+    pub total: &'static str,
+    pub loading: &'static str,
+    pub empty: &'static str,
+    pub empty_hint: &'static str,
+    pub empty_hidden_hint: &'static str,
+    pub unread: &'static str,
+    pub retry: &'static str,
+    pub retry_hint: &'static str,
+    pub unsupported: &'static str,
+    pub unsupported_hint: &'static str,
+    pub incompatible: &'static str,
+    pub server_newer_hint: fn(u32) -> String,
+    pub server_older_hint: fn(u32) -> String,
+    pub offline: &'static str,
+    pub offline_hint: &'static str,
+    pub showing_last: fn(&str) -> String,
+    pub needs_access: fn(&str) -> String,
+    pub allow: &'static str,
+    pub unread_provider: fn(&str) -> String,
+    pub malformed: fn(u64) -> String,
+}
+
+static EN: Text = Text {
+    usage: "Usage",
+    open_usage: "Open Usage",
+    close: "Close (Esc)",
+    close_usage: "Close Usage",
+    refresh_usage: "Refresh usage",
+    period_label: |period| match period {
+        Period::Day => "Past 24h",
+        Period::Week => "7 days",
+        Period::Month => "30 days",
+        Period::Quarter => "90 days",
+    },
+    show_period: |period| match period {
+        Period::Day => "Show Usage for the Past 24 Hours",
+        Period::Week => "Show Usage for 7 Days",
+        Period::Month => "Show Usage for 30 Days",
+        Period::Quarter => "Show Usage for 90 Days",
+    },
+    providers_label: |label| match label {
+        PickerLabel::All => "All providers".into(),
+        PickerLabel::None => "No providers".into(),
+        PickerLabel::One(name) => name.clone(),
+        PickerLabel::Some(count) => format!("{count} providers"),
+    },
+    all_providers: "All providers",
+    sessions: |count| {
+        if count == "1" {
+            "1 session".into()
+        } else {
+            format!("{count} sessions")
+        }
+    },
+    share_of_tokens: |share| format!("{share} of tokens"),
+    daily_tokens: "Daily processed tokens",
+    hourly_tokens: "Hourly processed tokens",
+    totals: "Totals",
+    processed_tokens: "Processed tokens",
+    cached_input: "Cached input",
+    uncached_input: "Uncached input",
+    output: "Output",
+    tokens_by_type: "Tokens by type",
+    input: "Input",
+    cache_read: "Cache read",
+    cache_write: "Cache write",
+    breakdown: "Breakdown",
+    model: "Model",
+    day: "Day",
+    hour: "Hour",
+    share: "Share",
+    tokens: "Tokens",
+    total: "Total",
+    loading: "Reading usage",
+    empty: "No usage in this period",
+    empty_hint: "Pick a longer period, or check again after working with an agent.",
+    empty_hidden_hint: "Some providers are hidden. Show them again from the provider menu.",
+    unread: "Couldn't read usage",
+    retry: "Try Again",
+    retry_hint: "Refresh to read it again.",
+    unsupported: "This server can't read usage",
+    unsupported_hint: "Update the server to a tern that reads usage, then open Usage again.",
+    incompatible: "This server's usage format differs from this app's",
+    server_newer_hint: |version| {
+        format!("The server answers in usage format {version}. Update tern to read it.")
+    },
+    server_older_hint: |version| {
+        format!("The server answers in usage format {version}. Update the server to read it.")
+    },
+    offline: "Not connected to a server",
+    offline_hint: "Connect to a server to see its usage.",
+    showing_last: |reason| format!("Showing the last usage read. {reason}"),
+    needs_access: |name| {
+        format!("{name}'s usage isn't read until you allow the server to read its local files.")
+    },
+    allow: "Allow",
+    unread_provider: |name| {
+        format!("Some of {name}'s history couldn't be read, so its totals may be short.")
+    },
+    malformed: |count| {
+        if count == 1 {
+            "1 malformed record was skipped, so the totals may be short.".into()
+        } else {
+            format!("{count} malformed records were skipped, so the totals may be short.")
+        }
+    },
+};
+
+static KO: Text = Text {
+    usage: "사용량",
+    open_usage: "사용량 열기",
+    close: "닫기 (Esc)",
+    close_usage: "사용량 닫기",
+    refresh_usage: "사용량 새로고침",
+    period_label: |period| match period {
+        Period::Day => "지난 24시간",
+        Period::Week => "7일",
+        Period::Month => "30일",
+        Period::Quarter => "90일",
+    },
+    show_period: |period| match period {
+        Period::Day => "지난 24시간 사용량 보기",
+        Period::Week => "7일 사용량 보기",
+        Period::Month => "30일 사용량 보기",
+        Period::Quarter => "90일 사용량 보기",
+    },
+    providers_label: |label| match label {
+        PickerLabel::All => "모든 에이전트".into(),
+        PickerLabel::None => "선택한 에이전트 없음".into(),
+        PickerLabel::One(name) => name.clone(),
+        PickerLabel::Some(count) => format!("에이전트 {count}개"),
+    },
+    all_providers: "모든 에이전트",
+    sessions: |count| format!("세션 {count}개"),
+    share_of_tokens: |share| format!("전체 토큰의 {share}"),
+    daily_tokens: "일별 처리 토큰",
+    hourly_tokens: "시간별 처리 토큰",
+    totals: "합계",
+    processed_tokens: "처리한 토큰",
+    cached_input: "캐시된 입력",
+    uncached_input: "캐시되지 않은 입력",
+    output: "출력",
+    tokens_by_type: "유형별 토큰",
+    input: "입력",
+    cache_read: "캐시 읽기",
+    cache_write: "캐시 쓰기",
+    breakdown: "세부 내역",
+    model: "모델",
+    day: "날짜",
+    hour: "시간",
+    share: "비율",
+    tokens: "토큰",
+    total: "합계",
+    loading: "사용량을 읽는 중",
+    empty: "이 기간에는 사용량이 없어요",
+    empty_hint: "더 긴 기간을 고르거나 에이전트로 작업한 뒤 다시 확인하세요.",
+    empty_hidden_hint: "숨긴 에이전트가 있어요. 에이전트 메뉴에서 다시 표시할 수 있어요.",
+    unread: "사용량을 읽지 못했어요",
+    retry: "다시 시도",
+    retry_hint: "새로고침해서 다시 읽어 보세요.",
+    unsupported: "이 서버는 사용량을 읽을 수 없어요",
+    unsupported_hint: "사용량을 읽는 tern으로 서버를 업데이트한 뒤 사용량을 다시 여세요.",
+    incompatible: "서버의 사용량 형식이 이 앱과 달라요",
+    server_newer_hint: |version| {
+        format!("이 서버는 사용량 형식 {version} 버전을 써요. tern을 업데이트하면 읽을 수 있어요.")
+    },
+    server_older_hint: |version| {
+        format!("이 서버는 사용량 형식 {version} 버전을 써요. 서버를 업데이트하면 읽을 수 있어요.")
+    },
+    offline: "서버에 연결되지 않았어요",
+    offline_hint: "서버에 연결하면 사용량을 볼 수 있어요.",
+    showing_last: |reason| format!("마지막으로 읽은 사용량을 보여 주고 있어요. {reason}"),
+    needs_access: |name| {
+        format!("서버가 로컬 파일을 읽도록 허용해야 {name} 사용량을 볼 수 있어요.")
+    },
+    allow: "허용",
+    unread_provider: |name| {
+        format!("{name} 기록 일부를 읽지 못해서 합계가 실제보다 적을 수 있어요.")
+    },
+    malformed: |count| {
+        format!("형식이 잘못된 기록 {count}개를 건너뛰어서 합계가 실제보다 적을 수 있어요.")
+    },
+};
