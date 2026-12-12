@@ -4,9 +4,11 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tern_server_provider::adapter::{Opened, Operation, SessionRuntime};
 use tern_server_provider::event::{OfferGuard, SessionEvent};
 use tokio::sync::mpsc;
 
+use super::ClaudeSessionRuntime;
 use super::tests::harness;
 use super::turn_tests::{of_type, prompt, success, turn_input, until_terminal};
 
@@ -34,6 +36,85 @@ fn continuation_input(attempt: &str) -> Value {
     input["message"]["creationSource"] = json!("provider");
     input["providerTurnOrdinal"] = json!(2);
     input
+}
+
+#[tokio::test]
+async fn background_wait_changes_the_live_roster_between_turns() {
+    let mut harness = harness();
+    let runtime = ClaudeSessionRuntime {
+        session: harness.session.clone(),
+        opened: Opened::default(),
+    };
+    let operation = Operation::AwaitBackgroundTasks;
+    assert!(runtime.supports(operation));
+    harness
+        .session
+        .start_turn(turn_input("a1", "run the checks"))
+        .await
+        .unwrap();
+    prompt(&harness, 0).await;
+    let query = harness.sdk.query(0);
+    query.emit(json!({
+        "type": "system", "subtype": "init", "session_id": "native-replacement",
+    }));
+    query.emit(json!({
+        "type": "system", "subtype": "task_started", "task_id": "checks",
+        "task_type": "local_bash", "is_backgrounded": true, "description": "Run checks",
+    }));
+    query.emit(success("Checks started."));
+    let events = until_terminal(&mut harness.events).await;
+    assert!(harness.session.lock().active_turn.is_none());
+
+    let threads = of_type(&events, "provider_thread.updated");
+    let provider_thread = &threads.last().unwrap()["providerThread"];
+    assert_eq!(
+        provider_thread["nativeThreadRef"]["nativeId"],
+        "native-replacement"
+    );
+    let mut wait = json!({
+        "providerThread": provider_thread, "taskIds": ["checks", "gone", "checks"],
+        "awaited": true,
+    });
+    let mut wrong_thread = wait.clone();
+    wrong_thread["providerThread"]["nativeThreadRef"]["nativeId"] = json!("another-native");
+    assert_eq!(
+        runtime.run(operation, wrong_thread).await.unwrap(),
+        json!({ "matched": [] })
+    );
+    for waiting in [true, false, true] {
+        wait["awaited"] = json!(waiting);
+        assert_eq!(
+            runtime.run(operation, wait.clone()).await.unwrap(),
+            json!({ "matched": ["checks"] })
+        );
+        let roster = next_roster(&mut harness.events).await;
+        assert_eq!(roster[0]["taskId"], "checks");
+        assert_eq!(roster[0]["awaited"] == true, waiting);
+    }
+
+    query.emit(json!({
+        "type": "system", "subtype": "task_notification", "task_id": "checks",
+        "status": "completed", "summary": "Checks passed",
+    }));
+    next_roster(&mut harness.events).await;
+    assert_eq!(
+        runtime.run(operation, wait).await.unwrap(),
+        json!({ "matched": [] })
+    );
+}
+
+async fn next_roster(events: &mut mpsc::Receiver<SessionEvent>) -> Value {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let SessionEvent::Event { event, .. } = events.recv().await.unwrap()
+                && event["type"] == "provider_thread.updated"
+            {
+                return event["providerThread"]["pendingBackgroundTasks"].clone();
+            }
+        }
+    })
+    .await
+    .expect("the provider publishes its updated roster")
 }
 
 #[tokio::test]

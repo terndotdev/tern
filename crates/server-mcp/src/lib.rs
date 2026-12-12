@@ -26,8 +26,7 @@ pub const PATH: &str = "/mcp";
 /// `DEFAULT_LIVENESS_WINDOW_MS`: `/mcp` is outside environment auth, so idle tokens stop.
 const LIVENESS: Duration = Duration::from_secs(24 * 60 * 60);
 /// What a thread's credential may do (`McpSessionRegistry.issue`, `agentAccessSettings`).
-/// Previews and background waits are left out while own mode serves none of their tools, so
-/// adapters do not tell agents about them; devices join when settings let agents use them.
+/// Tool capabilities shared by all thread credentials.
 const THREAD_CAPABILITIES: &[&str] = &["orchestration", "worktree", "pull-requests", "issues"];
 /// The thread a credential acts for (`McpThreadCaller`).
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +36,8 @@ pub struct ThreadCaller {
     pub credential_id: String,
     pub provider_instance_id: String,
     pub subagent: bool,
+    /// Whether the provider can mark its background work as awaited.
+    pub background_wait: bool,
     /// Whether the device tools are the thread's (`agentAccessSettings`).
     pub device: bool,
     /// Whether the Mac app tools are the thread's, tern's own
@@ -57,6 +58,7 @@ pub struct Prepare<'a> {
     pub thread_id: &'a str,
     pub provider_instance_id: &'a str,
     pub subagent: bool,
+    pub background_wait: bool,
     pub device: bool,
     pub mac_app: bool,
 }
@@ -172,16 +174,28 @@ impl Mcp {
         device: bool,
         mac_app: bool,
     ) -> (String, ThreadCaller) {
+        self.issue_for(&Prepare {
+            thread_id,
+            provider_instance_id,
+            subagent,
+            device,
+            mac_app,
+            background_wait: false,
+        })
+    }
+
+    fn issue_for(&self, prepare: &Prepare<'_>) -> (String, ThreadCaller) {
         let raw = tern_server_store::secrets::random(32)
             .map(|bytes| base64url_encode(&bytes))
             .unwrap_or_else(|_| uuid::Uuid::new_v4().simple().to_string());
         let caller = ThreadCaller {
-            thread_id: thread_id.to_owned(),
+            thread_id: prepare.thread_id.to_owned(),
             credential_id: uuid::Uuid::new_v4().to_string(),
-            provider_instance_id: provider_instance_id.to_owned(),
-            subagent,
-            device,
-            mac_app,
+            provider_instance_id: prepare.provider_instance_id.to_owned(),
+            subagent: prepare.subagent,
+            background_wait: prepare.background_wait,
+            device: prepare.device,
+            mac_app: prepare.mac_app,
         };
         let now = now_ms();
         self.records().insert(
@@ -247,6 +261,7 @@ impl Mcp {
                     && !record.expired
                     && record.caller.provider_instance_id == prepare.provider_instance_id
                     && record.caller.subagent == prepare.subagent
+                    && record.caller.background_wait == prepare.background_wait
                     && record.caller.device == prepare.device
                     && record.caller.mac_app == prepare.mac_app
             })
@@ -259,22 +274,17 @@ impl Mcp {
         let endpoint = self.endpoint()?;
         let mut prepared = self.prepared();
         self.revoke_where(|caller| caller.thread_id == prepare.thread_id);
-        let (raw, caller) = self.issue(
-            prepare.thread_id,
-            prepare.provider_instance_id,
-            prepare.subagent,
-            prepare.device,
-            prepare.mac_app,
-        );
+        let (raw, caller) = self.issue_for(prepare);
+        let mut capabilities = thread_capabilities(prepare.device, prepare.mac_app);
+        if prepare.background_wait {
+            capabilities.push("background-wait");
+        }
         let session = PreparedSession {
             thread_id: prepare.thread_id.to_owned(),
             credential_id: caller.credential_id,
             endpoint,
             authorization_header: format!("Bearer {raw}"),
-            capabilities: thread_capabilities(prepare.device, prepare.mac_app)
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            capabilities: capabilities.into_iter().map(str::to_owned).collect(),
         };
         prepared.insert(prepare.thread_id.to_owned(), session.clone());
         Some(session)
@@ -426,6 +436,7 @@ mod tests {
             thread_id: thread,
             provider_instance_id: "claudeAgent",
             subagent: false,
+            background_wait: false,
             device: false,
             mac_app: false,
         }

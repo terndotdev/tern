@@ -1,6 +1,8 @@
 //! Own mode's MCP tool server (`/mcp`): the tool catalog it serves, checked against the one
 //! recorded from upstream (`recorded_tool_catalog`).
 
+#[path = "own_agent_tools/background_wait.rs"]
+mod background_wait;
 #[path = "own_agent_tools/batch_creation.rs"]
 mod batch_creation;
 mod common;
@@ -185,13 +187,26 @@ fn thread(id: &str, project: &str, title: &str) -> Value {
 #[tokio::test]
 async fn recorded_tool_catalog() {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own(base.path()).await;
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    let _socket = open(&address).await;
     let port = port(&address);
-    let (token, _) = own
+    let prepared = own
         .turns
         .mcp
-        .issue("recorded-catalog", "codex", false, true, false);
-    let mut client = McpClient::new(port, &token);
+        .prepare(&tern_server_mcp::Prepare {
+            thread_id: "recorded-catalog",
+            provider_instance_id: "claudeAgent",
+            subagent: false,
+            background_wait: true,
+            device: true,
+            mac_app: false,
+        })
+        .unwrap();
+    let token = prepared
+        .authorization_header
+        .strip_prefix("Bearer ")
+        .unwrap();
+    let mut client = McpClient::new(port, token);
     client.open().await;
     let list = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" });
     let recorded: Value = serde_json::from_str(include_str!(

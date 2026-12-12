@@ -77,6 +77,20 @@ pub(crate) struct State {
     pub startup_phase: Option<String>,
 }
 
+impl State {
+    /// The live query for a native thread, including a new ID reported by Claude's init frame.
+    pub(super) fn live_query_for(&self, native: &str) -> Option<&LiveQuery> {
+        self.live.as_ref().filter(|live| {
+            !live.stopping
+                && (live.native_thread_id == native
+                    || self
+                        .cleared_native_sessions
+                        .get(&live.native_thread_id)
+                        .is_some_and(|id| id == native))
+        })
+    }
+}
+
 /// What an `Agent` call asked for (`PendingClaudeSubagentLaunch`).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Launch {

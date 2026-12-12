@@ -11,9 +11,9 @@ use tern_server_provider::adapter::{Answer, Opened, Operation, SessionRuntime};
 use super::Session;
 
 /// The operations the session runs. tern never sends the rest to Claude (`task.stop`,
-/// `tasks.await`, `feedback.upload`), nor history injection, an unload or a kept
+/// `feedback.upload`), nor history injection, an unload or a kept
 /// turn, which upstream's Claude adapter does not run either.
-const OPERATIONS: [Operation; 15] = [
+const OPERATIONS: [Operation; 16] = [
     Operation::EnsureThread,
     Operation::ResumeThread,
     Operation::CompactThread,
@@ -27,6 +27,7 @@ const OPERATIONS: [Operation; 15] = [
     Operation::SteerTurn,
     Operation::InterruptTurn,
     Operation::StopSubagent,
+    Operation::AwaitBackgroundTasks,
     Operation::RespondToRuntimeRequest,
     Operation::McpSignIn,
 ];
@@ -72,6 +73,7 @@ impl SessionRuntime for ClaudeSessionRuntime {
                 Operation::SteerTurn => session.steer_turn(input).await,
                 Operation::InterruptTurn => session.interrupt_turn(input).await,
                 Operation::StopSubagent => session.stop_subagent(input).await,
+                Operation::AwaitBackgroundTasks => Ok(session.await_background_tasks(&input)),
                 Operation::RespondToRuntimeRequest => session.respond(input),
                 operation => Err(AdapterError::Failed(RpcError::new(
                     RpcError::UNSUPPORTED,

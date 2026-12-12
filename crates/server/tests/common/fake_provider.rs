@@ -22,17 +22,26 @@ const AT: &str = "2026-12-10T00:00:00.000Z";
 /// or branch name it would generate fails as it does when no provider can run it, and nothing
 /// reaches a real CLI.
 pub fn attach(own: &Own) {
-    attach_with(own, false);
+    attach_with(own, false, false);
 }
 
 /// Keeps turns running until the adapter receives an interrupt.
 pub fn attach_paused(own: &Own) {
-    attach_with(own, true);
+    attach_with(own, true, false);
 }
 
-fn attach_with(own: &Own, paused: bool) {
+/// Completes the turn while a synthetic background command remains live in its session.
+pub fn attach_with_background_wait(own: &Own) {
+    attach_with(own, false, true);
+}
+
+fn attach_with(own: &Own, paused: bool, background_wait: bool) {
     let (events, received) = mpsc::channel(64);
-    let adapter = Arc::new(FakeProvider { events, paused });
+    let adapter = Arc::new(FakeProvider {
+        events,
+        paused,
+        background_wait,
+    });
     own.turns
         .attach(Arc::new(Registry::new().route("codex", adapter)), received);
 }
@@ -45,6 +54,7 @@ pub fn selection() -> Value {
 struct FakeProvider {
     events: mpsc::Sender<SessionEvent>,
     paused: bool,
+    background_wait: bool,
 }
 
 impl ProviderAdapter for FakeProvider {
@@ -53,7 +63,14 @@ impl ProviderAdapter for FakeProvider {
     }
 
     fn capabilities(&self, _: &str) -> Answer {
-        Box::pin(async { Ok(json!({})) })
+        let background_wait = self.background_wait;
+        Box::pin(async move {
+            Ok(if background_wait {
+                json!({"tools": {"supportsBackgroundWait": true}})
+            } else {
+                json!({})
+            })
+        })
     }
 
     fn plan_selection_transition(&self, _: &str, _: Value) -> Answer {
@@ -85,6 +102,7 @@ impl ProviderAdapter for FakeProvider {
             opened,
             events: self.events.clone(),
             paused: self.paused,
+            background_wait: self.background_wait,
             pending_terminal: Arc::default(),
         });
         Box::pin(async move { Ok(session) })
@@ -96,6 +114,7 @@ struct FakeSession {
     opened: Opened,
     events: mpsc::Sender<SessionEvent>,
     paused: bool,
+    background_wait: bool,
     pending_terminal: Arc<Mutex<Option<Value>>>,
 }
 
@@ -114,12 +133,14 @@ impl SessionRuntime for FakeSession {
 
     fn supports(&self, operation: Operation) -> bool {
         operation.required()
+            || (self.background_wait && operation == Operation::AwaitBackgroundTasks)
     }
 
     fn run(&self, operation: Operation, input: Value) -> Answer {
         let session_id = self.id.clone();
         let events = self.events.clone();
         let paused = self.paused;
+        let background_wait = self.background_wait;
         let pending_terminal = self.pending_terminal.clone();
         Box::pin(async move {
             match operation {
@@ -210,6 +231,36 @@ impl SessionRuntime for FakeSession {
                         .await
                         .map_err(|_| AdapterError::Closed)?;
                     Ok(Value::Null)
+                }
+                Operation::AwaitBackgroundTasks if background_wait => {
+                    let mut thread = input["providerThread"].clone();
+                    let task_id = format!("{}-checks", thread["appThreadId"].as_str().unwrap());
+                    if !input["taskIds"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|id| id.as_str() == Some(&task_id))
+                    {
+                        return Ok(json!({ "matched": [] }));
+                    }
+                    let mut task = json!({
+                        "taskId": task_id, "kind": "command", "description": "Synthetic checks",
+                    });
+                    if input["awaited"] == true {
+                        task["awaited"] = json!(true);
+                    }
+                    thread["pendingBackgroundTasks"] = json!([task]);
+                    events
+                        .send(SessionEvent::Event {
+                            session_id,
+                            event: json!({
+                                "type": "provider_thread.updated", "driver": "codex",
+                                "sessionScoped": true, "providerThread": thread,
+                            }),
+                        })
+                        .await
+                        .map_err(|_| AdapterError::Closed)?;
+                    Ok(json!({ "matched": [task_id] }))
                 }
                 _ => Err(AdapterError::Closed),
             }

@@ -65,10 +65,9 @@ impl Session {
     fn live_control_for(&self, provider_thread: &Value) -> Option<Arc<dyn QueryControl>> {
         let native = native_of(provider_thread)?;
         let state = self.lock();
-        let live = state.live.as_ref().filter(|live| !live.stopping)?;
-        let cleared = state.cleared_native_sessions.get(&live.native_thread_id);
-        (live.native_thread_id == native || cleared.is_some_and(|id| id == native))
-            .then(|| live.control.clone())
+        state
+            .live_query_for(native)
+            .map(|live| live.control.clone())
     }
 
     /// `applySelectionLive`: the model and its settings change on the running query. A failed

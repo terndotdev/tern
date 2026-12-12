@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use tern_server_provider::failure::terminal_failure;
 
 use super::{Answer, Threads, control, read_receipt, thread};
-use crate::turns::intake::Limit;
+use crate::turns::{BackgroundWaitError, intake::Limit};
 use tern_server_wire::schema::js_trim;
 
 /// `MAX_WAIT_TIMEOUT_MS`'s bound, which the tool applies before it asks; the server waits at most
@@ -277,6 +277,17 @@ fn restarted_as_next_turn(
 }
 
 impl Threads {
+    pub async fn await_background_tasks(
+        &self,
+        caller: &crate::mcp::ThreadCaller,
+        task_ids: &[&str],
+        waiting: bool,
+    ) -> Result<Vec<String>, BackgroundWaitError> {
+        self.turns
+            .await_background_tasks(caller, task_ids, waiting)
+            .await
+    }
+
     /// `ThreadManagementService.sendToThread`: an agent's message to a thread, which starts a
     /// turn, queues, steers the running turn or restarts it as `mode` says. Answers
     /// `{ run, message, turnItem, delivery, sequence }`.
