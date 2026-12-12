@@ -8,6 +8,8 @@ mod batch_creation;
 mod common;
 #[path = "own_agent_tools/interrupt.rs"]
 mod interrupt;
+#[path = "own_agent_tools/metadata.rs"]
+mod metadata;
 
 use std::time::Duration;
 
