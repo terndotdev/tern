@@ -309,6 +309,7 @@ pub fn issues() -> IssueListResult {
                 "labels": [label("app", "0e8a16"), label("enhancement", "a2eeef"), label("feature", "fbca04")],
                 "assignees": [{"login": VIEWER, "name": null, "avatarUrl": null}],
                 "commentCount": 3,
+                "milestone": {"number": 4, "title": "1.20261212.0", "dueOn": "2026-12-12T00:00:00Z"},
             }),
         ),
         issue(
@@ -317,7 +318,10 @@ pub fn issues() -> IssueListResult {
             "Scroll jumps when a long answer streams in",
             "2026-12-08T00:00:00Z",
             "2026-12-10T15:00:00Z",
-            json!({"labels": [label("bug", "d73a4a")], "commentCount": 1}),
+            json!({
+                "labels": [label("bug", "d73a4a")], "commentCount": 1,
+                "milestone": {"number": 2, "title": "Backlog", "dueOn": null},
+            }),
         ),
         issue(
             590,
@@ -361,6 +365,7 @@ pub fn issue_detail(key: &str) -> Option<IssueDetail> {
             "assignees": entry.assignees.iter().map(|a| json!({"login": a.login})).collect::<Vec<_>>(),
             "labels": entry.labels.iter().map(|l| json!({"name": l.name, "color": l.color})).collect::<Vec<_>>(),
             "commentCount": entry.comment_count,
+            "milestone": entry.milestone.as_ref().map(|m| json!({"number": m.number, "title": m.title, "dueOn": m.due_on})),
             "projectId": entry.project_id, "projectTitle": entry.project_title,
             "body": "Upstream has workspace-wide Pull Requests and Issues pages. tern lists them per project only.\n\nAdd both pages, reachable from the sidebar and the command palette.",
             "comments": [{
