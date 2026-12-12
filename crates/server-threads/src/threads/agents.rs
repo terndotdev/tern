@@ -12,6 +12,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 use tern_server_provider::failure::terminal_failure;
@@ -291,7 +292,11 @@ impl Threads {
     /// `ThreadManagementService.sendToThread`: an agent's message to a thread, which starts a
     /// turn, queues, steers the running turn or restarts it as `mode` says. Answers
     /// `{ run, message, turnItem, delivery, sequence }`.
-    pub async fn send(self: &Arc<Self>, input: &Value) -> Answer {
+    pub fn send<'a>(self: &'a Arc<Self>, input: &'a Value) -> BoxFuture<'a, Answer> {
+        Box::pin(self.send_inner(input))
+    }
+
+    async fn send_inner(self: &Arc<Self>, input: &Value) -> Answer {
         let Some(object) = input.as_object() else {
             return Answer::Defect("The thread send payload does not match its schema.".to_owned());
         };
@@ -474,7 +479,11 @@ impl Threads {
     /// none is named), followed through restart continuations, ends, or `timeoutMs` passes.
     /// Answers `{ threadId, run, timedOut }`. Waiting until delegated work settles needs the
     /// delegation tools, which are not ported.
-    pub async fn wait(self: &Arc<Self>, input: &Value) -> Answer {
+    pub fn wait<'a>(self: &'a Arc<Self>, input: &'a Value) -> BoxFuture<'a, Answer> {
+        Box::pin(self.wait_inner(input))
+    }
+
+    async fn wait_inner(self: &Arc<Self>, input: &Value) -> Answer {
         let Some(object) = input.as_object() else {
             return Answer::Defect("The thread wait payload does not match its schema.".to_owned());
         };

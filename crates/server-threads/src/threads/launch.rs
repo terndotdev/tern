@@ -26,6 +26,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
@@ -970,7 +971,19 @@ impl Threads {
     /// A decoded launch, as `ThreadLaunchService.launch` runs it for the server's own callers
     /// too (a scheduled task's run). `check_base` runs `checkWorktreeBase` first, as `ws.ts`
     /// does.
-    pub async fn launch_decoded(self: &Arc<Self>, mut launch: Launch, check_base: bool) -> Answer {
+    pub fn launch_decoded(
+        self: &Arc<Self>,
+        launch: Launch,
+        check_base: bool,
+    ) -> BoxFuture<'_, Answer> {
+        Box::pin(self.launch_decoded_inner(launch, check_base))
+    }
+
+    async fn launch_decoded_inner(
+        self: &Arc<Self>,
+        mut launch: Launch,
+        check_base: bool,
+    ) -> Answer {
         // Scratch has no Git repository: a worktree launch into the No project works in its
         // root, which the launch turns into a folder of the thread's own below.
         let scratch = self.scratch_project_root(&launch.project_id).await;
