@@ -2885,6 +2885,14 @@ fn queue(
             .map(|sender| json!(sender));
         message_with_sender(&mut stored.payload, sender.as_ref());
         crate::composer_context::insert(&mut stored.payload, message.context.as_ref());
+        // The queue needs the watch identity to discard a wake after that watch ends.
+        if let Some(notification) = &message.notification
+            && notification["source"]["kind"] == "monitor"
+        {
+            stored
+                .payload
+                .shift_insert(0, "notification".into(), notification.clone());
+        }
         // `followsCurrentConversation`: a delegated wake runs on the thread's pick anyway.
         if let Some(completion) = completion {
             stored.payload.shift_remove("followsThreadSelection");

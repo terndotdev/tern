@@ -5,10 +5,8 @@
 //! commands effects send: `thread.background-work.settle` and `runtime-request.delivery.fail`.
 //!
 //! Each decision reads the projection in the command's transaction, as `decide` does. Stop ends a
-//! provider's native subagents with the run (`endNativeSubagentTrees`). What own mode does not
-//! hold yet (delegated tasks, usage-limit holds, pull request watches, steering, answers the
-//! provider takes as a message) is refused before anything is written, with the PR that brings
-//! it.
+//! provider's native subagents with the run (`endNativeSubagentTrees`) and ends the thread's
+//! pull request watches while holding its queue.
 
 use std::collections::HashSet;
 
@@ -17,8 +15,8 @@ use serde_json::{Map, Value, json};
 
 use super::command::Command;
 use super::decide::{
-    Effect, Event, Plan, Refusal, limit_recovery_with, load, not_applied, not_applied_yet,
-    thread_event,
+    Effect, Event, Plan, Refusal, end_watches, limit_recovery_with, load, not_applied,
+    not_applied_yet, thread_event,
 };
 use super::thread::{Thread, iso};
 use crate::turns::ids;
@@ -664,7 +662,7 @@ fn stop_reached(
 /// thread's armed recovery, kept with its automatic resume off under the Stop's request.
 fn disarmed_recovery(
     transaction: &Transaction<'_>,
-    thread: &Thread,
+    thread: &mut Thread,
     runs: &[Map<String, Value>],
     command_id: &str,
     now: &str,
@@ -703,11 +701,10 @@ fn disarmed_recovery(
         Ok(recovery) => recovery,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let mut updated = thread.clone();
-    updated.set("limitRecovery", recovery);
-    updated.set("updatedAt", json!(now));
+    thread.set("limitRecovery", recovery);
+    thread.set("updatedAt", json!(now));
     Ok(
-        thread_event("thread.metadata-updated", &updated, now).map(|mut event| {
+        thread_event("thread.metadata-updated", thread, now).map(|mut event| {
             event.provider_instance_id = None;
             Some(event)
         }),
@@ -716,7 +713,7 @@ fn disarmed_recovery(
 
 /// `holdStoppedThread` for what own mode holds: the usage limit recovery disarmed, the Stop
 /// recorded on each run whose restart continuation has not run yet, so it never starts, and
-/// each queued run not held yet held.
+/// each queued run not held yet held, and the thread's pull request watches ended.
 fn hold_stopped(
     transaction: &Transaction<'_>,
     thread: &Thread,
@@ -726,11 +723,12 @@ fn hold_stopped(
     now: &str,
     events: &mut Vec<Event>,
 ) -> rusqlite::Result<Result<(), Refusal>> {
-    match disarmed_recovery(transaction, thread, runs, command_id, now)? {
+    let thread_id = thread.id();
+    let mut updated = thread.clone();
+    match disarmed_recovery(transaction, &mut updated, runs, command_id, now)? {
         Ok(event) => events.extend(event),
         Err(refusal) => return Ok(Err(refusal)),
     }
-    let thread_id = thread.id();
     for run in runs {
         let continued = match text(run, "status") {
             Some("cancelled") => true,
@@ -742,6 +740,18 @@ fn hold_stopped(
         }
         if text(run, "status") == Some("queued") && run.get("queueHeld") != Some(&json!(true)) {
             events.push(hold_event(thread_id, run, true, now));
+        }
+    }
+    if updated
+        .get("pullRequests")
+        .and_then(Value::as_array)
+        .is_some_and(|links| links.iter().any(|link| link.get("watch").is_some()))
+    {
+        match end_watches(&mut updated)
+            .and_then(|()| thread_event("thread.pull-request-synced", &updated, now))
+        {
+            Ok(event) => events.push(event),
+            Err(refusal) => return Ok(Err(refusal)),
         }
     }
     // The delegated results still owed go nowhere: the Stop ends the work that waited on them.
@@ -870,13 +880,6 @@ fn stop_thread(
         return Ok(Ok(Plan::default()));
     }
     let thread_id = command.thread_id.as_str();
-    let watched = thread
-        .get("pullRequests")
-        .and_then(Value::as_array)
-        .is_some_and(|links| links.iter().any(|link| link.get("watch").is_some()));
-    if watched {
-        return Ok(Err(not_applied("ending a pull request watch", "PR 12")));
-    }
     let runs = runs(transaction, thread_id)?;
     for run in runs
         .iter()
@@ -886,7 +889,9 @@ fn stop_thread(
             Some(id) => message(transaction, thread_id, id)?,
             None => None,
         };
-        if message.is_none_or(|message| !starts_as_typed(&message)) {
+        if message.is_none_or(|message| {
+            !starts_as_typed(&message) && !super::watches::is_monitor_wake(&message)
+        }) {
             return Ok(Err(not_applied_yet(
                 "stopping a thread whose queue holds an automatic message",
             )));

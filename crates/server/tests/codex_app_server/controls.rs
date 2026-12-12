@@ -220,6 +220,19 @@ pub(super) async fn run() {
         assert_eq!(reply["_tag"], "Success", "{reply}");
         replay::settle(own.db.path(), target, 1).await;
         replay::effects_done(own.db.path(), target).await;
+        let watch = own.threads.dispatch(&json!({
+            "type": "thread.pull-request.watch", "commandId": "rollback-watch", "threadId": THREAD,
+            "host": "github.com", "repository": "example/fixture", "number": 12, "watching": true,
+            "link": {"url": "https://github.com/example/fixture/pull/12", "source": "agent"},
+        })).await;
+        assert!(matches!(watch, tern_server_wire::Answer::Exit(Ok(_))), "{watch:?}");
+        let watched = || own.db.read(|tx| tx.query_row(
+            "SELECT json_extract(payload_json, '$.pullRequests[0].watch')
+             FROM orchestration_v2_projection_threads WHERE thread_id = ?1",
+            [THREAD],
+            |row| row.get::<_, String>(0),
+        )).unwrap();
+        let before = watched();
         let scope = tern_server_provider::ids::root_scope(THREAD);
         let reply = call(&mut socket, 10, DISPATCH, &json!({
             "type": "checkpoint.rollback", "commandId": "codex-rewind", "threadId": THREAD,
@@ -228,6 +241,7 @@ pub(super) async fn run() {
         })).await;
         assert_eq!(reply["_tag"], "Success", "{reply}");
         replay::effects_done(own.db.path(), THREAD).await;
+        assert_eq!(watched(), before);
         replay.assert_replay_complete().await;
     })
     .await
