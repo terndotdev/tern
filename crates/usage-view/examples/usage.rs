@@ -41,6 +41,7 @@ fn main() {
             gpui_kit::open_window(options, cx, move |window, cx| {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
+                tern_ui::surfaces::apply_backdrop(cx);
                 let page = cx.new(|cx| UsagePage::new(window, cx));
                 page.read(cx).focus_handle().clone().focus(window, cx);
                 cx.new(|_| Example(page))

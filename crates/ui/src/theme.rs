@@ -100,12 +100,6 @@ pub fn label_ink(on_dark: bool) -> Hsla {
     if on_dark { white() } else { black() }
 }
 
-/// What dims the window behind the Usage page, upstream's modal backdrop
-/// (`bg-black/32`), in either theme.
-pub fn modal_backdrop() -> Hsla {
-    black().opacity(0.32)
-}
-
 /// The shadow under a hover card, upstream's `shadow-black/25`, in either
 /// theme.
 pub fn hover_card_shadow() -> Hsla {
