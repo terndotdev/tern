@@ -699,11 +699,15 @@ Step 18j moved `/mcp` to the server's existing Hyper listener. `tern-server-mcp`
 - Not ported yet: follow-up messages to a delegated child, which intake refuses; the mode check upstream runs on every thread a cancel stops (`assertStoppable`); cancelling a task whose child thread is gone; tasks in a linked environment; and a parent run that waits for its delegated work to settle (`untilDelegatedWorkSettled`).
 - MCP OAuth, the additional forge tools, preview automation and the other toolkits remain outside the served catalog.
 
-The `tools/list` catalog is recorded from a scratch upstream server by `scripts/record-own-baseline.ts`. A regular Rust test replays the catalog with a thread credential and no bridge. The `own_agent_tools`, `own_agent_threads`, `own_delegation` and `own_mcp_sessions` differential harnesses compare the native route with upstream using isolated data and fake agents.
+The `tools/list` catalog lives in `crates/server-agent-tools/fixtures`. The native `own_agent_tools` tests exercise the catalog, dispatch and caller restrictions with scratch data and fake agents.
 
 #### The thread tools on `/mcp`
 
 `t3_thread_list` and `t3_thread_read` use the Rust shell and projection reads. The timeline includes visible fork history and can page by position or one item. The send, wait, organize and launch tools call the same thread services as other own-mode callers.
+
+`t3_thread_search` searches active threads by title, branch, pull request, project and message text. It defaults to the caller's project for an agent and to all projects for an outside MCP client. Archived, deleted and subagent threads and side chats are excluded. The result reserves room for message hits and links each match to its thread.
+
+`t3_thread_configure` reads the target's model and modes or dispatches the native model-selection command. Writes require an authorized MCP client or a thread credential that can still act for its provider. Both modes stay in place, and the target's modes and validated model selection are checked again where the command commits.
 
 ## Phase 3: cutover
 

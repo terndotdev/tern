@@ -8,6 +8,7 @@ mod orchestrator;
 mod project;
 mod pull_request;
 mod thread;
+mod thread_settings;
 mod timeline;
 
 use std::sync::{Arc, LazyLock};
@@ -259,6 +260,8 @@ impl AgentTools<'_> {
             "t3_thread_send" => self.send(input).await,
             "t3_thread_wait" => self.wait(input).await,
             "t3_thread_launch" => self.launch(input).await,
+            "t3_thread_configure" => self.configure_thread(input).await,
+            "t3_thread_search" => self.search_threads(input).await,
             "list_thread_pull_requests"
             | "link_pull_request"
             | "unlink_pull_request"
