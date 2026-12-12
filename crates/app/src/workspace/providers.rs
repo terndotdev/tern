@@ -38,9 +38,13 @@ impl Workspace {
         if server.setup_watched != watched {
             server.backend.watch_provider_setup(watched.clone());
         }
+        let server_name = (!local)
+            .then(|| self.server_name(self.servers.active_key()?))
+            .flatten();
         let state = ProvidersState {
             connected,
             local,
+            server_name,
             providers,
             saved,
             setup: server.provider_setup.clone(),
@@ -86,11 +90,12 @@ impl Workspace {
         // The server does not check a provider again when a sign-in or an
         // install ends, as upstream's Codex setup notes, so ask.
         if signed_in || installed {
-            server.backend.refresh_providers(Some(instance));
+            server.backend.refresh_providers(Some(instance.clone()));
         }
         if active {
             self.show_providers(cx);
         }
+        self.settle_claude_sdk_waits(from, &instance, cx);
     }
 
     fn active_backend_clone(&self) -> Option<Backend> {

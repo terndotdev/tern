@@ -17,7 +17,7 @@ pub use navigation::AccountPageChanged;
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::dialog::{AlertDialog, DialogFooter};
 use gpui_kit::component::input::{Input, InputContentType, InputEvent, InputState};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::radio::Radio;
@@ -28,7 +28,7 @@ use gpui_kit::*;
 use serde_json::Value;
 use tern_protocol::provider_setup::{
     AuthInteraction, AuthMethod, AuthRespondInput, AuthResponse, AuthStartInput, BrowserAction,
-    CredentialField, FlowInput, InstallCancelInput, SetupInput,
+    CredentialField, FlowInput, InstallCancelInput, InstallPhase, SetupInput,
 };
 use tern_protocol::server::ServerProvider;
 use tern_providers::accounts as provider_accounts;
@@ -438,6 +438,7 @@ impl ProvidersView {
 
     fn install_action(
         &mut self,
+        service: Service,
         instance: String,
         action: InstallAction,
         window: &mut Window,
@@ -472,9 +473,14 @@ impl ProvidersView {
                 let view = cx.weak_entity();
                 window.open_alert_dialog(cx, move |alert, _, cx| {
                     let (view, instance, pt) = (view.clone(), instance.clone(), pt(cx));
+                    let (title, body) = if service == Service::Claude {
+                        (pt.claude_sdk_remove_title, pt.claude_sdk_remove_body)
+                    } else {
+                        (pt.remove_runtime_title, pt.remove_runtime_body)
+                    };
                     tern_ui::surfaces::alert(alert, cx)
-                        .title(pt.remove_runtime_title)
-                        .description(pt.remove_runtime_body)
+                        .title(title)
+                        .description(body)
                         .ok_text(t(cx).remove)
                         .cancel_text(t(cx).cancel)
                         .ok_variant(ButtonVariant::Danger)
@@ -1156,10 +1162,20 @@ impl ProvidersView {
         let custom = settings::binary_path(saved).is_some();
         let install = settings::install(service, provider, setup.install.as_ref(), custom, enabled);
         let old_server = provider.setup.is_none();
+        // Claude Code's row is the Claude Agent SDK, which the server
+        // installs for its adapter; Claude Code itself is the user's own.
+        let sdk = service == Service::Claude;
         let line: SharedString = if old_server {
             pt.old_server.into()
         } else {
             match &install.line {
+                InstallLine::Checking if sdk => pt.claude_sdk_checking.into(),
+                InstallLine::UsingLocal(version) if sdk => {
+                    (pt.claude_sdk_local)(version.as_deref()).into()
+                }
+                InstallLine::Managed(version) if sdk => {
+                    (pt.claude_sdk_installed)(version.as_deref()).into()
+                }
                 InstallLine::Checking => pt.runtime_checking.into(),
                 InstallLine::Downloading(done, total) => (pt.downloading)(*done, *total).into(),
                 InstallLine::Extracting => pt.extracting.into(),
@@ -1190,13 +1206,40 @@ impl ProvidersView {
             );
         }
         if let Some(message) = &install.message {
+            // A failed install's reason is an error; any other word from
+            // the server is a note.
+            let failed = setup
+                .install
+                .as_ref()
+                .is_some_and(|install| install.phase == InstallPhase::Failed);
             notes.push(
                 div()
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(if failed {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    })
                     .child(server_text(message, cx))
                     .into_any_element(),
             );
+        }
+        let offers_install = install
+            .actions
+            .iter()
+            .any(|action| matches!(action, InstallAction::Install | InstallAction::RetryInstall));
+        if sdk && offers_install && !old_server {
+            let version = settings::version_label(
+                setup
+                    .install
+                    .as_ref()
+                    .and_then(|install| install.version.as_deref()),
+            );
+            let server = cx
+                .try_global::<ProvidersShown>()
+                .and_then(|shown| shown.0.as_ref())
+                .and_then(|state| state.server_name.as_deref());
+            notes.push(claude_sdk_consent(version.as_deref(), server, cx));
         }
         if install.cannot_install && !old_server {
             notes.push(
@@ -1218,9 +1261,15 @@ impl ProvidersView {
                 let instance = instance.to_owned();
                 let id = SharedString::from(format!("install-{}-{action:?}", instance));
                 let button = match action {
-                    InstallAction::Remove => {
-                        look::icon_button(id, Lucide::Trash, pt.remove_runtime)
-                    }
+                    InstallAction::Remove => look::icon_button(
+                        id,
+                        Lucide::Trash,
+                        if sdk {
+                            pt.claude_sdk_remove
+                        } else {
+                            pt.remove_runtime
+                        },
+                    ),
                     _ => {
                         let label = match action {
                             InstallAction::Install => pt.install,
@@ -1236,14 +1285,19 @@ impl ProvidersView {
                 button
                     .disabled(busy && action != InstallAction::Cancel)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.install_action(instance.clone(), action, window, cx)
+                        this.install_action(service, instance.clone(), action, window, cx)
                     }))
             }));
+        let (label, help) = if sdk {
+            (pt.claude_sdk, pt.claude_sdk_help)
+        } else {
+            (pt.runtime, pt.runtime_help)
+        };
         row(
-            pt.runtime,
+            label,
             v_flex()
                 .gap_0p5()
-                .child(help_text(pt.runtime_help, cx))
+                .child(help_text(help, cx))
                 .child(div().text_xs().text_color(theme.foreground).child(line))
                 .into_any_element(),
             controls.into_any_element(),
@@ -1899,7 +1953,7 @@ fn action_key(action: &AccountAction) -> &'static str {
 
 /// What the server said, in tern's words when tern knows it, such as
 /// Google's ACP messages, else as the server said it.
-fn server_text(message: &str, cx: &App) -> String {
+pub fn server_text(message: &str, cx: &App) -> String {
     let pt = pt(cx);
     match settings::known_message(message) {
         Some(KnownMessage::AcpRuntimeMissing) => pt.acp_runtime_missing.to_owned(),
@@ -1908,8 +1962,67 @@ fn server_text(message: &str, cx: &App) -> String {
         Some(KnownMessage::GoogleSignInExpired) => pt.google_sign_in_expired.to_owned(),
         Some(KnownMessage::GoogleSignInFailed) => pt.google_sign_in_failed.to_owned(),
         Some(KnownMessage::GoogleSignInCancelled) => pt.google_sign_in_cancelled.to_owned(),
+        Some(KnownMessage::ClaudeSdkMissing) => pt.claude_sdk_missing.to_owned(),
+        Some(KnownMessage::ClaudeSdkUnreachable) => pt.claude_sdk_unreachable.to_owned(),
+        Some(KnownMessage::ClaudeSdkChecksum) => pt.claude_sdk_checksum.to_owned(),
+        Some(KnownMessage::ClaudeSdkDiskFull) => pt.claude_sdk_disk_full.to_owned(),
         None => message.to_owned(),
     }
+}
+
+/// Asks whether to install the Claude Agent SDK `version` onto `server`,
+/// or this Mac when `None`, before a message to Claude Code that waits for
+/// it: why Claude Code needs it, then the consent of the SDK's row. The
+/// caller adds what the answers do.
+pub fn claude_sdk_install_alert(
+    alert: AlertDialog,
+    version: Option<&str>,
+    server: Option<&str>,
+    cx: &App,
+) -> AlertDialog {
+    let pt = pt(cx);
+    tern_ui::surfaces::alert(alert, cx)
+        .title(pt.claude_sdk_install_title)
+        .description(
+            v_flex()
+                .gap_2()
+                .child(div().text_sm().child(pt.claude_sdk_install_then_send))
+                .child(claude_sdk_consent(version, server, cx)),
+        )
+        .ok_text(pt.install)
+        .cancel_text(t(cx).cancel)
+        .show_cancel(true)
+}
+
+/// Anthropic's Commercial Terms, which govern the Claude Agent SDK.
+const ANTHROPIC_COMMERCIAL_TERMS: &str = "https://www.anthropic.com/legal/commercial-terms";
+
+/// What installing the Claude Agent SDK `version` downloads and onto which
+/// computer, `server` or this Mac when `None`, and whose terms govern it,
+/// with a link to them: the consent the SDK's row and the dialog before a
+/// first Claude turn both show.
+pub fn claude_sdk_consent(version: Option<&str>, server: Option<&str>, cx: &App) -> AnyElement {
+    let pt = pt(cx);
+    let theme = cx.theme();
+    v_flex()
+        .gap_0p5()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child((pt.claude_sdk_consent)(version, server))
+        .child(pt.claude_sdk_terms)
+        // In a row, so only the words take the click.
+        .child(
+            h_flex().child(
+                div()
+                    .id("claude-sdk-terms")
+                    .text_color(theme.link)
+                    .cursor_pointer()
+                    .hover(|this| this.underline())
+                    .child(pt.claude_sdk_terms_link)
+                    .on_click(|_, _, cx| cx.open_url(ANTHROPIC_COMMERCIAL_TERMS)),
+            ),
+        )
+        .into_any_element()
 }
 
 /// Muted help under a row's label, with commands as code.

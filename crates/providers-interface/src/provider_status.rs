@@ -24,13 +24,31 @@ pub enum Readiness {
     NotInstalled,
     /// Its check failed, or it cannot run on this server at all.
     Unavailable,
+    /// Claude Code, whose server has no Claude Agent SDK yet. A message to
+    /// it waits while the app asks to install the SDK, so it can be picked
+    /// and sent to.
+    NeedsSdk,
 }
 
 impl Readiness {
     /// Whether a thread can be sent to it.
     pub fn is_usable(self) -> bool {
-        matches!(self, Self::Ready | Self::Limited)
+        matches!(self, Self::Ready | Self::Limited | Self::NeedsSdk)
     }
+}
+
+/// How the server's message for a Claude instance without the Claude Agent
+/// SDK starts (`SDK_MISSING_MESSAGE` in `tern-server-claude`).
+pub const CLAUDE_SDK_MISSING: &str = "The Claude Agent SDK is not installed.";
+
+/// Whether `provider` is a Claude instance whose server says it has no
+/// Claude Agent SDK.
+pub fn lacks_claude_sdk(provider: &ServerProvider) -> bool {
+    provider.status == ProviderStatus::Error
+        && provider
+            .message
+            .as_deref()
+            .is_some_and(|message| message.trim_start().starts_with(CLAUDE_SDK_MISSING))
 }
 
 /// How ready `provider` is, or `None` when the user turned it off, so the
@@ -49,6 +67,8 @@ pub fn readiness(provider: &ServerProvider) -> Option<Readiness> {
         Readiness::NotInstalled
     } else if signed_out {
         Readiness::SignedOut
+    } else if lacks_claude_sdk(provider) {
+        Readiness::NeedsSdk
     } else {
         match provider.status {
             ProviderStatus::Ready => Readiness::Ready,
@@ -174,7 +194,8 @@ pub fn notice(
         return Some(none_ready());
     }
     let kind = match readiness {
-        Some(Readiness::Ready) => return None,
+        // Sending asks to install the SDK, which says all there is to say.
+        Some(Readiness::Ready | Readiness::NeedsSdk) => return None,
         Some(Readiness::Limited) => NoticeKind::Limited,
         Some(Readiness::SignedOut) => NoticeKind::SignedOut,
         Some(Readiness::NotInstalled) => NoticeKind::NotInstalled,
@@ -254,6 +275,29 @@ mod tests {
         assert_eq!(
             readiness(&provider("a", json!({ "status": "disabled" }))),
             None
+        );
+    }
+
+    #[test]
+    fn claude_without_its_sdk_can_be_picked_and_sent_to() {
+        let missing = provider(
+            "claudeAgent",
+            json!({
+                "status": "error", "auth": { "status": "unknown" },
+                "message": "The Claude Agent SDK is not installed. Install it from Claude Code in tern's settings.",
+            }),
+        );
+        assert_eq!(readiness(&missing), Some(Readiness::NeedsSdk));
+        assert!(is_usable(&missing));
+        // The composer says nothing: sending asks to install it.
+        let selection = model("claudeAgent", "big");
+        assert_eq!(
+            notice(std::slice::from_ref(&missing), Some(&selection), false),
+            None
+        );
+        assert_eq!(
+            usable_or_first(Some(selection.clone()), &[missing]),
+            Some(selection)
         );
     }
 

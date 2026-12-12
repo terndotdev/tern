@@ -36,6 +36,8 @@ pub struct ProvidersState {
     /// Whether the server runs on this Mac, so tern can run a provider's own
     /// sign-in here.
     pub local: bool,
+    /// What the sidebar calls the server, `None` when it runs on this Mac.
+    pub server_name: Option<String>,
     /// `None` until the server lists them.
     pub providers: Option<Vec<ServerProvider>>,
     /// Each provider instance's saved settings, by instance id.
