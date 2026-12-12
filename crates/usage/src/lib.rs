@@ -8,6 +8,7 @@
 pub mod chart;
 pub mod format;
 pub mod metric;
+pub mod model;
 pub mod period;
 pub mod providers;
 pub mod read;
