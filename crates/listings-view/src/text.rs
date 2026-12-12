@@ -3,6 +3,7 @@
 
 use gpui_kit::App;
 use tern_l10n::Locale;
+use tern_listings::issues::Due;
 use tern_listings::pulls::{Group, Sort};
 use tern_protocol::issue_list::{IssueInvolvement, IssueListSort, IssueListState};
 use tern_protocol::pull_request_list::{PullRequestInvolvement, PullRequestListState};
@@ -104,6 +105,8 @@ pub struct Text {
     pub comment_count: fn(u64) -> String,
     pub more_comments: fn(u64) -> String,
     pub opened_by: fn(&str) -> String,
+    /// When a milestone is due, its year only when it is not this year's.
+    pub due: fn(Due) -> String,
     pub review_prompt: fn(u64, &str, &str) -> String,
     pub resolve_prompt: fn(&str, &str, &str) -> String,
     pub minutes_ago: fn(i64) -> String,
@@ -277,6 +280,14 @@ static EN: Text = Text {
     },
     more_comments: |count| format!("{count} earlier comments on GitHub"),
     opened_by: |login| format!("opened by {login}"),
+    due: |due| {
+        let (month, day) = (due.date.month(), due.date.day());
+        if due.this_year {
+            format!("Due {month}/{day}")
+        } else {
+            format!("Due {month}/{day}/{}", due.date.year())
+        }
+    },
     review_prompt: |number, title, url| format!("Review pull request #{number}: {title}\n\n{url}"),
     resolve_prompt: |key, title, url| format!("Resolve GitHub issue {key}: {title}\n\n{url}"),
     minutes_ago: |count| format!("{count}m ago"),
@@ -374,6 +385,14 @@ static KO: Text = Text {
     comment_count: |count| format!("댓글 {count}개"),
     more_comments: |count| format!("이전 댓글 {count}개는 GitHub에 있어요"),
     opened_by: |login| format!("{login}님이 열었어요"),
+    due: |due| {
+        let (month, day) = (due.date.month(), due.date.day());
+        if due.this_year {
+            format!("{month}월 {day}일 마감")
+        } else {
+            format!("{}년 {month}월 {day}일 마감", due.date.year())
+        }
+    },
     review_prompt: |number, title, url| {
         format!("풀 리퀘스트 #{number}를 리뷰해 주세요: {title}\n\n{url}")
     },
@@ -385,3 +404,20 @@ static KO: Text = Text {
     days_ago: |count| format!("{count}일 전"),
     just_now: "방금",
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_due_date_names_its_year_only_when_it_is_not_this_years() {
+        let due = |this_year| Due {
+            date: jiff::civil::date(2026, 12, 12),
+            this_year,
+        };
+        assert_eq!((KO.due)(due(true)), "12월 12일 마감");
+        assert_eq!((KO.due)(due(false)), "2026년 12월 12일 마감");
+        assert_eq!((EN.due)(due(true)), "Due 12/12");
+        assert_eq!((EN.due)(due(false)), "Due 12/12/2026");
+    }
+}
