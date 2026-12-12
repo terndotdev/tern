@@ -13,12 +13,12 @@ This page holds the rules every issue and pull request follows, whether a person
 
 - **Rust:** rustup picks the version from `rust-toolchain.toml`.
 - **macOS:** Xcode, for the Metal shader compiler. macOS is the reference platform: CI checks the whole workspace there, and `tern.app` is built there.
-- **Linux:** the app, the server crates and the harnesses build and run, as CI does, with the system libraries GPUI links against. The browser preview needs GTK 4.10 or later with its Wayland backend and WebKitGTK 6.0 (WebKitGTK 2.40 or later), including on an X11 desktop. `scripts/ci-gpui-packages.sh` lists the development packages by their Debian and Ubuntu names. Desktop parity and packaging are #490.
+- **Linux:** the app and the server crates build and run, as CI does, with the system libraries GPUI links against. The browser preview needs GTK 4.10 or later with its Wayland backend and WebKitGTK 6.0 (WebKitGTK 2.40 or later), including on an X11 desktop. `scripts/ci-gpui-packages.sh` lists the development packages by their Debian and Ubuntu names. Desktop parity and packaging are #490.
 - **Windows:** does not build yet. The build and a `windows-latest` CI job are #489, and desktop parity is #488 and #491.
 - **Platform code:** OS-specific APIs stay behind platform modules ([CLAUDE.md](CLAUDE.md#code)).
-- **upstream:** fetch the reference checkout with `./scripts/fetch-upstream.sh` when you port or run the harnesses. Treat `upstream/` as read-only. Building, checking and bundling tern need none of it: since step 18p the Claude adapter holds no upstream code.
+- **upstream:** fetch the reference checkout with `./scripts/fetch-upstream.sh` when you port. Treat `upstream/` as read-only. Building, checking and bundling tern need none of it: since step 18p the Claude adapter holds no upstream code.
 - **Claude adapter:** `bridge/` needs Node 22.18 or later and npm to run from source and to check: `npm ci --omit=optional` in `bridge/`, then `scripts/check-bridge.sh`. The packed adapter that `tern.app` carries runs on Node 18.14 or later, the Claude Agent SDK's floor, and CI checks the pack there.
-- **Harnesses:** the differential harnesses also need, in `upstream/`, Node 26.13.1 and pnpm 12.14.0 (`pnpm install --frozen-lockfile`), and the Claude adapter's packages, since own mode runs it from source.
+- **Server tests that need Node:** a few of `tern-server`'s tests run Node, and some of them the Claude adapter from source, so they need Node and the adapter's packages (`npm ci --omit=optional` in `bridge/`).
 
 ## Build machine
 
@@ -114,19 +114,18 @@ Merging needs `check` and `codex-review`. `main` merges by squash only, through 
 cargo fmt --all
 cargo clippy --workspace --all-targets --locked -- -D warnings
 HOME=<scratch dir> TERN_KEYCHAIN=off cargo test --workspace --locked
+HOME=<scratch dir> TERN_KEYCHAIN=off cargo test -p tern-server --locked -- --ignored  # when the server changes: the tests that need Node
 ./scripts/check-colors.sh                  # when a view changes: colors come from the theme
 ./scripts/check-layers.py                  # when a crate or dependency changes
-./scripts/harness-groups.py --check        # when a harness changes
 python3 -B -m unittest discover -s scripts -p 'test_*.py'  # when a script changes
 ./scripts/check-bridge.sh                  # when bridge/ changes
 ```
 
-CI's `lint` job runs the format check, the colors, the layers, the harness groups and the scripts' tests on every change that needs it. Its `bridge` job also packs the Claude adapter, starts `tern-server` with the pack, and checks the pack on Node 18.14.0 ([docs/ci.md](docs/ci.md)). Run `actionlint` when a workflow changes.
+CI's `lint` job runs the format check, the colors, the layers and the scripts' tests on every change that needs it. Its `bridge` job also packs the Claude adapter, starts `tern-server` with the pack, and checks the pack on Node 18.14.0 ([docs/ci.md](docs/ci.md)). Run `actionlint` when a workflow changes.
 
-The `own_*` differential harnesses compare tern's server with a scratch upstream server. Run them with `scripts/run-harnesses.sh <name>`. They are `#[ignore]` tests, so plain `cargo test` skips them.
+`tern-server`'s tests that need Node are `#[ignore]`, so plain `cargo test` skips them, and CI's `server` job runs them with Node. A test that runs turns without a model uses the provider in the test process (`crates/server/tests/common/fake_provider.rs`), which needs no Node.
 
-- **New harnesses:** add each one to a group in `scripts/harness-groups.py`.
-- **Waiting:** wait on conditions, such as a row, a frame or a file, never on fixed sleeps. CI runs the groups in parallel.
+- **Waiting:** wait on conditions, such as a row, a frame or a file, never on fixed sleeps.
 - **macOS code:** CI compiles and tests `cfg(target_os = "macos")` code on macOS. If you work on Linux, check CI's `macos` result.
 
 ## Code

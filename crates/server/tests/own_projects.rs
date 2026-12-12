@@ -1,36 +1,19 @@
-//! Own mode's project writes against upstream's.
+//! Own mode's project writes.
 //!
-//! `differential` is the harness (`docs/server-orchestration.md`, "Phase 2"):
-//! it runs one command script against a scratch upstream server and against
-//! own mode on a copy of that server's database, then compares every table
-//! row by row, with ids and times left out, and the answers. It needs an
-//! upstream checkout with its packages installed and Node at the version
-//! upstream pins:
-//!
-//! ```sh
-//! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> \
-//! TERN_HARNESS_DIR=<scratch dir> [TERN_RECORD=1] \
-//!   cargo test -p tern-server --test own_projects -- --ignored differential --nocapture
-//! ```
-//!
-//! It runs in two rounds. The first starts from upstream's new database and
-//! is what `TERN_RECORD=1` records into `fixtures/own-projects.json`; the
-//! second first gives upstream projects with fields own mode does not write
-//! yet (scripts, an icon, a pin), copies the database again, and changes
-//! those projects through both. `own_mode_matches_the_recorded_upstream`
-//! replays the first round against own mode alone and compares it with the
-//! recording.
+//! `own_mode_matches_the_recorded_upstream` runs the command script recorded in
+//! `fixtures/own-projects.json` against own mode and compares every table, row by row with ids
+//! and times left out, and every answer with what upstream wrote and answered when it was
+//! recorded.
 
-mod harness;
+mod common;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tern_server::own::{self, Own};
 
-use harness::*;
+use common::*;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -164,44 +147,6 @@ fn script(root: &Path) -> Vec<(String, Value)> {
     ]
 }
 
-/// Projects with what own mode does not write yet, made through upstream
-/// only before the second round's copy.
-fn seed(root: &Path) -> Vec<(String, Value)> {
-    let delta = root.join("delta").to_string_lossy().into_owned();
-    vec![
-        step(
-            "s-create",
-            json!({
-                "type": "project.create",
-                "commandId": "s-create",
-                "projectId": "p-seeded",
-                "title": "Seeded",
-                "workspaceRoot": delta,
-                "scripts": [{ "id": "test", "name": "Test", "command": "echo test", "icon": "test", "runOnWorktreeCreate": false }],
-            }),
-        ),
-        step(
-            "s-update",
-            json!({
-                "type": "project.update",
-                "commandId": "s-update",
-                "projectId": "p-seeded",
-                "projectIcon": { "kind": "monogram", "text": "Sd", "color": "blue" },
-                "pinned": true,
-                "autoPull": true,
-            }),
-        ),
-    ]
-}
-
-/// The second round: tern's commands on the seeded project.
-fn seeded_script() -> Vec<(String, Value)> {
-    vec![
-        rename("c-seeded-rename", "p-seeded", "Seeded renamed"),
-        delete("c-seeded-delete", "p-seeded"),
-    ]
-}
-
 // ---- Talking to a server ----
 
 async fn run(socket: &mut Socket, steps: &[(String, Value)]) -> Vec<Value> {
@@ -242,132 +187,4 @@ async fn own_mode_matches_the_recorded_upstream() {
         "own mode differs from the recording:\n{}",
         differences.join("\n")
     );
-}
-
-// ---- The harness ----
-
-/// Runs `steps` against both servers and compares what they wrote.
-async fn compare_round(
-    label: &str,
-    upstream: &Upstream,
-    own_base: &Path,
-    root: &Path,
-    steps: &[(String, Value)],
-) -> (Vec<String>, BTreeMap<String, Vec<String>>, Vec<Value>) {
-    let upstream_db = upstream.base_dir.join("userdata/statev2.sqlite");
-    harness::copy_database(&upstream_db, &own_base.join("userdata"));
-    // Both start from upstream's settings, so the round shows what each
-    // command writes there.
-    let upstream_settings = settings_text(&upstream.base_dir);
-    if let Some(settings) = &upstream_settings {
-        std::fs::write(own_base.join("userdata/settings.json"), settings).unwrap();
-    }
-    let (own, own_address) = start_own(own_base).await;
-
-    let mut upstream_socket = connect(
-        &format!(
-            "ws://127.0.0.1:{}/ws?orchestrationProtocol=2",
-            upstream.port
-        ),
-        &upstream.token,
-    )
-    .await;
-    let mut own_socket = open(&own_address).await;
-    let upstream_replies = run(&mut upstream_socket, steps).await;
-    let own_replies = run(&mut own_socket, steps).await;
-
-    let upstream_tables = dump(&upstream_db, root, None);
-    let own_tables = dump(own.db.path(), root, None);
-    let mut differences = table_differences(&upstream_tables, &own_tables);
-    let normalized = |replies: &[Value]| -> Vec<Value> {
-        replies
-            .iter()
-            .map(|reply| normalize_value(reply, root))
-            .collect()
-    };
-    let upstream_replies = normalized(&upstream_replies);
-    differences.extend(reply_differences(
-        &upstream_replies,
-        &normalized(&own_replies),
-    ));
-    let (upstream_after, own_after) = (settings_text(&upstream.base_dir), settings_text(own_base));
-    if upstream_after != own_after {
-        let line = format!("settings.json: upstream {upstream_after:?}, own mode {own_after:?}");
-        if comparable_settings(upstream_after.as_deref())
-            == comparable_settings(own_after.as_deref())
-        {
-            eprintln!(
-                "{label}: known difference, upstream's settings normalization (PR 15): {line}"
-            );
-        } else {
-            differences.push(line);
-        }
-    }
-    eprintln!("{label}: {} differences", differences.len());
-    for difference in &differences {
-        eprintln!("  {difference}");
-    }
-    let recorded = TABLES
-        .iter()
-        .map(|table| ((*table).to_owned(), upstream_tables[*table].clone()))
-        .collect();
-    (differences, recorded, upstream_replies)
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
-async fn differential() {
-    let checkout = PathBuf::from(std::env::var("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
-    let node = PathBuf::from(std::env::var("TERN_NODE").unwrap_or_else(|_| "node".to_owned()));
-    let scratch = scratch_dir();
-    let root = scratch.join("workspace");
-    build_workspace(&root);
-    let upstream = start_upstream(&checkout, &node, &scratch);
-    // Upstream holds the owner lock own mode takes, so the two never serve
-    // one folder at once.
-    assert!(matches!(
-        Own::open(&upstream.base_dir, &scratch),
-        Err(own::OpenError::Lock(own::lock::LockError::Owned(_)))
-    ));
-
-    let (mut differences, tables, replies) = compare_round(
-        "first round",
-        &upstream,
-        &scratch.join("own-1"),
-        &root,
-        &script(&root),
-    )
-    .await;
-    if std::env::var_os("TERN_RECORD").is_some() {
-        let recorded = json!({ "tables": tables, "replies": replies });
-        std::fs::write(
-            FIXTURE,
-            serde_json::to_string_pretty(&recorded).unwrap() + "\n",
-        )
-        .unwrap();
-        eprintln!("recorded {FIXTURE}");
-    }
-
-    let mut socket = connect(
-        &format!(
-            "ws://127.0.0.1:{}/ws?orchestrationProtocol=2",
-            upstream.port
-        ),
-        &upstream.token,
-    )
-    .await;
-    for exit in run(&mut socket, &seed(&root)).await {
-        assert_eq!(exit["exit"]["_tag"], "Success", "seeding: {exit}");
-    }
-    let (second, _, _) = compare_round(
-        "second round",
-        &upstream,
-        &scratch.join("own-2"),
-        &root,
-        &seeded_script(),
-    )
-    .await;
-    differences.extend(second);
-    drop(upstream);
-    assert!(differences.is_empty(), "{} differences", differences.len());
 }

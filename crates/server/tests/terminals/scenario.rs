@@ -1,11 +1,11 @@
-//! The scenario both servers run, step by step, and the summary they are compared on.
+//! The terminals scenario, step by step, and the summary the test checks.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::harness::*;
+use crate::common::*;
 use crate::support::*;
 
 const DISPATCH: &str = "orchestration.dispatchCommand";

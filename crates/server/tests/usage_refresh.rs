@@ -2,7 +2,7 @@
 
 #![cfg(unix)]
 
-mod harness;
+mod common;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tern_server::bridge;
 
-use harness::{Socket, Streamed, call, call_beside, collect, open, replay, scratch_tools};
+use common::{Socket, Streamed, call, call_beside, collect, open, replay, scratch_tools};
 
 async fn wait_for_quota(socket: &mut Socket, config: &mut Streamed, percent: f64) {
     let found = |items: &[Value]| {
@@ -76,7 +76,7 @@ async fn completed_antigravity_turn_refreshes_its_quota() {
         .to_string(),
     )
     .unwrap();
-    let (own, address) = harness::start_own_with(&base, scratch_tools(&home)).await;
+    let (own, address) = common::start_own_with(&base, scratch_tools(&home)).await;
     let mut bridge = bridge::Command::new("/usr/bin/false")
         .env("HOME", &home)
         .env("PATH", "/usr/bin:/bin")
@@ -101,7 +101,7 @@ async fn completed_antigravity_turn_refreshes_its_quota() {
     assert_eq!(reply["_tag"], "Success", "{reply}");
 
     let mut config = Streamed::default();
-    harness::start_stream(&mut socket, 1, "subscribeServerConfig", &json!({})).await;
+    common::start_stream(&mut socket, 1, "subscribeServerConfig", &json!({})).await;
     wait_for_quota(&mut socket, &mut config, 12.5).await;
     let reply = call_beside(
         &mut socket,

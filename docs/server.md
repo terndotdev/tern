@@ -61,6 +61,6 @@ Moving only a method's RPCs would give its state two owners whenever an upstream
 
 - The methods it moves answer from Rust, with the same payloads, errors and stream shapes upstream sends. Frames recorded from a real upstream server are the reference (`crates/protocol/tests/fixtures`, recorded, never written by hand).
 - Each method checks the same scope upstream does.
-- tern behaves against `tern-server` as against upstream: threads, sending a message (Replay provider only), terminal, file search and settings. The own_* differential tests compare own mode with a scratch upstream on the same commands.
+- tern behaves against `tern-server` as against upstream: threads, sending a message (Replay provider only), terminal, file search and settings. Until 2026-12-12 the `own_*` differential harnesses compared own mode with a scratch upstream on the same commands; they were removed once matching upstream stopped being a goal ([CI](ci.md#tests-that-need-node)).
 - Tests cover what Rust decides: the route table, the logic of the moved methods, and their answers. Not decoding shapes or upstream's behavior.
 - Upstream no longer serves the moved methods' state.

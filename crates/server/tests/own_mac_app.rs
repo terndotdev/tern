@@ -3,7 +3,7 @@
 //! stream, shares a made-up window and answers. Nothing here captures a screen or posts an
 //! event; the fake app answers with a small PNG and with failures of its choosing.
 
-mod harness;
+mod common;
 
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use hyper_util::rt::TokioExecutor;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-use harness::*;
+use common::*;
 
 const STREAM: u64 = 1;
 

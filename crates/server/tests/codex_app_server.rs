@@ -1,12 +1,18 @@
-//! Codex's app-server through own mode and upstream, on the same replay
-//! transcript. Both sides run a fake binary with their own scratch Codex home.
+//! Codex's app-server through tern's Rust client, its sessions and own mode, on a fake
+//! app-server (`fixtures/fake-codex.mjs`) that plays a transcript and checks each frame tern
+//! sends against it. No Codex or model runs.
 //!
-//! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> \
-//!   cargo test -p tern-server --test own_codex -- --ignored differential --nocapture
+//! The tests need Node (`TERN_NODE`, or `node` on `PATH`), and `controls` and `tool_turn` the
+//! Claude adapter's packages (`npm ci --omit=optional` in `bridge/`), since own mode attaches the
+//! adapter from source:
+//!
+//! ```sh
+//! cargo test -p tern-server --test codex_app_server -- --ignored
+//! ```
 
-#[path = "own_codex/controls.rs"]
+mod common;
+#[path = "codex_app_server/controls.rs"]
 mod controls;
-mod harness;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -15,7 +21,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use harness::*;
+use common::*;
 
 const INSTANCE: &str = "replay-codex";
 const THREAD: &str = "t-codex";
@@ -23,6 +29,7 @@ const PROMPT: &str = "Replay a Codex turn.";
 const ANSWER: &str = "Codex replay finished.";
 const DISPATCH: &str = "orchestration.dispatchCommand";
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+/// The tables `controls` looks through for what the turns projected.
 const TABLES: &[&str] = &[
     "orchestration_v2_projection_provider_threads",
     "orchestration_v2_projection_provider_turns",
@@ -189,83 +196,27 @@ fn tool_transcript(scratch: &Path) -> PathBuf {
     path
 }
 
-/// Own mode records a per-thread session while upstream records an instance-wide
-/// session. Both adapters share the app-server process per provider instance.
-fn comparable_rows(
-    db: &Path,
-    scratch: &Path,
-    local_session: bool,
-) -> std::collections::BTreeMap<String, Vec<String>> {
-    let mut rows = dump(db, scratch, Some(TABLES));
-    if local_session {
-        let local = format!("provider-session:provider-instance:{INSTANCE}:thread:{THREAD}:<uuid>");
-        let shared = format!("provider-session:provider-instance:{INSTANCE}:shared");
-        let sessions = rows
-            .get_mut("orchestration_v2_projection_provider_threads")
-            .expect("provider threads projection");
-        assert_eq!(sessions.len(), 1, "{sessions:?}");
-        assert!(sessions[0].contains(&local), "{sessions:?}");
-        sessions[0] = sessions[0].replace(&local, &shared);
-    }
-    rows
-}
-
+/// Own mode runs a turn on the Codex instance, launched with its arguments and environment
+/// (`verifyInstanceLaunch`), and projects the answer and each kind of tool item the turn had.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
-async fn differential() {
-    compare().await;
-}
-
-fn capabilities(db: &Path) -> Value {
-    let connection =
-        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap();
-    let session: String = connection
-        .query_row(
-            "SELECT payload_json FROM orchestration_v2_projection_provider_sessions WHERE provider_instance_id = ?1",
-            [INSTANCE],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let session: Value = serde_json::from_str(&session).unwrap();
-    let capabilities = session["capabilities"].clone();
-    assert!(capabilities.is_object(), "{capabilities}");
-    capabilities
-}
-
-async fn compare() {
-    let checkout = PathBuf::from(std::env::var_os("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
-    let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
-    let scratch = scratch_dir();
+#[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
+async fn tool_turn() {
+    let node = node();
+    let (_scratch, scratch) = scratch();
     let workspace = scratch.join("workspace");
     fs::create_dir(&workspace).unwrap();
     let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
-
     let transcript = tool_transcript(&scratch);
-    let transcript = transcript.to_str().unwrap();
-    let upstream_replay = Replay::setup_with(&scratch, "upstream", &node, &workspace, transcript);
-    let upstream = start_upstream_with(
-        &checkout,
-        &node,
+    let replay = Replay::setup_with(
         &scratch,
-        &[
-            ("PATH", path.clone()),
-            ("npm_config_offline", "true".to_owned()),
-        ],
+        "own",
+        &node,
+        &workspace,
+        transcript.to_str().unwrap(),
     );
-    let upstream_db = upstream.base_dir.join("userdata/statev2.sqlite");
-    let upstream_address = format!(
-        "ws://127.0.0.1:{}/ws?orchestrationProtocol=2#{}",
-        upstream.port, upstream.token
-    );
-    upstream_replay
-        .run(&upstream_address, &upstream_db, &workspace)
-        .await;
-
-    let own_replay = Replay::setup_with(&scratch, "own", &node, &workspace, transcript);
     let bridge_home = scratch.join("bridge-home");
     fs::create_dir(&bridge_home).unwrap();
-    let (own, own_address) = start_own_with(&own_replay.base, scratch_tools(&bridge_home)).await;
+    let (own, address) = start_own_with(&replay.base, scratch_tools(&bridge_home)).await;
     let mut command = source_bridge(&node)
         .env("HOME", &bridge_home)
         .env("PATH", path)
@@ -273,19 +224,30 @@ async fn compare() {
         .env("npm_config_offline", "true");
     command.clear_env = true;
     own.attach_bridge(command);
-    own_replay
-        .run(&own_address, own.db.path(), &workspace)
-        .await;
+    replay.run(&address, own.db.path(), &workspace).await;
 
-    assert_eq!(capabilities(&upstream_db), capabilities(own.db.path()));
-    let mut upstream_rows = comparable_rows(&upstream_db, &scratch, false);
-    assert!(
-        upstream_rows
-            .values()
-            .flatten()
-            .any(|row| row.contains(ANSWER)),
-        "{upstream_rows:#?}"
-    );
+    let connection = rusqlite::Connection::open_with_flags(
+        own.db.path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let answered: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM orchestration_v2_projection_messages \
+             WHERE thread_id = ?1 AND role = 'assistant' AND instr(payload_json, ?2) > 0",
+            [THREAD, ANSWER],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(answered, 1, "the answer was projected");
+    let mut statement = connection
+        .prepare("SELECT type FROM orchestration_v2_projection_turn_items WHERE thread_id = ?1")
+        .unwrap();
+    let kinds: Vec<String> = statement
+        .query_map([THREAD], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
     for kind in [
         "command_execution",
         "file_change",
@@ -293,51 +255,24 @@ async fn compare() {
         "web_search",
     ] {
         assert!(
-            upstream_rows["orchestration_v2_projection_turn_items"]
-                .iter()
-                .any(|row| { row.contains(&format!(r#"\"type\":\"{kind}\""#)) }),
-            "upstream did not project {kind}: {upstream_rows:#?}"
+            kinds.iter().any(|projected| projected == kind),
+            "own mode did not project {kind}: {kinds:?}"
         );
     }
-    // Upstream offers a follow-up wake when an outliving command finishes.
-    // The native adapter projects tool items but does not offer those wakes yet.
-    let rows = upstream_rows
-        .get_mut("orchestration_v2_projection_turn_items")
-        .unwrap();
-    for raw in rows {
-        let mut row: Value = serde_json::from_str(raw).unwrap();
-        if row["type"] != "command_execution" {
-            continue;
-        }
-        let payload = row["payload_json"].as_str().unwrap();
-        let mut payload: Value = serde_json::from_str(payload).unwrap();
-        if payload["completionWake"] == "always" {
-            payload
-                .as_object_mut()
-                .unwrap()
-                .shift_remove("completionWake");
-            row["payload_json"] = json!(payload.to_string());
-            *raw = row.to_string();
-        }
-    }
-    let own_rows = comparable_rows(own.db.path(), &scratch, true);
-    let differences = table_differences(&upstream_rows, &own_rows);
-    assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
-/// Exercise the Rust client on the same executable used in the differential,
-/// before routing providers in own mode to the Rust adapter.
+/// The Rust client runs a turn on the fake app-server, and the turn's reports end it.
 #[tokio::test]
-#[ignore = "needs Node for the fake Codex app-server"]
-async fn rust_client() {
+#[ignore = "needs Node; see the file's comment"]
+async fn client() {
     use tern_server_codex::methods::{
         Capabilities, ClientInfo, Initialize, ThreadStart, TurnStart, UserInput,
     };
     use tern_server_codex::turns::{Turn, TurnContext};
     use tern_server_codex::{Client, Event};
 
-    let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
-    let scratch = scratch_dir();
+    let node = node();
+    let (_scratch, scratch) = scratch();
     let workspace = scratch.join("workspace");
     fs::create_dir(&workspace).unwrap();
     let replay = Replay::setup_with(
@@ -442,13 +377,15 @@ async fn rust_client() {
         .expect("Codex did not finish the replay within 5 seconds");
 }
 
+/// A session closes a thread and resumes it, whether the app-server confirms the close, cancels
+/// it, rejects it or answers too late.
 #[tokio::test]
-#[ignore = "needs Node for the fake Codex app-server"]
-async fn rust_sessions() {
+#[ignore = "needs Node; see the file's comment"]
+async fn sessions() {
     use CloseCase::*;
 
-    let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
-    let scratch = scratch_dir();
+    let node = node();
+    let (_scratch, scratch) = scratch();
     for (name, case) in [
         ("normal-close", Normal),
         ("cancelled-close", Cancelled),
@@ -602,8 +539,10 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
     assert!(!events.contains("replay-error"), "{events}");
 }
 
+/// Codex's native controls through own mode: compaction, a fork, steering and stopping it,
+/// rollback, an approval and rate limits.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs Node and an installed upstream checkout to attach the bridge services"]
-async fn rust_controls() {
+#[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
+async fn controls() {
     controls::run().await;
 }

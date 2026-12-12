@@ -3,8 +3,8 @@
 use super::*;
 
 pub(super) async fn run() {
-    let node = PathBuf::from(std::env::var_os("TERN_NODE").expect("TERN_NODE"));
-    let scratch = scratch_dir();
+    let node = node();
+    let (_scratch, scratch) = scratch();
     let workspace = scratch.join("workspace");
     let home = scratch.join("bridge-home");
     repository(&workspace);

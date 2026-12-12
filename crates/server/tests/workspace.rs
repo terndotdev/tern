@@ -1,100 +1,60 @@
-//! Own mode's workspace: terminals, which run in Rust (`tern-server-terminals`).
-//!
-//! The tests need Node and an installed upstream checkout, and start shells, so each runs with a
-//! scratch home whose profiles pin `PATH` to Node and the system's folders, and a scratch `TMPDIR`:
-//!
-//! ```sh
-//! TERN_UPSTREAM_DIR=<installed checkout> TERN_NODE=<node 26.13.1> \
-//! TERN_HARNESS_DIR=<empty scratch dir> \
-//!   cargo test -p tern-server --test own_workspace -- --ignored <test> --nocapture
-//! ```
+//! Own mode's workspace: terminals, launches into worktrees and tracked folders, and settlement,
+//! with turns on a provider that runs in the test process (`common::fake_provider`), so no Node
+//! or model runs. Terminals and scripts start the login shell.
 
-mod harness;
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tern_server::bridge;
 use tern_server::own::Own;
 
-use harness::replay::*;
-use harness::*;
+use common::replay::*;
+use common::*;
 
 const DISPATCH: &str = "orchestration.dispatchCommand";
-
-/// The shell profiles a login shell reads, each pinned to `path`, so a terminal never reaches
-/// the developer's tools (`/etc/zprofile`'s `path_helper` adds Homebrew's folder before them).
-const PROFILES: &[&str] = &[
-    ".zshenv",
-    ".zprofile",
-    ".zshrc",
-    ".zlogin",
-    ".bash_profile",
-    ".profile",
-    ".bashrc",
-];
-
-/// A scratch home whose shell profiles keep `PATH` to `path`.
-fn pinned_home(home: &Path, path: &str) {
-    std::fs::create_dir_all(home).unwrap();
-    for profile in PROFILES {
-        std::fs::write(home.join(profile), format!("export PATH='{path}'\n")).unwrap();
-    }
-}
-
-fn bridge_command(node: &Path, scratch: &Path) -> bridge::Command {
-    let home = scratch.join("bridge-home");
-    let tmp = scratch.join("bridge-tmp");
-    std::fs::create_dir_all(&tmp).unwrap();
-    let path = format!("{}:/usr/bin:/bin", node.parent().unwrap().display());
-    pinned_home(&home, &path);
-    let mut command = source_bridge(node)
-        .env("HOME", &home)
-        .env("PATH", path)
-        .env("SHELL", login_shell())
-        .env("TMPDIR", &tmp);
-    command.clear_env = true;
-    command
-}
 
 struct Setup {
     own: Arc<Own>,
     address: String,
     root: PathBuf,
+    _dir: tempfile::TempDir,
 }
 
 async fn setup() -> Setup {
-    // The bridge's log, which hosts the terminals, for a test that fails.
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            std::env::var("RUST_LOG")
-                .unwrap_or_else(|_| "warn,tern_server::bridge=info".to_owned()),
-        )
-        .with_writer(std::io::stderr)
-        .try_init();
-    let checkout = PathBuf::from(std::env::var("TERN_UPSTREAM_DIR").expect("TERN_UPSTREAM_DIR"));
-    let node = PathBuf::from(std::env::var("TERN_NODE").expect("TERN_NODE"));
-    let scratch = scratch_dir();
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().canonicalize().unwrap();
     let root = scratch.join("workspace");
     std::fs::create_dir_all(root.join("main")).unwrap();
     let base = scratch.join("own");
     std::fs::create_dir_all(base.join("userdata")).unwrap();
-    std::fs::write(
-        base.join("userdata/settings.json"),
-        settings(&node, &checkout).to_string(),
-    )
-    .unwrap();
-    let (own, address) = start_own(&base).await;
-    own.attach_bridge(bridge_command(&node, &scratch));
+    // Terminals and scripts start their shells in a scratch home, away from the developer's
+    // startup files and history.
+    let home = scratch.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let (own, address) = start_own_with(&base, scratch_tools(&home)).await;
+    fake_provider::attach(&own);
     let mut socket = open(&address).await;
     let project = json!({ "type": "project.create", "commandId": "s-p-main", "projectId": "p-main", "title": "Main", "workspaceRoot": root.join("main") });
     assert_eq!(
         call(&mut socket, 1, "projects.mutate", &project).await["_tag"],
         "Success"
     );
-    Setup { own, address, root }
+    Setup {
+        own,
+        address,
+        root,
+        _dir: dir,
+    }
+}
+
+/// A thread on the fake provider.
+fn thread(thread: &str) -> Value {
+    let mut create = create_thread(thread, "default");
+    create["modelSelection"] = fake_provider::selection();
+    create
 }
 
 /// The text a terminal stream printed so far.
@@ -110,17 +70,15 @@ fn printed(items: &[Value]) -> String {
 /// it, the metadata stream lists it, `terminal.close` stops it, and deleting the thread stops
 /// the terminals it still has (`terminal.cleanup`).
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
 async fn terminals() {
-    let Setup { own, address, root } = setup().await;
+    let Setup {
+        own,
+        address,
+        root,
+        _dir,
+    } = setup().await;
     let mut socket = open(&address).await;
-    let exit = call(
-        &mut socket,
-        2,
-        DISPATCH,
-        &create_thread("t-term", "multi-turn"),
-    )
-    .await;
+    let exit = call(&mut socket, 2, DISPATCH, &thread("t-term")).await;
     assert_eq!(exit["_tag"], "Success", "{exit}");
 
     let mut metadata_socket = open(&address).await;
@@ -281,7 +239,7 @@ fn launch(command: &str, thread: &str, strategy: Value) -> Value {
         "projectId": "p-main",
         "title": format!("Thread {thread}"),
         "generateTitle": false,
-        "modelSelection": { "instanceId": "devReplay", "model": "multi-turn" },
+        "modelSelection": fake_provider::selection(),
         "runtimeMode": "full-access",
         "interactionMode": "default",
         "workspaceStrategy": strategy,
@@ -356,14 +314,18 @@ fn item_titles(db: &Path, thread: &str) -> Vec<String> {
 /// branch cannot be renamed (no text generator here), a launch into that worktree, and a launch
 /// on a named branch whose setup script fails, which fails the run.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
 async fn worktree_launches() {
-    let Setup { own, address, root } = setup().await;
+    let Setup {
+        own,
+        address,
+        root,
+        _dir,
+    } = setup().await;
     let repository = root.join("main");
-    harness::git(&repository, &["init", "-q"]);
+    common::git(&repository, &["init", "-q"]);
     std::fs::write(repository.join("README.md"), "tern\n").unwrap();
-    harness::git(&repository, &["add", "."]);
-    harness::git(&repository, &["commit", "-qm", "first"]);
+    common::git(&repository, &["add", "."]);
+    common::git(&repository, &["commit", "-qm", "first"]);
     let db = own.db.path().to_owned();
     let mut socket = open(&address).await;
     // tern sends no scripts; a project copied from T3 Code carries them.
@@ -554,14 +516,18 @@ async fn wait_for_file(path: &Path) {
 /// whose terminal still runs a program stays open until the program ends, and a recent thread
 /// stays open.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
 async fn automatic_settlement() {
-    let Setup { own, address, root } = setup().await;
+    let Setup {
+        own,
+        address,
+        root,
+        _dir,
+    } = setup().await;
     let repository = root.join("main");
-    harness::git(&repository, &["init", "-q"]);
+    common::git(&repository, &["init", "-q"]);
     std::fs::write(repository.join("README.md"), "tern\n").unwrap();
-    harness::git(&repository, &["add", "."]);
-    harness::git(&repository, &["commit", "-qm", "first"]);
+    common::git(&repository, &["add", "."]);
+    common::git(&repository, &["commit", "-qm", "first"]);
     let db = own.db.path().to_owned();
     let mut socket = open(&address).await;
     set_settle_script(&db, "printf settled > settled.txt");
@@ -636,21 +602,25 @@ async fn automatic_settlement() {
     drop(own);
 }
 
-/// The normal RPC launch and settle commands see the same task folder. The provider is Replay,
-/// and the only repositories and scripts are fixtures inside the harness's scratch directory.
+/// The normal RPC launch and settle commands see the same task folder. The only repositories
+/// and scripts are fixtures inside the test's scratch directory.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an installed upstream checkout and Node; see the file's comment"]
 async fn tracked_folder_launch_and_settlement() {
-    let Setup { own, address, root } = setup().await;
+    let Setup {
+        own,
+        address,
+        root,
+        _dir,
+    } = setup().await;
     let project = root.join("main").canonicalize().unwrap();
     let first = project.join("nested/first");
     let excluded = project.join("nested/z-excluded");
     for repository in [&first, &excluded] {
         std::fs::create_dir_all(repository).unwrap();
-        harness::git(repository, &["init", "-qb", "main"]);
+        common::git(repository, &["init", "-qb", "main"]);
         std::fs::write(repository.join("README.md"), "source\n").unwrap();
-        harness::git(repository, &["add", "."]);
-        harness::git(repository, &["commit", "-qm", "first"]);
+        common::git(repository, &["add", "."]);
+        common::git(repository, &["commit", "-qm", "first"]);
     }
     std::fs::write(project.join("notes"), "linked source file").unwrap();
     let db = own.db.path().to_owned();
@@ -758,8 +728,8 @@ async fn tracked_folder_launch_and_settlement() {
         r#"{"worktreeSparsePatternsPath":"missing-patterns"}"#,
     )
     .unwrap();
-    harness::git(&excluded, &["add", "t3.json"]);
-    harness::git(&excluded, &["commit", "-qm", "Missing patterns"]);
+    common::git(&excluded, &["add", "t3.json"]);
+    common::git(&excluded, &["commit", "-qm", "Missing patterns"]);
     let fails = launch(
         "c-tracked-fails",
         "t-tracked-fails",

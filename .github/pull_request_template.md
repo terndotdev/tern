@@ -17,6 +17,6 @@ Part of #<issue> <!-- or "Closes #<issue>" on the last pull request of a stack o
 
 ## Testing
 
-<!-- The checks and harnesses you ran and what they showed. Name anything you could not check, such as macOS-only code checked by CI only. For UI, light and dark screenshots at full resolution (2x), each with a 1:1 crop of what changed (docs/git.md, Screenshots). -->
+<!-- The checks you ran and what they showed. Name anything you could not check, such as macOS-only code checked by CI only. For UI, light and dark screenshots at full resolution (2x), each with a 1:1 crop of what changed (docs/git.md, Screenshots). -->
 
 <!-- If an agent did the work, end with the model and the harness that ran it. -->

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::harness::*;
+use crate::common::*;
 
 /// How long a stream may stay quiet before a wait gives up.
 pub const QUIET: Duration = Duration::from_secs(10);
