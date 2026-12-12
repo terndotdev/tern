@@ -182,13 +182,13 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-l10n` | |
 | | `tern-ui` | |
 | Server | `tern-server` | every server crate below |
-| | `tern-server-scheduled` | `tern-server-store`, `tern-server-threads`, `tern-server-projects` |
+| | `tern-server-scheduled` | `tern-server-store`, `tern-server-threads`, `tern-server-projects`, `tern-server-mcp`, `tern-server-projection` |
 | | `tern-server-projects` | `tern-server-files`, `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-threads`, `tern-server-vcs` (dev) |
 | | `tern-server-threads` | `tern-server-bridge`, `tern-server-provider`, `tern-server-store`, `tern-server-projection`, `tern-server-assets`, `tern-server-mcp`, `tern-server-vcs`, `tern-server-terminals`, `tern-server-text-generation` |
 | | `tern-server-text-generation` | `tern-server-store`, `tern-server-assets` |
 | | `tern-server-vcs` | `tern-server-files`, `tern-server-store`, `tern-server-projection`, `tern-server-provider`, `tern-server-text-generation` |
 | | `tern-server-mcp` | `tern-server-store` |
-| | `tern-server-agent-tools` | `tern-server-mcp`, `tern-server-threads`, `tern-server-projection`, `tern-server-vcs`, `tern-server-devices` |
+| | `tern-server-agent-tools` | `tern-server-mcp`, `tern-server-threads`, `tern-server-projection`, `tern-server-vcs`, `tern-server-devices`, `tern-server-scheduled` |
 | | `tern-server-assets` | `tern-server-files`, `tern-server-store` |
 | | `tern-server-auth` | `tern-server-files`, `tern-server-store` |
 | | `tern-server-command-output` | `tern-server-store` |

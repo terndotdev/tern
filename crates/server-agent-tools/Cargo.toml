@@ -17,6 +17,7 @@ tern-server-mcp.workspace = true
 tern-server-devices.workspace = true
 base64.workspace = true
 tern-server-projection.workspace = true
+tern-server-scheduled.workspace = true
 tern-server-threads.workspace = true
 tern-server-wire.workspace = true
 tern-server-vcs.workspace = true

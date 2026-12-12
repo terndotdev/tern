@@ -10,6 +10,8 @@ mod common;
 mod interrupt;
 #[path = "own_agent_tools/metadata.rs"]
 mod metadata;
+#[path = "own_agent_tools/scheduled.rs"]
+mod scheduled;
 
 use std::time::Duration;
 
@@ -126,12 +128,16 @@ fn port(address: &str) -> u16 {
 }
 
 fn read_only_client(own: &Own, port: u16) -> McpClient {
+    client_with_scope(own, port, "orchestration:read")
+}
+
+fn client_with_scope(own: &Own, port: u16, scope: &str) -> McpClient {
     let issued = own
         .access
         .issue(
             &Issue {
                 subject: tern_server::auth::MCP_CLIENT_SUBJECT,
-                scopes: &["orchestration:read".to_owned()],
+                scopes: &[scope.to_owned()],
                 method: "bearer-access-token",
                 ttl_ms: SESSION_TTL_MS,
                 renewal_window_ms: None,

@@ -8721,6 +8721,7 @@ dependencies = [
  "tern-server-devices",
  "tern-server-mcp",
  "tern-server-projection",
+ "tern-server-scheduled",
  "tern-server-threads",
  "tern-server-vcs",
  "tern-server-wire",
