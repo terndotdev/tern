@@ -349,19 +349,7 @@ impl AgentTools<'_> {
                 if shell.is_null() || !shell["deletedAt"].is_null() {
                     return Err("The calling thread was not found.".to_owned());
                 }
-                let background = shell["pendingBackgroundTasks"]
-                    .as_array()
-                    .is_some_and(|tasks| {
-                        tasks.iter().any(|task| {
-                            task["kind"] == "subagent"
-                                && task["providerInstanceId"] == caller.provider_instance_id
-                        })
-                    });
-                if write
-                    && (!shell["archivedAt"].is_null()
-                        || shell["providerInstanceId"] != caller.provider_instance_id
-                        || (shell["activeRunId"].is_null() && !background))
-                {
+                if write && !caller.owns_shell(&shell) {
                     return Err(
                         "The calling provider no longer owns an active thread run.".to_owned()
                     );

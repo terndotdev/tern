@@ -1182,6 +1182,14 @@ impl Threads {
         live: &HashSet<String>,
         limit: Option<&intake::Limit>,
     ) -> rusqlite::Result<Outcome> {
+        if let Err(outcome) = self.ensure_command_transcripts(command) {
+            return Ok(outcome);
+        }
+        self.db
+            .write(|transaction| self.run_in_transaction(transaction, command, live, limit))
+    }
+
+    fn ensure_command_transcripts(&self, command: &Command) -> Result<(), Outcome> {
         // `ensureCommandTranscripts`: a command imports the thread's V1 transcript first, but for
         // the read-state commands, which never touch messages.
         if !matches!(command.kind, Kind::Visit { .. } | Kind::MarkUnread) {
@@ -1193,19 +1201,18 @@ impl Threads {
             match self.legacy.ensure(existing) {
                 Ok(()) => {}
                 Err(super::legacy::ImportError::NotApplied(what)) => {
-                    return Ok(Outcome::NotApplied(
+                    return Err(Outcome::NotApplied(
                         super::legacy::ImportError::not_applied(&what),
                     ));
                 }
                 Err(error) => {
                     let mut cause = Cause::dispatch(command, None);
                     cause.cause = Some(error.cause(&command.thread_id));
-                    return Ok(Outcome::Failed(cause));
+                    return Err(Outcome::Failed(cause));
                 }
             }
         }
-        self.db
-            .write(|transaction| self.run_in_transaction(transaction, command, live, limit))
+        Ok(())
     }
 
     fn run_in_transaction(
