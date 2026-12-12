@@ -45,17 +45,18 @@ pub async fn summary(own: &Own, input: &Value) -> Outcome {
         .map(PathBuf::from)
         .or_else(std::env::home_dir)
         .unwrap_or_default();
+    let state_dir = own.state_dir();
     let resolved = sources::resolve(
         &instances,
         &sources::Host {
             home: &home,
             cwd: &own.cwd,
             environment: &environment,
-            state_dir: &own.state_dir(),
+            state_dir: &state_dir,
         },
     );
     own.usage
-        .summary(input, resolved)
+        .summary(input, resolved, &state_dir)
         .await
         .map(|summary| serde_json::to_value(summary).unwrap_or(Value::Null))
         .map_err(|error| error.to_value())

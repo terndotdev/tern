@@ -109,7 +109,7 @@ static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| regex("^model[_-]"));
 
 /// `antigravityRateModel`: effort and routing variants price as their base model, so two
 /// names that price alike are the same model for an id.
-fn rate_model(model: &str) -> String {
+pub(crate) fn rate_model(model: &str) -> String {
     let base = VARIANT.replace(model, "");
     if ROUTER.is_match(model) {
         return "gemini-3.5-flash".into();

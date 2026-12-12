@@ -286,7 +286,7 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `server.getSettings` | unary | `orchestration:read` | none | Reads `settings.json` | Not ported | — |
 | `server.getStorageCleanupReport` | stream | `orchestration:read` | web | Reads storage cleanup reports | Not ported | — |
 | `server.getTraceDiagnostics` | unary | `diagnostics:read` | web | Reads trace files | Not ported | — |
-| `server.getUsageSummary` | unary | `diagnostics:read` | web | Reads token usage from Claude's and Codex's transcripts and Antigravity's conversations in the folders the user allowed | Rust | — |
+| `server.getUsageSummary` | unary | `diagnostics:read` | web | Reads token usage from Claude's and Codex's transcripts and Antigravity's conversations in the folders the user allowed. API estimates use the public LiteLLM price list and its last good cache. A fresh offline install falls back to five exact model rates from the 2026-12-12 catalog, identified by the pinned source and absent fetch time. | Rust | — |
 | `server.listTextGeneratorModels` | unary | `settings:write` † | web | Calls a text generator with a stored key | Not ported | — |
 | `server.prepareTriage` | unary | `orchestration:operate` | web | Starts an agent session on the server's logs | Not ported | — |
 | `server.reclaimDatabaseSpace` | unary | `environment:maintain` | web | Vacuums the database; restarts the server | Not ported | — |
