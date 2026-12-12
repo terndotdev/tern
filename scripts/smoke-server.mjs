@@ -42,8 +42,9 @@ const base = profile ? path.join(profile, "server") : path.join(scratch, "base")
 for (const dir of [home, tmp, bin]) fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(bin, "claude"), `#!/bin/sh\nexec "${node}" "${fakeClaude}" "$@"\n`, { mode: 0o755 });
 const PATH = `${bin}:${path.dirname(node)}:/usr/bin:/bin`;
-for (const profile of [".zshenv", ".zprofile", ".zshrc", ".profile", ".bash_profile", ".bashrc"]) {
-  fs.writeFileSync(path.join(home, profile), `export PATH="${PATH}"\n`);
+const shellProfiles = [".zshenv", ".zprofile", ".zshrc", ".profile", ".bash_profile", ".bashrc"];
+for (const name of shellProfiles) {
+  fs.writeFileSync(path.join(home, name), `export PATH="${PATH}"\n`);
 }
 
 const TIMEOUT_MS = 90_000;
@@ -118,6 +119,10 @@ async function check(address) {
   child.stdin.end();
   const code = await new Promise((resolve) => child.on("exit", resolve));
   if (code !== 0) fail(`tern-server stopped with ${code}`);
+  if (profile) {
+    // The desktop smoke supplies its own fake Claude through PATH.
+    for (const name of shellProfiles) fs.unlinkSync(path.join(home, name));
+  }
   clearTimeout(deadline);
   console.log("smoke: tern-server stopped");
 }
