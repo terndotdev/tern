@@ -6,7 +6,7 @@ CI is tern's last line of defense. Whatever can break what a user installs is ca
 
 ## The required check
 
-`main` requires the CI status `check`. It needs every other job in `ci.yml`, and it passes when each job the change needs passed and each job it does not need was skipped. A job that failed or was cancelled fails it. CI jobs can be added, split or renamed without changing how the ruleset refers to `check`.
+`main` requires the CI status `check`. It needs every other job in `ci.yml`, and it passes when each check the change needs passed. A missing macOS runner leaves it failing unless the [one retry](#macos-runner-shortages) actually passes on the same queue commit. A macOS job that ran and failed still fails `check`. CI jobs can be added, split or renamed without changing how the ruleset refers to `check`.
 
 ## The merge queue
 
@@ -93,6 +93,7 @@ Until 2026-12-12 a `harnesses` job ran the `own_*` differential harnesses, which
 - **Recorded sessions** (`own_recorded`), which replay the user's own provider sessions and so run only on the user's Mac ([Recorded sessions](bridge-to-rust.md#recorded-sessions)).
 - **Real providers.** No job signs in to a provider or sends a paid model message; the tests run fake providers and stand-ins.
 - **Signing.** The bundle is signed ad hoc; signing with a certificate needs the developer's Keychain.
+- **Merge queue recovery after CI fails.** For a runner shortage that the [macOS retry](#macos-runner-shortages) could not recover, verify that the pull request is still on the intended head and re-queue it by hand.
 
 ## Speed
 
@@ -101,9 +102,21 @@ A pull request's CI is the wall clock from its push to `check` passing. Jobs tha
 - Rust jobs restore a cache only `main` saves (`Swatinem/rust-cache`): each is hundreds of megabytes and the repository keeps 10 GB, so caches pull requests saved would push `main`'s out. Pushes to `main` do not run **macos**, so `macos.yml` saves its cache from its daily run on `main`; after a change to it, or to the dependencies, run it on `main` by hand (**Run workflow**) so pull requests restore a fresh cache.
 - Tests run with `cargo nextest`, which runs test binaries side by side.
 - Clippy and the tests of the client run as separate jobs, so neither waits for the other's build.
-- macOS runs clippy and its tests in one job. GitHub's macOS runners are scarce: when they run short, a job waits about 15 minutes and is cancelled without starting ("The job was not acquired by Runner of type hosted even after multiple attempts"), and a run that needs two of them fails when either never comes. One job also keeps the merge queue's five entries within the five macOS jobs GitHub's Free plan runs at once for the organization, where two each would leave half of them waiting.
+- macOS runs clippy and its tests in one job. This keeps the merge queue's five entries within the five concurrent standard macOS jobs GitHub's Free plan allows. See [macOS runner shortages](#macos-runner-shortages) for recovery.
 - The toolchain installs with the minimal profile (`rust-toolchain.toml`).
 - Debug info is set in `Cargo.toml`, not by CI: `[profile.dev]` keeps line tables for tern's own crates, so a panic still names the file and line of tern's frames, and `[profile.dev.package."*"]` drops debug info for dependencies. Full debug info was most of what test binaries took to link and what the cache took to restore. CI and local builds use the same profile, so do not set `CARGO_PROFILE_DEV_DEBUG` or other profile variables in a workflow or by hand: a different profile rebuilds the whole graph.
+
+## macOS runner shortages
+
+When GitHub runs short of standard macOS runners, it has cancelled jobs after about 15 minutes without starting them. In a first-attempt merge queue CI run, `macos-recovery` reads the original job and its GitHub annotations. It schedules one more call to `macos.yml` only when GitHub reports that it could not acquire a hosted runner and the cancelled job has no runner or steps. The queue's `codex-review` status must have passed, and the other CI jobs must have passed or been skipped. The entry must still point to the same commit and the same open, same-repository pull request head. A group with earlier entries, a fork, a changed head, another failure or unclear API evidence leaves the missing macOS run failing. The retry and its result appear in the `check` summary. A second shortage still fails `check`, and the queue's existing 60-minute deadline applies to both attempts.
+
+[A historical queue run](https://github.com/terndotdev/tern/actions/runs/48814481241) shows the runner-acquisition failure and eviction. The retry path was verified offline with synthetic events and API responses. A live automatic recovery has yet to be observed.
+
+GitHub evicts the entry when a required check fails, and an Actions job rerun still uses its original ref and SHA. This retry runs within CI while the entry is still live and uses only read permissions. The built-in token's workflow trigger exceptions do not list `merge_group`, so an automatic re-enqueue would also need a verified way to trigger fresh CI. [Merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue) · [Job reruns](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) · [Workflow triggers](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)
+
+- CI already uses one standard macOS job per entry. Reducing queue build concurrency would use fewer runners at once and make waiting pull requests take turns against the same pool.
+- The job timeout limits execution time. Increasing it does not extend the wait for a standard hosted runner. A larger runner requires Team or Enterprise Cloud and is billed even for public repositories. The published rate for the M2 Pro runner is US$0.102 per minute. [Job timeout](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idtimeout-minutes) · [Larger runners](https://docs.github.com/en/actions/how-tos/manage-runners/larger-runners/manage-larger-runners) · [Pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing)
+- A self-hosted runner can wait in a queue for up to 24 hours, but the merge queue can still time out first. It also needs a Mac, maintenance and isolation for public pull requests. [Actions limits](https://docs.github.com/en/actions/reference/limits) · [Runner security](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners)
 
 ## Adding a check
 

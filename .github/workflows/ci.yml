@@ -21,6 +21,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 # Debug info comes from `[profile.dev]` in Cargo.toml, as in local builds:
 # line tables for tern's crates and none for dependencies. Do not override it
 # here, or CI's builds stop matching the ones developers make.
@@ -32,18 +35,27 @@ jobs:
   # macos.
   changes:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       lint: ${{ steps.jobs.outputs.lint }}
       server: ${{ steps.jobs.outputs.server }}
       client: ${{ steps.jobs.outputs.client }}
       macos: ${{ steps.jobs.outputs.macos }}
       bridge: ${{ steps.jobs.outputs.bridge }}
+      pull-head: ${{ steps.queue.outputs.pull-head }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
       - id: jobs
         run: ./scripts/ci-changes.py --event | tee -a "$GITHUB_OUTPUT"
+      - id: queue
+        if: github.event_name == 'merge_group' && github.run_attempt == '1' && steps.jobs.outputs.macos == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/ci-macos-retry.py snapshot >> "$GITHUB_OUTPUT"
 
   # Formatting, colors from the theme only (docs/ui.md), crate layers
   # (docs/crates.md) and the scripts' own tests. Nothing compiles.
@@ -169,20 +181,84 @@ jobs:
       - if: ${{ !cancelled() }}
         run: node bridge/scripts/check-pack.mjs "$RUNNER_TEMP/bridge"
 
+  # A missing runner can leave "abandoned" in needs even when the Jobs API
+  # reports "cancelled". The read-only classifier needs the exact GitHub
+  # annotation, so an ordinary cancellation cannot request another runner.
+  macos-recovery:
+    needs: [changes, lint, server, client-clippy, client-test, macos, bridge]
+    if: >-
+      !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' &&
+      needs.changes.result == 'success' && needs.changes.outputs.pull-head != '' &&
+      contains(fromJSON('["abandoned","cancelled"]'), needs.macos.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.lint.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.server.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.client-clippy.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.client-test.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.bridge.result)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+      statuses: read
+    outputs:
+      job-id: ${{ steps.classify.outputs.job-id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: classify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ORIGINAL_PULL_HEAD: ${{ needs.changes.outputs.pull-head }}
+        run: python3 -I scripts/ci-macos-retry.py retry >> "$GITHUB_OUTPUT"
+
+  # Call the same macOS checks on the same queue commit before reporting
+  # check. The queue would evict this entry as soon as check failed.
+  macos-retry:
+    needs: macos-recovery
+    if: >-
+      !cancelled() && needs.macos-recovery.result == 'success' &&
+      needs.macos-recovery.outputs.job-id != ''
+    uses: ./.github/workflows/macos.yml
+
   # The one required status: every job the change needs passed, and the
   # ones it does not need were skipped.
   check:
-    needs: [changes, lint, server, client-clippy, client-test, macos, bridge]
+    needs: [changes, lint, server, client-clippy, client-test, macos, bridge, macos-recovery, macos-retry]
     if: always()
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
+      - if: cancelled()
+        run: |
+          echo "CI was cancelled"
+          exit 1
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | python3 -c '
-          import json, sys
-          failed = [job for job, need in json.load(sys.stdin).items()
+          import json, os, sys
+          needs = json.load(sys.stdin)
+          macos = needs.pop("macos")["result"]
+          recovery = needs.pop("macos-recovery")
+          retry = needs.pop("macos-retry")["result"]
+          needed = (os.environ["GITHUB_EVENT_NAME"] != "push"
+                    and needs["changes"]["outputs"].get("macos") == "true")
+          retried = recovery["result"] == "success" and recovery["outputs"].get("job-id")
+          if retried:
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  print("GitHub did not assign a hosted runner to the first macOS job. "
+                        f"One retry was requested. Result: {retry}.", file=summary)
+          recovered = (os.environ["GITHUB_EVENT_NAME"] == "merge_group"
+                       and os.environ["GITHUB_RUN_ATTEMPT"] == "1" and retried
+                       and macos in ("abandoned", "cancelled") and retry == "success")
+          failed = [job for job, need in needs.items()
                     if need["result"] not in ("success", "skipped")]
+          if macos != "success" and not recovered and (needed or macos != "skipped"):
+              failed.append("macos")
           for job in failed:
               print(f"{job} did not pass")
           sys.exit(1 if failed else 0)
