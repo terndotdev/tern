@@ -508,6 +508,11 @@ impl PullRequestsPage {
         }
         let failures = read::failures(&self.errors);
         if shown == 0 {
+            // A read that failed after an empty one says so, rather than
+            // passing the old answer off as the new one.
+            if self.problem.is_some() {
+                return self.render_problem(cx);
+            }
             if failures.is_empty() {
                 return self.render_empty(cx);
             }
@@ -571,8 +576,11 @@ impl PullRequestsPage {
                 text.unsupported.to_owned(),
                 text.unsupported_hint.to_owned(),
             ),
-            Problem::Offline => (text.no_pull_requests.to_owned(), text.offline.to_owned()),
-            Problem::Failed(detail) => (text.no_pull_requests.to_owned(), detail.clone()),
+            Problem::Offline => (
+                text.pull_requests_unread.to_owned(),
+                text.offline.to_owned(),
+            ),
+            Problem::Failed(detail) => (text.pull_requests_unread.to_owned(), detail.clone()),
         };
         common::empty(
             Icon::empty().path("icons/git-pull-request.svg"),
