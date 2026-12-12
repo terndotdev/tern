@@ -64,7 +64,7 @@ static EN: Text = Text {
     connected_but_unsaved: |error| format!("Connected, but could not save it: {error}"),
     session_rejected: "The server no longer accepts this session. Pair again.",
     server_session_rejected: |name| {
-        format!("{name} no longer accepts this session, so it was removed. Pair again to use it.")
+        format!("{name} no longer accepts this session. Pair again to use it.")
     },
     session_unreadable: |error| format!("Could not read the saved session. {error}."),
     session_remove_failed: |error| format!("Could not remove the saved connection. {error}."),
@@ -98,9 +98,7 @@ static KO: Text = Text {
     connected_but_unsaved: |error| format!("연결했지만 저장하지 못했어요: {error}"),
     session_rejected: "서버가 이 세션을 거부했어요. 다시 페어링하세요.",
     server_session_rejected: |name| {
-        format!(
-            "“{name}” 서버가 세션을 거부해서 목록에서 제거했어요. 다시 쓰려면 다시 페어링하세요."
-        )
+        format!("“{name}” 서버가 세션을 거부했어요. 다시 페어링하세요.")
     },
     session_unreadable: |error| format!("저장된 세션을 읽지 못했어요. {error}."),
     session_remove_failed: |error| format!("저장된 연결을 삭제하지 못했어요. {error}."),
