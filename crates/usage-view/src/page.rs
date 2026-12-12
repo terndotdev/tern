@@ -770,22 +770,66 @@ impl UsagePage {
                                             .bg(tint(shown.tint, &theme)),
                                     )
                             });
-                            let cost = if model.cost_unknown() {
-                                cell(text.unpriced.to_owned(), false)
+                            let unknown = model.cost_unknown();
+                            let cost = if unknown {
+                                text.unpriced.to_owned()
                             } else {
-                                cell(format::usd(model.cost), true)
+                                format::usd(model.cost)
                             };
                             let share = model.share(figure).map(format::percent);
+                            let tokens = format::tokens(model.tokens);
+                            let description = [
+                                Some(format!("{} {cost}", text.cost)),
+                                share
+                                    .as_ref()
+                                    .map(|share| format!("{} {share}", text.share)),
+                                Some(format!("{} {tokens}", text.tokens)),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                            let provider = model.provider.clone();
+                            let name = model.model.clone();
                             h_flex()
                                 .id(SharedString::from(format!(
-                                    "usage-model-{}-{}",
-                                    model.provider, model.model
+                                    "usage-model-{}:{}{}",
+                                    model.provider.len(),
+                                    model.provider,
+                                    model.model
                                 )))
+                                .role(Role::Button)
+                                .debug_selector(|| format!("usage-model-row-{index}"))
+                                .aria_label(format!(
+                                    "{} {}",
+                                    providers::label(&model.provider),
+                                    model.model,
+                                ))
+                                .aria_description(description)
+                                .tab_index(0)
+                                .cursor_pointer()
                                 .py_2p5()
                                 .items_start()
                                 .border_b_1()
                                 .border_color(theme.border.opacity(0.5))
                                 .hover(|this| this.bg(theme.muted.opacity(0.5)))
+                                .focus_visible(|this| this.bg(theme.muted))
+                                .on_click(cx.listener(move |page, _, window, cx| {
+                                    let (Some(answer), Some(overview), Some(figure)) =
+                                        (page.reads.shown(), &page.overview, page.metric.figure())
+                                    else {
+                                        return;
+                                    };
+                                    if let Some(row) = overview
+                                        .models
+                                        .iter()
+                                        .find(|row| row.provider == provider && row.model == name)
+                                    {
+                                        model_dialog::open(
+                                            answer, row, figure, &page.zone, window, cx,
+                                        );
+                                    }
+                                }))
                                 .child(
                                     div()
                                         .w(px(36.))
@@ -814,18 +858,13 @@ impl UsagePage {
                                         )
                                         .children(bar),
                                 )
-                                .child(div().w(px(104.)).child(cost))
+                                .child(div().w(px(104.)).child(cell(cost, !unknown)))
                                 .child(
                                     div()
                                         .w(px(96.))
                                         .child(cell(share.unwrap_or_default(), false)),
                                 )
-                                .child(
-                                    div()
-                                        .w(px(96.))
-                                        .pr_2()
-                                        .child(cell(format::tokens(model.tokens), false)),
-                                )
+                                .child(div().w(px(96.)).pr_2().child(cell(tokens, false)))
                         },
                     ))
             }
@@ -1278,3 +1317,5 @@ fn segmented<T: Copy + PartialEq + std::fmt::Debug + 'static, const N: usize>(
         }))
         .into_any_element()
 }
+
+mod model_dialog;

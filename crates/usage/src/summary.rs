@@ -302,6 +302,15 @@ fn share_of(part: f64, whole: f64) -> f64 {
 
 /// Sums `summary`, the answer to `input`, for the providers `picker` shows.
 pub fn overview(summary: &UsageSummary, input: &UsageSummaryInput, picker: &Picker) -> Overview {
+    overview_for(summary, input, |provider| picker.shows(provider), None)
+}
+
+pub(crate) fn overview_for(
+    summary: &UsageSummary,
+    input: &UsageSummaryInput,
+    shows_provider: impl Fn(&str) -> bool,
+    model: Option<&str>,
+) -> Overview {
     let mut overview = Overview::default();
     let mut by_provider: BTreeMap<&str, Sum> = BTreeMap::new();
     let mut by_model: HashMap<(&str, &str), ModelSum> = HashMap::new();
@@ -311,11 +320,9 @@ pub fn overview(summary: &UsageSummary, input: &UsageSummaryInput, picker: &Pick
     let mut by_type = TypeCost::default();
     let mut by_speed = SpeedCost::default();
 
-    for bucket in summary
-        .buckets
-        .iter()
-        .filter(|bucket| picker.shows(&bucket.provider))
-    {
+    for bucket in summary.buckets.iter().filter(|bucket| {
+        shows_provider(&bucket.provider) && model.is_none_or(|model| bucket.model == model)
+    }) {
         overview.tokens.add(&bucket.totals);
         overview.cost += finite(bucket.cost_usd);
         overview.costs.cache_savings += finite(bucket.cache_savings_usd);
@@ -373,7 +380,7 @@ pub fn overview(summary: &UsageSummary, input: &UsageSummaryInput, picker: &Pick
     // own count; a folder that is not there read nothing.
     let mut sessions: HashMap<&str, u64> = HashMap::new();
     for source in summary.sources.iter().filter(|source| {
-        source.status != SOURCE_MISSING && picker.shows(&source.fingerprint.provider)
+        source.status != SOURCE_MISSING && shows_provider(&source.fingerprint.provider)
     }) {
         *sessions.entry(&source.fingerprint.provider).or_default() += source.distinct_sessions;
     }
@@ -445,18 +452,18 @@ pub fn overview(summary: &UsageSummary, input: &UsageSummaryInput, picker: &Pick
         .collect();
     overview.providers = providers;
     overview.models = models;
-    overview.notes = notes(summary, picker);
+    overview.notes = notes(summary, shows_provider);
     overview
 }
 
 /// What the server could not read for the providers shown, once each.
-fn notes(summary: &UsageSummary, picker: &Picker) -> Vec<Note> {
+fn notes(summary: &UsageSummary, shows_provider: impl Fn(&str) -> bool) -> Vec<Note> {
     let mut notes = Vec::new();
     let mut malformed = 0;
     for source in summary
         .sources
         .iter()
-        .filter(|source| picker.shows(&source.fingerprint.provider))
+        .filter(|source| shows_provider(&source.fingerprint.provider))
     {
         malformed += source.malformed_records;
         let unread = source.status == SOURCE_FAILED
