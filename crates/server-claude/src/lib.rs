@@ -9,6 +9,7 @@
 //! - [`query`]: the options a query starts with, read from the instance's settings, Claude's
 //!   own settings files and the thread's runtime policy.
 //! - [`usage`]: token usage and the usage limits sessions stream.
+//! - [`sdk`]: the Claude Agent SDK version tern runs and where the server installs it.
 //!
 //! `tern-server` routes every Claude instance to it.
 
@@ -16,4 +17,5 @@ pub mod adapter;
 pub mod model;
 pub mod pipe;
 pub mod query;
+pub mod sdk;
 pub mod usage;
