@@ -120,16 +120,10 @@ pub enum IssueState {
     Open,
     Completed,
     NotPlanned,
-    Duplicate,
 }
 
 impl IssueState {
-    const ALL: [Self; 4] = [
-        Self::Open,
-        Self::Completed,
-        Self::NotPlanned,
-        Self::Duplicate,
-    ];
+    const ALL: [Self; 3] = [Self::Open, Self::Completed, Self::NotPlanned];
 
     pub fn named(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|state| state.name() == value)
@@ -155,7 +149,6 @@ impl IssueState {
             Self::Open => "Open",
             Self::Completed => "Completed",
             Self::NotPlanned => "Not planned",
-            Self::Duplicate => "Duplicate",
         }
     }
 
@@ -171,7 +164,6 @@ impl IssueState {
             Self::Open => None,
             Self::Completed => Some("completed"),
             Self::NotPlanned => Some("not_planned"),
-            Self::Duplicate => Some("duplicate"),
         }
     }
 

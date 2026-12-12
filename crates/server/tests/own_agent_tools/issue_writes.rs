@@ -85,7 +85,33 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() {
         }
         let detail = invoke(&mut client, READ, json!({"key": "7"}), proxy).await;
         assert_eq!(success(&detail)["writable"], true);
-        assert_eq!(success(&detail)["states"][2]["name"], "Not planned");
+        let states = success(&detail)["states"].as_array().unwrap();
+        assert_eq!(
+            states
+                .iter()
+                .map(|state| state["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["Open", "Completed", "Not planned"],
+        );
+        let duplicate = invoke(&mut client, READ, json!({"key": "11"}), proxy).await;
+        assert_eq!(success(&duplicate)["state"]["category"], "closed");
+        assert_eq!(success(&duplicate)["state"]["closeReason"], "duplicate");
+
+        let before = forge.counts();
+        let rest_before = forge.rest.lock().unwrap().requests.len();
+        let request = invoke(
+            &mut client,
+            STATE,
+            json!({"key": "7", "state": "Duplicate"}),
+            proxy,
+        )
+        .await;
+        assert_eq!(
+            refusal(&request)["message"],
+            "Pass Open, Completed, or Not planned as state."
+        );
+        assert_eq!(forge.counts(), before);
+        assert_eq!(forge.rest.lock().unwrap().requests.len(), rest_before);
 
         let input = json!({
             "title": "  Fake issue  ", "scope": " ACME/Demo ",
@@ -128,12 +154,12 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() {
                 .unwrap()
                 .contains("Reopen")
         );
-        for state in ["Open", "Duplicate", "Open", "Completed"] {
+        for state in ["Open", "Completed"] {
             let result = invoke(&mut client, STATE, json!({"url":url,"state":state}), proxy).await;
             assert_eq!(success(&result)["url"], url);
         }
         let writes = writes(&forge);
-        assert_eq!(writes.len(), 9);
+        assert_eq!(writes.len(), 7);
         assert_eq!(
             writes[0].2,
             json!({
@@ -149,7 +175,7 @@ async fn issue_lifecycle_through_direct_and_deferred_proxy_calls() {
         assert_eq!(writes[5].2, json!({"state":"open"}));
         assert_eq!(
             writes[6].2,
-            json!({"state":"closed","state_reason":"duplicate"})
+            json!({"state":"closed","state_reason":"completed"})
         );
         assert_eq!(forge.counts().0, 13);
     }

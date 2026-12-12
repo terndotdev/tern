@@ -6256,7 +6256,7 @@
         "state": {
           "type": "string",
           "minLength": 1,
-          "description": "Open, Completed, Not planned, or Duplicate."
+          "description": "Open, Completed, or Not planned."
         }
       },
       "required": [

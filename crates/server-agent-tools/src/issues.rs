@@ -337,7 +337,7 @@ fn mutation(name: &str, input: &Value) -> Result<IssueMutation, String> {
             .ok_or_else(|| {
                 error(
                     "IssueOperationError",
-                    "Pass Open, Completed, Not planned, or Duplicate as state.",
+                    "Pass Open, Completed, or Not planned as state.",
                 )
             });
     }

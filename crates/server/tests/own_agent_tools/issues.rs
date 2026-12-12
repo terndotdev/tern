@@ -263,9 +263,17 @@ async fn fixture_response(
             returned["number"] = json!(9);
             returned["url"] = json!(format!("https://{host}/acme/unbound/issues/9"));
         }
+        let duplicate = !link && variables["number"] == 11;
+        if duplicate {
+            returned["number"] = json!(11);
+            returned["url"] = json!(format!("https://{host}/acme/demo/issues/11"));
+            returned["state"] = json!("CLOSED");
+            returned["stateReason"] = json!("DUPLICATE");
+            returned["closedAt"] = json!(UPDATED);
+        }
         json!({"repository": {
             "nameWithOwner": "acme/demo",
-            "issue": (variables["number"] == 7 || (link && variables["number"] == 9)).then_some(returned),
+            "issue": (variables["number"] == 7 || (link && variables["number"] == 9) || duplicate).then_some(returned),
         }})
     };
     Ok(Response::new(Full::new(Bytes::from(
@@ -361,6 +369,9 @@ impl RestFixture {
         match (method, comments) {
             (Method::GET, false) => response(StatusCode::OK, issue.clone()),
             (Method::PATCH, false) => {
+                if body["state_reason"] == "duplicate" && body["duplicate_issue_id"].is_null() {
+                    return response(StatusCode::UNPROCESSABLE_ENTITY, Value::Null);
+                }
                 issue["state"] = body["state"].clone();
                 issue["state_reason"] = body["state_reason"].clone();
                 response(StatusCode::OK, issue.clone())

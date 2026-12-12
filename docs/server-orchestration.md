@@ -717,7 +717,7 @@ The `tools/list` catalog lives in `crates/server-agent-tools/fixtures`. The nati
 
 `create_issue`, `comment_on_issue` and `set_issue_state` write to the selected project's GitHub repository in Default mode. An agent can omit `projectId` to use its own project while its credential is live and its provider owns the run. Outside clients supply `projectId` and need both orchestration operate and source-control write scopes. A create's optional scope and a write's issue URL must match the selected repository. The server rechecks the local binding and caller after GitHub's preflight read and rejects pull requests at the issue endpoints. GitHub's credential also needs permission to make the change.
 
-GitHub issue comments inherit the issue's audience. An explicit `internal` comment is refused. The supported states are Open, Completed, Not planned and Duplicate. Repository-specific planning statuses are outside these tools. A repeated state change to the current state needs no GitHub write. Separate create or comment calls can post duplicates. If GitHub does not confirm a write, inspect the issue or repository before retrying.
+GitHub issue comments inherit the issue's audience. An explicit `internal` comment is refused. The supported write states are Open, Completed and Not planned. Reading a duplicate issue still shows its close reason. Closing an issue as Duplicate requires GitHub's original issue ID, which this tool does not accept. Repository-specific planning statuses are outside these tools. A repeated state change to the current state needs no GitHub write. Separate create or comment calls can post duplicates. If GitHub does not confirm a write, inspect the issue or repository before retrying.
 
 #### The thread tools on `/mcp`
 
