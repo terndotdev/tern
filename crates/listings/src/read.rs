@@ -87,6 +87,49 @@ impl Reads {
     }
 }
 
+/// What a page draws under its toolbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Body {
+    /// The first read is out and nothing is held yet.
+    Loading,
+    /// No read gave a list: why.
+    Problem,
+    /// The list held has no rows because its projects could not be read.
+    Failed,
+    /// The list held has no rows.
+    Empty,
+    /// The rows held, which stay where they are while a read is out and
+    /// after one fails.
+    Rows,
+}
+
+impl Reads {
+    /// What the page draws, from whether it holds a list, the rows of it
+    /// shown, whether the last read failed and whether projects could not
+    /// be read. A read that is out changes it only while nothing is held.
+    pub fn body(&self, held: bool, shown: usize, problem: bool, failures: bool) -> Body {
+        if !held {
+            return if self.loading() {
+                Body::Loading
+            } else {
+                Body::Problem
+            };
+        }
+        if shown > 0 {
+            return Body::Rows;
+        }
+        // A read that failed after an empty one says so, rather than
+        // passing the old answer off as the new one.
+        if problem {
+            Body::Problem
+        } else if failures {
+            Body::Failed
+        } else {
+            Body::Empty
+        }
+    }
+}
+
 /// Projects the server could not read for the same reason, such as GitHub
 /// being signed out or out of requests, which a page names with that reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +168,41 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_reread_keeps_the_rows_and_the_first_read_shows_loading() {
+        let mut reads = Reads::default();
+        let first = reads.start(false);
+        assert_eq!(reads.body(false, 0, false, false), Body::Loading);
+        reads.finish(first);
+        assert_eq!(reads.body(true, 4, false, false), Body::Rows);
+
+        // Refreshing, or reading for a changed filter, keeps the rows held.
+        let again = reads.start(false);
+        assert_eq!(reads.body(true, 4, false, false), Body::Rows);
+        reads.finish(again);
+        assert_eq!(reads.body(true, 3, false, false), Body::Rows);
+
+        // A read that fails keeps them too, with the problem over them.
+        reads.start(false);
+        assert_eq!(reads.body(true, 3, true, false), Body::Rows);
+    }
+
+    #[test]
+    fn the_empty_state_shows_only_when_nothing_is_held_to_keep() {
+        let mut reads = Reads::default();
+        let id = reads.start(false);
+        reads.finish(id);
+        assert_eq!(reads.body(true, 0, false, false), Body::Empty);
+        assert_eq!(reads.body(true, 0, false, true), Body::Failed);
+        assert_eq!(reads.body(true, 0, true, true), Body::Problem);
+        assert_eq!(reads.body(false, 0, true, false), Body::Problem);
+
+        // An empty list stays as it is while a read is out, rather than
+        // turning into the first read's loading state.
+        reads.start(false);
+        assert_eq!(reads.body(true, 0, false, false), Body::Empty);
+    }
 
     #[test]
     fn projects_failing_for_one_reason_share_a_line() {

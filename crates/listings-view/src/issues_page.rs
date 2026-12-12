@@ -12,7 +12,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_listings::issues::{self, Issues, IssuesQuery};
 use tern_listings::query;
-use tern_listings::read::{self, Problem, Reads, ViewMode};
+use tern_listings::read::{self, Body, Problem, Reads, ViewMode};
 use tern_protocol::issue_list::{
     ISSUES_DETAIL, ISSUES_LIST, IssueDetail, IssueInvolvement, IssueListEntry, IssueListResult,
     IssueListSort, IssueListState,
@@ -455,26 +455,25 @@ impl IssuesPage {
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let text = t(cx);
         let page = cx.weak_entity();
-        if self.issues.result.is_none() {
-            if self.reads.loading() {
+        let groups = self.issues.groups(&self.query);
+        let shown: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
+        let failures = read::failures(&self.errors);
+        let body = self.reads.body(
+            self.issues.result.is_some(),
+            shown,
+            self.problem.is_some(),
+            !failures.is_empty(),
+        );
+        match body {
+            Body::Loading => {
                 return tern_ui::look::loading_state(text.loading_issues, cx)
                     .py(px(64.))
                     .into_any_element();
             }
-            return self.render_problem(cx);
-        }
-        let groups = self.issues.groups(&self.query);
-        let failures = read::failures(&self.errors);
-        if groups.iter().all(|(_, rows)| rows.is_empty()) {
-            // A read that failed after an empty one says so, rather than
-            // passing the old answer off as the new one.
-            if self.problem.is_some() {
-                return self.render_problem(cx);
-            }
-            if failures.is_empty() {
-                return self.render_empty(cx);
-            }
-            return self.render_failed(&failures, cx);
+            Body::Problem => return self.render_problem(cx),
+            Body::Failed => return self.render_failed(&failures, cx),
+            Body::Empty => return self.render_empty(cx),
+            Body::Rows => {}
         }
         let mut list = v_flex().w_full().gap_3();
         if !failures.is_empty() {
