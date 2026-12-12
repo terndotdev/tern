@@ -77,6 +77,10 @@ tokio.workspace = true
 ureq.workspace = true
 url.workspace = true
 
+# Embeds the icon in tern.exe (build.rs). It does nothing for other targets.
+[build-dependencies]
+embed-resource = "3"
+
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 tern-backend = { workspace = true, features = ["testing"] }

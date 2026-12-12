@@ -38,7 +38,8 @@ install -Dm755 "$target/release/tern-server" "$lib/tern-server"
 install -d "$stage/usr/bin"
 ln -s ../lib/tern-desktop/tern "$stage/usr/bin/tern-desktop"
 install -Dm644 "packaging/linux/$app_id.desktop" "$stage/usr/share/applications/$app_id.desktop"
-install -Dm644 assets/icons/tern-light.svg "$stage/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
+# Desktop entries name one icon for every theme, so Linux uses the dark artwork.
+install -Dm644 assets/icons/tern-dark.svg "$stage/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
 install -Dm644 LICENSE "$stage/usr/share/licenses/tern-desktop/LICENSE"
 
 mkdir "$out/arch" "$out/deb"

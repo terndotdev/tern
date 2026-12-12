@@ -5,7 +5,10 @@
 # on this Mac (docs/server.md), and the Claude adapter it runs in own mode in
 # Contents/Resources/bridge: scripts/bundle-bridge.sh packs it with the Claude
 # Agent SDK, the SDK's license and a NOTICE, and needs Node with npm
-# (TERN_NODE, default: node on PATH).
+# (TERN_NODE, default: node on PATH). The app icon is compiled from
+# assets/icons by Xcode's actool, which needs Xcode 26 or later: light and dark
+# appearances, tinted and clear styles from the same mark, and a
+# light tern.icns for older macOS.
 # Pass --install to copy it to /Applications. A locally built app carries no
 # quarantine attribute, so it runs without Developer ID signing or notarization.
 set -euo pipefail
@@ -24,12 +27,27 @@ mkdir -p "$app/Contents/MacOS"
 cp "$target/release/tern" "$app/Contents/MacOS/tern"
 cp "$target/release/tern-server" "$app/Contents/MacOS/tern-server"
 "$root/scripts/bundle-bridge.sh" "$app/Contents/Resources/bridge"
+icons="$(mktemp -d)"
+trap 'rm -rf "$icons"' EXIT
+python3 "$root/scripts/generate-native-icons.py" --icon-composer "$icons"
+if ! xcrun actool "$icons/tern.icon" --compile "$app/Contents/Resources" --app-icon tern \
+	--platform macosx --minimum-deployment-target 11.0 \
+	--output-partial-info-plist "$icons/icon.plist" --output-format human-readable-text >"$icons/actool.log" 2>&1 ||
+	[[ ! -s "$app/Contents/Resources/Assets.car" || ! -s "$app/Contents/Resources/tern.icns" ]]; then
+	cat "$icons/actool.log" >&2
+	echo 'Could not compile the app icon. Install Xcode 26 or later and select it with xcode-select.' >&2
+	exit 1
+fi
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>CFBundleExecutable</key>
+	<string>tern</string>
+	<key>CFBundleIconFile</key>
+	<string>tern</string>
+	<key>CFBundleIconName</key>
 	<string>tern</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.github.opficdev.tern</string>

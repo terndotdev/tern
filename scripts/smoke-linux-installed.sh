@@ -31,6 +31,8 @@ grep -Fx 'Exec=tern-desktop' "$desktop"
 grep -Fx "Icon=$app_id" "$desktop"
 grep -Fx "StartupWMClass=$app_id" "$desktop"
 test -s "/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
+# The single Linux icon is the dark artwork, a white tern on a dark background.
+grep -Fq 'fill="#0b0b0c"' "/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
 test "$(readlink -f /usr/bin/tern-desktop)" = "$lib/tern"
 for binary in "$lib/tern" "$lib/tern-server"; do
 	links="$(ldd "$binary")"

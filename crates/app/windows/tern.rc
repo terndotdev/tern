@@ -1,0 +1,3 @@
+// tern.exe's icon. GPUI loads resource 1 for its windows, and Windows shows
+// the same icon in Explorer, the taskbar and shortcuts.
+1 ICON "tern.ico"
