@@ -707,6 +707,12 @@ The `tools/list` catalog lives in `crates/server-agent-tools/fixtures`. The nati
 
 `list_scheduled_tasks` defaults to the calling thread's project, or all projects for an outside MCP client. It can filter by project and task ID, and never returns webhook URLs. Writes check the caller's credential and live run ownership. An update or deletion also checks the modes of the saved task and its bound thread at the write. `run_scheduled_task_now` requires full-access/default and returns the started thread and the scheduler's recorded status.
 
+#### GitHub issue reads on `/mcp`
+
+`list_issues` defaults to open issues in one project's GitHub repository, newest updates first. An agent can omit `projectId` to use its thread's project. Pass `nextCursors` back as `cursors` with the same project and filters to continue. `read_issue` accepts a number in that project or a URL whose host and repository match a configured project. An explicit project limits URL matching to that project. When several projects match, the agent's project takes precedence. Upstream can use a project on the same host to read an issue in an unbound repository. Own mode requires a repository match before the GitHub client reads the issue. The detail returns GitHub's canonical URL, recent comments and the pull requests that close the issue.
+
+`list_thread_issues` reads the thread shell's stored links, including links from a copied database, without consulting GitHub or its credentials. A thread bearer can read its own links. An authenticated outside client supplies a thread ID. These tools work with read-only MCP access and in Plan mode. Issue and link mutations remain outside the served catalog.
+
 #### The thread tools on `/mcp`
 
 `t3_thread_list` and `t3_thread_read` use the Rust shell and projection reads. The timeline includes visible fork history and can page by position or one item. The send, wait, organize and launch tools call the same thread services as other own-mode callers.

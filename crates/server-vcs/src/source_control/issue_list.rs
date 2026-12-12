@@ -44,15 +44,33 @@ impl Reads {
         db: Arc<Database>,
         input: Option<Value>,
     ) -> Answer {
+        self.list_issues(db, input, false).await
+    }
+
+    pub(super) async fn list_issues(
+        self: &Arc<Self>,
+        db: Arc<Database>,
+        input: Option<Value>,
+        require_project: bool,
+    ) -> Answer {
         let Some(request) = input.as_ref().and_then(ListRequest::of) else {
             return Answer::Defect(format!("{METHOD} payload does not match its schema"));
         };
+        if require_project && request.scope.project.is_none() {
+            return Answer::Defect("Pass a projectId to list issues.".to_owned());
+        }
         let Ok(workspace) = self.workspace(&db, &request.scope).await else {
             return Answer::Exit(Err(json!({
                 "_tag": "IssueOperationError", "operation": "listProjects",
                 "detail": "The project list could not be read.",
             })));
         };
+        if require_project && workspace.projects.is_empty() {
+            return Answer::Exit(Err(json!({
+                "_tag": "IssueProjectNotFoundError", "projectId": request.scope.project,
+                "detail": "The project was not found or has no GitHub repository.",
+            })));
+        }
         let cursors = request.cursors.as_ref();
         let chunks = workspace.chunks(cursors);
         let answers = self

@@ -5585,6 +5585,564 @@
     }
   },
   {
+    "name": "list_issues",
+    "title": "List issues",
+    "description": "List issues in a project's GitHub repository, newest updated first. Pass the returned nextCursors as cursors for the next page.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Defaults to this thread's project."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "all",
+            "open",
+            "closed"
+          ],
+          "description": "Defaults to open."
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Free text GitHub matches.",
+          "maxLength": 200
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursors": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "projectId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "tracker": {
+                "type": "string",
+                "minLength": 1
+              },
+              "host": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "displayKey": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "state": {
+                "type": "object",
+                "properties": {
+                  "category": {
+                    "type": "string",
+                    "enum": [
+                      "open",
+                      "closed"
+                    ]
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "closeReason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "category",
+                  "name"
+                ]
+              },
+              "author": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "assignees": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "labels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "commentCount": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "projectId",
+              "tracker",
+              "host",
+              "scope",
+              "key",
+              "url",
+              "displayKey",
+              "title",
+              "state",
+              "author",
+              "assignees",
+              "labels",
+              "updatedAt",
+              "commentCount"
+            ]
+          }
+        },
+        "nextCursors": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "projectId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "projectId",
+              "message"
+            ]
+          }
+        }
+      },
+      "required": [
+        "issues",
+        "nextCursors",
+        "errors"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "read_issue",
+    "title": "Read issue",
+    "description": "Read a GitHub issue's body, state, labels, assignees, recent comments and linked pull requests from a configured project repository.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The issue's web URL. It must match a configured GitHub repository."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The issue's number in the selected project."
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "For a key, defaults to this thread's project. With a URL, limits the repository match to this project."
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tracker": {
+          "type": "string",
+          "minLength": 1
+        },
+        "host": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "displayKey": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "state": {
+          "type": "object",
+          "properties": {
+            "category": {
+              "type": "string",
+              "enum": [
+                "open",
+                "closed"
+              ]
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "closeReason": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "category",
+            "name"
+          ]
+        },
+        "author": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assignees": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "closedAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "writable": {
+          "type": "boolean"
+        },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "create": {
+              "type": "boolean"
+            },
+            "edit": {
+              "type": "boolean"
+            },
+            "comment": {
+              "type": "boolean"
+            },
+            "labels": {
+              "type": "boolean"
+            },
+            "assignees": {
+              "type": "boolean"
+            },
+            "reactions": {
+              "type": "boolean"
+            },
+            "templates": {
+              "type": "boolean"
+            },
+            "linkedPullRequests": {
+              "type": "boolean"
+            },
+            "events": {
+              "type": "boolean"
+            },
+            "search": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "create",
+            "edit",
+            "comment",
+            "labels",
+            "assignees",
+            "reactions",
+            "templates",
+            "linkedPullRequests",
+            "events",
+            "search"
+          ]
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "category": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "closed"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "closeReason": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "category",
+              "name"
+            ]
+          }
+        },
+        "body": {
+          "type": "string"
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "author": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "body": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "internal": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "author",
+              "body",
+              "createdAt"
+            ]
+          }
+        },
+        "commentsTruncated": {
+          "type": "boolean"
+        },
+        "linkedPullRequests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "closesIssue": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "url",
+              "title",
+              "state",
+              "closesIssue"
+            ]
+          }
+        }
+      },
+      "required": [
+        "projectId",
+        "tracker",
+        "host",
+        "scope",
+        "key",
+        "url",
+        "displayKey",
+        "title",
+        "state",
+        "author",
+        "assignees",
+        "labels",
+        "updatedAt",
+        "createdAt",
+        "closedAt",
+        "writable",
+        "capabilities",
+        "states",
+        "body",
+        "comments",
+        "commentsTruncated",
+        "linkedPullRequests"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "list_thread_issues",
+    "title": "List thread issues",
+    "description": "List the issues linked to a thread.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Defaults to this thread. A thread credential can only read its own links."
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "projectId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "tracker": {
+                "type": "string",
+                "minLength": 1
+              },
+              "host": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "agent"
+                ]
+              },
+              "displayKey": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "projectId",
+              "tracker",
+              "host",
+              "scope",
+              "key",
+              "url",
+              "source",
+              "displayKey",
+              "title"
+            ]
+          }
+        }
+      },
+      "required": [
+        "issues"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "tool_search",
     "description": "Find tern tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: threads (t3_thread_*), projects (t3_project_*), worktrees, preview_* browser, device_*, html_preview/html_render, schedule_task, pull requests and guides, attachments, request_secret, environment links. Exact names work too.",
     "inputSchema": {

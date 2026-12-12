@@ -8,6 +8,9 @@ mod batch_creation;
 mod common;
 #[path = "own_agent_tools/interrupt.rs"]
 mod interrupt;
+#[cfg(unix)]
+#[path = "own_agent_tools/issues.rs"]
+mod issues;
 #[path = "own_agent_tools/metadata.rs"]
 mod metadata;
 #[path = "own_agent_tools/scheduled.rs"]

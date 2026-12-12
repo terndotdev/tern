@@ -152,6 +152,32 @@ impl SourceControl {
         Some(github.issue_detail(db, input).await)
     }
 
+    /// List issues in one configured project for an authenticated MCP caller.
+    pub async fn list_project_issues(
+        &self,
+        db: Arc<tern_server_store::db::Database>,
+        input: Value,
+    ) -> Option<tern_server_wire::Answer> {
+        let (github, _) = self.github.get()?;
+        Some(github.list_issues(db, Some(input), true).await)
+    }
+
+    /// Read an MCP issue only through a matching configured project binding.
+    pub async fn read_project_issue(
+        &self,
+        db: &Arc<tern_server_store::db::Database>,
+        project: Option<&str>,
+        preferred: Option<&str>,
+        input: &Value,
+    ) -> Option<tern_server_wire::Answer> {
+        let (github, _) = self.github.get()?;
+        Some(
+            github
+                .read_project_issue(db, project, preferred, input)
+                .await,
+        )
+    }
+
     pub(crate) async fn github_resolve(
         &self,
         input: Option<Value>,

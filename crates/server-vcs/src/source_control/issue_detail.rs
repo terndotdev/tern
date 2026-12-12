@@ -13,12 +13,13 @@ use serde_json::{Value, json};
 use tern_server_files::wire;
 use tern_server_store::db::Database;
 use tern_server_wire::Answer;
+use url::Url;
 
-use super::github::Error;
+use super::github::{Error, Host};
 use super::issue_list::summary;
 use super::pull_list::actor;
-use super::repository::Reads;
-use super::workspace;
+use super::repository::{Reads, Repository};
+use super::workspace::{self, Scope};
 
 const METHOD: &str = "issues.detail";
 /// The latest comments the detail carries.
@@ -53,6 +54,96 @@ impl Reads {
             );
         };
         let title = workspace::project_title(&db, project).await;
+        self.read_issue(&repo, project, title.as_deref(), scope, number, false)
+            .await
+    }
+
+    /// Resolve an MCP target against configured project bindings before fetching it.
+    pub(super) async fn read_project_issue(
+        self: &Arc<Self>,
+        db: &Arc<Database>,
+        project: Option<&str>,
+        preferred: Option<&str>,
+        input: &Value,
+    ) -> Answer {
+        let (wanted, number) = if let Some(url) = input["url"].as_str() {
+            let Some((repository, number)) = issue_url(url) else {
+                return failure(
+                    "not-found",
+                    "This is not a recognised GitHub issue URL.".to_owned(),
+                );
+            };
+            (Some(repository), number)
+        } else {
+            let Some(number) = input["key"]
+                .as_str()
+                .and_then(|key| issue_number(key.strip_prefix('#').unwrap_or(key)))
+            else {
+                return failure(
+                    "not-found",
+                    "Pass a positive GitHub issue number as key.".to_owned(),
+                );
+            };
+            (None, number)
+        };
+        let project = if wanted.is_some() {
+            project
+        } else {
+            let Some(project) = project.or(preferred) else {
+                return failure(
+                    "unavailable",
+                    "Pass a projectId to read an issue by key.".to_owned(),
+                );
+            };
+            Some(project)
+        };
+        let scope = Scope {
+            project,
+            ..Scope::default()
+        };
+        let Ok(listed) = self.repositories(db, &scope, wanted.as_ref()).await else {
+            return failure("failed", "The project list could not be read.".to_owned());
+        };
+        let Some(binding) = listed.into_iter().min_by(|a, b| {
+            let priority = |id: &str| Some(id) != preferred;
+            (
+                priority(&a.project.id),
+                a.project.title.to_lowercase(),
+                &a.project.id,
+            )
+                .cmp(&(
+                    priority(&b.project.id),
+                    b.project.title.to_lowercase(),
+                    &b.project.id,
+                ))
+        }) else {
+            let message = if wanted.is_some() {
+                "The issue URL does not match a configured GitHub repository for this request."
+            } else {
+                "The project was not found or has no GitHub repository."
+            };
+            return failure("unavailable", message.to_owned());
+        };
+        self.read_issue(
+            &binding.repository,
+            &binding.project.id,
+            Some(&binding.project.title),
+            &binding.name(),
+            number,
+            true,
+        )
+        .await
+    }
+
+    async fn read_issue(
+        &self,
+        repo: &Repository,
+        project: &str,
+        title: Option<&str>,
+        scope: &str,
+        number: u64,
+        require_matching_response: bool,
+    ) -> Answer {
         let response = self
             .client
             .graphql(
@@ -69,6 +160,17 @@ impl Reads {
             Err(error) => return failure(reason(&error), workspace::unreadable(&error)),
         };
         let data = &body["data"];
+        if require_matching_response && !data["repository"]["issue"].is_null() {
+            let scope_matches = data["repository"]["nameWithOwner"]
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(scope));
+            if !scope_matches || data["repository"]["issue"]["number"].as_u64() != Some(number) {
+                return failure(
+                    "unavailable",
+                    "GitHub returned an issue outside the requested reference.".to_owned(),
+                );
+            }
+        }
         let scope = data["repository"]["nameWithOwner"]
             .as_str()
             .unwrap_or(scope);
@@ -78,7 +180,7 @@ impl Reads {
             repo.host.as_str(),
             scope,
             project,
-            title.as_deref().unwrap_or(scope),
+            title.unwrap_or(scope),
         ) {
             Some(detail) => Answer::Exit(Ok(detail)),
             None => failure(
@@ -87,6 +189,35 @@ impl Reads {
             ),
         }
     }
+}
+
+fn issue_url(input: &str) -> Option<(Repository, u64)> {
+    let url = Url::parse(input).ok()?;
+    if !matches!(url.scheme(), "https" | "http")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let mut segments = url.path_segments()?;
+    let owner = segments.next()?;
+    let name = segments.next()?;
+    if segments.next()? != "issues" {
+        return None;
+    }
+    let number = issue_number(segments.next()?)?;
+    let host = Host::parse(url.authority()).ok()?;
+    Some((Repository::named(host, &format!("{owner}/{name}"))?, number))
+}
+
+fn issue_number(value: &str) -> Option<u64> {
+    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value
+        .parse()
+        .ok()
+        .filter(|number| (1..=i32::MAX as u64).contains(number))
 }
 
 /// `IssueRef`: the project whose credential reads it, the tracker, which is
