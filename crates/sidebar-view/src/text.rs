@@ -105,7 +105,7 @@ pub struct Text {
     pub title_failed: fn(Option<&str>) -> String,
     /// What the undo notice says was done, to how many threads.
     pub undo_notice: fn(Action, usize) -> String,
-    pub undo_with_shortcut: &'static str,
+    pub undo_with_shortcut: fn(Option<&str>) -> String,
 
     // A thread's menu, and the archive's.
     pub pin: &'static str,
@@ -240,7 +240,10 @@ static EN: Text = Text {
         let threads = if count == 1 { "thread" } else { "threads" };
         format!("{done} {count} {threads}")
     },
-    undo_with_shortcut: "⌘Z to undo",
+    undo_with_shortcut: |shortcut| match shortcut {
+        Some(shortcut) => format!("Undo ({shortcut})"),
+        None => "Undo".into(),
+    },
 
     pin: "Pin",
     unpin: "Unpin",
@@ -373,7 +376,10 @@ static KO: Text = Text {
         };
         format!("스레드 {count}개를 {done}")
     },
-    undo_with_shortcut: "⌘Z로 실행 취소",
+    undo_with_shortcut: |shortcut| match shortcut {
+        Some(shortcut) => format!("실행 취소 ({shortcut})"),
+        None => "실행 취소".into(),
+    },
 
     pin: "고정",
     unpin: "고정 해제",

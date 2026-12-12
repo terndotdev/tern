@@ -561,7 +561,11 @@ pub static EN: Strings = Strings {
     shortcut_none: "None",
     shortcut_press_keys: "Press keys…",
     shortcut_recording_help: "Press the new shortcut. Esc cancels.",
-    shortcut_needs_modifier: "Hold ⌘, ⌃ or ⌥ with the key.",
+    shortcut_needs_modifier: if cfg!(target_os = "linux") {
+        "Hold Ctrl, Alt, or Super with the key."
+    } else {
+        "Hold ⌘, ⌃ or ⌥ with the key."
+    },
     shortcut_unknown_key: "That key can't be a shortcut.",
     shortcut_taken: |keys, commands| format!("{keys} is already used for {commands}."),
     shortcut_also_used: |commands| format!("Also used for {commands}"),
@@ -857,7 +861,11 @@ pub static KO: Strings = Strings {
     shortcut_none: "없음",
     shortcut_press_keys: "키를 누르세요…",
     shortcut_recording_help: "새 단축키를 누르세요. Esc를 누르면 취소돼요.",
-    shortcut_needs_modifier: "⌘, ⌃, ⌥ 중 하나와 함께 누르세요.",
+    shortcut_needs_modifier: if cfg!(target_os = "linux") {
+        "Ctrl, Alt, Super 중 하나와 함께 누르세요."
+    } else {
+        "⌘, ⌃, ⌥ 중 하나와 함께 누르세요."
+    },
     shortcut_unknown_key: "이 키는 단축키로 쓸 수 없어요.",
     shortcut_taken: |keys, commands| format!("{keys} 키는 이미 “{commands}”에 지정돼 있어요."),
     shortcut_also_used: |commands| format!("“{commands}”에도 지정돼 있어요"),

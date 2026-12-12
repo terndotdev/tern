@@ -1,7 +1,7 @@
 //! Keyboard shortcuts: tern's defaults with the user's changes over them.
 //!
 //! A shortcut is written as GPUI writes one, the modifiers and then the key
-//! joined by `-` (`cmd-shift-f`), and shown as macOS shows one (`⇧⌘F`). The
+//! joined by `-` (`cmd-shift-f`), and shown as the desktop shows one. The
 //! commands and their defaults live with the app's actions. This module
 //! merges them with what the user changed, finds the commands a shortcut
 //! would collide with, and reads and writes the changes in the settings.
@@ -99,7 +99,7 @@ impl Keys {
         if !modifiers.is_empty() {
             for modifier in modifiers.split('-') {
                 let held = match modifier.to_lowercase().as_str() {
-                    "cmd" | "command" => &mut keys.cmd,
+                    "cmd" | "command" | "super" => &mut keys.cmd,
                     "ctrl" | "control" => &mut keys.ctrl,
                     "alt" | "option" => &mut keys.alt,
                     "shift" => &mut keys.shift,
@@ -153,10 +153,37 @@ impl Keys {
         text
     }
 
-    /// The keystroke as macOS shows one in its menus: the modifiers in the
+    /// The keystroke as this desktop shows it. On macOS the modifiers are in
     /// order ⌃⌥⇧⌘, then the key, as `⇧⌘F`. Escape reads `Esc`, since its
     /// symbol looks like a reset arrow beside the list's reset buttons.
     pub fn symbols(&self) -> String {
+        if cfg!(target_os = "linux") {
+            let mut text = String::new();
+            for (held, name) in [
+                (self.ctrl, "Ctrl+"),
+                (self.alt, "Alt+"),
+                (self.shift, "Shift+"),
+                (self.cmd, "Super+"),
+                (self.function, "Fn+"),
+            ] {
+                if held {
+                    text.push_str(name);
+                }
+            }
+            match self.key.as_str() {
+                "escape" => text.push_str("Esc"),
+                "pageup" => text.push_str("Page Up"),
+                "pagedown" => text.push_str("Page Down"),
+                key => {
+                    let mut chars = key.chars();
+                    if let Some(first) = chars.next() {
+                        text.push(first.to_ascii_uppercase());
+                    }
+                    text.push_str(chars.as_str());
+                }
+            }
+            return text;
+        }
         let mut text = String::new();
         if self.function {
             text.push_str("fn");
@@ -196,8 +223,8 @@ impl Keys {
         text
     }
 
-    /// Whether the user can give a command this keystroke: one held with ⌘,
-    /// ⌃ or ⌥, or a function key. Any other would take a key from typing.
+    /// Whether the user can give a command this keystroke: one held with
+    /// Command/Super, Ctrl or Alt, or a function key.
     pub fn is_assignable(&self) -> bool {
         self.cmd || self.ctrl || self.alt || function_key(&self.key)
     }
@@ -222,9 +249,8 @@ impl Command {
 }
 
 /// Key contexts that keep the keys they bind over a command that works
-/// anywhere, as a text field keeps its own: a focused terminal clears on ⌘K,
-/// which opens the command palette everywhere else. GPUI gives a binding in
-/// the deeper context the key.
+/// anywhere, as a text field keeps its own. GPUI gives the key to the
+/// binding in the deeper context.
 const KEEPS_ITS_KEYS: [&str; 1] = [tern_terminal_view::CONTEXT];
 
 /// Whether two commands that work in these key contexts can be reached by
@@ -276,7 +302,9 @@ impl Overrides {
                 },
                 _ => continue,
             };
-            overrides.set(command, keys);
+            // A saved, explicit shortcut can equal the new default after a
+            // platform change. Keep it explicit so it still wins conflicts.
+            overrides.0.insert(command.id.to_owned(), keys);
         }
         overrides
     }
@@ -360,7 +388,7 @@ impl Overrides {
 }
 
 /// Every command with the shortcut it has now: the user's where they changed
-/// it, else tern's default.
+/// it, else tern's default when a saved override leaves it available.
 pub fn resolve(commands: &[Command], overrides: &Overrides) -> Vec<Binding> {
     commands
         .iter()
@@ -372,7 +400,13 @@ pub fn resolve(commands: &[Command], overrides: &Overrides) -> Vec<Binding> {
             },
             None => Binding {
                 command: *command,
-                keys: command.default_keys(),
+                keys: command.default_keys().filter(|keys| {
+                    !commands.iter().any(|other| {
+                        command.id != other.id
+                            && overlaps(command.context, other.context)
+                            && overrides.0.get(other.id).and_then(Option::as_ref) == Some(keys)
+                    })
+                }),
                 changed: false,
             },
         })
@@ -511,6 +545,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn shortcuts_show_as_macos_shows_them() {
         assert_eq!(keys("cmd-shift-f").symbols(), "⇧⌘F");
@@ -523,6 +558,17 @@ mod tests {
         assert_eq!(keys("cmd-pagedown").symbols(), "⌘Page Down");
         assert_eq!(keys("fn-cmd-f").symbols(), "fn⌘F");
         assert_eq!(keys("f12").symbols(), "F12");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn shortcuts_use_linux_names_without_changing_the_saved_keys() {
+        assert_eq!(keys("ctrl-shift-f").symbols(), "Ctrl+Shift+F");
+        assert_eq!(keys("ctrl-enter").symbols(), "Ctrl+Enter");
+        assert_eq!(keys("ctrl-pagedown").symbols(), "Ctrl+Page Down");
+        assert_eq!(keys("cmd-p").symbols(), "Super+P");
+        assert_eq!(keys("super-p").unparse(), "cmd-p");
+        assert_eq!(Keys::from_query("Ctrl+Shift+F"), Some(keys("ctrl-shift-f")));
     }
 
     #[test]
@@ -759,7 +805,10 @@ mod tests {
             "settings.close": "cmd-.",
         });
         let overrides = Overrides::read(Some(&saved), &COMMANDS);
-        assert_eq!(overrides.write(), json!({"settings.close": "cmd-."}));
+        assert_eq!(
+            overrides.write(),
+            json!({"settings.close": "cmd-.", "thread.undo": "cmd-z", "docker.toggle": null})
+        );
         assert_eq!(
             shortcut_of(&overrides, "sidebar.toggle").as_deref(),
             Some("cmd-b")
@@ -774,6 +823,44 @@ mod tests {
         assert!(Overrides::read(None, &COMMANDS).is_empty());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn new_linux_defaults_yield_to_saved_shortcuts() {
+        let commands = crate::keymap::commands();
+        let defaults = resolve(commands, &Overrides::default());
+        let shortcut = |bindings: &[Binding], id: &str| {
+            bindings
+                .iter()
+                .find(|binding| binding.command.id == id)
+                .and_then(|binding| binding.keys.as_ref())
+                .map(Keys::unparse)
+        };
+        assert_eq!(
+            shortcut(&defaults, "commandPalette.toggle"),
+            Some("ctrl-k".into())
+        );
+
+        let saved = json!({
+            "sidebar.toggle": "ctrl-k",
+            "settings.open": "cmd-,",
+            "chat.new": null,
+        });
+        let mut overrides = Overrides::read(Some(&saved), commands);
+        assert_eq!(overrides.write(), saved);
+        let bindings = resolve(commands, &overrides);
+        assert_eq!(shortcut(&bindings, "sidebar.toggle"), Some("ctrl-k".into()));
+        assert_eq!(shortcut(&bindings, "commandPalette.toggle"), None);
+        assert_eq!(shortcut(&bindings, "settings.open"), Some("cmd-,".into()));
+        assert_eq!(shortcut(&bindings, "chat.new"), None);
+
+        overrides.reset(commands, "sidebar.toggle", false).unwrap();
+        let bindings = resolve(commands, &overrides);
+        assert_eq!(
+            shortcut(&bindings, "commandPalette.toggle"),
+            Some("ctrl-k".into())
+        );
+    }
+
     #[test]
     fn a_search_finds_commands_by_name_or_by_keys() {
         let bindings = resolve(&COMMANDS, &Overrides::default());
@@ -785,9 +872,19 @@ mod tests {
         assert!(matches("commandPalette", "Command Palette", palette));
         assert!(matches("명령", "명령 팔레트", palette));
         assert!(matches("cmd-k", "Command Palette", palette));
-        assert!(matches("⌘K", "Command Palette", palette));
+        let display = if cfg!(target_os = "linux") {
+            "Super+K"
+        } else {
+            "⌘K"
+        };
+        assert!(matches(display, "Command Palette", palette));
         assert!(matches("cmd+k", "Command Palette", palette));
-        assert!(matches("⌘", "Command Palette", palette));
+        let modifier = if cfg!(target_os = "linux") {
+            "Super"
+        } else {
+            "⌘"
+        };
+        assert!(matches(modifier, "Command Palette", palette));
         assert!(!matches("cmd+j", "Command Palette", palette));
         assert!(!matches("sidebar", "Command Palette", palette));
         // A command with no shortcut is found by its name only.

@@ -1,7 +1,10 @@
-use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, point, px, size};
+use gpui_kit::{
+    Entity, EntityInputHandler as _, Focusable as _, TestAppContext, VisualTestContext, point, px,
+    size,
+};
 use serde_json::{Value, json};
 use tern_protocol::ids::{RunId, ThreadId};
-use tern_protocol::thread::ThreadStreamItem;
+use tern_protocol::thread::{RunStatus, ThreadStreamItem};
 
 use super::{Row, ThreadView};
 
@@ -103,6 +106,34 @@ fn long_queued_rows_follow_the_tail_and_leave_room_to_read_history(cx: &mut Test
     scroller.read_with(cx, |state, _| {
         assert!(!state.is_following_tail());
         assert_eq!(state.logical_scroll_top().item_ix, 0);
+    });
+}
+
+#[gpui_kit::test]
+fn alternate_send_waits_for_ime_composition(cx: &mut TestAppContext) {
+    let (view, cx) = thread(cx, Vec::new(), 1);
+    view.update_in(cx, |view, window, cx| {
+        view.thread.projection.as_mut().unwrap().runs[0].status = RunStatus::Running;
+        assert!(view.thread.run_under_way());
+        view.focus_composer(window, cx);
+        view.composer.update(cx, |composer, cx| {
+            composer.replace_and_mark_text_in_range(None, "한", Some(1..1), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.dispatch_action(Box::new(crate::SendAlternate), cx));
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.composer.read(cx).value().to_string(), "한");
+    });
+
+    view.update_in(cx, |view, window, cx| {
+        view.composer.update(cx, |composer, cx| {
+            composer.unmark_text(window, cx);
+        });
+    });
+    cx.update(|window, cx| window.dispatch_action(Box::new(crate::SendAlternate), cx));
+    view.read_with(cx, |view, cx| {
+        assert!(view.composer.read(cx).value().to_string().is_empty());
     });
 }
 
