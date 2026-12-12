@@ -1,0 +1,270 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      ref: ${{ steps.release.outputs.ref }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+      platforms: ${{ steps.release.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release source
+        id: release
+        env:
+          APPROVED_SDK_VERSION: ${{ vars.TERN_CLAUDE_SDK_REDISTRIBUTION_APPROVED }}
+          # Add a platform here together with its tested, rights-gated artifact producer.
+          READY_PLATFORMS: ""
+        shell: python
+        run: |
+          import datetime
+          import json
+          import os
+          import re
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True, timeout=30).strip()
+
+          def release_inputs(event, ref, commit, version, approved_sdk, sdk, ready):
+              if not re.fullmatch(r"[0-9a-f]{40}", commit):
+                  raise ValueError("Expected a full source commit SHA")
+              if event == "workflow_dispatch" and ref == "refs/heads/main":
+                  return {"ref": commit, "version": version, "tag": "", "platforms": "[]"}
+
+              tag = re.fullmatch(r"refs/tags/(v1\.([0-9]{8})\.(0|[1-9][0-9]*))", ref)
+              if event != "push" or tag is None or version != tag[1][1:]:
+                  raise ValueError("Expected a release tag matching workspace version v1.YYYYMMDD.N")
+              datetime.date.fromisoformat(f"{tag[2][:4]}-{tag[2][4:6]}-{tag[2][6:]}")
+              platforms = ready.split() if approved_sdk and approved_sdk == sdk else []
+              if len(set(platforms)) != len(platforms) or set(platforms) - {"linux", "macos"}:
+                  raise ValueError("Invalid release platform configuration")
+              return {"ref": commit, "version": version, "tag": tag[1], "platforms": json.dumps(platforms)}
+
+          def main():
+              event = os.environ["GITHUB_EVENT_NAME"]
+              ref = os.environ["GITHUB_REF"]
+              commit = git("rev-parse", "--verify", f"{os.environ['GITHUB_SHA']}^{{commit}}")
+              if git("rev-parse", "HEAD") != commit:
+                  raise ValueError("Checkout did not resolve to the event commit")
+              git("merge-base", "--is-ancestor", commit, "refs/remotes/origin/main")
+              if event == "push":
+                  payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+                  if payload.get("created") is not True or payload.get("deleted") or payload.get("forced"):
+                      raise ValueError("Only the creation of a release tag can stage a draft")
+                  if git("rev-parse", "--verify", f"{ref}^{{commit}}") != commit:
+                      raise ValueError("The release tag no longer points to the event commit")
+              version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
+              if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+                  raise ValueError("Invalid workspace version")
+              sdk = json.loads(Path("bridge/package-lock.json").read_text())["packages"]
+              sdk_name = "@anthropic-ai/claude-agent-sdk"
+              locked = sdk[f"node_modules/{sdk_name}"]["version"]
+              if sdk[""]["dependencies"][sdk_name] != locked or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", locked):
+                  raise ValueError("The Claude Agent SDK dependency must match its locked version")
+              outputs = release_inputs(event, ref, commit, version, os.environ["APPROVED_SDK_VERSION"],
+                                       locked, os.environ["READY_PLATFORMS"])
+              if not json.loads(outputs["platforms"]):
+                  print("Smoke only: no release assets will be uploaded")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  for key, value in outputs.items():
+                      print(f"{key}={value}", file=out)
+
+          if __name__ == "__main__":
+              main()
+
+  bundle-smoke:
+    needs: validate
+    uses: ./.github/workflows/release-bundle.yml
+    with:
+      ref: ${{ needs.validate.outputs.ref }}
+
+  # Add each enabled platform producer to needs before enabling its artifact.
+  draft:
+    needs: [validate, bundle-smoke]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.validate.outputs.platforms != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Require artifact IDs from successful platform jobs
+        id: artifacts
+        env:
+          RELEASE_PLATFORMS: ${{ needs.validate.outputs.platforms }}
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+
+          jobs = json.loads(os.environ["JOB_RESULTS"])
+          producers = {"macos": "bundle-smoke", "linux": "linux-release"}
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              for platform in json.loads(os.environ["RELEASE_PLATFORMS"]):
+                  job = jobs.get(producers[platform], {})
+                  artifact_id = job.get("outputs", {}).get("artifact-id", "")
+                  if job.get("result") != "success" or not re.fullmatch(r"[1-9][0-9]*", artifact_id):
+                      raise ValueError(f"No tested {platform} artifact ID for this run")
+                  print(f"{platform}={artifact_id}", file=out)
+      - name: Download tested macOS assets from this run
+        if: contains(fromJSON(needs.validate.outputs.platforms), 'macos')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ steps.artifacts.outputs.macos }}
+          path: ${{ runner.temp }}/release-assets/macos
+      - name: Download tested Linux assets from this run
+        if: contains(fromJSON(needs.validate.outputs.platforms), 'linux')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ steps.artifacts.outputs.linux }}
+          path: ${{ runner.temp }}/release-assets/linux
+      - name: Stage a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          RELEASE_REF: ${{ needs.validate.outputs.ref }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          RELEASE_PLATFORMS: ${{ needs.validate.outputs.platforms }}
+          ASSET_ROOT: ${{ runner.temp }}/release-assets
+        shell: python
+        run: |
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          def local_assets(root, platforms, version):
+              expected = {
+                  "macos": {"tern-macos-arm64.dmg"},
+                  "linux": {
+                      "install-linux.sh", "SHA256SUMS", "SHA256SUMS.sig", "tern-linux-release.asc",
+                      f"tern-desktop_{version}_amd64.deb", f"tern-desktop-{version}-1-x86_64.pkg.tar.zst",
+                  },
+              }
+              if not platforms or len(set(platforms)) != len(platforms) or set(platforms) - expected.keys():
+                  raise ValueError("No eligible release assets")
+              files = {}
+              for platform in platforms:
+                  directory = root / platform
+                  if directory.is_symlink() or {p.name for p in directory.iterdir()} != expected[platform]:
+                      raise ValueError(f"Unexpected release asset list for {platform}")
+                  for name in sorted(expected[platform]):
+                      path = directory / name
+                      if name in files or path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
+                          raise ValueError(f"Invalid release asset: {name}")
+                      with path.open("rb") as data:
+                          digest = hashlib.file_digest(data, "sha256").hexdigest()
+                      files[name] = (path, f"sha256:{digest}", path.stat().st_size)
+              return files
+
+          class GitHub:
+              def __init__(self, repository):
+                  if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository):
+                      raise ValueError("Invalid GitHub repository")
+                  self.repo = f"repos/{repository}"
+
+              def api(self, endpoint, *args):
+                  return json.loads(subprocess.check_output(
+                      ["gh", "api", endpoint, *args], timeout=240, text=True,
+                  ))
+
+              def list(self, endpoint):
+                  return [item for page in self.api(f"{endpoint}?per_page=100", "--paginate", "--slurp")
+                          for item in page]
+
+              def verify_tag(self, tag, commit):
+                  obj = self.api(f"{self.repo}/git/ref/tags/{tag}")["object"]
+                  for _ in range(8):
+                      target = obj["sha"]
+                      if not re.fullmatch(r"[0-9a-f]{40}", target):
+                          break
+                      if obj["type"] == "commit" and target == commit:
+                          return
+                      if obj["type"] != "tag":
+                          break
+                      obj = self.api(f"{self.repo}/git/tags/{target}")["object"]
+                  raise ValueError("The release tag no longer points to the tested commit")
+
+          def require_draft(release, tag):
+              if release["tag_name"] != tag or release["draft"] is not True:
+                  raise ValueError(f"Release {tag} must still be a draft")
+
+          def asset_matches(asset, digest, size):
+              return asset["state"] == "uploaded" and asset.get("digest") == digest and asset["size"] == size
+
+          def stage(gh, tag, commit, files):
+              releases = f"{gh.repo}/releases"
+              gh.verify_tag(tag, commit)
+              matches = [item for item in gh.list(releases) if item["tag_name"] == tag]
+              if len(matches) > 1:
+                  raise ValueError(f"Found multiple releases for {tag}")
+              if matches:
+                  release = matches[0]
+              else:
+                  gh.verify_tag(tag, commit)
+                  release = gh.api(releases, "--method", "POST", "-f", f"tag_name={tag}",
+                                   "-f", f"target_commitish={commit}", "-f", f"name={tag}",
+                                   "-F", "draft=true", "-F", "prerelease=true")
+              require_draft(release, tag)
+              release_id = int(release["id"])
+              existing = {}
+              for asset in gh.list(f"{releases}/{release_id}/assets"):
+                  name = asset["name"]
+                  if name not in files:
+                      continue
+                  _, digest, size = files[name]
+                  if name in existing or not asset_matches(asset, digest, size):
+                      raise ValueError(f"Conflicting release asset: {name}")
+                  existing[name] = asset
+
+              for name, (path, digest, size) in files.items():
+                  if name in existing:
+                      print(f"Already staged: {name}")
+                      continue
+                  gh.verify_tag(tag, commit)
+                  require_draft(gh.api(f"{releases}/{release_id}"), tag)
+                  asset = gh.api(f"https://uploads.github.com/{releases}/{release_id}/assets?name={name}",
+                                 "--method", "POST", "--input", str(path),
+                                 "-H", "Content-Type: application/octet-stream")
+                  if asset["name"] != name or not asset_matches(asset, digest, size):
+                      raise ValueError(f"GitHub returned an unexpected digest or size for {name}")
+                  print(f"Staged: {name}")
+              print(f"Draft {tag} is ready for maintainer review")
+
+          def main():
+              tag = os.environ["RELEASE_TAG"]
+              commit = os.environ["RELEASE_REF"]
+              version = os.environ["RELEASE_VERSION"]
+              if (os.environ["GITHUB_EVENT_NAME"] != "push" or os.environ["GITHUB_REF"] != f"refs/tags/{tag}"
+                  or tag != f"v{version}" or not re.fullmatch(r"v1\.[0-9]{8}\.(0|[1-9][0-9]*)", tag)
+                  or not re.fullmatch(r"[0-9a-f]{40}", commit)):
+                  raise ValueError("Only a validated release tag can stage a draft")
+              files = local_assets(Path(os.environ["ASSET_ROOT"]), json.loads(os.environ["RELEASE_PLATFORMS"]), version)
+              stage(GitHub(os.environ["GITHUB_REPOSITORY"]), tag, commit, files)
+
+          if __name__ == "__main__":
+              main()

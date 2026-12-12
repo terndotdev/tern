@@ -1,31 +1,32 @@
 name: Release bundle
 
 # Builds tern.app as scripts/bundle-macos.sh ships it, in release, and verifies
-# that its bundled tern-server and Claude adapter start and answer. Runs only
-# on release tags (v1.YYYYMMDD.N) rather than on PRs or main pushes (docs/ci.md).
+# that its bundled tern-server and Claude adapter start and answer.
 
 on:
-  push:
-    tags: ["v*"]
-
-concurrency:
-  group: release-bundle-${{ github.ref }}
-  cancel-in-progress: true
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
-  # Tag caches are isolated per tag ref and cannot be reused across releases,
-  # so this job builds cleanly without saving caches that would evict main's.
+  # Build cleanly on each release run so this job does not evict CI's caches.
   bundle:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
       # Packs the Claude adapter (npm and tsc) and runs the smoke check.
       - uses: actions/setup-node@v7
         with:
           node-version: 26.13.1
+          package-manager-cache: false
       - run: ./scripts/bundle-macos.sh
         env:
           TERN_SIGN_IDENTITY: "-"
