@@ -128,11 +128,12 @@ pub(crate) fn render(
         .child(threads_section);
     match detail {
         Detail::Loading => {
-            body = body.child(
-                tern_ui::look::loading_state(text.loading_detail, cx)
-                    .h_auto()
-                    .py_4(),
-            );
+            body = body.child(common::detail_skeleton(
+                "issue-detail-loading",
+                text.loading_detail,
+                1,
+                cx,
+            ));
         }
         Detail::Failed(message) => {
             body = body.child(

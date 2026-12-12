@@ -69,7 +69,7 @@ impl Reads {
 
     /// Whether the answer to read `id` should be taken in, and marks it in.
     pub fn finish(&mut self, id: u64) -> bool {
-        if id != self.newest {
+        if id != self.newest || !self.pending {
             return false;
         }
         self.pending = false;
@@ -90,7 +90,7 @@ impl Reads {
 /// What a page draws under its toolbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Body {
-    /// A first-page read is out and there are no rows to keep showing.
+    /// A first-page read is out and there is no result or error to keep showing.
     Loading,
     /// No read gave a list: why.
     Problem,
@@ -106,12 +106,12 @@ pub enum Body {
 impl Reads {
     /// What the page draws, from whether it holds a list, the rows of it
     /// shown, whether the last read failed and whether projects could not
-    /// be read. A first-page read shows loading when there are no rows.
+    /// be read. A refresh keeps the current content, even if it is empty.
     pub fn body(&self, held: bool, shown: usize, problem: bool, failures: bool) -> Body {
         if held && shown > 0 {
             return Body::Rows;
         }
-        if self.loading_first_page() {
+        if self.loading_first_page() && !held && !problem {
             return Body::Loading;
         }
         // A read that failed after an empty one says so, rather than
@@ -173,7 +173,7 @@ mod tests {
         reads.finish(first);
         assert_eq!(reads.body(true, 4, false, false), Body::Rows);
 
-        // Refreshing, or reading for a changed filter, keeps the rows held.
+        // A refresh of the same content keeps the rows held.
         let again = reads.start(false);
         assert_eq!(reads.body(true, 4, false, false), Body::Rows);
         reads.finish(again);
@@ -185,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn a_first_page_read_replaces_empty_and_failed_states_until_it_finishes() {
+    fn a_refresh_keeps_empty_and_failed_states_until_it_finishes() {
         let mut reads = Reads::default();
         let id = reads.start(false);
         reads.finish(id);
@@ -195,9 +195,10 @@ mod tests {
         assert_eq!(reads.body(false, 0, true, false), Body::Problem);
 
         let refreshed = reads.start(false);
-        assert_eq!(reads.body(true, 0, false, false), Body::Loading);
-        assert_eq!(reads.body(true, 0, false, true), Body::Loading);
-        assert_eq!(reads.body(true, 0, true, false), Body::Loading);
+        assert_eq!(reads.body(true, 0, false, false), Body::Empty);
+        assert_eq!(reads.body(true, 0, false, true), Body::Failed);
+        assert_eq!(reads.body(true, 0, true, false), Body::Problem);
+        assert_eq!(reads.body(false, 0, true, false), Body::Problem);
         reads.finish(refreshed);
         assert_eq!(reads.body(true, 0, true, false), Body::Problem);
 
@@ -245,6 +246,7 @@ mod tests {
         assert!(reads.loading_more());
         assert!(reads.finish(second));
         assert!(!reads.loading_more());
+        assert!(!reads.finish(second));
     }
 
     #[test]

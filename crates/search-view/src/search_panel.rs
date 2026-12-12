@@ -25,7 +25,7 @@ use tern_search::project_search::{
     Step, Ticket,
 };
 
-use tern_ui::look::{self, Lucide};
+use tern_ui::look::{self, Lucide, SkeletonShape::*};
 use tern_ui::text;
 
 use crate::text::t;
@@ -131,6 +131,10 @@ impl SearchPanel {
             options: self.options,
         };
         let step = self.search.set_query(query);
+        if self.search.results().is_none() {
+            self.collapsed.clear();
+            self.take_results();
+        }
         self.follow(step, cx);
     }
 
@@ -392,14 +396,22 @@ impl SearchPanel {
                 }),
                 theme.danger,
             )),
-            Status::Searching => Some(line(
-                if self.search.is_indexing() {
-                    t.search_indexing.to_owned()
+            Status::Searching => {
+                let status = if self.search.is_indexing() {
+                    t.search_indexing
                 } else {
-                    t.searching.to_owned()
-                },
-                theme.muted_foreground,
-            )),
+                    t.searching
+                };
+                Some(
+                    div()
+                        .id("search-progress")
+                        .flex_none()
+                        .role(Role::ProgressIndicator)
+                        .aria_label(status)
+                        .child(line(status.to_owned(), theme.muted_foreground))
+                        .into_any_element(),
+                )
+            }
             Status::Done => self.shown.as_deref().map(notes),
         }
     }
@@ -451,11 +463,11 @@ impl Render for SearchPanel {
                     let results = results.clone();
                     self.render_list(&results, cx)
                 }
-                (Some(_), Status::Done) => {
+                (Some(_), Status::Done | Status::Searching) => {
                     look::empty_state(Lucide::TextSearch, t.search_no_results, None, cx)
                         .into_any_element()
                 }
-                (_, Status::Searching) => look::loading_state(t.searching, cx).into_any_element(),
+                (_, _) if self.search.shows_skeleton() => results_skeleton(cx).into_any_element(),
                 (_, Status::Idle) => look::empty_state(
                     Lucide::TextSearch,
                     t.search_files,
@@ -474,6 +486,38 @@ impl Render for SearchPanel {
             .children(self.render_status(cx))
             .child(div().flex_1().min_h_0().child(body))
     }
+}
+
+fn results_skeleton(cx: &App) -> Div {
+    v_flex()
+        .w_full()
+        .overflow_hidden()
+        .children(
+            [(0.38, [0.80, 0.60]), (0.46, [0.67, 0.77])].map(|(file, lines)| {
+                v_flex()
+                    .child(
+                        h_flex()
+                            .h(px(ROW_HEIGHT))
+                            .px_2()
+                            .gap_1p5()
+                            .child(look::skeleton(Line, cx).size_3())
+                            .child(look::skeleton(Line, cx).size_3p5())
+                            .child(look::skeleton(Line, cx).w(relative(file)).h_2p5())
+                            .child(look::skeleton(Line, cx).w(relative(0.18)).h_2())
+                            .child(div().flex_1())
+                            .child(look::skeleton(Pill, cx).w_5().h_3()),
+                    )
+                    .children(lines.map(|width| {
+                        h_flex()
+                            .h(px(ROW_HEIGHT))
+                            .pl(px(30.))
+                            .pr_2()
+                            .gap_2()
+                            .child(look::skeleton(Line, cx).w_3().h_2())
+                            .child(look::skeleton(Line, cx).w(relative(width)).h_2p5())
+                    }))
+            }),
+        )
 }
 
 /// A file's row: its name, its folder and how many of its lines matched.
