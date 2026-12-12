@@ -11,6 +11,7 @@ use gpui_kit::component::menu::ContextMenuExt as _;
 use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::{ResetOutcome, UsageLimits, UsageWindow};
 use tern_providers::usage_limits::{self, LimitsState};
+use tern_usage::limits::ResetStatus;
 
 use super::*;
 use tern_providers_view::usage::{provider_icon, window_row};
@@ -494,13 +495,28 @@ impl Workspace {
                     Some(warning) => format!("{outcome} {warning}"),
                     None => outcome.to_owned(),
                 };
+                self.answer_page_reset(&notice);
                 self.notice = Some(notice.into());
                 // The windows it emptied show once read again.
                 self.refresh_limits(cx);
             }
-            Err(error) => self.error = Some(error.into()),
+            Err(error) => {
+                self.answer_page_reset(&error);
+                self.error = Some(error.into());
+            }
         }
         cx.notify();
+    }
+
+    /// Shows on the Usage page what the reset it asked for did.
+    fn answer_page_reset(&mut self, outcome: &str) {
+        if let Some(status) = self
+            .usage_reset
+            .as_mut()
+            .filter(|status| status.outcome.is_none())
+        {
+            status.outcome = Some(outcome.to_owned());
+        }
     }
 }
 
@@ -609,6 +625,7 @@ fn limits_menu(
                     instance.clone(),
                     credit_id.clone(),
                     body.clone(),
+                    false,
                     window,
                     cx,
                 );
@@ -694,12 +711,15 @@ fn reset_choices(
     }
 }
 
-/// Asks before redeeming a reset credit, which cannot be undone.
-fn use_reset_dialog(
+/// Asks before redeeming a reset credit, which cannot be undone. One
+/// redeemed from the Usage page shows there while it is out and once it is
+/// answered.
+pub(super) fn use_reset_dialog(
     workspace: WeakEntity<Workspace>,
     instance: String,
     credit_id: Option<String>,
     body: String,
+    from_page: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -715,9 +735,16 @@ fn use_reset_dialog(
             .ok_variant(ButtonVariant::Danger)
             .show_cancel(true)
             .on_ok(move |_, _, cx| {
-                let _ = workspace.update(cx, |this, _| {
+                let _ = workspace.update(cx, |this, cx| {
                     if let Some(backend) = this.backend() {
                         backend.consume_reset_credit(instance.clone(), credit_id.clone());
+                        if from_page {
+                            this.usage_reset = Some(ResetStatus {
+                                instance: instance.clone(),
+                                outcome: None,
+                            });
+                            cx.notify();
+                        }
                     }
                 });
                 true
@@ -863,14 +890,17 @@ pub(super) fn watch_google_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
 /// made-up limits, so the bar can be seen without reading a real account.
 /// Each takes the place of the server's provider of its driver, if there is
 /// one, so no provider shows twice. Their instance ids name nothing on the
-/// server, so a refresh or a reset of them changes nothing there. With
+/// server, so a refresh or a reset of them changes nothing there. Set to
+/// `several`, Claude and Codex each have a second account, with emails and
+/// plans, for the Usage page's pools, and Antigravity reads none. With
 /// `TERN_DEBUG_USAGE_RESET_IN` set to a number of seconds, Codex's session
 /// resets that long after tern started, to see the bar refresh at a reset.
 #[cfg(debug_assertions)]
 pub(super) fn add_debug_limits(providers: &mut Vec<ServerProvider>) {
-    if std::env::var_os("TERN_DEBUG_USAGE_LIMITS").is_none() {
+    let Some(mode) = std::env::var_os("TERN_DEBUG_USAGE_LIMITS") else {
         return;
-    }
+    };
+    let several = mode == "several";
     let now = Timestamp::now();
     let at = |minutes: i64| {
         now.checked_add(jiff::SignedDuration::from_mins(minutes))
@@ -927,6 +957,52 @@ pub(super) fn add_debug_limits(providers: &mut Vec<ServerProvider>) {
     });
     let mut grok = base("debug-grok", "Grok", "grok");
     grok["auth"] = serde_json::json!({ "status": "unauthenticated" });
+    let mut more = Vec::new();
+    if several {
+        claude["auth"] = serde_json::json!({ "status": "authenticated",
+            "label": "Claude Max Subscription", "email": "opal@example.com" });
+        codex["auth"] = serde_json::json!({ "status": "authenticated",
+            "label": "ChatGPT Pro 200 Subscription", "email": "river@example.com" });
+        codex["usageLimits"]["externalUsage"] = serde_json::json!({
+            "label": "ChatGPT", "url": "https://chatgpt.com/#settings/Usage" });
+        let mut side = base("debug-claude-side", "Claude (side)", "claudeAgent");
+        side["auth"] = serde_json::json!({ "status": "authenticated",
+            "label": "Claude Pro Subscription", "email": "side@example.org" });
+        side["usageLimits"] = serde_json::json!({
+            "checkedAt": checked,
+            "windows": [
+                { "id": "seven_day", "kind": "weekly", "label": "Weekly", "usedPercent": 100,
+                  "resetsAt": at(26 * 60), "windowDurationMins": 10080 },
+                { "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 10,
+                  "resetsAt": at(40), "windowDurationMins": 300 },
+            ],
+        });
+        let mut team = base("debug-codex-team", "Codex (team)", "codex");
+        team["auth"] = serde_json::json!({ "status": "authenticated",
+            "label": "ChatGPT Plus Subscription", "email": "team@example.org" });
+        team["usageLimits"] = serde_json::json!({
+            "checkedAt": checked,
+            "windows": [
+                { "id": "primary", "kind": "session", "label": "Session", "usedPercent": 22,
+                  "resetsAt": at(180), "windowDurationMins": 300 },
+                { "id": "secondary", "kind": "weekly", "label": "Weekly", "usedPercent": 35,
+                  "resetsAt": at(2 * 24 * 60), "windowDurationMins": 10080 },
+            ],
+            "resetCredits": { "availableCount": 2, "nextExpiresAt": at(6 * 24 * 60),
+                "options": [
+                    { "creditId": "session", "label": "Session", "availableCount": 1,
+                      "description": "Empties the session window." },
+                    { "creditId": "weekly", "label": "Weekly", "availableCount": 1,
+                      "description": "Empties the weekly window.", "expiresAt": at(6 * 24 * 60) },
+                ] },
+            "externalUsage": { "label": "ChatGPT", "url": "https://chatgpt.com/#settings/Usage" },
+        });
+        antigravity["usageLimits"] = serde_json::json!({
+            "checkedAt": checked, "windows": [],
+            "unavailable": { "reason": "unsupported" },
+        });
+        more = vec![side, team];
+    }
     providers.retain(|provider| !provider.instance_id.starts_with("debug-"));
     for made_up in [claude, codex, antigravity, cursor, grok]
         .into_iter()
@@ -940,4 +1016,8 @@ pub(super) fn add_debug_limits(providers: &mut Vec<ServerProvider>) {
             None => providers.push(made_up),
         }
     }
+    providers.extend(
+        more.into_iter()
+            .filter_map(|provider| serde_json::from_value::<ServerProvider>(provider).ok()),
+    );
 }
