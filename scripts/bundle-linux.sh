@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Build on Ubuntu 24.04 x86_64. Write a .deb and the input for Arch makepkg
+# from the same binaries and packed Claude adapter.
+# usage: scripts/bundle-linux.sh <new output directory>
+set -euo pipefail
+umask 022
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+out="${1:?usage: scripts/bundle-linux.sh <new output directory>}"
+source /etc/os-release
+if [[ "${ID:-}:${VERSION_ID:-}" != ubuntu:24.04 || "$(dpkg --print-architecture)" != amd64 ]]; then
+	echo 'Build the Linux packages on Ubuntu 24.04 amd64.' >&2
+	exit 1
+fi
+mkdir "$out"
+out="$(cd "$out" && pwd)"
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+chmod 755 "$stage"
+
+source "$root/scripts/cargo-path.sh"
+cd "$root"
+cargo="${CARGO:-cargo}"
+version="$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml)"
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+	echo 'Could not read the Linux package version from Cargo.toml.' >&2
+	exit 1
+fi
+target="$("$cargo" metadata --format-version 1 --no-deps --locked |
+	python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+"$cargo" build --release --locked -p tern -p tern-server
+
+app_id=io.github.terndotdev.tern
+lib="$stage/usr/lib/tern-desktop"
+install -Dm755 "$target/release/tern" "$lib/tern"
+install -Dm755 "$target/release/tern-server" "$lib/tern-server"
+./scripts/bundle-bridge.sh "$lib/bridge"
+install -d "$stage/usr/bin"
+ln -s ../lib/tern-desktop/tern "$stage/usr/bin/tern-desktop"
+install -Dm644 "packaging/linux/$app_id.desktop" "$stage/usr/share/applications/$app_id.desktop"
+install -Dm644 assets/icons/tern-light.svg "$stage/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
+install -Dm644 LICENSE "$stage/usr/share/licenses/tern-desktop/LICENSE"
+
+mkdir "$out/arch" "$out/deb"
+tar -C "$stage" -cf "$out/arch/payload.tar" usr
+read -r checksum _ < <(sha256sum "$out/arch/payload.tar")
+sed -e "s/^pkgver=0$/pkgver=$version/" -e "s/PAYLOAD_SHA256/$checksum/" \
+	packaging/linux/PKGBUILD > "$out/arch/PKGBUILD"
+
+install -Dm644 LICENSE "$stage/usr/share/doc/tern-desktop/copyright"
+install -d "$stage/DEBIAN"
+cat > "$stage/DEBIAN/control" <<EOF
+Package: tern-desktop
+Version: $version
+Architecture: amd64
+Section: devel
+Priority: optional
+Maintainer: tern contributors <noreply@github.com>
+Homepage: https://github.com/terndotdev/tern
+Depends: ca-certificates, git, hicolor-icon-theme, libc6 (>= 2.39), libgcc-s1, libgtk-4-1 (>= 4.10), libvulkan1, libwayland-client0, libwebkitgtk-6.0-4 (>= 2.40), libxcb1, libxkbcommon0, libxkbcommon-x11-0, nodejs (>= 18.14.0), zlib1g
+Description: Desktop client for coding agents
+ tern brings coding agents, threads and their workspaces together.
+EOF
+dpkg-deb --root-owner-group -Zzstd --build "$stage" "$out/deb/tern-desktop_${version}_amd64.deb"

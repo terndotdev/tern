@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=tern
+Comment=Desktop client for coding agents
+Exec=tern-desktop
+Icon=io.github.terndotdev.tern
+Terminal=false
+Categories=Development;
+StartupWMClass=io.github.terndotdev.tern
