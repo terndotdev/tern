@@ -28,6 +28,7 @@ use tern_notifications::mode::NotificationMode;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::thread::McpStartupFailure;
+use tern_providers::accounts::order::DisplayOrders;
 use tern_providers::claude_switch::Mode;
 use tern_providers::model_options::RememberedOptions;
 use tern_providers::usage_limits::ProviderChoices;
@@ -42,6 +43,8 @@ pub const STARTED_KEPT: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prefs {
+    /// The order of cards on each server's provider detail pages.
+    pub account_display_orders: Arc<DisplayOrders>,
     /// Where files named in the conversation open.
     pub open_files_with: OpenWith,
     /// Light or dark.
@@ -157,6 +160,7 @@ impl Default for Prefs {
             panel_tools: ToolLayout::default(),
             thread_panel_pinned: false,
             thread_sections: SectionChoices::default(),
+            account_display_orders: Arc::default(),
             usage_providers: ProviderChoices::default(),
             auto_switch_claude: false,
             claude_switch_mode: Mode::default(),
@@ -347,6 +351,9 @@ fn parse(text: &str) -> Prefs {
     };
     let key = |name: &str| value.get(name).and_then(serde_json::Value::as_str);
     Prefs {
+        account_display_orders: Arc::new(
+            serde_json::from_value(value["accountDisplayOrders"].clone()).unwrap_or_default(),
+        ),
         open_files_with: key("openFilesWith")
             .and_then(OpenWith::from_key)
             .unwrap_or_default(),
@@ -547,6 +554,7 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
         })
         .unwrap_or_default();
     let fields = [
+        ("accountDisplayOrders", json!(*prefs.account_display_orders)),
         ("openFilesWith", json!(prefs.open_files_with.key())),
         ("appearance", json!(prefs.appearance.key())),
         ("themes", prefs.themes.to_json()),
@@ -1070,6 +1078,16 @@ pub fn install(prefs: Prefs, cx: &mut App) {
         save_device_frame: set_device_frame,
         save_xcode_path: set_xcode_path,
     });
+    cx.set_global(tern_providers_view::prefs::AccountOrderPrefs {
+        orders: prefs.account_display_orders.clone(),
+        save: |orders, cx| {
+            let mut prefs = get(cx);
+            prefs.account_display_orders = Arc::new(orders);
+            save(&prefs)?;
+            install(prefs, cx);
+            Ok(())
+        },
+    });
     cx.set_global(tern_providers_view::prefs::Prefs {
         auto_switch_claude: prefs.auto_switch_claude,
         claude_switch_mode: prefs.claude_switch_mode,
@@ -1316,6 +1334,31 @@ mod tests {
         assert_eq!(prefs.usage_providers.hidden(), ["claudeAgent"]);
         assert!(prefs.usage_providers.order().is_empty());
         assert_eq!(parse(&merged(None, &prefs)), prefs);
+    }
+
+    #[test]
+    fn account_display_orders_survive_a_settings_round_trip() {
+        use tern_providers::provider_settings::Service;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, r#"{"unknown":true}"#).unwrap();
+        let saved = json!({"work":{"driver":"codex","displayName":"Work"}});
+        let instances =
+            tern_providers::accounts::instances(Service::Codex, &[], saved.as_object().unwrap());
+        let mut prefs = Prefs::default();
+        assert!(Arc::make_mut(&mut prefs.account_display_orders).move_by(
+            "ws://one.invalid",
+            Service::Codex,
+            instances,
+            "codex",
+            1,
+        ));
+        save_at(&path, &prefs).unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        assert_eq!(parse(&text), prefs);
+        assert!(text.contains("unknown"));
+        assert!(!text.contains("displayName"));
+        assert_eq!(parse(r#"{"accountDisplayOrders":false}"#), Prefs::default());
     }
 
     #[test]

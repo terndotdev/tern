@@ -31,6 +31,8 @@ pub struct SetupState {
 /// The active server's providers, as the AI services settings show them.
 #[derive(Debug, Clone, Default)]
 pub struct ProvidersState {
+    /// The server key, independent of its editable display name.
+    pub origin: String,
     /// Whether the server is connected, so a change can reach it.
     pub connected: bool,
     /// Whether the server runs on this Mac, so tern can run a provider's own

@@ -18,14 +18,11 @@ impl Workspace {
         // accounts offer too.
         self.show_accounts(cx);
         let connected = self.status() == Some(&ConnectionStatus::Connected);
-        let local = self
-            .servers
-            .active_key()
-            .is_some_and(|key| local_server::is_loopback(key.origin()));
-        let Some(server) = self.servers.active() else {
+        let (Some(key), Some(server)) = (self.servers.active_key(), self.servers.active()) else {
             cx.set_global(ProvidersShown(None));
             return;
         };
+        let local = local_server::is_loopback(key.origin());
         let config = server.config.as_ref();
         let saved = config
             .map(|config| config.settings.provider_instances.clone())
@@ -38,10 +35,9 @@ impl Workspace {
         if server.setup_watched != watched {
             server.backend.watch_provider_setup(watched.clone());
         }
-        let server_name = (!local)
-            .then(|| self.server_name(self.servers.active_key()?))
-            .flatten();
+        let server_name = (!local).then(|| self.server_name(key)).flatten();
         let state = ProvidersState {
+            origin: key.origin().to_owned(),
             connected,
             local,
             server_name,
