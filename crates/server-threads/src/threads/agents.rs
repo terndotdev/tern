@@ -17,6 +17,7 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 use tern_server_provider::failure::terminal_failure;
 
+use super::delegation::completion::{Child, Record, ran_after};
 use super::{Answer, Threads, control, read_receipt, thread};
 use crate::turns::{BackgroundWaitError, intake::Limit};
 use tern_server_wire::schema::js_trim;
@@ -177,8 +178,42 @@ fn continuation_pending(transaction: &Transaction<'_>, run_id: &str) -> rusqlite
 
 /// Where a wait stands (`waitForThread`'s `outcome`).
 struct Outcome {
-    run: Map<String, Value>,
+    run: Record,
     settled: bool,
+    result_run: Option<Record>,
+}
+
+/// A completion wake can answer after the selected run. Use the same progress as the
+/// parent observing this thread, including work delegated by its children.
+fn delegated_work_result(
+    transaction: &Transaction<'_>,
+    thread: thread::Thread,
+    runs: Vec<Record>,
+) -> rusqlite::Result<Option<Record>> {
+    let child = Child::with_runs(transaction, thread, runs)?;
+    let progress = child.progress(false);
+    let Some(result) = progress.result_run else {
+        // Rolling back every run leaves no answer and nothing that can produce one.
+        if child
+            .runs
+            .iter()
+            .all(|run| is_terminal(text(run, "status").unwrap_or_default()))
+        {
+            return Ok(latest_run(&child.runs).cloned());
+        }
+        return Ok(None);
+    };
+    if !progress.result_available {
+        return Ok(None);
+    }
+    for run in &child.runs {
+        if (run.get("id") == result.get("id") || ran_after(run, &result))
+            && continuation_pending(transaction, text(run, "id").unwrap_or_default())?
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(result))
 }
 
 /// What a wait reads each time something changes: `Err` with the error it answers.
@@ -188,9 +223,10 @@ fn wait_outcome(
     thread_id: &str,
     run_id: &str,
     until_output: bool,
+    until_delegated: bool,
 ) -> rusqlite::Result<Result<Outcome, Value>> {
-    let runs = match project_thread(transaction, project_id, thread_id)? {
-        Ok((_, runs)) => runs,
+    let (thread, runs) = match project_thread(transaction, project_id, thread_id)? {
+        Ok(records) => records,
         Err(error) => return Ok(Err(error)),
     };
     let Some(current) = runs.iter().find(|run| text(run, "id") == Some(run_id)) else {
@@ -210,9 +246,16 @@ fn wait_outcome(
         let failure = control::root_failure(transaction, run)?.map_or(Value::Null, Value::Object);
         result.insert("failure".into(), terminal_failure(&failure).into_owned());
     }
+    let ended = is_terminal(status) && !pending && !owes_output;
+    let result_run = if ended && until_delegated {
+        delegated_work_result(transaction, thread, runs)?
+    } else {
+        None
+    };
     Ok(Ok(Outcome {
         run: result,
-        settled: is_terminal(status) && !pending && !owes_output,
+        settled: ended && (!until_delegated || result_run.is_some()),
+        result_run,
     }))
 }
 
@@ -477,8 +520,8 @@ impl Threads {
 
     /// `ThreadManagementService.waitForThread`: waits until the run (the thread's latest when
     /// none is named), followed through restart continuations, ends, or `timeoutMs` passes.
-    /// Answers `{ threadId, run, timedOut }`. Waiting until delegated work settles needs the
-    /// delegation tools, which are not ported.
+    /// With `untilDelegatedWorkSettled`, also wait for the thread's work and report the
+    /// run that answered as `resultRun`, keeping the selected run in `run`.
     pub fn wait<'a>(self: &'a Arc<Self>, input: &'a Value) -> BoxFuture<'a, Answer> {
         Box::pin(self.wait_inner(input))
     }
@@ -492,12 +535,7 @@ impl Threads {
         else {
             return Answer::Defect("The thread wait payload does not match its schema.".to_owned());
         };
-        if object.get("untilDelegatedWorkSettled") == Some(&json!(true)) {
-            return Answer::Exit(Err(json!({
-                "_tag": "OrchestratorDispatchError",
-                "message": "tern-server does not wait for delegated work yet (waiting for delegated work is not ported).",
-            })));
-        }
+        let until_delegated = object.get("untilDelegatedWorkSettled") == Some(&json!(true));
         let until_output = object.get("untilOutput") == Some(&json!(true));
         let timeout = object
             .get("timeoutMs")
@@ -548,7 +586,14 @@ impl Threads {
             async move {
                 tokio::task::spawn_blocking(move || {
                     db.read(|transaction| {
-                        wait_outcome(transaction, &project, &thread, &run, until_output)
+                        wait_outcome(
+                            transaction,
+                            &project,
+                            &thread,
+                            &run,
+                            until_output,
+                            until_delegated,
+                        )
                     })
                 })
                 .await
@@ -557,11 +602,15 @@ impl Threads {
             }
         };
         let answer = |outcome: Outcome| {
-            Answer::Exit(Ok(json!({
+            let mut response = json!({
                 "threadId": thread_id,
                 "run": outcome.run,
                 "timedOut": !outcome.settled,
-            })))
+            });
+            if let Some(run) = outcome.result_run {
+                response["resultRun"] = Value::Object(run);
+            }
+            Answer::Exit(Ok(response))
         };
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
@@ -572,6 +621,10 @@ impl Threads {
                 Err(error) => {
                     return Answer::Exit(Err(load_error(&project_id, &thread_id, error)));
                 }
+            }
+            // An unrelated writer can keep changed() ready even past the deadline.
+            if tokio::time::Instant::now() >= deadline {
+                break;
             }
             match tokio::time::timeout_at(deadline, changes.changed()).await {
                 Ok(Ok(())) => {}
@@ -855,6 +908,58 @@ mod tests {
             Some("c")
         );
         assert_eq!(text(latest_run(&runs).unwrap(), "id"), Some("c"));
+    }
+
+    #[test]
+    fn terminal_waits_keep_failures_cancellations_and_rollbacks() {
+        use crate::turns::intake::tests::{COORDINATOR, coordinator, steers};
+
+        for status in ["failed", "cancelled", "rolled_back"] {
+            let fixture = coordinator(steers(), status, status);
+            fixture
+                .db
+                .read(|tx| {
+                    let outcome = wait_outcome(tx, "p", COORDINATOR, "r1", false, true)?.unwrap();
+                    assert!(outcome.settled);
+                    assert_eq!(outcome.run["status"], status);
+                    assert_eq!(outcome.result_run.unwrap()["status"], status);
+                    if status == "failed" {
+                        assert!(outcome.run["failure"].is_object());
+                    }
+                    let wrong = wait_outcome(tx, "other", COORDINATOR, "r1", false, true)?
+                        .err()
+                        .unwrap();
+                    assert_eq!(wrong["_tag"], "ThreadManagementThreadNotFoundError");
+                    Ok::<_, rusqlite::Error>(())
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_later_result_waits_for_its_restart_even_when_the_selected_run_ended() {
+        use crate::threads::{decide::Effect, effects};
+        use crate::turns::intake::tests::{COORDINATOR, coordinator, steers};
+
+        let fixture = coordinator(steers(), "completed", "completed");
+        fixture.db.write(|tx| {
+            let (thread, mut runs) = project_thread(tx, "p", COORDINATOR)?.unwrap();
+            let mut later = run("wake", 2, None);
+            later.insert("startedAt".into(), json!("2026-12-10T16:01:00.000Z"));
+            runs.push(later);
+            let id = "effect:restart-continuation:wake";
+            effects::enqueue(tx, "restart", COORDINATOR, &[Effect {
+                id: id.into(),
+                request: json!({"type": "restart-continuation"}),
+            }])?;
+            assert!(delegated_work_result(tx, thread.clone(), runs.clone())?.is_none());
+            tx.execute(
+                "UPDATE orchestration_v2_effect_outbox SET status = 'succeeded' WHERE effect_id = ?1",
+                [id],
+            )?;
+            assert_eq!(delegated_work_result(tx, thread, runs)?.unwrap()["id"], "wake");
+            Ok::<_, rusqlite::Error>(())
+        }).unwrap();
     }
 
     #[test]
