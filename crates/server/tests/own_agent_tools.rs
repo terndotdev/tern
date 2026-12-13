@@ -6,6 +6,8 @@ mod background_wait;
 #[path = "own_agent_tools/batch_creation.rs"]
 mod batch_creation;
 mod common;
+#[path = "own_agent_tools/delegated_progress.rs"]
+mod delegated_progress;
 #[path = "own_agent_tools/delegated_wait.rs"]
 mod delegated_wait;
 #[path = "own_agent_tools/interrupt.rs"]

@@ -5,7 +5,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 const WAIT: &str = "t3_thread_wait";
 
-async fn turn(turns: &mut UnboundedReceiver<Turn>, thread: &str) -> Turn {
+pub(super) async fn turn(turns: &mut UnboundedReceiver<Turn>, thread: &str) -> Turn {
     let turn = tokio::time::timeout(Duration::from_secs(10), turns.recv())
         .await
         .expect("expected a turn")
@@ -14,7 +14,7 @@ async fn turn(turns: &mut UnboundedReceiver<Turn>, thread: &str) -> Turn {
     turn
 }
 
-async fn delegate(own: &Own, parent: &Value, command: &str) -> String {
+pub(super) async fn delegate(own: &Own, parent: &Value, command: &str) -> String {
     own.threads
         .delegate(&json!({
             "commandId": command, "parentThreadId": parent["threadId"],
