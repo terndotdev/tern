@@ -7,19 +7,18 @@ use crate::prefs::panels::{Dock, Surface};
 
 use super::*;
 
-/// The width of the border between the sidebar and the main area.
-const DIVIDER: f32 = 1.;
-
-/// The padding gpui-component's title bar gives its content in full screen
-/// (0.75rem), on top of the padding tern sets.
-const FULL_SCREEN_PADDING: f32 = 12.;
-
 /// Where the bar's content starts in full screen, from the window's left
 /// edge: the sidebar toggle then lines up with the sidebar's search icon.
 const FULL_SCREEN_START: f32 = 11.;
 
-/// Room for the traffic lights, where the bar's content starts otherwise.
-const TRAFFIC_LIGHTS: f32 = 80.;
+/// The room gpui-kit's title bar keeps before its leading region's content
+/// in full screen on macOS (0.75rem), where the traffic lights hide. Other
+/// times the bar keeps the room the window's edge needs itself: the traffic
+/// lights, or the window controls on Linux and Windows.
+const FULL_SCREEN_ROOM: f32 = 12.;
+
+/// How wide the settings page's own column is, below the bar's left part.
+const SETTINGS_COLUMN: f32 = 280.;
 
 impl Workspace {
     /// The window's top bar, in place of the system title bar: the app and
@@ -36,41 +35,31 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = t(cx);
-        // Where the bar's content starts. Full screen hides the traffic
-        // lights, and gpui-component then pads the content itself, so tern
-        // sets no padding and moves the content by what is left over.
-        let (inset, padding, shift) = if window.is_fullscreen() {
-            (
-                FULL_SCREEN_START,
-                0.,
-                FULL_SCREEN_START - FULL_SCREEN_PADDING,
-            )
+        // The bar's left part is as wide as the column below it, and
+        // gpui-kit keeps the room for the traffic lights or the window
+        // controls inside it. In full screen on macOS its first item moves to
+        // where the sidebar's search icon is, from where gpui-kit starts it.
+        // Only that item moves, so the part's border stays over the column's.
+        let shift = if cfg!(target_os = "macos") && window.is_fullscreen() {
+            px(FULL_SCREEN_START - FULL_SCREEN_ROOM)
         } else {
-            (TRAFFIC_LIGHTS, TRAFFIC_LIGHTS, 0.)
+            px(0.)
         };
-        let (padding, shift) = (px(padding), px(shift));
+        // The column below draws its border inside its width, at the end of
+        // the left part.
+        let left_part = |sidebar_shown: bool, cx: &App| {
+            h_flex().size_full().when(sidebar_shown, |this| {
+                this.border_r_1().border_color(cx.theme().border)
+            })
+        };
         // The settings page has a column of its own below, and no thread.
         if self.settings.is_some() {
             return TitleBar::new()
                 .h(px(TOP_BAR_HEIGHT))
-                .pl(padding)
-                .child(
-                    h_flex()
-                        .size_full()
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .ml(shift)
-                                .w(px(280. - inset - DIVIDER))
-                                .child(div().text_sm().font_semibold().child("tern")),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .h_full()
-                                .border_l_1()
-                                .border_color(cx.theme().border),
-                        ),
+                .leading(
+                    px(SETTINGS_COLUMN),
+                    left_part(true, cx)
+                        .child(div().ml(shift).text_sm().font_semibold().child("tern")),
                 )
                 .into_any_element();
         }
@@ -109,11 +98,11 @@ impl Workspace {
             (None, None) => (self.opened_subagent_title.clone(), None, None),
         };
         let panel_toggles = self.render_panel_toggles(cx);
+        // Over the right panel, the bar's part as wide as the panel holds its
+        // tabs, with the window controls that gpui-kit keeps at that end.
         let (middle_toggles, panel_part) = if let Some(width) = side_panel_width {
             let part = h_flex()
-                .flex_none()
-                .w(width)
-                .h_full()
+                .size_full()
                 .pl_2()
                 .pr_2()
                 .gap_1()
@@ -122,21 +111,16 @@ impl Workspace {
                 .child(self.render_panel_tabs(cx))
                 .child(self.render_dock_buttons(Surface::Tools, cx))
                 .child(panel_toggles);
-            (None, Some(part))
+            (None, Some((width, part)))
         } else {
             (Some(panel_toggles), None)
         };
         let crumbs = context.is_some() && title.is_some();
         let theme = cx.theme();
-        // The left part lines up with the sidebar below it, past the traffic
-        // lights the title bar leaves room for. The sidebar draws its border
-        // inside its width, so the divider here starts one border earlier.
-        let left = h_flex()
-            .flex_none()
-            .ml(shift)
-            .when(!self.sidebar_hidden, |this| {
-                this.w(px(self.sidebar_width(window, cx) - inset - DIVIDER))
-            })
+        // The left part lines up with the sidebar below it, or fits its
+        // buttons while the sidebar is hidden.
+        let sidebar_width = (!self.sidebar_hidden).then(|| px(self.sidebar_width(window, cx)));
+        let left = left_part(!self.sidebar_hidden, cx)
             .gap_1()
             .pr_2()
             .child(
@@ -149,6 +133,7 @@ impl Workspace {
                     },
                     sidebar_text(cx).toggle_sidebar,
                 )
+                .ml(shift)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.sidebar_hidden = !this.sidebar_hidden;
                     cx.notify();
@@ -161,76 +146,68 @@ impl Workspace {
         // buttons for what acts on it and for the panels.
         TitleBar::new()
             .h(px(TOP_BAR_HEIGHT))
-            .pl(padding)
+            .leading(sidebar_width, left)
             .child(
-                h_flex()
-                    .size_full()
-                    .child(left)
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .pl_3()
-                            .pr_2()
-                            .gap_2()
-                            .justify_between()
-                            .when(!self.sidebar_hidden, |this| {
-                                this.border_l_1().border_color(theme.border)
-                            })
-                            .child(
-                                h_flex()
-                                    .min_w_0()
-                                    .gap_3()
-                                    .text_sm()
-                                    .font_medium()
-                                    .children(context.map(|project| {
-                                        h_flex()
-                                            .flex_shrink(1.)
-                                            .min_w_0()
-                                            .gap_1p5()
-                                            .text_color(theme.muted_foreground)
-                                            .child(
-                                                tern_sidebar_view::card::project_badge(
-                                                    &project, cx,
-                                                )
+                h_flex().size_full().child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .pl_3()
+                        .pr_2()
+                        .gap_2()
+                        .justify_between()
+                        .child(
+                            h_flex()
+                                .min_w_0()
+                                .gap_3()
+                                .text_sm()
+                                .font_medium()
+                                .children(context.map(|project| {
+                                    h_flex()
+                                        .flex_shrink(1.)
+                                        .min_w_0()
+                                        .gap_1p5()
+                                        .text_color(theme.muted_foreground)
+                                        .child(
+                                            tern_sidebar_view::card::project_badge(&project, cx)
                                                 .size(px(14.)),
-                                            )
-                                            .child(div().min_w_0().truncate().child(project))
-                                    }))
-                                    .when(crumbs, |this| {
-                                        this.child(
-                                            div()
-                                                .flex_none()
-                                                .font_weight(FontWeight::NORMAL)
-                                                .text_color(theme.muted_foreground)
-                                                .child("/"),
                                         )
-                                    })
-                                    .child(
+                                        .child(div().min_w_0().truncate().child(project))
+                                }))
+                                .when(crumbs, |this| {
+                                    this.child(
                                         div()
-                                            .min_w_0()
-                                            .max_w(px(TITLE_WIDTH))
-                                            .truncate()
-                                            .children(title),
+                                            .flex_none()
+                                            .font_weight(FontWeight::NORMAL)
+                                            .text_color(theme.muted_foreground)
+                                            .child("/"),
                                     )
-                                    .children(
-                                        self.draft
-                                            .is_none()
-                                            .then(|| self.render_pull_request_mark(cx))
-                                            .flatten(),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .flex_none()
-                                    .gap_1()
-                                    .children(settings)
-                                    .children(middle_toggles),
-                            ),
-                    )
-                    .children(panel_part),
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .max_w(px(TITLE_WIDTH))
+                                        .truncate()
+                                        .children(title),
+                                )
+                                .children(
+                                    self.draft
+                                        .is_none()
+                                        .then(|| self.render_pull_request_mark(cx))
+                                        .flatten(),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .gap_1()
+                                .children(settings)
+                                .children(middle_toggles),
+                        ),
+                ),
             )
+            .when_some(panel_part, |this, (width, part)| this.trailing(width, part))
             .into_any_element()
     }
 
