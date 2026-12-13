@@ -51,9 +51,11 @@ impl ThreadView {
         let mut rows: Vec<Row> = Vec::new();
         let shown_thread = self.shown_thread().cloned();
         let working = self.working();
-        let mut entries =
+        let mut entries = tern_conversation::timeline::without_muted(
             self.thread
-                .timeline_with(&self.fetched, self.folder.as_deref(), self.locale);
+                .timeline_with(&self.fetched, self.folder.as_deref(), self.locale),
+            &self.muted_notices,
+        );
         // Find searches what the server holds, not what was just sent.
         let searched = self.find.is_some().then_some(entries.len());
         // What was just sent shows after the conversation until the
@@ -66,7 +68,10 @@ impl ThreadView {
         #[cfg(debug_assertions)]
         let entries = entries
             .into_iter()
-            .chain(debug_mcp::entries(self.locale))
+            .chain(tern_conversation::timeline::without_muted(
+                debug_mcp::entries(self.locale),
+                &self.muted_notices,
+            ))
             .collect::<Vec<_>>();
         let runs = self
             .thread
@@ -870,6 +875,9 @@ pub(super) fn step(
             notice_at: notice.at.map(str::to_owned),
             state: notices.state(notice.thread, notice.server, notice.at),
         }),
+        mute: work
+            .startup
+            .map(|notice| (notice.server.clone().into(), notice.failure)),
         retry: retry
             .filter(|(notice, _)| notice == work.id)
             .map(|(_, retry)| retry.clone()),
@@ -1763,6 +1771,9 @@ pub(super) fn render_step(
         .when_some(switch_account_action(step, cx), |this, action| {
             this.child(action)
         })
+        .when_some(step.mute.as_ref(), |this, (server, failure)| {
+            this.child(mute_action(row, server, *failure, cx))
+        })
         .when_some(
             step.retry
                 .as_ref()
@@ -2331,6 +2342,26 @@ fn sign_in_action(
     )
 }
 
+/// On a notice that an MCP server failed to start: hides that server's
+/// notices of this kind in every thread, which Settings shows again.
+fn mute_action(
+    row: usize,
+    server: &SharedString,
+    failure: McpStartupFailure,
+    cx: &App,
+) -> AnyElement {
+    let t = t(cx);
+    let server = server.clone();
+    look::row_button(("mcp-notice-mute", row), Lucide::BellOff, t.mcp_notice_mute)
+        .flex_none()
+        .tooltip((t.mcp_notice_mute_title)(&server))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            prefs::set_mcp_notice_muted(&server, failure, true, cx);
+        })
+        .into_any_element()
+}
+
 /// On the latest notice that a server restart cancelled a turn, while the
 /// turn can be continued: Retry, which continues it as the server's own
 /// continuation does, spinning until the run starts or the server refuses.
@@ -2424,6 +2455,15 @@ pub(super) mod debug_mcp {
                     "type": "system_notice",
                     "message": "The notion MCP server needs you to sign in.",
                     "mcpSignIn": { "server": "notion" },
+                    "mcpStartup": { "server": "notion", "failure": "signIn" },
+                }),
+            ),
+            item(
+                5,
+                json!({
+                    "type": "system_notice",
+                    "message": "The node_repl MCP server comes with the ChatGPT desktop app, and its program isn't installed here. Install the ChatGPT app, or turn off the server or the plugin that adds it in the Codex config.",
+                    "mcpStartup": { "server": "node_repl", "failure": "missingDesktopApp" },
                 }),
             ),
             item(

@@ -18,7 +18,7 @@ use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::{self, Drafts};
 use tern_composer::relocate;
 use tern_composer_view::text as composer_text;
-use tern_conversation::mcp::{NoticeState, Notices, sign_in_requests};
+use tern_conversation::mcp::{MutedNotices, NoticeState, Notices, sign_in_requests};
 use tern_conversation::questions::{self, Draft};
 use tern_conversation::timeline::{Detail, Tone, Work, WorkStatus};
 use tern_conversation::user_message::{self, Attribution, Fold, SteerMark};
@@ -32,6 +32,7 @@ use tern_l10n::Locale;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId, TurnItemId};
 use tern_protocol::mcp::McpSignInStartInput;
+use tern_protocol::thread::McpStartupFailure;
 use tern_protocol::thread::{
     ApprovalDecision, CommandOutputFrame, PromptSuggestion, RuntimeRequestKind, ThreadHistoryPage,
     ThreadStreamItem, TurnItem, UserInputQuestion,
@@ -209,6 +210,9 @@ struct Step {
     server: Option<SharedString>,
     /// For a notice that an MCP server needs the user to sign in.
     sign_in: Option<StepSignIn>,
+    /// For a notice that an MCP server failed to start, the server and kind
+    /// the user can hide its notices by.
+    mute: Option<(SharedString, McpStartupFailure)>,
     /// For the error of a run a usage limit stopped, the run, whose notice
     /// offers to switch Claude accounts while it stays stopped.
     usage_limit: Option<RunId>,
@@ -453,7 +457,10 @@ pub struct ThreadView {
     locale: Locale,
     /// The chat width and text size the rows were measured at.
     column: (ChatWidth, TextSize),
-    /// Remeasures the rows when the column changes.
+    /// The MCP startup notices the user hid, which the rows leave out.
+    muted_notices: MutedNotices,
+    /// Remeasures the rows when the column changes, and rebuilds them when
+    /// the hidden notices do.
     _prefs: Subscription,
     /// Draws the composer's mode and model controls, which the workspace
     /// keeps.
@@ -663,7 +670,13 @@ impl ThreadView {
         });
         let column_of = |prefs: Prefs| (prefs.chat_width, prefs.text_size);
         let prefs_changes = cx.observe_global::<Prefs>(move |this: &mut Self, cx| {
-            let column = column_of(prefs::get(cx));
+            let prefs = prefs::get(cx);
+            if prefs.muted_mcp_notices != this.muted_notices {
+                this.muted_notices = prefs.muted_mcp_notices.clone();
+                this.set_rows(cx);
+                cx.notify();
+            }
+            let column = column_of(prefs);
             if column != this.column {
                 this.column = column;
                 // The rows wrap anew at another width or text size.
@@ -737,6 +750,7 @@ impl ThreadView {
             _scrolling: scrolling,
             locale,
             column: column_of(prefs::get(cx)),
+            muted_notices: prefs::get(cx).muted_mcp_notices,
             _prefs: prefs_changes,
             composer_controls: None,
             command_catalog: None,

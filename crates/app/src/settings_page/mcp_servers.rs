@@ -18,6 +18,7 @@ use tern_conversation::mcp::{Asked, NoticeState};
 use tern_core::RpcError;
 use tern_protocol::mcp::{McpServerConfig, McpTransport};
 use tern_protocol::server::{ServerSettings, SettingsPatch, UPDATE_SETTINGS, UpdateSettingsInput};
+use tern_protocol::thread::McpStartupFailure;
 use tern_ui::look::{self, Lucide, Spinner};
 use tokio::sync::oneshot;
 
@@ -32,6 +33,7 @@ pub(super) struct McpServersView {
     error: Option<SharedString>,
     _settings: Subscription,
     _sign_ins: Subscription,
+    _prefs: Subscription,
 }
 
 impl McpServersView {
@@ -41,6 +43,7 @@ impl McpServersView {
             error: None,
             _settings: cx.observe_global::<ServerSettingsShown>(|_, cx| cx.notify()),
             _sign_ins: cx.observe_global::<McpSignIns>(|_, cx| cx.notify()),
+            _prefs: cx.observe_global::<crate::prefs::Prefs>(|_, cx| cx.notify()),
         }
     }
 
@@ -369,6 +372,91 @@ impl Render for McpServersView {
             .child(h_flex().w_full().justify_end().py_2().child(add))
             .children(error)
             .child(body)
+            .children(muted_notices(cx))
+    }
+}
+
+/// The MCP startup notices the user hid in threads, each with a way to show
+/// it again. Nothing while none is hidden.
+fn muted_notices(cx: &App) -> Option<AnyElement> {
+    let muted = crate::prefs::get(cx).muted_mcp_notices;
+    if muted.is_empty() {
+        return None;
+    }
+    let t = text(cx);
+    let theme = cx.theme();
+    let rows = muted.iter().map(|(server, failure)| {
+        let id = format!("{server}-{}", failure.key());
+        let show = server.to_owned();
+        h_flex()
+            .w_full()
+            .gap_3()
+            .py_2p5()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_medium()
+                            .truncate()
+                            .child(server.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(failure_text(failure, t)),
+                    ),
+            )
+            .child(
+                look::row_button(
+                    SharedString::from(format!("mcp-notice-unmute-{id}")),
+                    Lucide::Bell,
+                    t.show_notices,
+                )
+                .flex_none()
+                .on_click(move |_, _, cx| {
+                    crate::prefs::set_mcp_notice_muted(&show, failure, false, cx)
+                }),
+            )
+            .into_any_element()
+    });
+    Some(
+        v_flex()
+            .w_full()
+            .pt_6()
+            .gap_1()
+            .child(div().text_sm().font_medium().child(t.muted_title))
+            .child(
+                div()
+                    .pb_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t.muted_help),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .children(rows),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Why the hidden notices said the server failed to start.
+fn failure_text(failure: McpStartupFailure, t: &text::Text) -> &'static str {
+    match failure {
+        McpStartupFailure::SignIn => t.failure_sign_in,
+        McpStartupFailure::MissingDesktopApp => t.failure_desktop_app,
+        McpStartupFailure::MissingProgram => t.failure_program,
+        McpStartupFailure::Other | McpStartupFailure::Unknown => t.failure_other,
     }
 }
 
