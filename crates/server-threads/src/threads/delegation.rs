@@ -780,7 +780,17 @@ impl Threads {
         })
     }
 
-    /// A task `parent_thread_id` delegated, with what `task_status` reads of its child thread:
+    /// A task and the progress used by completion, from the same snapshot. An unfinished
+    /// child can have a terminal first run while it waits for its own delegates.
+    pub fn delegated_task_status(
+        &self,
+        parent_thread_id: &str,
+        task_id: &str,
+    ) -> Result<Option<Value>, String> {
+        self.task_records(parent_thread_id, task_id, true)
+    }
+
+    /// A task `parent_thread_id` delegated, with its child thread records:
     /// `{ task, childThread, runs, transfers, requests, nodes, providerTurns, messages,
     /// userMessages }`, or
     /// `None` when the thread has no such task.
@@ -788,6 +798,15 @@ impl Threads {
         &self,
         parent_thread_id: &str,
         task_id: &str,
+    ) -> Result<Option<Value>, String> {
+        self.task_records(parent_thread_id, task_id, false)
+    }
+
+    fn task_records(
+        &self,
+        parent_thread_id: &str,
+        task_id: &str,
+        include_progress: bool,
     ) -> Result<Option<Value>, String> {
         self.db
             .read(|transaction| {
@@ -809,14 +828,10 @@ impl Threads {
                         .map(|row| row.map(|text| serde_json::from_str(&text).unwrap_or_default()))
                         .collect()
                 };
-                let child_thread = thread::read(transaction, &child)?
-                    .and_then(Result::ok)
-                    .map_or(Value::Null, |thread| Value::Object(thread.0));
-                Ok(Some(json!({
+                let thread = thread::read(transaction, &child)?.and_then(Result::ok);
+                let mut records = json!({
                     "task": task,
-                    "childThread": child_thread,
-                    "runs": all("SELECT payload_json FROM orchestration_v2_projection_runs \
-                                 WHERE thread_id = ?1 ORDER BY ordinal ASC")?,
+                    "childThread": thread.as_ref().map(|thread| &thread.0),
                     "transfers": all("SELECT payload_json FROM orchestration_v2_projection_context_transfers \
                                       WHERE target_thread_id = ?1 OR source_thread_id = ?1")?,
                     "requests": all("SELECT payload_json FROM orchestration_v2_projection_runtime_requests \
@@ -827,9 +842,34 @@ impl Threads {
                                           WHERE thread_id = ?1 ORDER BY ordinal ASC")?,
                     "messages": all("SELECT payload_json FROM orchestration_v2_projection_messages \
                                      WHERE thread_id = ?1 AND role = 'assistant' ORDER BY created_at ASC")?,
-                    "userMessages": all("SELECT payload_json FROM orchestration_v2_projection_messages \
-                                         WHERE thread_id = ?1 AND role = 'user'")?,
-                })))
+                });
+                if include_progress
+                    && completion::at(&task, "result").is_null()
+                    && completion::at(&task, "cancelledRunId").is_null()
+                    && let Some(thread) = thread
+                {
+                    let runs = completion::runs_of(transaction, &child)?;
+                    let child = completion::Child::with_runs(transaction, thread, runs)?;
+                    let progress = child.progress(true);
+                    records["workState"] = json!(if progress.working {
+                        "working"
+                    } else if progress.result_available {
+                        "result_available"
+                    } else {
+                        "waiting_for_children"
+                    });
+                    if let Some(run) = progress.result_run {
+                        records["resultRunId"] = completion::at(&run, "id").clone();
+                    }
+                    records["runs"] = json!(child.runs);
+                    records["userMessages"] = json!(child.messages);
+                } else {
+                    records["runs"] = json!(all("SELECT payload_json FROM orchestration_v2_projection_runs \
+                                 WHERE thread_id = ?1 ORDER BY ordinal ASC")?);
+                    records["userMessages"] = json!(all("SELECT payload_json FROM orchestration_v2_projection_messages \
+                                         WHERE thread_id = ?1 AND role = 'user'")?);
+                }
+                Ok(Some(records))
             })
             .map_err(|error: rusqlite::Error| error.to_string())
     }

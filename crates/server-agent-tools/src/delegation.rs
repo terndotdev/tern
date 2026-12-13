@@ -7,7 +7,7 @@
 //! holds the call until the task ends, asks a question or needs an approval, or `timeoutMs`
 //! passes; a wait that ends without the result makes the task wake the parent instead.
 //!
-//! Not here yet: progress read from the child's own delegated tasks (`waiting_for_children`),
+//! A finished run can still be waiting for its children. Still to port:
 //! follow-up messages in a task's child thread, and the check that a cancel does not stop a
 //! thread its user raised above this thread's modes.
 use serde_json::{Map, Value, json};
@@ -1125,15 +1125,18 @@ impl AgentTools<'_> {
         wait_timed_out: bool,
         acknowledge: bool,
     ) -> ToolResult {
-        let records = self
-            .threads
-            .delegated_task(parent_id, task_id)
-            .map_err(|error| {
-                failure(
-                    "orchestration_error",
-                    format!("Unable to read thread {parent_id}: {error}"),
-                )
-            })?;
+        // Cancellation inspects the original run before deciding what to stop.
+        let records = if acknowledge {
+            self.threads.delegated_task_status(parent_id, task_id)
+        } else {
+            self.threads.delegated_task(parent_id, task_id)
+        }
+        .map_err(|error| {
+            failure(
+                "orchestration_error",
+                format!("Unable to read thread {parent_id}: {error}"),
+            )
+        })?;
         let Some(records) = records else {
             let open = self
                 .threads
@@ -1348,12 +1351,18 @@ fn task_result(records: &Value, link: impl Fn(&str, &str) -> String) -> Value {
     // The task's record settles once its child's work ends; until then the child's run says
     // how the task stands.
     let settled = !task["result"].is_null();
+    let progress = records["workState"].as_str();
+    let result_run = records
+        .get("resultRunId")
+        .and_then(|id| runs.iter().find(|run| run["id"] == *id))
+        .or(child_run);
     let status = if settled && TERMINAL.contains(&text(task, "status")) {
         run_status(task["status"].as_str())
     } else {
-        run_status(child_run.and_then(|run| run["status"].as_str()))
+        run_status(result_run.and_then(|run| run["status"].as_str()))
     };
-    let terminal = TERMINAL.contains(&status);
+    let terminal =
+        TERMINAL.contains(&status) && progress.is_none_or(|state| state == "result_available");
     let status = if !terminal && !matches!(status, "queued" | "starting") {
         "running"
     } else {
@@ -1372,7 +1381,7 @@ fn task_result(records: &Value, link: impl Fn(&str, &str) -> String) -> Value {
     let summary = if settled {
         task["result"].clone()
     } else if terminal {
-        json!(child_run.and_then(assistant_text))
+        json!(result_run.and_then(assistant_text))
     } else {
         Value::Null
     };
@@ -1507,7 +1516,7 @@ fn task_result(records: &Value, link: impl Fn(&str, &str) -> String) -> Value {
         "childRunId": child_run.map_or(Value::Null, |run| run["id"].clone()),
         "childNodeId": task_id,
         "status": status,
-        "workState": if terminal { "result_available" } else { "working" },
+        "workState": if terminal { "result_available" } else { progress.unwrap_or("working") },
         "hasPendingChildRuns": pending_child_runs,
         "latestTerminalRunId": latest_terminal.map_or(Value::Null, |run| run["id"].clone()),
         "latestTerminalStatus": latest_status.filter(|status| TERMINAL.contains(status)),
@@ -1591,6 +1600,25 @@ mod tests {
         assert!(refused.contains("model_unavailable"), "{refused}");
         // A provider that lists no models takes any slug.
         assert!(require_advertised(&json!({"models": []}), "anything").is_ok());
+    }
+
+    #[test]
+    fn a_finished_wake_supplies_the_result_before_the_task_record_catches_up() {
+        let records = json!({
+            "task": {"id": "task", "threadId": "parent", "childThreadId": "child",
+                     "status": "running", "result": null},
+            "runs": [
+                {"id": "first", "ordinal": 1, "status": "completed", "startedAt": "a"},
+                {"id": "wake", "ordinal": 2, "status": "failed", "startedAt": "b"}
+            ],
+            "messages": [{"runId": "first", "text": "Started work."},
+                         {"runId": "wake", "text": "Checks failed."}],
+            "workState": "result_available", "resultRunId": "wake"
+        });
+        let result = task_result(&records, |_, _| "link".to_owned());
+        assert_eq!(result["childRunId"], "first");
+        assert_eq!(result["status"], "failed");
+        assert_eq!(result["summary"], "Checks failed.");
     }
 
     #[test]
