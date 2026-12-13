@@ -98,6 +98,15 @@ jobs:
     with:
       ref: ${{ needs.validate.outputs.ref }}
 
+  linux-smoke:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/release-linux.yml
+    with:
+      ref: ${{ needs.validate.outputs.ref }}
+      version: ${{ needs.validate.outputs.version }}
+      upload-artifacts: false
+
   # Add each enabled platform producer to needs before enabling its artifact.
   draft:
     needs: [validate, bundle-smoke]
