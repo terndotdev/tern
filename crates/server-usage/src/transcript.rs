@@ -91,9 +91,11 @@ pub struct Listing {
     pub failed: u64,
 }
 
-/// Every `*.jsonl` under `root`, in a stable order (sorted by name in each folder), so the
-/// first copy of a duplicated record is the same one each time. Compressed archives
-/// (`.jsonl.zst`) are not read yet.
+fn archived(path: &Path) -> bool {
+    path.as_os_str().as_encoded_bytes().ends_with(b".jsonl.zst")
+}
+
+/// Plain and archived transcripts in stable order, so the same copy wins each scan.
 pub fn list(root: &Path) -> Listing {
     let mut listing = Listing::default();
     walk(root, &mut listing);
@@ -117,9 +119,8 @@ fn walk(dir: &Path, listing: &mut Listing) {
             walk(&path, listing);
             continue;
         }
-        if !path
-            .extension()
-            .is_some_and(|extension| extension == "jsonl")
+        if !(path.extension().is_some_and(|ext| ext == "jsonl")
+            || kind.is_file() && archived(&path))
         {
             continue;
         }
@@ -188,6 +189,9 @@ fn guard_hash(file: &mut File, offset: u64) -> io::Result<u32> {
 /// Reads `path`'s records, going on from `resume` when the bytes before it are unchanged.
 pub fn read(path: &Path, format: Format, resume: Option<&Position>) -> io::Result<Parsed> {
     let mut file = File::open(path)?;
+    if archived(path) {
+        return read_archive(file, format, MAX_COMPRESSED, MAX_DECOMPRESSED, MAX_LINE);
+    }
     let mut state = State::new(format);
     let mut start = 0;
     let mut resumed = false;
@@ -199,8 +203,59 @@ pub fn read(path: &Path, format: Format, resume: Option<&Position>) -> io::Resul
         resumed = true;
     }
     file.seek(SeekFrom::Start(start))?;
-    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    let mut parsed = read_lines(&mut file, format, state, start, resumed, None)?;
+    if parsed.position.offset > 0 {
+        parsed.position.guard_hash = guard_hash(&mut file, parsed.position.offset)?;
+    }
+    Ok(parsed)
+}
 
+// Per archive, across all frames. Bound the input too: skippable frames may yield no bytes.
+const MAX_COMPRESSED: u64 = 256 * 1024 * 1024;
+const MAX_DECOMPRESSED: u64 = 1024 * 1024 * 1024;
+const MAX_LINE: u64 = 16 * 1024 * 1024;
+
+fn read_archive(
+    file: File,
+    format: Format,
+    max_input: u64,
+    max_bytes: u64,
+    max_line: u64,
+) -> io::Result<Parsed> {
+    let mut input = file.take(max_input + 1);
+    let mut decoder = zstd::stream::read::Decoder::new(&mut input)?;
+    decoder.window_log_max(24)?; // 16 MiB per scan worker.
+    let mut decoded = decoder.take(max_bytes + 1);
+    let mut parsed = read_lines(
+        &mut decoded,
+        format,
+        State::new(format),
+        0,
+        false,
+        Some(max_line),
+    )?;
+    let exhausted = decoded.limit() == 0;
+    drop(decoded);
+    if exhausted || input.limit() == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "transcript archive too large",
+        ));
+    }
+    // A decoded offset cannot resume a compressed stream. Reparse changed archives in full.
+    parsed.position.offset = 0;
+    Ok(parsed)
+}
+
+fn read_lines(
+    input: impl Read,
+    format: Format,
+    mut state: State,
+    start: u64,
+    resumed: bool,
+    max_line: Option<u64>,
+) -> io::Result<Parsed> {
+    let mut reader = BufReader::with_capacity(256 * 1024, input);
     let markers = format.markers();
     let mut records = Vec::new();
     let mut offset = start;
@@ -208,7 +263,21 @@ pub fn read(path: &Path, format: Format, resume: Option<&Position>) -> io::Resul
     let mut tail = None;
     loop {
         line.clear();
-        let read = reader.read_until(b'\n', &mut line)?;
+        let read = if let Some(limit) = max_line {
+            let n = reader
+                .by_ref()
+                .take(limit + 1)
+                .read_until(b'\n', &mut line)?;
+            if n as u64 > limit {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "transcript archive line too long",
+                ));
+            }
+            n
+        } else {
+            reader.read_until(b'\n', &mut line)?
+        };
         if read == 0 {
             break;
         }
@@ -225,12 +294,6 @@ pub fn read(path: &Path, format: Format, resume: Option<&Position>) -> io::Resul
     if let Some(tail) = tail {
         parse(&tail, markers, &mut state, &mut tail_records);
     }
-    let mut file = reader.into_inner();
-    let guard_hash = if offset > 0 {
-        guard_hash(&mut file, offset)?
-    } else {
-        0
-    };
     Ok(Parsed {
         records,
         tail_records,
@@ -241,7 +304,7 @@ pub fn read(path: &Path, format: Format, resume: Option<&Position>) -> io::Resul
         },
         position: Position {
             offset,
-            guard_hash,
+            guard_hash: 0,
             state: committed,
         },
         resumed,
@@ -262,4 +325,54 @@ fn parse(line: &[u8], markers: &[&str], state: &mut State, out: &mut Vec<Record>
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     memchr::memmem::find(haystack, needle).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    #[test]
+    fn archive_limits_apply_to_whole_lines_and_across_frames() {
+        let mut file = tempfile::tempfile().unwrap();
+        for chunk in [b"abc".as_slice(), b"d\nef\n"] {
+            file.write_all(&zstd::encode_all(chunk, 1).unwrap())
+                .unwrap();
+        }
+        let size = file.metadata().unwrap().len();
+        let mut read = |input, bytes, line| {
+            file.rewind().unwrap();
+            read_archive(
+                file.try_clone().unwrap(),
+                Format::Claude,
+                input,
+                bytes,
+                line,
+            )
+        };
+        assert!(read(size, 8, 5).is_ok());
+        assert!(read(size, 7, 5).is_err());
+        assert!(read(size, 8, 4).is_err());
+        assert!(read(size - 1, 8, 5).is_err());
+    }
+
+    #[test]
+    fn rejects_a_frame_requiring_a_larger_window() {
+        let mut encoder = zstd::Encoder::new(tempfile::tempfile().unwrap(), 1).unwrap();
+        encoder.window_log(25).unwrap();
+        encoder.write_all(b"{}\n").unwrap();
+        let mut file = encoder.finish().unwrap();
+        file.rewind().unwrap();
+        assert!(
+            read_archive(
+                file,
+                Format::Claude,
+                MAX_COMPRESSED,
+                MAX_DECOMPRESSED,
+                MAX_LINE
+            )
+            .is_err()
+        );
+    }
 }
