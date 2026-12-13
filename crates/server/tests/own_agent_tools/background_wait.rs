@@ -94,6 +94,11 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
         json!([]),
     );
 
+    let wait = json!({"threadId": "agent", "timeoutMs": 5, "untilDelegatedWorkSettled": true});
+    let held = agent.invoke("t3_thread_wait", wait.clone(), &[]).await;
+    assert_eq!(success(&held)["timedOut"], true);
+    assert!(success(&held).get("resultRun").is_none());
+
     let unmatched = agent
         .invoke(TOOL, json!({"taskIds": ["other-checks"]}), &[])
         .await;
@@ -114,6 +119,14 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
             && shell["pendingBackgroundTasks"][0]["awaited"] != true
     })
     .await;
+    let released = agent.invoke("t3_thread_wait", wait, &[]).await;
+    let result = success(&released);
+    assert_eq!(result["timedOut"], false);
+    assert_eq!(
+        result["resultRun"],
+        json!({"runId": result["runId"], "status": "completed"})
+    );
+
     let gone = agent
         .invoke(TOOL, json!({"taskIds": ["gone"], "waiting": false}), &[])
         .await;

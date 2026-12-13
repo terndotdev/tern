@@ -22,24 +22,63 @@ const AT: &str = "2026-12-10T00:00:00.000Z";
 /// or branch name it would generate fails as it does when no provider can run it, and nothing
 /// reaches a real CLI.
 pub fn attach(own: &Own) {
-    attach_with(own, false, false);
+    attach_with(own, false, false, None);
 }
 
 /// Keeps turns running until the adapter receives an interrupt.
 pub fn attach_paused(own: &Own) {
-    attach_with(own, true, false);
+    attach_with(own, true, false, None);
 }
 
 /// Completes the turn while a synthetic background command remains live in its session.
 pub fn attach_with_background_wait(own: &Own) {
-    attach_with(own, false, true);
+    attach_with(own, false, true, None);
 }
 
-fn attach_with(own: &Own, paused: bool, background_wait: bool) {
+/// Let a test end each turn independently, including turns started by completion wakes.
+pub fn controlled(own: &Own) -> mpsc::UnboundedReceiver<Turn> {
+    let (send, receive) = mpsc::unbounded_channel();
+    attach_with(own, true, false, Some(send));
+    receive
+}
+
+pub struct Turn {
+    pub thread: String,
+    events: mpsc::Sender<SessionEvent>,
+    session_id: String,
+    pending: Arc<Mutex<Option<Value>>>,
+}
+
+impl Turn {
+    pub async fn finish(self, status: &str) {
+        let mut terminal = self
+            .pending
+            .lock()
+            .unwrap()
+            .take()
+            .expect("turn is still pending");
+        terminal["status"] = json!(status);
+        self.events
+            .send(SessionEvent::Event {
+                session_id: self.session_id,
+                event: terminal,
+            })
+            .await
+            .unwrap();
+    }
+}
+
+fn attach_with(
+    own: &Own,
+    paused: bool,
+    background_wait: bool,
+    control: Option<mpsc::UnboundedSender<Turn>>,
+) {
     let (events, received) = mpsc::channel(64);
     let adapter = Arc::new(FakeProvider {
         events,
         paused,
+        control,
         background_wait,
     });
     own.turns
@@ -54,6 +93,7 @@ pub fn selection() -> Value {
 struct FakeProvider {
     events: mpsc::Sender<SessionEvent>,
     paused: bool,
+    control: Option<mpsc::UnboundedSender<Turn>>,
     background_wait: bool,
 }
 
@@ -102,6 +142,7 @@ impl ProviderAdapter for FakeProvider {
             opened,
             events: self.events.clone(),
             paused: self.paused,
+            control: self.control.clone(),
             background_wait: self.background_wait,
             pending_terminal: Arc::default(),
         });
@@ -114,6 +155,7 @@ struct FakeSession {
     opened: Opened,
     events: mpsc::Sender<SessionEvent>,
     paused: bool,
+    control: Option<mpsc::UnboundedSender<Turn>>,
     background_wait: bool,
     pending_terminal: Arc<Mutex<Option<Value>>>,
 }
@@ -140,6 +182,7 @@ impl SessionRuntime for FakeSession {
         let session_id = self.id.clone();
         let events = self.events.clone();
         let paused = self.paused;
+        let control = self.control.clone();
         let background_wait = self.background_wait;
         let pending_terminal = self.pending_terminal.clone();
         Box::pin(async move {
@@ -205,6 +248,16 @@ impl SessionRuntime for FakeSession {
                         })
                         .await
                         .map_err(|_| AdapterError::Closed)?;
+                    if let Some(control) = control {
+                        control
+                            .send(Turn {
+                                thread: input["threadId"].as_str().unwrap().to_owned(),
+                                session_id: session_id.clone(),
+                                events: events.clone(),
+                                pending: pending_terminal,
+                            })
+                            .map_err(|_| AdapterError::Closed)?;
+                    }
                     if let Some(event) = terminal {
                         events
                             .send(SessionEvent::Event { session_id, event })

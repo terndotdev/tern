@@ -20,7 +20,7 @@ fn run_record(own: &Own, thread: &str, ordinal: i64) -> Value {
     }).unwrap()
 }
 
-async fn wait_run(own: &Own, thread: &str, ordinal: i64, status: &str) -> Value {
+pub(super) async fn wait_run(own: &Own, thread: &str, ordinal: i64, status: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let run = run_record(own, thread, ordinal);
