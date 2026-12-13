@@ -1256,6 +1256,7 @@ fn cancelled_by_restart(message: &str) -> Thread {
         message: message.into(),
         level: None,
         mcp_sign_in: None,
+        mcp_startup: None,
     };
     projection.visible_turn_items = vec![run_row(1, Part::Prompt), run_row(1, Part::Work), notice];
     projection.turn_items.clear();

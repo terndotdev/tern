@@ -8,10 +8,11 @@ use std::collections::HashMap;
 
 use tern_protocol::ids::{ProviderThreadId, RunId, ThreadId, TurnItemId};
 use tern_protocol::thread::{
-    NoticeLevel, PlanStepStatus, ProjectedTurnItem, TurnItem, TurnItemContent, TurnItemStatus,
-    UserMessageInputIntent,
+    McpStartupFailure, McpStartupNotice, NoticeLevel, PlanStepStatus, ProjectedTurnItem, TurnItem,
+    TurnItemContent, TurnItemStatus, UserMessageInputIntent,
 };
 
+use crate::mcp::MutedNotices;
 use crate::own_tools;
 use crate::thread::{Author, Message, SentAttachment};
 use crate::tool_output::{self, ToolInput};
@@ -49,6 +50,10 @@ pub struct Work<'a> {
     /// For a notice that an MCP server needs the user to sign in, what to
     /// sign in to.
     pub sign_in: Option<SignInNotice<'a>>,
+    /// For a notice that an MCP server failed to start, which server and
+    /// why, which the user can hide notices by. A notice from an older
+    /// server, which does not say, has none.
+    pub startup: Option<&'a McpStartupNotice>,
     /// What kind of step it is, which a group counts it as.
     pub action: Action,
     /// The files it read or changed, so a group counts each once.
@@ -145,6 +150,27 @@ pub fn without_steps<'a>(
                 let steps: Vec<Work<'a>> = steps
                     .into_iter()
                     .filter(|step| !items.contains(step.id))
+                    .collect();
+                (!steps.is_empty()).then_some(Entry::Work(steps))
+            }
+            entry => Some(entry),
+        })
+        .collect()
+}
+
+/// `entries` without the MCP startup notices the user hid, and without a
+/// group they leave empty.
+pub fn without_muted<'a>(entries: Vec<Entry<'a>>, muted: &MutedNotices) -> Vec<Entry<'a>> {
+    if muted.is_empty() {
+        return entries;
+    }
+    entries
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Work(steps) => {
+                let steps: Vec<Work<'a>> = steps
+                    .into_iter()
+                    .filter(|step| !step.startup.is_some_and(|notice| muted.hides(notice)))
                     .collect();
                 (!steps.is_empty()).then_some(Entry::Work(steps))
             }
@@ -717,6 +743,13 @@ fn work<'a>(
         }),
         _ => None,
     };
+    let startup = match &item.content {
+        TurnItemContent::SystemNotice {
+            mcp_startup: Some(notice),
+            ..
+        } if notice.failure != McpStartupFailure::Unknown => Some(notice),
+        _ => None,
+    };
     let failed = matches!(status, WorkStatus::Failed | WorkStatus::Declined)
         || tone == Tone::Error
         || match &body.content {
@@ -757,6 +790,7 @@ fn work<'a>(
         tone,
         server,
         sign_in,
+        startup,
         action,
         files,
         image,
@@ -1631,6 +1665,7 @@ mod tests {
                 message: message.into(),
                 level: None,
                 mcp_sign_in: None,
+                mcp_startup: None,
             });
             notice.item.id = TurnItemId(id.into());
             notice
@@ -1649,6 +1684,49 @@ mod tests {
         assert_eq!(ids, ["other"]);
         // Nothing to hide leaves the entries as they were.
         assert_eq!(without_steps(entries.clone(), &Default::default()), entries);
+    }
+
+    #[test]
+    fn a_muted_servers_startup_notice_of_that_kind_is_hidden() {
+        use tern_protocol::thread::{McpStartupFailure as Failure, McpStartupNotice};
+        let notice = |id: &str, startup: Option<(&str, Failure)>| {
+            let mut notice = row(TurnItemContent::SystemNotice {
+                message: format!("MCP server {id} failed to start."),
+                level: None,
+                mcp_sign_in: None,
+                mcp_startup: startup.map(|(server, failure)| McpStartupNotice {
+                    server: server.into(),
+                    failure,
+                }),
+            });
+            notice.item.id = TurnItemId(id.into());
+            notice
+        };
+        let rows = [
+            notice("missing", Some(("node_repl", Failure::MissingProgram))),
+            notice("sign-in", Some(("node_repl", Failure::SignIn))),
+            notice("other-server", Some(("cua_repl", Failure::MissingProgram))),
+            // A notice from an older server, which names no server or kind.
+            notice("older", None),
+        ];
+        let shown = |muted: &MutedNotices| -> Vec<String> {
+            without_muted(entries(&rows, none(), None, Locale::English), muted)
+                .iter()
+                .flat_map(|entry| match entry {
+                    Entry::Work(steps) => steps.iter().map(|step| step.id.0.clone()).collect(),
+                    _ => Vec::new(),
+                })
+                .collect()
+        };
+        let mut muted = MutedNotices::default();
+        assert!(muted.mute("node_repl", Failure::MissingProgram));
+        // The same server failing another way still shows.
+        assert_eq!(shown(&muted), ["sign-in", "other-server", "older"]);
+        assert!(muted.unmute("node_repl", Failure::MissingProgram));
+        assert_eq!(
+            shown(&muted),
+            ["missing", "sign-in", "other-server", "older"]
+        );
     }
 
     #[test]
@@ -1703,6 +1781,7 @@ mod tests {
             mcp_sign_in: Some(tern_protocol::thread::McpSignInNotice {
                 server: "notion".into(),
             }),
+            mcp_startup: None,
         });
         notice.item.updated_at = Some("2026-12-01T09:00:00Z".into());
         notice.item.provider_thread_id = None;
