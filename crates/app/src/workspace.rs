@@ -124,6 +124,8 @@ mod side_chat;
 mod sidebar;
 mod stash;
 mod terminals;
+#[cfg(test)]
+mod test_support;
 mod thread_panel;
 mod threads;
 mod title_bar;

@@ -561,6 +561,8 @@ fn main() {
             let options = WindowOptions {
                 #[cfg(target_os = "linux")]
                 app_id: Some(LINUX_APP_ID.into()),
+                #[cfg(target_os = "linux")]
+                window_decorations: Some(gpui_kit::WindowDecorations::Client),
                 window_bounds: Some(window_bounds),
                 display_id,
                 // The traffic lights sit centered in the taller top bar.

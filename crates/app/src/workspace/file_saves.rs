@@ -371,3 +371,88 @@ impl Workspace {
         .detach();
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Decorations, Modifiers, TestAppContext, px, size};
+    use tern_connections::{local_server, saved};
+
+    use super::{Backend, FileSave, Links, SaveQueue, SaveTarget, Workspace};
+    use crate::prefs;
+
+    #[test]
+    fn close_button_waits_for_pending_file_edits() {
+        crate::workspace::test_support::run_in_scratch(concat!(
+            module_path!(),
+            "::close_in_scratch"
+        ));
+    }
+
+    #[gpui_kit::test]
+    #[ignore = "runs in the subprocess with a scratch home"]
+    fn close_in_scratch(cx: &mut TestAppContext) {
+        let scratch = std::path::PathBuf::from(std::env::var_os("TERN_TEST_CLAUDE_FILES").unwrap());
+        assert_eq!(std::env::var_os("HOME").unwrap(), scratch.join("home"));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::install(
+                prefs::Prefs {
+                    dismissed_local: [local_server::home_origin(local_server::DEFAULT_PORT)].into(),
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        let mut workspace = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
+            cx.set_global(Links(view.downgrade()));
+            workspace = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let workspace = workspace.unwrap();
+        cx.simulate_resize(size(px(1100.), px(720.)));
+        let window = cx.windows()[0];
+        cx.simulate_window_decorations_change(window, Decorations::Server);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.try_find("close").is_none());
+        });
+        cx.simulate_window_decorations_change(
+            window,
+            Decorations::Client {
+                tiling: Default::default(),
+            },
+        );
+        let close = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.find("close").bounds().center()
+        });
+
+        // Hold the backend's reply so closing must leave the window open.
+        let (backend, _requests) = Backend::record_dispatches();
+        let target = SaveTarget::of_read("fake", "/project", "file.txt", false, false).unwrap();
+        workspace.update(cx, |workspace, cx| {
+            workspace.file_saves.insert(
+                target.clone(),
+                FileSave {
+                    queue: SaveQueue::default(),
+                    backend,
+                    timer: None,
+                },
+            );
+            workspace.file_edited(target.clone(), "last edit".into(), cx);
+            assert!(workspace.file_saves[&target].timer.is_some());
+        });
+        cx.simulate_click(close, Modifiers::default());
+        assert!(cx.windows().contains(&window));
+        workspace.update(cx, |workspace, _| {
+            let save = &workspace.file_saves[&target];
+            assert!(save.timer.is_none());
+            assert_eq!(save.queue.unconfirmed(), Some("last edit"));
+            assert!(!workspace.files_saved());
+        });
+    }
+}

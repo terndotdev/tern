@@ -52,10 +52,18 @@ impl Workspace {
                 this.border_r_1().border_color(cx.theme().border)
             })
         };
+        // The Linux close button otherwise removes the window without
+        // asking the native close handler to flush pending file edits.
+        let bar = TitleBar::new()
+            .h(px(TOP_BAR_HEIGHT))
+            .on_close_window(|_, window, cx| {
+                if close_when_saved(cx) {
+                    window.remove_window();
+                }
+            });
         // The settings page has a column of its own below, and no thread.
         if self.settings.is_some() {
-            return TitleBar::new()
-                .h(px(TOP_BAR_HEIGHT))
+            return bar
                 .leading(
                     px(SETTINGS_COLUMN),
                     left_part(true, cx)
@@ -144,9 +152,7 @@ impl Workspace {
         // Upstream's breadcrumb: the project's badge and name in muted text,
         // a slash, then the thread's title, all 14px; then 28px ghost icon
         // buttons for what acts on it and for the panels.
-        TitleBar::new()
-            .h(px(TOP_BAR_HEIGHT))
-            .leading(sidebar_width, left)
+        bar.leading(sidebar_width, left)
             .child(
                 h_flex().size_full().child(
                     h_flex()
