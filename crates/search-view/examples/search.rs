@@ -1,7 +1,7 @@
 //! The command palette, the file picker and the Search tab on a fake
 //! server's threads and a fake project's files, without a server:
 //! `cargo run -p tern-search-view --example search`. The palette opens at
-//! launch, and again with Cmd-K; Cmd-P opens the file picker, which no
+//! launch. The window lists the keys to reopen it and the file picker, which no
 //! server answers. The Search tab finds the fake project's lines. A row the
 //! user picks only closes the picker.
 
@@ -19,6 +19,17 @@ use tern_search_view::text::t;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
 use tern_sidebar::{ShellSidebar as _, SidebarSettings, View};
 use tern_ui::text;
+
+const PALETTE: (&str, &str) = if cfg!(target_os = "linux") {
+    ("ctrl-k", "Ctrl+K: command palette")
+} else {
+    ("cmd-k", "Cmd-K: command palette")
+};
+const FILES: (&str, &str) = if cfg!(target_os = "linux") {
+    ("ctrl-p", "Ctrl+P: file picker")
+} else {
+    ("cmd-p", "Cmd-P: file picker")
+};
 
 /// The window's content: a note on the left, the Search tab on the right.
 struct Example {
@@ -157,8 +168,8 @@ impl Render for Example {
                     .gap_2()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Cmd-K: command palette")
-                    .child("Cmd-P: file picker"),
+                    .child(PALETTE.1)
+                    .child(FILES.1),
             )
             .child(
                 div()
@@ -179,8 +190,8 @@ fn main() {
             cx.set_global(text::SystemLocale(text::system_locale()));
             cx.set_global(text::ChosenLocale(None));
             cx.bind_keys([
-                KeyBinding::new("cmd-k", ToggleCommandPalette, None),
-                KeyBinding::new("cmd-p", ToggleFilePicker, None),
+                KeyBinding::new(PALETTE.0, ToggleCommandPalette, None),
+                KeyBinding::new(FILES.0, ToggleFilePicker, None),
             ]);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
