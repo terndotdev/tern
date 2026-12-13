@@ -27,6 +27,10 @@ use crate::record::{Record, merge_copies};
 use crate::sources::{Folder, Resolved};
 use crate::transcript::{self, Listing};
 
+mod coverage;
+mod inflight;
+use inflight::{Inflight, Request};
+
 /// Transcripts written up to a day and a half before the window's first midnight in UTC can
 /// still hold its records: the zone can be ahead of UTC, and a file's mtime is its last line.
 const MTIME_SLACK_MS: i64 = 36 * aggregate::HOUR_MS;
@@ -40,17 +44,20 @@ const HOST_ID_FILE: &str = "usage-host-id";
 struct Kept {
     /// Transcripts by path and format.
     files: HashMap<Key, Cached>,
+    coverage: coverage::Coverage,
     /// Where `files` is kept on disk, once a scan named the state folder.
     store: Option<Store>,
     antigravity: antigravity::Cache,
 }
 
-/// Reads usage, one scan at a time: a second request waits for the first and then finds its
-/// files already read.
+/// Concurrent identical requests share a read. A provisional read can reuse the last
+/// complete transcript scan until the caller asks for a current one with `awaitRefresh`.
+#[derive(Clone)]
 pub struct Usage {
     host_id: String,
     kept: Arc<Mutex<Kept>>,
-    catalog: Catalog,
+    catalog: Arc<Catalog>,
+    inflight: Arc<Inflight>,
     /// How many threads a scan reads with.
     workers: usize,
 }
@@ -64,7 +71,8 @@ impl Usage {
         Self {
             host_id,
             kept: Arc::default(),
-            catalog: Catalog::default(),
+            catalog: Arc::default(),
+            inflight: Arc::default(),
             workers,
         }
     }
@@ -78,20 +86,18 @@ impl Usage {
         state_dir: &Path,
         custom_prices: UsageModelPrices,
     ) -> Result<UsageSummary, UsageReadError> {
-        let window = window(&input)?;
-        let prices = if resolved.folders.is_empty() && resolved.antigravity.is_empty() {
-            Snapshot::default()
-        } else {
-            self.catalog.read(state_dir).await
-        };
-        self.scan(
+        let mut input = input;
+        input.resolution = Some(input.resolution.unwrap_or_default());
+        input.model_filter = aggregate::canonical_filter(input.model_filter);
+        input.provisional =
+            Some(input.provisional == Some(true) && input.await_refresh != Some(true));
+        input.await_refresh = Some(input.await_refresh == Some(true));
+        self.shared(Request {
             input,
             resolved,
-            window,
-            prices,
+            state_dir: Some(state_dir.to_owned()),
             custom_prices,
-            Some(state_dir.to_owned()),
-        )
+        })
         .await
     }
 
@@ -114,9 +120,16 @@ impl Usage {
         prices: Snapshot,
         custom_prices: UsageModelPrices,
     ) -> Result<UsageSummary, UsageReadError> {
-        let window = window(&input)?;
-        self.scan(input, resolved, window, prices, custom_prices, None)
-            .await
+        self.scan(
+            Arc::new(Request {
+                input,
+                resolved,
+                custom_prices,
+                state_dir: None,
+            }),
+            Some(prices),
+        )
+        .await
     }
 
     /// The summary, with the parsed transcripts kept in `state_dir`.
@@ -139,50 +152,67 @@ impl Usage {
         state_dir: &Path,
         prices: Snapshot,
     ) -> Result<UsageSummary, UsageReadError> {
-        let window = window(&input)?;
         self.scan(
-            input,
-            resolved,
-            window,
-            prices,
-            UsageModelPrices::default(),
-            Some(state_dir.to_owned()),
+            Arc::new(Request {
+                input,
+                resolved,
+                custom_prices: UsageModelPrices::default(),
+                state_dir: Some(state_dir.to_owned()),
+            }),
+            Some(prices),
         )
         .await
     }
 
     async fn scan(
         &self,
-        input: UsageSummaryInput,
-        resolved: Resolved,
-        window: Span,
-        prices: Snapshot,
-        custom_prices: UsageModelPrices,
-        state_dir: Option<PathBuf>,
+        request: Arc<Request>,
+        offline: Option<Snapshot>,
     ) -> Result<UsageSummary, UsageReadError> {
-        let kept = self.kept.clone().lock_owned().await;
-        let host_id = self.host_id.clone();
-        let workers = self.workers;
-        tokio::task::spawn_blocking(move || {
-            let mut kept = kept;
-            if let Some(state_dir) = state_dir {
-                open_store(&mut kept, &state_dir, workers);
+        let Request {
+            input,
+            resolved,
+            state_dir,
+            ..
+        } = request.as_ref();
+        let span = window(input)?;
+        let mut saved = input.provisional == Some(true)
+            && input.await_refresh != Some(true)
+            && !resolved.folders.is_empty();
+        loop {
+            let prices = match (&offline, state_dir.as_deref()) {
+                (Some(prices), _) => prices.clone(),
+                (_, Some(dir)) if saved => self.catalog.saved(dir).await,
+                (_, Some(dir))
+                    if !resolved.folders.is_empty() || !resolved.antigravity.is_empty() =>
+                {
+                    self.catalog.read(dir).await
+                }
+                _ => Snapshot::default(),
+            };
+            let mut kept = self.kept.clone().lock_owned().await;
+            let host_id = self.host_id.clone();
+            let workers = self.workers;
+            let request = request.clone();
+            let window = span.clone();
+            let answer = tokio::task::spawn_blocking(move || {
+                if let Some(dir) = &request.state_dir {
+                    open_store(&mut kept, dir, workers);
+                }
+                scan(
+                    &mut kept, &host_id, workers, &request, window, prices, saved,
+                )
+            })
+            .await
+            .map_err(|error| {
+                UsageReadError::new(READ_SCAN_FAILED, format!("The usage scan stopped: {error}"))
+            })?;
+            if let Some(summary) = answer {
+                return Ok(summary);
             }
-            scan(
-                &mut kept,
-                &host_id,
-                workers,
-                input,
-                window,
-                resolved,
-                prices,
-                custom_prices,
-            )
-        })
-        .await
-        .map_err(|error| {
-            UsageReadError::new(READ_SCAN_FAILED, format!("The usage scan stopped: {error}"))
-        })
+            // No complete coverage, or nothing to mark refreshing after filtering.
+            saved = false;
+        }
     }
 }
 
@@ -198,9 +228,16 @@ fn open_store(kept: &mut Kept, state_dir: &Path, workers: usize) {
     }
     let started = Instant::now();
     let store = Store::new(state_dir);
+    if kept.store.is_some() {
+        *kept = Kept::default();
+    }
     let loaded = store.load(workers);
+    // A damaged entry could have been part of any directory's saved scan.
+    if loaded.iter().all(Option::is_some) {
+        kept.coverage = coverage::Coverage::load(&store);
+    }
     let count = loaded.len();
-    for (key, cached) in loaded {
+    for (key, cached) in loaded.into_iter().flatten() {
         kept.files.entry(key).or_insert(cached);
     }
     tracing::debug!(
@@ -246,6 +283,7 @@ pub fn host_id(state_dir: &Path, hostname: &str) -> String {
 }
 
 /// The window `input` names, or why it names none.
+#[derive(Clone)]
 pub(crate) struct Span {
     since_day: String,
     until_day: String,
@@ -330,17 +368,21 @@ struct Listed {
     listing: Option<Listing>,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn scan(
     kept: &mut Kept,
     host_id: &str,
     workers: usize,
-    input: UsageSummaryInput,
+    request: &Request,
     span: Span,
-    resolved: Resolved,
     prices: Snapshot,
-    custom_prices: UsageModelPrices,
-) -> UsageSummary {
+    saved: bool,
+) -> Option<UsageSummary> {
+    let Request {
+        input,
+        resolved,
+        custom_prices,
+        ..
+    } = request;
     let started = Instant::now();
     let model_filter = aggregate::canonical_filter(input.model_filter.clone());
     let empty_rates = RateTable::default();
@@ -352,24 +394,35 @@ fn scan(
             hourly: span.hourly,
         },
         model_filter.clone(),
-        Pricing::new(prices.rates().unwrap_or(&empty_rates), &custom_prices),
+        Pricing::new(prices.rates().unwrap_or(&empty_rates), custom_prices),
     );
 
-    let listed: Vec<Listed> = resolved
-        .folders
-        .into_iter()
-        .map(|folder| Listed {
-            listing: folder.dir.is_dir().then(|| transcript::list(&folder.dir)),
-            folder,
-        })
-        .collect();
-    let mut refreshed = refresh(&mut kept.files, &listed, &span, workers);
+    let listed: Vec<Listed> = if saved {
+        kept.coverage
+            .listings(&resolved.folders, span.oldest_mtime_ms, &kept.files)?
+    } else {
+        resolved
+            .folders
+            .iter()
+            .cloned()
+            .map(|folder| Listed {
+                listing: folder.dir.is_dir().then(|| transcript::list(&folder.dir)),
+                folder,
+            })
+            .collect()
+    };
+    let mut refreshed = if saved {
+        Refreshed::default()
+    } else {
+        refresh(&mut kept.files, &listed, &span, workers)
+    };
     let Kept {
         files: cache,
         store,
         antigravity,
+        coverage,
     } = kept;
-    if let Some(store) = store {
+    if !saved && let Some(store) = store {
         let allowed: HashSet<_> = listed
             .iter()
             .filter(|entry| entry.folder.format == transcript::Format::Codex)
@@ -386,17 +439,65 @@ fn scan(
             &mut refreshed.changed,
         );
     }
-    let mut scanned: Vec<Scanned> = listed
+    let scanned: Vec<Scanned> = listed
         .iter()
         .map(|listed| collect(cache, listed, &refreshed.failed, &span, &mut aggregator))
         .collect();
-    scanned.extend(scan_antigravity(
+    let mut sources = sum_sources(scanned, host_id, &mut aggregator, saved);
+    if saved && !sources.iter().any(|source| source.refreshing == Some(true)) {
+        return None;
+    }
+    let conversations = scan_antigravity(
         antigravity,
-        resolved.antigravity,
+        resolved.antigravity.clone(),
         &span,
         &mut aggregator,
-    ));
+    );
+    sources.extend(sum_sources(conversations, host_id, &mut aggregator, false));
 
+    let buckets = aggregator.finish();
+
+    if !saved {
+        let removed = prune(cache, &listed);
+        if let Some(store) = store {
+            persist(store, cache, &refreshed.changed, &removed, workers);
+        }
+        coverage.update(
+            &listed,
+            span.oldest_mtime_ms,
+            &refreshed.failed,
+            store.as_ref(),
+        );
+    }
+    let scan_duration_ms = started.elapsed().as_millis() as u64;
+    tracing::debug!(
+        scan_duration_ms,
+        read = refreshed.changed.len(),
+        failed = refreshed.failed.len(),
+        kept = cache.len(),
+        "read usage"
+    );
+    Some(UsageSummary {
+        contract_version: CONTRACT_VERSION,
+        read_at: aggregate::iso_instant(Timestamp::now().as_millisecond()),
+        time_zone: input.time_zone.clone(),
+        since_day: span.since_day,
+        until_day: span.until_day,
+        buckets,
+        sources,
+        pricing: prices.pricing(),
+        scan_duration_ms,
+        model_filter,
+        access_requests: Some(resolved.access_requests.clone()),
+    })
+}
+
+fn sum_sources(
+    scanned: Vec<Scanned<'_>>,
+    host_id: &str,
+    aggregator: &mut Aggregator<'_>,
+    saved: bool,
+) -> Vec<UsageSource> {
     let shared = shared_sessions(&scanned);
     let mut sources = Vec::new();
     for Scanned {
@@ -411,6 +512,7 @@ fn scan(
         let mut scanned_files = 0;
         let mut skipped_files = 0;
         let mut malformed = 0;
+        let mut counted = false;
         let mut sessions = HashSet::new();
         let missing = files.is_none();
         for file in files.into_iter().flatten() {
@@ -450,14 +552,15 @@ fn scan(
                 let session_id = (!record.session_id.is_empty()
                     && !sessions.contains(&record.session_id))
                 .then(|| record.session_id.clone());
-                if aggregator.add(record, &source_path)
-                    && let Some(session_id) = session_id
-                {
-                    sessions.insert(session_id);
+                if aggregator.add(record, &source_path) {
+                    counted = true;
+                    if let Some(session_id) = session_id {
+                        sessions.insert(session_id);
+                    }
                 }
             }
         }
-        sources.push(source(
+        let mut result = source(
             host_id,
             provider,
             &dir,
@@ -469,36 +572,12 @@ fn scan(
                 malformed,
                 sessions: sessions.len() as u64,
             },
-        ));
+        );
+        result.refreshing = (saved && counted).then_some(true);
+        sources.push(result);
     }
 
-    let buckets = aggregator.finish();
-
-    let removed = prune(cache, &listed);
-    if let Some(store) = store {
-        persist(store, cache, &refreshed.changed, &removed, workers);
-    }
-    let scan_duration_ms = started.elapsed().as_millis() as u64;
-    tracing::debug!(
-        scan_duration_ms,
-        read = refreshed.changed.len(),
-        failed = refreshed.failed.len(),
-        kept = cache.len(),
-        "read usage"
-    );
-    UsageSummary {
-        contract_version: CONTRACT_VERSION,
-        read_at: aggregate::iso_instant(Timestamp::now().as_millisecond()),
-        time_zone: input.time_zone,
-        since_day: span.since_day,
-        until_day: span.until_day,
-        buckets,
-        sources,
-        pricing: prices.pricing(),
-        scan_duration_ms,
-        model_filter,
-        access_requests: Some(resolved.access_requests),
-    }
+    sources
 }
 
 /// What [`refresh`] did.

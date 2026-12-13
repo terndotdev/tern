@@ -75,7 +75,7 @@ impl State {
 }
 
 /// A transcript a listing found.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TranscriptFile {
     pub path: PathBuf,
     pub size: u64,

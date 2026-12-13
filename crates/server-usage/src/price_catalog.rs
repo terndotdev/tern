@@ -39,7 +39,7 @@ pub(crate) struct Catalog(Mutex<State>);
 
 #[derive(Default)]
 struct State {
-    loaded: bool,
+    loaded_from: Option<std::path::PathBuf>,
     entry: Option<Arc<Entry>>,
     last_failure: Option<Instant>,
     fresh: bool,
@@ -57,7 +57,7 @@ pub(crate) struct Entry {
     pub rates: RateTable,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) enum Snapshot {
     #[default]
     Unavailable,
@@ -114,6 +114,28 @@ impl Snapshot {
 }
 
 impl Catalog {
+    /// A provisional read never waits for the public price list to download.
+    pub async fn saved(&self, state_dir: &Path) -> Snapshot {
+        if let Ok(state) = self.0.try_lock()
+            && state.loaded_from.as_deref() == Some(state_dir)
+            && let Some(entry) = &state.entry
+        {
+            return Snapshot::Catalog {
+                entry: entry.clone(),
+                fresh: state.fresh,
+            };
+        }
+        let path = state_dir.join(FILE);
+        tokio::task::spawn_blocking(move || read_saved(&path))
+            .await
+            .ok()
+            .flatten()
+            .map_or(Snapshot::BuiltIn, |entry| Snapshot::Catalog {
+                entry: Arc::new(entry),
+                fresh: false,
+            })
+    }
+
     pub async fn read(&self, state_dir: &Path) -> Snapshot {
         self.read_with(state_dir, fetch()).await
     }
@@ -125,14 +147,15 @@ impl Catalog {
     ) -> Snapshot {
         let mut state = self.0.lock().await;
         let path = state_dir.join(FILE);
-        if !state.loaded {
+        if state.loaded_from.as_deref() != Some(state_dir) {
+            *state = State::default();
             let path = path.clone();
             state.entry = tokio::task::spawn_blocking(move || read_saved(&path))
                 .await
                 .ok()
                 .flatten()
                 .map(Arc::new);
-            state.loaded = true;
+            state.loaded_from = Some(state_dir.to_owned());
         }
         let now = Timestamp::now().as_millisecond();
         let recent = state.entry.as_ref().is_some_and(|entry| {

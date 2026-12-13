@@ -17,6 +17,7 @@ use crate::sources::{self, Folder, Instance, Resolved};
 use crate::transcript::Format;
 
 mod history;
+mod refresh;
 mod scan;
 
 fn input(since_day: &str, until_day: &str) -> UsageSummaryInput {

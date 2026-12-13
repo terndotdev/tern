@@ -141,7 +141,10 @@ fn cache_files(state: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for version in std::fs::read_dir(state.join("usage-cache")).unwrap() {
         for entry in std::fs::read_dir(version.unwrap().path()).unwrap() {
-            found.push(entry.unwrap().path());
+            let path = entry.unwrap().path();
+            if path.file_name().unwrap() != "coverage" {
+                found.push(path);
+            }
         }
     }
     found
