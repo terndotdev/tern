@@ -11,6 +11,7 @@ pub mod antigravity;
 mod cache;
 pub mod claude;
 pub mod codex;
+mod history;
 mod parallel;
 mod price_catalog;
 mod pricing;

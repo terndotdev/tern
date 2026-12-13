@@ -320,6 +320,7 @@ fn candidates(
                         cache_creation_1h_tokens: 0,
                         reported_cost_usd: None,
                         speed: Speed::Standard,
+                        history: None,
                         dedupe_key: Some(dedupe_key),
                     },
                     model_id,

@@ -31,13 +31,23 @@ pub struct Record {
     /// What the provider said the request cost, when it says.
     pub reported_cost_usd: Option<f64>,
     pub speed: Speed,
+    /// Only OpenAI requests before the first explicit settings event need history.
+    pub history: Option<HistoricalTurn>,
     /// Copies of one billed message share a key and are counted once.
     pub dedupe_key: Option<String>,
 }
 
+/// Keep the turn identity after resolution so a re-read can reuse the corrected price
+/// without confusing equal requests from different turns.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoricalTurn {
+    pub id: String,
+    pub resolved: bool,
+}
+
 /// A record as the usage cache keeps it on disk: a list without field names, since a large
 /// transcript holds thousands.
-type Stored<Text> = (
+type Stored<Text, Turn> = (
     Text,
     i64,
     Text,
@@ -47,12 +57,13 @@ type Stored<Text> = (
     Option<f64>,
     Speed,
     Option<Text>,
+    Option<Turn>,
 );
 
 impl Serialize for Record {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let totals = &self.totals;
-        let stored: Stored<&str> = (
+        let stored: Stored<&str, &HistoricalTurn> = (
             self.provider,
             self.timestamp_ms,
             &self.model,
@@ -68,6 +79,7 @@ impl Serialize for Record {
             self.reported_cost_usd,
             self.speed,
             self.dedupe_key.as_deref(),
+            self.history.as_ref(),
         );
         stored.serialize(serializer)
     }
@@ -85,7 +97,8 @@ impl<'de> Deserialize<'de> for Record {
             reported_cost_usd,
             speed,
             dedupe_key,
-        ): Stored<String> = Deserialize::deserialize(deserializer)?;
+            history,
+        ): Stored<String, HistoricalTurn> = Deserialize::deserialize(deserializer)?;
         let provider = [PROVIDER_CLAUDE, PROVIDER_CODEX, PROVIDER_ANTIGRAVITY]
             .into_iter()
             .find(|known| *known == provider)
@@ -106,6 +119,7 @@ impl<'de> Deserialize<'de> for Record {
             reported_cost_usd,
             speed,
             dedupe_key,
+            history,
         })
     }
 }
