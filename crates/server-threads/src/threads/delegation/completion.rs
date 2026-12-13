@@ -137,7 +137,7 @@ fn ordinal(run: &Record) -> i64 {
 }
 
 /// `runRanAfter`: `run` ended after `other`, a run still going last.
-fn ran_after(run: &Record, other: &Record) -> bool {
+pub(crate) fn ran_after(run: &Record, other: &Record) -> bool {
     let end = |run: &Record| millis(run, "completedAt").unwrap_or(i64::MAX);
     if end(run) == end(other) {
         ordinal(run) > ordinal(other)
@@ -284,9 +284,18 @@ impl Child {
         let Some(Ok(thread)) = thread::read(transaction, child_id)? else {
             return Ok(None);
         };
-        Ok(Some(Self {
-            thread,
-            runs: runs_of(transaction, child_id)?,
+        Self::with_runs(transaction, thread, runs_of(transaction, child_id)?).map(Some)
+    }
+
+    /// A thread wait already loaded and checked the thread and its runs in this transaction.
+    pub(crate) fn with_runs(
+        transaction: &Transaction<'_>,
+        thread: Thread,
+        runs: Vec<Record>,
+    ) -> rusqlite::Result<Self> {
+        let child_id = thread.id();
+        Ok(Self {
+            runs,
             messages: rows(
                 transaction,
                 "SELECT payload_json FROM orchestration_v2_projection_messages \
@@ -300,7 +309,8 @@ impl Child {
                  WHERE thread_id = ?1",
                 [child_id],
             )?,
-        }))
+            thread,
+        })
     }
 
     /// `delegatedTaskProgress`; `unsettled`: a monitor-woken run that completed is the task's
