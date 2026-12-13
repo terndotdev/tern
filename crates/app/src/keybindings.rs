@@ -153,37 +153,25 @@ impl Keys {
         text
     }
 
-    /// The keystroke as this desktop shows it. On macOS the modifiers are in
-    /// order ⌃⌥⇧⌘, then the key, as `⇧⌘F`. Escape reads `Esc`, since its
-    /// symbol looks like a reset arrow beside the list's reset buttons.
+    /// Linux names the modifiers and joins them with plus signs.
+    #[cfg(target_os = "linux")]
     pub fn symbols(&self) -> String {
-        if cfg!(target_os = "linux") {
-            let mut text = String::new();
-            for (held, name) in [
-                (self.ctrl, "Ctrl+"),
-                (self.alt, "Alt+"),
-                (self.shift, "Shift+"),
-                (self.cmd, "Super+"),
-                (self.function, "Fn+"),
-            ] {
-                if held {
-                    text.push_str(name);
-                }
-            }
-            match self.key.as_str() {
-                "escape" => text.push_str("Esc"),
-                "pageup" => text.push_str("Page Up"),
-                "pagedown" => text.push_str("Page Down"),
-                key => {
-                    let mut chars = key.chars();
-                    if let Some(first) = chars.next() {
-                        text.push(first.to_ascii_uppercase());
-                    }
-                    text.push_str(chars.as_str());
-                }
-            }
-            return text;
-        }
+        tern_ui::shortcut::linux_label(
+            gpui_kit::Modifiers {
+                control: self.ctrl,
+                alt: self.alt,
+                shift: self.shift,
+                platform: self.cmd,
+                function: self.function,
+            },
+            &self.key,
+        )
+    }
+
+    /// The modifiers in macOS order ⌃⌥⇧⌘, then the key, as `⇧⌘F`. Escape
+    /// reads `Esc`, since its symbol looks like the list's reset buttons.
+    #[cfg(not(target_os = "linux"))]
+    pub fn symbols(&self) -> String {
         let mut text = String::new();
         if self.function {
             text.push_str("fn");

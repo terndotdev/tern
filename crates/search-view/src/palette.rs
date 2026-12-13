@@ -4,17 +4,19 @@
 //! They open over a window that implements [`Host`]: the app's workspace,
 //! which lists the commands and the threads and does what a row says.
 
+mod shortcut;
+
 use std::ops::Range;
 use std::path::Path;
 
 use gpui_kit::base::IndexPath;
 use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
+use shortcut::Shortcut;
 use tern_backend::Backend;
 use tern_core::Shell;
 use tern_core::file_picker::{self, FileMatch};
@@ -100,7 +102,7 @@ struct Row {
     matched: Vec<Range<usize>>,
     /// Muted words after the title, such as the project and the branch.
     details: Vec<SharedString>,
-    shortcut: Option<Kbd>,
+    shortcut: Option<Shortcut>,
     checked: bool,
 }
 
@@ -237,8 +239,10 @@ impl<H: Host> CommandPalette<H> {
         let commands = workspace.palette_commands(cx);
         let focus = workspace.palette_focus();
         let shortcut = |action: &dyn Action| {
-            Kbd::binding_for_action_in(action, focus, window)
-                .or_else(|| Kbd::binding_for_action(action, None, window))
+            window
+                .highest_precedence_binding_for_action_in(action, focus)
+                .or_else(|| window.highest_precedence_binding_for_action(action))
+                .and_then(Shortcut::from_binding)
         };
         let project_title = |id: &ProjectId| {
             shell
@@ -640,16 +644,18 @@ impl<H: Host> Render for FilePicker<H> {
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(hint(
-                            Kbd::new(Keystroke::parse("enter").expect("valid key")),
+                            Shortcut(Keystroke::parse("enter").expect("valid key")),
                             t.open_file,
                         ))
                         .children(
-                            Kbd::binding_for_action(
-                                &RevealPickedFile,
-                                Some(FILE_PICKER_CONTEXT),
-                                window,
-                            )
-                            .map(|key| hint(key, t.reveal_in_finder)),
+                            window
+                                .highest_precedence_binding_for_action_in_context(
+                                    &RevealPickedFile,
+                                    KeyContext::parse(FILE_PICKER_CONTEXT)
+                                        .expect("valid file picker context"),
+                                )
+                                .and_then(Shortcut::from_binding)
+                                .map(|key| hint(key, t.reveal_in_finder)),
                         )
                 })
             });

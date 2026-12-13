@@ -93,7 +93,11 @@ static EN: Text = Text {
     no_files: "No files found.",
     open_a_thread_for_files: "Open a thread to search its project's files.",
     open_file: "Open",
-    reveal_in_finder: "Reveal in Finder",
+    reveal_in_finder: if cfg!(target_os = "linux") {
+        "Show in File Manager"
+    } else {
+        "Reveal in Finder"
+    },
 
     // The Search tab, which searches the text of the thread's files.
     search: "Search",
@@ -158,7 +162,11 @@ static KO: Text = Text {
     no_files: "파일이 없어요.",
     open_a_thread_for_files: "스레드를 열면 그 프로젝트의 파일을 찾을 수 있어요.",
     open_file: "열기",
-    reveal_in_finder: "Finder에서 보기",
+    reveal_in_finder: if cfg!(target_os = "linux") {
+        "파일 관리자에서 보기"
+    } else {
+        "Finder에서 보기"
+    },
 
     // The Search tab, which searches the text of the thread's files.
     search: "검색",
