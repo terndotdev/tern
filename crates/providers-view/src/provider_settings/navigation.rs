@@ -299,11 +299,15 @@ impl ProvidersView {
                 if instances.is_empty() {
                     vec![self.google_to_add(state, cx)]
                 } else {
-                    instances
+                    let cards = order::cards(state, service, instances, cx);
+                    let count = cards.len();
+                    cards
                         .into_iter()
                         .enumerate()
-                        .map(|(index, instance)| {
-                            self.card(service, instance, index == 0, state, window, cx)
+                        .map(|(index, card)| {
+                            let moves =
+                                order::buttons(state, service, &card.instance.id, index, count, cx);
+                            self.card(service, card, moves, state, window, cx)
                         })
                         .collect()
                 }

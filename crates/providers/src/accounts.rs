@@ -8,6 +8,8 @@
 //! Also the badge that tells accounts of one agent apart in the model
 //! picker, from upstream's `providerInstanceDisplay.ts`.
 
+pub mod order;
+
 use crate::provider_settings::{self as settings, GoogleVia, Instance, Service};
 use serde_json::{Map, Value, json};
 use tern_protocol::server::ServerProvider;

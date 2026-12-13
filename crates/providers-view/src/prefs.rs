@@ -2,7 +2,16 @@
 //! step with its own settings and saves what the views change.
 
 use gpui_kit::{App, Global};
+use tern_providers::accounts::order::DisplayOrders;
 use tern_providers::claude_switch::Mode;
+
+/// Local order of account cards, independent of provider configuration.
+pub struct AccountOrderPrefs {
+    pub orders: std::sync::Arc<DisplayOrders>,
+    pub save: fn(DisplayOrders, &mut App) -> std::io::Result<()>,
+}
+
+impl Global for AccountOrderPrefs {}
 
 /// The Claude account settings as the app last set them, and how to save a
 /// change.

@@ -11,6 +11,7 @@
 pub mod accounts;
 mod add_account;
 mod navigation;
+mod order;
 
 pub use navigation::AccountPageChanged;
 
@@ -620,19 +621,20 @@ impl ProvidersView {
         });
     }
 
-    /// The card of one of `service`'s instances. `primary` is the first,
+    /// The card of one of `service`'s instances. `primary` is the original first,
     /// which holds the settings the service's instances share; the others
     /// are accounts added beside it.
     fn card(
         &mut self,
         service: Service,
-        instance: settings::Instance,
-        primary: bool,
+        card: provider_accounts::order::Card,
+        moves: Option<Div>,
         state: &ProvidersState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let providers = state.providers.as_deref().unwrap_or_default();
+        let provider_accounts::order::Card { instance, primary } = card;
         let id = instance.id.clone();
         let saved = state.saved.get(&id);
         let provider = settings::provider(providers, &id);
@@ -780,6 +782,7 @@ impl ProvidersView {
                 h_flex()
                     .flex_none()
                     .gap_1()
+                    .children(moves)
                     .child(
                         look::icon_button(
                             SharedString::from(format!("refresh-{}", id)),
