@@ -882,6 +882,7 @@ mod tests {
             tone: Tone::Tool,
             server: None,
             sign_in: None,
+            startup: None,
             action,
             files: Vec::new(),
             image: None,

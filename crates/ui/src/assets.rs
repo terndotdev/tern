@@ -17,6 +17,7 @@ gpui_kit::assets::icon_assets!(
         ArrowRightLeft,
         ArrowUpRight,
         AtSign,
+        BellOff,
         Bot,
         Box,
         Brain,

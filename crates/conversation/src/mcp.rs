@@ -6,12 +6,14 @@
 //! sign-in commands of `upstream/packages/client-runtime/src/state/threadCommands.ts`
 //! and `claudeMcpToolName` in `upstream/packages/shared/src/mcpApp.ts`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use jiff::Timestamp;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::mcp::{McpSignInCompleteResult, McpSignInStartInput, McpSignInStartResult};
-use tern_protocol::thread::{ProjectedTurnItem, TurnItemContent};
+use tern_protocol::thread::{
+    McpStartupFailure, McpStartupNotice, ProjectedTurnItem, TurnItemContent,
+};
 
 /// The server and tool of an MCP tool call, from Claude's
 /// `mcp__<server>__<tool>`.
@@ -274,6 +276,64 @@ pub struct Asked {
     pub target: McpSignInStartInput,
     /// ISO 8601, the server's time: when the notice was raised.
     pub at: Option<String>,
+}
+
+/// The MCP startup notices the user chose not to see, by server and the kind
+/// of failure, so a hidden server that later fails another way shows again.
+/// tern keeps them in its settings; the thread keeps its notices.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MutedNotices(BTreeSet<(String, McpStartupFailure)>);
+
+impl MutedNotices {
+    /// Hides `server`'s notices of `failure`. Whether it was shown.
+    pub fn mute(&mut self, server: &str, failure: McpStartupFailure) -> bool {
+        self.0.insert((server.to_owned(), failure))
+    }
+
+    /// Shows `server`'s notices of `failure` again. Whether it was hidden.
+    pub fn unmute(&mut self, server: &str, failure: McpStartupFailure) -> bool {
+        self.0.remove(&(server.to_owned(), failure))
+    }
+
+    /// Whether the user hid notices like `notice`.
+    pub fn hides(&self, notice: &McpStartupNotice) -> bool {
+        self.0.contains(&(notice.server.clone(), notice.failure))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The hidden notices, by server name.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, McpStartupFailure)> {
+        self.0
+            .iter()
+            .map(|(server, failure)| (server.as_str(), *failure))
+    }
+
+    /// The list as the settings file keeps it. An entry tern cannot read,
+    /// such as a kind a later version added, is left out.
+    pub fn read(value: Option<&serde_json::Value>) -> Self {
+        let entries = value.and_then(serde_json::Value::as_array);
+        Self(
+            entries
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    let server = entry.get("server")?.as_str()?;
+                    let failure = McpStartupFailure::from_key(entry.get("failure")?.as_str()?)?;
+                    Some((server.to_owned(), failure))
+                })
+                .collect(),
+        )
+    }
+
+    /// The list for the settings file.
+    pub fn write(&self) -> serde_json::Value {
+        self.iter()
+            .map(|(server, failure)| serde_json::json!({ "server": server, "failure": failure.key() }))
+            .collect()
+    }
 }
 
 /// The notices among `items` that ask an MCP server to sign in.

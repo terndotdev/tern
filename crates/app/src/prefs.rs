@@ -20,12 +20,14 @@ use gpui_kit::{App, Global, Window, px};
 use serde_json::json;
 use tern_composer::dispatch::FollowUp;
 use tern_conversation::file_links::OpenWith;
+use tern_conversation::mcp::MutedNotices;
 use tern_core::panel::{ToolLayout, ToolTab};
 use tern_explorer::kept::Kept;
 use tern_l10n::Locale;
 use tern_notifications::mode::NotificationMode;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::ModelSelection;
+use tern_protocol::thread::McpStartupFailure;
 use tern_providers::claude_switch::Mode;
 use tern_providers::model_options::RememberedOptions;
 use tern_providers::usage_limits::ProviderChoices;
@@ -119,6 +121,9 @@ pub struct Prefs {
     /// The origins of this Mac's server the user removed from tern, which
     /// tern does not add again on its own.
     pub dismissed_local: BTreeSet<String>,
+    /// The MCP servers whose startup notices the user hid, each for one kind
+    /// of failure.
+    pub muted_mcp_notices: MutedNotices,
     /// The keyboard shortcuts the user changed from tern's defaults.
     pub keybindings: Overrides,
     /// The options, such as reasoning effort and fast mode, the user last
@@ -171,6 +176,7 @@ impl Default for Prefs {
             local_port: None,
             node_path: None,
             dismissed_local: BTreeSet::new(),
+            muted_mcp_notices: MutedNotices::default(),
             keybindings: Overrides::default(),
             model_options: RememberedOptions::default(),
             files: Kept::default(),
@@ -493,6 +499,7 @@ fn parse(text: &str) -> Prefs {
         dismissed_local: strings(value.get("localServersDismissed"))
             .map(str::to_owned)
             .collect(),
+        muted_mcp_notices: MutedNotices::read(value.get("mutedMcpNotices")),
         keybindings: Overrides::read(value.get("keybindings"), crate::keymap::commands()),
         model_options: RememberedOptions::read(value.get("modelOptionsByModel")),
         files: Kept::read(value.get("filesExplorer")),
@@ -643,6 +650,7 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
         ("localServerPort", json!(prefs.local_port)),
         ("nodePath", json!(prefs.node_path)),
         ("localServersDismissed", json!(prefs.dismissed_local)),
+        ("mutedMcpNotices", prefs.muted_mcp_notices.write()),
     ];
     for (name, value) in fields {
         object.insert(name.to_owned(), value);
@@ -1027,6 +1035,20 @@ pub fn set_local_dismissed(origin: &str, dismissed: bool, cx: &mut App) {
     }
 }
 
+/// Hides `server`'s MCP startup notices of `failure` in every thread, or with
+/// `muted` false shows them again, and keeps it for the next launch.
+pub fn set_mcp_notice_muted(server: &str, failure: McpStartupFailure, muted: bool, cx: &mut App) {
+    let mut list = get(cx).muted_mcp_notices;
+    let changed = if muted {
+        list.mute(server, failure)
+    } else {
+        list.unmute(server, failure)
+    };
+    if changed {
+        update(cx, |prefs| prefs.muted_mcp_notices = list);
+    }
+}
+
 /// Keeps the keyboard shortcuts the user changed for the next launch.
 pub fn set_keybindings(overrides: Overrides, cx: &mut App) {
     update(cx, |prefs| prefs.keybindings = overrides);
@@ -1333,6 +1355,12 @@ mod tests {
             git_cli: Some("/opt/git/bin/git".into()),
             local_port: Some(59527),
             dismissed_local: ["ws://127.0.0.1:3773".to_owned()].into(),
+            muted_mcp_notices: {
+                let mut muted = MutedNotices::default();
+                muted.mute("node_repl", McpStartupFailure::MissingDesktopApp);
+                muted.mute("notion", McpStartupFailure::SignIn);
+                muted
+            },
             keybindings: Overrides::read(
                 Some(&json!({"sidebar.toggle": "cmd-shift-b", "chat.new": null})),
                 crate::keymap::commands(),

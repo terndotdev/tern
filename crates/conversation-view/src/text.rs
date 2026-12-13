@@ -173,6 +173,9 @@ pub struct Text {
     pub mcp_callback_label: &'static str,
     pub mcp_finish_sign_in: &'static str,
     pub mcp_try_again: &'static str,
+    /// On a notice that an MCP server failed to start: hides notices like it.
+    pub mcp_notice_mute: &'static str,
+    pub mcp_notice_mute_title: fn(&str) -> String,
     /// On the notice that a server restart cancelled a turn: continues it.
     pub restart_retry: &'static str,
     pub restart_retrying: &'static str,
@@ -385,6 +388,12 @@ pub static EN: Text = Text {
     mcp_callback_label: "Address of the page your browser opened",
     mcp_finish_sign_in: "Finish Sign-In",
     mcp_try_again: "Try Again",
+    mcp_notice_mute: "Don't Show Again",
+    mcp_notice_mute_title: |server| {
+        format!(
+            "Hide notices like this from {server} in every thread. Settings > MCP Servers shows them again."
+        )
+    },
     restart_retry: "Retry",
     restart_retrying: "Retrying…",
     restart_retry_title: "Continue the turn where it stopped",
@@ -586,6 +595,12 @@ pub static KO: Text = Text {
     mcp_callback_label: "브라우저가 연 페이지의 주소",
     mcp_finish_sign_in: "로그인 완료",
     mcp_try_again: "다시 시도",
+    mcp_notice_mute: "다시 보지 않기",
+    mcp_notice_mute_title: |server| {
+        format!(
+            "모든 스레드에서 {server}의 이런 알림을 숨겨요. 설정의 MCP 서버에서 다시 볼 수 있어요."
+        )
+    },
     restart_retry: "다시 시도",
     restart_retrying: "다시 시도하는 중…",
     restart_retry_title: "멈춘 곳부터 이어서 실행해요",
