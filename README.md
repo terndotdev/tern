@@ -46,7 +46,7 @@ git clone https://github.com/terndotdev/tern.git
 cd tern
 ```
 
-Claude Code를 쓰려면 어댑터의 의존성을 설치하세요. Codex만 쓴다면 이 단계는 건너뛰세요.
+소스에서 Claude Code를 쓰려면 아래 명령으로 어댑터의 의존성을 설치하세요. [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk)도 함께 설치되므로 앱에서 다시 설치할 필요가 없어요. Codex만 쓴다면 이 단계는 건너뛰세요.
 
 ```sh
 (cd bridge && npm ci --omit=optional)
@@ -62,6 +62,12 @@ cargo run -p tern
 앱을 열면 로컬 서버인 `tern-server`가 자동으로 시작돼요. tern은 자체 폴더에 데이터를 저장하고 T3 Code의 기존 대화나 설정을 가져오지 않아요.
 
 **프로젝트 추가**에서 작업할 폴더를 선택하고 **새 스레드**에서 모델을 고르세요. 처음에는 “이 저장소에서 테스트를 실행하는 방법을 찾아줘”처럼 작은 요청으로 시작해 보세요.
+
+### 앱에서 Claude Agent SDK 설치하기
+
+SDK가 없는 서버에 연결했다면 설정의 **Claude Code** 항목에서 설치하거나, Claude에 첫 메시지를 보낼 때 뜨는 안내창에서 설치할 수 있어요. 설치에 동의하면 `tern-server`가 해당 서버에 SDK를 내려받아 설치해요.
+
+tern은 서버에 설치한 SDK를 먼저 찾고, 없으면 `bridge/node_modules`에 있는 SDK를 사용해요.
 
 ### Linux에서 서버 연결 저장하기
 
