@@ -2,7 +2,7 @@
 //!
 //! `token_count` events carry no model or service tier, so both are carried forward from the
 //! lines before them: the model from the latest `turn_context`, the tier from the latest
-//! `thread_settings_applied`. Requests are billed from the request ledger
+//! `thread_settings_applied` or, before then, own-mode history ([`crate::history`]). Requests are billed from the request ledger
 //! (`token_usage_record` with a response id) when the rollout has one, and otherwise from each
 //! snapshot's `last_token_usage`, checked against the cumulative counters so that a replayed or
 //! rewound snapshot is not billed twice. A snapshot that cannot be reconciled is skipped and
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tern_protocol::usage::{PROVIDER_CODEX, UsageTokenTotals};
 
-use crate::record::{Record, Speed, timestamp_ms};
+use crate::record::{HistoricalTurn, Record, Speed, timestamp_ms};
 
 /// Lines that carry usage, and the metadata lines that carry model, tier and session.
 pub const MARKERS: &[&str] = &[
@@ -124,6 +124,7 @@ struct Attribution {
     timestamp_ms: i64,
     model: String,
     speed: Speed,
+    history_turn: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,6 +139,9 @@ pub struct State {
     model: String,
     speed: Speed,
     session_id: String,
+    openai: bool,
+    saw_settings: bool,
+    turn_id: Option<String>,
     last_usage_signature: Option<Usage>,
     last_cumulative: Option<Usage>,
     sequence_start: Option<(i64, Usage)>,
@@ -197,6 +201,11 @@ impl State {
             timestamp_ms,
             model: self.model.clone(),
             speed: self.speed,
+            history_turn: if self.openai && !self.saw_settings && !self.session_id.is_empty() {
+                self.turn_id.clone()
+            } else {
+                None
+            },
         }
     }
 
@@ -218,6 +227,10 @@ impl State {
             cache_creation_1h_tokens: 0,
             reported_cost_usd: None,
             speed: attribution.speed,
+            history: attribution.history_turn.as_ref().map(|id| HistoricalTurn {
+                id: id.clone(),
+                resolved: false,
+            }),
             dedupe_key: None,
         }
     }
@@ -306,6 +319,7 @@ fn parse_value(record: &Value, state: &mut State, out: &mut Vec<Record>) {
                 return;
             }
             state.saw_session_meta = true;
+            state.openai = payload["model_provider"] == "openai";
             let id = if !payload["id"].is_null() {
                 &payload["id"]
             } else {
@@ -324,7 +338,15 @@ fn parse_value(record: &Value, state: &mut State, out: &mut Vec<Record>) {
         }
         Some("turn_context") => {
             state.request_ledger_active = false;
+            // A carried model alone cannot identify this turn in history.
+            state.turn_id = None;
             if let Some(model) = payload["model"].as_str() {
+                if !model.is_empty() {
+                    state.turn_id = payload["turn_id"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned);
+                }
                 state.model = model.to_owned();
             }
             return;
@@ -337,6 +359,7 @@ fn parse_value(record: &Value, state: &mut State, out: &mut Vec<Record>) {
     }
     match payload["type"].as_str() {
         Some("thread_settings_applied") => {
+            state.saw_settings = true;
             let settings = &payload["thread_settings"];
             if settings.is_object() {
                 state.speed = speed_of(&settings["service_tier"]);

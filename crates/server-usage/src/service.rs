@@ -127,12 +127,24 @@ impl Usage {
         resolved: Resolved,
         state_dir: &Path,
     ) -> Result<UsageSummary, UsageReadError> {
+        self.summary_offline_in_with_prices(input, resolved, state_dir, Snapshot::default())
+            .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn summary_offline_in_with_prices(
+        &self,
+        input: UsageSummaryInput,
+        resolved: Resolved,
+        state_dir: &Path,
+        prices: Snapshot,
+    ) -> Result<UsageSummary, UsageReadError> {
         let window = window(&input)?;
         self.scan(
             input,
             resolved,
             window,
-            Snapshot::default(),
+            prices,
             UsageModelPrices::default(),
             Some(state_dir.to_owned()),
         )
@@ -351,12 +363,29 @@ fn scan(
             folder,
         })
         .collect();
-    let refreshed = refresh(&mut kept.files, &listed, &span, workers);
+    let mut refreshed = refresh(&mut kept.files, &listed, &span, workers);
     let Kept {
         files: cache,
         store,
         antigravity,
     } = kept;
+    if let Some(store) = store {
+        let allowed: HashSet<_> = listed
+            .iter()
+            .filter(|entry| entry.folder.format == transcript::Format::Codex)
+            .flat_map(|entry| entry.listing.iter().flat_map(|listing| &listing.files))
+            .filter(|file| file.mtime_ms >= span.oldest_mtime_ms)
+            .map(|file| file.path.as_path())
+            .collect();
+        crate::history::resolve(
+            store.state_dir(),
+            cache.iter_mut().filter(|((path, format), _)| {
+                *format == transcript::Format::Codex && allowed.contains(path.as_path())
+            }),
+            |at| aggregator.in_window(at),
+            &mut refreshed.changed,
+        );
+    }
     let mut scanned: Vec<Scanned> = listed
         .iter()
         .map(|listed| collect(cache, listed, &refreshed.failed, &span, &mut aggregator))
@@ -478,7 +507,7 @@ struct Refreshed {
     /// Transcripts that could not be read: they keep what they held at the last read.
     failed: HashSet<Key>,
     /// Transcripts read again, whose entries changed.
-    changed: Vec<Key>,
+    changed: HashSet<Key>,
 }
 
 /// Reads the listed transcripts in the window that are new or changed since they were last
@@ -529,7 +558,7 @@ fn refresh(
 
     let mut refreshed = Refreshed::default();
     for ((key, size, mtime_ms), parsed) in jobs.into_iter().zip(parsed) {
-        let parsed = match parsed {
+        let mut parsed = match parsed {
             Ok(parsed) => parsed,
             Err(error) => {
                 tracing::debug!(path = %key.0.display(), %error, "could not read a transcript");
@@ -537,6 +566,11 @@ fn refresh(
                 continue;
             }
         };
+        if key.1 == transcript::Format::Codex
+            && let Some(previous) = cache.get(&key)
+        {
+            crate::history::restore(previous, &mut parsed);
+        }
         let mut records = match cache.remove(&key) {
             Some(previous) if parsed.resumed => previous.records,
             _ => Vec::new(),
@@ -554,7 +588,7 @@ fn refresh(
                 position: parsed.position,
             },
         );
-        refreshed.changed.push(key);
+        refreshed.changed.insert(key);
     }
     refreshed
 }
@@ -649,7 +683,7 @@ fn prune(cache: &mut HashMap<Key, Cached>, listed: &[Listed]) -> Vec<Key> {
 fn persist(
     store: &Store,
     cache: &HashMap<Key, Cached>,
-    changed: &[Key],
+    changed: &HashSet<Key>,
     removed: &[Key],
     workers: usize,
 ) {

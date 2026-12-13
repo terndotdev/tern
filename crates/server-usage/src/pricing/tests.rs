@@ -20,6 +20,7 @@ fn record(model: &str) -> Record {
         cache_creation_1h_tokens: 10,
         reported_cost_usd: None,
         speed: Speed::Standard,
+        history: None,
         dedupe_key: None,
     }
 }

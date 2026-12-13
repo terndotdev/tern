@@ -22,7 +22,7 @@ const DIR: &str = "usage-cache";
 /// Raise it when `claude.rs`, `codex.rs`, `transcript.rs` or a stored type change what a read
 /// keeps of a transcript, so entries an older parser wrote are read again. tern's version is in
 /// the folder name too, so a release never trusts another release's entries.
-const PARSER_VERSION: u32 = 2;
+const PARSER_VERSION: u32 = 3;
 
 /// A transcript as the scans know it: its path and how it is read.
 pub(crate) type Key = (PathBuf, Format);
@@ -67,6 +67,10 @@ impl Store {
             state_dir: state_dir.to_owned(),
             dir: state_dir.join(DIR).join(version),
         }
+    }
+
+    pub fn state_dir(&self) -> &Path {
+        &self.state_dir
     }
 
     /// Whether the entries are kept in `state_dir`.

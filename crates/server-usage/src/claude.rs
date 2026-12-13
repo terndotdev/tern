@@ -85,6 +85,7 @@ fn parse_value(record: &Value, out: &mut Vec<Record>) {
         cache_creation_1h_tokens: cache_creation_1h(usage),
         reported_cost_usd: record["costUSD"].as_f64().filter(|cost| cost.is_finite()),
         speed,
+        history: None,
         dedupe_key: dedupe_key.clone(),
     });
 
@@ -112,6 +113,7 @@ fn parse_value(record: &Value, out: &mut Vec<Record>) {
             cache_creation_1h_tokens: cache_creation_1h(advisor),
             reported_cost_usd: None,
             speed,
+            history: None,
             dedupe_key: dedupe_key
                 .as_ref()
                 .map(|key| format!("{key}:advisor:{index}")),
