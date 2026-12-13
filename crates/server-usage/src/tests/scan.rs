@@ -3,6 +3,7 @@
 //! keeps its size and mtime, and read again when the cache is from another parser or damaged.
 
 use std::fs::File;
+use std::io::Read;
 
 use super::*;
 
@@ -281,4 +282,130 @@ async fn the_cache_forgets_a_transcript_that_is_gone() {
     let restarted = read_in(&Usage::new("host".into()), dirs(), state.path()).await;
     assert_eq!(cache_files(state.path()).len(), 1);
     assert_eq!(restarted["sources"][1]["status"], SOURCE_MISSING);
+}
+
+fn archive(path: &Path, data: &[u8]) {
+    std::fs::write(path, zstd::encode_all(data, 1).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn archives_match_plain_transcripts_and_do_not_double_count_copies() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let plain = root.path().join("session.jsonl");
+    let compressed = plain.with_extension("jsonl.zst");
+    let usage = Usage::new("host".into());
+    for (format, lines) in [
+        (
+            Format::Claude,
+            vec![claude(
+                "2026-03-01T01:00:00Z",
+                "a",
+                "opus",
+                "1",
+                [10, 2, 3, 23],
+            )],
+        ),
+        (
+            Format::Codex,
+            vec![
+                codex_meta("a"),
+                codex_turn("gpt-5.5"),
+                codex_count("2026-03-01T01:00:00Z", [10, 2, 23, 1], [10, 2, 23, 1]),
+            ],
+        ),
+    ] {
+        let dirs = || folders(&[(format, root.path())]);
+        // CRLF and a complete last event without a newline.
+        let text = lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        std::fs::write(&plain, &text).unwrap();
+        let expected = read_in(&usage, dirs(), state.path()).await;
+        assert_eq!(expected["buckets"][0]["records"], 1);
+        archive(&compressed, text.as_bytes());
+        let both = read_in(&usage, dirs(), state.path()).await;
+        assert_eq!(both["buckets"], expected["buckets"]);
+        assert_eq!(both["sources"][0]["scannedFiles"], 2);
+        std::fs::remove_file(&plain).unwrap();
+        assert_eq!(read_in(&usage, dirs(), state.path()).await, expected);
+        assert_eq!(
+            read_in(&Usage::new("host".into()), dirs(), state.path()).await,
+            expected
+        );
+        std::fs::remove_file(&compressed).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_broken_archive_keeps_the_last_read_and_retries_after_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let path = root.path().join("session.jsonl.zst");
+    let dirs = || folders(&[(Format::Codex, root.path())]);
+    let usage = Usage::new("host".into());
+    let rollout = |output| {
+        format!(
+            "{}\n{}\n{}\n",
+            codex_meta("a"),
+            codex_turn("gpt-5.5"),
+            codex_count(
+                "2026-03-01T01:00:00Z",
+                [10, 0, output, 0],
+                [10, 0, output, 0]
+            )
+        )
+    };
+    std::fs::write(root.path().join("unfinished.jsonl.zst.tmp"), b"bad").unwrap();
+    std::fs::write(&path, b"bad").unwrap();
+    let broken = read_in(&usage, dirs(), state.path()).await;
+    assert_eq!(broken["sources"][0]["status"], SOURCE_PARTIAL);
+    assert_eq!(broken["buckets"], json!([]));
+
+    archive(&path, rollout(23).as_bytes());
+    let first = read_in(&usage, dirs(), state.path()).await;
+    assert_eq!(first["sources"][0]["status"], SOURCE_OK);
+    assert_eq!(first["buckets"][0]["totals"]["outputTokens"], 23);
+    // The first frame is valid but different. No part of a torn replacement may be committed.
+    let mut bytes = zstd::encode_all(rollout(42).as_bytes(), 1).unwrap();
+    bytes.extend(zstd::encode_all(b"another frame\n".as_slice(), 1).unwrap());
+    bytes.pop();
+    std::fs::write(&path, bytes).unwrap();
+    let stale = read_in(&usage, dirs(), state.path()).await;
+    assert_eq!(stale["sources"][0]["status"], SOURCE_PARTIAL);
+    assert_eq!(stale["buckets"], first["buckets"]);
+    let restarted = Usage::new("host".into());
+    assert_eq!(read_in(&restarted, dirs(), state.path()).await, stale);
+    archive(&path, format!("{}more text\n", rollout(12345)).as_bytes());
+    let changed = read_in(&restarted, dirs(), state.path()).await;
+    assert_eq!(changed["sources"][0]["status"], SOURCE_OK);
+    assert_eq!(changed["buckets"][0]["totals"]["outputTokens"], 12345);
+    assert_eq!(changed, fresh(dirs()).await);
+}
+
+#[tokio::test]
+async fn an_oversized_archive_line_is_partial_and_a_replacement_recovers() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("session.jsonl.zst");
+    let dirs = || folders(&[(Format::Claude, root.path())]);
+    let usage = Usage::new("host".into());
+    let message = claude("2026-03-01T01:00:00Z", "a", "opus", "1", [10, 0, 0, 23]);
+    let mut encoder = zstd::Encoder::new(File::create(&path).unwrap(), 1).unwrap();
+    writeln!(encoder, "{message}").unwrap();
+    std::io::copy(
+        &mut std::io::repeat(b'x').take(16 * 1024 * 1024 + 1),
+        &mut encoder,
+    )
+    .unwrap();
+    drop(encoder.finish().unwrap());
+    let partial = read(&usage, dirs()).await;
+    assert_eq!(partial["sources"][0]["status"], SOURCE_PARTIAL);
+    assert_eq!(partial["buckets"], json!([]));
+
+    archive(&path, message.to_string().as_bytes());
+    let recovered = read(&usage, dirs()).await;
+    assert_eq!(recovered["sources"][0]["status"], SOURCE_OK);
+    assert_eq!(recovered["buckets"][0]["records"], 1);
 }
