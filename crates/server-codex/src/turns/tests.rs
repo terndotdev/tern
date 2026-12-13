@@ -225,4 +225,8 @@ fn mcp_sign_in_notice_belongs_to_the_current_thread_and_run() {
         .mcp_startup_notice("elsewhere", McpStartupFailure::Other, now)
         .encode();
     assert!(general["turnItem"].get("mcpSignIn").is_none());
+    // Each notice names its server and kind, which the user can hide it by.
+    assert_eq!(item["mcpStartup"]["server"], "example");
+    assert_eq!(item["mcpStartup"]["failure"], "signIn");
+    assert_eq!(general["turnItem"]["mcpStartup"]["failure"], "other");
 }

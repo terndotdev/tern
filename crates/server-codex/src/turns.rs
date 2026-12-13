@@ -46,6 +46,17 @@ const DESKTOP_APP_SERVERS: &[&str] = &["node_repl", "cua_repl", "computer-use"];
 const DESKTOP_APP_PATHS: &[&str] = &["chatgpt.app", "codex computer use.app", "cua_node"];
 
 impl McpStartupFailure {
+    /// The kind as the notice's `mcpStartup` names it, which tern keeps to let the user hide a
+    /// server's notices of one kind.
+    fn key(self) -> &'static str {
+        match self {
+            Self::SignIn => "signIn",
+            Self::MissingDesktopApp => "missingDesktopApp",
+            Self::MissingProgram => "missingProgram",
+            Self::Other => "other",
+        }
+    }
+
     /// Classifies an `mcpServer/startupStatus/updated` failure. The error text is only read here,
     /// never kept, because a provider error can carry credentials.
     pub(crate) fn classify(params: &Value) -> Self {
@@ -203,6 +214,7 @@ impl Turn {
         if failure == McpStartupFailure::SignIn {
             row["mcpSignIn"] = json!({ "server": server });
         }
+        row["mcpStartup"] = json!({ "server": server, "failure": failure.key() });
         ProviderEvent::TurnItemUpdated {
             driver: DRIVER.into(),
             turn_item: map(row),

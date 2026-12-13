@@ -1006,6 +1006,10 @@ pub enum TurnItemContent {
         /// Set when the notice says an MCP server needs the user to sign in.
         #[serde(default)]
         mcp_sign_in: Option<McpSignInNotice>,
+        /// Set when the notice says an MCP server failed to start: which
+        /// server, and why.
+        #[serde(default)]
+        mcp_startup: Option<McpStartupNotice>,
     },
     Error {
         failure: ProviderFailure,
@@ -1033,6 +1037,54 @@ pub enum TurnItemContent {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct McpSignInNotice {
     pub server: String,
+}
+
+/// The MCP server a notice says failed to start, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct McpStartupNotice {
+    pub server: String,
+    pub failure: McpStartupFailure,
+}
+
+/// Why an MCP server failed to start, as the server sorts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpStartupFailure {
+    /// The server wants the user to sign in.
+    SignIn,
+    /// The server comes with a desktop app that is not installed.
+    MissingDesktopApp,
+    /// The server's command names a program that is not there.
+    MissingProgram,
+    Other,
+    /// A kind a newer server added.
+    #[serde(other)]
+    Unknown,
+}
+
+impl McpStartupFailure {
+    /// The kind as the wire names it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::SignIn => "signIn",
+            Self::MissingDesktopApp => "missingDesktopApp",
+            Self::MissingProgram => "missingProgram",
+            Self::Other => "other",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// The kind `key` names, if tern knows it.
+    pub fn from_key(key: &str) -> Option<Self> {
+        [
+            Self::SignIn,
+            Self::MissingDesktopApp,
+            Self::MissingProgram,
+            Self::Other,
+        ]
+        .into_iter()
+        .find(|kind| kind.key() == key)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

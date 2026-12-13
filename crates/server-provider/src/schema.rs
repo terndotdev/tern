@@ -107,7 +107,7 @@ fn turn_item_fields(kind: &str) -> &'static [&'static str] {
             "options",
         ],
         "notification" => &["type", "source", "outcome", "summary", "detail"],
-        "system_notice" => &["type", "message", "level", "mcpSignIn"],
+        "system_notice" => &["type", "message", "level", "mcpSignIn", "mcpStartup"],
         "error" => &["type", "failure", "retry"],
         "compaction" => &[
             "type",
