@@ -47,13 +47,34 @@ class ReleaseSource(unittest.TestCase):
     def test_dispatch_is_smoke_only_even_with_ready_platforms(self):
         outputs = self.release_inputs("workflow_dispatch", "refs/heads/main", COMMIT, "0.0.0",
                                       "macos linux")
+        self.assertEqual(outputs["ref"], COMMIT)
+        self.assertEqual(outputs["version"], "0.0.0")
         self.assertEqual(outputs["tag"], "")
         self.assertEqual(json.loads(outputs["platforms"]), [])
+
+    def test_linux_smoke_only_receives_validated_inputs_without_secrets(self):
+        workflow = WORKFLOW.read_text()
+        job = []
+        for line in workflow.split("\n  linux-smoke:\n", 1)[1].splitlines():
+            if line and not line.startswith("    "):
+                break
+            if line.strip():
+                job.append(line)
+        self.assertCountEqual(job, [
+            "    needs: validate",
+            "    if: github.event_name == 'workflow_dispatch'",
+            "    uses: ./.github/workflows/release-linux.yml",
+            "    with:",
+            "      ref: ${{ needs.validate.outputs.ref }}",
+            "      version: ${{ needs.validate.outputs.version }}",
+            "      upload-artifacts: false",
+        ])
 
     def test_invalid_trigger_tag_date_version_and_commit_are_refused(self):
         for event, ref, commit, version in [
             ("pull_request", f"refs/tags/{TAG}", COMMIT, VERSION),
             ("push", "refs/heads/main", COMMIT, VERSION),
+            ("workflow_dispatch", "refs/heads/feature", COMMIT, VERSION),
             ("workflow_dispatch", f"refs/tags/{TAG}", COMMIT, VERSION),
             ("push", f"refs/tags/{TAG}", COMMIT, "1.20261212.1"),
             ("push", "refs/tags/v1.20260229.0", COMMIT, "1.20260229.0"),
