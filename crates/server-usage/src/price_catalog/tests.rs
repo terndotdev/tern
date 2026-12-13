@@ -90,3 +90,32 @@ async fn invalid_saved_catalog_and_invalid_download_use_the_built_in_rates() {
     assert_eq!(pricing.fetched_at, None);
     assert_eq!(pricing.known_models, 5);
 }
+
+#[tokio::test]
+async fn provisional_pricing_does_not_wait_for_a_download_or_use_another_servers_rates() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let catalog = Catalog::default();
+    let now = Timestamp::now().as_millisecond();
+    write_saved(&first.path().join(FILE), &saved(now)).unwrap();
+    let pending = catalog.0.lock().await;
+    let cached = tokio::time::timeout(Duration::from_secs(5), catalog.saved(first.path()))
+        .await
+        .expect("no download lock")
+        .pricing();
+    assert_eq!(cached.known_models, 1);
+    drop(pending);
+    catalog.read_with(first.path(), ready(None)).await;
+    assert_eq!(
+        catalog.saved(second.path()).await.pricing().source,
+        baseline::SOURCE
+    );
+    assert_eq!(
+        catalog
+            .read_with(second.path(), ready(None))
+            .await
+            .pricing()
+            .source,
+        baseline::SOURCE
+    );
+}

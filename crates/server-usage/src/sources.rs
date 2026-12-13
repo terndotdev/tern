@@ -25,7 +25,7 @@ pub struct Instance {
 }
 
 /// Where the instances' transcripts are.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Folder {
     pub format: Format,
     pub dir: PathBuf,

@@ -69,6 +69,10 @@ impl Store {
         }
     }
 
+    pub fn coverage_path(&self) -> PathBuf {
+        self.dir.join("coverage")
+    }
+
     pub fn state_dir(&self) -> &Path {
         &self.state_dir
     }
@@ -78,13 +82,16 @@ impl Store {
         self.state_dir == state_dir
     }
 
-    /// The entries of transcripts that are still there, read on up to `workers` threads. Other
-    /// versions' folders go, and so do entries that cannot be read or whose transcript is gone:
-    /// the scan reads those transcripts from the start, as it would with no cache.
-    pub fn load(&self, workers: usize) -> Vec<(Key, Cached)> {
+    /// Load only server state here. Checking transcript paths belongs to the walk of
+    /// currently allowed folders, which also prunes entries for files that disappeared.
+    pub fn load(&self, workers: usize) -> Vec<Option<(Key, Cached)>> {
         self.remove_other_versions();
         let files: Vec<PathBuf> = match std::fs::read_dir(&self.dir) {
-            Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),
+            Ok(entries) => entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.file_name().is_none_or(|name| name != "coverage"))
+                .collect(),
             Err(error) => {
                 if error.kind() != io::ErrorKind::NotFound {
                     tracing::debug!(dir = %self.dir.display(), %error, "could not read the usage cache");
@@ -93,9 +100,6 @@ impl Store {
             }
         };
         parallel::map(workers, &files, |file| self.load_entry(file))
-            .into_iter()
-            .flatten()
-            .collect()
     }
 
     fn load_entry(&self, file: &Path) -> Option<(Key, Cached)> {
@@ -121,13 +125,7 @@ impl Store {
             self.discard(file, "an entry under another transcript's name");
             return None;
         }
-        match std::fs::metadata(&key.0) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.discard(file, "its transcript is gone");
-                None
-            }
-            _ => Some((key, entry.cached)),
-        }
+        Some((key, entry.cached))
     }
 
     /// Keeps what `key`'s transcript held. A failure is only logged: the next start reads the
