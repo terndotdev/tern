@@ -38,7 +38,7 @@ With the switch on, a toast appears in the front tern window when the user is on
 - Tern sends a silent banner through the session's freedesktop notification service. A session without that service shows no banner. Linux does not yet play tern's notification sounds.
 - Desktops that support notification actions can open the thread on its server. On Wayland the desktop supplies an activation token when it allows the window to take focus. Without a token, the thread opens in tern without raising the window. With no action support the banner still shows the alert.
 - Returning to the main window or changing notification mode clears the banners. Muting a thread or removing its server clears the affected banners.
-- Launchers that advertise the Unity LauncherEntry interface, including Plasma’s Icons-only Task Manager, can show the unseen thread count on the `io.github.terndotdev.tern.desktop` entry. The launcher update carries the desktop entry, count and visibility. Banners work independently of launcher support.
+- Launchers that advertise the Unity LauncherEntry interface, including Plasma’s Icons-only Task Manager, can show the unseen thread count on the `io.github.terndotdev.tern.desktop` entry. The launcher update carries the desktop entry, count and visibility. If the launcher restarts, the next successful banner for an unseen thread restores the count, even for a thread already counted. Banners work independently of launcher support.
 
 ## Permission
 
