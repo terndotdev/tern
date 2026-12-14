@@ -19,6 +19,8 @@ mod issues;
 mod metadata;
 #[path = "own_agent_tools/scheduled.rs"]
 mod scheduled;
+#[path = "own_agent_tools/wait_hint.rs"]
+mod wait_hint;
 
 use std::time::Duration;
 

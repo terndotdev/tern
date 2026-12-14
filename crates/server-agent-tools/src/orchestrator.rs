@@ -170,8 +170,69 @@ impl AgentTools<'_> {
         Ok(result)
     }
 
+    async fn child_wakes_parent(
+        &self,
+        parent: &str,
+        target: &Value,
+        run: &Value,
+    ) -> Result<bool, String> {
+        // The first run is untagged. Its fork node names the task until it has a result.
+        let tagged = run["delegatedTaskId"].as_str();
+        let fork = &target["forkedFrom"];
+        let Some(task_id) =
+            tagged.or_else(|| fork["nodeId"].as_str().filter(|_| fork["type"] == "node"))
+        else {
+            return Ok(false);
+        };
+        let db = self.threads.db().clone();
+        let parent = parent.to_owned();
+        let child = text(target, "id").to_owned();
+        let task_id = task_id.to_owned();
+        let tagged = tagged.is_some();
+        tokio::task::spawn_blocking(move || {
+            let error = |value: Value| text(&value, "message").to_owned();
+            let tasks = reads::thread_records(
+                &db,
+                &parent,
+                &["subagents".into()],
+                &serde_json::Map::from_iter([("subagentIds".into(), json!([task_id]))]),
+            )
+            .map_err(error)?;
+            let task = &tasks["subagents"][0];
+            if task["id"] != task_id
+                || task["origin"] != "app_owned"
+                || task["threadId"] != parent
+                || task["childThreadId"] != child
+                || task["completionDelivery"]["state"] == "disposed"
+                || (!tagged && !task["result"].is_null())
+            {
+                return Ok(false);
+            }
+            // A live question or approval needs an answer before the child can finish.
+            let records = reads::thread_records(
+                &db,
+                &child,
+                &["runtimeRequests".into()],
+                &serde_json::Map::from_iter([(
+                    "runtimeRequestStatuses".into(),
+                    json!(["pending"]),
+                )]),
+            )
+            .map_err(error)?;
+            Ok(!records["runtimeRequests"]
+                .as_array()
+                .is_some_and(|requests| {
+                    requests
+                        .iter()
+                        .any(|request| request["responseCapability"]["type"] == "live")
+                }))
+        })
+        .await
+        .map_err(|_| "Could not check whether the child will wake this thread.".to_owned())?
+    }
+
     pub(crate) async fn wait(&self, input: &Value) -> ToolResult {
-        self.caller_shell(false).await?;
+        let caller = self.caller_shell(false).await?;
         let target = self.target(input).await?;
         let mut request = input.clone();
         request["projectId"] = target["projectId"].clone();
@@ -182,6 +243,13 @@ impl AgentTools<'_> {
             "threadId": target["id"], "runId": run["id"],
             "status": run_outcome(run), "timedOut": waited["timedOut"],
         });
+        if waited["timedOut"] == true
+            && result["status"] != "waiting"
+            && let Some(parent) = caller["id"].as_str()
+            && self.child_wakes_parent(parent, &target, run).await?
+        {
+            result["next"] = json!(super::delegation::RUNNING_TASK_NEXT);
+        }
         if let Some(output) = run["output"].get("value") {
             result["output"] = output.clone();
         }
