@@ -376,17 +376,41 @@ pub fn same(left: &[Folder], right: &[Folder]) -> bool {
 /// declares, relative to its folder with `/` separators.
 pub fn parse_gitmodules_paths(text: &str) -> Vec<String> {
     static SECTION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?s)^\s*\[((?:"(?:\\.|[^"\\])*"|[^\]"])*)\]"#).expect("the pattern builds")
+        #[expect(
+            clippy::expect_used,
+            reason = "the fixed bracketed section pattern compiles in the gitmodules tests"
+        )]
+        let pattern = Regex::new(r#"(?s)^\s*\[((?:"(?:\\.|[^"\\])*"|[^\]"])*)\]"#)
+            .expect("valid Git config section pattern");
+        pattern
     });
     static SUBMODULE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?is)^submodule(?:\.([a-z0-9.-]*))?(?:\s+"((?:\\.|[^"\\])*)")?$"#)
-            .expect("the pattern builds")
+        #[expect(
+            clippy::expect_used,
+            reason = "the fixed dotted and quoted subsection pattern compiles in the gitmodules tests"
+        )]
+        let pattern =
+            Regex::new(r#"(?is)^submodule(?:\.([a-z0-9.-]*))?(?:\s+"((?:\\.|[^"\\])*)")?$"#)
+                .expect("valid Git submodule section pattern");
+        pattern
     });
     static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?is)^\s*([a-z][a-z0-9-]*)\s*=(.*)$").expect("the pattern builds")
+        #[expect(
+            clippy::expect_used,
+            reason = "the fixed key and value pattern compiles in the gitmodules tests"
+        )]
+        let pattern = Regex::new(r"(?is)^\s*([a-z][a-z0-9-]*)\s*=(.*)$")
+            .expect("valid Git config entry pattern");
+        pattern
     });
-    static ESCAPED: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?s)\\(.)").expect("the pattern builds"));
+    static ESCAPED: LazyLock<Regex> = LazyLock::new(|| {
+        #[expect(
+            clippy::expect_used,
+            reason = "the fixed backslash and character pattern compiles in the quoted submodule test"
+        )]
+        let pattern = Regex::new(r"(?s)\\(.)").expect("valid Git subsection escape pattern");
+        pattern
+    });
 
     let lines: Vec<&str> = text
         .split('\n')
@@ -606,6 +630,35 @@ mod tests {
     fn gitmodules_paths_follow_git_syntax() {
         let text = "[submodule \"vendor/a\"]\n\tpath = vendor/a/\n[submodule \"b\"] path = \"lib b\" # note\n[core]\n\tpath = no\n";
         assert_eq!(parse_gitmodules_paths(text), ["vendor/a", "lib b"]);
+    }
+
+    #[test]
+    fn gitmodules_quoted_and_dotted_names_keep_order_across_crlf() {
+        let text = r#"[submodule "vendor\]\"a"] PATH = old
+[SubModule.LIB.Core]
+path = libs/old
+[submodule "last"] path = last/
+[submodule "vendor]\"a"] path = "vendor\\pkg\"x"/ ; note
+[submodule.lib.core] path = libs/core\
+-v2/
+"#
+        .replace('\n', "\r\n");
+        assert_eq!(
+            parse_gitmodules_paths(&text),
+            [r#"vendor\pkg"x"#, "libs/core-v2", "last"]
+        );
+    }
+
+    #[test]
+    fn gitmodules_paths_preserve_malformed_section_handling() {
+        let text = r#"[submodule "kept"] path = old
+[submodule "unterminated]
+path = still-kept
+[submodule "extra" garbage] path = ignored
+[submodule] path = ignored
+[submodule "last"] path = final
+"#;
+        assert_eq!(parse_gitmodules_paths(text), ["still-kept", "final"]);
     }
 
     #[test]
