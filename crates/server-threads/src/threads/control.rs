@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 
-use super::command::Command;
+use super::command::{Command, Kind};
 use super::decide::{
     Effect, Event, Plan, Refusal, end_watches, limit_recovery_with, load, not_applied,
     not_applied_yet, thread_event,
@@ -1404,19 +1404,44 @@ pub fn queued_cancel(
         Some(id) => message(transaction, thread_id, id)?,
         None => None,
     };
-    if queued_message.as_ref().is_some_and(|message| {
-        message.contains_key("delegatedCompletion")
-            || message
-                .get("context")
-                .is_some_and(|context| context.get("guest").is_some())
-    }) {
-        return Ok(Err(not_applied(
-            "cancelling a delegated result's wake or a guest's message",
-            "disposing one wake of delegated results and guest links are not ported",
-        )));
+    let now = iso(now);
+    let mut events = Vec::new();
+    if let Some(message) = queued_message {
+        if message
+            .get("context")
+            .is_some_and(|context| context.get("guest").is_some())
+        {
+            return Ok(Err(not_applied(
+                "cancelling a guest's message",
+                "guest links are not ported",
+            )));
+        }
+        if message.contains_key("delegatedCompletion") {
+            // Interrupt also selects queued runs here. Only explicit cancellation dismisses a wake.
+            if !matches!(command.kind, Kind::QueuedRunCancel { .. }) {
+                return Ok(Err(not_applied(
+                    "interrupting a delegated result's wake",
+                    "cancel the queued run instead",
+                )));
+            }
+            let Some(disposal) = super::delegation::completion::dispose_queued_wake(
+                transaction,
+                thread_id,
+                &run,
+                &message,
+                &now,
+            )?
+            else {
+                return Ok(Err(Refusal::Dispatch(format!(
+                    "Run {run_id} no longer matches the pending delegated results."
+                ))));
+            };
+            events = disposal;
+        }
     }
+    events.extend(cancellation(transaction, thread_id, &run, &now)?);
     Ok(Ok(Plan {
-        events: cancellation(transaction, thread_id, &run, &iso(now))?,
+        events,
         ..Plan::default()
     }))
 }
