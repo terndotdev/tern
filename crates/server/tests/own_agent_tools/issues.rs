@@ -451,7 +451,10 @@ async fn agent(own: &Own, address: &str, id: &str) -> McpClient {
 #[tokio::test(flavor = "multi_thread")]
 async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract() {
     let base = tempfile::tempdir().unwrap();
-    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await;
+    // Keep the project identity enricher's background probes out of the issue counts.
+    let mut tools = scratch_tools(base.path());
+    tools.git = base.path().join("unused-identity-git");
+    let (own, address) = start_own_with(base.path(), tools).await;
     let mut socket = open(&address).await;
     for (id, title) in [
         ("caller-project", "Z Caller"),
