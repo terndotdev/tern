@@ -68,7 +68,8 @@ version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)"
 cp "$root/LICENSE" "$root/LICENSE-T3-MIT" "$out/"
 cat > "$out/NOTICE" <<NOTICE
 This folder holds tern's Claude adapter, under AGPL-3.0-only in LICENSE.
-LICENSE-T3-MIT preserves the notice for parts ported from T3 Code.
+LICENSE-T3-MIT preserves the MIT notice for parts ported from T3 Code
+and for tern's code from before the move to AGPL-3.0-only.
 It does not include Anthropic's Claude Agent SDK
 (@anthropic-ai/claude-agent-sdk): tern-server downloads it from the npm
 registry when the person installs it from tern's settings, and its own terms

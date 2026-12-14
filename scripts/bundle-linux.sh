@@ -52,7 +52,18 @@ sed -e "s/^pkgver=0$/pkgver=$version/" -e "s/PAYLOAD_SHA256/$checksum/" \
 	packaging/linux/PKGBUILD > "$out/arch/PKGBUILD"
 
 install -d "$stage/usr/share/doc/tern-desktop"
-cat LICENSE LICENSE-T3-MIT licenses/LUCIDE crates/explorer-view/assets/file-icons/LICENSE.md > "$stage/usr/share/doc/tern-desktop/copyright"
+# One block per component, each headed by what it covers, so a reader can tell the licenses apart.
+copyright_block() {
+	printf '%s\n\n' "$1"
+	cat "$2"
+	printf '\n\n'
+}
+{
+	copyright_block "tern: AGPL-3.0-only" LICENSE
+	copyright_block "Code ported from T3 Code, and tern's code from before the relicensing: MIT" LICENSE-T3-MIT
+	copyright_block "Lucide icons: ISC, with Feather-derived icons under MIT" licenses/LUCIDE
+	copyright_block "Pierre file icons: Apache-2.0" crates/explorer-view/assets/file-icons/LICENSE.md
+} > "$stage/usr/share/doc/tern-desktop/copyright"
 install -d "$stage/DEBIAN"
 cat > "$stage/DEBIAN/control" <<EOF
 Package: tern-desktop

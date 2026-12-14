@@ -11,7 +11,7 @@ This page holds the rules every issue and pull request follows, whether a person
 
 ## License
 
-Contributions to tern are licensed under [AGPL-3.0-only](LICENSE). Parts ported from T3 Code retain their [MIT notice](LICENSE-T3-MIT).
+Contributions to tern are licensed under [AGPL-3.0-only](LICENSE). Parts ported from T3 Code, and tern's code from before the move to AGPL-3.0-only, retain their [MIT notice](LICENSE-T3-MIT).
 
 ## Setup
 
