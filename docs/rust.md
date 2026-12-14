@@ -22,7 +22,7 @@ The rules every Rust change in tern follows, for people and agents. `CLAUDE.md` 
 ## What is enforced today
 
 - `[workspace.lints]` in `Cargo.toml` denies `unsafe_code` and `mod_module_files` and warns on `clippy::all`. Every crate takes it with `[lints] workspace = true`.
-- Nothing enforces the first rule above yet. `clippy::unwrap_used`, `expect_used` and `panic` are off, and the code has many such calls, tests included. Turning them on needs a count of the hits outside tests and a start at `warn`, with `allow-unwrap-in-tests`, `allow-expect-in-tests` and `allow-panic-in-tests` in `clippy.toml`. Until then, review keeps the rule.
+- `tern-l10n` warns on `clippy::unwrap_used`, `expect_used` and `panic`. `clippy.toml` exempts test code from these lints; integration-test helpers, `testing` features and examples are not covered by those exemptions. The rest of the workspace still needs the rule enforced (#825), so review keeps it there.
 
 ## Before you finish
 
