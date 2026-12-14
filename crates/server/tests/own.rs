@@ -184,6 +184,95 @@ async fn a_chunk_waits_for_the_ack_of_the_one_before() {
 }
 
 #[tokio::test]
+async fn each_config_stream_waits_for_its_own_ack_while_unary_calls_finish() {
+    let (_dir, own, address) = start().await;
+    let mut socket = connect(&address, Some(&session(&own))).await.unwrap();
+    for id in [1, 2] {
+        send(&mut socket, request(id, "subscribeServerConfig", json!({}))).await;
+        let snapshot = receive(&mut socket).await;
+        assert_eq!(snapshot["requestId"], id.to_string());
+        assert_eq!(snapshot["values"][0]["type"], "snapshot");
+    }
+
+    send(
+        &mut socket,
+        request(
+            3,
+            "server.updateSettings",
+            json!({
+                "patch": { "promptSuggestionsEnabled": true }
+            }),
+        ),
+    )
+    .await;
+    let exit = receive(&mut socket).await;
+    assert_eq!(exit["requestId"], "3");
+    assert_eq!(exit["exit"]["_tag"], "Success");
+    assert_eq!(exit["exit"]["value"]["promptSuggestionsEnabled"], true);
+
+    // A late ack for the completed call cannot release either subscription.
+    send(&mut socket, ack(3)).await;
+    assert!(quiet(&mut socket).await);
+    for id in [2, 1] {
+        send(&mut socket, ack(id)).await;
+        let chunk = receive(&mut socket).await;
+        assert_eq!(chunk["_tag"], "Chunk");
+        assert_eq!(chunk["requestId"], id.to_string());
+        let update = &chunk["values"][0];
+        assert_eq!(update["type"], "settingsUpdated");
+        assert_eq!(
+            update["payload"]["settings"]["promptSuggestionsEnabled"],
+            true
+        );
+        if id == 2 {
+            assert!(quiet(&mut socket).await, "stream 1 still needs its ack");
+        }
+    }
+}
+
+#[tokio::test]
+async fn interrupt_discards_a_blocked_stream_and_its_pending_changes() {
+    let (_dir, own, address) = start().await;
+    let mut socket = connect(&address, Some(&session(&own))).await.unwrap();
+    send(&mut socket, request(1, "subscribeServerConfig", json!({}))).await;
+    assert_eq!(receive(&mut socket).await["values"][0]["type"], "snapshot");
+    own.settings
+        .update(&json!({ "patch": { "promptSuggestionsEnabled": true } }))
+        .await
+        .unwrap();
+
+    let interrupt = json!({ "_tag": "Interrupt", "requestId": "1" });
+    send(&mut socket, interrupt.clone()).await;
+    assert_eq!(
+        receive(&mut socket).await,
+        json!({ "_tag": "Exit", "requestId": "1", "exit": {
+            "_tag": "Failure", "cause": [{ "_tag": "Interrupt", "fiberId": 0 }]
+        } })
+    );
+    send(&mut socket, ack(1)).await;
+    send(&mut socket, interrupt).await;
+    send(&mut socket, request(1, "subscribeServerConfig", json!({}))).await;
+    let snapshot = receive(&mut socket).await;
+    assert_eq!(snapshot["values"][0]["type"], "snapshot");
+    assert_eq!(
+        snapshot["values"][0]["config"]["settings"]["promptSuggestionsEnabled"],
+        true
+    );
+    own.settings
+        .update(&json!({ "patch": { "promptSuggestionsEnabled": false } }))
+        .await
+        .unwrap();
+    assert!(quiet(&mut socket).await, "the new stream needs a fresh ack");
+    send(&mut socket, ack(1)).await;
+    let chunk = receive(&mut socket).await;
+    assert_eq!(chunk["requestId"], "1");
+    assert_eq!(
+        chunk["values"][0]["payload"]["settings"]["promptSuggestionsEnabled"],
+        false
+    );
+}
+
+#[tokio::test]
 async fn a_refused_change_fails_with_a_settings_error() {
     let (_dir, own, address) = start().await;
     let mut socket = connect(&address, Some(&session(&own))).await.unwrap();
