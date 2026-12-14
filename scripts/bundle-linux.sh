@@ -60,7 +60,7 @@ copyright_block() {
 }
 {
 	copyright_block "tern: AGPL-3.0-only" LICENSE
-	copyright_block "Code ported from T3 Code, and tern's code from before the relicensing: MIT" LICENSE-T3-MIT
+	copyright_block "Code ported from T3 Code: MIT" LICENSE-T3-MIT
 	copyright_block "Lucide icons: ISC, with Feather-derived icons under MIT" licenses/LUCIDE
 	copyright_block "Pierre file icons: Apache-2.0" crates/explorer-view/assets/file-icons/LICENSE.md
 } > "$stage/usr/share/doc/tern-desktop/copyright"
