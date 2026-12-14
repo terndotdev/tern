@@ -2,6 +2,8 @@
 //! pointer without placing another window on the desktop. Only this tab's
 //! GTK client can connect. The server does not forward anything to the host.
 
+// GSK reads the renderer name as a raw C string. Setting that pointer
+// through GObject needs `unsafe`, and the string outlives the display.
 #![allow(unsafe_code)]
 
 use std::collections::HashSet;

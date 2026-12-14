@@ -77,6 +77,8 @@ define_class!(
     #[ivars = State]
     struct Delegate;
 
+    // SAFETY: Delegate inherits NSObject's implementation of the protocol
+    // and overrides none of its methods.
     unsafe impl NSObjectProtocol for Delegate {}
 
     // SAFETY: each method's signature is the protocol's, as objc2-web-kit
@@ -159,6 +161,9 @@ define_class!(
     }
 
     impl Delegate {
+        // SAFETY: This matches Foundation's KVO callback signature. The
+        // change dictionary and context go unused, and we check the
+        // observed object's class before reading web view properties.
         #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
         fn observe(
             &self,
