@@ -26,7 +26,7 @@ const MAX_LISTED_TASKS: usize = 10;
 const SESSION_MODE_OPTION: &str = "_t3/session-mode";
 const TERMINAL: &[&str] = &["completed", "failed", "cancelled", "interrupted"];
 /// `ORCHESTRATOR_MCP_RUNNING_TASK_NEXT`: what a running task's answer tells its agent.
-const RUNNING_TASK_NEXT: &str = "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
+pub(super) const RUNNING_TASK_NEXT: &str = "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
 /// `DEFAULT_WAIT_TIMEOUT_MS` and `MAX_WAIT_TIMEOUT_MS`.
 const DEFAULT_WAIT_MS: u64 = 30_000;
 const MAX_WAIT_MS: u64 = 45_000;
