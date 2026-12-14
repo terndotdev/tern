@@ -172,6 +172,10 @@ fn title_settings(settings: &Value, project_id: &str) -> (Value, Value) {
 
 /// An auth, permission or quota refusal fails the same way on every attempt.
 fn retryable(error: &Error) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed pattern uses a valid case flag and word boundaries around finite alternatives of literals and character classes"
+    )]
     static PROVIDER_REFUSAL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(?:40[13]|forbidden|unauthori[sz]ed|quota|usage limit)\b")
             .expect("a valid regex")

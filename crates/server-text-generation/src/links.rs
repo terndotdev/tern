@@ -39,8 +39,16 @@ pub async fn thread_title_links(
     message: &str,
     cwd: &str,
 ) -> Option<String> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed HTTPS pattern uses a valid case flag and a negated delimiter class with an escaped closing bracket"
+    )]
     static LINK: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"(?i)https://[^\s<>"')\]`]+"#).expect("a valid regex"));
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed pattern repeats one punctuation class at the end anchor"
+    )]
     static TRAILING: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[.,:;!?*]+$").expect("a valid regex"));
     let mut links: Vec<(String, BoxFuture<'static, Result<LinkSubject, ()>>)> = Vec::new();
@@ -81,4 +89,42 @@ pub async fn thread_title_links(
     }))
     .await;
     Some(summaries.join("\n\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FakeResolver;
+
+    impl LinkResolver for FakeResolver {
+        fn resolve(
+            &self,
+            url: &Url,
+            _cwd: &str,
+        ) -> Option<BoxFuture<'static, Result<LinkSubject, ()>>> {
+            let title = url.path().to_owned();
+            Some(Box::pin(
+                async move { Ok(LinkSubject { title, body: None }) },
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn title_links_strip_trailing_punctuation_and_skip_malformed_urls() {
+        let message = "https://:bad HTTP://example.test/skip (HTTPS://example.test/issues/7!?*)";
+        let context = thread_title_links(&FakeResolver, message, ".")
+            .await
+            .unwrap();
+        let (url, summary) = context.split_once('\n').unwrap();
+        assert_eq!(url, "https://example.test/issues/7");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(summary).unwrap(),
+            json!({ "title": "/issues/7", "body": "" })
+        );
+        assert_eq!(
+            thread_title_links(&FakeResolver, "https://:bad", ".").await,
+            None
+        );
+    }
 }

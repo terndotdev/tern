@@ -17,6 +17,10 @@ const MAX_HREF: usize = 9 * (MAX_TEXT + MAX_COMMENT + 3 * MAX_ID + 2 * CONTEXT) 
 
 /// `CITATION_LINK` with an unbounded href: one longer than upstream's bound matches nowhere
 /// there, so [`to_plain_text`] leaves it as it is.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed citation pattern has escaped delimiters, one capture and a finite negated class of valid Unicode ranges"
+)]
 static CITATION_LINK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\[Assistant quote\]\((t3-citation://v1/[^\t\n\x0B\x0C\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF})]+)\)")
         .expect("a valid regex")
@@ -146,5 +150,7 @@ mod tests {
         );
         let broken = "[Assistant quote](t3-citation://v1/env/thread/msg?text=x&start=5&end=1&prefix=&suffix=)";
         assert_eq!(to_plain_text(broken), broken);
+        let whitespace = link.replace("Use+a", "Use\u{00a0}a");
+        assert_eq!(to_plain_text(&whitespace), whitespace);
     }
 }

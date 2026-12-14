@@ -156,14 +156,34 @@ pub fn fold_latin_diacritics(text: &str) -> String {
 
 /// `sanitizeBranchFragment`.
 pub fn branch_fragment(raw: &str) -> String {
+    #[expect(
+        clippy::expect_used,
+        reason = "both anchored alternatives repeat the same fixed class of punctuation and valid Unicode whitespace ranges"
+    )]
     static EDGES: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^[./\t\n\x0B\x0C\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}_-]+|[./\t\n\x0B\x0C\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}_-]+$")
             .expect("a valid regex")
     });
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed pattern repeats a negated class with ordered lowercase ASCII and digit ranges"
+    )]
     static OTHER: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[^a-z0-9/_-]+").expect("a valid regex"));
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed pattern repeats a literal slash"
+    )]
     static SLASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/+").expect("a valid regex"));
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed pattern repeats a literal dash"
+    )]
     static DASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-+").expect("a valid regex"));
+    #[expect(
+        clippy::expect_used,
+        reason = "both anchored alternatives repeat the same fixed punctuation class with a final literal dash"
+    )]
     static PUNCTUATION_EDGES: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^[./_-]+|[./_-]+$").expect("a valid regex"));
 
@@ -188,8 +208,16 @@ pub fn branch_fragment(raw: &str) -> String {
 
 /// `formatGeneratedBranchName`: `naming` is the request's `BranchNamingOptions`.
 pub fn generated_branch_name(raw: &str, naming: &Value) -> String {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed pattern repeats a negated class with ordered ASCII letter and digit ranges"
+    )]
     static OTHER: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[^a-zA-Z0-9_-]+").expect("a valid regex"));
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed pattern repeats a literal dash"
+    )]
     static DASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-+").expect("a valid regex"));
     let mode = naming["mode"].as_str();
     if mode == Some("custom") {
@@ -256,8 +284,9 @@ mod tests {
     #[test]
     fn a_branch_name_follows_the_naming_mode() {
         assert_eq!(branch_fragment("  Fix Łódź login!  "), "fix-lodz-login");
+        assert_eq!(branch_fragment("./\u{feff}Fíx///x---y😺"), "fix/x-y");
         assert_eq!(branch_fragment("..."), "update");
-        let naming = json!({ "mode": "static", "prefix": "Team A//x" });
+        let naming = json!({ "mode": "static", "prefix": "Team--- A//x" });
         assert_eq!(
             generated_branch_name("Add search", &naming),
             "Team-A/x/add-search"
