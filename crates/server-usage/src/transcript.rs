@@ -74,10 +74,37 @@ impl State {
     }
 }
 
+// Unlike the pinned reader's size and mtime check, distinguish a rename over the
+// same path from an in-place write. Keep the old check where identity is unavailable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct FileIdentity {
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl FileIdentity {
+    #[cfg(unix)]
+    fn of(metadata: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn of(_: &std::fs::Metadata) -> Self {
+        Self {}
+    }
+}
+
 /// A transcript a listing found.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TranscriptFile {
     pub path: PathBuf,
+    pub(crate) identity: FileIdentity,
     pub size: u64,
     pub mtime_ms: i64,
 }
@@ -127,6 +154,7 @@ fn walk(dir: &Path, listing: &mut Listing) {
         match std::fs::metadata(&path) {
             Ok(metadata) => listing.files.push(TranscriptFile {
                 path,
+                identity: FileIdentity::of(&metadata),
                 size: metadata.len(),
                 mtime_ms: modified_ms(&metadata),
             }),
@@ -186,10 +214,19 @@ fn guard_hash(file: &mut File, offset: u64) -> io::Result<u32> {
     Ok(fnv1a(&window))
 }
 
-/// Reads `path`'s records, going on from `resume` when the bytes before it are unchanged.
-pub fn read(path: &Path, format: Format, resume: Option<&Position>) -> io::Result<Parsed> {
-    let mut file = File::open(path)?;
-    if archived(path) {
+/// Read the listed file, going on from `resume` when the bytes before it are unchanged.
+pub fn read(
+    listed: &TranscriptFile,
+    format: Format,
+    resume: Option<&Position>,
+) -> io::Result<Parsed> {
+    let mut file = File::open(&listed.path)?;
+    // A rename between the walk and open must not resume or cache a different file.
+    #[cfg(unix)]
+    if FileIdentity::of(&file.metadata()?) != listed.identity {
+        return Err(io::Error::other("transcript replaced during scan"));
+    }
+    if archived(&listed.path) {
         return read_archive(file, format, MAX_COMPRESSED, MAX_DECOMPRESSED, MAX_LINE);
     }
     let mut state = State::new(format);
@@ -332,6 +369,21 @@ mod tests {
     use std::io::Write;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rename_between_listing_and_open_retries_on_the_next_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("one.jsonl");
+        File::create(&path).unwrap();
+        let before = list(root.path());
+        tempfile::NamedTempFile::new_in(root.path())
+            .unwrap()
+            .persist(&path)
+            .unwrap();
+        assert!(read(&before.files[0], Format::Claude, None).is_err());
+        assert!(read(&list(root.path()).files[0], Format::Claude, None).is_ok());
+    }
 
     #[test]
     fn archive_limits_apply_to_whole_lines_and_across_frames() {

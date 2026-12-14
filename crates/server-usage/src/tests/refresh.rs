@@ -257,3 +257,139 @@ async fn saved_codex_rollouts_keep_copy_order_and_use_current_prices() {
     assert_eq!(output(&saved), 5);
     assert!((bucket(&saved, DAY, "example").cost_usd - 0.025).abs() < 1e-12);
 }
+
+#[cfg(unix)]
+mod replacement {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+
+    use super::*;
+
+    fn replace(path: &Path, bytes: &[u8]) {
+        let old = path.metadata().unwrap();
+        let staged = path.with_extension("tmp");
+        fs::write(&staged, bytes).unwrap();
+        let time = old.modified().unwrap();
+        fs::File::open(&staged).unwrap().set_modified(time).unwrap();
+        fs::rename(staged, path).unwrap();
+        let new = path.metadata().unwrap();
+        assert_ne!(old.ino(), new.ino());
+        assert_eq!(new.modified().unwrap(), time);
+    }
+
+    async fn current(usage: &Usage, format: Format, root: &Path, state: &Path) -> u64 {
+        let mut request = provisional();
+        request.await_refresh = Some(true);
+        let summary = usage
+            .summary_offline_in(request, folders(&[(format, root)]), state)
+            .await
+            .unwrap();
+        assert_eq!(summary.sources[0].refreshing, None);
+        output(&summary)
+    }
+
+    #[tokio::test]
+    async fn same_size_and_time_after_rename_requires_a_fresh_parse() {
+        for format in [Format::Claude, Format::Codex] {
+            for archived in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let path = root.path().join(if archived {
+                    "rollout-a.jsonl.zst"
+                } else {
+                    "rollout-a.jsonl"
+                });
+                let bytes = |n| {
+                    let text = match format {
+                        Format::Claude => format!("{}\n", line("1", "opus", n)),
+                        Format::Codex => format!(
+                            "{}\n{}\n{}\n",
+                            codex_meta("a"),
+                            codex_turn("gpt-5.5"),
+                            codex_count("2026-03-01T01:00:00Z", [10, 0, n, 0], [10, 0, n, 0])
+                        ),
+                    };
+                    if archived {
+                        zstd::encode_all(text.as_bytes(), 1).unwrap()
+                    } else {
+                        text.into_bytes()
+                    }
+                };
+                let (original, replacement) = (bytes(10), bytes(11));
+                assert_eq!(original.len(), replacement.len());
+                fs::write(&path, original).unwrap();
+                let warm = tempfile::tempdir().unwrap();
+                let disk = tempfile::tempdir().unwrap();
+                let new = || Usage::new("host".into());
+                let usage = new();
+                assert_eq!(current(&usage, format, root.path(), warm.path()).await, 10);
+                assert_eq!(current(&new(), format, root.path(), disk.path()).await, 10);
+                replace(&path, &replacement);
+                assert_eq!(current(&usage, format, root.path(), warm.path()).await, 11);
+                assert_eq!(current(&new(), format, root.path(), disk.path()).await, 11);
+
+                // An unchanged hit after restart leaves the cache entry in place.
+                let entry = super::super::scan::cache_files(disk.path()).pop().unwrap();
+                let held = fs::File::open(&entry).unwrap();
+                assert_eq!(current(&new(), format, root.path(), disk.path()).await, 11);
+                assert_eq!(
+                    held.metadata().unwrap().ino(),
+                    entry.metadata().unwrap().ino()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn provisional_requires_coverage_and_entry_from_the_same_file() {
+        let root = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let path = root.path().join("one.jsonl");
+        let allowed = || folders(&[(Format::Claude, root.path())]);
+        let read = || async {
+            Usage::new("host".into())
+                .summary_offline_in(provisional(), allowed(), state.path())
+                .await
+                .unwrap()
+        };
+        write_lines(&path, &[line("1", "opus", 10)]);
+        assert_eq!(output(&read().await), 10);
+        let coverage = crate::cache::Store::new(state.path()).coverage_path();
+        let old = fs::read(&coverage).unwrap();
+        replace(&path, format!("{}\n", line("1", "opus", 11)).as_bytes());
+        let saved = read().await;
+        assert_eq!(saved.sources[0].refreshing, Some(true));
+        assert_eq!(output(&saved), 10);
+        assert_eq!(
+            current(
+                &Usage::new("host".into()),
+                Format::Claude,
+                root.path(),
+                state.path()
+            )
+            .await,
+            11
+        );
+        assert_ne!(fs::read(&coverage).unwrap(), old);
+
+        // Simulate stopping after the entry was saved but before coverage was replaced.
+        fs::write(coverage, old).unwrap();
+        let exact = read().await;
+        assert_eq!(exact.sources[0].refreshing, None);
+        assert_eq!(output(&exact), 11);
+    }
+
+    #[tokio::test]
+    async fn larger_replacement_with_the_same_resume_guard_starts_over() {
+        let root = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let path = root.path().join("one.jsonl");
+        let prefix = |n| format!("{}\n{}\n", line("1", "opus", n), " ".repeat(64));
+        fs::write(&path, prefix(10)).unwrap();
+        let usage = Usage::new("host".into());
+        let read = || current(&usage, Format::Claude, root.path(), state.path());
+        assert_eq!(read().await, 10);
+        let larger = format!("{}{}\n", prefix(11), line("2", "opus", 5));
+        replace(&path, larger.as_bytes());
+        assert_eq!(read().await, 16);
+    }
+}
