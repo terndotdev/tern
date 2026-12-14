@@ -1431,6 +1431,78 @@ pub(crate) fn finish_wake(
     Ok(Some(reserve.then(|| parent_run_id.to_owned())))
 }
 
+/// Dismiss just the results carried by this queued wake. Clear the reservation in the
+/// cancellation transaction so the follower cannot re-offer it as a cancelled turn.
+/// A sibling finishing later still uses the open cohort's next generation.
+pub(crate) fn dispose_queued_wake(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    run: &Record,
+    wake: &Record,
+    now: &str,
+) -> rusqlite::Result<Option<Vec<Event>>> {
+    let ownership = at(wake, "delegatedCompletion");
+    let Some(parent_id) = ownership["parentRunId"].as_str() else {
+        return Ok(None);
+    };
+    let Some(parent) = row(
+        transaction,
+        "SELECT payload_json FROM orchestration_v2_projection_runs WHERE thread_id = ?1 AND run_id = ?2",
+        [thread_id, parent_id],
+    )?
+    else {
+        return Ok(None);
+    };
+    let mut cohort = at(&parent, "delegatedCompletion").clone();
+    let current = &cohort["delivery"];
+    if text(run, "threadId") != Some(thread_id)
+        || text(wake, "threadId") != Some(thread_id)
+        || text(wake, "runId") != text(run, "id")
+        || text(wake, "id") != text(run, "userMessageId")
+        || text(&parent, "threadId") != Some(thread_id)
+        || text(&parent, "id") != Some(parent_id)
+        || text(run, "id") == Some(parent_id)
+        || cohort["disposition"] != "open"
+        || current["messageId"] != *at(wake, "id")
+        || !matches!(current["generation"].as_u64(), Some(1..))
+        || current["generation"] != ownership["generation"]
+        || current["taskIds"] != ownership["taskIds"]
+    {
+        return Ok(None);
+    }
+    let Some(ids) = current["taskIds"].as_array().filter(|ids| !ids.is_empty()) else {
+        return Ok(None);
+    };
+    let mut events = Vec::new();
+    for task in tasks_of(transaction, thread_id)? {
+        if text(&task, "origin") == Some("app_owned")
+            && text(&task, "threadId") == Some(thread_id)
+            && text(&task, "runId") == Some(parent_id)
+            && task_terminal(&task)
+            && delivery_state(&task) == Some("claimed")
+            && text(&task, "id").is_some_and(|id| ids.iter().any(|candidate| candidate == id))
+        {
+            events.push(task_event(
+                thread_id,
+                task_with(
+                    &task,
+                    &[
+                        ("completionDelivery", delivery_value("disposed")),
+                        ("updatedAt", json!(now)),
+                    ],
+                ),
+                now,
+            ));
+        }
+    }
+    if events.len() != ids.len() {
+        return Ok(None);
+    }
+    cohort["delivery"] = Value::Null;
+    events.push(run_event(thread_id, run_with_cohort(&parent, cohort), now));
+    Ok(Some(events))
+}
+
 /// The thread's runs as `events` leave them, so a later event does not revive an earlier one's.
 pub(crate) fn runs_after(
     transaction: &Transaction<'_>,
