@@ -39,7 +39,9 @@ impl Launcher {
 
     pub(super) fn delivered(&mut self, thread: String, live: Arc<AtomicBool>) {
         // Focus may have returned while Notify was in flight.
-        if live.load(Ordering::Relaxed) && self.unseen.insert(thread, live).is_none() {
+        if live.load(Ordering::Relaxed) {
+            // A replacement launcher may never have received the previous count.
+            self.unseen.insert(thread, live);
             self.updates.send_replace(self.unseen.len());
         }
     }
@@ -95,7 +97,8 @@ mod tests {
         launcher.delivered("a#1".into(), first.clone());
         assert_eq!(*counts.borrow_and_update(), 1);
         launcher.delivered("a#1".into(), first.clone());
-        assert!(!counts.has_changed().unwrap());
+        assert!(counts.has_changed().unwrap());
+        assert_eq!(*counts.borrow_and_update(), 1);
         launcher.delivered("b#1".into(), second.clone());
         assert_eq!(*counts.borrow_and_update(), 2);
 
