@@ -6,6 +6,8 @@
 //! Upstream's expressions use lookbehind, lookahead and backreferences, which Rust's `regex` has
 //! none of; the checks they make are written out around plainer expressions.
 
+#![warn(clippy::expect_used)]
+
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -22,32 +24,68 @@ const CREATE: &str = r"(?-u:\b)gh\s+pr\s+(?:create|new)(?-u:\b)";
 /// GitHub's `changeRequestCloseCommand`.
 const CLOSE: &str = r"(?-u:\b)gh\s+(?:pr\s+(?:merge|close)|stack\s+merge)(?-u:\b)";
 
+#[expect(
+    clippy::expect_used,
+    reason = "CREATE uses balanced subcommand alternatives and supported ASCII word boundaries"
+)]
 static CREATE_COMMAND: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(CREATE).expect("a valid regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "COMMAND_START ends in a closed repetition and CREATE starts with a complete ASCII word boundary, so concatenation cannot join partial regex tokens"
+)]
 static CREATE_RUN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("{COMMAND_START}{CREATE}")).expect("a valid regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "CLOSE uses balanced command alternatives and supported ASCII word boundaries"
+)]
 static CLOSE_COMMAND: LazyLock<Regex> = LazyLock::new(|| Regex::new(CLOSE).expect("a valid regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "COMMAND_START ends in a closed repetition and the fixed suffix starts its own balanced group of four push alternatives"
+)]
 static PUSH_RUN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"{COMMAND_START}(?:git(?:\s+-[cC]\s+\S+)*\s+push|gh\s+stack\s+(?:push|submit)|cafe\s+stack\s+submit|jj\s+git\s+push)"
     ))
     .expect("a valid regex")
 });
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed anchors enclose balanced optional path and shell groups and a capture of whitespace or non-whitespace"
+)]
 static SHELL_WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:\S*/)?(?:ba|z|da|k)?sh\s+-l?c\s+([\s\S]*)$").expect("a valid regex")
 });
+#[expect(
+    clippy::expect_used,
+    reason = "each of the four fixed alternatives has a balanced capture and the literal backslashes are escaped"
+)]
 static SHELL_WORD_PIECE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#""((?:\\[\s\S]|[^"\\])*)"|'([^']*)'|\\([\s\S])|(\S)"#).expect("a valid regex")
 });
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed alternatives use literal ampersands, escaped pipes and a balanced separator class"
+)]
 static COMMAND_SEPARATOR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"&&|\|\||[;|\n]").expect("a valid regex"));
 /// Commands that print other change requests' URLs (`LISTS_CHANGE_REQUESTS`).
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed gh and glab alternatives are balanced noncapturing groups with supported ASCII word boundaries"
+)]
 static LISTS_CHANGE_REQUESTS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?-u:\b)(?:gh\s+(?:pr\s+(?:list|status)|search\s+prs|api)|glab\s+(?:mr\s+list|api))(?-u:\b)",
     )
     .expect("a valid regex")
 });
+#[expect(
+    clippy::expect_used,
+    reason = "the supported multiline flag applies to fixed line anchors around horizontal whitespace and a balanced URL capture"
+)]
 static URL_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^[ \t]*(https?://\S+)[ \t]*$").expect("a valid regex"));
 
@@ -96,6 +134,10 @@ fn shell_script(input: &str) -> String {
     else {
         return input.to_owned();
     };
+    #[expect(
+        clippy::expect_used,
+        reason = "an escaped literal backslash precedes a capture with a fixed class of four shell characters"
+    )]
     static UNESCAPE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"\\(["\\$`])"#).expect("a valid regex"));
     SHELL_WORD_PIECE
@@ -553,8 +595,16 @@ fn unquote_bare(bare: &str) -> String {
 
 /// `NAMED_CHANGE_REQUEST`: `#12`, `12`, `--id=12`, or a pull request's URL.
 fn named_change_request(word: &str) -> Option<u64> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed anchors enclose optional literal prefixes and a capture with an ordered ASCII digit range"
+    )]
     static NUMBER: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^(?:--id=)?#?([0-9]+)$").expect("a valid regex"));
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed anchors enclose balanced path alternatives followed by an ASCII digit capture and an optional literal slash"
+    )]
     static URL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^\S*/(?:pulls?|merge_requests)/([0-9]+)/?$").expect("a valid regex")
     });
@@ -569,6 +619,92 @@ fn named_change_request(word: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_matching_requires_command_start_and_end() {
+        assert!(CREATE_COMMAND.is_match("gh pr new"));
+        assert!(!CREATE_COMMAND.is_match("agh pr create"));
+        assert_eq!(
+            create_count("if true; then env MODE=demo timeout 1 gh pr new; gh pr create)"),
+            2
+        );
+        assert_eq!(create_count("echo gh pr create; gh pr create#suffix"), 0);
+    }
+
+    #[test]
+    fn push_matching_accepts_git_flags_and_stack_tools() {
+        for input in [
+            "then time git -C demo -c demo.key=value push",
+            "gh stack push",
+            "gh stack submit",
+            "cafe stack submit",
+            "jj git push",
+        ] {
+            assert!(is_push_command(input), "{input}");
+        }
+        for input in ["echo git push", "git push#suffix", "gh stack submitted"] {
+            assert!(!is_push_command(input), "{input}");
+        }
+    }
+
+    #[test]
+    fn a_shell_wrapper_joins_quoted_and_escaped_word_pieces() {
+        assert_eq!(
+            shell_script(r#" /bin/bash -lc "a\"b\\c\$d\`e\q"' kept'\!x"#),
+            r#"a"b\c$d`e\q kept!x"#
+        );
+        assert_eq!(shell_script("sh -c 'a\nb'"), "a\nb");
+        assert_eq!(shell_script("sh -c git push"), "sh -c git push");
+    }
+
+    #[test]
+    fn shell_separators_skip_carried_text() {
+        assert_eq!(
+            shell_segments("a&&'b|c'||d;e|f\ng"),
+            ["a", "'b|c'", "d", "e", "f", "g"]
+        );
+    }
+
+    #[test]
+    fn creation_links_only_standalone_urls_and_rejects_listing_output() {
+        let url = "http://example.test/demo/project/pull/12";
+        let output = format!("More at {url}\n\t{url} \t\n{url} more");
+        let created = created_by("gh pr new", &output);
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].1, url);
+        assert!(created_by("gh pr new", &format!("More at {url}\n{url} more")).is_empty());
+
+        for list in [
+            "gh pr list",
+            "gh pr status",
+            "gh search prs",
+            "gh api",
+            "glab mr list",
+            "glab api",
+        ] {
+            assert!(
+                created_by(&format!("gh pr new && {list}"), url).is_empty(),
+                "{list}"
+            );
+        }
+    }
+
+    #[test]
+    fn close_matching_recognizes_whole_commands_and_target_words() {
+        assert!(is_close_command("gh pr close 42"));
+        assert!(is_close_command("gh stack merge"));
+        assert!(!is_close_command("gh pr merger"));
+        assert_eq!(
+            closed_by(
+                "gh pr close '--id=#0042'; gh stack merge /demo/project/pulls/7/; gh pr merge /demo/project/merge_requests/9"
+            ),
+            Some(vec![42, 7, 9])
+        );
+        assert_eq!(
+            closed_by("gh pr close --body=https://example.test/demo/project/pull/12"),
+            None
+        );
+    }
 
     #[test]
     fn a_create_command_links_the_url_it_printed() {
