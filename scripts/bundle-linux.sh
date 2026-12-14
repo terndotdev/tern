@@ -41,6 +41,9 @@ install -Dm644 "packaging/linux/$app_id.desktop" "$stage/usr/share/applications/
 # Desktop entries name one icon for every theme, so Linux uses the dark artwork.
 install -Dm644 assets/icons/tern-dark.svg "$stage/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
 install -Dm644 LICENSE "$stage/usr/share/licenses/tern-desktop/LICENSE"
+install -Dm644 LICENSE-T3-MIT "$stage/usr/share/licenses/tern-desktop/LICENSE-T3-MIT"
+install -Dm644 licenses/LUCIDE "$stage/usr/share/licenses/tern-desktop/LUCIDE"
+install -Dm644 crates/explorer-view/assets/file-icons/LICENSE.md "$stage/usr/share/licenses/tern-desktop/PIERRE"
 
 mkdir "$out/arch" "$out/deb"
 tar -C "$stage" -cf "$out/arch/payload.tar" usr
@@ -48,7 +51,8 @@ read -r checksum _ < <(sha256sum "$out/arch/payload.tar")
 sed -e "s/^pkgver=0$/pkgver=$version/" -e "s/PAYLOAD_SHA256/$checksum/" \
 	packaging/linux/PKGBUILD > "$out/arch/PKGBUILD"
 
-install -Dm644 LICENSE "$stage/usr/share/doc/tern-desktop/copyright"
+install -d "$stage/usr/share/doc/tern-desktop"
+cat LICENSE LICENSE-T3-MIT licenses/LUCIDE crates/explorer-view/assets/file-icons/LICENSE.md > "$stage/usr/share/doc/tern-desktop/copyright"
 install -d "$stage/DEBIAN"
 cat > "$stage/DEBIAN/control" <<EOF
 Package: tern-desktop

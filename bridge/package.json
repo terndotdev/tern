@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "tern's Claude adapter: runs the Claude Agent SDK for tern-server over stdio JSON-RPC",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "engines": {
     "node": ">=18.14.0"
   },

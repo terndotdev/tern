@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc='Desktop client for coding agents'
 arch=('x86_64')
 url='https://github.com/terndotdev/tern'
-license=('MIT' 'LicenseRef-Anthropic')
+license=('AGPL-3.0-only' 'MIT')
 depends=('ca-certificates' 'git' 'glibc' 'gtk4>=1:4.10' 'hicolor-icon-theme' 'libgcc'
          'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'nodejs>=18.14'
          'vulkan-icd-loader' 'wayland' 'webkitgtk-6.0>=2.40' 'zlib')
