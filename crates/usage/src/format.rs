@@ -1,8 +1,8 @@
 //! How the page writes its numbers, days and hours, as upstream's
 //! `usageFormat.ts` does in en-US, with Korean dates and hours.
 
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use tern_l10n::Locale;
 use tern_protocol::usage::UsageSummaryInput;
 
@@ -100,8 +100,39 @@ pub fn slot(slot: Slot, zone: &TimeZone, locale: Locale) -> String {
             Locale::English => day.strftime("%b %-d").to_string(),
             Locale::Korean => format!("{}월 {}일", day.month(), day.day()),
         },
-        Slot::Hour(at) => hour(at, zone, locale),
+        Slot::Hour(at) => {
+            let label = hour(at, zone, locale);
+            match repeated_hour_zone(at, zone) {
+                Some(name) => format!("{label} {name}"),
+                None => label,
+            }
+        }
     }
+}
+
+/// Compare the rolling buckets on either side, even at the window edges.
+/// A half-hour rollback can repeat the displayed hour at some start
+/// minutes but not others.
+fn repeated_hour_zone(at: Timestamp, zone: &TimeZone) -> Option<String> {
+    let local = zone.to_datetime(at);
+    for hours in [-1, 1] {
+        let Ok(other) = at.checked_add(SignedDuration::from_hours(hours)) else {
+            continue;
+        };
+        let neighbor = zone.to_datetime(other);
+        if local.date() == neighbor.date() && local.hour() == neighbor.hour() {
+            let info = zone.to_offset_info(at);
+            let name = info.abbreviation();
+            // Some zones use numeric abbreviations or keep the same
+            // abbreviation on both sides of a change.
+            if name.starts_with(['+', '-']) || name == zone.to_offset_info(other).abbreviation() {
+                let offset = at.to_zoned_datetime(zone.clone());
+                return Some(format!("UTC{}", offset.strftime("%:z")));
+            }
+            return Some(name.to_owned());
+        }
+    }
+    None
 }
 
 /// The hour `at` starts, in `zone`: "3 PM" or "오후 3시". A window can
@@ -197,6 +228,35 @@ mod tests {
         // Half a cent below zero rounds to zero, without a sign.
         assert_eq!(usd(-0.004), "$0.00");
         assert_eq!(usd(f64::NAN), "$0.00");
+    }
+
+    #[test]
+    fn repeated_hours_name_the_zone_in_both_languages() {
+        let zone = TimeZone::get("America/New_York").unwrap();
+        for (utc, english, korean) in [
+            ("04", "12 AM", "오전 12시"),
+            ("05", "1 AM EDT", "오전 1시 EDT"),
+            ("06", "1 AM EST", "오전 1시 EST"),
+            ("07", "2 AM", "오전 2시"),
+        ] {
+            let hour = Slot::Hour(format!("2026-11-01T{utc}:17:00Z").parse().unwrap());
+            assert_eq!(slot(hour, &zone, Locale::English), english);
+            assert_eq!(slot(hour, &zone, Locale::Korean), korean);
+        }
+    }
+
+    #[test]
+    fn half_hour_rollback_only_marks_buckets_with_matching_wall_hours() {
+        let zone = TimeZone::get("Australia/Lord_Howe").unwrap();
+        for (utc, expected) in [
+            ("14:13", "1 AM UTC+11:00"),
+            ("15:13", "1 AM UTC+10:30"),
+            ("14:43", "1 AM"),
+            ("15:43", "2 AM"),
+        ] {
+            let hour = Slot::Hour(format!("2026-04-04T{utc}:00Z").parse().unwrap());
+            assert_eq!(slot(hour, &zone, Locale::English), expected);
+        }
     }
 
     #[test]
