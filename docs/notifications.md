@@ -1,6 +1,6 @@
 # Notifications
 
-How tern tells the user that a thread finished or needs them: an in-app alert, a desktop banner on macOS or Linux, plus a sound and the Dock count on macOS. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (delivery and its text).
+How tern tells the user that a thread finished or needs them: an in-app alert, a desktop banner on macOS or Linux, a sound on macOS and a thread count on the macOS Dock or a supported Linux launcher. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (delivery and its text).
 
 ## When a thread tells the user
 
@@ -38,7 +38,7 @@ With the switch on, a toast appears in the front tern window when the user is on
 - Tern sends a silent banner through the session's freedesktop notification service. A session without that service shows no banner. Linux does not yet play tern's notification sounds.
 - Desktops that support notification actions can open the thread on its server. On Wayland the desktop supplies an activation token when it allows the window to take focus. Without a token, the thread opens in tern without raising the window. With no action support the banner still shows the alert.
 - Returning to the main window or changing notification mode clears the banners. Muting a thread or removing its server clears the affected banners.
-- Launcher badges depend on both a desktop entry for the running app and support in the launcher. The banner service does not identify either for tern.
+- Launchers that advertise the Unity LauncherEntry interface, including Plasma’s Icons-only Task Manager, can show the unseen thread count on the `io.github.terndotdev.tern.desktop` entry. The launcher update carries the desktop entry, count and visibility. Banners work independently of launcher support.
 
 ## Permission
 
@@ -49,12 +49,12 @@ With the switch on, a toast appears in the front tern window when the user is on
 - While macOS does not allow them, the Notifications setting says so in place of its help and shows **Open System Settings**, which opens tern's page in System Settings, Notifications. Sound only still works.
 - Notifications need an app bundle with a bundle identifier (`scripts/bundle-macos.sh`). A bare `cargo run` binary shows none and asks nothing; the sounds and the Dock badge still work there, though nothing counts on the badge without a notification.
 
-## Dock badge
+## Dock and launcher badges
 
-The Dock icon shows how many threads have a notification the user has not seen. This is what upstream counts: `ThreadNotificationCoordinator.tsx` keeps each desktop notification it shows in `pending`, keyed by its thread's tag, and hands `pending.size` to `setNotificationBadge`, which the desktop app puts on the Dock with `app.setBadgeCount` (`apps/desktop/src/ipc/methods/notificationBadge.ts`). So (`tern_notifications::badge`):
+The app icon shows how many threads have a notification the user has not seen. This is what upstream counts: `ThreadNotificationCoordinator.tsx` keeps each desktop notification it shows in `pending`, keyed by its thread's tag, and hands `pending.size` to `setNotificationBadge`, which the desktop app puts on the Dock with `app.setBadgeCount` (`apps/desktop/src/ipc/methods/notificationBadge.ts`). So (`tern_notifications::badge`):
 
 - A thread counts when tern shows a notification for it, whatever it announced: a completion, a failure, a usage limit, an approval or a question. It counts once however many notifications it sent.
-- A thread that only played a sound does not count, nor does one whose notification macOS refused.
+- A thread that only played a sound does not count, nor does one whose desktop notification failed. On Linux, a successful banner reply counts even after the banner expires.
 - The count clears when tern's window comes to the front, as upstream clears it on window focus, and when the notification mode changes, as upstream's `applyMode` clears its pending notifications. Coming back also takes tern's notifications out of Notification Center.
 - A thread leaves the count when the user mutes it or removes its server, as upstream drops the notifications of hidden threads and removed environments.
 - Since banners show only while no window of tern is in front, the badge only grows while the user is away.

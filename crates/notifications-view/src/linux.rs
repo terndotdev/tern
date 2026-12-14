@@ -18,6 +18,8 @@ use zbus::{Connection, Message, Proxy};
 
 use crate::notify::Click;
 
+mod launcher;
+
 const SERVICE: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -132,19 +134,26 @@ struct Service {
 
 async fn run(mut commands: UnboundedReceiver<Command>, clicks: UnboundedSender<Click>) {
     let mut service = None;
+    let mut launcher = None;
     loop {
         tokio::select! {
             command = commands.recv() => match command {
                 Some(Command::Show { thread, live, title, action_label, body }) => {
                     let result = tokio::time::timeout(
-                        TIMEOUT, show_banner(&mut service, thread, live, title, action_label, &body)
+                        TIMEOUT, show_banner(&mut service, &thread, &live, title, action_label, &body)
                     ).await;
                     match result {
-                        Ok(Ok(())) => {}
+                        Ok(Ok(Some(bus))) => launcher
+                            .get_or_insert_with(|| launcher::Launcher::start(bus))
+                            .delivered(thread, live),
+                        Ok(Ok(None)) => {}
                         Ok(Err(_)) | Err(_) => tracing::debug!("Desktop notification unavailable"),
                     }
                 }
                 Some(Command::Prune) => {
+                    if let Some(launcher) = &mut launcher {
+                        launcher.prune();
+                    }
                     if let Some(service) = &mut service {
                         service.prune().await;
                     }
@@ -172,14 +181,14 @@ async fn next_signal(service: &mut Option<Service>) -> Option<Message> {
 
 async fn show_banner(
     service: &mut Option<Service>,
-    thread: String,
-    live: Arc<AtomicBool>,
+    thread: &str,
+    live: &Arc<AtomicBool>,
     title: &str,
     action_label: &str,
     body: &str,
-) -> zbus::Result<()> {
+) -> zbus::Result<Option<Connection>> {
     if !live.load(Ordering::Relaxed) {
-        return Ok(());
+        return Ok(None);
     }
     let bus = match service {
         Some(service) => service.proxy.connection().clone(),
@@ -222,10 +231,10 @@ async fn show_banner(
         body.to_owned()
     };
     let Some(service) = service else {
-        return Ok(());
+        return Ok(None);
     };
     if !live.load(Ordering::Relaxed) {
-        return Ok(());
+        return Ok(None);
     }
     let replaces = service
         .banners
@@ -240,16 +249,22 @@ async fn show_banner(
             &("tern", replaces, "", title, body, actions, hints, -1_i32),
         )
         .await?;
+    if id == 0 {
+        return Ok(None);
+    }
     service.banners.remove(&replaces);
     service.banners.insert(
         id,
         Banner {
-            thread,
-            activation: Activation { live, token: None },
+            thread: thread.to_owned(),
+            activation: Activation {
+                live: live.clone(),
+                token: None,
+            },
             actionable,
         },
     );
-    Ok(())
+    Ok(Some(service.proxy.connection().clone()))
 }
 
 impl Service {
