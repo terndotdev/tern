@@ -22,6 +22,10 @@ const NO_SESSION_PERSISTENCE: &str = "--no-session-persistence";
 // Claude Code before 2.0.63 exits with this on stderr; those runs retry without the flag.
 const NO_SESSION_PERSISTENCE_REJECTED: &str = "error: unknown option '--no-session-persistence'";
 // Only a rejection of images as such marks a model text-only, not a size or count limit.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed pattern uses a valid case flag, alternation and repetition of a class excluding newline"
+)]
 static IMAGES_UNSUPPORTED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)image[^\n]*(?:not support|unsupported)|(?:not support|unsupported)[^\n]*image")
         .expect("a valid regex")
@@ -335,6 +339,14 @@ fn structured_output(stdout: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_rejection_must_be_on_the_same_line() {
+        assert!(IMAGES_UNSUPPORTED.is_match("IMAGE input is unsupported"));
+        assert!(IMAGES_UNSUPPORTED.is_match("Model does not support image input"));
+        assert!(!IMAGES_UNSUPPORTED.is_match("Image exceeds the size limit"));
+        assert!(!IMAGES_UNSUPPORTED.is_match("Unsupported model\nImage attached"));
+    }
 
     #[test]
     fn the_answer_is_the_envelopes_or_the_last_results_output() {

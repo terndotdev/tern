@@ -18,6 +18,14 @@ use crate::TextGenerationError;
 
 const TIMEOUT: Duration = Duration::from_secs(180);
 const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
+// A launch-arg mcp_servers={...} table replaces ours and can re-enable dotted names.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed pattern uses a word boundary, the literal key and optional whitespace before an equals sign"
+)]
+static MCP_TABLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bmcp_servers\s*=").expect("a valid regex"));
+
 // Plugins/apps add MCP servers; use trailing config overrides because --disable loses to user
 // -c flags. Codex also reads the legacy connectors key for apps.
 const NO_PLUGIN_ARGS: [&str; 6] = [
@@ -111,9 +119,6 @@ impl Command<'_> {
         let enabled = self.enabled_mcp_servers().await;
         let servers_off = mcp_servers_off(&enabled);
         let exec_launch_args = strings(&self.launch["execLaunchArgs"]);
-        // A launch-arg mcp_servers={...} table replaces ours and can re-enable dotted names.
-        static MCP_TABLE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"\bmcp_servers\s*=").expect("a valid regex"));
         let launch_args_set_table = exec_launch_args.iter().any(|arg| MCP_TABLE.is_match(arg));
         let mut args: Vec<String> = vec!["exec".into()];
         // Before launch args: a later table would replace servers their -c flags define.
@@ -284,6 +289,15 @@ fn mcp_server_off_flags(names: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_override_requires_the_whole_key_followed_by_an_equals_sign() {
+        assert!(MCP_TABLE.is_match("mcp_servers={docs={enabled=true}}"));
+        assert!(MCP_TABLE.is_match("mcp_servers \t= {}"));
+        assert!(!MCP_TABLE.is_match("other_mcp_servers={}"));
+        assert!(!MCP_TABLE.is_match("mcp_servers.docs.enabled=true"));
+        assert!(!MCP_TABLE.is_match("mcp_servers"));
+    }
 
     #[test]
     fn enabled_servers_are_turned_off_by_table_and_by_flag() {

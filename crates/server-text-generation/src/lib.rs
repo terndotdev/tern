@@ -6,6 +6,8 @@
 //! output parsing, and a title's linked context (`links`). The provider registry routes each
 //! request through [`Router`] and prepares what runs it (`service`).
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod context;
 mod links;
 mod operation;
