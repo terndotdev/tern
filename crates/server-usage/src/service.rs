@@ -598,10 +598,10 @@ fn refresh(
     span: &Span,
     workers: usize,
 ) -> Refreshed {
-    struct Job<'a> {
+    struct Job<'a, 'cache> {
         key: Key,
         file: &'a transcript::TranscriptFile,
-        resume: Option<&'a transcript::Position>,
+        resume: Option<&'cache transcript::Position>,
     }
     let mut jobs = Vec::new();
     let mut seen = HashSet::new();
@@ -612,15 +612,12 @@ fn refresh(
             }
             let key = (file.path.clone(), folder.format);
             let previous = cache.get(&key);
-            if previous
-                .is_some_and(|entry| entry.size == file.size && entry.mtime_ms == file.mtime_ms)
-                || !seen.insert(key.clone())
-            {
+            if previous.is_some_and(|entry| entry.matches(file)) || !seen.insert(key.clone()) {
                 continue;
             }
             // Only a file that grew may go on; one the same size with a new time was rewritten.
             let resume = previous
-                .filter(|entry| file.size > entry.size)
+                .filter(|entry| entry.identity == file.identity && file.size > entry.size)
                 .map(|entry| &entry.position);
             jobs.push(Job { key, file, resume });
         }
@@ -628,15 +625,12 @@ fn refresh(
     // The largest first, so one long file does not keep a thread busy after the others finish.
     jobs.sort_by_key(|job| std::cmp::Reverse(job.file.size));
     let parsed = parallel::map(workers, &jobs, |job| {
-        transcript::read(&job.file.path, job.key.1, job.resume)
+        transcript::read(job.file, job.key.1, job.resume)
     });
-    let jobs: Vec<_> = jobs
-        .into_iter()
-        .map(|job| (job.key, job.file.size, job.file.mtime_ms))
-        .collect();
+    let jobs: Vec<_> = jobs.into_iter().map(|job| (job.key, job.file)).collect();
 
     let mut refreshed = Refreshed::default();
-    for ((key, size, mtime_ms), parsed) in jobs.into_iter().zip(parsed) {
+    for ((key, file), parsed) in jobs.into_iter().zip(parsed) {
         let mut parsed = match parsed {
             Ok(parsed) => parsed,
             Err(error) => {
@@ -658,8 +652,9 @@ fn refresh(
         cache.insert(
             key.clone(),
             Cached {
-                size,
-                mtime_ms,
+                identity: file.identity,
+                size: file.size,
+                mtime_ms: file.mtime_ms,
                 records: dedupe_within_file(records),
                 tail_records: parsed.tail_records,
                 // The state a read goes on with already holds the earlier malformed records.

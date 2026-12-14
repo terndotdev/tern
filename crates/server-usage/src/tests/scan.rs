@@ -1,6 +1,6 @@
 //! What the scan decides when it reads transcripts several at a time and keeps them on disk:
 //! the same answer as reading them one after another, from the cache only while a transcript
-//! keeps its size and mtime, and read again when the cache is from another parser or damaged.
+//! keeps its identity, size and mtime, and read again for an old or damaged cache.
 
 use std::fs::File;
 use std::io::Read;
@@ -137,7 +137,7 @@ fn rewrite_keeping_size_and_mtime(path: &Path) {
         .unwrap();
 }
 
-fn cache_files(state: &Path) -> Vec<PathBuf> {
+pub(super) fn cache_files(state: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for version in std::fs::read_dir(state.join("usage-cache")).unwrap() {
         for entry in std::fs::read_dir(version.unwrap().path()).unwrap() {
@@ -233,10 +233,10 @@ async fn another_parsers_cache_is_read_again_and_removed() {
     read_in(&Usage::new("host".into()), dirs(), state.path()).await;
     rewrite_keeping_size_and_mtime(&root.path().join("projects/p1/s1.jsonl"));
 
-    // As an older tern or parser left it.
+    // Version 3 had no file identity. Even this release must discard its old scans.
     let cache = state.path().join("usage-cache");
     let version = std::fs::read_dir(&cache).unwrap().next().unwrap().unwrap();
-    let older = cache.join("v0-older");
+    let older = cache.join(format!("v3-{}", env!("CARGO_PKG_VERSION")));
     std::fs::rename(version.path(), &older).unwrap();
 
     let restarted = read_in(&Usage::new("host".into()), dirs(), state.path()).await;

@@ -2,8 +2,8 @@
 //! restart does not read every transcript again.
 //!
 //! Each transcript has one entry, `usage-cache/<version>/<hash>.json`, written whole and renamed
-//! into place. The scan uses an entry only while its transcript keeps the size and mtime it had
-//! when it was read, and goes on from the entry's position when the transcript only grew. A
+//! into place. The scan uses an entry only while its transcript keeps its identity, size and mtime.
+//! It goes on from the entry's position when the same transcript only grew. A
 //! release or a parser change starts a new version folder and removes the old ones.
 
 use std::io::{self, BufWriter, Write};
@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::parallel;
 use crate::record::Record;
-use crate::transcript::{Format, Position};
+use crate::transcript::{FileIdentity, Format, Position, TranscriptFile};
 
 /// The cache's folder in the server's state folder.
 const DIR: &str = "usage-cache";
@@ -22,7 +22,7 @@ const DIR: &str = "usage-cache";
 /// Raise it when `claude.rs`, `codex.rs`, `transcript.rs` or a stored type change what a read
 /// keeps of a transcript, so entries an older parser wrote are read again. tern's version is in
 /// the folder name too, so a release never trusts another release's entries.
-const PARSER_VERSION: u32 = 3;
+const PARSER_VERSION: u32 = 4;
 
 /// A transcript as the scans know it: its path and how it is read.
 pub(crate) type Key = (PathBuf, Format);
@@ -30,12 +30,19 @@ pub(crate) type Key = (PathBuf, Format);
 /// What a transcript held when it was last read.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Cached {
+    pub identity: FileIdentity,
     pub size: u64,
     pub mtime_ms: i64,
     pub records: Vec<Record>,
     pub tail_records: Vec<Record>,
     pub malformed: Vec<i64>,
     pub position: Position,
+}
+
+impl Cached {
+    pub fn matches(&self, file: &TranscriptFile) -> bool {
+        self.identity == file.identity && self.size == file.size && self.mtime_ms == file.mtime_ms
+    }
 }
 
 /// An entry as it is written.

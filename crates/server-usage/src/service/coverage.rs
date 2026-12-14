@@ -45,9 +45,7 @@ impl Coverage {
                 }
                 for file in &saved.files {
                     let entry = cache.get(&(file.path.clone(), folder.format))?;
-                    if !file.path.starts_with(&folder.dir)
-                        || (entry.size, entry.mtime_ms) != (file.size, file.mtime_ms)
-                    {
+                    if !file.path.starts_with(&folder.dir) || !entry.matches(file) {
                         return None;
                     }
                 }
