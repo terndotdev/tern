@@ -3,6 +3,8 @@
 //! Ported from the parts of `upstream/packages/client-runtime` tern needs. The
 //! crate knows nothing about the UI, so it runs in tests without GPUI.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 pub mod activity;
 pub mod cli;
 pub mod command;

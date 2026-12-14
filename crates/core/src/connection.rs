@@ -185,7 +185,7 @@ impl Connection {
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let (commands, receiver) = mpsc::unbounded_channel();
-        tokio::spawn(run(socket, receiver));
+        tokio::spawn(run(socket, receiver, serde_json::to_string));
         Self {
             commands,
             next_id: Arc::new(AtomicU64::new(1)),
@@ -402,10 +402,15 @@ impl Pending {
     }
 }
 
+type EncodeMessage = fn(&ClientMessage) -> serde_json::Result<String>;
+
 /// Owns the socket until it closes or every handle is dropped, then fails
 /// whatever is still in flight.
-async fn run<S>(socket: WebSocketStream<S>, mut commands: mpsc::UnboundedReceiver<Command>)
-where
+async fn run<S>(
+    socket: WebSocketStream<S>,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    encode_message: EncodeMessage,
+) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (mut sink, mut stream) = socket.split();
@@ -456,25 +461,39 @@ where
             },
         };
 
-        if let Err(error) = send_all(&mut sink, outgoing).await {
-            break error.to_string();
+        if let Err(error) = send_all(&mut sink, outgoing, encode_message).await {
+            break error;
         }
     };
 
+    // A subscription accepted while the write was in progress would otherwise
+    // see its sender disappear as if the stream had ended successfully.
+    commands.close();
+    while let Some(command) = commands.recv().await {
+        let _ = start(command, &mut pending);
+    }
     for (_, request) in pending.drain() {
         request.fail(closed(&reason));
     }
 }
 
-async fn send_all<S>(sink: &mut S, messages: Vec<ClientMessage>) -> Result<(), WsError>
+async fn send_all<S>(
+    sink: &mut S,
+    messages: Vec<ClientMessage>,
+    encode_message: EncodeMessage,
+) -> Result<(), String>
 where
     S: SinkExt<Message, Error = WsError> + Unpin,
 {
     for message in messages {
-        let text = serde_json::to_string(&message).expect("client messages always encode");
-        sink.feed(Message::text(text)).await?;
+        // A serializer error can include the payload. Only report the operation.
+        let text = encode_message(&message)
+            .map_err(|_| "tern could not encode a client message. Reconnect and check the request status before retrying.")?;
+        sink.feed(Message::text(text))
+            .await
+            .map_err(|error| error.to_string())?;
     }
-    sink.flush().await
+    sink.flush().await.map_err(|error| error.to_string())
 }
 
 /// Registers a command and returns the message that puts it on the wire, if
@@ -616,6 +635,54 @@ fn closed(reason: &str) -> RpcError {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn an_encoding_failure_closes_pending_and_queued_requests() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        let (client, _peer) = tokio::io::duplex(4096);
+        let socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let (commands, receiver) = mpsc::unbounded_channel();
+        let connection = Connection {
+            commands,
+            next_id: Arc::new(AtomicU64::new(1)),
+        };
+        let mut stream = connection.subscribe::<Value>("first", json!({})).unwrap();
+        let (reply, response) = oneshot::channel();
+        connection
+            .send(Command::Call {
+                id: connection.next_id(),
+                tag: "second".into(),
+                payload: json!("private test payload"),
+                reply,
+            })
+            .unwrap();
+        let mut queued = connection
+            .subscribe_paced::<Value>("third", json!({}))
+            .unwrap();
+
+        let task = run(socket, receiver, |message| {
+            if let ClientMessage::Request { tag, payload, .. } = message
+                && tag == "second"
+            {
+                return Err(serde::ser::Error::custom(payload));
+            }
+            serde_json::to_string(message)
+        });
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap();
+
+        let expected = closed(
+            "tern could not encode a client message. Reconnect and check the request status before retrying.",
+        );
+        assert_eq!(response.await.unwrap(), Err(expected.clone()));
+        for subscription in [&mut stream, &mut queued] {
+            assert_eq!(subscription.next().await, Some(Err(expected.clone())));
+            assert_eq!(subscription.next().await, None);
+        }
+        assert!(connection.commands.is_closed());
+    }
 
     #[test]
     fn a_late_tick_pings_before_it_calls_the_server_silent() {
