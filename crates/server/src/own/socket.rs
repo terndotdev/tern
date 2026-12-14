@@ -215,7 +215,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             socket.send(envelope::success_exit(id, &answer)).await;
         }
         tern_protocol::server::GET_SETTINGS => {
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let settings = socket.own.settings.clone();
                 match tokio::task::spawn_blocking(move || settings.for_client(&settings.current()))
                     .await
@@ -227,7 +227,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             .await;
         }
         tern_protocol::server::UPDATE_SETTINGS => {
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let settings = &socket.own.settings;
                 let outcome = settings
                     .update_rpc(payload.as_deref().map_or("null", RawValue::get))
@@ -247,7 +247,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input = payload
                 .and_then(|payload| serde_json::from_str(payload.get()).ok())
                 .unwrap_or(Value::Null);
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let outcome = socket
                     .own
                     .source_control
@@ -261,7 +261,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Value = payload
                 .and_then(|payload| serde_json::from_str(payload.get()).ok())
                 .unwrap_or(Value::Null);
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let outcome = crate::own::usage::summary(&socket.own, &input).await;
                 socket.finish(&id, outcome).await;
             })
@@ -271,7 +271,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Value = payload
                 .and_then(|payload| serde_json::from_str(payload.get()).ok())
                 .unwrap_or(Value::Null);
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let outcome = socket.own.projects.mutate(&input).await;
                 socket.finish(&id, outcome).await;
             })
@@ -281,7 +281,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Value = payload
                 .and_then(|payload| serde_json::from_str(payload.get()).ok())
                 .unwrap_or(Value::Null);
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 match socket.own.threads.dispatch_from_client(&input).await {
                     threads::Answer::Exit(outcome) => socket.finish(&id, outcome).await,
                     threads::Answer::Defect(defect) => socket.finish_defect(&id, &defect).await,
@@ -293,7 +293,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Value = payload
                 .and_then(|payload| serde_json::from_str(payload.get()).ok())
                 .unwrap_or(Value::Null);
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 match socket.own.threads.launch(&input).await {
                     threads::Answer::Exit(outcome) => socket.finish(&id, outcome).await,
                     threads::Answer::Defect(defect) => socket.finish_defect(&id, &defect).await,
@@ -305,7 +305,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let assets = socket.own.assets.clone();
                 let answer = tokio::task::spawn_blocking(move || {
                     if method == "assets.createUrl" {
@@ -339,7 +339,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let shell = socket.own.shell.clone();
                 let answer = tokio::task::spawn_blocking(move || {
                     let input = input.as_ref();
@@ -365,7 +365,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let vcs = socket.own.vcs.clone();
                 let answer = tokio::task::spawn_blocking(move || {
                     let input = input.as_ref();
@@ -388,7 +388,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         "projects.writeFile" => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let own = socket.own.clone();
                 let server = own.server_paths();
                 let home = std::env::home_dir()
@@ -444,7 +444,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 _ => Read::SearchContents,
             };
             let method = tag.to_owned();
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let reads = socket.own.file_reads.clone();
                 match crate::reads::answer(read, payload.as_deref(), &reads).await {
                     ReadOutcome::Value(value) => socket.finish(&id, Ok(value)).await,
@@ -461,7 +461,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let own = socket.own.clone();
                 match own.turns.turn_diff(&own.legacy, &method, input).await {
                     threads::Answer::Exit(outcome) => socket.finish(&id, outcome).await,
@@ -473,32 +473,25 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         "git.runStackedAction" => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
-            let (acks, received) = mpsc::unbounded_channel();
-            start(
-                socket,
-                id,
-                Some((acks, received)),
-                |socket, id, acks| async move {
-                    let acks = acks.expect("a stream has acks");
-                    match input {
-                        Some(input) => stream_git_action(&socket, &id, &input, acks).await,
-                        None => {
-                            socket
-                                .finish_defect(
-                                    &id,
-                                    "git.runStackedAction payload does not match its schema",
-                                )
-                                .await
-                        }
+            start_stream(socket, id, |socket, id, acks| async move {
+                match input {
+                    Some(input) => stream_git_action(&socket, &id, &input, acks).await,
+                    None => {
+                        socket
+                            .finish_defect(
+                                &id,
+                                "git.runStackedAction payload does not match its schema",
+                            )
+                            .await
                     }
-                },
-            )
+                }
+            })
             .await;
         }
         "git.preparePullRequestThread" => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let project = match input.as_ref() {
                     Some(input) => git_action_project(&socket.own, input).await,
                     None => None,
@@ -533,7 +526,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         "workBoard.issues" => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 match socket.own.vcs.work_board_issues(input).await {
                     threads::Answer::Exit(outcome) => socket.finish(&id, outcome).await,
                     threads::Answer::Defect(defect) => socket.finish_defect(&id, &defect).await,
@@ -549,7 +542,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let vcs = socket.own.vcs.clone();
                 let answer = match method.as_str() {
                     "pullRequests.list" => vcs.pull_request_list(input).await,
@@ -569,7 +562,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let vcs = socket.own.vcs.clone();
                 let answer = if method == "pullRequests.checks" {
                     vcs.checks(input).await
@@ -602,19 +595,12 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 None => {}
             }
             let input = input.expect("a stream the payload allows has a payload");
-            let (acks, received) = mpsc::unbounded_channel();
-            start(
-                socket,
-                id,
-                Some((acks, received)),
-                |socket, id, acks| async move {
-                    let db = socket.own.db.clone();
-                    let enrichment = socket.own.shell.enrichment.clone();
-                    let link = ShellLink { socket, id };
-                    let acks = acks.expect("a stream has acks");
-                    stream::run(link, acks, db, enrichment, input).await;
-                },
-            )
+            start_stream(socket, id, |socket, id, acks| async move {
+                let db = socket.own.db.clone();
+                let enrichment = socket.own.shell.enrichment.clone();
+                let link = ShellLink { socket, id };
+                stream::run(link, acks, db, enrichment, input).await;
+            })
             .await;
         }
         "orchestration.subscribeThread" => {
@@ -627,15 +613,9 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 socket.send(envelope::defect_exit(id, defect)).await;
                 return;
             };
-            let (acks, received) = mpsc::unbounded_channel();
-            start(
-                socket,
-                id,
-                Some((acks, received)),
-                |socket, id, acks| async move {
-                    stream_thread(&socket, &id, input, acks.expect("a stream has acks")).await;
-                },
-            )
+            start_stream(socket, id, |socket, id, acks| async move {
+                stream_thread(&socket, &id, input, acks).await;
+            })
             .await;
         }
         "orchestration.subscribeCommandOutput" => {
@@ -655,16 +635,9 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 socket.send(envelope::defect_exit(id, defect)).await;
                 return;
             };
-            let (acks, received) = mpsc::unbounded_channel();
-            start(
-                socket,
-                id,
-                Some((acks, received)),
-                |socket, id, acks| async move {
-                    let acks = acks.expect("a stream has acks");
-                    stream_command_output(&socket, &id, &thread_id, &item_id, acks).await;
-                },
-            )
+            start_stream(socket, id, |socket, id, acks| async move {
+                stream_command_output(&socket, &id, &thread_id, &item_id, acks).await;
+            })
             .await;
         }
         "orchestration.subscribePromptSuggestion" => {
@@ -681,16 +654,9 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 socket.send(envelope::defect_exit(id, defect)).await;
                 return;
             };
-            let (acks, received) = mpsc::unbounded_channel();
-            start(
-                socket,
-                id,
-                Some((acks, received)),
-                |socket, id, acks| async move {
-                    stream_suggestion(&socket, &id, &thread_id, acks.expect("a stream has acks"))
-                        .await;
-                },
-            )
+            start_stream(socket, id, |socket, id, acks| async move {
+                stream_suggestion(&socket, &id, &thread_id, acks).await;
+            })
             .await;
         }
         "server.refreshProviders"
@@ -708,7 +674,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let answer = socket
                     .own
                     .providers
@@ -723,7 +689,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 device::call(&socket, &id, &method, input).await;
             })
             .await;
@@ -732,7 +698,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 mac_app::call(&socket, &id, &method, input).await;
             })
             .await;
@@ -740,15 +706,9 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         "macApp.subscribeAgentRequests" => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
-            let (acks, received) = mpsc::unbounded_channel();
-            start(
-                socket,
-                id,
-                Some((acks, received)),
-                |socket, id, acks| async move {
-                    mac_app::stream(&socket, &id, input, acks.expect("a stream has acks")).await;
-                },
-            )
+            start_stream(socket, id, |socket, id, acks| async move {
+                mac_app::stream(&socket, &id, input, acks).await;
+            })
             .await;
         }
         "terminal.open"
@@ -760,7 +720,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 terminal::call(&socket, &id, &method, input).await;
             })
             .await;
@@ -772,23 +732,16 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
-            let (acks, received) = mpsc::unbounded_channel();
-            start(
-                socket,
-                id,
-                Some((acks, received)),
-                |socket, id, acks| async move {
-                    let acks = acks.expect("a stream has acks");
-                    terminal::stream(&socket, &id, &method, input, acks).await;
-                },
-            )
+            start_stream(socket, id, |socket, id, acks| async move {
+                terminal::stream(&socket, &id, &method, input, acks).await;
+            })
             .await;
         }
         "provider.mcpSignIn.start" | "provider.mcpSignIn.complete" => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let begin = tag == "provider.mcpSignIn.start";
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let own = &socket.own;
                 let answer = providers::mcp_sign_in(&own.turns, input, begin).await;
                 socket.finish_answer(&id, answer).await;
@@ -799,20 +752,13 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
-            let (acks, received) = mpsc::unbounded_channel();
-            start(
-                socket,
-                id,
-                Some((acks, received)),
-                |socket, id, acks| async move {
-                    let acks = acks.expect("a stream has acks");
-                    if method == "subscribeDeviceState" {
-                        device::stream(&socket, &id, input, acks).await;
-                    } else {
-                        stream_provider(&socket, &id, &method, input, acks).await;
-                    }
-                },
-            )
+            start_stream(socket, id, |socket, id, acks| async move {
+                if method == "subscribeDeviceState" {
+                    device::stream(&socket, &id, input, acks).await;
+                } else {
+                    stream_provider(&socket, &id, &method, input, acks).await;
+                }
+            })
             .await;
         }
         "scheduledTasks.upsert"
@@ -823,7 +769,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 .and_then(|payload| serde_json::from_str(payload.get()).ok())
                 .unwrap_or(Value::Null);
             let method = tag.to_owned();
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let tasks = socket.own.scheduled_tasks.clone();
                 let answer = match method.as_str() {
                     "scheduledTasks.upsert" => tasks.upsert(&input).await,
@@ -836,27 +782,15 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             .await;
         }
         "scheduledTasks.subscribe" => {
-            let (acks, received) = mpsc::unbounded_channel();
-            start(
-                socket,
-                id,
-                Some((acks, received)),
-                |socket, id, acks| async move {
-                    stream_scheduled_tasks(&socket, &id, acks.expect("a stream has acks")).await;
-                },
-            )
+            start_stream(socket, id, |socket, id, acks| async move {
+                stream_scheduled_tasks(&socket, &id, acks).await;
+            })
             .await;
         }
         "subscribeServerConfig" => {
-            let (acks, received) = mpsc::unbounded_channel();
-            start(
-                socket,
-                id,
-                Some((acks, received)),
-                |socket, id, acks| async move {
-                    stream_config(&socket, &id, acks.expect("a stream has acks")).await;
-                },
-            )
+            start_stream(socket, id, |socket, id, acks| async move {
+                stream_config(&socket, &id, acks).await;
+            })
             .await;
         }
         "shell.openInEditor" => {
@@ -864,7 +798,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let input = payload
                 .as_deref()
                 .and_then(|payload| editors::decode(payload.get(), &host));
-            start(socket, id, None, |socket, id, _| async move {
+            start_unary(socket, id, |socket, id| async move {
                 let Some(input) = input else {
                     socket
                         .finish_defect(&id, "shell.openInEditor payload does not match its schema")
@@ -894,8 +828,6 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
     }
 }
 
-type Acks = (mpsc::UnboundedSender<()>, mpsc::UnboundedReceiver<()>);
-
 /// A shell stream's way to the client, which ends a stream that stops with upstream's error for
 /// the reason (`shell::stream_end`).
 struct ShellLink {
@@ -921,22 +853,43 @@ impl stream::Link for ShellLink {
     }
 }
 
-async fn start<F, Fut>(socket: &Arc<Socket>, id: &RequestKey, acks: Option<Acks>, run: F)
+async fn start_unary<F, Fut>(socket: &Arc<Socket>, id: &RequestKey, run: F)
 where
-    F: FnOnce(Arc<Socket>, RequestKey, Option<mpsc::UnboundedReceiver<()>>) -> Fut,
+    F: FnOnce(Arc<Socket>, RequestKey) -> Fut,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    let (sender, receiver) = match acks {
-        Some((sender, receiver)) => (Some(sender), Some(receiver)),
-        None => (None, None),
-    };
+    start(socket, id, None, run(socket.clone(), id.clone())).await;
+}
+
+async fn start_stream<F, Fut>(socket: &Arc<Socket>, id: &RequestKey, run: F)
+where
+    F: FnOnce(Arc<Socket>, RequestKey, mpsc::UnboundedReceiver<()>) -> Fut,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let (sender, receiver) = mpsc::unbounded_channel();
+    start(
+        socket,
+        id,
+        Some(sender),
+        run(socket.clone(), id.clone(), receiver),
+    )
+    .await;
+}
+
+async fn start(
+    socket: &Socket,
+    id: &RequestKey,
+    acks: Option<mpsc::UnboundedSender<()>>,
+    task: impl Future<Output = ()> + Send + 'static,
+) {
+    // Register under the same lock as finish so even an immediate exit finds its call.
     let mut calls = socket.calls.lock().await;
-    let task = spawn_boxed(Box::pin(run(socket.clone(), id.clone(), receiver)));
+    let task = spawn_boxed(Box::pin(task));
     calls.insert(
         id.clone(),
         Call {
             task: task.abort_handle(),
-            acks: sender,
+            acks,
         },
     );
 }
