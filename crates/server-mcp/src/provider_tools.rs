@@ -5,6 +5,10 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex};
 use serde_json::{Value, json};
 
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed pattern has escaped delimiters, balanced groups, valid ASCII ranges and only simple repetitions of single characters"
+)]
 static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
         .expect("environment reference")
@@ -73,22 +77,12 @@ pub fn provider_tools(
         .filter_map(|(name, mut transport)| {
             let mut missing = false;
             strings(&mut transport, |text| {
-                let expanded = REFERENCE.replace_all(text, |capture: &Captures<'_>| {
-                    let name = &capture[1];
-                    let value = environment.get(name).or_else(|| shell.get(name));
-                    match (value, capture.get(2)) {
-                        (None, Some(fallback)) => fallback.as_str().to_owned(),
-                        (Some(value), Some(fallback)) if value.is_empty() => {
-                            fallback.as_str().to_owned()
-                        }
-                        (Some(value), _) => value.clone(),
-                        (None, None) => {
-                            missing = true;
-                            String::new()
-                        }
-                    }
+                missing |= expand_references(text, |name| {
+                    environment
+                        .get(name)
+                        .or_else(|| shell.get(name))
+                        .map(String::as_str)
                 });
-                *text = expanded.into_owned();
             });
             if missing {
                 tracing::warn!(
@@ -130,6 +124,25 @@ pub fn provider_tools(
     json!({"servers": servers, "disabledSkills": disabled})
 }
 
+/// Expand one field and report whether it referenced an unset variable without a fallback.
+fn expand_references<'a>(text: &mut String, lookup: impl Fn(&str) -> Option<&'a str>) -> bool {
+    let mut missing = false;
+    let expanded = REFERENCE.replace_all(text, |capture: &Captures<'_>| {
+        // Every match has a name. Only the prefix and fallback are optional.
+        let name = &capture[1];
+        match (lookup(name), capture.get(2)) {
+            (None | Some(""), Some(fallback)) => fallback.as_str().to_owned(),
+            (Some(value), _) => value.to_owned(),
+            (None, None) => {
+                missing = true;
+                String::new()
+            }
+        }
+    });
+    *text = expanded.into_owned();
+    missing
+}
+
 fn strings(transport: &mut Value, mut visit: impl FnMut(&mut String)) {
     let (fields, variables) = if transport["type"] == "stdio" {
         if let Some(Value::String(command)) = transport.get_mut("command") {
@@ -154,6 +167,54 @@ fn strings(transport: &mut Value, mut visit: impl FnMut(&mut String)) {
             if let Some(Value::String(value)) = entry.get_mut(variables) {
                 visit(value);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{REFERENCE, expand_references};
+
+    #[test]
+    fn reference_captures_names_and_optional_fallbacks() {
+        let text =
+            "${NAME}${env:_name2:-two words}${EMPTY:-} ${9INVALID} ${BAD-NAME} ${env:} ${UNCLOSED";
+        let captures = REFERENCE
+            .captures_iter(text)
+            .map(|capture| {
+                (
+                    capture.get(1).unwrap().as_str(),
+                    capture.get(2).map(|fallback| fallback.as_str()),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            captures,
+            [
+                ("NAME", None),
+                ("_name2", Some("two words")),
+                ("EMPTY", Some(""))
+            ]
+        );
+    }
+
+    #[test]
+    fn reference_expansion_uses_a_dummy_lookup() {
+        let lookup = |name: &str| match name {
+            "SET" => Some("$1${UNSET}"),
+            "EMPTY" => Some(""),
+            _ => None,
+        };
+        for (input, expected, missing) in [
+            ("${SET:-ignored}${env:SET}", "$1${UNSET}$1${UNSET}", false),
+            ("${EMPTY:-fallback}/${EMPTY}", "fallback/", false),
+            ("${UNSET:-fallback}/${UNSET:-}", "fallback/", false),
+            ("before${UNSET}after", "beforeafter", true),
+            ("${9INVALID}/${UNCLOSED", "${9INVALID}/${UNCLOSED", false),
+        ] {
+            let mut text = input.to_owned();
+            assert_eq!(expand_references(&mut text, lookup), missing, "{input}");
+            assert_eq!(text, expected, "{input}");
         }
     }
 }
