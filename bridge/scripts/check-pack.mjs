@@ -1,5 +1,5 @@
 // Checks a packed Claude adapter (`scripts/bundle-bridge.sh`): the folder holds exactly the files
-// it should (bin.mjs, a compiled file in dist/ for each source in bridge/src, package.json, LICENSE
+// it should (bin.mjs, a compiled file in dist/ for each source in bridge/src, package.json, LICENSE, LICENSE-T3-MIT
 // and NOTICE) and no Claude Agent SDK, which tern does not ship. Then it runs `node <pack>/bin.mjs
 // claude-adapter` with the Node running this check, as tern-server runs it: without an SDK,
 // `initialize` answers that it has none; with `TERN_CLAUDE_SDK` naming the SDK folder given, as
@@ -41,6 +41,7 @@ const expected = new Set([
   "bin.mjs",
   "package.json",
   "LICENSE",
+  "LICENSE-T3-MIT",
   "NOTICE",
   ...files(Path.join(bridge, "src"))
     .filter((file) => file.endsWith(".ts"))

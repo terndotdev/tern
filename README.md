@@ -7,7 +7,7 @@
 
 <h1 align="center">tern</h1>
 
-<p align="center">Codex와 Claude Code로 여러 작업을 나란히 진행하는 데스크톱 앱이에요.</p>
+<p align="center">Codex와 Claude Code, Antigravity로 여러 작업을 나란히 진행하는 데스크톱 앱이에요.</p>
 
 <p align="center">
   <a href="#지원-os">지원 OS</a> ·
@@ -39,14 +39,14 @@ Git과 rustup을 설치하세요. rustup이 [프로젝트의 Rust 버전](rust-t
 - **macOS**에서는 Metal 셰이더 컴파일러가 포함된 Xcode를 설치하세요.
 - **Linux**에서는 GPUI가 사용하는 시스템 라이브러리와 GTK 4.10 이상(Wayland 백엔드 포함), WebKitGTK 6.0(2.40 이상) 개발 패키지를 설치하세요. X11에서도 GTK의 Wayland 백엔드가 필요해요. [Debian과 Ubuntu 패키지 목록](scripts/ci-gpui-packages.sh)
 
-사용할 에이전트의 CLI를 먼저 설치하고 로그인하세요. Codex는 `codex` 명령을 사용해요. Claude Code는 `claude` 명령과 Node.js 22.18 이상, npm이 필요해요.
+사용할 에이전트의 CLI를 먼저 설치하고 로그인하세요. Codex는 `codex` 명령을 사용해요. Claude Code는 `claude` 명령과 Node.js 22.18 이상, npm이 필요해요. Antigravity는 `agy` 명령을 사용해요.
 
 ```sh
 git clone https://github.com/terndotdev/tern.git
 cd tern
 ```
 
-소스에서 Claude Code를 쓰려면 아래 명령으로 어댑터의 의존성을 설치하세요. [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk)도 함께 설치되므로 앱에서 다시 설치할 필요가 없어요. Codex만 쓴다면 이 단계는 건너뛰세요.
+소스에서 Claude Code를 쓰려면 아래 명령으로 어댑터의 의존성을 설치하세요. [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk)도 함께 설치되므로 앱에서 다시 설치할 필요가 없어요. Claude Code를 쓰지 않는다면 이 단계는 건너뛰세요.
 
 ```sh
 (cd bridge && npm ci --omit=optional)
@@ -89,4 +89,4 @@ Secret Service를 제공하는 데스크톱 키링을 실행하고 기본 컬렉
 
 ## 라이선스
 
-[MIT](LICENSE). 원본의 저작권 표기를 유지하며, [T3 Code의 이름과 로고, 아이콘](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md)은 tern의 브랜드로 사용하지 않아요.
+[AGPL-3.0-only](LICENSE)를 적용해요. 원본에서 옮긴 코드와 라이선스를 바꾸기 전의 tern 코드는 [MIT 저작권 표기](LICENSE-T3-MIT)를 유지해요. [T3 Code의 이름과 로고, 아이콘](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md)은 tern의 브랜드로 사용하지 않아요.
