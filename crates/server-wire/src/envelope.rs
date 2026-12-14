@@ -8,32 +8,36 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use serde::Deserializer;
+use std::hash::{Hash, Hasher};
+
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use serde_json::value::RawValue;
 
 /// A request id exactly as the client wrote it, quotes included: `"1"` or
 /// `1`. Upstream echoes an id in the form it arrived, so the server keys
 /// requests by that text and answers with it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RequestKey(pub String);
+#[derive(Debug, Clone, Deserialize)]
+#[serde(transparent)]
+pub struct RequestKey(Box<RawValue>);
 
-impl RequestKey {
-    fn as_json(&self) -> &RawValue {
-        serde_json::from_str(&self.0).expect("a request key holds the JSON it was read from")
+impl PartialEq for RequestKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.get() == other.0.get()
+    }
+}
+
+impl Eq for RequestKey {}
+
+impl Hash for RequestKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.get().hash(state);
     }
 }
 
 impl fmt::Display for RequestKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for RequestKey {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = <&RawValue>::deserialize(deserializer)?;
-        Ok(Self(raw.get().to_owned()))
+        f.write_str(self.0.get())
     }
 }
 
@@ -104,143 +108,90 @@ pub fn read_frame(text: &str) -> Option<Vec<Message<'_>>> {
         .collect()
 }
 
-/// The `Exit` that ends a request with a value, as upstream encodes it.
-pub fn success_exit(id: &RequestKey, value: &impl Serialize) -> String {
-    #[derive(Serialize)]
-    struct Exit<'a, T> {
-        #[serde(rename = "_tag")]
-        kind: &'static str,
-        value: &'a T,
-    }
-    exit(
-        id,
-        &Exit {
-            kind: "Success",
-            value,
-        },
-    )
+#[derive(Serialize)]
+#[serde(tag = "_tag", rename_all_fields = "camelCase")]
+enum Frame<'a> {
+    Exit {
+        request_id: &'a RawValue,
+        exit: Exit<'a>,
+    },
+    Chunk {
+        request_id: &'a RawValue,
+        values: &'a [Value],
+    },
 }
 
-/// The `Exit` that ends a request with a typed error, as upstream encodes
-/// a failure with one `Fail` cause.
-pub fn failure_exit(id: &RequestKey, error: &impl Serialize) -> String {
-    #[derive(Serialize)]
-    struct Fail<'a, E> {
-        #[serde(rename = "_tag")]
-        kind: &'static str,
-        error: &'a E,
-    }
-    #[derive(Serialize)]
-    struct Failure<'a, E> {
-        #[serde(rename = "_tag")]
-        kind: &'static str,
-        cause: [Fail<'a, E>; 1],
-    }
-    exit(
-        id,
-        &Failure {
-            kind: "Failure",
-            cause: [Fail {
-                kind: "Fail",
-                error,
-            }],
-        },
-    )
+#[derive(Serialize)]
+#[serde(tag = "_tag")]
+enum Exit<'a> {
+    Success { value: &'a Value },
+    Failure { cause: [Cause<'a>; 1] },
 }
 
-/// The `Exit` that ends an interrupted request, as upstream encodes it.
+#[derive(Serialize)]
+#[serde(tag = "_tag", rename_all_fields = "camelCase")]
+enum Cause<'a> {
+    Fail { error: &'a Value },
+    Interrupt { fiber_id: u32 },
+    Die { defect: &'a str },
+}
+
+impl Frame<'_> {
+    fn encode(self) -> String {
+        #[expect(
+            clippy::expect_used,
+            reason = "Frame contains only validated raw JSON, JSON values, strings and u32s, written to memory"
+        )]
+        let text = serde_json::to_string(&self).expect("a JSON-only frame encodes");
+        text
+    }
+}
+
+/// The `Exit` that ends a request with a value.
+pub fn success_exit(id: &RequestKey, value: &Value) -> String {
+    Frame::Exit {
+        request_id: &id.0,
+        exit: Exit::Success { value },
+    }
+    .encode()
+}
+
+fn failure(id: &RequestKey, cause: Cause<'_>) -> String {
+    Frame::Exit {
+        request_id: &id.0,
+        exit: Exit::Failure { cause: [cause] },
+    }
+    .encode()
+}
+
+/// The `Exit` that ends a request with a typed error.
+pub fn failure_exit(id: &RequestKey, error: &Value) -> String {
+    failure(id, Cause::Fail { error })
+}
+
+/// The `Exit` that ends an interrupted request.
 pub fn interrupt_exit(id: &RequestKey) -> String {
-    #[derive(Serialize)]
-    struct Interrupt {
-        #[serde(rename = "_tag")]
-        kind: &'static str,
-        // Effect's encoded cause requires a number here. Upstream sends the
-        // interrupted fiber's id, which no client reads.
-        #[serde(rename = "fiberId")]
-        fiber_id: u32,
-    }
-    #[derive(Serialize)]
-    struct Failure {
-        #[serde(rename = "_tag")]
-        kind: &'static str,
-        cause: [Interrupt; 1],
-    }
-    exit(
-        id,
-        &Failure {
-            kind: "Failure",
-            cause: [Interrupt {
-                kind: "Interrupt",
-                fiber_id: 0,
-            }],
-        },
-    )
+    // Effect requires a number here. Upstream sends the interrupted
+    // fiber's id, which no client reads.
+    failure(id, Cause::Interrupt { fiber_id: 0 })
 }
 
-/// The `Exit` that ends a request with a defect, as upstream's RPC server
-/// ends a request for a method it does not have (`Unknown request tag: …`).
+/// The `Exit` for a defect, such as an unknown request tag.
 pub fn defect_exit(id: &RequestKey, defect: &str) -> String {
-    #[derive(Serialize)]
-    struct Die<'a> {
-        #[serde(rename = "_tag")]
-        kind: &'static str,
-        defect: &'a str,
-    }
-    #[derive(Serialize)]
-    struct Failure<'a> {
-        #[serde(rename = "_tag")]
-        kind: &'static str,
-        cause: [Die<'a>; 1],
-    }
-    exit(
-        id,
-        &Failure {
-            kind: "Failure",
-            cause: [Die {
-                kind: "Die",
-                defect,
-            }],
-        },
-    )
+    failure(id, Cause::Die { defect })
 }
 
 /// A `Chunk` of a stream's values.
-pub fn chunk(id: &RequestKey, values: &[serde_json::Value]) -> String {
-    #[derive(Serialize)]
-    struct Chunk<'a> {
-        #[serde(rename = "_tag")]
-        kind: &'static str,
-        #[serde(rename = "requestId")]
-        request_id: &'a RawValue,
-        values: &'a [serde_json::Value],
-    }
-    serde_json::to_string(&Chunk {
-        kind: "Chunk",
-        request_id: id.as_json(),
+pub fn chunk(id: &RequestKey, values: &[Value]) -> String {
+    Frame::Chunk {
+        request_id: &id.0,
         values,
-    })
-    .expect("a chunk always encodes")
+    }
+    .encode()
 }
 
 /// The answer to a `Ping`.
 pub const PONG: &str = r#"{"_tag":"Pong"}"#;
-
-fn exit(id: &RequestKey, exit: &impl Serialize) -> String {
-    #[derive(Serialize)]
-    struct Envelope<'a, E> {
-        #[serde(rename = "_tag")]
-        kind: &'static str,
-        #[serde(rename = "requestId")]
-        request_id: &'a RawValue,
-        exit: &'a E,
-    }
-    serde_json::to_string(&Envelope {
-        kind: "Exit",
-        request_id: id.as_json(),
-        exit,
-    })
-    .expect("an exit envelope always encodes")
-}
 
 #[cfg(test)]
 mod tests {
@@ -271,6 +222,47 @@ mod tests {
     }
 
     #[test]
+    fn request_keys_compare_and_echo_the_original_json() {
+        let mut keys = std::collections::HashSet::new();
+        for raw in [r#""1""#, "1", r#""\u0031""#, "1.0", "1e0"] {
+            let frame = format!(r#"{{"_tag":"Request","id":{raw}}}"#);
+            let id = read_frame(&frame).unwrap().pop().unwrap().id.unwrap();
+            assert_eq!(id.to_string(), raw);
+            assert!(keys.insert(id.clone()));
+            assert!(keys.contains(&serde_json::from_str::<RequestKey>(raw).unwrap()));
+            assert_eq!(
+                success_exit(&id, &Value::Null),
+                format!(
+                    r#"{{"_tag":"Exit","requestId":{raw},"exit":{{"_tag":"Success","value":null}}}}"#
+                )
+            );
+            assert_eq!(
+                chunk(&id, &[Value::Bool(true)]),
+                format!(r#"{{"_tag":"Chunk","requestId":{raw},"values":[true]}}"#)
+            );
+        }
+        assert!(serde_json::from_str::<RequestKey>("invalid").is_err());
+        assert!(read_frame(r#"{"_tag":"Request","id":invalid}"#).is_none());
+    }
+
+    #[test]
+    fn failures_keep_the_single_cause_and_field_order() {
+        let id = serde_json::from_str("2").unwrap();
+        assert_eq!(
+            failure_exit(&id, &serde_json::json!({"why": "busy"})),
+            r#"{"_tag":"Exit","requestId":2,"exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"why":"busy"}}]}}"#
+        );
+        assert_eq!(
+            interrupt_exit(&id),
+            r#"{"_tag":"Exit","requestId":2,"exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":0}]}}"#
+        );
+        assert_eq!(
+            defect_exit(&id, "unknown"),
+            r#"{"_tag":"Exit","requestId":2,"exit":{"_tag":"Failure","cause":[{"_tag":"Die","defect":"unknown"}]}}"#
+        );
+    }
+
+    #[test]
     fn reads_each_client_message_with_its_method_and_id() {
         let read: Vec<(String, Option<String>, Option<String>)> = frames("client")
             .iter()
@@ -281,7 +273,7 @@ mod tests {
                     .map(|message| {
                         (
                             message.kind.into_owned(),
-                            message.id.map(|id| id.0),
+                            message.id.map(|id| id.to_string()),
                             message.method.map(Cow::into_owned),
                         )
                     })
@@ -343,7 +335,7 @@ mod tests {
             .iter()
             .flat_map(|frame| read_frame(frame).unwrap())
             .find(|message| {
-                message.is("Exit") && message.id.as_ref().is_some_and(|key| key.0 == id)
+                message.is("Exit") && message.id.as_ref().is_some_and(|key| key.0.get() == id)
             })
             .map(|message| serde_json::from_str::<serde_json::Value>(message.raw.get()).unwrap())
             .unwrap();
@@ -368,10 +360,10 @@ mod tests {
     fn rust_answers_read_as_upstream_writes_them() {
         let value = serde_json::json!({ "serverTime": null });
         for id in [r#""1""#, "2"] {
-            let key = RequestKey(id.to_owned());
+            let key = serde_json::from_str(id).unwrap();
             assert_eq!(blanked(&success_exit(&key, &value)), recorded_exit(id));
         }
-        let interrupted = RequestKey(r#""3""#.to_owned());
+        let interrupted = serde_json::from_str(r#""3""#).unwrap();
         assert_eq!(
             blanked(&interrupt_exit(&interrupted)),
             recorded_exit(r#""3""#)
