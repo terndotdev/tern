@@ -62,7 +62,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 
 ## Git
 
-- `main` takes changes through PRs only, squashed in through the merge queue. The PR title becomes the commit title.
+- `main` takes changes through PRs only, squashed in through the merge queue. The PR title becomes the commit title. Organization access, visibility, outside contributions and the rulesets are in `docs/repository.md`.
 - Split a PR's commits into logical steps. See `docs/git.md`.
 - The rules every PR follows, for people and agents, are in `CONTRIBUTING.md`.
 - Branches: `feat/...`, `fix/...`, `chore/...`.

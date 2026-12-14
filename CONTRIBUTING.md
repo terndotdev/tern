@@ -1,6 +1,6 @@
 # Contributing
 
-tern is an unofficial desktop client derived from T3 Code, for macOS first and for Linux and Windows as well. Work on it starts from an issue. An issue assigned to you is the brief for that work. If it leaves something out, or something blocks you, ask in a comment instead of guessing.
+tern is an unofficial desktop client derived from T3 Code, for macOS first and for Linux and Windows as well. Work on it starts from an issue. An issue assigned to you is the brief for that work. If it leaves something out, or something blocks you, ask in a comment instead of guessing. Outside contributors work from a fork ([Outside contributions](docs/repository.md#outside-contributions)).
 
 This page holds the rules every issue and pull request follows, whether a person or an agent writes it. The details live in the docs it links:
 
@@ -8,6 +8,7 @@ This page holds the rules every issue and pull request follows, whether a person
 - [docs/ci.md](docs/ci.md): what CI checks.
 - [docs/crates.md](docs/crates.md): where code goes.
 - [SECURITY.md](SECURITY.md): credentials and trust boundaries.
+- [docs/repository.md](docs/repository.md): who has access, outside contributions from a fork, and the rulesets that guard branches.
 
 ## License
 
