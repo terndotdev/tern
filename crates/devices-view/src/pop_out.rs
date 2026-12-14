@@ -2,6 +2,9 @@
 //! Space and over an app in full screen, as upstream's preview window does,
 //! and keeps showing while tern is in the background. Its title bar is light
 //! or dark as tern is.
+// Sending AppKit messages through GPUI's raw view handle needs `unsafe`.
+// We borrow the window on the main thread and use the signatures
+// AppKit declares for the selectors below.
 #![allow(unsafe_code)]
 
 use gpui_kit::Window;

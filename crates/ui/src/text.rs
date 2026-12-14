@@ -17,6 +17,8 @@ impl Global for ChosenLocale {}
 
 /// Reads the user's preferred languages from macOS.
 #[cfg(target_os = "macos")]
+// The binding returns an untyped CFArray. Restoring the CFString element
+// type guaranteed by CFLocaleCopyPreferredLanguages needs an unsafe cast.
 #[allow(unsafe_code)]
 pub fn system_locale() -> Locale {
     use objc2_core_foundation::{CFArray, CFLocale, CFRetained, CFString};

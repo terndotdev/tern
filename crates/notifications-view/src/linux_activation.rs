@@ -1,6 +1,8 @@
 //! Uses the compositor's activation token from a notification click on
 //! Wayland. X11 uses the normal window activation request.
 
+// Wrapping GPUI's raw Wayland display and surface pointers needs `unsafe`.
+// Both come from the same window, and the wrappers stay within its borrow.
 #![allow(unsafe_code)]
 
 use gpui_kit::Window;
