@@ -89,4 +89,4 @@ Secret Service를 제공하는 데스크톱 키링을 실행하고 기본 컬렉
 
 ## 라이선스
 
-[AGPL-3.0-only](LICENSE)를 적용해요. 원본에서 옮긴 코드는 [MIT 저작권 표기](LICENSE-T3-MIT)를 유지해요. [T3 Code의 이름과 로고, 아이콘](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md)은 tern의 브랜드로 사용하지 않아요.
+[AGPL-3.0-only](LICENSE)를 적용해요. 원본에서 옮긴 코드는 [MIT 저작권 표기](licenses/T3-CODE)를 유지해요. [T3 Code의 이름과 로고, 아이콘](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md)은 tern의 브랜드로 사용하지 않아요.
