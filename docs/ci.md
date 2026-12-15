@@ -109,7 +109,7 @@ Until 2026-12-12 a `harnesses` job ran the `own_*` differential harnesses, which
 
 ## What stays manual
 
-- **How the UI looks.** CI runs the views' logic, not their pixels. The coordinator compares the pull request's light and dark screenshots ([Git](git.md#screenshots)) with T3 Code before a UI pull request merges.
+- **How the UI looks.** CI runs the views' logic, not their pixels. The user compares the light and dark screenshots shown in the chat ([Git](git.md#screenshots)) with T3 Code before a UI pull request moves on.
 - **The recorded fixtures** in `crates/server/tests/fixtures/own-*.json`. Nothing records them again since the harnesses are gone, so a pull request that changes what own mode answers on purpose updates the fixture by hand and says why.
 - **The two tests that write fixtures to `TERN_SEED_DIR`** (`crates/server-files/tests/reads.rs` and `refs.rs`), which record a seed rather than check one.
 - **Recorded sessions** (`own_recorded`), which replay the user's own provider sessions and so run only on the user's Mac ([Recorded sessions](bridge-to-rust.md#recorded-sessions)).

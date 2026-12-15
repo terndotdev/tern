@@ -53,10 +53,12 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md#flow) for the pull request, push, and r
 
 ## Screenshots
 
-A pull request that changes what the UI shows carries screenshots of it in light and in dark, so the coordinator can compare them with T3 Code before it merges ([CI](ci.md#what-stays-manual)).
+A pull request that changes what the UI shows is checked from screenshots of it in light and in dark, which the user reviews in the chat, comparing them with T3 Code ([CI](ci.md#what-stays-manual)).
 
-- Attach them at full resolution (2x on a Retina display), not scaled down, with a 1:1 crop of the part that changed beside each.
+- Show them to the user in the chat at full resolution (2x on a Retina display), not scaled down, with a 1:1 crop of the part that changed beside each.
 - Take them from the app built from the pull request's head, on a scratch `HOME` with `TERN_KEYCHAIN=off`, never on your own data.
+- Do not attach them to the pull request or push them to a branch: a branch kept for each pull request's images piles up. The body says what was captured and that the user reviewed it in the chat.
+- Once the user answers in the chat with their review, go on to the next step, such as marking the pull request ready or merging it, without asking again. A change they ask for is made, captured and shown again first.
 - A change you can only judge by using it, such as scrolling or an animation, is tried in the app before the pull request is marked ready.
 - A patch made only to take screenshots, such as one that renders a window to an image, stays out of the pull request.
 
