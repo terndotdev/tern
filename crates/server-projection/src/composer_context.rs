@@ -356,12 +356,16 @@ struct Occurrence<'a> {
 
 /// `CONTEXT_LINK` without its lengths, which are measured as JavaScript does, and with
 /// JavaScript's `\s`.
+#[expect(
+    clippy::expect_used,
+    reason = "the pattern has balanced groups and escaped delimiters, and WS is a fixed list of whitespace characters with an ascending range"
+)]
 static CONTEXT_LINK: LazyLock<Regex> = LazyLock::new(|| {
     const WS: &str = r"\t\n\x0B\x0C\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
     Regex::new(&format!(
         r"(!?)\[([^\[\]\n]*)\]\((t3-context://v1/([^{WS})]+))\)"
     ))
-    .expect("a valid pattern")
+    .expect("valid composer context link pattern")
 });
 
 /// `collectComposerContextReferences`: the context links of `text` in order, but those in a
@@ -374,8 +378,16 @@ fn occurrences(text: &str) -> Vec<Occurrence<'_>> {
     let fences = fenced_code(text);
     let mut from = 0;
     while let Some(captures) = CONTEXT_LINK.captures_at(text, from) {
+        #[expect(
+            clippy::expect_used,
+            reason = "a successful captures_at always includes the entire match in group zero"
+        )]
         let whole = captures.get(0).expect("the whole match");
         let label = &captures[2];
+        #[expect(
+            clippy::expect_used,
+            reason = "group four is the mandatory nonempty path after the literal v1/ prefix"
+        )]
         let path = captures.get(4).expect("the href's path").as_str();
         // JavaScript would not match here: it tries again from the next character.
         if utf16_len(label) > 512 || utf16_len(path) > 200 {
@@ -720,3 +732,54 @@ fn payload(record: &Map<String, Value>) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn counts_label_limits_in_utf16_units() {
+        let label = "😀".repeat(256);
+        let link = format!("![{label}](t3-context://v1/image/a)");
+        let text = format!("앞 [{label}x](t3-context://v1/file/b) {link}");
+        assert_eq!(
+            occurrences(&text),
+            [Occurrence {
+                kind: "image",
+                context_id: "a",
+                label: "😀".repeat(100),
+                range: text.len() - link.len()..text.len(),
+            }]
+        );
+    }
+
+    #[test]
+    fn rescans_inside_a_path_only_past_200_utf16_units() {
+        // At the limit the outer link consumes the inner one, then fails href validation.
+        let path = format!("{}[가](t3-context://v1/file/a", "😀".repeat(87));
+        assert_eq!(path.encode_utf16().count(), 200);
+        let outer = format!("[bad](t3-context://v1/{path})");
+        assert!(occurrences(&outer).is_empty());
+
+        let over = format!("[bad](t3-context://v1/x{path})");
+        let found = occurrences(&over);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            &over[found[0].range.clone()],
+            "[가](t3-context://v1/file/a)"
+        );
+    }
+
+    #[test]
+    fn leaves_malformed_and_fenced_links_alone() {
+        let prefix = "~~~\n[x](t3-context://v1/file/a)\n~~~\n[y](t3-context://v1/file/a/b)";
+        let text = format!("{prefix} [가\u{feff}\u{3000}나](t3-context://v1/file/b)");
+        assert_eq!(
+            for_provider(&text, &[]),
+            format!(
+                "{prefix} [File: 가 나; ref=b]\n\n<t3_context version=\"1\">\n\
+                 <context kind=\"file\" id=\"b\" unavailable=\"true\"/>\n</t3_context>"
+            )
+        );
+    }
+}
