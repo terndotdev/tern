@@ -77,7 +77,7 @@ fn label(cwd: &Path) -> String {
             cwd.file_name()
                 .and_then(|name| normalized(name.to_string_lossy().into_owned()))
         })
-        .unwrap_or_else(|| "T3 environment".into())
+        .unwrap_or_else(|| "tern environment".into())
 }
 
 /// `machineKindFromAppleProductName`.

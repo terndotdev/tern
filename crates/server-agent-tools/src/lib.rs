@@ -394,7 +394,7 @@ impl AgentTools<'_> {
             .as_str()
             .or_else(|| self.caller.thread_id())
             .ok_or_else(|| {
-                "Pass threadId: this MCP client is not running inside a T3 thread.".to_owned()
+                "Pass threadId: this MCP client is not running inside a tern thread.".to_owned()
             })?;
         let target = self.shell(id).await?;
         if target.is_null() || !target["deletedAt"].is_null() {

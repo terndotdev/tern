@@ -145,7 +145,7 @@ pub async fn probe_local_agent(
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
         }),
-        client_info: json!({ "name": "t3-code-provider-test", "version": "0.0.0" }),
+        client_info: json!({ "name": "tern-provider-test", "title": "tern", "version": "0.0.0" }),
         authenticate_on_auth_required: Some(false),
         auth_method_id: instance.auth_method_id,
         ..Options::default()

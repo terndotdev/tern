@@ -7,7 +7,7 @@ use crate::js::js_trim_start;
 
 const ORCHESTRATION_HEAD: &str = r##"## tern orchestration
 
-Ordinary coding tasks need no T3 tools.
+Ordinary coding tasks need no tern tools.
 
 - "##;
 
@@ -23,12 +23,12 @@ const ORCHESTRATION_TAIL: &str = r##" Workflow only when asked.
 
 const THREADS_SECTION: &str = r##"- `t3_thread_launch` and `create_threads` make new top-level threads, only when the user asks for a new thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set `workspaceStrategy`. Honor a requested base. Otherwise independent work uses the default branch as `remote/branch` with `startFromOrigin:true`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Shell worktrees don't bind it, and no checkout setup in its prompt. No `workspaceStrategy`: project root, not your worktree.
 - Given a thread id, `t3_thread_read` it before you answer about it. Asked to settle a thread, this one too: `t3_thread_organize`. A thread's scope changed: rename it with `t3_thread_update`.
-- Another machine: `t3_environment_links` lists linked ones. Pass its `environmentId` and that machine's `threadId` to T3 tools.
+- Another machine: `t3_environment_links` lists linked ones. Pass its `environmentId` and that machine's `threadId` to tern tools.
 - Unlinked ("delegate this to my vps"): `t3_environment_link` with a `hint` from the user's words, never a pairing code in chat. No link tools: say to enable Settings → Labs → Linked environments.
 - In your reply, mention a thread by its `link`, verbatim, never a plain title or bare id.
 - A login, token, PIN, pairing code or sudo password only the user can give: call `request_secret`, not a chat ask or a handoff. Not for access you have. Sudo: if `sudo -n <cmd>` needs a password, use `delivery: "file"` and run `sudo -S -p '' <cmd> < "$file"`; the password takes stdin, so give other input as a file argument. Asked only to schedule: `schedule_task` without running its prompt.
 - Adding or changing an MCP server for tern's agents: `t3_mcp_server_update`, never settings.json.
-- T3 tools may load late. Try the name once before you call it absent."##;
+- tern tools may load late. Try the name once before you call it absent."##;
 
 const VISUALS_SECTION: &str = r##"### Visuals and preview
 
@@ -108,11 +108,11 @@ pub static T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH: LazyLock<String> =
         ))
     });
 
-const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS: &str = r##"Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it."##;
+const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS: &str = r##"Deferred tern tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any tern tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it."##;
 
 // ACP only: some ACP agents accept the injected MCP server but never expose its tools, so they
 // need the terminal transport other harnesses never use.
-const T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS: &str = r##"ACP fallback: if the T3 tools are absent and `T3_ACP_MCP_NODE` is present, call them through the terminal: `ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" ${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'` (`T3_ACP_MCP_ENTRYPOINT` is unset for a standalone executable). Delegate with `acp-mcp-call delegate_task '{"task":"...","target":{"providerInstanceId":"...","model":"..."},"mode":"async","clientRequestId":"..."}'`. On Windows, run `T3_ACP_MCP_CALL` instead and pipe the JSON to stdin, as in PowerShell `'{}' | & $env:T3_ACP_MCP_CALL orchestrator_capabilities -`, writing non-ASCII characters as `\uXXXX` escapes."##;
+const T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS: &str = r##"ACP fallback: if the tern tools are absent and `T3_ACP_MCP_NODE` is present, call them through the terminal: `ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" ${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'` (`T3_ACP_MCP_ENTRYPOINT` is unset for a standalone executable). Delegate with `acp-mcp-call delegate_task '{"task":"...","target":{"providerInstanceId":"...","model":"..."},"mode":"async","clientRequestId":"..."}'`. On Windows, run `T3_ACP_MCP_CALL` instead and pipe the JSON to stdin, as in PowerShell `'{}' | & $env:T3_ACP_MCP_CALL orchestrator_capabilities -`, writing non-ASCII characters as `\uXXXX` escapes."##;
 
 const T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS: &str = r##"## tern interaction mode: Default
 

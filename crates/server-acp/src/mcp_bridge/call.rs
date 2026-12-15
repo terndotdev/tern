@@ -101,7 +101,7 @@ pub async fn call_tool(
                 json!({
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": { "name": "t3-code-acp-cli", "version": "0.0.0" },
+                    "clientInfo": { "name": "tern-acp-cli", "version": "0.0.0" },
                 }),
             )
             .await?;

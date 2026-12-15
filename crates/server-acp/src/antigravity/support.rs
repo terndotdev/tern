@@ -144,8 +144,10 @@ pub fn antigravity_runtime_options(
         authenticate_on_auth_required,
         resume_with_resume: true,
         cancel_waits_for_prompt: true,
-        // The name `agy` knows the client by, as upstream sends it.
-        client_info: json!({ "name": "t3-code", "title": "T3 Code", "version": version }),
+        // `agy` puts `<name>/<version>` in the `User-Agent` it sends Google's Code Assist. Releases
+        // before `OPEN_MODEL_ACCESS_RELEASE` served only allowlisted editors, and tern refuses
+        // those, so the name is tern's own.
+        client_info: json!({ "name": "tern", "title": "tern", "version": version }),
         client_capabilities: Value::Object(capabilities),
     }
 }

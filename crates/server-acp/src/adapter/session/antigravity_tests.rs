@@ -90,14 +90,14 @@ fn open_input(dir: &Path) -> Value {
 }
 
 /// An Antigravity session opened on the FakeAgent, whose session is `s1`: it introduces itself
-/// as upstream does, runs on the user's own sign-in without asking agy to sign in, and appends
+/// as tern, runs on the user's own sign-in without asking agy to sign in, and appends
 /// T3's pull request linking to an agent that takes it.
 async fn opened(dir: &Path) -> Harness {
     let mut opening = Opening::start(open_input(dir), flavor(dir), host());
     let request = opening.agent.expect("initialize").await;
     assert_eq!(
         request["params"]["clientInfo"],
-        json!({ "name": "t3-code", "title": "T3 Code", "version": "1.2.3" })
+        json!({ "name": "tern", "title": "tern", "version": "1.2.3" })
     );
     assert_eq!(
         request["params"]["clientCapabilities"]["fs"],

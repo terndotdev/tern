@@ -83,7 +83,7 @@ impl StopLocalServerError {
             Self::NotFound => ("not-found", "This server is no longer running."),
             Self::SharedGroup => (
                 "shared-group",
-                "This server shares a process group with T3 Code, an agent, or a terminal shell, so it can't be stopped on its own.",
+                "This server shares a process group with tern, an agent, or a terminal shell, so it can't be stopped on its own.",
             ),
             Self::Unsupported => (
                 "unsupported",
