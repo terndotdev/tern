@@ -2,8 +2,10 @@
 //! without a server. Behind the `testing` feature.
 
 use jiff::{Timestamp, ToSpan as _};
-use serde_json::{Value, json};
-use tern_protocol::scheduled_task::ScheduledTaskList;
+use serde_json::json;
+use tern_protocol::ids::{ProjectId, ScheduledTaskId};
+use tern_protocol::scheduled_task::{RunStatus, Schedule, ScheduledTask, ScheduledTaskList};
+use tern_protocol::shell::ModelSelection;
 
 /// The project the fake tasks run in.
 pub const PROJECT: &str = "project-1";
@@ -14,64 +16,71 @@ pub const PROJECT: &str = "project-1";
 /// times in Seoul.
 pub fn task_list(now: Timestamp) -> ScheduledTaskList {
     let iso = |hours: i64| (now + hours.hours()).to_string();
-    let tasks = vec![
-        task(
-            "task-1",
-            "Nightly checks",
-            json!({
-                "schedule": {"type": "fixed_time", "timeOfDay": "2:00", "weekdays": [1, 2, 3, 4, 5]},
-                "nextRunAt": iso(9),
-                "lastRunAt": iso(-15),
-                "lastRunStatus": "succeeded",
-                "runCount": 12,
-            }),
-        ),
-        task(
-            "task-2",
-            "Dependency updates",
-            json!({
-                "schedule": {"type": "interval", "everyMs": 21_600_000},
-                "nextRunAt": iso(4),
-                "lastRunAt": iso(-2),
-                "lastRunStatus": "failed",
-                "lastRunError": "The provider is not signed in.",
-                "runCount": 3,
-            }),
-        ),
-        task(
-            "task-3",
-            "Release notes",
-            json!({
-                "enabled": false,
-                "schedule": {"type": "once", "runAt": iso(72)},
-            }),
-        ),
-        task(
-            "task-4",
-            "Deploy hook",
-            json!({"schedule": {"type": "webhook"}}),
-        ),
-    ];
-    serde_json::from_value(json!({"tasks": tasks, "timeZone": "Asia/Seoul"}))
-        .expect("the fake tasks read as a list")
+    ScheduledTaskList {
+        tasks: vec![
+            ScheduledTask {
+                next_run_at: Some(iso(9)),
+                last_run_at: Some(iso(-15)),
+                last_run_status: RunStatus::Succeeded,
+                run_count: 12,
+                ..task(
+                    "task-1",
+                    "Nightly checks",
+                    Schedule::FixedTime {
+                        time_of_day: "2:00".into(),
+                        weekdays: Some(vec![1, 2, 3, 4, 5]),
+                    },
+                )
+            },
+            ScheduledTask {
+                next_run_at: Some(iso(4)),
+                last_run_at: Some(iso(-2)),
+                last_run_status: RunStatus::Failed,
+                last_run_error: Some("The provider is not signed in.".into()),
+                run_count: 3,
+                ..task(
+                    "task-2",
+                    "Dependency updates",
+                    Schedule::Interval {
+                        every_ms: 21_600_000,
+                    },
+                )
+            },
+            ScheduledTask {
+                enabled: false,
+                ..task(
+                    "task-3",
+                    "Release notes",
+                    Schedule::Once { run_at: iso(72) },
+                )
+            },
+            task("task-4", "Deploy hook", Schedule::Webhook),
+        ],
+        time_zone: Some("Asia/Seoul".into()),
+    }
 }
 
-/// A task in [`PROJECT`] that runs every hour, with `extra` over it.
-fn task(id: &str, title: &str, extra: Value) -> Value {
-    let mut value = json!({
-        "id": id, "title": title, "prompt": "Check the project and report.", "enabled": true,
-        "schedule": {"type": "interval", "everyMs": 3_600_000},
-        "projectId": PROJECT, "threadId": null,
-        "workspaceStrategy": {"type": "root"},
-        "modelSelection": {"instanceId": "codex", "model": "gpt-5"},
-        "runtimeMode": "full-access", "interactionMode": "default",
-        "createdBy": "user", "creationSource": "web",
-        "createdAt": "2026-11-01T00:00:00.000Z", "updatedAt": "2026-11-01T00:00:00.000Z",
-        "nextRunAt": null, "lastRunAt": null, "lastRunStatus": "never",
-        "lastRunError": null, "runCount": 0,
-    });
-    if let (Some(value), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
-        value.extend(extra.clone());
+fn task(id: &str, title: &str, schedule: Schedule) -> ScheduledTask {
+    ScheduledTask {
+        id: ScheduledTaskId(id.into()),
+        title: title.into(),
+        prompt: "Check the project and report.".into(),
+        enabled: true,
+        schedule,
+        project_id: ProjectId(PROJECT.into()),
+        thread_id: None,
+        thread_mode: None,
+        workspace_strategy: json!({"type": "root"}),
+        model_selection: ModelSelection(json!({"instanceId": "codex", "model": "gpt-5"})),
+        runtime_mode: "full-access".into(),
+        interaction_mode: "default".into(),
+        created_at: "2026-11-01T00:00:00.000Z".into(),
+        updated_at: "2026-11-01T00:00:00.000Z".into(),
+        next_run_at: None,
+        last_run_at: None,
+        last_run_status: RunStatus::Never,
+        last_run_error: None,
+        run_count: 0,
+        blocked_by_policy: None,
     }
-    value
 }
