@@ -75,16 +75,16 @@ pub fn drop_old_sign_ins(accounts: &mut Accounts) -> Result<(), AccountError> {
             "the list of accounts does not read".to_owned(),
         ));
     }
-    drop_from(
-        saved::secrets("-claude-accounts", OLD_SIGN_INS).as_ref(),
-        &dir.join(OLD_SIGN_INS),
-        accounts,
-    )?;
+    drop_from(old_sign_ins().as_ref(), &dir.join(OLD_SIGN_INS), accounts)?;
     save(accounts)
 }
 
 /// Where tern kept the old sign-ins with `TERN_KEYCHAIN=off`.
 const OLD_SIGN_INS: &str = "claude-credentials.json";
+
+fn old_sign_ins() -> Box<dyn TokenStore> {
+    saved::secrets("-claude-accounts", OLD_SIGN_INS)
+}
 
 fn drop_from(
     store: &dyn TokenStore,
@@ -96,10 +96,15 @@ fn drop_from(
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
+    // One that stays does not keep the rest.
+    let mut refused = None;
     for account in &accounts.accounts {
-        store
-            .delete(&account.id)
-            .map_err(|error| AccountError::Failed(error.0))?;
+        if let Err(error) = store.delete(&account.id) {
+            refused = Some(AccountError::Failed(error.0));
+        }
+    }
+    if let Some(error) = refused {
+        return Err(error);
     }
     accounts.tell_sign_in_again = !accounts.accounts.is_empty();
     accounts.old_sign_ins_removed = true;
@@ -217,6 +222,13 @@ pub fn remove(
     binary: &str,
 ) -> Result<(), AccountError> {
     logic::removable(accounts, active, id)?;
+    if !accounts.old_sign_ins_removed {
+        // Once the list forgets the account, tern could not find the old
+        // sign-in it failed to delete at the start.
+        old_sign_ins()
+            .delete(id)
+            .map_err(|error| AccountError::Failed(error.0))?;
+    }
     if let Some(name) = accounts
         .get(id)
         .and_then(Account::folder)
@@ -320,7 +332,13 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let file = scratch.path().join(OLD_SIGN_INS);
         let mut accounts = old_list();
-        assert!(drop_from(&store(Some("one")), &file, &mut accounts).is_err());
+        let store = store(Some("one"));
+        assert!(drop_from(&store, &file, &mut accounts).is_err());
+        assert_eq!(
+            *store.kept.borrow(),
+            HashSet::from(["one".to_owned()]),
+            "the rest go all the same"
+        );
         assert!(!accounts.old_sign_ins_removed);
         assert!(!accounts.tell_sign_in_again);
     }
