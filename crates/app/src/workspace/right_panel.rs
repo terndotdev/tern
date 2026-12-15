@@ -1,7 +1,8 @@
 //! The panel beside the conversation: a tab per tool, such as the device,
 //! and per item opened there, such as a file.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use gpui_kit::ScrollHandle;
 use tern_core::panel::launcher::{self, Offer, Place, Surface};
@@ -16,27 +17,53 @@ struct PanelResize;
 
 /// Where the panel's tab strip is scrolled to, and what it last brought
 /// into view.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct TabScroll {
     handle: ScrollHandle,
-    /// The tab that showed when the strip was last drawn, and whether the
-    /// tabs overflowed it.
-    seen: RefCell<(Option<PanelTab>, bool)>,
+    /// The tab that showed when the strip was last drawn.
+    shown: Rc<RefCell<Option<PanelTab>>>,
+    /// How wide the strip was, and where in it and how wide that tab was.
+    place: Rc<Cell<Option<[Pixels; 3]>>>,
 }
 
 impl TabScroll {
     /// Scrolls the strip to the tab that shows when another one comes to
-    /// show or the tabs start to overflow, as upstream's does. Otherwise it
-    /// stays where the user scrolled it.
+    /// show, as upstream's does. Otherwise it stays where the user scrolled
+    /// it.
     fn follow(&self, tabs: &[PanelTab], active: Option<&PanelTab>) {
-        let now = (active.cloned(), self.handle.max_offset().x > px(0.));
-        let before = self.seen.replace(now.clone());
-        if before.0 == now.0 && (before.1 || !now.1) {
+        if self.shown.borrow().as_ref() == active {
             return;
         }
+        self.shown.replace(active.cloned());
         if let Some(index) = tabs.iter().position(|tab| Some(tab) == active) {
             self.handle.scroll_to_item(index);
         }
+    }
+
+    /// Goes over the strip, after it, and scrolls to the tab at `active`
+    /// again when the strip's width or the tab's place or width changed, such
+    /// as by taking a file's name. `view` draws the strip.
+    fn watch(&self, active: Option<usize>, view: EntityId) -> impl IntoElement + use<> {
+        let scroll = self.clone();
+        canvas(
+            move |_, window, cx| {
+                let strip = scroll.handle.bounds();
+                let Some((index, tab)) =
+                    active.and_then(|index| Some((index, scroll.handle.bounds_for_item(index)?)))
+                else {
+                    return;
+                };
+                let place = Some([strip.size.width, tab.left() - strip.left(), tab.size.width]);
+                if scroll.place.replace(place) != place {
+                    scroll.handle.scroll_to_item(index);
+                    // A view takes no change while it is drawn.
+                    window.defer(cx, move |_, cx| cx.notify(view));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 }
 
@@ -482,16 +509,27 @@ impl Workspace {
             .enumerate()
             .map(|(index, tab)| self.render_panel_tab(index, tab, Some(tab) == active.as_ref(), cx))
             .collect();
-        h_flex()
-            .id("panel-tabs")
+        let shown = self
+            .panel_tabs
+            .tabs()
+            .iter()
+            .position(|tab| Some(tab) == active.as_ref());
+        div()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
-            .gap_1()
-            .overflow_x_scroll()
-            .track_scroll(&self.panel_tab_scroll.handle)
-            .children(tabs)
-            .children(self.render_add_tool(cx))
+            .child(
+                h_flex()
+                    .id("panel-tabs")
+                    .size_full()
+                    .gap_1()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.panel_tab_scroll.handle)
+                    .children(tabs)
+                    .children(self.render_add_tool(cx)),
+            )
+            .child(self.panel_tab_scroll.watch(shown, cx.entity_id()))
             .into_any_element()
     }
 
@@ -782,27 +820,34 @@ mod tests {
 
     use super::{NoDragImage, PanelResize, PanelTab, TabScroll, files, resize_edge, sidebar};
 
-    /// A strip 200px wide of tabs 80px wide.
+    /// A strip 200px wide of tabs `tab_width` wide.
     struct Strip {
         tabs: Vec<PanelTab>,
+        tab_width: Pixels,
         active: usize,
         scroll: TabScroll,
     }
 
     impl Render for Strip {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             self.scroll.follow(&self.tabs, self.tabs.get(self.active));
-            h_flex()
-                .id("strip")
+            div()
+                .relative()
                 .w(px(200.))
                 .h(px(20.))
-                .overflow_x_scroll()
-                .track_scroll(&self.scroll.handle)
-                .children(
-                    self.tabs
-                        .iter()
-                        .map(|_| div().flex_none().w(px(80.)).h(px(20.))),
+                .child(
+                    h_flex()
+                        .id("strip")
+                        .size_full()
+                        .overflow_x_scroll()
+                        .track_scroll(&self.scroll.handle)
+                        .children(
+                            self.tabs
+                                .iter()
+                                .map(|_| div().flex_none().w(self.tab_width).h(px(20.))),
+                        ),
                 )
+                .child(self.scroll.watch(Some(self.active), cx.entity_id()))
         }
     }
 
@@ -810,6 +855,7 @@ mod tests {
     fn the_strip_scrolls_to_a_tab_only_as_it_comes_to_show(cx: &mut TestAppContext) {
         let (strip, cx) = cx.add_window_view(|_, _| Strip {
             tabs: (0..2).map(PanelTab::Preview).collect(),
+            tab_width: px(80.),
             active: 0,
             scroll: TabScroll::default(),
         });
@@ -839,6 +885,12 @@ mod tests {
             cx.notify();
         });
         assert_eq!(offset(cx), px(-40.));
+        // It stays whole as the tabs take longer names.
+        strip.update(cx, |strip, cx| {
+            strip.tab_width = px(100.);
+            cx.notify();
+        });
+        assert_eq!(offset(cx), px(-100.));
     }
 
     struct ResizeHarness {
