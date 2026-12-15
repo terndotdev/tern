@@ -17,8 +17,13 @@ struct Recorded {
 }
 
 static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("baseline/image-extensions.json"))
-        .expect("the recorded MIME table reads")
+    #[expect(
+        clippy::expect_used,
+        reason = "the embedded JSON has an extensionByType object of string values and a string binType, matching Recorded"
+    )]
+    let recorded = serde_json::from_str(include_str!("baseline/image-extensions.json"))
+        .expect("the recorded MIME table reads");
+    recorded
 });
 
 /// `IMAGE_EXTENSION_BY_MIME_TYPE`.
@@ -392,7 +397,19 @@ mod tests {
     fn an_image_is_stored_with_the_extension_its_type_names() {
         assert_eq!(infer_image_extension("image/png", Some("a.jpg")), ".png");
         assert_eq!(infer_image_extension("IMAGE/JPEG", None), ".jpg");
-        assert_eq!(infer_image_extension(" image/png; q=1", None), ".png");
+        assert_eq!(infer_image_extension("image/tiff", None), ".tiff");
+    }
+
+    #[test]
+    fn a_normalized_recorded_type_takes_precedence_over_the_filename() {
+        assert_eq!(
+            infer_image_extension(" ImAgE/PnG \t; q=1", Some("pic.jpg")),
+            ".png"
+        );
+    }
+
+    #[test]
+    fn a_missing_recorded_type_falls_back_to_the_filename_or_bin() {
         assert_eq!(
             infer_image_extension("image/x-unknown", Some(" pic.ICO ")),
             ".ico"
@@ -401,6 +418,19 @@ mod tests {
             infer_image_extension("image/x-unknown", Some("pic.exe")),
             ".bin"
         );
+        assert_eq!(
+            infer_image_extension(" image/tiff; q=1", Some("pic.ICO")),
+            ".ico"
+        );
+        assert_eq!(infer_image_extension("", None), ".bin");
+    }
+
+    #[test]
+    fn only_bin_paths_use_the_recorded_stored_type() {
+        assert_eq!(stored_type("/a/x.bin"), Some("application/octet-stream"));
+        assert_eq!(stored_type("/a/x.BIN"), Some("application/octet-stream"));
+        assert_eq!(stored_type("/a/x.png"), None);
+        assert_eq!(stored_type("/a/x"), None);
     }
 
     #[test]
@@ -411,7 +441,6 @@ mod tests {
         assert_eq!(host_preview_type(".pdf"), Some("application/pdf"));
         assert_eq!(host_preview_type(".txt"), None);
         assert_eq!(host_preview_type("png"), None);
-        assert_eq!(stored_type("/a/x.bin"), Some("application/octet-stream"));
     }
 
     #[test]
