@@ -21,7 +21,7 @@
 //! Codex and Google accounts are provider instances of their own, which the
 //! model picker chooses between, so none of this applies to them.
 
-use crate::claude_accounts::{self as accounts, Account, COOLDOWN, Pick, RESUME_AFTER};
+use crate::claude_accounts::{self as accounts, Account, COOLDOWN, Pick, RESUME_AFTER, plan_size};
 use crate::claude_warning::{self as warning, Past};
 use jiff::{SignedDuration, Timestamp};
 use tern_protocol::shell::ThreadShell;
@@ -106,22 +106,42 @@ pub enum Ahead<'a> {
     Below,
     /// It reached a threshold as `past` says: move on to `to`.
     To { to: &'a Account, past: Past },
-    /// It reached a threshold, and every other account is past one too or
-    /// at its limit, so tern stays and leaves it to the limit.
+    /// It reached a threshold, and every other account is past one too, at
+    /// its limit, or would not outlast it, so tern stays and
+    /// leaves it to the limit.
     Stuck(Past),
+}
+
+/// How much more than the account in use another must hold for tern to move
+/// on to it before the warning, in Pro plans: what rebuilding the prompt
+/// cache on it uses (up to 0.08 in the simulation), and the part of a point
+/// the readings, in whole points, leave out.
+const SWITCH_COST: f64 = 0.13;
+
+/// Whether moving on from `from` to `to` at `now` puts the next limit off
+/// rather than bringing it closer: `to` holds more than `from` still does,
+/// by [`SWITCH_COST`], and its plan is no smaller. A smaller plan passes the
+/// first test only once `from` is nearly used up, when moving on saves
+/// little and costs another switch to come back for the rest, so the limit
+/// switches to it instead. With its limits unseen, `to` counts as unused.
+fn outlasts(to: &Account, from: &Account, now: Timestamp) -> bool {
+    let size = |account: &Account| plan_size(account.plan.as_deref());
+    let room = |account: &Account| account.room(now).unwrap_or_else(|| size(account));
+    size(to) >= size(from) && room(to) > room(from) + SWITCH_COST
 }
 
 /// Where `active` stands at `now` before the warning, and the account to
 /// move on to among `accounts`, in the user's order: of the others with
-/// room that are below their thresholds, one whose weekly use runs well
-/// ahead of its week goes last, one whose 5-hour window resets soon goes
-/// first, so its room is not lost, and then the one with the most room for
-/// its plan, with ties to the first in the user's order. Only "smart"
-/// moves on before the warning.
+/// room that are below their thresholds and would outlast it, so moving on
+/// does not bring a limit sooner, one whose weekly use runs well ahead of
+/// its week goes last, one whose 5-hour window resets soon goes first, so
+/// its room is not lost, and then the one with the most room for its plan,
+/// with ties to the first in the user's order. Only "smart" moves on before
+/// the warning.
 pub fn ahead<'a>(accounts: &'a [Account], active: Option<&str>, now: Timestamp) -> Ahead<'a> {
-    let Some(past) = active
+    let Some((in_use, past)) = active
         .and_then(|id| accounts.iter().find(|account| account.id == id))
-        .and_then(|account| warning::past(account, now))
+        .and_then(|account| Some((account, warning::past(account, now)?)))
     else {
         return Ahead::Below;
     };
@@ -142,6 +162,7 @@ pub fn ahead<'a>(accounts: &'a [Account], active: Option<&str>, now: Timestamp) 
             Some(account.id.as_str()) != active
                 && account.has_room(now)
                 && warning::past(account, now).is_none()
+                && outlasts(account, in_use, now)
         })
         // The first of equals wins, so ties go to the user's order.
         .min_by(|a, b| {
@@ -1424,6 +1445,43 @@ mod tests {
         let c = timed("c", (50., 240), (25., 134));
         let accounts = [a, d, b, c];
         assert_eq!(moved_to(&ahead(&accounts, Some("a"), now)), Some("b"));
+    }
+
+    #[test]
+    fn moving_on_never_goes_to_an_account_that_holds_less() {
+        let now = at(NOW);
+        let on = |plan: &str, account: Account| Account {
+            plan: Some(plan.to_owned()),
+            ..account
+        };
+        let max = |id, used| on("default_claude_max_5x", timed(id, (used, 120), (20., 100)));
+        let pro = |id, used| on("pro", timed(id, (used, 240), (0., 100)));
+        let moved =
+            |accounts: &[Account]| moved_to(&ahead(accounts, Some("a"), now)).map(str::to_owned);
+        // An unused Pro holds less than Max 5x at its threshold, and is not
+        // worth a switch there and back once Max holds less either.
+        for used in [81., 85., 90., 99.] {
+            let accounts = [max("a", used), pro("b", 0.)];
+            assert!(matches!(ahead(&accounts, Some("a"), now), Ahead::Stuck(_)));
+        }
+        // At the limit it is the one to go to.
+        let full = [max("a", 100.), pro("b", 0.)];
+        assert_eq!(picked(pick(&full, Some("a"), now, Mode::Smart)), Some("b"));
+        // Another Max 5x is, past the Pro above it.
+        let accounts = [max("a", 85.), pro("b", 0.), max("c", 50.)];
+        assert_eq!(moved(&accounts).as_deref(), Some("c"));
+        // From Pro to Max 5x as before.
+        let accounts = [pro("a", 85.), max("b", 50.)];
+        assert_eq!(moved(&accounts).as_deref(), Some("b"));
+        // On the same plan, one with hardly more room is not worth it, even
+        // when it resets soon.
+        let soon = |used| on("pro", timed("b", (used, 60), (0., 100)));
+        assert_eq!(moved(&[pro("a", 80.), soon(68.)]), None);
+        assert_eq!(moved(&[pro("a", 82.), soon(68.)]).as_deref(), Some("b"));
+        // One whose limits tern has not seen counts as unused.
+        let unseen = |plan| on(plan, account("b", &[]));
+        assert_eq!(moved(&[pro("a", 85.), unseen("pro")]).as_deref(), Some("b"));
+        assert_eq!(moved(&[max("a", 85.), unseen("pro")]), None);
     }
 
     #[test]
