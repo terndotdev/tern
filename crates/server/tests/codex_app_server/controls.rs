@@ -33,7 +33,9 @@ pub(super) async fn run() {
     entries.splice(answer..answer, [
         json!({"type": "emit_inbound", "frame": {"id": "approval-rpc", "method": "item/commandExecution/requestApproval",
             "params": {"threadId": "codex-replay-thread", "turnId": "codex-replay-turn", "itemId": "approval-item",
-                "approvalId": "approval-native", "command": "pwd"}}}),
+                "approvalId": "approval-native", "command": "curl https://example.test",
+                // Full access asks a person about the network only.
+                "networkApprovalContext": {"host": "example.test", "protocol": "https"}}}}),
         json!({"type": "expect_outbound", "label": "refresh usage from the active process", "frame": {
             "id": 12, "method": "account/rateLimits/read",
         }}),

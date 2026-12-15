@@ -271,7 +271,7 @@ async fn client() {
     use tern_server_codex::methods::{
         Capabilities, ClientInfo, Initialize, ThreadStart, TurnStart, UserInput,
     };
-    use tern_server_codex::turns::{Turn, TurnContext};
+    use tern_server_codex::turns::{Access, Turn, TurnContext};
     use tern_server_codex::{Client, Event};
 
     let node = node();
@@ -352,6 +352,7 @@ async fn client() {
             provider_thread_id: "test-thread".to_owned(),
             run_ordinal: 1,
             provider_turn_ordinal: 1,
+            access: Access::Full,
         },
         &started.turn,
     );

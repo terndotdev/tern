@@ -5,8 +5,10 @@ use tern_server_bridge::codec::{Id, RpcError};
 use tern_server_provider::runtime_requests::{Pending, Response, RuntimeRequests};
 use tern_server_provider::{AdapterError, ProviderEvent};
 
+use super::thread_config::OWN_SERVERS;
 use super::{NAME, failure, native_error};
-use crate::{Session, turns::Turn};
+use crate::Session;
+use crate::turns::{Access, Turn};
 
 pub(super) struct Requests {
     table: RuntimeRequests,
@@ -279,6 +281,41 @@ impl Reply {
     }
 }
 
+/// The answer to a request that full access accepts without asking a person.
+///
+/// The granular policy of full access still has Codex ask before a command it deems dangerous and
+/// before an MCP tool call.
+pub(super) fn accepted_unasked(access: Access, method: &str, params: &Value) -> Option<Value> {
+    match method {
+        "item/commandExecution/requestApproval"
+            if access == Access::Full && !asks_for_network(params) =>
+        {
+            Some(json!({"decision": "accept"}))
+        }
+        "mcpServer/elicitation/request" if access != Access::Asks && !asked_by_own_tool(params) => {
+            Some(mcp_answer(params, "accept")).filter(|answer| answer["action"] == "accept")
+        }
+        _ => None,
+    }
+}
+
+/// Whether the command waits on the network, which the person's allowlist governs.
+fn asks_for_network(params: &Value) -> bool {
+    !params["networkApprovalContext"].is_null()
+        || params["proposedNetworkPolicyAmendments"]
+            .as_array()
+            .is_some_and(|amendments| !amendments.is_empty())
+}
+
+/// Whether one of tern's own tools asks a person, rather than Codex asking to call the tool: Codex
+/// marks its approval of a tool call, and a request a server raises carries no such mark.
+fn asked_by_own_tool(params: &Value) -> bool {
+    params["serverName"]
+        .as_str()
+        .is_some_and(|server| OWN_SERVERS.contains(&server))
+        && params["_meta"]["codex_approval_kind"] != "mcp_tool_call"
+}
+
 pub(super) fn supports_elicitation(params: &Value) -> bool {
     mcp_answer(params, "accept")["action"] == "accept"
 }
@@ -375,7 +412,7 @@ pub(super) fn invalid(message: &str) -> RpcError {
 mod tests {
     use super::*;
     use crate::methods::NativeTurn;
-    use crate::turns::TurnContext;
+    use crate::turns::{Access, TurnContext};
 
     #[test]
     fn questions_keep_native_keys_and_do_not_echo_unknown_answers() {
@@ -412,6 +449,7 @@ mod tests {
                 provider_thread_id: "provider-thread".into(),
                 run_ordinal: 1,
                 provider_turn_ordinal: 2,
+                access: Access::Asks,
             },
             &NativeTurn {
                 id: "native-turn".into(),
@@ -456,6 +494,77 @@ mod tests {
                 .is_empty()
         );
         assert!(!turn.owns_request(Some("another-turn")));
+    }
+
+    fn elicitation(server: &str, meta: Value) -> Value {
+        json!({
+            "serverName": server, "mode": "form", "message": "Allow?", "_meta": meta,
+            "requestedSchema": {"type": "object", "properties": {}},
+        })
+    }
+
+    #[test]
+    fn full_access_accepts_commands_unless_the_network_or_its_own_policy_decides() {
+        let method = "item/commandExecution/requestApproval";
+        let full = Access::of(&json!({"runtimeMode": "full-access"}));
+        let command = json!({
+            "itemId": "item", "command": "rm -rf build",
+            "networkApprovalContext": null, "proposedNetworkPolicyAmendments": [],
+        });
+        assert_eq!(
+            accepted_unasked(full, method, &command),
+            Some(json!({"decision": "accept"}))
+        );
+        for (field, value) in [
+            (
+                "networkApprovalContext",
+                json!({"host": "example.test", "protocol": "https"}),
+            ),
+            (
+                "proposedNetworkPolicyAmendments",
+                json!([{"host": "example.test", "action": "allow"}]),
+            ),
+        ] {
+            let mut network = command.clone();
+            network[field] = value;
+            assert_eq!(accepted_unasked(full, method, &network), None, "{field}");
+        }
+        for policy in [
+            json!({"runtimeMode": "full-access", "approvalPolicy": "on-request"}),
+            json!({"runtimeMode": "full-access", "sandboxPolicy": {"type": "readOnly"}}),
+            json!({"runtimeMode": "approval-required"}),
+            json!({"runtimeMode": "auto-accept-edits"}),
+            json!({"runtimeMode": "auto"}),
+            Value::Null,
+        ] {
+            let access = Access::of(&policy);
+            assert_eq!(accepted_unasked(access, method, &command), None, "{policy}");
+        }
+    }
+
+    #[test]
+    fn full_access_accepts_mcp_tools_but_not_what_terns_own_tools_ask() {
+        let method = "mcpServer/elicitation/request";
+        let accepted = Some(json!({"action": "accept", "content": {}}));
+        let tool_call = json!({"codex_approval_kind": "mcp_tool_call", "persist": "session"});
+        for access in [Access::Full, Access::FullWithOwnPolicy] {
+            for request in [
+                elicitation("t3-code", tool_call.clone()),
+                elicitation("t3-code-direct", tool_call.clone()),
+                elicitation("other", tool_call.clone()),
+                elicitation("other", Value::Null),
+            ] {
+                assert_eq!(accepted_unasked(access, method, &request), accepted);
+            }
+            for server in OWN_SERVERS {
+                let own = elicitation(server, Value::Null);
+                assert_eq!(accepted_unasked(access, method, &own), None, "{server}");
+            }
+        }
+        let request = elicitation("t3-code", tool_call);
+        assert_eq!(accepted_unasked(Access::Asks, method, &request), None);
+        let unsupported = json!({"serverName": "other", "mode": "url"});
+        assert_eq!(accepted_unasked(Access::Full, method, &unsupported), None);
     }
 
     #[test]
