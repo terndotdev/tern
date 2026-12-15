@@ -99,6 +99,8 @@ fn turn_item_fields(kind: &str) -> &'static [&'static str] {
             "type",
             "requestId",
             "requestKind",
+            // tern's own field: the tool of its server the approval is for.
+            "toolName",
             "prompt",
             "reason",
             "fullAccessOverride",

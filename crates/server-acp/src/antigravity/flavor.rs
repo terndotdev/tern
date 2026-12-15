@@ -32,7 +32,7 @@ use super::{
     ANTIGRAVITY_DEFAULT_MODEL, AntigravityReadRepair, AntigravitySignIn, AntigravitySubagentCall,
     AntigravityUpdateStepsPlans, DiskAttachments, antigravity_appends_system_prompt,
     antigravity_approval_options, antigravity_command_outlives_prompt, antigravity_model_selection,
-    antigravity_permission_disposition, antigravity_permission_mode,
+    antigravity_own_approval_tool, antigravity_permission_disposition, antigravity_permission_mode,
     antigravity_runtime_mode_for_session_mode, antigravity_runtime_options,
     antigravity_session_meta, antigravity_session_mode, antigravity_steers_with_prompt,
     antigravity_subagent_output, antigravity_swarm_add_child_session_id,
@@ -756,6 +756,10 @@ impl Flavor for Antigravity {
 
     fn approval_options(&self, request: &Value) -> Option<Vec<Value>> {
         Some(antigravity_approval_options(request))
+    }
+
+    fn own_approval_tool(&self, request: &Value) -> Option<String> {
+        antigravity_own_approval_tool(request)
     }
 
     fn extract_permission_question(&self, request: &Value) -> Option<PermissionQuestion> {

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 use tern_server_bridge::codec::{Id, RpcError};
 use tern_server_provider::runtime_requests::{Pending, Response, RuntimeRequests};
+use tern_server_provider::t3_mcp_tools::own_approval_tool;
 use tern_server_provider::{AdapterError, ProviderEvent};
 
 use super::{NAME, failure, native_error};
@@ -146,17 +147,21 @@ impl Request {
                             .map(|name| format!("mcp-elicitation:{name}"))
                     })
                     .ok_or_else(|| invalid("Codex MCP elicitation is missing its server."))?;
+                let mut fields = json!({
+                    "requestKind": "mcp-elicitation", "appName": params["serverName"], "prompt": params["message"],
+                    "options": [
+                        {"label": "Accept", "decision": "accept"},
+                        {"label": "Decline", "decision": "decline"},
+                    ],
+                });
+                if let Some(tool) = own_tool(params) {
+                    fields["toolName"] = json!(tool);
+                }
                 return Ok(Self {
                     kind: "mcp-elicitation",
                     native: item.clone(),
                     item,
-                    fields: json!({
-                        "requestKind": "mcp-elicitation", "appName": params["serverName"], "prompt": params["message"],
-                        "options": [
-                            {"label": "Accept", "decision": "accept"},
-                            {"label": "Decline", "decision": "decline"},
-                        ],
-                    }),
+                    fields,
                     reply: Reply::Mcp(params.clone()),
                 });
             }
@@ -343,6 +348,18 @@ fn mcp_answer(params: &Value, decision: &str) -> Value {
     response
 }
 
+/// The tool of tern's own server Codex asks to run. Codex names it only in its message,
+/// `Allow the <server> MCP server to run tool "<tool>"?`, so anything else in it is left as sent.
+fn own_tool(params: &Value) -> Option<String> {
+    let server = params["serverName"].as_str()?;
+    let tool = params["message"]
+        .as_str()?
+        .trim()
+        .strip_prefix(&format!("Allow the {server} MCP server to run tool \""))?
+        .strip_suffix("\"?")?;
+    own_approval_tool(server, tool, params["_meta"].get("tool_params"))
+}
+
 fn item_id(params: &Value) -> Result<String, RpcError> {
     params["itemId"]
         .as_str()
@@ -398,6 +415,39 @@ mod tests {
                 "answers": {"os": {"answers": ["Linux", "macOS"]}},
             })
         );
+    }
+
+    #[test]
+    fn an_mcp_approval_names_only_a_tool_of_terns_own() {
+        let parse = |server: &str, message: &str, params: Value| {
+            let params = json!({
+                "serverName": server, "message": message, "_meta": {"tool_params": params},
+            });
+            let fields = Request::parse("mcpServer/elicitation/request", &params)
+                .unwrap()
+                .fields;
+            assert_eq!(fields["prompt"], message);
+            fields["toolName"].as_str().map(str::to_owned)
+        };
+        let ask = |server: &str, tool: &str, params: Value| {
+            let message = format!("Allow the {server} MCP server to run tool \"{tool}\"?");
+            parse(server, &message, params)
+        };
+        assert_eq!(
+            ask("t3-code", "t3_thread_send", json!({})).as_deref(),
+            Some("t3-code.t3_thread_send")
+        );
+        assert_eq!(
+            ask("t3-code-direct", "preview_act", json!({"action": "click"})).as_deref(),
+            Some("t3-code.preview_click")
+        );
+        assert_eq!(ask("notion", "t3_thread_send", json!({})), None);
+        assert_eq!(ask("t3-code", "t3_thread_frobnicate", json!({})), None);
+        // Another server's message may read as tern's, and tern's may say more.
+        let message = "Allow the t3-code MCP server to run tool \"t3_thread_send\"?";
+        assert_eq!(parse("notion", message, json!({})), None);
+        let more = format!("{message} It also deletes files.");
+        assert_eq!(parse("t3-code", &more, json!({})), None);
     }
 
     #[test]

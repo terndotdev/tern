@@ -693,6 +693,7 @@ pub(super) fn approval_row(
     request: &RuntimeRequestId,
     kind: RuntimeRequestKind,
     prompt: Option<&SharedString>,
+    server: Option<&'static str>,
     reason: Option<&SharedString>,
     options: &[ApprovalOption],
     can_respond: bool,
@@ -829,14 +830,26 @@ pub(super) fn approval_row(
                 .child(
                     div()
                         .min_w_0()
-                        .flex_1()
+                        .when(server.is_none(), |this| this.flex_1())
                         .text_color(theme.foreground)
-                        .when(prompt.is_some(), |this| {
+                        // tern's own tool reads as a sentence, not as code.
+                        .when(prompt.is_some() && server.is_none(), |this| {
                             this.font_family(theme.mono_font_family.clone())
                                 .text_size(rems(0.8125))
                         })
                         .child(text),
-                ),
+                )
+                // Beside it, as the timeline names the server of a tool.
+                .when_some(server, |this, server| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .line_height(px(24.))
+                            .text_color(theme.muted_foreground)
+                            .child(server),
+                    )
+                }),
         )
         .child(
             v_flex()

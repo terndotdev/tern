@@ -145,6 +145,8 @@ enum Row {
         kind: tern_protocol::thread::RuntimeRequestKind,
         /// What it asks to do, such as the command to run.
         prompt: Option<SharedString>,
+        /// The name beside `prompt` when the tool is tern's own.
+        server: Option<&'static str>,
         reason: Option<SharedString>,
         options: Vec<tern_protocol::thread::ApprovalOption>,
         can_respond: bool,

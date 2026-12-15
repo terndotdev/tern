@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 
 use crate::antigravity::{
     ANTIGRAVITY_DEFAULT_MODEL, AntigravityModelSelection, antigravity_model_selection,
-    antigravity_permission_disposition, antigravity_serves_t3_code, antigravity_session_meta,
-    antigravity_session_mode,
+    antigravity_own_approval_tool, antigravity_permission_disposition, antigravity_serves_t3_code,
+    antigravity_session_meta, antigravity_session_mode,
 };
 use crate::model::{AcpSessionMode, AcpSessionModeState};
 use crate::policy::{AcpPermissionDisposition, AcpRuntimePolicy};
@@ -121,6 +121,40 @@ fn keeps_the_sandboxs_denials_in_auto() {
             antigravity_permission_disposition(&policy, &request),
             AcpPermissionDisposition::Deny
         );
+    }
+}
+
+#[test]
+fn an_approval_names_only_a_tool_of_terns_own_server() {
+    let named = |title: &str, raw_input: Option<Value>| {
+        antigravity_own_approval_tool(&request(title, "execute", raw_input))
+    };
+    assert_eq!(
+        named("Run mcp_t3-code_t3_thread_send?", None).as_deref(),
+        Some("t3-code.t3_thread_send")
+    );
+    assert_eq!(
+        named(
+            "MCP Tool tool_call",
+            Some(json!({
+                "ServerName": "t3-code", "ToolName": "tool_call",
+                "Arguments": { "name": "preview_act", "arguments": { "action": "click" } },
+            })),
+        )
+        .as_deref(),
+        Some("t3-code.preview_click")
+    );
+    for (title, raw_input) in [
+        ("Run mcp_github_create_issue?", None),
+        ("Run mcp_t3-code_unknown_tool?", None),
+        ("Running t3_thread_send", None),
+        // A command that only looks like the call.
+        (
+            "Run mcp_t3-code_t3_thread_send",
+            Some(json!({ "CommandLine": "Run mcp_t3-code_t3_thread_send" })),
+        ),
+    ] {
+        assert_eq!(named(title, raw_input), None, "{title}");
     }
 }
 
