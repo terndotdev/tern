@@ -181,7 +181,7 @@ pub fn clear_preview(owner: EntityId, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prefs::{Appearance, Prefs, merged, parse, save_at};
+    use crate::prefs::{Appearance, parse, save_at};
 
     fn harbor() -> CustomTheme {
         let mut theme = CustomTheme::new(ThemeMode::Dark).named("Harbor").unwrap();
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn old_preferences_migrate_and_other_settings_survive_theme_transactions() {
-        let old = r#"{"appearance":"dark","language":"ko","textSize":18,"unknown":[2]}"#;
+        let old = r#"{"appearance":"dark","language":"ko","textSize":18,"retired":[2]}"#;
         let mut prefs = parse(old);
         assert_eq!(prefs.appearance, Appearance::Dark);
         assert!(prefs.themes.selected(ThemeMode::Dark).is_none());
@@ -210,7 +210,7 @@ mod tests {
         let saved = std::fs::read_to_string(&path).unwrap();
         assert_eq!(parse(&saved), prefs);
         let value: Value = serde_json::from_str(&saved).unwrap();
-        assert_eq!(value["unknown"], json!([2]));
+        assert!(value.get("retired").is_none());
         assert_eq!(value["language"], "ko");
         assert_eq!(value["textSize"], 18);
 
@@ -257,13 +257,10 @@ mod tests {
 
     #[test]
     fn unavailable_selection_falls_back_without_losing_other_preferences() {
-        let json =
-            r#"{"appearance":"light","themes":{"light":"missing","custom":[{}]},"unknown":7}"#;
+        let json = r#"{"appearance":"light","themes":{"light":"missing","custom":[{}]}}"#;
         let prefs = parse(json);
         assert_eq!(prefs.themes, Arc::default());
         assert_eq!(prefs.appearance, Appearance::Light);
-        let merged: Value = serde_json::from_str(&merged(Some(json), &Prefs::default())).unwrap();
-        assert_eq!(merged["unknown"], 7);
     }
 }
 
