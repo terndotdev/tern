@@ -811,6 +811,7 @@ pub struct AccountStrings {
     pub error_already: &'static str,
     pub error_unknown: &'static str,
     pub error_in_tests: &'static str,
+    pub error_logout: fn(&str) -> String,
     pub error_failed: fn(&str) -> String,
 }
 
@@ -906,6 +907,9 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
     error_already: "That account is already in use.",
     error_unknown: "tern does not keep that account.",
     error_in_tests: "A test run does not touch the real Claude sign-in.",
+    error_logout: |error| {
+        format!("Claude Code couldn't sign the account's folder out, so tern kept it. {error}")
+    },
     error_failed: |error| format!("Could not change the account. {error}"),
 };
 
@@ -1001,5 +1005,8 @@ static KO_ACCOUNTS: AccountStrings = AccountStrings {
     error_already: "이미 사용 중인 계정이에요.",
     error_unknown: "저장되지 않은 계정이에요.",
     error_in_tests: "테스트 실행에서는 실제 Claude 로그인 정보를 건드리지 않아요.",
+    error_logout: |error| {
+        format!("Claude Code가 계정 폴더에서 로그아웃하지 못해서 계정을 남겨 두었어요. {error}")
+    },
     error_failed: |error| format!("계정을 바꾸지 못했어요. {error}"),
 };

@@ -10,6 +10,7 @@ pub mod account_setup;
 pub mod accounts;
 pub mod claude_accounts;
 pub mod claude_add;
+pub mod claude_folders;
 pub mod claude_sign_in;
 pub mod claude_switch;
 pub mod claude_usage;

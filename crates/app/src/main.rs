@@ -1,5 +1,10 @@
 mod app_nap;
 mod claude_accounts;
+#[expect(
+    dead_code,
+    reason = "the accounts move into these folders in the next step of #764"
+)]
+mod claude_profiles;
 mod claude_switch_log;
 mod google_accounts;
 mod keybindings;

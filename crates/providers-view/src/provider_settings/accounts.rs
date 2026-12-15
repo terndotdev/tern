@@ -46,6 +46,7 @@ pub fn describe(error: &AccountError, cx: &App) -> String {
         AccountError::AlreadyActive => at.error_already.to_owned(),
         AccountError::Unknown => at.error_unknown.to_owned(),
         AccountError::NotInTests => at.error_in_tests.to_owned(),
+        AccountError::LogoutFailed(error) => (at.error_logout)(error),
         AccountError::Failed(error) => (at.error_failed)(error),
     }
 }

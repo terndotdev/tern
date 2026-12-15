@@ -297,6 +297,28 @@ pub fn with_binary_path(saved: Option<&Value>, driver: &str, path: Option<&str>)
     joined(instance, config)
 }
 
+/// The instance to save running Claude Code in the config folder `path`,
+/// or in its own home when `None`, keeping the rest as saved.
+pub fn with_home_path(saved: Option<&Value>, driver: &str, path: Option<&str>) -> Value {
+    let (instance, mut config) = instance_with(saved, driver);
+    match path.map(str::trim).filter(|path| !path.is_empty()) {
+        Some(path) => config.insert("homePath".to_owned(), path.into()),
+        None => config.remove("homePath"),
+    };
+    joined(instance, config)
+}
+
+/// The home the instance's saved settings run it in, `None` for its own.
+pub fn home_path(saved: Option<&Value>) -> Option<String> {
+    saved?
+        .get("config")?
+        .get("homePath")?
+        .as_str()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+}
+
 /// The instance to save turned on or off, keeping the rest as saved.
 pub fn with_enabled(saved: Option<&Value>, driver: &str, on: bool) -> Value {
     let (mut instance, mut config) = instance_with(saved, driver);
@@ -1428,6 +1450,23 @@ mod tests {
             with_binary_path(Some(&new), "claudeAgent", Some("   ")),
             json!({ "driver": "claudeAgent" })
         );
+    }
+
+    #[test]
+    fn switching_a_claude_account_sets_only_the_home() {
+        let saved = json!({ "driver": "claudeAgent", "config": { "binaryPath": "/x/claude", "launchArgs": "--verbose" } });
+        let folder = with_home_path(Some(&saved), "claudeAgent", Some("/t/claude-profiles/a"));
+        assert_eq!(
+            folder,
+            json!({ "driver": "claudeAgent", "config": { "binaryPath": "/x/claude", "launchArgs": "--verbose", "homePath": "/t/claude-profiles/a" } })
+        );
+        assert_eq!(
+            home_path(Some(&folder)).as_deref(),
+            Some("/t/claude-profiles/a")
+        );
+        // Back to its own home, as it was saved.
+        assert_eq!(with_home_path(Some(&folder), "claudeAgent", None), saved);
+        assert_eq!(home_path(Some(&saved)), None);
     }
 
     #[test]
