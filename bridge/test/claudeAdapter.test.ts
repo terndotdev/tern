@@ -20,6 +20,8 @@ interface Pipe {
   readonly asks: Array<{ readonly method: string; readonly params: any }>;
   readonly next: (method: string, test?: (params: any) => boolean) => Promise<any>;
   readonly stop: () => void;
+  /** Closes the adapter's input, as tern-server going does. */
+  readonly hangUp: () => void;
 }
 
 interface Launch {
@@ -62,7 +64,7 @@ function startPipe(answers: Record<string, (params: any) => unknown> = {}, launc
       const listen = () => void check();
       if (!check()) listeners.add(listen);
     });
-  return { peer, notifications, asks, next, stop: () => child.kill("SIGKILL") };
+  return { peer, notifications, asks, next, stop: () => child.kill("SIGKILL"), hangUp: () => child.stdin.end() };
 }
 
 const options = (env: Record<string, string> = {}) => ({
@@ -207,5 +209,84 @@ describe("the Claude adapter's pipe", () => {
     const ended = await pipe.next("query.ended", (params) => params.queryId === "q2");
     assert.equal(typeof ended.error?.message, "string");
     assert.match(ended.stderr, /refusing to start/);
+  });
+
+  describe("a probe that must finish", () => {
+    const params = (home: string, finish: boolean) => ({
+      options: options({ CLAUDE_CONFIG_DIR: home }),
+      usage: true,
+      settings: false,
+      finish,
+    });
+    const accountHome = (name: string, usage: Record<string, unknown>) => {
+      const home = NodePath.join(scratch, name);
+      NodeFs.mkdirSync(home, { recursive: true });
+      NodeFs.writeFileSync(
+        NodePath.join(home, "fake-usage.json"),
+        JSON.stringify({ email: `${name}@example.invalid`, ...usage }),
+      );
+      return home;
+    };
+    const log = (home: string) => {
+      const file = NodePath.join(home, "fake-log");
+      return NodeFs.existsSync(file) ? NodeFs.readFileSync(file, "utf8").trim().split("\n") : [];
+    };
+    const until = async (test: () => boolean) => {
+      for (let tries = 0; !test(); tries += 1) {
+        assert.ok(tries < 400, "waited too long");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    };
+    const connected = async () => {
+      const pipe = startPipe();
+      pipes.push(pipe);
+      await pipe.peer.request("initialize", { protocolVersion: CLAUDE_PROTOCOL_VERSION });
+      return pipe;
+    };
+
+    it("answers with the folder's account and limits once Claude Code exited on its own", async () => {
+      const pipe = await connected();
+      const home = accountHome("other", { rateLimits: { five_hour: { utilization: 12 } } });
+      const answer = (await pipe.peer.request("claude.probe", params(home, true))) as any;
+      assert.equal(answer.init.account.email, "other@example.invalid");
+      assert.equal(answer.usage.ok.rate_limits.five_hour.utilization, 12);
+      assert.deepEqual(log(home), ["start", "answered", "end"]);
+    });
+
+    it("goes on when its request is cancelled or the pipe closes, where a check stops", async () => {
+      const slow = { delayMs: 600, rateLimits: {} };
+      const pipe = await connected();
+      const kept = accountHome("kept", slow);
+      const stopped = accountHome("stopped", slow);
+      const controller = new AbortController();
+      const answers = [
+        pipe.peer.request("claude.probe", params(kept, true), controller.signal),
+        pipe.peer.request("claude.probe", params(stopped, false), controller.signal),
+      ];
+      await until(() => log(kept).length > 0 && log(stopped).length > 0);
+      controller.abort();
+      for (const answer of answers) await assert.rejects(answer, /cancelled/);
+      await until(() => log(kept).includes("end"));
+      assert.deepEqual(log(kept), ["start", "answered", "end"]);
+      assert.ok(!log(stopped).includes("answered"));
+
+      const closing = accountHome("closing", slow);
+      const last = pipe.peer.request("claude.probe", params(closing, true));
+      last.catch(() => {});
+      await until(() => log(closing).length > 0);
+      pipe.hangUp();
+      await until(() => log(closing).includes("end"));
+      assert.deepEqual(log(closing), ["start", "answered", "end"]);
+    });
+
+    it("fails when Claude Code exits before it answers", async () => {
+      const pipe = await connected();
+      const home = accountHome("exits", { exit: true });
+      await assert.rejects(async () => {
+        const answer = (await pipe.peer.request("claude.probe", params(home, true))) as any;
+        // The SDK may tell the usage read itself first.
+        throw new Error(answer.usage.error);
+      }, /exited|closed|terminated/i);
+    });
   });
 });

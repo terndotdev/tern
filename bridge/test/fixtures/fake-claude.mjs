@@ -6,6 +6,12 @@
 // - FAKE_CLAUDE_EXIT=<code>: writes to stderr and exits with that code before any output.
 // - A prompt whose text contains "ask" asks the host's canUseTool about a Bash call first, and
 //   the reply says what the host decided.
+// - `fake-usage.json` in its Claude home (CLAUDE_CONFIG_DIR, or .claude in HOME): the account and
+//   usage limits of that home's sign-in, `{ email, rateLimits, delayMs, exit }`. The usage comes
+//   after `delayMs`, or with `exit` it exits instead. What it does is a line each in `fake-log`
+//   there: `start`, `answered` with the usage, and `end` as it exits on its own.
+import * as Fs from "node:fs";
+import * as Path from "node:path";
 import * as Readline from "node:readline";
 
 if (process.argv.includes("--version")) {
@@ -25,6 +31,12 @@ if (process.env.FAKE_CLAUDE_EXIT !== undefined) {
   process.stderr.write("fake claude: refusing to start\n");
   process.exit(Number(process.env.FAKE_CLAUDE_EXIT));
 }
+
+const home = process.env.CLAUDE_CONFIG_DIR ?? Path.join(process.env.HOME ?? "", ".claude");
+const usageFile = Path.join(home, "fake-usage.json");
+const usage = Fs.existsSync(usageFile) ? JSON.parse(Fs.readFileSync(usageFile, "utf8")) : undefined;
+const log = (line) => usage && Fs.appendFileSync(Path.join(home, "fake-log"), `${line}\n`);
+log("start");
 
 let nextRequest = 0;
 const waiting = new Map();
@@ -101,10 +113,16 @@ lines.on("line", (line) => {
       answer(message.request_id, {
         commands: [{ name: "fake", description: "A fake command", argumentHint: "" }],
         models: [{ value: "fake-model", displayName: "Fake", description: "A fake model" }],
-        account: { email: "fake@example.invalid", subscriptionType: "fake" },
+        account: { email: usage?.email ?? "fake@example.invalid", subscriptionType: "fake" },
         output_style: "default",
         available_output_styles: ["default"],
       });
+    } else if (subtype === "get_usage" && usage) {
+      if (usage.exit) process.exit(0);
+      setTimeout(() => {
+        answer(message.request_id, { rate_limits_available: true, rate_limits: usage.rateLimits });
+        log("answered");
+      }, usage.delayMs ?? 0);
     } else if (subtype === "set_model") {
       answer(message.request_id, {});
     } else if (subtype === "mcp_set_servers") {
@@ -124,4 +142,7 @@ lines.on("line", (line) => {
     void run(text);
   }
 });
-lines.on("close", () => process.exit(0));
+lines.on("close", () => {
+  log("end");
+  process.exit(0);
+});

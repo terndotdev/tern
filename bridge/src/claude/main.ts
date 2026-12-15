@@ -1,9 +1,10 @@
 // The Claude adapter's Node side: runs `@anthropic-ai/claude-agent-sdk` for tern-server over
 // stdio, which `tern-server-claude` drives. Started as `bin.ts claude-adapter`.
-import type { Options, SDKUserMessage, SettingSource } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKUserMessage, SettingSource } from "@anthropic-ai/claude-agent-sdk";
 
 import { ErrorCode, Peer, RpcError } from "../protocol.ts";
 import { history, type HistoryParams } from "./history.ts";
+import { probe, probesFinished } from "./probe.ts";
 import { CLAUDE_PROTOCOL_VERSION, Method } from "./protocol.ts";
 import { Queries, type StartParams } from "./queries.ts";
 import { loadSdk, sdkInfo } from "./sdk.ts";
@@ -23,54 +24,15 @@ function string(params: Record<string, unknown>, name: string): string {
   return value;
 }
 
-/** Starts Claude Code with a prompt that never comes, so no message reaches the model, and reads
- * what it reports at start: the account, models and commands, then optionally its usage limits
- * and settings. Cancelling the request stops it. */
-async function probe(params: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
-  const { query } = await loadSdk();
-  const abort = new AbortController();
-  const stop = () => abort.abort();
-  signal.addEventListener("abort", stop, { once: true });
-  const runtime = query({
-    // oxlint-disable-next-line require-yield -- never yields, so no prompt reaches the model
-    prompt: (async function* (): AsyncGenerator<SDKUserMessage> {
-      await new Promise((resolve) => abort.signal.addEventListener("abort", resolve, { once: true }));
-    })(),
-    options: { ...(object(params.options) as Options), abortController: abort },
-  });
-  try {
-    const init = await runtime.initializationResult();
-    const optional = (run: () => Promise<unknown>) =>
-      run().then(
-        (value) => ({ ok: value ?? null }),
-        (cause: unknown) => ({ error: cause instanceof Error ? cause.message : String(cause) }),
-      );
-    const [usage, settings] = await Promise.all([
-      params.usage === true
-        ? optional(() =>
-            runtime.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
-          )
-        : undefined,
-      params.settings === true
-        ? optional(async () => {
-            const getSettings: unknown = Reflect.get(runtime, "getSettings");
-            return typeof getSettings === "function" ? await Reflect.apply(getSettings, runtime, []) : null;
-          })
-        : undefined,
-    ]);
-    return {
-      init,
-      ...(usage === undefined ? {} : { usage }),
-      ...(settings === undefined ? {} : { settings }),
-    };
-  } finally {
-    signal.removeEventListener("abort", stop);
-    abort.abort();
-    runtime.close();
-  }
-}
+/** How long this program waits, as it stops, for the probes that must finish. */
+const PROBES_WAIT_MS = 30_000;
 
 let queries: Queries | undefined;
+
+/** Ends every query and lets the probes that must finish do so. */
+async function stopAll(): Promise<void> {
+  await Promise.all([queries?.closeAll(), probesFinished(PROBES_WAIT_MS)]);
+}
 
 const peer: Peer = new Peer({
   input: process.stdin,
@@ -89,11 +51,20 @@ const peer: Peer = new Peer({
         return { protocolVersion: CLAUDE_PROTOCOL_VERSION, ...(await sdkInfo()) };
       }
       case Method.shutdown:
-        await queries?.closeAll();
+        await stopAll();
         setImmediate(() => process.exit(0));
         return null;
       case Method.probe:
-        return await probe(params, signal);
+        return await probe(
+          await loadSdk(),
+          {
+            options: object(params.options),
+            usage: params.usage === true,
+            settings: params.settings === true,
+            finish: params.finish === true,
+          },
+          signal,
+        );
       case Method.settings: {
         const cwd = params.cwd;
         const { resolveSettings } = await loadSdk();
@@ -140,5 +111,5 @@ const peer: Peer = new Peer({
 
 // tern-server closing the pipe ends every query, whose CLIs then stop with their groups.
 await peer.done;
-await queries?.closeAll();
+await stopAll();
 process.exit(0);

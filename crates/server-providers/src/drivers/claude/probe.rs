@@ -118,6 +118,7 @@ pub async fn run(
         options,
         usage,
         settings,
+        finish: false,
     };
     let answer = tokio::time::timeout(timeout, sdk.probe(probe)).await;
     let checked_at = super::now();
