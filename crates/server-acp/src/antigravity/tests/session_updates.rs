@@ -85,7 +85,7 @@ fn drops_agys_tool_summary_from_t3_mcp_call_arguments_only() {
         json!({
             "sessionUpdate": "tool_call",
             "toolCallId": "call_t3_send",
-            "title": "Run mcp_t3-code_send_to_user",
+            "title": "Run mcp_tern_send_to_user",
             "kind": "other",
             "status": "in_progress",
             "rawInput": { "message": "Hello", "toolSummary": "Send greeting" },
@@ -98,7 +98,7 @@ fn drops_agys_tool_summary_from_t3_mcp_call_arguments_only() {
         json!({
             "sessionUpdate": "tool_call",
             "toolCallId": "call_t3_proxy_send",
-            "title": "Run mcp_t3-code_tool_call",
+            "title": "Run mcp_tern_tool_call",
             "kind": "other",
             "status": "in_progress",
             "rawInput": {
@@ -122,7 +122,7 @@ fn drops_agys_tool_summary_from_t3_mcp_call_arguments_only() {
             "kind": "execute",
             "status": "in_progress",
             "rawInput": {
-                "ServerName": "t3-code",
+                "ServerName": "tern",
                 "ToolName": "tool_call",
                 "Arguments": {
                     "name": "send_to_user",
@@ -136,7 +136,7 @@ fn drops_agys_tool_summary_from_t3_mcp_call_arguments_only() {
     assert_eq!(
         call_mcp_proxied,
         json!({
-            "ServerName": "t3-code",
+            "ServerName": "tern",
             "ToolName": "tool_call",
             "Arguments": { "name": "send_to_user", "arguments": { "message": "Hello" } },
         })

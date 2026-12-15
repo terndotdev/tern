@@ -409,7 +409,7 @@ pub fn handoff_coverage(thread_id: &str, from: i64, to: i64, items: &[Value]) ->
         format!("Provider context handoff. Thread: {thread_id}. Covered app runs: {from}-{to}."),
         format!("Source item range: {first_id} through {last_id}."),
         format!(
-            "Recover an omitted item only when the request needs it, with t3_thread_read({{threadId:\"{thread_id}\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed."
+            "Recover an omitted item only when the request needs it, with tern_thread_read({{threadId:\"{thread_id}\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed."
         ),
     ]
     .join("\n")
@@ -851,7 +851,7 @@ pub async fn deliver_context_handoffs(
                         .and_then(|o| o.get("to"))
                         .and_then(value_as_i64)
                         .unwrap_or(1);
-                    format!("From thread {tid}, runs {from}-{to}. Recover history with t3_thread_read, view=activity, afterPosition=-1; paginate with afterPosition=nextPosition, and use itemId/textOffset for long items.")
+                    format!("From thread {tid}, runs {from}-{to}. Recover history with tern_thread_read, view=activity, afterPosition=-1; paginate with afterPosition=nextPosition, and use itemId/textOffset for long items.")
                 });
             format!("Context handoff ({strategy_label}):\n{body}")
         })
@@ -874,7 +874,7 @@ pub async fn deliver_context_handoffs(
             .or_else(|| pending[0].get("threadId").and_then(Value::as_str))
             .unwrap_or("");
         coverage = format!(
-            "Context handoff ({}). {} handoff records; detailed coverage references omitted. Recover an omitted item only when the request needs it, with t3_thread_read({{threadId:\"{thread_id}\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}}); continue long text with textOffset=nextTextOffset until null. Follow fork/handoff source references in activity. Items included below need no read.",
+            "Context handoff ({}). {} handoff records; detailed coverage references omitted. Recover an omitted item only when the request needs it, with tern_thread_read({{threadId:\"{thread_id}\",view:\"activity\",itemId:\"<omitted item ID>\",maxCharsPerItem:4000}}); continue long text with textOffset=nextTextOffset until null. Follow fork/handoff source references in activity. Items included below need no read.",
             strategies.join(", "),
             pending.len()
         );

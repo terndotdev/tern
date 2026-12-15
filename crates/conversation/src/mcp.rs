@@ -469,10 +469,10 @@ mod tests {
             })
         );
         assert_eq!(
-            tool("mcp__t3-code__t3_thread_read"),
+            tool("mcp__tern__tern_thread_read"),
             Some(McpTool {
-                server: "t3-code",
-                tool: "t3_thread_read"
+                server: "tern",
+                tool: "tern_thread_read"
             })
         );
         assert_eq!(tool("Bash"), None);

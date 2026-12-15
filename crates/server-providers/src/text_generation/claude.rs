@@ -165,7 +165,7 @@ mod tests {
             r#"{"model":"x","disableAllHooks":true,"alwaysThinkingEnabled":false,"fastMode":true}"#
         );
         assert_eq!(launch["strictMcpConfig"], !managed_mcp_config().exists());
-        assert_eq!(launch["env"]["CLAUDE_CODE_ENTRYPOINT"], "t3-code");
+        assert_eq!(launch["env"]["CLAUDE_CODE_ENTRYPOINT"], "tern");
     }
 
     #[test]

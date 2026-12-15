@@ -289,7 +289,7 @@ impl Thread {
     }
 }
 
-/// What `t3_thread_send` dispatches for `mode` (`auto` or `queue`) from `sender`.
+/// What `tern_thread_send` dispatches for `mode` (`auto` or `queue`) from `sender`.
 fn agent_send(mode: &str, sender: &str, id: &str) -> Value {
     let mut send = json!({
         "type": "message.dispatch",

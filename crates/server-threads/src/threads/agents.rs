@@ -1,5 +1,5 @@
-//! The server side of the thread tools agents call (`t3_thread_launch`, `t3_thread_send`,
-//! `t3_thread_wait`, `t3_thread_organize`), ported from `ThreadManagementService.ts`
+//! The server side of the thread tools agents call (`tern_thread_launch`, `tern_thread_send`,
+//! `tern_thread_wait`, `tern_thread_organize`), ported from `ThreadManagementService.ts`
 //! (`sendToThread`, `waitForThread`, `settleThread`, `settleAfterRun`). The tools run in the
 //! bridge on upstream's toolkits; what they ask of the server comes here as the bridge's
 //! `threads.*` requests (`own::mod`), and answers in upstream's shapes: a run, a delivery, or one

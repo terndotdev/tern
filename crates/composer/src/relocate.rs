@@ -7,7 +7,7 @@
 //! the server's "Turn into project" for a No project thread sends it. So a
 //! thread continues in a new thread of the target project, whose first
 //! message attaches the old one as a thread reference, which the agent reads
-//! with `t3_thread_read`, as upstream's thread chips do (`threadContextRecord`
+//! with `tern_thread_read`, as upstream's thread chips do (`threadContextRecord`
 //! in `upstream/packages/shared/src/composerContextReferences.ts`).
 
 use tern_protocol::command::{

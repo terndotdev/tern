@@ -31,15 +31,15 @@ fn mcp_configuration_is_bound_to_its_application_thread() {
     ]);
     let matching = config.settings("app-thread", &loaded);
     assert_eq!(
-        matching["mcp_servers.t3-code"]["http_headers"]["Authorization"],
+        matching["mcp_servers.tern"]["http_headers"]["Authorization"],
         "Bearer fixture"
     );
     assert_eq!(
-        matching["mcp_servers.t3-code"]["disabled_tools"],
+        matching["mcp_servers.tern"]["disabled_tools"],
         json!(DIRECT_TOOLS)
     );
     assert_eq!(
-        matching["mcp_servers.t3-code-direct"]["enabled_tools"],
+        matching["mcp_servers.tern-direct"]["enabled_tools"],
         json!(DIRECT_TOOLS)
     );
     assert_eq!(
@@ -60,9 +60,9 @@ fn mcp_configuration_is_bound_to_its_application_thread() {
     assert_eq!(matching["skills"]["config"][0]["name"], "fixture-skill");
 
     let unrelated = config.settings("other-thread", &loaded);
-    assert_eq!(unrelated["mcp_servers.t3-code.enabled"], false);
-    assert_eq!(unrelated["mcp_servers.t3-code-direct.enabled"], false);
-    assert!(!unrelated.contains_key("mcp_servers.t3-code"));
+    assert_eq!(unrelated["mcp_servers.tern.enabled"], false);
+    assert_eq!(unrelated["mcp_servers.tern-direct.enabled"], false);
+    assert!(!unrelated.contains_key("mcp_servers.tern"));
     assert!(!unrelated.contains_key("mcp_servers.remote"));
     assert!(!unrelated.contains_key("skills"));
 }

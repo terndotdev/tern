@@ -521,7 +521,7 @@ mod tests {
         };
         let plain = McpOverrides::default();
         let mcp = McpOverrides {
-            allowed_tools: Some(vec!["mcp__t3-code__*".into()]),
+            allowed_tools: Some(vec!["mcp__tern__*".into()]),
             ..McpOverrides::default()
         };
         assert_eq!(key(&plain, None), key(&plain, None));

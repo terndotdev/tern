@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Value, json};
 use tern_server_provider::t3_mcp_tools::{is_t3_mcp_tool, own_approval_tool};
+use tern_server_wire::own_tools::SERVER;
 
 use crate::model::js::js_trim;
 use crate::model::{AcpSessionModeState, find_model_config_option};
@@ -193,7 +194,7 @@ pub fn antigravity_runtime_mode_for_session_mode(mode_id: &str) -> Option<&'stat
 // Only calls that name T3's server: before agy 1.5.8 "Running <tool>" names no server, so another
 // MCP server's tool of the same name would pass.
 static T3_MCP_TITLE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^Run mcp_t3-code_([A-Za-z0-9_]+)\??$").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"^Run mcp_tern_([A-Za-z0-9_]+)\??$").expect("valid regex"));
 // call_mcp_tool is the one call whose rawInput names a server and tool; in every other call
 // rawInput is the tool's own arguments.
 static PROXIED_MCP_TITLE: LazyLock<Regex> =
@@ -214,7 +215,7 @@ fn is_t3_tool(tool: &str, arguments: Option<&serde_json::Map<String, Value>>) ->
     !target.is_empty() && target != TOOL_CALL && target != TOOL_SEARCH && is_t3_mcp_tool(target)
 }
 
-/// The tool of T3's own MCP server a permission request names by its server, and its arguments.
+/// The tool of tern's own MCP server a permission request names by its server, and its arguments.
 fn t3_mcp_call(request: &Value) -> Option<(String, Option<&Value>)> {
     let tool_call = &request["toolCall"];
     let title = tool_call["title"].as_str().map_or("", js_trim);
@@ -222,7 +223,7 @@ fn t3_mcp_call(request: &Value) -> Option<(String, Option<&Value>)> {
     let field = |key: &str| raw_input.and_then(|input| input.get(key));
     if let Some(captures) = PROXIED_MCP_TITLE.captures(title) {
         let tool = &captures[1];
-        return (field("ServerName").and_then(Value::as_str) == Some("t3-code")
+        return (field("ServerName").and_then(Value::as_str) == Some(SERVER)
             && field("ToolName").and_then(Value::as_str) == Some(tool))
         .then(|| (tool.to_owned(), field("Arguments")));
     }
@@ -240,10 +241,10 @@ fn is_t3_mcp_request(request: &Value) -> bool {
     t3_mcp_call(request).is_some_and(|(tool, input)| is_t3_tool(&tool, unknown_record(input)))
 }
 
-/// The tool of tern's own server an approval is for, as `t3-code.<tool>`.
+/// The tool of tern's own server an approval is for, as `tern.<tool>`.
 pub fn antigravity_own_approval_tool(request: &Value) -> Option<String> {
     let (tool, input) = t3_mcp_call(request)?;
-    own_approval_tool("t3-code", &tool, input)
+    own_approval_tool(SERVER, &tool, input)
 }
 
 /// `antigravityPermissionDisposition`. `request` is the permission request's params as sent.

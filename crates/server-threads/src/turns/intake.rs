@@ -530,7 +530,7 @@ fn agent_sent(message: &Message) -> bool {
 }
 
 /// Whether the message is a report an agent queued from another thread
-/// (`t3_thread_send(mode: "queue")`). Unlike upstream, it does not wait behind a turn that runs
+/// (`tern_thread_send(mode: "queue")`). Unlike upstream, it does not wait behind a turn that runs
 /// and can take it without stopping: that turn may be the one waiting for the report, which
 /// then waits for the turn, and only a person's Send now would part them. An agent queueing to
 /// its own thread asks for the next turn, and a scheduled prompt is its own turn by design.

@@ -11,7 +11,7 @@ use tern_protocol::mcp::{McpServerConfig, McpStoredAs, McpTransport, McpVariable
 /// Upstream's `MCP_SERVER_NAME_MAX_CHARS`.
 const NAME_MAX: usize = 48;
 /// The servers every session already gets.
-const RESERVED: &[&str] = &["t3-code", "t3-code-direct"];
+const RESERVED: &[&str] = &["tern", "tern-direct", "t3-code", "t3-code-direct"];
 
 /// How a session reaches the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,6 +345,7 @@ mod tests {
         assert_eq!(problem(named("Linear")), Problem::NameInvalid);
         assert_eq!(problem(named("1st")), Problem::NameInvalid);
         assert_eq!(problem(named(&"a".repeat(49))), Problem::NameInvalid);
+        assert_eq!(problem(named("tern")), Problem::NameReserved);
         assert_eq!(problem(named("t3-code")), Problem::NameReserved);
         assert_eq!(problem(named("linear")), Problem::NameTaken);
         assert!(named("linear").patch(Some("linear"), &saved).is_ok());

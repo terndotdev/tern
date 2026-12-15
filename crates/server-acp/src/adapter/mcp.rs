@@ -86,7 +86,7 @@ impl McpContext {
             }
             vec![json!({
                 "type": "http",
-                "name": "t3-code",
+                "name": "tern",
                 "url": session.endpoint,
                 "headers": headers,
             })]
@@ -95,12 +95,12 @@ impl McpContext {
         };
         Self {
             servers: vec![json!({
-                "name": "t3-code",
+                "name": "tern",
                 "command": invocation.command,
                 "args": invocation.args(&["acp-mcp-bridge"]),
                 "env": bridge_env,
             })],
-            acp_servers: vec![json!({ "type": "acp", "name": "t3-code", "serverId": "t3-code" })],
+            acp_servers: vec![json!({ "type": "acp", "name": "tern", "serverId": "tern" })],
             http_servers,
             process_environment: Some(environment),
         }
@@ -167,7 +167,7 @@ mod tests {
             context.http_servers,
             vec![json!({
                 "type": "http",
-                "name": "t3-code",
+                "name": "tern",
                 "url": "http://127.0.0.1:1/mcp",
                 "headers": [
                     { "name": "Authorization", "value": "Bearer x" },

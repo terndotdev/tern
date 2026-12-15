@@ -178,7 +178,9 @@ const recorded = {
   project: projectCases.map(({ text, records }) => ({
     text,
     records,
-    provider: projectComposerContextForProvider({ text, records }),
+    // tern names its own tools `tern_*` where upstream names them `t3_*`.
+    provider: projectComposerContextForProvider({ text, records })
+      .replace(/\bt3_(thread_read|environment_link)\b/g, "tern_$1"),
   })),
 };
 writeFileSync(out, `${JSON.stringify(recorded, null, 1)}\n`);

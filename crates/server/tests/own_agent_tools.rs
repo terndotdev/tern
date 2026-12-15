@@ -284,7 +284,11 @@ async fn thread_search_defaults_to_the_callers_project_and_includes_messages() {
     let mut agent = McpClient::new(port(&address), &token);
     agent.open().await;
     let response = agent
-        .invoke("t3_thread_search", json!({"query": " jade release "}), &[])
+        .invoke(
+            "tern_thread_search",
+            json!({"query": " jade release "}),
+            &[],
+        )
         .await;
     let result = success(&response);
     assert_eq!(result["currentThreadId"], "title");
@@ -310,21 +314,25 @@ async fn thread_search_defaults_to_the_callers_project_and_includes_messages() {
     let mut outside = read_only_client(&own, port(&address));
     outside.open().await;
     let response = outside
-        .invoke("t3_thread_search", json!({"query": "jade release"}), &[])
+        .invoke("tern_thread_search", json!({"query": "jade release"}), &[])
         .await;
     let result = success(&response);
     assert!(result["currentThreadId"].is_null());
     assert_eq!(result["matches"].as_array().unwrap().len(), 3);
     let proxy = [("t3-tool-exposure", "deferred-proxy")];
     let found = agent
-        .invoke("tool_search", json!({"query": "t3_thread_search"}), &proxy)
+        .invoke(
+            "tool_search",
+            json!({"query": "tern_thread_search"}),
+            &proxy,
+        )
         .await;
-    assert_eq!(success(&found)["tools"][0]["name"], "t3_thread_search");
+    assert_eq!(success(&found)["tools"][0]["name"], "tern_thread_search");
     let response = agent
         .invoke(
             "tool_call",
             json!({
-                "name": "t3_thread_search",
+                "name": "tern_thread_search",
                 "arguments": {"query": "jade-rollout", "projectId": "p-other", "limit": 1},
             }),
             &proxy,
@@ -351,7 +359,7 @@ async fn thread_configuration_checks_write_access_live_runs_and_mode_ceilings() 
         dispatch(&mut socket, create).await;
     }
 
-    let tool = "t3_thread_configure";
+    let tool = "tern_thread_configure";
     let selection = json!({ "instanceId": "codex", "model": "gpt-5.5" });
     let change = |thread_id| json!({ "threadId": thread_id, "modelSelection": selection });
     let mut outside = read_only_client(&own, port(&address));

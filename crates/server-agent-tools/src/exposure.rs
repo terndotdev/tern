@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Value, json};
+use tern_server_wire::own_tools::current_tool_name;
 
 use super::{AgentTools, text};
 
@@ -72,6 +73,7 @@ impl AgentTools<'_> {
         let terms = query
             .split(|char: char| !char.is_ascii_alphanumeric() && char != '_')
             .filter(|term| !term.is_empty())
+            .map(current_tool_name)
             .collect::<Vec<_>>();
         let mut ranked = super::TOOLS
             .iter()
@@ -85,12 +87,12 @@ impl AgentTools<'_> {
                 let score = terms
                     .iter()
                     .map(|term| {
-                        if *term == name {
+                        if **term == *name {
                             100
-                        } else if name.contains(term) {
+                        } else if name.contains(&**term) {
                             3
                         } else {
-                            usize::from(description.contains(term))
+                            usize::from(description.contains(&**term))
                         }
                     })
                     .sum::<usize>();

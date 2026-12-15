@@ -566,7 +566,7 @@ fn blocked_on_thread_wait(active_running_run: Option<&str>, items: &[PendingItem
         }
         let tool = item.tool_name.as_deref().and_then(super::tools::t3_tool_id);
         let waits = match tool {
-            Some("t3_thread_wait") => true,
+            Some("tern_thread_wait") => true,
             Some("delegate_task") => item.input.get("mode") == Some(&json!("wait")),
             _ => false,
         };
@@ -1264,7 +1264,7 @@ mod tests {
     fn a_running_run_is_blocked_only_while_all_its_work_waits_on_threads() {
         let wait = item(
             json!({ "id": "w", "type": "dynamic_tool", "status": "running",
-            "runId": "r", "toolName": "mcp__t3-code__t3_thread_wait" }),
+            "runId": "r", "toolName": "mcp__tern__tern_thread_wait" }),
         );
         let delegate = item(
             json!({ "id": "d", "type": "dynamic_tool", "status": "waiting",

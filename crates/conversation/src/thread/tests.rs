@@ -282,15 +282,15 @@ fn offers_the_providers_own_choices_it_knows() {
 #[test]
 fn only_a_known_tool_of_terns_own_is_asked_about_in_terns_words() {
     let sent = "Allow the MCP server to run the tool?";
-    let reason = "mcp__t3-code__t3_thread_send needs permission";
+    let reason = "mcp__tern__tern_thread_send needs permission";
     for (tool, english, korean) in [
         (
-            Some("t3-code.t3_thread_send"),
+            Some("tern.tern_thread_send"),
             Some("Send to a thread?"),
             Some("스레드에 보낼까요?"),
         ),
-        (Some("notion.t3_thread_send"), None, None),
-        (Some("t3-code.t3_thread_frobnicate"), None, None),
+        (Some("notion.tern_thread_send"), None, None),
+        (Some("tern.tern_thread_frobnicate"), None, None),
         (None, None, None),
     ] {
         let mut thread = waiting_thread();

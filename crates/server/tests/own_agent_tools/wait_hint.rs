@@ -13,7 +13,7 @@ async fn agent(own: &Own, address: &str, id: &str) -> McpClient {
 }
 
 async fn wait(client: &mut McpClient, input: &Value) -> Value {
-    success(&client.invoke("t3_thread_wait", input.clone(), &[]).await).clone()
+    success(&client.invoke("tern_thread_wait", input.clone(), &[]).await).clone()
 }
 
 #[tokio::test(flavor = "multi_thread")]

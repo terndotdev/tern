@@ -471,20 +471,20 @@ mod tests {
             parse(server, &message, params)
         };
         assert_eq!(
-            ask("t3-code", "t3_thread_send", json!({})).as_deref(),
-            Some("t3-code.t3_thread_send")
+            ask("tern", "tern_thread_send", json!({})).as_deref(),
+            Some("tern.tern_thread_send")
         );
         assert_eq!(
-            ask("t3-code-direct", "preview_act", json!({"action": "click"})).as_deref(),
-            Some("t3-code.preview_click")
+            ask("tern-direct", "preview_act", json!({"action": "click"})).as_deref(),
+            Some("tern.preview_click")
         );
-        assert_eq!(ask("notion", "t3_thread_send", json!({})), None);
-        assert_eq!(ask("t3-code", "t3_thread_frobnicate", json!({})), None);
+        assert_eq!(ask("notion", "tern_thread_send", json!({})), None);
+        assert_eq!(ask("tern", "tern_thread_frobnicate", json!({})), None);
         // Another server's message may read as tern's, and tern's may say more.
-        let message = "Allow the t3-code MCP server to run tool \"t3_thread_send\"?";
+        let message = "Allow the tern MCP server to run tool \"tern_thread_send\"?";
         assert_eq!(parse("notion", message, json!({})), None);
         let more = format!("{message} It also deletes files.");
-        assert_eq!(parse("t3-code", &more, json!({})), None);
+        assert_eq!(parse("tern", &more, json!({})), None);
     }
 
     #[test]
@@ -599,8 +599,8 @@ mod tests {
         let tool_call = json!({"codex_approval_kind": "mcp_tool_call", "persist": "session"});
         for access in [Access::Full, Access::FullWithOwnPolicy] {
             for request in [
-                elicitation("t3-code", tool_call.clone()),
-                elicitation("t3-code-direct", tool_call.clone()),
+                elicitation("tern", tool_call.clone()),
+                elicitation("tern-direct", tool_call.clone()),
                 elicitation("other", tool_call.clone()),
                 elicitation("other", Value::Null),
             ] {
@@ -611,7 +611,7 @@ mod tests {
                 assert_eq!(accepted_unasked(access, method, &own), None, "{server}");
             }
         }
-        let request = elicitation("t3-code", tool_call);
+        let request = elicitation("tern", tool_call);
         assert_eq!(accepted_unasked(Access::Asks, method, &request), None);
         let unsupported = json!({"serverName": "other", "mode": "url"});
         assert_eq!(accepted_unasked(Access::Full, method, &unsupported), None);

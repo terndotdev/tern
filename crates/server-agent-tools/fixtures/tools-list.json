@@ -1480,7 +1480,7 @@
         },
         "hasPendingQuestion": {
           "type": "boolean",
-          "description": "A question blocks the child and ends a wait. Answer via `t3_pending_request` on `childThreadId`, or the user does."
+          "description": "A question blocks the child and ends a wait. Answer via `tern_pending_request` on `childThreadId`, or the user does."
         },
         "pendingApproval": {
           "anyOf": [
@@ -1800,7 +1800,7 @@
         },
         "hasPendingQuestion": {
           "type": "boolean",
-          "description": "A question blocks the child and ends a wait. Answer via `t3_pending_request` on `childThreadId`, or the user does."
+          "description": "A question blocks the child and ends a wait. Answer via `tern_pending_request` on `childThreadId`, or the user does."
         },
         "pendingApproval": {
           "anyOf": [
@@ -1936,7 +1936,7 @@
     }
   },
   {
-    "name": "t3_background_wait",
+    "name": "tern_background_wait",
     "title": "Wait on background work",
     "description": "Keep this thread in Working while background work runs. Pass its task ID once started. Not for work left running (dev server, watcher). `waiting=false` clears. Doesn't stop tasks.",
     "inputSchema": {
@@ -1991,7 +1991,7 @@
   {
     "name": "create_threads",
     "title": "Create tern threads",
-    "description": "Create new top-level threads in this checkout. For one thread or a separate worktree, use `t3_thread_launch`. The new threads inherit the project, branch, and worktree.",
+    "description": "Create new top-level threads in this checkout. For one thread or a separate worktree, use `tern_thread_launch`. The new threads inherit the project, branch, and worktree.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2210,7 +2210,7 @@
     }
   },
   {
-    "name": "t3_thread_list",
+    "name": "tern_thread_list",
     "title": "List tern threads",
     "description": "List threads newest first, in one project or with `allProjects`. Page with `cursor`.",
     "inputSchema": {
@@ -2751,7 +2751,7 @@
     }
   },
   {
-    "name": "t3_thread_read",
+    "name": "tern_thread_read",
     "title": "Read a tern thread",
     "description": "Read any thread by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Cut-off text: `itemId`, `textOffset=nextTextOffset`. Reading a child's final result marks it delivered. In your reply, name it as its `link` verbatim.",
     "inputSchema": {
@@ -3659,7 +3659,7 @@
     }
   },
   {
-    "name": "t3_thread_configure",
+    "name": "tern_thread_configure",
     "title": "Configure a thread's model",
     "description": "Read a thread's provider, model and modes, or set its provider, model and options with modelSelection. Omit threadId for this thread. Permission modes stay. See orchestrator_capabilities for available models.",
     "inputSchema": {
@@ -3844,7 +3844,7 @@
     }
   },
   {
-    "name": "t3_thread_search",
+    "name": "tern_thread_search",
     "title": "Search threads",
     "description": "Search active threads by title, branch, pull request, project or message text. Skips subagent threads. Defaults to the calling thread's project, or all projects for an outside client.",
     "inputSchema": {
@@ -3948,7 +3948,7 @@
     }
   },
   {
-    "name": "t3_thread_send",
+    "name": "tern_thread_send",
     "title": "Send to a tern thread",
     "description": "Send a message to any thread. The target cannot run with broader modes than yours. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `steer`: mid-turn update. `restart`: interrupt and restart. A send to a finished child thread starts a fresh task and returns its `taskId`. In your reply, name it as its `link` verbatim.",
     "inputSchema": {
@@ -3978,7 +3978,7 @@
         },
         "outputSchema": {
           "type": "object",
-          "description": "JSON Schema for a result the turn must return as data, read back as `output` from `t3_thread_wait`. Never steers."
+          "description": "JSON Schema for a result the turn must return as data, read back as `output` from `tern_thread_wait`. Never steers."
         },
         "clientRequestId": {
           "type": "string"
@@ -4064,7 +4064,7 @@
     }
   },
   {
-    "name": "t3_thread_wait",
+    "name": "tern_thread_wait",
     "title": "Wait for a tern thread",
     "description": "Wait for a thread's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.",
     "inputSchema": {
@@ -4201,7 +4201,7 @@
     }
   },
   {
-    "name": "t3_thread_update",
+    "name": "tern_thread_update",
     "description": "Rename a thread (action: 'rename' with title) or regenerate its title (action: 'regenerate_title'). Omit threadId to update your own thread.",
     "inputSchema": {
       "type": "object",
@@ -4338,7 +4338,7 @@
     }
   },
   {
-    "name": "t3_thread_interrupt",
+    "name": "tern_thread_interrupt",
     "description": "Interrupt a top-level thread's running turn. No `runId`: newest running turn. No effect when idle. For a delegate, use `task_cancel`.",
     "inputSchema": {
       "type": "object",
@@ -4412,7 +4412,7 @@
     }
   },
   {
-    "name": "t3_thread_organize",
+    "name": "tern_thread_organize",
     "title": "Organize a thread",
     "description": "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread. `snooze` needs `snoozedUntil`. Settling this thread applies at turn end. A failed turn or queued message leaves it active.",
     "inputSchema": {
@@ -4455,8 +4455,8 @@
     }
   },
   {
-    "name": "t3_thread_launch",
-    "description": "Create a top-level thread in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
+    "name": "tern_thread_launch",
+    "description": "Create a top-level thread in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Follow it with `tern_thread_read` or `tern_thread_wait`. Mention it with its `link`.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4618,7 +4618,7 @@
         },
         "outputSchema": {
           "type": "object",
-          "description": "As in `t3_thread_send`. Needs `message`."
+          "description": "As in `tern_thread_send`. Needs `message`."
         },
         "clientRequestId": {
           "type": "string"
@@ -6540,7 +6540,7 @@
   },
   {
     "name": "tool_search",
-    "description": "Find tern tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: threads (t3_thread_*), projects (t3_project_*), worktrees, preview_* browser, device_*, html_preview/html_render, schedule_task, pull requests and guides, attachments, request_secret, environment links. Exact names work too.",
+    "description": "Find tern tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: threads (tern_thread_*), projects (tern_project_*), worktrees, preview_* browser, device_*, html_preview/html_render, schedule_task, pull requests and guides, attachments, request_secret, environment links. Exact names work too.",
     "inputSchema": {
       "type": "object",
       "properties": {

@@ -32,9 +32,8 @@ const HOST_SESSION_VARIABLES: [&str; 12] = [
     "CLAUDE_AGENT_SDK_VERSION",
 ];
 
-/// The entrypoint Claude Code reports, unless its settings name another. It is upstream's value,
-/// so Claude Code sees tern's sessions as it saw them through the bridge.
-const ENTRYPOINT: &str = "t3-code";
+/// The entrypoint Claude Code reports, unless its settings name another. It names tern.
+const ENTRYPOINT: &str = "tern";
 
 /// The instance's settings as `ClaudeSettings` decodes them.
 #[derive(Debug, Clone, PartialEq)]
@@ -269,7 +268,7 @@ mod tests {
             env["CLAUDE_CONFIG_DIR"],
             json!(format!("{home}/work-claude"))
         );
-        assert_eq!(env["CLAUDE_CODE_ENTRYPOINT"], "t3-code");
+        assert_eq!(env["CLAUDE_CODE_ENTRYPOINT"], "tern");
         assert_eq!(env["EXTRA"], "x");
         assert!(env.get("CLAUDECODE").is_none());
         assert!(env.get("ELECTRON_RUN_AS_NODE").is_none());
@@ -303,6 +302,6 @@ mod tests {
         )
         .unwrap();
         let instance = resolve("claudeAgent", &entry, &host(home)).unwrap();
-        assert_eq!(instance.environment["CLAUDE_CODE_ENTRYPOINT"], "t3-code");
+        assert_eq!(instance.environment["CLAUDE_CODE_ENTRYPOINT"], "tern");
     }
 }

@@ -16,44 +16,44 @@ use crate::model::{ModelCatalog, compile};
 use crate::pipe::{Callbacks, QueryStart};
 
 /// The name T3's MCP server is registered under, and so the one Claude gives its tools.
-pub const T3_MCP_SERVER: &str = "t3-code";
+pub const T3_MCP_SERVER: &str = "tern";
 
 /// Every T3 MCP tool, pre-approved outside a read-only sandbox.
-pub const T3_MCP_TOOL_WILDCARD: &str = "mcp__t3-code__*";
+pub const T3_MCP_TOOL_WILDCARD: &str = "mcp__tern__*";
 
 /// The T3 MCP tools a read-only sandbox pre-approves: the ones annotated read-only.
 pub const READ_ONLY_T3_MCP_ALLOWED_TOOLS: [&str; 19] = [
-    "mcp__t3-code__orchestrator_capabilities",
-    "mcp__t3-code__list_scheduled_tasks",
-    "mcp__t3-code__t3_background_wait",
-    "mcp__t3-code__t3_thread_list",
-    "mcp__t3-code__t3_thread_wait",
-    "mcp__t3-code__t3_worktree_status",
-    "mcp__t3-code__t3_worktree_list",
-    "mcp__t3-code__t3_project_list",
-    "mcp__t3-code__t3_project_read",
-    "mcp__t3-code__t3_thread_search",
-    "mcp__t3-code__t3_preview_list",
-    "mcp__t3-code__t3_environment_read",
-    "mcp__t3-code__t3_environment_links",
-    "mcp__t3-code__t3_mcp_servers_read",
-    "mcp__t3-code__t3_theme_read",
-    "mcp__t3-code__html_preview",
-    "mcp__t3-code__html_render",
-    "mcp__t3-code__send_to_user",
-    "mcp__t3-code__t3_submit_output",
+    "mcp__tern__orchestrator_capabilities",
+    "mcp__tern__list_scheduled_tasks",
+    "mcp__tern__tern_background_wait",
+    "mcp__tern__tern_thread_list",
+    "mcp__tern__tern_thread_wait",
+    "mcp__tern__tern_worktree_status",
+    "mcp__tern__tern_worktree_list",
+    "mcp__tern__tern_project_list",
+    "mcp__tern__tern_project_read",
+    "mcp__tern__tern_thread_search",
+    "mcp__tern__tern_preview_list",
+    "mcp__tern__tern_environment_read",
+    "mcp__tern__tern_environment_links",
+    "mcp__tern__tern_mcp_servers_read",
+    "mcp__tern__tern_theme_read",
+    "mcp__tern__html_preview",
+    "mcp__tern__html_render",
+    "mcp__tern__send_to_user",
+    "mcp__tern__tern_submit_output",
 ];
 
 /// `request_secret` can wait an hour, past Claude's default 60 s MCP timeout.
 pub const T3_MCP_TOOL_TIMEOUT_MS: u64 = 65 * 60 * 1_000;
 
-// Claude Code defers MCP tools behind ToolSearch, so the agent only finds t3_background_wait
+// Claude Code defers MCP tools behind ToolSearch, so the agent only finds tern_background_wait
 // when the system prompt says when to reach for it.
 const BACKGROUND_WAIT_INSTRUCTIONS: &str = "
 
 ### Background work you wait on
 
-To wait for a background command or Monitor you started (tests, a build), call `t3_background_wait` with its task ID before you end your turn. Do not mark work you leave running, or PRs. tern MCP tools are deferred: load one with ToolSearch before you call it.
+To wait for a background command or Monitor you started (tests, a build), call `tern_background_wait` with its task ID before you end your turn. Do not mark work you leave running, or PRs. tern MCP tools are deferred: load one with ToolSearch before you call it.
 ";
 
 // Claude 5.1+ returns text written before a tool call as a progress update, which the API
@@ -999,7 +999,7 @@ mod tests {
             json!({
                 "fs": { "type": "stdio", "command": "fs", "args": ["-v"], "env": { "MODE": "ro" } },
                 "web": { "type": "http", "url": "https://w", "headers": {} },
-                "t3-code": {
+                "tern": {
                     "type": "http",
                     "url": "http://127.0.0.1:1/mcp",
                     "headers": { "Authorization": "Bearer t" },

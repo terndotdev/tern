@@ -3,7 +3,7 @@ use super::*;
 use fake_provider::Turn;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-const WAIT: &str = "t3_thread_wait";
+const WAIT: &str = "tern_thread_wait";
 
 pub(super) async fn turn(turns: &mut UnboundedReceiver<Turn>, thread: &str) -> Turn {
     let turn = tokio::time::timeout(Duration::from_secs(10), turns.recv())

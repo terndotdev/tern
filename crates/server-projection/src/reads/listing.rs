@@ -1,4 +1,4 @@
-//! The thread listings `t3_thread_list` and `t3_thread_organize` read (`docs/server-orchestration.md`,
+//! The thread listings `tern_thread_list` and `tern_thread_organize` read (`docs/server-orchestration.md`,
 //! "Agent tools in own mode"), ported from `ProjectionStore.ts`: `listActiveThreads`, what
 //! listings filter and order an active thread by, and `listActiveShellIndex`, what a shell's
 //! trims read of every active thread. Both answer without building a shell; times stay as

@@ -1,7 +1,7 @@
 use super::*;
 use tern_server_threads::{threads::metadata::TitleUpdate, turns::intake::Limit};
 
-const UPDATE: &str = "t3_thread_update";
+const UPDATE: &str = "tern_thread_update";
 const PROJECT: &str = "p-main";
 
 async fn start_run(own: &Own, socket: &mut Socket, id: &str) {
