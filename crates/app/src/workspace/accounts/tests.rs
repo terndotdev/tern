@@ -15,8 +15,14 @@ use tern_protocol::ids::RunId;
 use tern_protocol::server::ServerConfig;
 use tern_protocol::shell::ShellThreadStatus;
 use tern_protocol::shell::ThreadShell;
+use tern_protocol::usage_limits::{CheckClaudeAccountInput, CheckedClaudeAccount};
+use tern_providers::claude_usage::CheckFailure;
+use tokio::sync::oneshot;
 
-use super::{AccountError, Accounts, CLAUDE, Home, logic, profiles, store, switch_claude_account};
+use super::{
+    AccountError, Accounts, CLAUDE, Home, check_claude_accounts, logic, profiles, store,
+    switch_claude_account,
+};
 use crate::prefs;
 use crate::workspace::{Links, Server, Workspace, test_support};
 
@@ -440,4 +446,198 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         after.comparison_limits.as_ref().unwrap().windows[0].id,
         "opus"
     );
+}
+
+#[test]
+fn a_refresh_reads_every_account_once_and_switching_goes_by_it() {
+    crate::workspace::test_support::run_in_scratch(concat!(module_path!(), "::refresh_in_scratch"));
+}
+
+type Asked = (
+    CheckClaudeAccountInput,
+    oneshot::Sender<Result<CheckedClaudeAccount, String>>,
+);
+
+/// The accounts `recorded` asked the server to check, by home.
+fn checks_asked(recorded: Vec<Recorded>) -> Vec<Asked> {
+    let mut asked: Vec<Asked> = recorded
+        .into_iter()
+        .filter_map(|recorded| match recorded {
+            Recorded::CheckClaudeAccount(input, reply) => Some((input, reply)),
+            _ => None,
+        })
+        .collect();
+    asked.sort_by(|(a, _), (b, _)| a.home_path.cmp(&b.home_path));
+    asked
+}
+
+/// The server's answer for the account `id`, read at `at`.
+fn read(id: &str, at: &str, windows: &[(&str, &str, f64)]) -> Result<CheckedClaudeAccount, String> {
+    let windows: Vec<_> = windows
+        .iter()
+        .map(|(id, kind, used)| {
+            json!({ "id": id, "kind": kind, "label": id, "usedPercent": used,
+                    "resetsAt": "2099-01-01T00:00:00Z" })
+        })
+        .collect();
+    Ok(serde_json::from_value(json!({
+        "email": format!("{id}@example.com"),
+        "limits": { "checkedAt": at, "windows": windows },
+    }))
+    .unwrap())
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn refresh_in_scratch(cx: &mut TestAppContext) {
+    let scratch = PathBuf::from(std::env::var_os("TERN_TEST_CLAUDE_FILES").unwrap());
+    assert_eq!(std::env::var_os("HOME").unwrap(), scratch.join("home"));
+    assert_eq!(std::env::var("TERN_KEYCHAIN").unwrap(), "off");
+    let default_home = scratch.join("claude");
+    fs::write(default_home.join(".claude.json"), account("mine")).unwrap();
+    let identity = |id: &str| logic::identity(&account(id)).unwrap();
+    let mut accounts = Accounts::default();
+    accounts.default_signed_in(Some(&identity("mine")));
+    let (full_folder, full) = folder_for("full", &default_home);
+    let (free_folder, free) = folder_for("free", &default_home);
+    accounts.add_in_folder(&identity("full"), &full_folder);
+    accounts.add_in_folder(&identity("free"), &free_folder);
+    accounts.add_in_folder(&identity("gone"), "account-gone");
+    accounts.signed_out("gone");
+    store::save(&accounts).unwrap();
+    let (full, free) = (full.display().to_string(), free.display().to_string());
+
+    cx.update(|cx| {
+        gpui_kit::component::init(cx);
+        prefs::install(
+            prefs::Prefs {
+                dismissed_local: [local_server::home_origin(local_server::DEFAULT_PORT)].into(),
+                auto_switch_claude: true,
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    let mut workspace = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
+        cx.set_global(Links(view.downgrade()));
+        workspace = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let workspace = workspace.unwrap();
+    cx.run_until_parked();
+    let local = ServerKey("ws://127.0.0.1:3774".into());
+    let mut requests = cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            let (mut server, requests) = fake_server(Vec::new(), cx);
+            server.config = Some(config());
+            this.servers.insert(local.clone(), server);
+            this.servers.activate(&local);
+            requests
+        })
+    });
+    cx.background_executor
+        .advance_clock(tern_providers::claude_sign_in::POLL);
+    cx.run_until_parked();
+    assert!(checks_asked(requests()).is_empty(), "only a press asks");
+
+    let mut press = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|_, cx| check_claude_accounts(cx));
+        // A second press while the first runs asks nothing more.
+        cx.update(|_, cx| check_claude_accounts(cx));
+        cx.run_until_parked();
+        let mut asked = checks_asked(requests());
+        assert!(asked.iter().all(|(input, _)| input.instance_id == CLAUDE));
+        assert_eq!(asked.len(), 2, "once for each account not in use");
+        if asked[0].0.home_path.as_deref() != Some(&*full) {
+            asked.swap(0, 1);
+        }
+        assert_eq!(asked[0].0.home_path.as_deref(), Some(&*full));
+        assert_eq!(asked[1].0.home_path.as_deref(), Some(&*free));
+        let (_, of_free) = asked.pop().unwrap();
+        let (_, of_full) = asked.pop().unwrap();
+        (of_full, of_free)
+    };
+    let window = |cx: &mut gpui_kit::VisualTestContext, id: &str, window: &str| {
+        cx.update(|_, cx| {
+            let list = workspace.read(cx).claude.list.as_ref().unwrap();
+            let limits = list.get(id).unwrap().limits.as_ref().unwrap();
+            let window = limits.windows.iter().find(|w| w.id == window).unwrap();
+            (window.used_percent, window.checked_at.clone())
+        })
+    };
+    let failure = |cx: &mut gpui_kit::VisualTestContext, id: &str| {
+        cx.update(|_, cx| {
+            let claude = &workspace.read(cx).claude;
+            assert!(!claude.checks.running());
+            let list = claude.list.as_ref().unwrap();
+            claude.checks.failure(list.get(id).unwrap())
+        })
+    };
+    const SESSION: &str = "five_hour";
+    const WEEKLY: &str = "seven_day";
+
+    // One press reads every account.
+    let first = "2026-12-01T10:00:00Z";
+    let (of_full, of_free) = press(cx);
+    let reading = [(SESSION, "session", 30.), (WEEKLY, "weekly", 100.)];
+    of_full.send(read("full", first, &reading)).unwrap();
+    let reading = [(SESSION, "session", 50.), (WEEKLY, "weekly", 60.)];
+    of_free.send(read("free", first, &reading)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(window(cx, "full", WEEKLY), (100., None));
+    assert_eq!(window(cx, "free", WEEKLY), (60., None));
+    assert_eq!((failure(cx, "full"), failure(cx, "free")), (None, None));
+
+    // A window left out keeps its reading and its time; an answer with none
+    // changes nothing.
+    let second = "2026-12-01T10:05:00Z";
+    let (of_full, of_free) = press(cx);
+    of_full.send(read("full", second, &[])).unwrap();
+    of_free
+        .send(read("free", second, &[(SESSION, "session", 55.)]))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(window(cx, "full", WEEKLY), (100., None));
+    assert_eq!(failure(cx, "full"), Some(CheckFailure::Unavailable));
+    assert_eq!(window(cx, "free", SESSION), (55., None));
+    assert_eq!(window(cx, "free", WEEKLY), (60., Some(first.into())));
+    assert_eq!(failure(cx, "free"), None);
+
+    // An older reading is left out, and so is another account's.
+    let (of_full, of_free) = press(cx);
+    of_full
+        .send(read("stranger", second, &[(WEEKLY, "weekly", 1.)]))
+        .unwrap();
+    of_free
+        .send(read("free", first, &[(SESSION, "session", 2.)]))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(failure(cx, "full"), Some(CheckFailure::SignedOut));
+    assert_eq!(window(cx, "full", WEEKLY), (100., None));
+    assert_eq!(window(cx, "free", SESSION), (55., None));
+
+    // At the limit of the account in use, Claude goes past the account read
+    // full to the one with room.
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut config = config();
+            config.providers[0].usage_limits = Some(
+                serde_json::from_value(json!({
+                    "checkedAt": jiff::Timestamp::now().to_string(),
+                    "windows": [{ "id": SESSION, "kind": "session", "label": "Session",
+                                  "usedPercent": 100, "resetsAt": "2099-01-01T00:00:00Z" }]
+                }))
+                .unwrap(),
+            );
+            this.servers.get_mut(&local).unwrap().config = Some(config);
+            this.claude_limits_arrived(&local, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let claude = &workspace.read(cx).claude;
+        assert_eq!(claude.signed_in.as_deref(), Some("free"));
+    });
 }

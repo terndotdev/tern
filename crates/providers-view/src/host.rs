@@ -108,8 +108,7 @@ pub struct AccountsShown {
     /// end.
     pub running_notice: Option<ShownName>,
     /// Checking the limits of the accounts not in use, and why a check
-    /// failed. Nothing checks them until Claude Code reads them itself
-    /// (#765).
+    /// failed.
     pub checks: Checks,
 }
 
@@ -158,6 +157,9 @@ pub struct Host {
     /// card's refresh asks, and notes it in [`ProvidersState::refreshing`]
     /// until the server answers.
     pub refresh_provider: fn(String, RefreshProvidersInput, &mut App),
+    /// Checks the limits of every Claude account not in use, each once, and
+    /// notes it in [`AccountsShown::checks`].
+    pub check_claude_accounts: fn(&mut App),
     /// Switches Claude to an account.
     pub switch_claude_account: fn(String, &mut App),
     /// Adds a Claude account from the app.
@@ -210,6 +212,13 @@ pub fn provider_setup(call: SetupCall, cx: &App) -> Option<SetupAnswer> {
 pub fn refresh_provider(instance: String, input: RefreshProvidersInput, cx: &mut App) {
     if let Some(host) = host(cx) {
         (host.refresh_provider)(instance, input, cx);
+    }
+}
+
+/// Checks the limits of every Claude account not in use.
+pub fn check_claude_accounts(cx: &mut App) {
+    if let Some(host) = host(cx) {
+        (host.check_claude_accounts)(cx);
     }
 }
 

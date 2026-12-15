@@ -106,6 +106,7 @@ fn main() {
                 remove_provider_instance: |_, _| {},
                 provider_setup: |_, _| None,
                 refresh_provider: |_, _, _| {},
+                check_claude_accounts: |_| {},
                 switch_claude_account: |_, _| {},
                 add_claude_account: |_| {},
                 cancel_adding_claude: |_| {},
