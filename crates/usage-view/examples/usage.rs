@@ -1,14 +1,15 @@
 //! The Usage page on made-up usage, without a server:
 //! `cargo run -p tern-usage-view --example usage`. Set `TERN_FAKE_USAGE` to
-//! `empty`, `failed`, `unsupported`, `loading` or `access` for the page's
-//! other states, and `TERN_FAKE_USAGE_DELAY_MS` to watch a reread. C, T and
+//! `empty`, `failed`, `unsupported`, `loading`, `access` or `servers` for
+//! the page's other states, and `TERN_FAKE_USAGE_DELAY_MS` to watch a reread. C, T and
 //! L switch between the cost, the tokens and the limits, which only the app
 //! draws. Closing the page and allowing access print what they would do.
 
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Theme};
 use gpui_kit::*;
 use tern_ui::text;
-use tern_usage_view::host::Host;
+use tern_usage::servers::Link;
+use tern_usage_view::host::{Host, Server};
 use tern_usage_view::page::{self, UsagePage};
 
 fn main() {
@@ -19,8 +20,16 @@ fn main() {
             cx.set_global(text::SystemLocale(text::system_locale()));
             cx.set_global(text::ChosenLocale(None));
             cx.set_global(Host {
-                backend: |_| None,
-                server_label: |_| Some("Example server".into()),
+                // Made-up servers; `TERN_FAKE_USAGE=servers` lists several
+                // in every state.
+                servers: |_| {
+                    vec![Server {
+                        key: "example".into(),
+                        label: "Example server".into(),
+                        link: Link::Connected,
+                        backend: None,
+                    }]
+                },
                 // The app draws each provider's logo; the example a glyph.
                 mark: |_, size, _| Icon::new(IconName::Bot).size(px(size)).into_any_element(),
                 // The app draws the agents' limits from its servers; the
@@ -44,7 +53,9 @@ fn main() {
                 email: |email| div().child(email.to_owned()).into_any_element(),
                 refresh_limits: |_| println!("refresh the limits"),
                 limits_refreshing: |_| false,
-                allow_access: |request, _, _| println!("allow {}'s usage", request.instance_id),
+                allow_access: |server, request, _, _| {
+                    println!("allow {}'s usage on {server}", request.instance_id)
+                },
                 close: |_, _| println!("close the page"),
                 fake: true,
             });

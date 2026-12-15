@@ -66,6 +66,8 @@ impl Workspace {
                 if !connected {
                     server.limits_timer = None;
                 }
+                // The Usage page shows how each server's connection stands.
+                let usage_changed = connection_changed || status == ConnectionStatus::Unauthorized;
                 server.status = status;
                 self.sidebar_epoch += 1;
                 if active {
@@ -77,9 +79,11 @@ impl Workspace {
                     if connection_changed && let Some(listing) = &self.listing {
                         listing.refresh(cx);
                     }
-                    if connection_changed {
-                        self.refresh_usage(cx);
-                    }
+                }
+                // The Usage page reads every server it sums, not only the
+                // active one.
+                if usage_changed {
+                    self.refresh_usage(from, cx);
                 }
                 cx.notify();
                 return;
@@ -196,10 +200,11 @@ impl Workspace {
                     self.apply_providers(cx);
                     self.show_settings(settings, cx);
                     self.apply_draft_workspace_default();
-                    // A provider's usage access is a setting.
-                    self.refresh_usage(cx);
                     cx.notify();
                 }
+                // A provider's usage access is a setting, on any server the
+                // Usage page sums.
+                self.refresh_usage(from, cx);
                 return;
             }
             Event::Feature(event) => {

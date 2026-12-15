@@ -137,10 +137,13 @@ impl Workspace {
                     let _ = workspace.update(cx, |this, cx| this.close_thread_popover(cx));
                     allow_access_dialog(
                         workspace.clone(),
-                        instance.clone(),
-                        driver.clone(),
-                        name.clone(),
-                        saved.clone(),
+                        AccessAsk {
+                            server: None,
+                            instance: instance.clone(),
+                            driver: driver.clone(),
+                            name: name.clone(),
+                            saved: saved.clone(),
+                        },
                         window,
                         cx,
                     );
@@ -752,24 +755,35 @@ pub(super) fn use_reset_dialog(
     });
 }
 
+/// What [`allow_access_dialog`] asks about: the server (the active one
+/// when none), the provider instance and its driver, the provider's name
+/// and the instance's saved settings.
+#[derive(Clone)]
+pub(super) struct AccessAsk {
+    pub server: Option<ServerKey>,
+    pub instance: String,
+    pub driver: String,
+    pub name: String,
+    pub saved: Option<serde_json::Value>,
+}
+
 /// Asks before letting the server read a provider's sign-in.
 pub(super) fn allow_access_dialog(
     workspace: WeakEntity<Workspace>,
-    instance: String,
-    driver: String,
-    name: String,
-    saved: Option<serde_json::Value>,
+    ask: AccessAsk,
     window: &mut Window,
     cx: &mut App,
 ) {
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let t = t(cx);
-        let (workspace, instance, driver, saved) = (
-            workspace.clone(),
-            instance.clone(),
-            driver.clone(),
-            saved.clone(),
-        );
+        let workspace = workspace.clone();
+        let AccessAsk {
+            server,
+            instance,
+            driver,
+            name,
+            saved,
+        } = ask.clone();
         tern_ui::surfaces::alert(alert, cx)
             .title(t.allow_usage_access_title)
             .description((t.allow_usage_access_body)(&name))
@@ -778,7 +792,12 @@ pub(super) fn allow_access_dialog(
             .show_cancel(true)
             .on_ok(move |_, _, cx| {
                 let _ = workspace.update(cx, |this, _| {
-                    if let Some(backend) = this.backend() {
+                    // The server that asked, else the active one.
+                    let backend = match &server {
+                        Some(key) => this.servers.get(key).map(|server| &server.backend),
+                        None => this.backend(),
+                    };
+                    if let Some(backend) = backend {
                         backend.allow_usage_access(&instance, &driver, saved.as_ref());
                     }
                 });

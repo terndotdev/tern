@@ -995,10 +995,6 @@ impl Workspace {
             saved::set_active(key.origin());
         }
         self.enter_server(cx);
-        // The page reads the server that is active now.
-        if let Some(page) = &self.usage {
-            page.update(cx, |page, cx| page.restart(cx));
-        }
     }
 
     /// Lets go of what the window shows of the active server, whose ids mean
@@ -1110,6 +1106,8 @@ impl Workspace {
         }
         // Dropping the backend and its events stops its thread.
         self.servers.remove(key);
+        // The Usage page no longer lists it.
+        self.refresh_usage(key, cx);
         let reason = t(cx).not_connected.to_owned();
         self.drop_claude_sdk_waits(key, reason, cx);
         let threads = format!("{}#", key.0);

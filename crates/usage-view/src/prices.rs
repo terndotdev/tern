@@ -51,10 +51,6 @@ pub(crate) fn menu_label(cx: &App) -> &'static str {
     t(cx).menu
 }
 
-pub(crate) fn server_menu_label(cx: &App) -> &'static str {
-    t(cx).servers
-}
-
 pub(crate) fn set_price_label(cx: &App) -> &'static str {
     t(cx).set_price
 }

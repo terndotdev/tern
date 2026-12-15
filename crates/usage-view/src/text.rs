@@ -3,9 +3,11 @@
 
 use gpui_kit::App;
 use tern_l10n::Locale;
+use tern_usage::merge::Behind;
 use tern_usage::metric::Metric;
 use tern_usage::period::Period;
 use tern_usage::providers::PickerLabel;
+use tern_usage::servers::{SelectionLabel, Status};
 
 pub fn t(cx: &App) -> &'static Text {
     tern_ui::text::pick(cx, &EN, &KO)
@@ -27,6 +29,28 @@ pub struct Text {
     pub show_metric: fn(Metric) -> &'static str,
     pub providers_label: fn(&PickerLabel) -> String,
     pub all_providers: &'static str,
+    pub servers_label: fn(&SelectionLabel) -> String,
+    pub all_servers: &'static str,
+    /// A server's status in the server menu, with the providers' names
+    /// for one that is updating some.
+    pub server_status: fn(&Status, &[&str]) -> String,
+    pub no_servers: &'static str,
+    pub partial_totals: &'static str,
+    pub server_issue: &'static str,
+    /// A server and why it could not report usage.
+    pub server_error: fn(&str, &str) -> String,
+    /// A server left out for its usage format, which side is behind and
+    /// the format's version.
+    pub server_mismatch: fn(&str, Behind, u32) -> String,
+    pub counted_once: fn(&str) -> String,
+    pub unselected: &'static str,
+    pub unselected_hint: &'static str,
+    pub servers_unread: &'static str,
+    /// A server whose last answer stays in the totals, and why it could
+    /// not answer again.
+    pub server_showing_last: fn(&str, &str) -> String,
+    /// A server left out of the totals, and why.
+    pub server_left_out: fn(&str, &str) -> String,
     pub sessions: fn(&str) -> String,
     pub share_of_tokens: fn(&str) -> String,
     pub share_of_cost: fn(&str) -> String,
@@ -150,6 +174,45 @@ static EN: Text = Text {
         PickerLabel::Some(count) => format!("{count} providers"),
     },
     all_providers: "All providers",
+    servers_label: |label| match label {
+        SelectionLabel::All => "All servers".into(),
+        SelectionLabel::One(name) => name.clone(),
+        SelectionLabel::Some(0) => "No servers".into(),
+        SelectionLabel::Some(1) => "1 server".into(),
+        SelectionLabel::Some(count) => format!("{count} servers"),
+    },
+    all_servers: "All servers",
+    server_status: |status, providers| match status {
+        Status::Ready => "Ready".into(),
+        Status::Scanning => "Scanning…".into(),
+        Status::Refreshing => "Refreshing…".into(),
+        Status::Updating(_) => format!("Updating {}…", providers.join(", ")),
+        Status::Connecting => "Connecting…".into(),
+        Status::Unavailable => "Unavailable".into(),
+        Status::UpdateRequired => "Update required".into(),
+    },
+    no_servers: "No servers connected.",
+    partial_totals: "Totals are partial while selected servers scan.",
+    server_issue: "Some servers could not report usage",
+    server_error: |server, error| format!("{server}: {error}"),
+    server_mismatch: |server, behind, version| match behind {
+        Behind::Server => format!(
+            "{server} uses usage format {version}, so it is left out. Update the server to count it."
+        ),
+        Behind::Client => format!(
+            "{server} uses usage format {version}, so it is left out. Update tern to count it."
+        ),
+    },
+    counted_once: |sources| {
+        format!("Counted once across servers sharing a transcript folder: {sources}")
+    },
+    unselected: "No servers selected",
+    unselected_hint: "Pick servers in the server menu to see their usage.",
+    servers_unread: "The selected servers couldn't report usage",
+    server_showing_last: |server, reason| {
+        format!("{server}: showing the last usage read. {reason}")
+    },
+    server_left_out: |server, reason| format!("{server}: its usage is left out. {reason}"),
     sessions: |count| {
         if count == "1" {
             "1 session".into()
@@ -293,6 +356,44 @@ static KO: Text = Text {
         PickerLabel::Some(count) => format!("에이전트 {count}개"),
     },
     all_providers: "모든 에이전트",
+    servers_label: |label| match label {
+        SelectionLabel::All => "모든 서버".into(),
+        SelectionLabel::One(name) => name.clone(),
+        SelectionLabel::Some(0) => "선택한 서버 없음".into(),
+        SelectionLabel::Some(count) => format!("서버 {count}개"),
+    },
+    all_servers: "모든 서버",
+    server_status: |status, providers| match status {
+        Status::Ready => "완료".into(),
+        Status::Scanning => "읽는 중…".into(),
+        Status::Refreshing => "새로 읽는 중…".into(),
+        Status::Updating(_) => format!("{} 갱신 중…", providers.join(", ")),
+        Status::Connecting => "연결 중…".into(),
+        Status::Unavailable => "읽지 못함".into(),
+        Status::UpdateRequired => "업데이트 필요".into(),
+    },
+    no_servers: "연결된 서버가 없어요.",
+    partial_totals: "선택한 서버를 아직 읽고 있어서 합계가 일부만 반영됐어요.",
+    server_issue: "사용량을 알리지 못한 서버가 있어요",
+    server_error: |server, error| format!("{server}: {error}"),
+    server_mismatch: |server, behind, version| match behind {
+        Behind::Server => format!(
+            "{server}: 사용량 형식 {version} 버전이라 합계에서 뺐어요. 서버를 업데이트하면 합계에 들어가요."
+        ),
+        Behind::Client => format!(
+            "{server}: 사용량 형식 {version} 버전이라 합계에서 뺐어요. tern을 업데이트하면 합계에 들어가요."
+        ),
+    },
+    counted_once: |sources| {
+        format!("여러 서버가 같은 기록 폴더를 읽어서 한 번만 셌어요: {sources}")
+    },
+    unselected: "선택한 서버가 없어요",
+    unselected_hint: "서버 메뉴에서 사용량을 볼 서버를 선택하세요.",
+    servers_unread: "선택한 서버 모두 사용량을 알리지 못했어요",
+    server_showing_last: |server, reason| {
+        format!("{server}: 마지막으로 읽은 사용량을 보여 주고 있어요. {reason}")
+    },
+    server_left_out: |server, reason| format!("{server}: 사용량이 합계에서 빠졌어요. {reason}"),
     sessions: |count| format!("세션 {count}개"),
     share_of_tokens: |share| format!("전체 토큰의 {share}"),
     share_of_cost: |share| format!("전체 비용의 {share}"),

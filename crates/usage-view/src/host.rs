@@ -1,4 +1,4 @@
-//! What the page reads from the app and asks of it: the active server, a
+//! What the page reads from the app and asks of it: the servers, a
 //! provider's mark, the agents' usage limits and reset credits, allowing a
 //! provider's usage and closing the page. The app puts its functions in [`Host`].
 
@@ -9,14 +9,25 @@ use tern_backend::Backend;
 use tern_protocol::usage::UsageAccessRequest;
 use tern_protocol::usage_limits::UsageWindow;
 use tern_usage::limits::{Account, Choice, ResetStatus};
+use tern_usage::servers::Link;
+
+/// A server the page can read usage from.
+#[derive(Clone)]
+pub struct Server {
+    /// The app's key for it, as the page remembers which are picked.
+    pub key: String,
+    /// What the app calls it.
+    pub label: String,
+    pub link: Link,
+    /// Its backend while connected.
+    pub backend: Option<Backend>,
+}
 
 /// How the page reaches the app.
 #[derive(Clone, Copy)]
 pub struct Host {
-    /// The active server's backend while connected.
-    pub backend: fn(&App) -> Option<Backend>,
-    /// The active server's display name for the header.
-    pub server_label: fn(&App) -> Option<String>,
+    /// Every server the app has, in the sidebar's order.
+    pub servers: fn(&App) -> Vec<Server>,
     /// A provider driver's mark at a size, as the providers' views draw it.
     pub mark: fn(Option<&str>, f32, &App) -> AnyElement,
     /// The agents' usage limits, as Settings used to show them, leaving out
@@ -40,8 +51,9 @@ pub struct Host {
     pub refresh_limits: fn(&mut App),
     /// Whether a refresh of the limits is out.
     pub limits_refreshing: fn(&App) -> bool,
-    /// Asks the user to let the server read a provider's usage files.
-    pub allow_access: fn(UsageAccessRequest, &mut Window, &mut App),
+    /// Asks the user to let a server, by its key, read a provider's usage
+    /// files.
+    pub allow_access: fn(String, UsageAccessRequest, &mut Window, &mut App),
     /// Closes the page, back to the view it covered.
     pub close: fn(&mut Window, &mut App),
     /// Reads made-up usage in place of the server's, as the example does. A
@@ -55,12 +67,8 @@ fn host(cx: &App) -> Option<Host> {
     cx.try_global::<Host>().copied()
 }
 
-pub(crate) fn backend(cx: &App) -> Option<Backend> {
-    (host(cx)?.backend)(cx)
-}
-
-pub(crate) fn server_label(cx: &App) -> Option<String> {
-    (host(cx)?.server_label)(cx)
+pub(crate) fn servers(cx: &App) -> Vec<Server> {
+    host(cx).map_or_else(Vec::new, |host| (host.servers)(cx))
 }
 
 pub(crate) fn mark(driver: &str, size: f32, cx: &App) -> AnyElement {
@@ -115,9 +123,14 @@ pub(crate) fn limits_refreshing(cx: &App) -> bool {
     host(cx).is_some_and(|host| (host.limits_refreshing)(cx))
 }
 
-pub(crate) fn allow_access(request: UsageAccessRequest, window: &mut Window, cx: &mut App) {
+pub(crate) fn allow_access(
+    server: String,
+    request: UsageAccessRequest,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if let Some(host) = host(cx) {
-        (host.allow_access)(request, window, cx);
+        (host.allow_access)(server, request, window, cx);
     }
 }
 
