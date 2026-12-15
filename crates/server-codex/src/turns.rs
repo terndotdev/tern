@@ -91,6 +91,29 @@ pub struct TurnContext {
     pub provider_thread_id: String,
     pub run_ordinal: u64,
     pub provider_turn_ordinal: u64,
+    pub access: Access,
+}
+
+/// How far the turn's runtime policy lets the adapter answer Codex without asking a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// A person answers every request.
+    Asks,
+    Full,
+    /// Full access with an approval or sandbox policy of its own, which decides about commands.
+    FullWithOwnPolicy,
+}
+
+impl Access {
+    pub(crate) fn of(policy: &Value) -> Self {
+        if policy["runtimeMode"] != "full-access" {
+            Self::Asks
+        } else if policy.get("approvalPolicy").is_some() || policy.get("sandboxPolicy").is_some() {
+            Self::FullWithOwnPolicy
+        } else {
+            Self::Full
+        }
+    }
 }
 
 pub struct Turn {

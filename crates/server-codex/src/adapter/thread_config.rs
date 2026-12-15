@@ -5,6 +5,8 @@ use serde_json::{Map, Value, json};
 
 use crate::Session;
 
+/// The names tern's own MCP server is registered under, and so the ones Codex gives for it.
+pub(super) const OWN_SERVERS: [&str; 2] = ["t3-code", "t3-code-direct"];
 const THREAD_ENV: &str = "T3CODE_THREAD_ID";
 const DIRECT_TOOLS: &[&str] = &["t3_thread_wait", "delegate_task"];
 const AGENT_TOOL_TIMEOUT_SECS: u64 = 65 * 60;
@@ -88,7 +90,7 @@ impl ThreadConfig {
                 "tool_timeout_sec": AGENT_TOOL_TIMEOUT_SECS,
                 "http_headers": { "Authorization": header },
             });
-            for name in ["t3-code", "t3-code-direct"] {
+            for name in OWN_SERVERS {
                 config.shift_remove(&format!("mcp_servers.{name}.env.{THREAD_ENV}"));
             }
             let mut direct = server.clone();

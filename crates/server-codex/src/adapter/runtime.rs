@@ -16,7 +16,7 @@ use crate::methods::{
     CollaborationMode, CollaborationSettings, CompactStart, InteractionMode, NativeTurn,
     ThreadResume, ThreadStart, TurnStart,
 };
-use crate::turns::{Turn, TurnContext};
+use crate::turns::{Access, Turn, TurnContext};
 
 use super::mcp_sign_in::Notices;
 use super::requests::{self, Requests, invalid};
@@ -460,10 +460,22 @@ impl RuntimeState {
                         .await;
                     return Vec::new();
                 }
-                let result = match turn
+                let turn = turn
                     .as_mut()
-                    .filter(|turn| turn.owns_request(params["turnId"].as_str()))
+                    .filter(|turn| turn.owns_request(params["turnId"].as_str()));
+                if let Some(answer) = turn
+                    .as_ref()
+                    .and_then(|turn| requests::accepted_unasked(turn.access(), method, params))
                 {
+                    let _ = self
+                        .process
+                        .session
+                        .client()
+                        .respond(id.clone(), Ok(answer))
+                        .await;
+                    return Vec::new();
+                }
+                let result = match turn {
                     Some(turn) => requests.open(&self.id, turn, id, method, params),
                     None => Err(invalid("No active Codex turn owns this request.")),
                 };
@@ -749,5 +761,6 @@ fn turn_context(native: &str, input: &Value) -> Result<TurnContext, AdapterError
         provider_turn_ordinal: input["providerTurnOrdinal"]
             .as_u64()
             .ok_or_else(|| failure("Missing Codex turn ordinal."))?,
+        access: Access::of(&input["runtimePolicy"]),
     })
 }

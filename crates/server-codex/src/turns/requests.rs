@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use tern_server_provider::{ProviderEvent, ids};
 
-use super::{DRIVER, Turn, map, native_ref};
+use super::{Access, DRIVER, Turn, map, native_ref};
 
 impl Turn {
     pub(crate) fn active_native_id(&self, provider_turn_id: &str) -> Option<&str> {
@@ -15,6 +15,10 @@ impl Turn {
 
     pub(crate) fn has_native_id(&self, native_id: &str) -> bool {
         self.native_id == native_id
+    }
+
+    pub(crate) fn access(&self) -> Access {
+        self.context.access
     }
 
     pub(crate) fn provider_id(&self) -> &str {

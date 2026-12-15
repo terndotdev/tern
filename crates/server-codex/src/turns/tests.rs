@@ -11,6 +11,7 @@ pub(crate) fn turn() -> Turn {
             provider_thread_id: "provider-thread".to_owned(),
             run_ordinal: 1,
             provider_turn_ordinal: 1,
+            access: Access::Asks,
         },
         &NativeTurn {
             id: "native-turn".to_owned(),
