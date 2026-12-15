@@ -4,6 +4,7 @@
 //! the cost or tokens by type and the model and day tables.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -19,7 +20,8 @@ use tern_usage::format;
 use tern_usage::metric::{Figure, Metric};
 use tern_usage::period::{self, Period};
 use tern_usage::providers::{self, Picker, Tint};
-use tern_usage::read::{Answer, Body, Problem, Reads};
+use tern_usage::read::{Answer, Body, Problem};
+use tern_usage::servers::{Fleet, Link, Listed, Selection};
 use tern_usage::summary::{self, Note, Overview};
 
 use crate::chart::{self, Hover};
@@ -44,12 +46,13 @@ const PANEL_HEIGHT: f32 = 960.;
 const FADED: f32 = 0.4;
 
 /// The choices the page reopens with while the app runs: the period, the
-/// metric and the providers. The first open uses [`Period::default()`] and
+/// metric, the servers and the providers. The first open uses [`Period::default()`] and
 /// [`Metric::default()`].
 #[derive(Clone, Default)]
 struct Remembered {
     period: Period,
     metric: Metric,
+    servers: Selection,
     picker: Picker,
 }
 
@@ -72,13 +75,15 @@ pub struct UsagePage {
     zone_name: String,
     /// The window the newest read asks for.
     asked: UsageSummaryInput,
-    reads: Reads,
+    /// Each server's reads and the answers of those picked, summed.
+    reads: Fleet,
     /// What the answer shown sums to for the providers shown.
     overview: Option<Overview>,
     breakdown: Breakdown,
     hover: Option<Hover>,
     plot: Rc<Cell<Option<Bounds<Pixels>>>>,
-    _read: Option<Task<()>>,
+    /// The reads out, by server.
+    _reads: HashMap<String, Task<()>>,
     /// Draws the limits again every 30 seconds while they show, so how
     /// long until each resets stays current.
     _limits_clock: Option<Task<()>>,
@@ -97,16 +102,16 @@ impl UsagePage {
             zone,
             zone_name,
             asked,
-            reads: Reads::default(),
+            reads: Fleet::new(remembered.servers),
             overview: None,
             breakdown: Breakdown::default(),
             hover: None,
             plot: Rc::default(),
-            _read: None,
+            _reads: HashMap::new(),
             _limits_clock: None,
         };
-        // The page shows loading from its first frame.
-        page.reads.start();
+        // The page shows loading from its first frame, until it takes the
+        // app's servers on its next turn.
         page.read_soon(cx);
         if page.metric == Metric::Limits {
             page.show_limits(cx);
@@ -123,15 +128,22 @@ impl UsagePage {
         self.read_soon(cx);
     }
 
-    /// Drops the previous server's answer and reads the selected period
-    /// from the active server.
-    pub fn restart(&mut self, cx: &mut Context<Self>) {
-        self._read = None;
-        self.reads = Reads::default();
-        self.reads.start();
-        self.sum();
-        self.read_soon(cx);
-        cx.notify();
+    /// Reads the server at `key` again, as when it connects or its
+    /// settings change, if it is picked; takes in a server added or
+    /// removed.
+    pub fn server_changed(&mut self, key: &str, cx: &mut Context<Self>) {
+        let page = cx.weak_entity();
+        let key = key.to_owned();
+        cx.defer(move |cx| {
+            let _ = page.update(cx, |page, cx| {
+                page.sync_servers(cx);
+                if page.reads.selection().includes(&key)
+                    && page.reads.listed().iter().any(|server| server.key == key)
+                {
+                    page.read_server(&key, cx);
+                }
+            });
+        });
     }
 
     /// Reads on the app's next turn rather than now: the app opens and
@@ -148,6 +160,7 @@ impl UsagePage {
         cx.set_global(Remembered {
             period: self.period,
             metric: self.metric,
+            servers: self.reads.selection().clone(),
             picker: self.picker.clone(),
         });
     }
@@ -196,6 +209,57 @@ impl UsagePage {
         self.read(cx);
     }
 
+    /// Changes which servers the page sums and reads those picked that
+    /// have no answer for the period yet.
+    fn change_servers(
+        &mut self,
+        change: impl FnOnce(&mut Selection, &[Listed]),
+        cx: &mut Context<Self>,
+    ) {
+        let mut selection = self.reads.selection().clone();
+        change(&mut selection, self.reads.listed());
+        self.reads.set_selection(selection);
+        self.remember(cx);
+        let unread: Vec<String> = self
+            .reads
+            .selected()
+            .filter(|server| self.reads.needs_read(&server.key, &self.asked))
+            .map(|server| server.key.clone())
+            .collect();
+        for key in unread {
+            self.read_server(&key, cx);
+        }
+        self.sum();
+        cx.notify();
+    }
+
+    /// The servers the page lists: the host's, or a debug build's made-up
+    /// ones.
+    fn listed_servers(&self, cx: &App) -> Vec<Listed> {
+        #[cfg(debug_assertions)]
+        if host::fake(cx) == Some(tern_usage::testing::Fake::Servers) {
+            return tern_usage::testing::servers();
+        }
+        host::servers(cx)
+            .into_iter()
+            .map(|server| Listed {
+                key: server.key,
+                label: server.label,
+                link: server.link,
+            })
+            .collect()
+    }
+
+    /// Takes the servers the app has now.
+    fn sync_servers(&mut self, cx: &mut Context<Self>) {
+        let listed = self.listed_servers(cx);
+        self._reads
+            .retain(|key, _| listed.iter().any(|server| &server.key == key));
+        self.reads.set_listed(listed);
+        self.sum();
+        cx.notify();
+    }
+
     fn change_picker(&mut self, change: impl FnOnce(&mut Picker), cx: &mut Context<Self>) {
         change(&mut self.picker);
         self.remember(cx);
@@ -212,36 +276,64 @@ impl UsagePage {
             .map(|answer| summary::overview(&answer.summary, &answer.input, &self.picker));
     }
 
-    /// Reads the period up to now. The answer shown stays until the new one
-    /// lands, faded when it is for another period.
+    /// Reads the period up to now from every server picked, each on its
+    /// own. The answers shown stay until the new ones land, faded when they
+    /// are for another period.
     fn read(&mut self, cx: &mut Context<Self>) {
         self.asked = period::window(self.period, Timestamp::now(), &self.zone, &self.zone_name);
-        let id = self.reads.start();
+        let listed = self.listed_servers(cx);
+        self._reads
+            .retain(|key, _| listed.iter().any(|server| &server.key == key));
+        self.reads.set_listed(listed);
+        let selected: Vec<String> = self.reads.selected().map(|s| s.key.clone()).collect();
+        for key in selected {
+            self.read_server(&key, cx);
+        }
+        self.sum();
+        cx.notify();
+    }
+
+    /// Reads the period asked for from the server at `key`.
+    fn read_server(&mut self, key: &str, cx: &mut Context<Self>) {
+        let id = self.reads.start(key);
         let input = self.asked.clone();
+        let owned = key.to_owned();
         #[cfg(debug_assertions)]
         if let Some(fake) = host::fake(cx) {
-            self.read_fake(id, input, fake, cx);
+            self.read_fake(owned, id, input, fake, cx);
             return;
         }
-        let Some(backend) = host::backend(cx) else {
-            self._read = None;
-            self.land(id, Err(Problem::Offline), cx);
+        let backend = host::servers(cx)
+            .into_iter()
+            .find(|server| server.key == key)
+            .filter(|server| server.link == Link::Connected)
+            .and_then(|server| server.backend);
+        let Some(backend) = backend else {
+            self._reads.remove(key);
+            self.land(&owned, id, Err(Problem::Offline), cx);
             return;
         };
         let answer = backend.call::<_, UsageSummary>(GET_SUMMARY, input.clone());
-        self._read = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let outcome = match answer.await {
                 Ok(Ok(summary)) => Ok(Answer { input, summary }),
                 Ok(Err(error)) => Err(Problem::of(&error)),
                 Err(_) => Err(Problem::Offline),
             };
-            let _ = this.update(cx, |this, cx| this.land(id, outcome, cx));
-        }));
+            let _ = this.update(cx, |this, cx| this.land(&owned, id, outcome, cx));
+        });
+        self._reads.insert(key.to_owned(), task);
         cx.notify();
     }
 
-    fn land(&mut self, id: u64, outcome: Result<Answer, Problem>, cx: &mut Context<Self>) {
-        if self.reads.finish(id, outcome) {
+    fn land(
+        &mut self,
+        key: &str,
+        id: u64,
+        outcome: Result<Answer, Problem>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reads.finish(key, id, outcome) {
             self.sum();
             cx.notify();
         }
@@ -252,6 +344,7 @@ impl UsagePage {
     #[cfg(debug_assertions)]
     fn read_fake(
         &mut self,
+        key: String,
         id: u64,
         input: UsageSummaryInput,
         fake: tern_usage::testing::Fake,
@@ -263,6 +356,13 @@ impl UsagePage {
                 cx.notify();
                 return;
             }
+            Fake::Servers => match testing::server_answer(&key, &input) {
+                None => {
+                    cx.notify();
+                    return;
+                }
+                Some(outcome) => outcome.map(|summary| Answer { summary, input }),
+            },
             Fake::Failed => Err(Problem::Failed(
                 "Could not list /Users/you/.claude/projects: permission denied.".into(),
             )),
@@ -278,15 +378,17 @@ impl UsagePage {
             .filter(|ms| *ms > 0);
         match delay {
             Some(ms) => {
-                self._read = Some(cx.spawn(async move |this, cx| {
+                let owned = key.clone();
+                let task = cx.spawn(async move |this, cx| {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(ms))
                         .await;
-                    let _ = this.update(cx, |this, cx| this.land(id, outcome, cx));
-                }));
+                    let _ = this.update(cx, |this, cx| this.land(&owned, id, outcome, cx));
+                });
+                self._reads.insert(key, task);
                 cx.notify();
             }
-            None => self.land(id, outcome, cx),
+            None => self.land(&key, id, outcome, cx),
         }
     }
 
@@ -319,6 +421,13 @@ impl UsagePage {
         match self.reads.body(has_tokens) {
             Body::Loading => skeleton::overview(cx).into_any_element(),
             Body::Problem => self.render_problem(cx),
+            Body::Unselected => state(
+                IconName::Inbox,
+                text.unselected,
+                text.unselected_hint.to_owned(),
+                None,
+                cx,
+            ),
             Body::Empty => {
                 let hint = if self.picker.hidden().is_empty() {
                     text.empty_hint
@@ -346,7 +455,22 @@ impl UsagePage {
             .label(text.retry)
             .on_click(cx.listener(|page, _, _, cx| page.read(cx)))
             .into_any_element();
-        let (title, hint, retry) = match self.reads.problem() {
+        let problems = self.reads.problems();
+        if problems.len() > 1 {
+            let lines: Vec<String> = problems
+                .iter()
+                .map(|(server, problem)| (text.server_error)(&server.label, &reason(problem, cx)))
+                .collect();
+            let hint = format!("{}\n{}", lines.join("\n"), text.retry_hint);
+            return state(
+                IconName::CircleAlert,
+                text.servers_unread,
+                hint,
+                Some(retry),
+                cx,
+            );
+        }
+        let (title, hint, retry) = match problems.first().map(|(_, problem)| *problem) {
             Some(Problem::Unsupported) => (text.unsupported, text.unsupported_hint.into(), None),
             Some(Problem::Incompatible { version }) => {
                 let hint = if *version > CONTRACT_VERSION {
@@ -975,47 +1099,55 @@ impl UsagePage {
         let mut notices = Vec::new();
         let has_tokens = self.overview.as_ref().is_some_and(|o| !o.is_empty());
         let body = self.reads.body(has_tokens);
-        if matches!(body, Body::Overview | Body::Empty)
-            && let Some(problem) = self.reads.problem()
-        {
-            let reason = match problem {
-                Problem::Unsupported => text.unsupported.to_owned(),
-                Problem::Incompatible { .. } => text.incompatible.to_owned(),
-                Problem::Offline => text.offline.to_owned(),
-                Problem::Failed(detail) => detail.clone(),
-            };
-            notices.push(notice(
-                (text.showing_last)(&reason),
-                theme.warning,
-                None,
-                &theme,
-            ));
+        if matches!(body, Body::Overview | Body::Empty) {
+            // With one server picked, its line reads as before; with more,
+            // each names its server, kept or left out of the totals.
+            let alone = self.reads.selected().nth(1).is_none();
+            for (server, problem) in self.reads.problems() {
+                let reason = reason(problem, cx);
+                let line = if let (false, Problem::Incompatible { version }) = (alone, problem) {
+                    let behind = if *version > CONTRACT_VERSION {
+                        tern_usage::merge::Behind::Client
+                    } else {
+                        tern_usage::merge::Behind::Server
+                    };
+                    (text.server_mismatch)(&server.label, behind, *version)
+                } else if alone {
+                    (text.showing_last)(&reason)
+                } else if self.reads.kept(&server.key) {
+                    (text.server_showing_last)(&server.label, &reason)
+                } else {
+                    (text.server_left_out)(&server.label, &reason)
+                };
+                notices.push(notice(line, theme.warning, None, &theme));
+            }
         }
-        let requests = self
+        let several = self.reads.selected().nth(1).is_some();
+        for (index, (server, request)) in self
             .reads
-            .shown()
-            .and_then(|answer| answer.summary.access_requests.clone())
-            .unwrap_or_default();
-        for request in requests
+            .access_requests()
             .into_iter()
-            .filter(|request| self.picker.shows(&request.provider))
+            .filter(|(_, request)| self.picker.shows(&request.provider))
+            .enumerate()
         {
             let name = providers::label(&request.provider).to_owned();
+            let line = (text.needs_access)(&name);
+            let line = match self.reads.listed().iter().find(|s| s.key == server) {
+                Some(listed) if several => (text.server_error)(&listed.label, &line),
+                _ => line,
+            };
             let allow = Button::new(SharedString::from(format!(
-                "usage-allow-{}",
+                "usage-allow-{index}-{}",
                 request.instance_id
             )))
             .primary()
             .xsmall()
             .label(text.allow)
-            .on_click(move |_, window, cx| host::allow_access(request.clone(), window, cx))
+            .on_click(move |_, window, cx| {
+                host::allow_access(server.clone(), request.clone(), window, cx)
+            })
             .into_any_element();
-            notices.push(notice(
-                (text.needs_access)(&name),
-                theme.info,
-                Some(allow),
-                &theme,
-            ));
+            notices.push(notice(line, theme.info, Some(allow), &theme));
         }
         if matches!(body, Body::Overview)
             && let Some(overview) = &self.overview
@@ -1090,6 +1222,17 @@ impl Render for UsagePage {
                             .child(body),
                     ),
             )
+    }
+}
+
+/// Why a server could not answer, in a line.
+pub(crate) fn reason(problem: &Problem, cx: &App) -> String {
+    let text = t(cx);
+    match problem {
+        Problem::Unsupported => text.unsupported.to_owned(),
+        Problem::Incompatible { .. } => text.incompatible.to_owned(),
+        Problem::Offline => text.offline.to_owned(),
+        Problem::Failed(detail) => detail.clone(),
     }
 }
 
@@ -1230,9 +1373,12 @@ fn share_bar(
 }
 
 /// A note over the overview in `tone`, with an action at its end.
+/// A line over the overview in a tinted box as wide as its text, up to the
+/// content's width, where a long line wraps.
 fn notice(line: String, tone: Hsla, action: Option<AnyElement>, theme: &Theme) -> AnyElement {
     h_flex()
-        .w_full()
+        .self_start()
+        .max_w_full()
         .gap_3()
         .px_3()
         .py_2()
@@ -1242,7 +1388,7 @@ fn notice(line: String, tone: Hsla, action: Option<AnyElement>, theme: &Theme) -
         .bg(tone.opacity(0.08))
         .text_xs()
         .text_color(theme.foreground)
-        .child(div().flex_1().min_w_0().child(line))
+        .child(div().min_w_0().child(line))
         .children(action)
         .into_any_element()
 }

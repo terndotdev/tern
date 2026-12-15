@@ -5,13 +5,16 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_protocol::usage::CONTRACT_VERSION;
 use tern_usage::format;
+use tern_usage::merge::Behind;
 use tern_usage::metric::Metric;
 use tern_usage::period::Period;
 use tern_usage::providers;
-use tern_usage::read::Body;
+use tern_usage::read::{Body, Problem};
+use tern_usage::servers::{Listed, Status};
 
-use super::{PANEL_WIDTH, UsagePage, panel_inset};
+use super::{PANEL_WIDTH, UsagePage, panel_inset, reason};
 use crate::text::t;
 use crate::{
     ClosePage, ShowCost, ShowLimits, ShowMonth, ShowPastDay, ShowQuarter, ShowTokens, ShowWeek,
@@ -24,6 +27,8 @@ const PAD_RIGHT: f32 = 8.;
 const SEGMENTED_WIDTH: f32 = 896.;
 /// Upstream's 7xl breakpoint is the width of the largest modal (80rem).
 const RANGE_PANEL_WIDTH: f32 = 1280.;
+/// The server menu's notes, which wrap at this width.
+const NOTE_WIDTH: f32 = 320.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Control {
@@ -261,11 +266,81 @@ impl UsagePage {
         }
     }
 
+    /// The servers the page sums, as upstream's environment filter: every
+    /// server or those picked, each with how its usage stands, then what
+    /// the totals leave out or count once, then the model prices.
     fn server_menu(&self, cx: &Context<Self>) -> impl IntoElement {
-        let label = host::server_label(cx)
-            .unwrap_or_else(|| crate::prices::server_menu_label(cx).to_owned());
+        let text = t(cx);
+        let theme = cx.theme();
+        let listed = self.reads.listed().to_vec();
+        let selection = self.reads.selection().clone();
+        let label = (text.servers_label)(&selection.label(&listed));
+        // The statuses are about the usage read, which the limits do not
+        // show, as upstream's `showUsageStatus`.
+        let show_status = self.metric.has_period();
+        let problems = self.reads.problems();
+        let mismatches = self
+            .reads
+            .coverage()
+            .map(|coverage| coverage.mismatches.clone())
+            .unwrap_or_default();
+        let issue = show_status && (!problems.is_empty() || !mismatches.is_empty());
+        let rows: Vec<(Listed, bool, String, bool)> = listed
+            .iter()
+            .map(|server| {
+                let status = self.reads.status(server);
+                let names: Vec<&str> = match &status {
+                    Status::Updating(providers) => {
+                        providers.iter().map(|p| providers::label(p)).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                (
+                    server.clone(),
+                    selection.includes(&server.key),
+                    (text.server_status)(&status, &names),
+                    status == Status::Unavailable,
+                )
+            })
+            .collect();
+        let mut notes = Vec::new();
+        if show_status {
+            if self.reads.partial() {
+                notes.push(text.partial_totals.to_owned());
+            }
+            for (server, problem) in &problems {
+                if !matches!(problem, Problem::Incompatible { .. }) {
+                    notes.push((text.server_error)(&server.label, &reason(problem, cx)));
+                }
+            }
+            for (server, problem) in &problems {
+                if let Problem::Incompatible { version } = problem {
+                    let behind = if *version > CONTRACT_VERSION {
+                        Behind::Client
+                    } else {
+                        Behind::Server
+                    };
+                    notes.push((text.server_mismatch)(&server.label, behind, *version));
+                }
+            }
+            for mismatch in &mismatches {
+                if let Some(server) = listed.iter().find(|server| server.key == mismatch.id) {
+                    notes.push((text.server_mismatch)(
+                        &server.label,
+                        mismatch.behind,
+                        mismatch.version,
+                    ));
+                }
+            }
+            if let Some(coverage) = self.reads.coverage()
+                && !coverage.duplicates.is_empty()
+            {
+                notes.push((text.counted_once)(&coverage.duplicates.join(", ")));
+            }
+        }
         let page = cx.weak_entity();
         let model_prices = crate::prices::menu_label(cx);
+        let (warning, muted, danger) = (theme.warning, theme.muted_foreground, theme.danger);
         Button::new("usage-server")
             .ghost()
             .small()
@@ -275,14 +350,93 @@ impl UsagePage {
             .max_w_full()
             .flex_shrink(1.)
             .label(label)
-            .dropdown_caret(true)
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                let page = page.clone();
-                menu.item(
-                    PopupMenuItem::new(model_prices).on_click(move |_, window, cx| {
-                        crate::prices::open(page.clone(), None, window, cx);
-                    }),
+            // Upstream shows the warning in the caret's place.
+            .when(issue, |this| {
+                this.child(
+                    Icon::new(IconName::CircleAlert)
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(warning),
                 )
+                .tooltip(text.server_issue)
+            })
+            .when(!issue, |this| this.dropdown_caret(true))
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu: PopupMenu, _, _| {
+                let all = selection.all();
+                let page_all = page.clone();
+                let mut menu = menu
+                    .max_w(px(NOTE_WIDTH + 48.))
+                    .item(PopupMenuItem::new(text.all_servers).checked(all).on_click(
+                        move |_, _, cx| {
+                            let _ = page_all.update(cx, |page, cx| {
+                                page.change_servers(|s, _| s.set_all(!all), cx)
+                            });
+                        },
+                    ))
+                    .separator();
+                for (server, picked, status, failed) in &rows {
+                    let page = page.clone();
+                    let key = server.key.clone();
+                    let name = server.label.clone();
+                    let status = status.clone();
+                    let (failed, picked) = (*failed, *picked);
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            h_flex()
+                                .flex_1()
+                                .min_w(px(240.))
+                                .gap_3()
+                                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                                // A server left out is not read, so it
+                                // has no status to show.
+                                .when(show_status && picked, |this| {
+                                    this.child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(if failed { danger } else { muted })
+                                            .child(status.clone()),
+                                    )
+                                })
+                        })
+                        .checked(picked)
+                        .on_click(move |_, _, cx| {
+                            let _ = page.update(cx, |page, cx| {
+                                page.change_servers(|s, listed| s.toggle(&key, listed), cx)
+                            });
+                        }),
+                    );
+                }
+                if rows.is_empty() {
+                    menu = menu.label(text.no_servers);
+                }
+                if !notes.is_empty() {
+                    menu = menu.separator();
+                    for note in &notes {
+                        let note = note.clone();
+                        menu = menu.item(
+                            PopupMenuItem::element(move |_, _| {
+                                // A fixed width so a long line wraps
+                                // inside the menu.
+                                div()
+                                    .w(px(NOTE_WIDTH))
+                                    .py_1()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .whitespace_normal()
+                                    .child(note.clone())
+                            })
+                            .disabled(true),
+                        );
+                    }
+                }
+                let page = page.clone();
+                menu.separator()
+                    .item(
+                        PopupMenuItem::new(model_prices).on_click(move |_, window, cx| {
+                            crate::prices::open(page.clone(), None, window, cx);
+                        }),
+                    )
             })
     }
 

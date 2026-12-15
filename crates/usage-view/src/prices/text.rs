@@ -5,7 +5,6 @@ use tern_usage::price_table::RowError;
 
 pub(super) struct Text {
     pub menu: &'static str,
-    pub servers: &'static str,
     pub set_price: &'static str,
     pub title: &'static str,
     pub apply_to: &'static str,
@@ -65,7 +64,6 @@ pub(super) fn t(cx: &App) -> &'static Text {
 
 static EN: Text = Text {
     menu: "Model prices",
-    servers: "Servers",
     set_price: "Set price",
     title: "Custom model prices",
     apply_to: "Apply to",
@@ -102,7 +100,6 @@ static EN: Text = Text {
 
 static KO: Text = Text {
     menu: "모델 가격",
-    servers: "서버",
     set_price: "가격 설정",
     title: "사용자 지정 모델 가격",
     apply_to: "적용할 서버",

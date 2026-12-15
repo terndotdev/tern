@@ -63,6 +63,8 @@ pub enum Body {
     Problem,
     /// The answer has no tokens for the providers shown.
     Empty,
+    /// No server is picked, so there is nothing to read.
+    Unselected,
     /// The answer, which stays where it is while a read is out and after
     /// one fails.
     Overview,

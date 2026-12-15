@@ -48,8 +48,13 @@ fn model_dialog_close_returns_to_the_scrolled_row(cx: &mut TestAppContext) {
     page.unwrap().update(cx, |page, cx| {
         let input = page.asked.clone();
         let summary = tern_usage::testing::summary(&input, tern_usage::testing::Fake::Data);
-        let id = page.reads.start();
-        page.land(id, Ok(Answer { input, summary }), cx);
+        page.reads.set_listed(vec![tern_usage::servers::Listed {
+            key: "mac".into(),
+            label: "Mac".into(),
+            link: tern_usage::servers::Link::Connected,
+        }]);
+        let id = page.reads.start("mac");
+        page.land("mac", id, Ok(Answer { input, summary }), cx);
     });
     draw(cx);
     let row = |cx: &mut VisualTestContext| cx.debug_bounds("usage-model-row-0").unwrap();

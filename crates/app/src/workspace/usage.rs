@@ -45,35 +45,41 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Reads the page again, as when the active server or its settings
-    /// change under it.
-    pub(super) fn refresh_usage(&self, cx: &mut App) {
+    /// Reads the server at `key` again on the page, as when it connects
+    /// or its settings change, or takes in a server added or removed.
+    pub(super) fn refresh_usage(&self, key: &ServerKey, cx: &mut App) {
         if let Some(page) = &self.usage {
-            page.update(cx, |page, cx| page.refresh(cx));
+            page.update(cx, |page, cx| page.server_changed(key.origin(), cx));
         }
     }
 
-    /// Asks before letting the server read a provider's usage files, with
-    /// the instance's saved settings, as the thread panel's limits do.
+    /// Asks before letting the server at `server` read a provider's usage
+    /// files, with the instance's saved settings, as the thread panel's
+    /// limits do.
     fn allow_usage_from_page(
         &self,
+        server: String,
         request: UsageAccessRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let key = ServerKey(server);
         let saved = self
             .servers
-            .active()
+            .get(&key)
             .and_then(|server| server.config.as_ref())
             .and_then(|config| config.settings.provider_instances.get(&request.instance_id))
             .cloned();
         let name = tern_usage::providers::label(&request.provider).to_owned();
         limits::allow_access_dialog(
             cx.weak_entity(),
-            request.instance_id,
-            request.driver,
-            name,
-            saved,
+            limits::AccessAsk {
+                server: Some(key),
+                instance: request.instance_id,
+                driver: request.driver,
+                name,
+                saved,
+            },
             window,
             cx,
         );
@@ -260,23 +266,7 @@ pub fn install_usage(cx: &mut App) {
         },
     });
     cx.set_global(Host {
-        backend: |cx| {
-            let workspace = workspace(cx)?;
-            let workspace = workspace.read(cx);
-            if workspace.status() != Some(&ConnectionStatus::Connected) {
-                return None;
-            }
-            workspace.backend().cloned()
-        },
-        server_label: |cx| {
-            let workspace = workspace(cx)?;
-            let workspace = workspace.read(cx);
-            let active = workspace.servers.active_key()?;
-            workspace
-                .server_names()
-                .into_iter()
-                .find_map(|(key, name)| (&key == active).then_some(name))
-        },
+        servers: usage_servers,
         mark: tern_providers_view::usage::provider_icon,
         limits: render_limits,
         limit_accounts: |cx| {
@@ -308,10 +298,10 @@ pub fn install_usage(cx: &mut App) {
                 })
                 .unwrap_or(false)
         },
-        allow_access: |request, window, cx| {
+        allow_access: |server, request, window, cx| {
             if let Some(workspace) = workspace(cx) {
                 workspace.update(cx, |workspace, cx| {
-                    workspace.allow_usage_from_page(request, window, cx)
+                    workspace.allow_usage_from_page(server, request, window, cx)
                 });
             }
         },
@@ -322,6 +312,36 @@ pub fn install_usage(cx: &mut App) {
         },
         fake: false,
     });
+}
+
+/// Every saved server, as the sidebar names and orders them, with how the
+/// app reaches it: the Usage page reads each one picked.
+fn usage_servers(cx: &App) -> Vec<tern_usage_view::host::Server> {
+    use tern_usage::servers::Link;
+    let Some(workspace) = workspace(cx) else {
+        return Vec::new();
+    };
+    let workspace = workspace.read(cx);
+    workspace
+        .server_names()
+        .into_iter()
+        .filter_map(|(key, label)| {
+            let server = workspace.servers.get(&key)?;
+            let link = match server.status {
+                ConnectionStatus::Connected => Link::Connected,
+                ConnectionStatus::Connecting | ConnectionStatus::Disconnected(_) => {
+                    Link::Connecting
+                }
+                ConnectionStatus::Unauthorized => Link::Refused,
+            };
+            Some(tern_usage_view::host::Server {
+                key: key.origin().to_owned(),
+                label,
+                link,
+                backend: (link == Link::Connected).then(|| server.backend.clone()),
+            })
+        })
+        .collect()
 }
 
 /// Price settings belong to the server that advertised them on this session.
