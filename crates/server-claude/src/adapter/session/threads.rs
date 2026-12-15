@@ -144,15 +144,15 @@ impl Session {
     /// Where Claude Code keeps its transcripts (`claudeProjectsDir`): `CLAUDE_CONFIG_DIR`, relative
     /// to the session's folder, or `~/.claude`.
     fn projects_dir(&self) -> String {
-        let configured = self
-            .instance
+        let instance = self.instance();
+        let configured = instance
             .environment
             .get("CLAUDE_CONFIG_DIR")
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or_default();
         let root = if configured.is_empty() {
-            node::join(&[&self.instance.home, ".claude"])
+            node::join(&[&instance.home, ".claude"])
         } else {
             node::resolve(&[&self.cwd(), configured]).unwrap_or_else(|| configured.to_owned())
         };
@@ -170,7 +170,7 @@ impl Session {
         let mut thread = schema::object(json!({
             "id": ids::provider_thread(DRIVER, native_thread_id),
             "driver": DRIVER,
-            "providerInstanceId": self.instance.instance_id,
+            "providerInstanceId": self.instance().instance_id,
             "providerSessionId": self.provider_session_id,
             "appThreadId": app_thread_id,
             "ownerNodeId": null,
@@ -394,7 +394,7 @@ impl Session {
         let Ok(selection) = serde_json::from_value(selection.clone()) else {
             return None;
         };
-        let catalog = self.host.model_catalog(&self.instance.instance_id);
+        let catalog = self.host.model_catalog(&self.instance().instance_id);
         catalog.context_window_tokens(Some(&selection)).or_else(|| {
             let model = crate::model::compile(&selection, &catalog).api_model_id;
             self.shared

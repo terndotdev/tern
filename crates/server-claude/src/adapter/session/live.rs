@@ -120,15 +120,17 @@ impl Session {
         let kind = message["type"].as_str().unwrap_or_default();
         let subtype = message["subtype"].as_str().unwrap_or_default();
         // The panel's limits follow what Claude reports, idle or in a turn (`onUsageLimits`). A
-        // model-scoped bucket takes the name the registry's last usage read gave it.
+        // model-scoped bucket takes the name the registry's last usage read gave it. A turn that
+        // finishes in a home the instance has left reports another account's, which are not its.
         if kind == "rate_limit_event"
             && let Some(mut report) = limits::rate_limit_event_update(
                 &message["rate_limit_info"],
-                &self.host.scoped_limit_names(&self.instance.instance_id),
+                &self.host.scoped_limit_names(&self.instance().instance_id),
             )
+            && self.moved_instance().is_none()
         {
             report["checkedAt"] = serde_json::json!(super::now());
-            self.host.usage_limits(&self.instance.instance_id, report);
+            self.host.usage_limits(&self.instance().instance_id, report);
         }
         if kind == "system" && subtype == "init" {
             if !live.received_init {

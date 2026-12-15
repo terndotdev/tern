@@ -789,6 +789,9 @@ pub enum AccountError {
     Unknown,
     /// A test run would reach the real sign-in.
     NotInTests,
+    /// `claude auth logout` did not sign the folder out, in its words, so
+    /// the folder stays.
+    LogoutFailed(String),
     /// The Keychain or a file refused, as it explains it.
     Failed(String),
 }

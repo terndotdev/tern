@@ -92,7 +92,9 @@ enum Outgoing {
 
 /// One session.
 pub(crate) struct Session {
-    pub instance: Arc<Instance>,
+    /// The instance as the session last took it: at its open, then again
+    /// at each turn's start ([`Session::adopt_instance_home`]).
+    instance: Mutex<Arc<Instance>>,
     pub provider_session_id: String,
     /// The open input (`ProviderAdapterV2OpenSessionInput`).
     pub input: Value,
@@ -175,7 +177,7 @@ impl Session {
         });
         let provider_session = provider_session(&instance, &provider_session_id, &input);
         Arc::new_cyclic(|this| Self {
-            instance,
+            instance: Mutex::new(instance),
             provider_session_id,
             input,
             host,
@@ -193,6 +195,46 @@ impl Session {
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The instance the session runs Claude Code as.
+    pub(crate) fn instance(&self) -> Arc<Instance> {
+        self.instance
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Takes the instance's settings again when Claude Code's home in them
+    /// changed, as switching Claude accounts changes it, so the session's
+    /// next turn runs in the new home: the turn that ran finished where it
+    /// started. Returns whether it changed, which needs a new query there.
+    pub(crate) fn adopt_instance_home(&self) -> bool {
+        let Some(fresh) = self.moved_instance() else {
+            return false;
+        };
+        tracing::info!(
+            instance = %fresh.instance_id,
+            "Claude Code's home changed; the next turn runs in it"
+        );
+        *self.instance.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(fresh);
+        true
+    }
+
+    /// The instance as its settings have it now, when Claude Code's home in them is another than
+    /// the session runs in: what the session still reports is the home's it left.
+    pub(crate) fn moved_instance(&self) -> Option<Instance> {
+        let current = self.instance();
+        let entry = self.host.instance(&current.instance_id)?;
+        let fresh =
+            super::instance::resolve(&current.instance_id, &entry, &self.host.environment())?;
+        let home = |instance: &Instance| {
+            (
+                instance.claude_home.clone(),
+                instance.environment.get("CLAUDE_CONFIG_DIR").cloned(),
+            )
+        };
+        (home(&fresh) != home(&current)).then_some(fresh)
     }
 
     /// The session's folder: the open input's, or the server's own.

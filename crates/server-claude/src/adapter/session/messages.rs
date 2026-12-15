@@ -432,7 +432,7 @@ impl Session {
             if !turn.root_models.iter().any(|known| known == model) {
                 turn.root_models.push(model.to_owned());
             }
-            let catalog = self.host.model_catalog(&self.instance.instance_id);
+            let catalog = self.host.model_catalog(&self.instance().instance_id);
             turn.executed_model = Some(catalog.reported_slug(model));
         }
         if !uuid.is_empty() {
@@ -454,8 +454,8 @@ impl Session {
         }
         if error == Some("authentication_failed") {
             let cwd = turn.input["runtimePolicy"]["cwd"].as_str().unwrap_or(".");
-            let config_dir = self
-                .instance
+            let instance = self.instance();
+            let config_dir = instance
                 .environment
                 .get("CLAUDE_CONFIG_DIR")
                 .and_then(Value::as_str);

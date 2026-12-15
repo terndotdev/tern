@@ -608,7 +608,7 @@ impl Session {
         if request["dialogKind"] != "resume_return" {
             return Ok(json!({ "behavior": "cancelled" }));
         }
-        if self.host.idle_compaction(&self.instance.instance_id) == "off" {
+        if self.host.idle_compaction(&self.instance().instance_id) == "off" {
             return Ok(json!({ "behavior": "completed", "result": "continue" }));
         }
         let question = approval::resume_compaction_question(

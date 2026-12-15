@@ -146,7 +146,7 @@ impl Session {
     /// The skills a person can run in `cwd`, by name (`userInvocableSkills`).
     fn skill_targets(&self, cwd: Option<&str>) -> HashMap<String, SkillTarget> {
         self.host
-            .skills(&self.instance.instance_id, cwd)
+            .skills(&self.instance().instance_id, cwd)
             .into_iter()
             .filter(|skill| skill["enabled"] == true && skill["userInvocable"] != false)
             .filter_map(|skill| {

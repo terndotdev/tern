@@ -129,7 +129,7 @@ impl ProviderAdapter for ClaudeAdapter {
         Box::pin(async move {
             session
                 .host
-                .reload_model_catalog(&session.instance.instance_id)
+                .reload_model_catalog(&session.instance().instance_id)
                 .await;
             // A new session has no turn and no query, so its next turn launches Claude Code
             // (`providerSession`'s getter).
