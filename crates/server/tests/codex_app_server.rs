@@ -2,14 +2,16 @@
 //! app-server (`fixtures/fake-codex.mjs`) that plays a transcript and checks each frame tern
 //! sends against it. No Codex or model runs.
 //!
-//! The tests need Node (`TERN_NODE`, or `node` on `PATH`), and `controls`, `limited_turns` and
-//! `tool_turn` the Claude adapter's packages (`npm ci --omit=optional` in `bridge/`), since own
-//! mode attaches the adapter from source:
+//! The tests need Node (`TERN_NODE`, or `node` on `PATH`), and `approvals`, `controls`,
+//! `limited_turns` and `tool_turn` the Claude adapter's packages (`npm ci --omit=optional` in
+//! `bridge/`), since own mode attaches the adapter from source:
 //!
 //! ```sh
 //! cargo test -p tern-server --test codex_app_server -- --ignored
 //! ```
 
+#[path = "codex_app_server/approvals.rs"]
+mod approvals;
 mod common;
 #[path = "codex_app_server/controls.rs"]
 mod controls;
@@ -549,6 +551,14 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
 #[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
 async fn controls() {
     controls::run().await;
+}
+
+/// Full access answers Codex's commands and MCP tool calls itself and shows a person the rest; the
+/// other modes show them all.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
+async fn approvals() {
+    approvals::run().await;
 }
 
 /// A turn stopped by the usage limit leaves its thread limited, with the reset however Codex
