@@ -4,7 +4,6 @@
 //! description. Reviewing and merging stay on GitHub, which the header
 //! opens.
 
-use gpui_kit::component::button::Button;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -100,20 +99,6 @@ pub(crate) fn render(
         .child(format!("{} → {}", entry.head_branch, entry.base_branch));
     let threads = host::threads(cx);
     let linked = links::pull_request_threads(entry, &threads);
-    let start = {
-        let (project, prompt) = (
-            entry.project_id.clone(),
-            (text.review_prompt)(entry.number, &entry.title, &entry.url),
-        );
-        Button::new("pull-detail-start")
-            .outline()
-            .small()
-            .icon(Icon::empty().path("icons/message-square-plus.svg"))
-            .label(text.start_thread)
-            .on_click(move |_, window, cx| {
-                host::start_thread(project.clone(), prompt.clone(), window, cx)
-            })
-    };
     let threads_section = common::section(
         text.threads,
         v_flex()
@@ -126,8 +111,7 @@ pub(crate) fn render(
                         .child(text.no_threads),
                 )
             })
-            .children(linked.iter().map(|thread| common::thread_link(thread, cx)))
-            .child(div().pt_1().child(start)),
+            .children(linked.iter().map(|thread| common::thread_link(thread, cx))),
         cx,
     );
     let mut body = v_flex()

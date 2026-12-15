@@ -106,7 +106,6 @@ pub struct Text {
     pub opened_by: fn(&str) -> String,
     /// When a milestone is due, its year only when it is not this year's.
     pub due: fn(Due) -> String,
-    pub review_prompt: fn(u64, &str, &str) -> String,
     pub resolve_prompt: fn(&str, &str, &str) -> String,
     pub minutes_ago: fn(i64) -> String,
     pub hours_ago: fn(i64) -> String,
@@ -288,7 +287,6 @@ static EN: Text = Text {
             format!("Due {month}/{day}/{}", due.date.year())
         }
     },
-    review_prompt: |number, title, url| format!("Review pull request #{number}: {title}\n\n{url}"),
     resolve_prompt: |key, title, url| format!("Resolve GitHub issue {key}: {title}\n\n{url}"),
     minutes_ago: |count| format!("{count}m ago"),
     hours_ago: |count| format!("{count}h ago"),
@@ -395,9 +393,6 @@ static KO: Text = Text {
         } else {
             format!("{}년 {month}월 {day}일 마감", due.date.year())
         }
-    },
-    review_prompt: |number, title, url| {
-        format!("풀 리퀘스트 #{number}를 리뷰해 주세요: {title}\n\n{url}")
     },
     resolve_prompt: |key, title, url| {
         format!("GitHub 이슈 {key}을 해결해 주세요: {title}\n\n{url}")
