@@ -263,7 +263,7 @@ fn without_t3_mcp_tool_summary(update: &Map<String, Value>, raw_input: &Value) -
 /// `UNREAD_TOOL_CONTENT`: stands in for a content entry the size limits removed or cut, so its
 /// paths read as unknown.
 fn unread_tool_content() -> Value {
-    json!({ "type": "_t3_unknown", "originalType": "unread", "raw": null })
+    json!({ "type": "_tern_unknown", "originalType": "unread", "raw": null })
 }
 
 /// `namesSamePaths`: whether the kept entries name the paths the sent one did.

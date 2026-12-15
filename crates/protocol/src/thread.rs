@@ -92,7 +92,9 @@ pub struct SubscribeThreadInput {
 pub const THREAD_HISTORY_PATH: &str = "history";
 
 /// The header every orchestration HTTP request names its protocol in.
-pub const ORCHESTRATION_PROTOCOL_HEADER: &str = "x-t3-orchestration-protocol";
+pub const ORCHESTRATION_PROTOCOL_HEADER: &str = "x-tern-orchestration-protocol";
+/// The name that header had before, which servers from before #910 read.
+pub const FORMER_ORCHESTRATION_PROTOCOL_HEADER: &str = "x-t3-orchestration-protocol";
 
 /// Rows of the conversation before a cursor, oldest first.
 #[derive(Debug, Clone, PartialEq, Deserialize)]

@@ -60,7 +60,7 @@ async fn schedules_discover_create_edit_run_and_delete_on_the_native_service() {
     project(&mut socket, base.path(), OTHER, "Other project").await;
     start_caller(&own, &mut socket, "scheduler", "full-access").await;
     let mut caller = agent(&own, &address, "scheduler", fake_provider::INSTANCE).await;
-    let proxy = [("t3-tool-exposure", "deferred-proxy")];
+    let proxy = [("tern-tool-exposure", "deferred-proxy")];
     for name in [SAVE, LIST, DELETE, RUN] {
         let found = caller
             .invoke("tool_search", json!({"query": name}), &proxy)
@@ -232,17 +232,21 @@ async fn schedules_refuse_unauthorized_mutations_and_scope_concurrent_create_key
     assert_eq!(refusal(&denied)["code"], "capability_denied");
     let mut narrowed = client_with_scope(&own, port(&address), "orchestration:operate");
     narrowed.open().await;
-    let denied = narrowed
-        .invoke(
-            DELETE,
-            json!({"scheduledTaskId": limited_id}),
-            &[("t3-mode-limit", "approval-required/plan")],
-        )
-        .await;
-    assert_eq!(
-        refusal(&denied)["code"],
-        "interaction_mode_escalation_denied"
-    );
+    // Outside clients set up before #910 send the second.
+    for header in ["tern-mode-limit", "t3-mode-limit"] {
+        let denied = narrowed
+            .invoke(
+                DELETE,
+                json!({"scheduledTaskId": limited_id}),
+                &[(header, "approval-required/plan")],
+            )
+            .await;
+        assert_eq!(
+            refusal(&denied)["code"],
+            "interaction_mode_escalation_denied",
+            "{header}"
+        );
+    }
     let denied = limited
         .invoke(
             SAVE,

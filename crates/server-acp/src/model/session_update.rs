@@ -595,7 +595,7 @@ pub fn parse_session_update_event(params: &Value) -> ParsedSessionUpdate {
                 });
             }
         }
-        "_t3_unknown" => {
+        "_tern_unknown" => {
             let update_type =
                 bounded_trimmed(str_field(Some(update), "originalSessionUpdate"), 128);
             events.push(AcpParsedSessionEvent::UnknownUpdate {

@@ -27,9 +27,9 @@ impl Example {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = text::locale(cx);
         let content = format!(
-            "Look at {} and ![shot.png](t3-context://v1/image/image_1), \
-             then ![slow.png](t3-context://v1/image/image_2) and \
-             [notes.md](t3-context://v1/file/file_3).",
+            "Look at {} and ![shot.png](tern-context://v1/image/image_1), \
+             then ![slow.png](tern-context://v1/image/image_2) and \
+             [notes.md](tern-context://v1/file/file_3).",
             file_link("src/main.rs"),
         );
         let field = cx.new(|cx| {
@@ -85,7 +85,7 @@ impl Render for Example {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(Textarea::new(&self.field).token(move |token, window, cx| {
-                if token.token().text().contains("](t3-context://v1/") {
+                if tern_protocol::context_links::contains(token.token().text()) {
                     chips::attachment_chip(token, shown.get(token.token().id().as_ref()), cx)
                         .into_any_element()
                 } else {

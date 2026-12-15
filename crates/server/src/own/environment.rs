@@ -1,5 +1,5 @@
 //! What own mode says about itself: the environment descriptor clients read without a
-//! session (`GET /.well-known/t3/environment`, `ServerEnvironment.getDescriptor`) and the auth
+//! session (`GET /.well-known/tern/environment`, `ServerEnvironment.getDescriptor`) and the auth
 //! descriptor in the config snapshot (`EnvironmentAuthPolicy`).
 //!
 //! The environment id is upstream's: `userdata/environment-id`, made once and published with

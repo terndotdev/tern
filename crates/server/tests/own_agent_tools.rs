@@ -235,7 +235,7 @@ async fn recorded_tool_catalog() {
     let recorded = recorded.as_array().unwrap();
     for (header, deferred) in [
         (vec![], false),
-        (vec![("t3-tool-exposure", "deferred-proxy")], true),
+        (vec![("tern-tool-exposure", "deferred-proxy")], true),
     ] {
         let expected = recorded
             .iter()
@@ -319,7 +319,7 @@ async fn thread_search_defaults_to_the_callers_project_and_includes_messages() {
     let result = success(&response);
     assert!(result["currentThreadId"].is_null());
     assert_eq!(result["matches"].as_array().unwrap().len(), 3);
-    let proxy = [("t3-tool-exposure", "deferred-proxy")];
+    let proxy = [("tern-tool-exposure", "deferred-proxy")];
     let found = agent
         .invoke(
             "tool_search",

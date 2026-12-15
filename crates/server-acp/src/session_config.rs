@@ -12,10 +12,20 @@ use serde_json::Value;
 use tern_server_wire::schema::{js_trim, utf16_len};
 
 /// The id of the descriptor made from the agent's session modes.
-pub const ACP_SESSION_MODE_OPTION_ID: &str = "_t3/session-mode";
+pub const ACP_SESSION_MODE_OPTION_ID: &str = "_tern/session-mode";
 
 /// Encodes a valid empty ACP choice as a non-empty T3 id; map it back before applying it.
-pub const ACP_EMPTY_OPTION_VALUE: &str = "_t3/empty";
+pub const ACP_EMPTY_OPTION_VALUE: &str = "_tern/empty";
+
+/// Today's form of an option id or value, which a selection saved before tern named them has as
+/// `_t3/...`.
+pub(crate) fn current_option(text: &str) -> &str {
+    match text {
+        "_t3/session-mode" => ACP_SESSION_MODE_OPTION_ID,
+        "_t3/empty" => ACP_EMPTY_OPTION_VALUE,
+        text => text,
+    }
+}
 
 const MAX_OPTION_DESCRIPTORS: usize = 16;
 const MAX_OPTION_CHOICES: usize = 64;

@@ -59,7 +59,7 @@ async fn title_updates_are_persisted_and_retries_do_not_restore_stale_titles() {
     let mut agent = McpClient::new(port(&address), &token);
     agent.open().await;
 
-    let proxy = [("t3-tool-exposure", "deferred-proxy")];
+    let proxy = [("tern-tool-exposure", "deferred-proxy")];
     let discovered = agent
         .invoke("tool_search", json!({"query": UPDATE}), &proxy)
         .await;
@@ -261,7 +261,7 @@ async fn title_updates_validate_inputs_and_require_live_write_access() {
         .invoke(
             UPDATE,
             rename("default"),
-            &[("t3-mode-limit", "approval-required/plan")],
+            &[("tern-mode-limit", "approval-required/plan")],
         )
         .await;
     assert_eq!(

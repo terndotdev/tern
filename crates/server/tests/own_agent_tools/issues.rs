@@ -526,7 +526,7 @@ async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract()
         "denials send neither credential nor API requests"
     );
 
-    let proxy = [("t3-tool-exposure", "deferred-proxy")];
+    let proxy = [("tern-tool-exposure", "deferred-proxy")];
     for name in [LIST, READ, LINKS] {
         let found = client
             .invoke("tool_search", json!({"query": name}), &proxy)
@@ -563,7 +563,7 @@ async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract()
             json!({
                 "projectId": "same-repo", "state": "closed", "cursors": page["nextCursors"],
             }),
-            &[("t3-mode-limit", "approval-required/plan")],
+            &[("tern-mode-limit", "approval-required/plan")],
         )
         .await;
     assert_eq!(success(&next)["issues"][0]["projectId"], "same-repo");

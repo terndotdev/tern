@@ -381,7 +381,7 @@ pub(crate) fn bound_tool_output(output: &Value) -> Value {
     else {
         return bound_tool_result(output);
     };
-    let Some(app) = object.get(MCP_APP_OUTPUT_KEY).and_then(mcp_app_reference) else {
+    let Some(app) = mcp_app_entry(object).and_then(mcp_app_reference) else {
         return bound_tool_result(output);
     };
     let result = &object["result"];
@@ -501,7 +501,16 @@ pub(crate) fn omit_image_data(value: &Value) -> Value {
 
 // `packages/shared/src/mcpApp.ts`.
 
-pub(crate) const MCP_APP_OUTPUT_KEY: &str = "t3McpApp";
+pub(crate) const MCP_APP_OUTPUT_KEY: &str = "ternMcpApp";
+/// The name it had before, which stored items still use.
+pub(crate) const FORMER_MCP_APP_OUTPUT_KEY: &str = "t3McpApp";
+
+/// The MCP app a tool's output names, under either key.
+pub(crate) fn mcp_app_entry(output: &Map<String, Value>) -> Option<&Value> {
+    output
+        .get(MCP_APP_OUTPUT_KEY)
+        .or_else(|| output.get(FORMER_MCP_APP_OUTPUT_KEY))
+}
 
 /// `readMcpAppReference`.
 pub(crate) fn mcp_app_reference(value: &Value) -> Option<Map<String, Value>> {
@@ -719,7 +728,7 @@ mod tests {
         });
         assert_eq!(
             serde_json::to_string(&bound_tool_output(&output)).unwrap(),
-            r#"{"t3McpApp":{"attachmentId":"a","server":"s","tool":"t","resourceUri":"ui://app","csp":{"connectDomains":["https://*.example.com"]},"permissions":{"camera":{}},"prefersBorder":true},"result":"done"}"#
+            r#"{"ternMcpApp":{"attachmentId":"a","server":"s","tool":"t","resourceUri":"ui://app","csp":{"connectDomains":["https://*.example.com"]},"permissions":{"camera":{}},"prefersBorder":true},"result":"done"}"#
         );
         let not_an_app = json!({"result": "done", "t3McpApp": {"resourceUri": "https://x"}});
         assert_eq!(bound_tool_output(&not_an_app), not_an_app);

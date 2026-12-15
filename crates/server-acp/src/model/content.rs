@@ -34,7 +34,7 @@ fn or_default(value: String, default: &str) -> String {
 }
 
 /// The text a content block shows: its text, or a placeholder naming a link, a binary resource,
-/// an image, audio or content of a type this client does not know (`_t3_unknown`). `None` for a
+/// an image, audio or content of a type this client does not know (`_tern_unknown`). `None` for a
 /// block of no type upstream names.
 pub fn acp_content_block_display_text(content: &Value) -> Option<String> {
     match content.get("type").and_then(Value::as_str)? {
@@ -92,7 +92,7 @@ pub fn acp_content_block_display_text(content: &Value) -> Option<String> {
             let mime_type = or_default(metadata(content, "mimeType", 256), "unknown type");
             Some(format!("[ACP audio ({mime_type})]"))
         }
-        "_t3_unknown" => {
+        "_tern_unknown" => {
             let original = or_default(metadata(content, "originalType", 128), "unknown");
             Some(format!("[Unsupported ACP content: {original}]"))
         }
@@ -172,7 +172,7 @@ mod tests {
             Some("Report: Generated artifact\nfile:///workspace/report.txt")
         );
         let unknown = acp_content_block_display_text(&json!({
-            "type": "_t3_unknown",
+            "type": "_tern_unknown",
             "originalType": "chart",
             "raw": { "type": "chart", "points": [] },
         }));

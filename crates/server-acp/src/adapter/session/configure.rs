@@ -11,7 +11,7 @@ use crate::rpc::AcpError;
 use crate::runtime::config::{ConfigValue, WriteOptions};
 use crate::runtime::{AcpRuntime, StartResult};
 use crate::session_config::{
-    ACP_EMPTY_OPTION_VALUE, ACP_SESSION_MODE_OPTION_ID, flatten_select_choices,
+    ACP_EMPTY_OPTION_VALUE, ACP_SESSION_MODE_OPTION_ID, current_option, flatten_select_choices,
 };
 
 /// `isAcpPlanModeId`: Copilot names modes by URL, such as `...#plan`.
@@ -234,11 +234,13 @@ impl Session {
             .into_iter()
             .flatten()
             .filter_map(|option| {
-                let id = option["id"].as_str()?.to_owned();
+                let id = current_option(option["id"].as_str()?).to_owned();
                 if !within_ceiling(&id, &option["value"]) {
                     return None;
                 }
-                let value = if option["value"] == ACP_EMPTY_OPTION_VALUE {
+                let value = if option["value"].as_str().map(current_option)
+                    == Some(ACP_EMPTY_OPTION_VALUE)
+                {
                     json!("")
                 } else {
                     option["value"].clone()

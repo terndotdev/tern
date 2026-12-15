@@ -9,6 +9,7 @@
 pub mod activity;
 pub mod attachments;
 pub mod command;
+pub mod context_links;
 pub mod device;
 pub mod diff;
 pub mod editor;

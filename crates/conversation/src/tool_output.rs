@@ -65,7 +65,8 @@ pub fn output(value: Option<&Value>) -> Option<String> {
     let value = value?;
     match value {
         Value::Object(fields)
-            if fields.contains_key(MCP_APP_KEY) && fields.contains_key("result") =>
+            if MCP_APP_KEYS.iter().any(|key| fields.contains_key(*key))
+                && fields.contains_key("result") =>
         {
             match &fields["result"] {
                 Value::Object(result) => format_value(&mcp_result_output(result)),
@@ -315,7 +316,8 @@ fn has_lossy_number(json: &str) -> bool {
 }
 
 /// The key a tool's output keeps an MCP app under, beside its result.
-const MCP_APP_KEY: &str = "t3McpApp";
+/// Items stored before tern named it have the second.
+const MCP_APP_KEYS: [&str; 2] = ["ternMcpApp", "t3McpApp"];
 
 /// The MCP app a tool call returned, an interactive page upstream shows in
 /// the conversation. Only an app of the tool that made the call counts.
@@ -332,7 +334,7 @@ pub fn mcp_app(tool_name: Option<&str>, output: Option<&Value>) -> Option<McpApp
     if budget.exceeded {
         return None;
     }
-    let app = data.get(MCP_APP_KEY)?;
+    let app = MCP_APP_KEYS.iter().find_map(|key| data.get(*key))?;
     let name = |key: &str| {
         app.get(key)
             .and_then(Value::as_str)

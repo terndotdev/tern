@@ -19,7 +19,7 @@ use super::http::{Endpoint, McpSession, Payloads, TOOL_EXPOSURE_HEADER, discard}
 pub struct StdioBridge {
     pub endpoint: String,
     pub authorization: String,
-    /// `T3_ACP_MCP_TOOL_EXPOSURE`, already read (`parseMcpToolExposureMode`).
+    /// `TERN_ACP_MCP_TOOL_EXPOSURE`, already read (`parseMcpToolExposureMode`).
     pub tool_exposure: Option<String>,
 }
 

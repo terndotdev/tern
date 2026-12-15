@@ -27,7 +27,7 @@ const DISPATCH: &str = "orchestration.dispatchCommand";
 const MUTATE: &str = "projects.mutate";
 const SUBSCRIBE: &str = "orchestration.subscribeThread";
 const HISTORY: &str = "history";
-const PROTOCOL: (&str, &str) = ("x-t3-orchestration-protocol", "2");
+const PROTOCOL: (&str, &str) = ("x-tern-orchestration-protocol", "2");
 
 /// Tables a server writes for itself, which the recording leaves out.
 const SKIPPED: &[&str] = &[

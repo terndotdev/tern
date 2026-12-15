@@ -1,5 +1,5 @@
 //! A user message's words and the chips its context links stand for, such
-//! as `![shot.png](t3-context://v1/image/image_1)` for an image it carries.
+//! as `![shot.png](tern-context://v1/image/image_1)` for an image it carries.
 //!
 //! Ported from `collectComposerContextReferences` and
 //! `sanitizeComposerContextLabel` in
@@ -14,13 +14,12 @@ use std::ops::Range;
 
 use tern_core::label_text::composed;
 use tern_protocol::command::ContextRecord;
+use tern_protocol::context_links;
 use tern_protocol::ids::ThreadId;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::thread::SentAttachment;
 
-const HREF_PREFIX: &str = "t3-context://v1/";
-const MARKER: &str = "](t3-context://v1/";
 /// The longest label a link may have, in characters.
 const MAX_LINK_LABEL: usize = 512;
 /// The longest href after its prefix, in characters.
@@ -45,12 +44,12 @@ pub struct Reference<'a> {
 /// that is closed stays text.
 pub fn references(text: &str) -> Vec<Reference<'_>> {
     let mut found = Vec::new();
-    if !text.contains(MARKER) {
+    if !context_links::contains(text) {
         return found;
     }
     let fences = fenced_code(text);
     let mut from = 0;
-    while let Some(at) = text[from..].find(MARKER) {
+    while let Some((at, marker_len)) = context_links::find(&text[from..]) {
         let marker = from + at;
         from = marker + 1;
         // The label runs back to its `[`, with no bracket or line break in it.
@@ -64,8 +63,8 @@ pub fn references(text: &str) -> Vec<Reference<'_>> {
         if label.chars().count() > MAX_LINK_LABEL {
             continue;
         }
-        let href_start = marker + 2;
-        let rest = &text[href_start + HREF_PREFIX.len()..];
+        let path_start = marker + marker_len;
+        let rest = &text[path_start..];
         let Some(close) = rest.find(|c: char| c == ')' || c.is_whitespace()) else {
             continue;
         };
@@ -77,7 +76,7 @@ pub fn references(text: &str) -> Vec<Reference<'_>> {
         if length == 0 || length > MAX_HREF {
             continue;
         }
-        let end = href_start + HREF_PREFIX.len() + close + 1;
+        let end = path_start + close + 1;
         let start = if open > 0 && text.as_bytes()[open - 1] == b'!' {
             open - 1
         } else {
@@ -495,8 +494,8 @@ mod tests {
 
     #[test]
     fn a_message_splits_into_its_words_and_the_chips_of_what_it_carries() {
-        let text = "Look at ![shot.png](t3-context://v1/image/image_1) and \
-                    [notes.md](t3-context://v1/file/file_2).";
+        let text = "Look at ![shot.png](tern-context://v1/image/image_1) and \
+                    [notes.md](tern-context://v1/file/file_2).";
         let records = [
             image("image_1", "a1", "shot.png"),
             file("file_2", "a2", "notes.md"),
@@ -525,9 +524,9 @@ mod tests {
 
     #[test]
     fn a_link_without_its_record_or_attachment_shows_as_its_label() {
-        let text = "see ![shot.png](t3-context://v1/image/image_1), \
-                    [notes.md](t3-context://v1/file/file_2) and \
-                    [term 1-4](t3-context://v1/terminal/terminal_3)";
+        let text = "see ![shot.png](tern-context://v1/image/image_1), \
+                    [notes.md](tern-context://v1/file/file_2) and \
+                    [term 1-4](tern-context://v1/terminal/terminal_3)";
         // No record for the image, the file's attachment is missing, and
         // tern draws no terminal chip.
         let records = [file("file_2", "gone", "notes.md")];
@@ -542,7 +541,7 @@ mod tests {
 
     #[test]
     fn a_record_of_another_kind_or_an_attachment_of_another_type_makes_no_chip() {
-        let text = "![a.png](t3-context://v1/image/ctx_1)";
+        let text = "![a.png](tern-context://v1/image/ctx_1)";
         // The link says image, the record says file.
         let records = [file("ctx_1", "a1", "a.png")];
         assert_eq!(
@@ -570,7 +569,7 @@ mod tests {
         }];
         assert_eq!(
             parts(
-                "Continue [Fix build](t3-context://v1/thread/thread_t1) here",
+                "Continue [Fix build](tern-context://v1/thread/thread_t1) here",
                 &records,
                 &[]
             ),
@@ -591,13 +590,13 @@ mod tests {
         let attachments = [sent("a1", true)];
         for text in [
             // In a closed fence.
-            "```\n![a.png](t3-context://v1/image/image_1)\n```",
+            "```\n![a.png](tern-context://v1/image/image_1)\n```",
             // A space in the href, a bad id, or no closing parenthesis.
-            "![a.png](t3-context://v1/image/image 1)",
-            "![a.png](t3-context://v1/image/bad.id)",
-            "![a.png](t3-context://v1/image/image_1",
+            "![a.png](tern-context://v1/image/image 1)",
+            "![a.png](tern-context://v1/image/bad.id)",
+            "![a.png](tern-context://v1/image/image_1",
             // A line break in the label.
-            "![a\npng](t3-context://v1/image/image_1)",
+            "![a\npng](tern-context://v1/image/image_1)",
         ] {
             assert_eq!(
                 parts(text, &records, &attachments),
@@ -606,7 +605,7 @@ mod tests {
             );
         }
         // A fence left open does not hide the chip.
-        let text = "```\n![a.png](t3-context://v1/image/image_1)";
+        let text = "```\n![a.png](tern-context://v1/image/image_1)";
         assert!(has_inline_elements(&parts(text, &records, &attachments)));
     }
 
@@ -625,16 +624,16 @@ mod tests {
 
     #[test]
     fn a_label_is_cleaned_and_a_long_name_cut_in_its_middle() {
-        let text = "[ my\\  notes ](t3-context://v1/terminal/t_1)";
+        let text = "[ my\\  notes ](tern-context://v1/terminal/t_1)";
         assert_eq!(parts(text, &[], &[]), [Part::Text("my notes".into())]);
         assert_eq!(
-            parts("[](t3-context://v1/terminal/t_1)", &[], &[]),
+            parts("[](tern-context://v1/terminal/t_1)", &[], &[]),
             [Part::Text("terminal".into())]
         );
         let name = "a-very-long-screenshot-name-from-the-simulator.png";
         let records = [image("image_1", "a1", name)];
         let Part::Chip(Chip::Image { name, .. }) = &parts(
-            "![x](t3-context://v1/image/image_1)",
+            "![x](tern-context://v1/image/image_1)",
             &records,
             &[sent("a1", true)],
         )[0] else {
@@ -651,7 +650,7 @@ mod tests {
     fn file_chip(name: &str) -> (String, String) {
         let records = [file("file_1", "a1", name)];
         match parts(
-            "[x](t3-context://v1/file/file_1)",
+            "[x](tern-context://v1/file/file_1)",
             &records,
             &[sent("a1", false)],
         )
@@ -678,7 +677,7 @@ mod tests {
             ("한글 첨부.pdf".into(), "한글 첨부.pdf".into())
         );
         // The label of a link that makes no chip, too.
-        let text = format!("see [{decomposed}](t3-context://v1/file/gone)");
+        let text = format!("see [{decomposed}](tern-context://v1/file/gone)");
         assert_eq!(
             parts(&text, &[], &[]),
             [Part::Text("see 한글 첨부.pdf".into())]

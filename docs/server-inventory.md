@@ -63,7 +63,7 @@ Besides `/ws`, tern reaches the server over HTTP and through the `t3` CLI.
 | Route or command | Callers | State it reads and writes | Class | PR |
 | :-- | :-- | :-- | :-- | :-- |
 | `GET /ws` (upgrade) | tern (core), web | Auth sessions; the socket's scopes; refuses an old `orchestrationProtocol` with 426 | Cutover | 2 (verify), 14a and 14b (own mode sessions and scopes, done) |
-| `GET /.well-known/t3/environment` | tern (servers), web, `t3` CLI | The environment's id and label in the base folder | Cutover | 14a (own mode, done) |
+| `GET /.well-known/tern/environment` | tern (servers), web, `t3` CLI | The environment's id and label in the base folder | Cutover | 14a (own mode, done) |
 | `POST /oauth/token` | tern (servers) | Consumes a pairing link and writes an auth session | Cutover | 14a (own mode, done) |
 | `GET /api/orchestration/threads/:threadId/history` | tern (backend), web | Reads thread projections for an older page | Cutover | 7b (own mode, done) |
 | `POST /api/attachments/upload/*` | tern (backend), web | Writes the attachment file named by `attachments.createUploadUrl` | Cutover | 9a-2 (own mode, done) |

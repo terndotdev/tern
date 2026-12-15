@@ -12,7 +12,16 @@ use crate::js::{js_trim, utf16_len, utf16_prefix};
 /// `HTML_RENDER_TOOL_NAME`: T3's tool that shows an HTML page in the thread.
 pub const HTML_RENDER_TOOL_NAME: &str = "html_render";
 /// `MCP_APP_OUTPUT_KEY`: where a tool's output names the MCP app it rendered.
-pub const MCP_APP_OUTPUT_KEY: &str = "t3McpApp";
+pub const MCP_APP_OUTPUT_KEY: &str = "ternMcpApp";
+/// The name it had before, which stored items still use.
+const FORMER_MCP_APP_OUTPUT_KEY: &str = "t3McpApp";
+
+/// The MCP app a tool's output names, under either key.
+pub fn mcp_app_entry(output: &Map<String, Value>) -> Option<&Value> {
+    output
+        .get(MCP_APP_OUTPUT_KEY)
+        .or_else(|| output.get(FORMER_MCP_APP_OUTPUT_KEY))
+}
 /// `MCP_APP_RESOURCE_SCHEME`.
 pub const MCP_APP_RESOURCE_SCHEME: &str = "ui://";
 

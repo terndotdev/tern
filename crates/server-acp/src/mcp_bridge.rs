@@ -6,7 +6,7 @@
 //! - `acp-mcp-call <tool> <arguments-json | ->`: one tool call from the agent's terminal, for
 //!   agents that do not offer the session's MCP tools to their model ([`call`]).
 //!
-//! Both read the endpoint from `T3_ACP_MCP_ENDPOINT` and `T3_ACP_MCP_AUTHORIZATION`, which the
+//! Both read the endpoint from `TERN_ACP_MCP_ENDPOINT` and `TERN_ACP_MCP_AUTHORIZATION`, which the
 //! adapter sets (`adapter::mcp`).
 
 mod call;
@@ -63,9 +63,9 @@ pub struct Environment {
 impl Environment {
     pub fn from_env() -> Self {
         Self {
-            endpoint: std::env::var("T3_ACP_MCP_ENDPOINT").ok(),
-            authorization: std::env::var("T3_ACP_MCP_AUTHORIZATION").ok(),
-            tool_exposure: std::env::var("T3_ACP_MCP_TOOL_EXPOSURE").ok(),
+            endpoint: std::env::var("TERN_ACP_MCP_ENDPOINT").ok(),
+            authorization: std::env::var("TERN_ACP_MCP_AUTHORIZATION").ok(),
+            tool_exposure: std::env::var("TERN_ACP_MCP_TOOL_EXPOSURE").ok(),
         }
     }
 }
@@ -84,8 +84,10 @@ pub async fn run(
     else {
         let _ = stderr
             .write_all(
-                format!("{command} requires T3_ACP_MCP_ENDPOINT and T3_ACP_MCP_AUTHORIZATION.\n")
-                    .as_bytes(),
+                format!(
+                    "{command} requires TERN_ACP_MCP_ENDPOINT and TERN_ACP_MCP_AUTHORIZATION.\n"
+                )
+                .as_bytes(),
             )
             .await;
         return 2;

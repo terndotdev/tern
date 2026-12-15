@@ -174,7 +174,7 @@ pub fn session_model_state_from_initialize(initialize_result: &Value) -> Option<
 
 /// The load response tern answers a replayed load with
 /// (`syntheticLoadSessionResponseFromInitialize`): the well-formed mode state of the initialize
-/// response's `_meta.modeState`, and `_meta.t3SessionLoadReady` set to `replay_idle`.
+/// response's `_meta.modeState`, and `_meta.ternSessionLoadReady` set to `replay_idle`.
 pub fn synthetic_load_session_response_from_initialize(initialize_result: &Value) -> Value {
     let modes = as_record(initialize_result.get("_meta"))
         .and_then(|meta| meta.get("modeState"))
@@ -185,7 +185,7 @@ pub fn synthetic_load_session_response_from_initialize(initialize_result: &Value
     }
     let mut meta = Map::new();
     meta.insert(
-        "t3SessionLoadReady".to_owned(),
+        "ternSessionLoadReady".to_owned(),
         Value::String("replay_idle".to_owned()),
     );
     response.insert("_meta".to_owned(), Value::Object(meta));
@@ -243,7 +243,7 @@ mod tests {
         }));
         assert_eq!(
             malformed,
-            json!({ "_meta": { "t3SessionLoadReady": "replay_idle" } })
+            json!({ "_meta": { "ternSessionLoadReady": "replay_idle" } })
         );
         let response = synthetic_load_session_response_from_initialize(&json!({
             "protocolVersion": 1,
@@ -325,7 +325,7 @@ mod tests {
         let response = wait_for_session_load_replay_idle(&gate).await;
         assert_eq!(
             response,
-            json!({ "_meta": { "t3SessionLoadReady": "replay_idle" } })
+            json!({ "_meta": { "ternSessionLoadReady": "replay_idle" } })
         );
         assert!(started.elapsed() >= Duration::from_millis(200));
         assert!(started.elapsed() < Duration::from_millis(250));
