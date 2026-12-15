@@ -11,8 +11,11 @@
 //!   began before the change never publishes what it found.
 //! - Claude has no sign-in in tern (`setup.canAuthenticate` is false): `claude auth login`
 //!   signs in, and `/login` and `/logout` go to Claude Code like any command.
+//! - **Other accounts** ([`accounts`], tern's own). The limits of an account not in use are read
+//!   with Claude Code in that account's folder, when the person asks.
 
 mod account;
+pub mod accounts;
 pub(crate) mod models;
 mod probe;
 pub mod sdk;
@@ -30,6 +33,7 @@ use std::time::{Duration, Instant};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_server_claude::adapter::instance::{self as claude_instance, Instance as Settings};
+use tern_server_claude::homes::Homes;
 use tern_server_claude::model::ModelCatalog;
 use tern_server_claude::pipe::ClaudeSdk;
 use tern_server_claude::usage::limits::ScopedLimitNames;
@@ -60,14 +64,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Claude's driver. Its probes go through `sdk`, the pipe the adapter's sessions also use.
+/// Claude's driver. Its probes go through `sdk`, the pipe the adapter's sessions also use, and
+/// keep out of each other's way in `homes`, where those sessions say what they run.
 pub struct ClaudeDriver {
     sdk: Arc<dyn ClaudeSdk>,
+    homes: Arc<Homes>,
 }
 
 impl ClaudeDriver {
-    pub fn new(sdk: Arc<dyn ClaudeSdk>) -> Self {
-        Self { sdk }
+    pub fn new(sdk: Arc<dyn ClaudeSdk>, homes: Arc<Homes>) -> Self {
+        Self { sdk, homes }
     }
 }
 
@@ -86,7 +92,7 @@ impl Driver for ClaudeDriver {
     }
 
     fn create(&self, input: CreateInput) -> BoxFuture<'static, Result<Arc<dyn Instance>, String>> {
-        let built = ClaudeInstance::build(input, self.sdk.clone());
+        let built = ClaudeInstance::build(input, self.sdk.clone(), self.homes.clone());
         Box::pin(async move { built.map(|instance| instance as Arc<dyn Instance>) })
     }
 }
@@ -107,10 +113,13 @@ struct Shared {
     display_name: Option<String>,
     accent_color: Option<String>,
     enabled: bool,
+    /// The `providerInstances` entry `settings` was read from.
+    entry: Value,
     settings: Settings,
     custom_models: Vec<CustomModel>,
     host: Arc<Host>,
     sdk: Arc<dyn ClaudeSdk>,
+    homes: Arc<Homes>,
     usage_access: UsageAccess,
     continuation_key: String,
     account_path: PathBuf,
@@ -137,7 +146,11 @@ pub struct ClaudeInstance {
 }
 
 impl ClaudeInstance {
-    fn build(input: CreateInput, sdk: Arc<dyn ClaudeSdk>) -> Result<Arc<Self>, String> {
+    fn build(
+        input: CreateInput,
+        sdk: Arc<dyn ClaudeSdk>,
+        homes: Arc<Homes>,
+    ) -> Result<Arc<Self>, String> {
         let mut config = input.config;
         if let Some(config) = config.as_object_mut() {
             config.insert("enabled".into(), json!(input.enabled));
@@ -165,9 +178,11 @@ impl ClaudeInstance {
             accent_color: input.accent_color,
             enabled: input.enabled,
             custom_models: models::custom_models(&settings.settings.custom_models),
+            entry,
             settings,
             host: input.host.clone(),
             sdk,
+            homes,
             usage_access: input.usage_access,
             continuation_key: format!("claude:home:{home}"),
             sign_in: SignInWatch::new(account_path.clone()),
@@ -203,6 +218,39 @@ impl ClaudeInstance {
     /// The instance's settings and the environment Claude Code runs with.
     pub fn settings(&self) -> &Settings {
         &self.shared.settings
+    }
+
+    /// Reads the limits of the account signed in to the Claude home `home_path`, or to the
+    /// instance's own home without one, as a setting of it would run Claude there. `Err` says
+    /// why it was not asked: the folder is not one of the accounts', or Claude is off.
+    pub async fn check_account(
+        &self,
+        home_path: Option<&str>,
+    ) -> Result<accounts::Reading, String> {
+        let shared = &self.shared;
+        if !shared.enabled {
+            return Err("Claude is disabled in tern settings.".into());
+        }
+        let home_path = home_path.map(str::trim).unwrap_or_default();
+        let homes = accounts::AccountHomes {
+            base_dir: &shared.host.base_dir,
+            instance: &shared.settings,
+        };
+        if !home_path.is_empty() && !homes.allow(home_path) {
+            return Err("The folder is not one tern keeps a Claude account in.".into());
+        }
+        let mut entry = shared.entry.clone();
+        entry["config"]["homePath"] = json!(home_path);
+        let host_environment = (shared.host.environment)();
+        let settings = claude_instance::resolve(&shared.instance_id, &entry, &host_environment)
+            .ok_or("the instance does not read as Claude's")?;
+        Ok(accounts::read(
+            shared.sdk.clone(),
+            shared.homes.clone(),
+            accounts::on_its_own_sign_in(settings),
+            shared.state_dir(),
+        )
+        .await)
     }
 
     /// `onUsageLimits`: limits a session reported (`ProviderUsageLimitsReport`), merged into the
@@ -515,6 +563,20 @@ impl Shared {
         answer
     }
 
+    /// Probes the CLI and its usage limits, with `settings` its settings too. While a check of
+    /// the same folder as another account's runs, as just after a switch to it, it waits.
+    async fn probe(
+        &self,
+        options: serde_json::Map<String, Value>,
+        settings: bool,
+    ) -> Result<Capabilities, ProbeFailure> {
+        let timeout = probe::timeout(&self.settings, probe::TIMEOUT);
+        let held = self.homes.check(&self.settings.claude_home);
+        // One that hangs must not keep the instance from its status for good.
+        let _held = tokio::time::timeout(timeout, held).await.ok();
+        probe::run(self.sdk.as_ref(), options, true, settings, timeout).await
+    }
+
     /// Probes the machine, or stands in the last good answer once, without its limits, while
     /// the sign-in and organization are the same. `true` marks a fresh answer.
     async fn probe_machine(
@@ -523,8 +585,7 @@ impl Shared {
         generation: u64,
     ) -> Result<(Capabilities, bool), ProbeFailure> {
         let options = probe::options(&self.settings, &self.state_dir());
-        let timeout = probe::timeout(&self.settings, probe::TIMEOUT);
-        match probe::run(self.sdk.as_ref(), options, true, true, timeout).await {
+        match self.probe(options, true).await {
             Ok(mut capabilities) => {
                 if usage_access {
                     capabilities.workspace_id = account::organization_id(&self.account_path);
@@ -559,8 +620,7 @@ impl Shared {
         let current = self.snapshot().map(|snapshot| snapshot.get());
         let checked_at = now();
         let options = probe::options(&self.settings, &self.state_dir());
-        let timeout = probe::timeout(&self.settings, probe::TIMEOUT);
-        let probed = probe::run(self.sdk.as_ref(), options, true, false, timeout).await;
+        let probed = self.probe(options, false).await;
         self.look_at_sign_in(true);
         // Limits read for the account before a change are not shown; the check it queued
         // reads the new one's.

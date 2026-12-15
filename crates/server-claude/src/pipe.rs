@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 /// The protocol the adapter and its Node program speak (`CLAUDE_PROTOCOL_VERSION` in
 /// `bridge/src/claude/protocol.ts`). Bump both with any change to a method, its params or its
 /// answer.
-pub const PROTOCOL_VERSION: u64 = 2;
+pub const PROTOCOL_VERSION: u64 = 3;
 
 /// The error a call that needs the SDK answers with while it is not installed
 /// (`ErrorCode.sdkMissing` in `bridge/src/protocol.ts`).
@@ -323,6 +323,10 @@ pub struct Probe {
     pub usage: bool,
     /// Also read the CLI's settings.
     pub settings: bool,
+    /// The CLI must not be stopped on the way, as it may be renewing its sign-in, whose new
+    /// refresh token is single-use: dropping the answer leaves it running, and the answer comes
+    /// once it exited on its own, as a finished query's CLI does.
+    pub finish: bool,
 }
 
 /// The Claude agent SDK, as the adapter reaches it.
@@ -331,7 +335,7 @@ pub trait ClaudeSdk: Send + Sync + 'static {
     fn start(&self, start: QueryStart, callbacks: Arc<dyn QueryCallbacks>) -> SdkAnswer<Query>;
 
     /// Probes the CLI: `{init, usage?, settings?}`, each optional read `{ok}` or `{error}`.
-    /// Dropping the answer stops the probe.
+    /// Dropping the answer stops the probe, unless it must finish ([`Probe::finish`]).
     fn probe(&self, probe: Probe) -> SdkAnswer;
 
     /// `resolveSettings` for `cwd` from `sources`.

@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use tern_protocol::ids::RunId;
 use tern_protocol::server::{AuthStatus, ServerProvider};
-use tern_protocol::usage_limits::UsageLimits;
+use tern_protocol::usage_limits::{CheckClaudeAccountInput, CheckedClaudeAccount, UsageLimits};
 
 use tern_providers::claude_accounts::{
     self as logic, Account, Accounts, AutoSwitch, Home, Identity, LimitedRuns, ShownName,
@@ -19,10 +19,11 @@ use tern_providers::claude_sign_in;
 use tern_providers::claude_switch::{
     self as switching, Ahead, Mode, Next, Pending, Reason, ReturnToHigher, Situation,
 };
-use tern_providers::claude_usage::Checks;
+use tern_providers::claude_usage::{CheckFailure, Checks};
 use tern_providers::claude_warning as warning;
 use tern_providers::provider_settings::{self, Service};
 use tern_providers::usage_comparison::{self, Source};
+use tern_providers::usage_limits;
 
 use super::*;
 use crate::claude_accounts::{self as store, AccountError};
@@ -112,8 +113,7 @@ pub(super) struct ClaudeAccounts {
     _resume: Option<Task<()>>,
     /// Adding an account from the app, while it lasts.
     adding: Option<Adding>,
-    /// Checking the limits of the accounts not in use, which waits for
-    /// Claude Code to read them itself (#765).
+    /// Checking the limits of the accounts not in use.
     checks: Checks,
 }
 
@@ -337,6 +337,74 @@ fn uses_shared_claude_sign_in(
             provider.auth.as_ref().and_then(|auth| auth.kind.as_deref()),
             Some("apiKey" | "bedrock" | "customEndpoint")
         )
+}
+
+/// The Claude instance whose settings the accounts are checked with: one that
+/// runs in the accounts' homes, the original first.
+fn checking_instance(config: &ServerConfig, homes: &Homes) -> Option<String> {
+    let checks = |provider: &&ServerProvider| {
+        let saved = config
+            .settings
+            .provider_instances
+            .get(&provider.instance_id);
+        provider.driver.as_deref() == Some(CLAUDE) && provider.enabled && homes.follows(saved)
+    };
+    provider_settings::provider(&config.providers, Service::Claude.default_instance())
+        .filter(checks)
+        .or_else(|| config.providers.iter().find(checks))
+        .map(|provider| provider.instance_id.clone())
+}
+
+/// What the server's `answer` about `account` says, or why its limits were
+/// not read. Limits of another account are not this one's.
+fn checked_limits(
+    account: &Account,
+    answer: CheckedClaudeAccount,
+) -> Result<UsageLimits, CheckFailure> {
+    if let Some(failure) = answer.failure {
+        return Err(failure.into());
+    }
+    let other = |email: &String| {
+        (account.email.as_ref()).is_some_and(|kept| !kept.eq_ignore_ascii_case(email))
+    };
+    if answer.email.as_ref().is_some_and(other) {
+        return Err(CheckFailure::SignedOut);
+    }
+    answer.limits.ok_or(CheckFailure::Unavailable)
+}
+
+/// Reads `account`'s limits with Claude Code in its folder, through
+/// `instance` on `backend`'s server. The folder names the account before and
+/// after, so a sign-in changed meanwhile never passes for this one's.
+async fn check_claude_account(
+    backend: Backend,
+    homes: Homes,
+    instance: String,
+    account: Account,
+) -> Result<UsageLimits, CheckFailure> {
+    let home_path = match homes.home_path(&account.home) {
+        Ok(home_path) => home_path,
+        Err(AccountError::NeedsSignIn) => return Err(CheckFailure::SignedOut),
+        Err(_) => return Err(CheckFailure::Unavailable),
+    };
+    let config = homes.config_for(home_path.as_deref());
+    let named = || match profiles::identity_in(&config) {
+        Ok(Some(identity)) if identity.id == account.id => Ok(()),
+        Ok(_) => Err(CheckFailure::SignedOut),
+        Err(_) => Err(CheckFailure::Unavailable),
+    };
+    named()?;
+    let input = CheckClaudeAccountInput {
+        instance_id: instance,
+        home_path,
+    };
+    let answer = backend.check_claude_account(input).await;
+    let Ok(Ok(answer)) = answer else {
+        return Err(CheckFailure::Unavailable);
+    };
+    let limits = checked_limits(&account, answer)?;
+    named()?;
+    Ok(limits)
 }
 
 #[cfg(test)]
@@ -1478,6 +1546,111 @@ impl Workspace {
         }
     }
 
+    /// Checks the limits of every account not in use, as the user asks with
+    /// Claude Code's refresh: once each, with Claude Code in the account's
+    /// folder on the active server. The one in use comes with the server's
+    /// own check.
+    fn check_claude_accounts(&mut self, cx: &mut Context<Self>) {
+        // Until the sign-in watch looks, the account in use is not known.
+        if !self.claude.watched {
+            return;
+        }
+        let (Some(key), Some(server)) = (self.servers.active_key(), self.servers.active()) else {
+            return;
+        };
+        let Some(config) = server.config.as_ref() else {
+            return;
+        };
+        if !local_server::is_loopback(key.origin()) || server.status != ConnectionStatus::Connected
+        {
+            return;
+        }
+        let homes = Homes::here(self.claude.list.as_ref());
+        let Some(instance) = checking_instance(config, &homes) else {
+            return;
+        };
+        let backend = server.backend.clone();
+        let claude = &mut self.claude;
+        let Some(list) = claude.list.as_ref() else {
+            return;
+        };
+        let Some(targets) = claude.checks.start(list, claude.signed_in.as_deref()) else {
+            return;
+        };
+        let accounts: Vec<Account> = targets
+            .iter()
+            .filter_map(|id| list.get(id).cloned())
+            .collect();
+        if accounts.is_empty() {
+            return;
+        }
+        self.show_accounts(cx);
+        for account in accounts {
+            let (backend, homes, instance) = (backend.clone(), homes.clone(), instance.clone());
+            cx.spawn(async move |this, cx| {
+                let id = account.id.clone();
+                let result = cx
+                    .background_spawn(check_claude_account(backend, homes, instance, account))
+                    .await;
+                let _ = this.update(cx, |this, cx| this.claude_account_checked(&id, result, cx));
+            })
+            .detach();
+        }
+    }
+
+    /// Takes in one account's check: records its limits, or notes why it
+    /// failed, which leaves its last reading showing as old.
+    fn claude_account_checked(
+        &mut self,
+        id: &str,
+        result: Result<UsageLimits, CheckFailure>,
+        cx: &mut Context<Self>,
+    ) {
+        let claude = &mut self.claude;
+        let Some(list) = claude.list.as_mut() else {
+            claude.checks.finished(id, None, result.err());
+            return;
+        };
+        match result {
+            Ok(limits) => {
+                // `record` leaves out a reading older than the one kept.
+                let mut changed = list.record(id, &limits);
+                changed |= list.record_comparison(id, &limits);
+                // One with windows for some models only says nothing new of
+                // what the row shows.
+                let measured = limits
+                    .windows
+                    .iter()
+                    .any(|window| usage_limits::scope(window).is_none());
+                let failure = (!measured).then_some(CheckFailure::Unavailable);
+                claude.checks.finished(id, list.get(id), failure);
+                if changed && let Some(reading) = list.get(id).cloned() {
+                    cx.background_spawn(async move {
+                        let _ = store::save_usage(&reading);
+                    })
+                    .detach();
+                }
+            }
+            // It became the one in use, which the server reads.
+            Err(_) if claude.signed_in.as_deref() == Some(id) => {
+                claude.checks.finished(id, list.get(id), None);
+            }
+            Err(failure) => {
+                let name = list.get(id).map_or(id, Account::name).to_owned();
+                claude.checks.finished(id, list.get(id), Some(failure));
+                switch_log::write(&format!(
+                    "checking the limits of {name} failed: {failure:?}"
+                ));
+            }
+        }
+        self.show_accounts(cx);
+        // Another account's room may settle a switch owed. Every account's is
+        // compared, so the last check decides it.
+        if !self.claude.checks.running() {
+            self.run_auto_switch(cx);
+        }
+    }
+
     /// Takes in the limits a server sent: notes them as the signed-in
     /// account's, and switches when Claude is at its limit and the setting
     /// says to.
@@ -1975,6 +2148,13 @@ impl Workspace {
 fn workspace(cx: &App) -> Option<Entity<Workspace>> {
     cx.try_global::<Links>()
         .and_then(|Links(workspace)| workspace.upgrade())
+}
+
+/// Checks the limits of every Claude account not in use.
+pub fn check_claude_accounts(cx: &mut App) {
+    if let Some(workspace) = workspace(cx) {
+        workspace.update(cx, |this, cx| this.check_claude_accounts(cx));
+    }
 }
 
 /// Switches Claude to account `id`.

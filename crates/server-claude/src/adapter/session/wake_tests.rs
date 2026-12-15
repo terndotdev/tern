@@ -252,11 +252,17 @@ async fn a_background_subagent_that_finishes_while_idle_ends_and_wakes_the_threa
     }));
     query.emit(success("Started a reviewer."));
     until_terminal(&mut harness.events).await;
+    // The reviewer still works, so the account's folder is still in use.
+    let home = harness.home.path().join(".claude").display().to_string();
+    assert!(harness.works_in(&home));
     query.emit(json!({
         "type": "system", "subtype": "task_notification", "task_id": "task-1", "tool_use_id": "agent-1",
         "status": "failed", "summary": "Could not read src/",
     }));
-    let (seen, request, _guard) = until_offer(&mut harness.events).await;
+    let (seen, request, guard) = until_offer(&mut harness.events).await;
+    assert!(harness.works_in(&home));
+    guard.0.clear_if_current();
+    assert!(!harness.works_in(&home));
     let ended = of_type(&seen, "subagent.updated");
     assert_eq!(ended.last().unwrap()["subagent"]["status"], "failed");
     assert_eq!(request["notification"]["outcome"], "failed");

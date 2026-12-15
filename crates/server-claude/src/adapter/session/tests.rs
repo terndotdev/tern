@@ -10,6 +10,7 @@ use super::Session;
 use crate::adapter::host::ClaudeHost;
 use crate::adapter::instance;
 use crate::adapter::shared::Shared;
+use crate::homes::Homes;
 use crate::model::ModelCatalog;
 use crate::pipe::ClaudeSdk;
 use crate::pipe::fake::FakeSdk;
@@ -20,6 +21,7 @@ struct Host {
     sdk: FakeSdk,
     reports: Reports,
     entry: Entry,
+    homes: Arc<Homes>,
 }
 
 /// The instance's settings as the server holds them now, which a test may
@@ -40,6 +42,10 @@ impl ClaudeHost for Host {
 
     fn sdk(&self) -> Arc<dyn ClaudeSdk> {
         Arc::new(self.sdk.clone())
+    }
+
+    fn homes(&self) -> Arc<Homes> {
+        self.homes.clone()
     }
 
     fn mcp(&self) -> Arc<dyn McpSessions> {
@@ -88,6 +94,16 @@ pub(super) struct Harness {
     pub entry: Entry,
 }
 
+impl Harness {
+    /// Whether the account in Claude home `home` cannot be probed, as Claude works there.
+    pub fn works_in(&self, home: &str) -> bool {
+        use futures_util::FutureExt as _;
+        let homes = self.session.host.homes();
+        let probe = homes.account(home).now_or_never();
+        probe.expect("nothing else probes").is_err()
+    }
+}
+
 pub(super) fn harness() -> Harness {
     let home = tempfile::tempdir().unwrap();
     let sdk = FakeSdk::default();
@@ -130,6 +146,7 @@ fn open(
         sdk,
         reports,
         entry: entry.clone(),
+        homes: Arc::default(),
     };
     let instance =
         instance::resolve("claudeAgent", &entry.lock().unwrap(), &host.environment()).unwrap();

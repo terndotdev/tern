@@ -264,6 +264,7 @@ async fn the_adapter_runs_the_sdk_the_server_installed() {
             options: options(&node, &scratch),
             usage: false,
             settings: false,
+            finish: false,
         })
         .await
         .unwrap();

@@ -166,6 +166,7 @@ pub fn install_providers(cx: &mut App) {
         remove_provider_instance,
         provider_setup,
         refresh_provider,
+        check_claude_accounts: super::accounts::check_claude_accounts,
         switch_claude_account: super::accounts::switch_claude_account,
         add_claude_account: super::accounts::add_claude_account,
         cancel_adding_claude: super::accounts::cancel_adding_claude,

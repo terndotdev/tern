@@ -185,13 +185,14 @@ fn models_follow_the_cli_version_its_reports_and_its_effort_caps() {
 }
 
 /// A host on a scratch folder whose agents start with a scratch `HOME`.
-struct Scratch {
-    dir: tempfile::TempDir,
-    host: Arc<Host>,
-    sdk: FakeSdk,
+pub(super) struct Scratch {
+    pub dir: tempfile::TempDir,
+    pub host: Arc<Host>,
+    pub sdk: FakeSdk,
+    pub homes: Arc<Homes>,
 }
 
-fn scratch() -> Scratch {
+pub(super) fn scratch() -> Scratch {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -210,6 +211,7 @@ fn scratch() -> Scratch {
         dir,
         host,
         sdk: FakeSdk::new(),
+        homes: Arc::default(),
     }
 }
 
@@ -230,7 +232,7 @@ impl Scratch {
         self.cli("echo '2.1.281 (Claude Code)'")
     }
 
-    async fn instance(&self, config: Value) -> Arc<dyn Instance> {
+    pub async fn instance(&self, config: Value) -> Arc<dyn Instance> {
         let input = CreateInput {
             instance_id: "claudeAgent".into(),
             display_name: None,
@@ -241,12 +243,12 @@ impl Scratch {
             config,
             host: self.host.clone(),
         };
-        let driver = ClaudeDriver::new(Arc::new(self.sdk.clone()));
+        let driver = ClaudeDriver::new(Arc::new(self.sdk.clone()), self.homes.clone());
         driver.create(input).await.unwrap()
     }
 }
 
-fn answer(account: Value, used: f64) -> Value {
+pub(super) fn answer(account: Value, used: f64) -> Value {
     json!({
         "init": { "commands": [], "models": [{ "value": "default", "displayName": "Default" }], "account": account },
         "usage": { "ok": { "rate_limits_available": true, "rate_limits": {

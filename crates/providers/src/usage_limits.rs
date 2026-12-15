@@ -121,7 +121,7 @@ pub fn ordered(windows: &[UsageWindow]) -> Vec<&UsageWindow> {
     ordered
 }
 
-fn kind_rank(kind: WindowKind) -> u8 {
+pub(crate) fn kind_rank(kind: WindowKind) -> u8 {
     match kind {
         WindowKind::Session => 0,
         WindowKind::Weekly => 1,

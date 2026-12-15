@@ -10,6 +10,7 @@ use std::sync::{Arc, Weak};
 use serde_json::Value;
 use tern_server_acp::adapter::{AcpAdapter, AcpHost, SelfInvocation};
 use tern_server_claude::adapter::{ClaudeAdapter, ClaudeHost};
+use tern_server_claude::homes::Homes;
 use tern_server_claude::model::ModelCatalog;
 use tern_server_claude::model::catalog::{CatalogModel, CatalogModelInfo};
 use tern_server_claude::pipe::ClaudeSdk;
@@ -157,6 +158,7 @@ fn claude_host(
         }),
         environment: environment.clone(),
         sdk: started.claude.clone(),
+        homes: started.claude_homes.clone(),
         attachments_dir: own.assets.attachments_dir().into(),
     })
 }
@@ -170,6 +172,7 @@ struct OwnClaude {
     mcp: Arc<ThreadMcp>,
     environment: HashMap<String, String>,
     sdk: Arc<dyn ClaudeSdk>,
+    homes: Arc<Homes>,
     attachments_dir: PathBuf,
 }
 
@@ -204,6 +207,10 @@ impl ClaudeHost for OwnClaude {
 
     fn sdk(&self) -> Arc<dyn ClaudeSdk> {
         self.sdk.clone()
+    }
+
+    fn homes(&self) -> Arc<Homes> {
+        self.homes.clone()
     }
 
     fn mcp(&self) -> Arc<dyn McpSessions> {

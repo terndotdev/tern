@@ -6,7 +6,7 @@
 // `@anthropic-ai/claude-agent-sdk` and forwards what it reports (`docs/bridge-to-rust.md`,
 // "Where the Node adapter's protocol ends").
 
-export const CLAUDE_PROTOCOL_VERSION = 2;
+export const CLAUDE_PROTOCOL_VERSION = 3;
 
 /** Requests tern-server sends. */
 export const Method = {

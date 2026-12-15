@@ -86,6 +86,12 @@ fn remember<T>(list: &mut Vec<(String, T)>, key: &str, value: T) {
 }
 
 impl Wakes {
+    /// Whether Claude works between turns: a subagent in the background, or on its own in a
+    /// turn the server has not continued yet. A command left running is not Claude's work.
+    pub(super) fn working(&self) -> bool {
+        !self.backgrounded.is_empty() || self.offered.is_some()
+    }
+
     fn tool_use_id(&self, task_id: &str) -> Option<&str> {
         self.tool_use_ids
             .iter()
@@ -618,6 +624,7 @@ impl Session {
             || is_turn_start(message)
             || matches!(kind, "assistant" | "user" | "result" | "rate_limit_event");
         if !evidence {
+            self.hold_home(state);
             return;
         }
         if notification
@@ -642,6 +649,7 @@ impl Session {
         if woke {
             self.offer_wake(state);
         }
+        self.hold_home(state);
     }
 
     /// `offerWakeContinuation`: asks the server for a run to show what Claude did on its own.
@@ -748,6 +756,7 @@ impl WakeGuard {
         let mut state = session.lock();
         if state.wakes.offered == Some(self.generation) {
             state.wakes.offered = None;
+            session.hold_home(&mut state);
         }
     }
 }

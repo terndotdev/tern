@@ -42,6 +42,8 @@ struct State {
     /// How probes are answered; without it a probe fails.
     probe: Option<ProbeScript>,
     probes: Vec<Probe>,
+    /// Probes start but do not answer yet.
+    probes_held: bool,
 }
 
 /// What a scripted probe answers.
@@ -95,6 +97,28 @@ impl FakeSdk {
         script: impl Fn(&Probe) -> Result<Value, SdkError> + Send + Sync + 'static,
     ) {
         self.state().probe = Some(Arc::new(script));
+    }
+
+    /// Starts probes from now on without answering them until [`Self::release_probes`].
+    pub fn hold_probes(&self) {
+        self.state().probes_held = true;
+    }
+
+    /// Answers the probes held so far and every later one at once.
+    pub fn release_probes(&self) {
+        self.state().probes_held = false;
+        self.changed.notify_waiters();
+    }
+
+    /// Waits until `count` probes were asked.
+    pub async fn wait_probes(&self, count: usize) {
+        loop {
+            let changed = self.changed.notified();
+            if self.state().probes.len() >= count {
+                return;
+            }
+            changed.await;
+        }
     }
 
     /// The probes asked so far.
@@ -303,7 +327,17 @@ impl ClaudeSdk for FakeSdk {
             |script| script(&probe),
         );
         self.state().probes.push(probe);
-        Box::pin(async move { answer })
+        self.changed.notify_waiters();
+        let sdk = self.clone();
+        Box::pin(async move {
+            loop {
+                let changed = sdk.changed.notified();
+                if !sdk.state().probes_held {
+                    return answer;
+                }
+                changed.await;
+            }
+        })
     }
 
     fn settings(&self, _: Option<String>, _: Vec<String>) -> SdkAnswer {

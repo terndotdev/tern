@@ -237,6 +237,21 @@ impl Session {
         (home(&fresh) != home(&current)).then_some(fresh)
     }
 
+    /// Holds Claude's home while Claude works in it, so no account's probe runs beside it: a
+    /// turn, a subagent it left in the background, and what Claude does on its own after it.
+    /// Called wherever one of them starts or ends.
+    pub(crate) fn hold_home(&self, state: &mut State) {
+        let works = state.active_turn.is_some() || (state.live.is_some() && state.wakes.working());
+        if !works {
+            state.home = None;
+            return;
+        }
+        let home = self.instance().claude_home.clone();
+        if !state.home.as_ref().is_some_and(|hold| hold.is_in(&home)) {
+            state.home = Some(self.host.homes().turn(&home));
+        }
+    }
+
     /// The session's folder: the open input's, or the server's own.
     pub(crate) fn cwd(&self) -> String {
         session_cwd(&self.input)

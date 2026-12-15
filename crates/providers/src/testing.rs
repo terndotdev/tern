@@ -129,6 +129,7 @@ pub fn claude_accounts(now: Timestamp) -> Vec<Account> {
         used_percent,
         resets_at: Some((now + hours.hours()).to_string()),
         burn: None,
+        checked_at: None,
     };
     let session = |used, hours| window("five_hour", "session", "Session", used, hours);
     let weekly = |used, hours| window("seven_day", "weekly", "Weekly", used, hours);

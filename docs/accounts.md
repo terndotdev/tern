@@ -8,6 +8,8 @@ tern keeps several Claude accounts, each signed in with Claude Code's own `claud
 | What a folder shares, and the folders' names | `crates/providers/src/claude_folders.rs` |
 | Adding an account from the app | `crates/providers/src/claude_add.rs` |
 | Which account to switch to and when | `crates/providers/src/claude_switch.rs` |
+| Checking the limits of the accounts not in use | `crates/providers/src/claude_usage.rs`, `crates/server-providers/src/drivers/claude/accounts.rs` |
+| What runs in each Claude home on the server | `crates/server-claude/src/homes.rs` |
 | The thresholds ahead of the CLI's limit warning | `crates/providers/src/claude_warning.rs` |
 | The list on disk, and removing tern's old sign-ins | `crates/app/src/claude_accounts.rs` |
 | The folders on disk, and signing one out | `crates/app/src/claude_profiles.rs` |
@@ -29,7 +31,7 @@ Orca keeps one config folder per account too. Adding one runs `claude auth login
 
 - `ClaudeProvider.ts` probes the CLI through the Agent SDK: `initializationResult()` gives the account and subscription, and the `get_usage` control request gives the limits (`claudeUsageLimits.ts` turns `five_hour` and `seven_day` into session and weekly windows, and model-scoped ones into windows for some models).
 - `ClaudeDriver.ts` keeps the probe for 5 minutes (`CAPABILITIES_PROBE_TTL`) unless a refresh asks for `refreshModels`. tern's own server does the same (`CAPABILITIES_TTL` in `crates/server-providers/src/drivers/claude.rs`; `refreshModels` forgets the kept answers through `invalidate_caches`). tern asks for that after a switch, the path #134 added for a sign-in the CLI changed, and when the user presses refresh on Claude Code's card (below). The automatic refreshes keep the cache.
-- The limits tern shows come from the server for the account in use. tern remembers the last limits the server reported for each account while it was signed in, and keeps showing them, with their time, while Claude runs on another ("Checking the other accounts").
+- The limits tern shows come from the server for the account in use. tern remembers the last limits read for each account and keeps showing them, with their time, while Claude runs on another. The same refresh reads the others again ("Checking the other accounts").
 
 ## What a switch does to a running session
 
@@ -129,13 +131,40 @@ This cannot ping-pong. tern moves on only from the account in use, only to an ac
 
 ## Checking the other accounts
 
-tern knows an account's limits from while Claude runs on it. The refresh button on Claude Code's card (`refresh-<instance>`) checks **the account in use**: the server checks the sign-in again past the probe it keeps for 5 minutes (`refreshModels`, `provider_settings::card_refresh`), and the button turns until that answer comes. The others keep their last reading with its time. tern has no sign-in of theirs to ask with; asking through Claude Code in each account's folder is #765.
+tern knows an account's limits from while Claude runs on it. The refresh button on Claude Code's card (`refresh-<instance>`) reads them all again, once per press and never on a timer:
 
-A reading goes through `Accounts::record`, so the thread panel, automatic switching and the comparison below see it. One older than the reading kept never replaces it, and an account step or a save that ran while a reading came in keeps the newer one (`Account::merge_limits`).
+- **The account in use**, as before: the server checks the sign-in again past the probe it keeps for 5 minutes (`refreshModels`, `provider_settings::card_refresh`).
+- **Every other account signed in to a folder** (`claude_usage::targets`), with `server.checkClaudeAccount {instanceId, homePath}`, tern's own method. The server runs the same probe as its own check (`claude.probe` with `usage`) with `CLAUDE_CONFIG_DIR` set to the account's folder, or without it for the default account in Claude Code's own home. So Claude Code asks with its own sign-in and renews it, and tern reads no credential. The answer is the limits, mapped as the account in use's are, or why they were not read.
+
+The button turns until both end, and a press meanwhile asks nothing. It checks the others only on a server on this Mac, since the folders are there.
+
+**What the server makes sure of** (`crates/server-providers/src/drivers/claude/accounts.rs`, `crates/server-claude/src/homes.rs`):
+
+- **Only the accounts' folders.** A client names the folder Claude Code starts in, so the server takes only a folder directly under `claude-profiles` beside its own folder, the home the instance is set to, or the home the user set for the default account (`defaultHome` in `claude-accounts.json`). It follows links first, and refuses any other path without starting anything.
+- **The folder's own sign-in.** `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` are taken out of the probe's environment, since with one every folder would read the same account.
+- **The probe is never stopped on its way.** Claude Code may be renewing the sign-in, and the new refresh token works once, so a probe killed between the renewal and the save would sign the account out. This probe ends as a finished query does (`finish` in `claude.probe`): its input closes and Claude Code exits by itself. Only one that has not exited 15 seconds after it answered is told to stop, and 10 seconds later killed. One that has not answered after 5 minutes hangs rather than renews, and ends the same way. The client going or the 60 seconds it waits for an answer (`ANSWER_WAIT`) leave the probe running. When the server stops, it gives the adapter 10 seconds, which the adapter spends waiting for the probe. A probe still running then is not killed: its input closes with the adapter, and Claude Code exits by itself.
+- **One at a time in a folder, and none beside a turn.** A second check of a folder waits for the first. While a turn runs in the folder, or a subagent it left in the background works on, the check is refused at once. A turn that starts during a check waits for it, up to 30 seconds, and the server's own check of the folder waits for it up to its own time limit. The server goes by what it runs itself and reads no credential to tell; a `claude` the user runs in the folder in a terminal is not seen, and Claude Code handles that as it does two of its own.
+
+**What tern makes of it** (`Workspace::check_claude_accounts` in the app):
+
+- The folder's `.claude.json` must name the account before and after the check, and the email Claude Code reports must be the account's, so limits of a sign-in changed meanwhile never go to the wrong account.
+- A reading goes through `Accounts::record`, so the thread panel, automatic switching and the comparison below see it. Automatic switching looks again once the last check ended. A reading older than the one kept never replaces it, and an account step or a save that ran while a reading came in keeps the newer one (`Account::merge_limits`).
+- **A window the answer leaves out is not a new reading.** Claude Code can answer with some windows empty, or all. An answer with none changes nothing and counts as a failed check. A window missing from one that has others keeps its last use and the time that was read (`KnownWindow::checked_at`) while it still holds: until it resets, or without a reset time for as long as the window lasts. The monthly spend goes, since it is missing when the user turned it off. The time a row shows is its oldest window's.
+- While it is checked, a row says "확인 중…". A check that fails leaves the last reading with its time in the warning color, and says why until a newer reading comes:
+
+| Failure (`CheckFailure`) | When |
+| --- | --- |
+| `SignedOut` | Claude Code is signed out in the folder, or signed in to another account. |
+| `Offline` | Claude Code could not reach Anthropic. |
+| `RateLimited` | Anthropic asked to slow down. |
+| `TurnRunning` | A turn runs on the account, as one from before a switch. |
+| `Unavailable` | Claude Code answered without limits, did not answer in time, or did not start. Claude Code often says no more than this, also when it is offline. |
+
+The server tells these apart from Claude Code's answer and sends only which one it was, never Claude Code's words, which may hold private text.
 
 ## Comparing limits
 
-The Usage page's "한도" tab shows the comparison (`docs/ui.md`, "Usage page"), under the pools built from the same accounts; Settings' **Usage limits** section used to. It shows saved Claude accounts alongside the current server's agent instances. It uses the limits already reported to the app. Opening it asks the server for its agents' limits again, as the page's refresh does, but does not check a Claude sign-in. The refresh on Claude Code's card does, for the account in use (above), and its reading shows here through the same saved accounts.
+The Usage page's "한도" tab shows the comparison (`docs/ui.md`, "Usage page"), under the pools built from the same accounts; Settings' **Usage limits** section used to. It shows saved Claude accounts alongside the current server's agent instances. It uses the limits already reported to the app. Opening it asks the server for its agents' limits again, as the page's refresh does, but does not check a Claude sign-in. The refresh on Claude Code's card does, for every account (above), and its readings show here through the same saved accounts. A card dates a reading by its oldest window.
 
 A saved Claude account can show the last successful reading matched to its sign-in, including any model-specific windows. Older saved readings may only have shared windows. The view labels cached readings and dates each known reset. It keeps the recorded percentage visible after a reset and marks that window as elapsed while it waits for a new reading.
 
@@ -155,6 +184,6 @@ A copy that cannot be deleted, as when the Keychain refuses, leaves the rest of 
 
 Never touch the real `~/.claude` or `~/.claude.json`, and sign in to no real account. Point `HOME` at a scratch folder and run tern with `TERN_KEYCHAIN=off`.
 
-Put a stand-in `claude` first on the scratch `HOME`'s `PATH` (in its `.zshrc`, since the terminal's login shell runs `path_helper`), one whose `auth login` writes an `oauthAccount` into `$CLAUDE_CONFIG_DIR/.claude.json` and whose `auth logout` removes it. `crates/app/src/workspace/accounts/tests.rs` has one, and runs adding, switching and removing against it. A debug build with `TERN_NO_BROWSER` set prints the pages it would open, such as Codex's ChatGPT sign-in, instead of opening them.
+Put a stand-in `claude` first on the scratch `HOME`'s `PATH` (in its `.zshrc`, since the terminal's login shell runs `path_helper`), one whose `auth login` writes an `oauthAccount` into `$CLAUDE_CONFIG_DIR/.claude.json` and whose `auth logout` removes it. `crates/app/src/workspace/accounts/tests.rs` has one, and runs adding, switching and removing against it. For the limits, `bridge/test/fixtures/fake-claude.mjs` answers with what `fake-usage.json` in its config folder says; `crates/server/tests/own_claude_accounts.rs` checks several folders with it through the server and the adapter. A debug build with `TERN_NO_BROWSER` set prints the pages it would open, such as Codex's ChatGPT sign-in, instead of opening them.
 
 What a stand-in cannot show is that the real CLI's `--resume` finds a session from another folder. Check that by hand when Claude Code changes where it keeps sessions: with a scratch `HOME` and two test accounts, start a thread on one, switch, and send another message.

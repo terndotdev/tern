@@ -47,13 +47,15 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
 
 /// The scope of a method tern serves that upstream has not: the work board's
 /// issues read as a pull request reference does, and the Mac app tab's window is
-/// read as a device's state is and driven as a device is opened.
+/// read as a device's state is and driven as a device is opened. Checking a Claude account
+/// starts Claude Code in its folder, which may renew its sign-in.
 fn own(tag: &str) -> Option<&'static str> {
     match tag {
         "workBoard.issues" | "macApp.status" => Some(ORCHESTRATION_READ),
         "macApp.subscribeAgentRequests" | "macApp.share" | "macApp.respond" | "macApp.control" => {
             Some(ORCHESTRATION_OPERATE)
         }
+        "server.checkClaudeAccount" => Some(PROVIDERS_MANAGE),
         _ => None,
     }
 }

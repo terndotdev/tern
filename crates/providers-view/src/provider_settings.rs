@@ -700,10 +700,18 @@ impl ProvidersView {
         let switch_saved = saved.cloned();
         let switch_id = id.clone();
         let switch_driver = driver.clone();
-        // One check at a time, until the server answers. On Claude Code's
-        // card it reads the account in use; the others wait for Claude Code
-        // to read them itself (#765).
-        let refreshing = state.refreshing.contains(&id);
+        // The accounts' folders are on this Mac, so only a server here reads
+        // them, and their rows are under the original card.
+        let shown_accounts =
+            (service == Service::Claude && primary).then(|| host::accounts_shown(cx));
+        let checks_accounts = enabled
+            && shown_accounts
+                .as_ref()
+                .is_some_and(|shown| shown.local && !shown.accounts.is_empty());
+        // One check at a time: the server's answer and, on Claude Code's
+        // card, the other accounts' checks.
+        let refreshing = state.refreshing.contains(&id)
+            || shown_accounts.is_some_and(|shown| shown.checks.running());
         let header = h_flex()
             .w_full()
             .gap_3()
@@ -787,6 +795,9 @@ impl ProvidersView {
                             move |_, _, cx| {
                                 let input = settings::card_refresh(service, id.clone());
                                 host::refresh_provider(id.clone(), input, cx);
+                                if checks_accounts {
+                                    host::check_claude_accounts(cx);
+                                }
                             }
                         }),
                     )

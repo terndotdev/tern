@@ -8,6 +8,7 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use tern_server_acp::antigravity::local::resolve_command_path;
 use tern_server_acp::antigravity::profile::BrowserHelper;
+use tern_server_claude::homes::Homes;
 use tern_server_claude::pipe::{
     ClaudeSdk, HistoryCall, HistoryTarget, Probe, Query, QueryCallbacks, QueryStart, SdkAnswer,
     SdkError,
@@ -38,6 +39,8 @@ pub(crate) struct Started {
     pub antigravity: Arc<AntigravityDriver>,
     /// The Claude agent SDK the probes go through, which the adapter's sessions share.
     pub claude: Arc<dyn ClaudeSdk>,
+    /// What runs in each Claude home, which the probes and the adapter's sessions share.
+    pub claude_homes: Arc<Homes>,
 }
 
 /// What the registry's host environment keeps of the server's own, whatever the agents' is:
@@ -95,8 +98,9 @@ impl Providers {
                 client_version: SERVER_VERSION.to_owned(),
             },
         );
+        let claude_homes = Arc::<Homes>::default();
         let drivers: Vec<Arc<dyn Driver>> = vec![
-            Arc::new(ClaudeDriver::new(claude.clone())),
+            Arc::new(ClaudeDriver::new(claude.clone(), claude_homes.clone())),
             codex.clone(),
             antigravity.clone(),
             Arc::new(AcpRegistryDriver {
@@ -143,6 +147,7 @@ impl Providers {
             codex,
             antigravity,
             claude,
+            claude_homes,
         };
         if self.started.set(started).is_err() {
             registry.close();

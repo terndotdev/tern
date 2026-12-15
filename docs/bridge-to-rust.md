@@ -75,7 +75,7 @@ Existing crates take the rest:
 
 - **Rust to Node requests:**
 	- `initialize {protocolVersion}`, answered with `{protocolVersion, sdkVersion}`; `shutdown`
-	- `claude.probe {options, usage?, settings?}`, a query whose prompt never comes, answered with what the CLI reports at start (the account, models and commands) and, when asked, its usage limits and settings
+	- `claude.probe {options, usage?, settings?, finish?}`, a query whose prompt never comes, answered with what the CLI reports at start (the account, models and commands) and, when asked, its usage limits and settings. With `finish` it is never cancelled and answers once the CLI exited by itself ([Checking the other accounts](accounts.md#checking-the-other-accounts))
 	- `claude.settings {cwd, settingSources}`, the `resolveSettings` result
 	- `query.start {queryId, options, callbacks, hooks}`, with every option built in Rust: cwd, model, permission mode, resume or fork, setting sources, environment, executable path, which callbacks to install (`canUseTool`, `onElicitation`, `onUserDialog`) and the hooks' matchers by event
 	- `query.input {queryId, message}`, one `SDKUserMessage`

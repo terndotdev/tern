@@ -392,7 +392,12 @@ impl ClaudeSdk for NodePipe {
     fn probe(&self, probe: Probe) -> SdkAnswer {
         self.call(
             method::PROBE,
-            json!({ "options": probe.options, "usage": probe.usage, "settings": probe.settings }),
+            json!({
+                "options": probe.options,
+                "usage": probe.usage,
+                "settings": probe.settings,
+                "finish": probe.finish,
+            }),
         )
     }
 

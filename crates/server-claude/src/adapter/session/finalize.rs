@@ -194,5 +194,6 @@ impl Session {
             retained_runtime_request_ids: None,
         })));
         self.report_cli_gone(state);
+        self.hold_home(state);
     }
 }
