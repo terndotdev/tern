@@ -895,7 +895,7 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
     check_unavailable: "Anthropic didn’t return limits for it. These limits are old.",
     check_not_saved: "Renewed its sign-in but couldn’t save it. If it stops working, sign in to it again with Claude Code.",
     remote: "Accounts switch only for a server on this Mac. The accounts' folders are on the computer the server runs on.",
-    sign_in_again_notice: "tern now keeps each Claude account in a folder of its own and no longer keeps copies of sign-ins, so it deleted the old copies. Sign in once more to the accounts marked “Needs sign-in” under Claude Code in Settings.",
+    sign_in_again_notice: "tern now keeps each Claude account in a folder of its own and no longer keeps copies of sign-ins, so it deleted the old copies. Sign in once more to the accounts marked 'Needs sign-in' under Claude Code in Settings.",
     switched: |name| format!("Switched Claude to {name}."),
     switched_resuming: |name| {
         format!("Switched Claude to {name}. The stopped turn resumes in a few seconds.")
@@ -1002,7 +1002,7 @@ static KO_ACCOUNTS: AccountStrings = AccountStrings {
     check_unavailable: "Anthropic이 한도를 알려 주지 않았어요. 지난 기록이에요.",
     check_not_saved: "로그인을 갱신했지만 저장하지 못했어요. 이 계정이 동작하지 않으면 Claude Code로 다시 로그인하세요.",
     remote: "계정 전환은 이 Mac에서 실행 중인 서버에서만 할 수 있어요. 계정 폴더는 서버가 실행되는 컴퓨터에 있어요.",
-    sign_in_again_notice: "이제 Claude 계정마다 폴더를 따로 쓰고 로그인 정보를 tern에 저장하지 않아요. 그래서 저장해 둔 로그인 정보를 지웠어요. 설정의 Claude Code에서 “로그인 필요”로 표시된 계정에 한 번만 다시 로그인하세요.",
+    sign_in_again_notice: "이제 Claude 계정마다 폴더를 따로 쓰고 로그인 정보를 tern에 저장하지 않아요. 그래서 저장해 둔 로그인 정보를 지웠어요. 설정의 Claude Code에서 '로그인 필요'로 표시된 계정에 한 번만 다시 로그인하세요.",
     switched: |name| format!("{name} 계정으로 바꿨어요."),
     switched_resuming: |name| {
         format!("{name} 계정으로 바꿨어요. 멈춘 실행은 몇 초 뒤에 이어서 해요.")
