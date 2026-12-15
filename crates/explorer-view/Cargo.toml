@@ -20,6 +20,7 @@ tern-l10n.workspace = true
 tern-ui.workspace = true
 
 [dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
 # The example answers the tree from a fake project.
 tern-explorer = { workspace = true, features = ["testing"] }
 

@@ -646,6 +646,12 @@ impl Workspace {
                 Icon::empty().path("icons/git-branch.svg"),
                 git_text(cx).source_control.into(),
             ),
+            // Named after the file it shows, as upstream's file tab.
+            PanelTab::Files(id)
+                if let Some(file) = self.files_tab(*id).and_then(|tab| tab.preview.as_ref()) =>
+            {
+                (IconName::File.into(), file.name())
+            }
             PanelTab::Files(_) | PanelTab::Tool(ToolTab::Explorer) => (
                 Icon::new(tern_ui::look::Lucide::Files),
                 tern_explorer_view::text::t(cx).files.into(),
@@ -682,6 +688,15 @@ impl Workspace {
             ),
             _ => false,
         };
+        // A long name is cut short in the tab; the whole path says which.
+        let path = match tab {
+            PanelTab::File(path) => Some(SharedString::from(path.clone())),
+            PanelTab::Files(id) => self
+                .files_tab(*id)
+                .and_then(|tab| tab.preview.as_ref())
+                .map(FilePanel::path),
+            _ => None,
+        };
         look::pill_tab_marked(
             ("panel-tab", index),
             icon,
@@ -691,6 +706,9 @@ impl Workspace {
             close,
             cx,
         )
+        .when_some(path, |this, path| {
+            this.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+        })
         .on_click(cx.listener(move |this, _, _, cx| {
             this.panel_tabs.activate(&shown);
             cx.notify();
