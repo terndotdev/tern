@@ -165,6 +165,7 @@ impl ThreadView {
                     prompt: approval
                         .prompt
                         .map(|prompt| SharedString::from(prompt.to_owned())),
+                    server: approval.server,
                     reason: approval
                         .reason
                         .map(|reason| SharedString::from(reason.to_owned())),
@@ -1369,6 +1370,7 @@ fn render_row(
             request,
             kind,
             prompt,
+            server,
             reason,
             options,
             can_respond,
@@ -1378,6 +1380,7 @@ fn render_row(
             request,
             *kind,
             prompt.as_ref(),
+            *server,
             reason.as_ref(),
             options,
             *can_respond,
