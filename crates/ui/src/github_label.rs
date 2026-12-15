@@ -1,5 +1,5 @@
 //! A GitHub label as GitHub draws it: a pill in the label's own color, its
-//! name in medium weight, inside a 1px border. Shared by every view that
+//! name in bold, as the user asked, inside a 1px border. Shared by every view that
 //! lists GitHub's issues and pull requests.
 //!
 //! T3 Code draws a label as its small `Badge` (`label` variant): a 4px
@@ -140,7 +140,7 @@ pub fn github_label(name: impl Into<SharedString>, color: Option<&str>, cx: &App
                 .top(px(-1.))
                 .text_size(px(10.))
                 .line_height(px(HEIGHT - 2.))
-                .font_medium()
+                .font_bold()
                 .text_color(colors.foreground)
                 .truncate()
                 .child(name.into()),

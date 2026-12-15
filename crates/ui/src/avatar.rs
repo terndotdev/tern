@@ -84,7 +84,7 @@ impl RenderOnce for Avatar {
                 .text_color(muted_foreground)
                 // Upstream's `text-3xs`, 10px in a 16px circle.
                 .text_size(size * 0.625)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::BOLD)
                 .child(letter.clone())
                 .into_any_element()
         };

@@ -132,7 +132,7 @@ fn badge(path: &'static str, word: &'static str, color: Hsla, cx: &App) -> Div {
         .rounded_full()
         .bg(color.opacity(0.12))
         .text_xs()
-        .font_medium()
+        .font_bold()
         .text_color(color)
         .child(Icon::empty().path(path).size_3p5().text_color(color))
         .child(word)
