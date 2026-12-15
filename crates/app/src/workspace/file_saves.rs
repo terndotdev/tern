@@ -11,6 +11,7 @@ use tern_backend::Backend;
 use tern_conversation::file_save::{Next, SaveQueue, SaveTarget};
 use tern_conversation_view::file_panel::Saver;
 use tern_core::RpcError;
+use tern_core::panel::PanelTab;
 use tern_protocol::project::{WRITE_FILE, WriteFileInput, WriteFileResult};
 
 use super::*;
@@ -182,16 +183,16 @@ impl Workspace {
                 // The same file open in several tabs is one text, so none
                 // writes back what another replaced. The panel this one
                 // replaces is left out: it closes.
-                let into = self.files_tab_awaiting(&path);
+                let into = self.tab_for_file(&path);
                 let tabs = self
                     .files
                     .iter_mut()
-                    .filter(|(open, _)| into.is_some() || **open != path)
+                    .filter(|(open, _)| into != PanelTab::File((*open).clone()))
                     .map(|(_, open)| open);
                 let previews = self
                     .files_tabs
                     .iter_mut()
-                    .filter(|tab| Some(tab.id) != into)
+                    .filter(|tab| into != PanelTab::Files(tab.id))
                     .filter_map(|tab| tab.preview.as_mut());
                 for open in tabs.chain(previews) {
                     if open.save_target() == Some(&target) {

@@ -104,19 +104,6 @@ impl Workspace {
         }
     }
 
-    /// Shows a file the server read in its tab, adding the tab unless the
-    /// file is open already. An open file takes what was read now.
-    pub(super) fn open_file(&mut self, path: String, file: FilePanel, cx: &mut Context<Self>) {
-        let Some(file) = self.take_files_preview(&path, file, cx) else {
-            return;
-        };
-        if let Some(old) = self.files.insert(path.clone(), file) {
-            self.flush_file(old.save_target(), cx);
-        }
-        self.panel_tabs
-            .open(PanelTab::File(path), &prefs::get(cx).panel_tools);
-    }
-
     /// Switches the SVG in the tab that shows between its picture and its
     /// code.
     pub(super) fn toggle_file_preview(&mut self, cx: &mut Context<Self>) {

@@ -182,34 +182,61 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    /// Takes a file read for a Files tab, when it is the one a tab asked
-    /// for; any other file opens in its own tab.
-    pub(super) fn take_files_preview(
-        &mut self,
-        path: &str,
-        file: FilePanel,
-        cx: &mut Context<Self>,
-    ) -> Option<FilePanel> {
-        let awaiting = self.files_tab_awaiting(path);
-        let Some(tab) = self
-            .files_tabs
-            .iter_mut()
-            .find(|tab| Some(tab.id) == awaiting)
-        else {
-            return Some(file);
-        };
-        let id = tab.id;
-        if let Some((_, relative)) = tab.pending.take() {
-            tab.panel
-                .update(cx, |panel, cx| panel.show_file(&relative, cx));
+    /// The tab a file read at `path` goes to: the one that shows it already,
+    /// so no file is open twice, else the Files tab that asked for it, else
+    /// a tab of its own.
+    pub(super) fn tab_for_file(&self, path: &str) -> PanelTab {
+        if self.files.contains_key(path) {
+            return PanelTab::File(path.to_owned());
         }
-        if let Some(old) = tab.preview.replace(file) {
+        let shows = |tab: &&FilesTab| {
+            tab.preview
+                .as_ref()
+                .is_some_and(|file| file.path().as_ref() == path)
+        };
+        self.files_tabs
+            .iter()
+            .find(shows)
+            .map(|tab| tab.id)
+            .or_else(|| self.files_tab_awaiting(path))
+            .map_or_else(|| PanelTab::File(path.to_owned()), PanelTab::Files)
+    }
+
+    /// Shows a file that was read in the tab [`Self::tab_for_file`] picks,
+    /// and brings it forward. An open file takes what was read now.
+    pub(super) fn open_file(&mut self, path: String, file: FilePanel, cx: &mut Context<Self>) {
+        let into = self.tab_for_file(&path);
+        let asked = self.files_tab_awaiting(&path);
+        let mut spare = None;
+        if let Some(tab) = self.files_tabs.iter_mut().find(|tab| Some(tab.id) == asked)
+            && let Some((_, relative)) = tab.pending.take()
+        {
+            if into == PanelTab::Files(tab.id) {
+                tab.panel
+                    .update(cx, |panel, cx| panel.show_file(&relative, cx));
+            } else if tab.preview.is_none() && tab.panel.read(cx).location().is_none() {
+                // It opened only to pick this file, as upstream's file
+                // explorer, which goes as a file opens from it.
+                spare = Some(tab.id);
+            }
+        }
+        let old = match &into {
+            PanelTab::Files(id) => self
+                .files_tabs
+                .iter_mut()
+                .find(|tab| tab.id == *id)
+                .and_then(|tab| tab.preview.replace(file)),
+            _ => self.files.insert(path, file),
+        };
+        if let Some(old) = old {
             self.flush_file(old.save_target(), cx);
         }
-        self.panel_tabs
-            .open(PanelTab::Files(id), &prefs::get(cx).panel_tools);
+        self.panel_tabs.open(into, &prefs::get(cx).panel_tools);
+        if let Some(id) = spare {
+            self.drop_files_tab(id, cx);
+            self.panel_tabs.close(&PanelTab::Files(id));
+        }
         cx.notify();
-        None
     }
 
     /// A Files tab: the tree alone, or under the crumbs of the folder
@@ -440,5 +467,90 @@ impl Workspace {
                 .thread_view
                 .update(cx, |view, cx| view.add_file_mention(path, window, cx)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::Root;
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use tern_connections::{local_server, saved};
+    use tern_conversation_view::file_panel::FilePanel;
+    use tern_core::panel::PanelTab;
+
+    use super::Workspace;
+    use crate::prefs;
+
+    #[test]
+    fn a_file_shows_in_one_tab() {
+        crate::workspace::test_support::run_in_scratch(concat!(
+            module_path!(),
+            "::one_tab_in_scratch"
+        ));
+    }
+
+    #[gpui_kit::test]
+    #[ignore = "runs in the subprocess with a scratch home"]
+    fn one_tab_in_scratch(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::install(
+                prefs::Prefs {
+                    dismissed_local: [local_server::home_origin(local_server::DEFAULT_PORT)].into(),
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        let mut made = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
+            made = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let workspace = made.unwrap();
+        let read = |path: &str| FilePanel::new(path.into(), None, String::new(), false);
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                let pick = |workspace: &mut Workspace, id: u64, name: &str, cx: &mut _| {
+                    let path = format!("/project/{name}");
+                    let tab = workspace.files_tabs.iter_mut().find(|tab| tab.id == id);
+                    tab.unwrap().pending = Some((path.clone(), name.to_owned()));
+                    let file = read(&path);
+                    workspace.open_file(path, file, cx);
+                };
+                workspace.open_files_tab(window, cx);
+                pick(workspace, 1, "a.rs", cx);
+                // Every Files tab shows a file, so another opens, and it
+                // takes the file picked in it.
+                workspace.open_files_tab(window, cx);
+                pick(workspace, 2, "b.rs", cx);
+                let two = [PanelTab::Files(1), PanelTab::Files(2)];
+                assert_eq!(workspace.panel_tabs.tabs(), two);
+                // A file open in the first comes forward there, and the tab
+                // it was picked in, which shows nothing, closes.
+                workspace.open_files_tab(window, cx);
+                pick(workspace, 3, "a.rs", cx);
+                assert_eq!(workspace.panel_tabs.tabs(), two);
+                assert!(workspace.panel_tabs.is_active(&two[0]));
+                // One that shows a file keeps it.
+                pick(workspace, 1, "b.rs", cx);
+                assert_eq!(workspace.panel_tabs.tabs(), two);
+                assert!(workspace.panel_tabs.is_active(&two[1]));
+                let kept = workspace.files_tab(1).unwrap().preview.as_ref().unwrap();
+                assert_eq!(kept.name().as_ref(), "a.rs");
+                // The file picker and links bring the same tab forward.
+                workspace.open_file("/project/a.rs".into(), read("/project/a.rs"), cx);
+                assert_eq!(workspace.panel_tabs.tabs(), two);
+                assert!(workspace.panel_tabs.is_active(&two[0]));
+                // A file in a tab of its own is found from a Files tab too.
+                let own = PanelTab::File("/project/c.rs".into());
+                workspace.open_file("/project/c.rs".into(), read("/project/c.rs"), cx);
+                pick(workspace, 1, "c.rs", cx);
+                assert_eq!(workspace.panel_tabs.tabs().last(), Some(&own));
+                assert_eq!(workspace.panel_tabs.tabs().len(), 3);
+                assert!(workspace.panel_tabs.is_active(&own));
+            });
+        });
     }
 }
