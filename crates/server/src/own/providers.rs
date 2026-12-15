@@ -2,6 +2,8 @@
 //! RPCs upstream's `ws.ts` answers on it.
 //!
 //! - **Statuses.** The registry's list, for `subscribeServerConfig`, with each change.
+//! - **Claude's other accounts.** `server.checkClaudeAccount`, tern's own, reads the limits of an
+//!   account not in use, with Claude Code in its folder.
 //! - **Calls.** `server.refreshProviders`, `server.reportClientActivity`,
 //!   `provider.consumeResetCredit`, `provider.auth.*` and `provider.install.*`, answered as
 //!   `ws.ts` answers them, failures encoded as upstream's `ProviderSetupError`.
@@ -24,7 +26,7 @@ use futures_util::stream::BoxStream;
 use serde_json::{Value, json};
 use tern_server_providers::Registry;
 use tern_server_providers::auth::SetupError;
-use tern_server_providers::drivers::claude::ClaudeInstance;
+use tern_server_providers::drivers::claude::{ClaudeInstance, claude_instance};
 use tern_server_providers::drivers::codex::codex_instance;
 use tern_server_providers::manifest::Refresh;
 use tokio::sync::{mpsc, watch};
@@ -142,7 +144,15 @@ fn decode(method: &str, payload: Option<Value>) -> Option<Value> {
     }
     let takes_instance = method.starts_with("provider.auth.")
         || method.starts_with("provider.install.")
+        || method == "server.checkClaudeAccount"
         || (method == "provider.consumeResetCredit" && !input.contains_key("sourceId"));
+    if method == "server.checkClaudeAccount"
+        && input
+            .get("homePath")
+            .is_some_and(|path| !path.is_string() && !path.is_null())
+    {
+        return None;
+    }
     match input.get("instanceId") {
         Some(Value::Null) if method == "server.refreshProviders" => {
             input.shift_remove("instanceId");
@@ -273,6 +283,7 @@ impl Providers {
                     Err(_) => invalid(method),
                 }
             }
+            "server.checkClaudeAccount" => self.check_claude_account(started, &input).await,
             "provider.consumeResetCredit" => self.consume_reset_credit(started, &input).await,
             "provider.auth.start" => answered(started.auth.start(&input, owner).await),
             "provider.auth.respond" => answered(started.auth.respond(&input, owner).await),
@@ -403,6 +414,24 @@ impl Providers {
             }
             self.note_probed_manifest(registry);
             registry.refresh_all().await;
+        }
+    }
+
+    /// `server.checkClaudeAccount`: the limits of the account signed in to `homePath`, or to the
+    /// instance's own home without one, `{limits, email?}`, or why they were not read,
+    /// `{failure}`.
+    async fn check_claude_account(&self, started: &Started, input: &Value) -> Answer {
+        let id = input["instanceId"].as_str().unwrap_or_default();
+        let failure = |detail: &str| setup_failure(SetupError::new(id, "check-account", detail));
+        let Some(instance) = started.registry.instance(id) else {
+            return failure("Provider instance not found.");
+        };
+        let Some(claude) = claude_instance(&instance) else {
+            return failure("This provider is not Claude.");
+        };
+        match claude.check_account(input["homePath"].as_str()).await {
+            Ok(reading) => Answer::Exit(Ok(reading.to_value())),
+            Err(detail) => failure(&detail),
         }
     }
 

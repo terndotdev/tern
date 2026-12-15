@@ -662,6 +662,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         }
         "server.refreshProviders"
         | "server.reportClientActivity"
+        | "server.checkClaudeAccount"
         | "provider.consumeResetCredit"
         | "provider.auth.start"
         | "provider.auth.respond"

@@ -100,7 +100,7 @@ impl Providers {
         );
         let claude_homes = Arc::<Homes>::default();
         let drivers: Vec<Arc<dyn Driver>> = vec![
-            Arc::new(ClaudeDriver::new(claude.clone())),
+            Arc::new(ClaudeDriver::new(claude.clone(), claude_homes.clone())),
             codex.clone(),
             antigravity.clone(),
             Arc::new(AcpRegistryDriver {
