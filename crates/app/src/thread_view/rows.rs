@@ -5,7 +5,9 @@ use gpui_kit::component::tooltip::Tooltip;
 
 use std::ops::Range;
 
+use tern_conversation::markdown::composed_link_labels;
 use tern_conversation::tool_output::ToolInput;
+use tern_core::label_text::composed;
 
 use super::*;
 
@@ -679,7 +681,10 @@ pub(super) fn row(
             Row::Message {
                 id: share(old.map(Row::id), message.id.as_str()),
                 author: message.author,
-                text: share(old_text, &relocate::display_text(message.text)),
+                text: match message.author {
+                    Author::User => share(old_text, &relocate::display_text(message.text)),
+                    Author::Assistant => share(old_text, &answer_text(message.text)),
+                },
                 streaming: message.streaming,
                 attachments: {
                     // A file its chip stands for shows there, as upstream's.
@@ -695,7 +700,8 @@ pub(super) fn row(
                         .map(|sent| sent.name)
                         .collect();
                     (!files.is_empty()).then(|| {
-                        (conversation_text::text(locale).attached)(&files.join(", ")).into()
+                        (conversation_text::text(locale).attached)(&composed(&files.join(", ")))
+                            .into()
                     })
                 },
                 images: message
@@ -740,7 +746,7 @@ pub(super) fn row(
             };
             Row::Plan {
                 id: share(old.map(Row::id), id.as_str()),
-                markdown: share(old_markdown, markdown),
+                markdown: share(old_markdown, &composed_link_labels(markdown)),
             }
         }
         work_log::Row::Turn(turn) => {
@@ -2029,6 +2035,13 @@ pub(super) fn markdown(
     .markdown_block_renderer(images::MEDIA, move |node, window, cx| {
         images::render_media(&media, node, window, cx)
     })
+}
+
+/// An answer's Markdown as its row shows it, which find reads too, so their
+/// positions agree: context links as their labels, and the labels of its
+/// other links composed.
+pub(super) fn answer_text(text: &str) -> String {
+    composed_link_labels(&relocate::display_text(text)).into_owned()
 }
 
 /// How the answer's text fades in as it streams, as Component's

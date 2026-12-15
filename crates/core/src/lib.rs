@@ -10,6 +10,7 @@ pub mod cli;
 pub mod command;
 mod connection;
 pub mod file_picker;
+pub mod label_text;
 pub mod menus;
 pub mod outgoing;
 pub mod panel;

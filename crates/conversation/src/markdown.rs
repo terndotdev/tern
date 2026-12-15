@@ -1,10 +1,12 @@
 //! An answer's Markdown as the text it reads as, for copying without the
 //! markup, and the images it shows on lines of their own.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
-use markdown::mdast::Node;
+use markdown::mdast::{Node, ReferenceKind};
 use markdown::{ParseOptions, to_mdast};
+use tern_core::label_text::composed;
 use tern_protocol::thread_links;
 
 /// Inline thread links in a user message. The rest of that message stays
@@ -49,6 +51,57 @@ fn collect_thread_links(node: &Node, links: &mut Vec<ThreadReference>) {
         for child in children {
             collect_thread_links(child, links);
         }
+    }
+}
+
+/// `source` with the labels of its links composed (NFC), so a file's Korean
+/// name reads as syllables wherever it is cut, and everything else, each
+/// link's target included, as it was written.
+pub fn composed_link_labels(source: &str) -> Cow<'_, str> {
+    if matches!(composed(source), Cow::Borrowed(_)) {
+        return Cow::Borrowed(source);
+    }
+    let mut options = ParseOptions::gfm();
+    // As the text view parses it, so what looks like a link in math is not
+    // taken for one.
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    let Ok(root) = to_mdast(source, &options) else {
+        return Cow::Borrowed(source);
+    };
+    let mut labels = Vec::new();
+    collect_link_labels(source, &root, false, &mut labels);
+    let mut shown = String::with_capacity(source.len());
+    let mut last = 0;
+    for label in labels {
+        shown.push_str(&source[last..label.start]);
+        shown.push_str(&composed(&source[label.clone()]));
+        last = label.end;
+    }
+    shown.push_str(&source[last..]);
+    Cow::Owned(shown)
+}
+
+/// Where the text of the link labels under `node` is in `source`, in order.
+fn collect_link_labels(source: &str, node: &Node, in_label: bool, labels: &mut Vec<Range<usize>>) {
+    let in_label = match node {
+        Node::Text(_) | Node::InlineCode(_) if in_label => {
+            if let Some(at) = node.position() {
+                labels.push(at.start.offset..at.end.offset);
+            }
+            return;
+        }
+        // A bare address is its own target, so it stays as written.
+        Node::Link(link) => link
+            .position
+            .as_ref()
+            .is_some_and(|at| source[at.start.offset..].starts_with('[')),
+        // `[label][id]`. The other kinds find their target by their label.
+        Node::LinkReference(link) => link.reference_kind == ReferenceKind::Full,
+        _ => in_label,
+    };
+    for child in node.children().map_or(&[][..], Vec::as_slice) {
+        collect_link_labels(source, child, in_label, labels);
     }
 }
 
@@ -281,6 +334,35 @@ mod tests {
         assert_eq!(srcs, ["b.png", "https://x.dev/c.png", "d.png"]);
         assert_eq!(images[0].alt, "one");
         assert_eq!(&source[images[0].offset..images[0].offset + 2], "![");
+    }
+
+    #[test]
+    fn link_labels_are_composed_and_their_targets_kept() {
+        // 한글, decomposed.
+        let d = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}";
+        for (source, shown) in [
+            (
+                format!("{d}: [{d}.pdf](/w/{d}.pdf \"{d}\")"),
+                format!("{d}: [한글.pdf](/w/{d}.pdf \"{d}\")"),
+            ),
+            (
+                format!("- [**{d}** `{d}.pdf`](<file:///w/{d} 1.pdf>) and [b {d}](b)"),
+                format!("- [**한글** `한글.pdf`](<file:///w/{d} 1.pdf>) and [b 한글](b)"),
+            ),
+            (
+                format!("[{d}][{d}] and [{d}]\n\n[{d}]: /w/{d}.pdf"),
+                format!("[한글][{d}] and [{d}]\n\n[{d}]: /w/{d}.pdf"),
+            ),
+        ] {
+            assert_eq!(composed_link_labels(&source), shown);
+        }
+        for source in [
+            format!("https://x.dev/{d} <https://x.dev/{d}>"),
+            format!("`[{d}](/w/{d})` ![{d}]({d}.png) $[{d}](a)$"),
+            "[한글.pdf](/w/한글.pdf)".to_owned(),
+        ] {
+            assert_eq!(composed_link_labels(&source), source);
+        }
     }
 }
 

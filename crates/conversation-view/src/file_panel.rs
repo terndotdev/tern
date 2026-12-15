@@ -17,6 +17,7 @@ use tern_conversation::file_preview::{self, Preview, Unavailable};
 use tern_conversation::file_save::SaveTarget;
 use tern_conversation::open_in::{self, FILE_MANAGER, LaunchError};
 use tern_core::RpcError;
+use tern_core::label_text::composed;
 use tern_ui::copy_feedback::CopyButton;
 use tern_ui::look::Lucide;
 
@@ -301,12 +302,17 @@ impl FilePanel {
         })
     }
 
-    /// The name its tab shows.
     /// The path the file was read at.
     pub fn path(&self) -> SharedString {
         self.path.clone()
     }
 
+    /// The name its tab shows.
+    pub fn label(&self) -> SharedString {
+        composed(&self.name()).into_owned().into()
+    }
+
+    /// Its name as the file has it, which a copy saves as.
     pub fn name(&self) -> SharedString {
         Path::new(self.path.as_ref()).file_name().map_or_else(
             || self.path.clone(),
@@ -323,10 +329,11 @@ impl FilePanel {
             (None, false) => String::new(),
         };
         let muted = cx.theme().muted_foreground;
+        let shown = composed(&self.path);
         let path = if detail.is_empty() {
-            self.path.to_string()
+            shown.into_owned()
         } else {
-            format!("{}, {detail}", self.path)
+            format!("{shown}, {detail}")
         };
         let parts = self.render_parts(file_menu, window, cx);
         let header = tern_ui::look::panel_header(cx)

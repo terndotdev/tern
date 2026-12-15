@@ -508,6 +508,11 @@ pub fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
+/// The name a mention of the file at `path` shows.
+pub fn file_label(path: &str) -> String {
+    tern_core::label_text::composed(file_name(path)).into_owned()
+}
+
 /// A file mention in a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileMention {
@@ -567,7 +572,7 @@ pub fn show_mentions(text: &str) -> (String, Vec<Range<usize>>) {
     for mention in file_mentions(text) {
         shown.push_str(&text[last..mention.range.start]);
         let start = shown.len();
-        shown.push_str(file_name(&mention.path));
+        shown.push_str(&file_label(&mention.path));
         names.push(start..shown.len());
         last = mention.range.end;
     }
@@ -1105,5 +1110,12 @@ mod tests {
         let (shown, names) = show_mentions(&text);
         assert_eq!(shown, "fix main.rs now");
         assert_eq!(&shown[names[0].clone()], "main.rs");
+        // A decomposed Korean name shows composed. The link keeps its path.
+        let path = "src/\u{1112}\u{1161}\u{11ab}.rs";
+        let text = format!("fix {} now", file_link(path));
+        let (shown, names) = show_mentions(&text);
+        assert_eq!(shown, "fix 한.rs now");
+        assert_eq!(&shown[names[0].clone()], "한.rs");
+        assert_eq!(file_mentions(&text)[0].path, path);
     }
 }

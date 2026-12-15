@@ -8,6 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_composer::composer_attachments::Kind;
 use tern_composer::composer_menu;
+use tern_core::label_text::composed;
 use tern_ui::look::{Lucide, Spinner};
 
 use crate::intake::Preview;
@@ -63,6 +64,7 @@ pub fn attachment_chip(
     let name = view
         .map(|view| view.name.clone())
         .unwrap_or_else(|| token.token().label().clone());
+    let name = SharedString::from(composed(&name).into_owned());
     h_flex()
         .id("attachment-chip")
         .gap(rems(0.17))
@@ -90,7 +92,7 @@ pub fn with_mention_chips(text: String) -> InputContent {
     let mentions = composer_menu::file_mentions(&text)
         .into_iter()
         .map(|mention| {
-            let label = composer_menu::file_name(&mention.path).to_owned();
+            let label = composer_menu::file_label(&mention.path);
             (mention.range, mention.path, label)
         });
     let attachments = tern_composer::composer_attachments::chip_links(&text)

@@ -51,6 +51,9 @@ enum MessageChip {
     },
     File {
         attachment: SharedString,
+        /// Its whole name, which it opens under.
+        file_name: SharedString,
+        /// Its name as the chip shows it.
         name: SharedString,
         size: SharedString,
     },
@@ -121,10 +124,12 @@ pub(super) fn chip_text(
                     },
                     Chip::File {
                         attachment,
+                        file_name,
                         name,
                         size_bytes,
                     } => MessageChip::File {
                         attachment: attachment.to_owned().into(),
+                        file_name: file_name.to_owned().into(),
                         name: name.into(),
                         size: format_size(size_bytes, locale).into(),
                     },
@@ -230,10 +235,12 @@ pub(super) fn chip_text_view(
                 let _ = view.update(cx, |view, cx| view.open_viewer(items, at, window, cx));
             }
             Some(MessageChip::File {
-                attachment, name, ..
+                attachment,
+                file_name,
+                ..
             }) => {
                 let event =
-                    ThreadViewEvent::OpenAttachment(attachment.to_string(), name.to_string());
+                    ThreadViewEvent::OpenAttachment(attachment.to_string(), file_name.to_string());
                 let _ = view.update(cx, |_, cx| cx.emit(event));
             }
             Some(MessageChip::Thread { thread, .. }) => {

@@ -285,7 +285,7 @@ impl ThreadView {
             MenuRow::File(file) => {
                 let link = composer_menu::file_link(&file.path);
                 let token = InlineToken::new(file.path.clone(), link.clone())
-                    .with_label(composer_menu::file_name(&file.path).to_owned());
+                    .with_label(composer_menu::file_label(&file.path));
                 let range = trigger.range.clone();
                 let spaced = text[range.end..].starts_with(' ');
                 let end = range.start + link.len();
