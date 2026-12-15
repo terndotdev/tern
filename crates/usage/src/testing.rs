@@ -9,6 +9,8 @@ use tern_protocol::usage::{
 };
 
 use crate::period::{self, Slot};
+use crate::read::Problem;
+use crate::servers::{Link, Listed};
 
 /// What a fake read gives, as `TERN_FAKE_USAGE` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +28,10 @@ pub enum Fake {
     Loading,
     /// Codex's usage is not allowed yet (`access`), with Claude's tokens.
     Access,
+    /// Several servers in every state ([`servers`]): two with data that
+    /// share Claude's folder, one that fails, one in an old format and one
+    /// whose read never ends (`servers`).
+    Servers,
 }
 
 impl Fake {
@@ -38,6 +44,7 @@ impl Fake {
             "unsupported" => Self::Unsupported,
             "loading" => Self::Loading,
             "access" => Self::Access,
+            "servers" => Self::Servers,
             _ => Self::Data,
         })
     }
@@ -210,6 +217,53 @@ pub fn summary(input: &UsageSummaryInput, fake: Fake) -> UsageSummary {
         model_filter: None,
         access_requests,
     }
+}
+
+/// The servers [`Fake::Servers`] lists.
+pub fn servers() -> Vec<Listed> {
+    [
+        ("mac", "This Mac", Link::Connected),
+        ("studio", "Mac Studio", Link::Connected),
+        ("vps", "vps.example.com", Link::Connected),
+        ("old", "old-mini.local", Link::Connected),
+        ("laptop", "MacBook Air", Link::Connected),
+    ]
+    .into_iter()
+    .map(|(key, label, link)| Listed {
+        key: key.into(),
+        label: label.into(),
+        link,
+    })
+    .collect()
+}
+
+/// What [`Fake::Servers`]' server `key` answers to `input`, or `None` for
+/// the read that never ends.
+pub fn server_answer(
+    key: &str,
+    input: &UsageSummaryInput,
+) -> Option<Result<UsageSummary, Problem>> {
+    let mut summary = summary(input, Fake::Data);
+    match key {
+        "vps" => {
+            return Some(Err(Problem::Failed(
+                "Could not list /home/you/.codex/sessions: permission denied.".into(),
+            )));
+        }
+        "laptop" => return None,
+        "old" => summary.contract_version = CONTRACT_VERSION - 3,
+        // Codex and Antigravity are its own; Claude's folder is the Mac's,
+        // shared, so it counts once.
+        "studio" => {
+            for source in &mut summary.sources {
+                if source.fingerprint.provider != "claude" {
+                    source.fingerprint.host_id = "studio".into();
+                }
+            }
+        }
+        _ => {}
+    }
+    Some(Ok(summary))
 }
 
 /// Prices `bucket` at `rates`, as the server prices a model it knows: by
