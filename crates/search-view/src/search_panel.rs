@@ -125,6 +125,14 @@ impl SearchPanel {
         self.follow(step, cx);
     }
 
+    /// Sends the search again while it waits for an answer, as after
+    /// another search took its place on the server.
+    pub fn ask_again(&mut self, cx: &mut Context<Self>) {
+        if *self.search.status() == Status::Searching {
+            self.query_changed(cx);
+        }
+    }
+
     fn query_changed(&mut self, cx: &mut Context<Self>) {
         let query = Query {
             text: self.query.read(cx).value().to_string(),

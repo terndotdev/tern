@@ -179,6 +179,15 @@ impl FilePanel {
         self.shared = other.shared.clone();
     }
 
+    /// Shows the text and the editor of `newer`, a later read of the same
+    /// file, in place of its own.
+    pub fn take_editor(&mut self, newer: &FilePanel) {
+        self.contents.clone_from(&newer.contents);
+        self.shared = newer.shared.clone();
+        self.editor = None;
+        self._changes = None;
+    }
+
     /// Says why the last edit could not be saved, or that it was.
     pub fn set_save_failure(&mut self, failure: Option<String>) {
         self.save_failure = failure;
