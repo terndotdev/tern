@@ -19,7 +19,7 @@ use crate::query::issue_search;
 use crate::read::ViewMode;
 
 /// What the page shows: its menus and its search.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssuesQuery {
     pub state: IssueListState,
     pub involvement: IssueInvolvement,
@@ -29,6 +29,20 @@ pub struct IssuesQuery {
     pub project: Option<ProjectId>,
     /// The search field as typed.
     pub search: String,
+}
+
+/// The page opens on the newest issues. Upstream opens on the last updated.
+impl Default for IssuesQuery {
+    fn default() -> Self {
+        Self {
+            state: IssueListState::default(),
+            involvement: IssueInvolvement::default(),
+            sort: IssueListSort::Created,
+            mode: ViewMode::default(),
+            project: None,
+            search: String::new(),
+        }
+    }
 }
 
 impl IssuesQuery {
@@ -235,6 +249,13 @@ mod tests {
             .map(|row| row.key.clone())
             .collect();
         assert_eq!(keys, ["7", "636", "620", "590"]);
+    }
+
+    #[test]
+    fn the_page_opens_on_the_newest_issues() {
+        let query = IssuesQuery::default();
+        assert_eq!(query.input(None).sort, Some(IssueListSort::Created));
+        assert!(!query.filtered());
     }
 
     #[test]
