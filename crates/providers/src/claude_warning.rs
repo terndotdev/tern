@@ -263,6 +263,8 @@ fn windows<'a>(account: &'a Account, rule: &'a Rule) -> impl Iterator<Item = &'a
 
 #[cfg(test)]
 mod simulation;
+#[cfg(test)]
+mod switch_simulation;
 
 #[cfg(test)]
 mod tests {

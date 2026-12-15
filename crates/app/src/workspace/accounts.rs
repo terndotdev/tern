@@ -1916,7 +1916,7 @@ impl Workspace {
                     }
                     Ahead::Stuck(over) => {
                         ahead_state = Some(format!(
-                            "not moving on from {from} before the warning ({}): every other account is past its threshold or at its limit, so only the limit switches",
+                            "not moving on from {from} before the warning ({}): every other account is past its threshold, at its limit or holds too little to outlast it, so only the limit switches",
                             reached(&over)
                         ));
                         None
