@@ -1,12 +1,14 @@
-//! Several Claude accounts on this Mac, and switching the Claude Code CLI
-//! between them while its config folder, and the sessions in it, stay as
-//! they are.
+//! Several Claude accounts on this Mac, each signed in with Claude Code's
+//! own `claude auth login` in a Claude Code config folder of its own, and
+//! switching Claude between them by the folder it runs with.
 //!
-//! The CLI keeps its sign-in in two places: the credential in the login
-//! Keychain and the account it names under `oauthAccount` in `.claude.json`.
-//! Switching writes another account's credential and `oauthAccount` there,
-//! as signing out and in with the CLI would. The design is in
-//! `docs/accounts.md`.
+//! The default account is whatever Claude Code is signed in to in the
+//! Claude instance's own home (`~/.claude`, or the home the user set). Every
+//! other account lives in a folder tern makes under `claude-profiles`, which
+//! shares the user's own Claude Code content and sessions with the default
+//! home ([`crate::claude_folders`]). tern never reads, keeps or writes a
+//! Claude credential: Claude Code keeps each folder's sign-in where it
+//! always does. The design is in `docs/accounts.md`.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -45,10 +47,10 @@ pub const ACCOUNT_KEYS: [&str; 12] = [
     "hybridGatewayIdp",
 ];
 
-/// How long a running Claude Code keeps the credential it read before it
-/// reads the Keychain again (30 seconds in the CLI), with some room. A turn
-/// resumed after a switch waits this long, so it runs on the new account.
-pub const RESUME_AFTER: Duration = Duration::from_secs(35);
+/// How long a turn stopped by a limit waits after a switch before it is
+/// resumed, so the server has taken the new folder from its settings by the
+/// time the turn starts again.
+pub const RESUME_AFTER: Duration = Duration::from_secs(5);
 
 /// How long after a switch tern waits before it switches again on its own,
 /// so a limit the old account still reports cannot set off another.
@@ -150,7 +152,9 @@ pub fn swap_sign_in(
     Ok(Value::Object(credential).to_string())
 }
 
-/// The account the CLI is signed in to, as `.claude.json` names it.
+/// The account a Claude Code config folder is signed in to, as its
+/// `.claude.json` names it under `oauthAccount`. It names the account, not a
+/// credential.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Identity {
     /// The account and its organization, as [`claude_sign_in::account`]
@@ -158,15 +162,13 @@ pub struct Identity {
     pub id: String,
     pub email: Option<String>,
     pub organization: Option<String>,
-    /// `oauthAccount` as the CLI wrote it, to write back whole.
-    pub oauth_account: Value,
 }
 
 /// The account `.claude.json`'s text names, or `None` when signed out.
 pub fn identity(config: &str) -> Option<Identity> {
     let id = claude_sign_in::account(config)?;
     let value: Value = serde_json::from_str(config).ok()?;
-    let oauth_account = value.get("oauthAccount")?.clone();
+    let oauth_account = value.get("oauthAccount")?;
     let text = |key: &str| {
         oauth_account
             .get(key)
@@ -178,7 +180,6 @@ pub fn identity(config: &str) -> Option<Identity> {
         id,
         email: text("emailAddress"),
         organization: text("organizationName"),
-        oauth_account,
     })
 }
 
@@ -194,6 +195,21 @@ pub fn with_identity(config: &str, oauth_account: &Value) -> Result<String, Cred
     };
     object.insert("oauthAccount".to_owned(), oauth_account.clone());
     serde_json::to_string_pretty(&value).map_err(|_| CredentialError::NotJson)
+}
+
+/// Where an account's Claude Code sign-in is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Home {
+    /// The Claude instance's own home, which tern never changes or moves.
+    Default,
+    /// A folder tern made, `claude-profiles/<folder>` in tern's folder.
+    Profile { folder: String },
+    /// No folder is signed in to it: it was kept before accounts had
+    /// folders, or the default home signed in to another account. Signing
+    /// in to it again gives it a folder and keeps its place.
+    #[default]
+    SignedOut,
 }
 
 /// A limit window as tern last saw it for an account.
@@ -350,8 +366,8 @@ pub struct ComparisonLimits {
     pub windows: Vec<UsageWindow>,
 }
 
-/// A Claude account tern keeps. Its credential lives in tern's Keychain
-/// items, by [`Account::id`]; this holds only what the list shows.
+/// A Claude account tern keeps: what the list shows, and where its sign-in
+/// is. tern holds no credential of it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
@@ -363,32 +379,18 @@ pub struct Account {
     pub email: Option<String>,
     #[serde(default)]
     pub organization: Option<String>,
-    /// `oauthAccount` as the CLI wrote it.
-    pub oauth_account: Value,
+    /// Where Claude Code keeps its sign-in. An account kept before accounts
+    /// had folders has none, so it reads as signed out.
+    #[serde(default)]
+    pub home: Home,
     #[serde(default)]
     pub limits: Option<KnownLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison_limits: Option<ComparisonLimits>,
-    /// The plan it is on, as its sign-in names it ([`plan_of`]), kept when
-    /// tern keeps its sign-in.
+    /// The plan it is on, such as `default_claude_max_20x` or `max`, as the
+    /// server reports it while the account is in use ([`Accounts::note_plan`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
-}
-
-/// The plan a sign-in, the account's part of the CLI's credential, is on:
-/// the rate-limit tier the CLI keeps, such as `default_claude_max_5x`, or
-/// else the subscription type, such as `pro`.
-pub fn plan_of(sign_in: &Map<String, Value>) -> Option<String> {
-    let oauth = sign_in.get("claudeAiOauth")?;
-    let text = |key: &str| {
-        oauth
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|text| !text.is_empty() && *text != "default")
-            .map(str::to_owned)
-    };
-    text("rateLimitTier").or_else(|| text("subscriptionType"))
 }
 
 /// How much a plan holds, in Pro plans: Max holds 5 or 20 (its tier says
@@ -426,6 +428,33 @@ impl ShownName {
 }
 
 impl Account {
+    fn new(identity: &Identity, home: Home) -> Self {
+        Self {
+            id: identity.id.clone(),
+            label: None,
+            email: identity.email.clone(),
+            organization: identity.organization.clone(),
+            home,
+            limits: None,
+            comparison_limits: None,
+            plan: None,
+        }
+    }
+
+    /// Whether Claude Code is signed in to it in a folder, so Claude can be
+    /// switched to it.
+    pub fn signed_in(&self) -> bool {
+        self.home != Home::SignedOut
+    }
+
+    /// The folder tern made for it, when it has one.
+    pub fn folder(&self) -> Option<&str> {
+        match &self.home {
+            Home::Profile { folder } => Some(folder),
+            Home::Default | Home::SignedOut => None,
+        }
+    }
+
     /// Retains a newer comparison reading while an account edit is applied.
     pub fn merge_comparison(&mut self, other: &Self) {
         let Some(reading) = &other.comparison_limits else {
@@ -517,13 +546,32 @@ impl Account {
 /// The accounts tern keeps, in the user's order, which starts as the order
 /// they were added.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Accounts {
     #[serde(default)]
     pub accounts: Vec<Account>,
-    /// An account the user removed while the CLI was signed in to it, which
-    /// tern does not keep again until the CLI signs in to it again.
+    /// The home the user set for the Claude instance, which holds the
+    /// default account, or `None` for Claude Code's own. tern keeps it while
+    /// Claude runs in another account's folder, to go back to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub declined: Option<String>,
+    pub default_home: Option<String>,
+    /// The home Claude ran with when tern last saw it, as the instance's
+    /// `homePath`, `None` for its own. tern reads the folder in use from it
+    /// until a server on this Mac sends its settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_in_use: Option<String>,
+}
+
+/// What came of keeping the account a sign-in in a new folder named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Added {
+    /// A new account, at the end of the list.
+    New,
+    /// An account the list kept as signed out, which keeps its name and
+    /// place.
+    SignedInAgain,
+    /// An account already signed in elsewhere, so the new folder goes.
+    AlreadyKept,
 }
 
 impl Accounts {
@@ -531,38 +579,91 @@ impl Accounts {
         self.accounts.iter().find(|account| account.id == id)
     }
 
-    /// Keeps `identity`, or brings a kept one's details up to date. Returns
-    /// whether it is new.
-    pub fn keep(&mut self, identity: &Identity) -> bool {
-        if let Some(account) = self.accounts.iter_mut().find(|a| a.id == identity.id) {
-            account.email = identity.email.clone();
-            account.organization = identity.organization.clone();
-            account.oauth_account = identity.oauth_account.clone();
-            return false;
-        }
-        self.accounts.push(Account {
-            id: identity.id.clone(),
-            label: None,
-            email: identity.email.clone(),
-            organization: identity.organization.clone(),
-            oauth_account: identity.oauth_account.clone(),
-            limits: None,
-            comparison_limits: None,
-            plan: None,
-        });
-        true
+    /// The accounts Claude can be switched to, those signed in to a folder,
+    /// in the user's order.
+    pub fn switchable(&self) -> Vec<Account> {
+        self.accounts
+            .iter()
+            .filter(|account| account.signed_in())
+            .cloned()
+            .collect()
     }
 
-    /// Notes `plan` as account `id`'s, as its sign-in names it. A sign-in
-    /// that names none leaves the one kept. Returns whether it changed.
-    pub fn note_plan(&mut self, id: &str, plan: Option<String>) -> bool {
-        match (self.accounts.iter_mut().find(|a| a.id == id), plan) {
-            (Some(account), Some(plan)) if account.plan.as_ref() != Some(&plan) => {
-                account.plan = Some(plan);
-                true
+    /// Takes in the account the default home is signed in to now,
+    /// `identity`, or `None` when it is signed out. That account is the
+    /// default one: kept if it is new, or signed in again if the list kept
+    /// it as signed out. An account the default home held before is signed
+    /// out now. Returns whether anything changed.
+    pub fn default_signed_in(&mut self, identity: Option<&Identity>) -> bool {
+        let mut changed = false;
+        for account in &mut self.accounts {
+            if account.home == Home::Default
+                && identity.is_none_or(|identity| identity.id != account.id)
+            {
+                account.home = Home::SignedOut;
+                changed = true;
             }
-            _ => false,
         }
+        let Some(identity) = identity else {
+            return changed;
+        };
+        match self.accounts.iter_mut().find(|a| a.id == identity.id) {
+            // Signed in to its own folder too, where it stays.
+            Some(account) if matches!(account.home, Home::Profile { .. }) => {}
+            Some(account) => {
+                let before = account.clone();
+                account.home = Home::Default;
+                account.email.clone_from(&identity.email);
+                account.organization.clone_from(&identity.organization);
+                changed |= *account != before;
+            }
+            None => {
+                self.accounts.push(Account::new(identity, Home::Default));
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Keeps `identity`, which a sign-in in tern's folder `folder` named.
+    pub fn add_in_folder(&mut self, identity: &Identity, folder: &str) -> Added {
+        let home = Home::Profile {
+            folder: folder.to_owned(),
+        };
+        match self.accounts.iter_mut().find(|a| a.id == identity.id) {
+            Some(account) if account.signed_in() => Added::AlreadyKept,
+            Some(account) => {
+                account.home = home;
+                account.email.clone_from(&identity.email);
+                account.organization.clone_from(&identity.organization);
+                Added::SignedInAgain
+            }
+            None => {
+                self.accounts.push(Account::new(identity, home));
+                Added::New
+            }
+        }
+    }
+
+    /// Notes `plan` as account `id`'s, as the server reports it for the
+    /// account in use. A plan tern kept that says more, such as Max 20x
+    /// where the server says Max, stays. Returns whether it changed.
+    pub fn note_plan(&mut self, id: &str, plan: Option<&str>) -> bool {
+        let Some(plan) = plan.map(str::trim).filter(|plan| !plan.is_empty()) else {
+            return false;
+        };
+        let Some(account) = self.accounts.iter_mut().find(|a| a.id == id) else {
+            return false;
+        };
+        let says_more = account.plan.as_deref().is_some_and(|kept| {
+            kept.to_ascii_lowercase()
+                .contains(&plan.to_ascii_lowercase())
+        });
+        if says_more {
+            return false;
+        }
+        account.plan = Some(plan.to_owned());
+        true
     }
 
     /// Names the account `label`, or takes its name away when it is blank.
@@ -573,26 +674,16 @@ impl Accounts {
         }
     }
 
-    /// Forgets account `id`. When the CLI is still signed in to it
-    /// (`signed_in`), tern does not keep it again on its own until the CLI
-    /// signs in to it again.
-    pub fn remove(&mut self, id: &str, signed_in: Option<&str>) {
+    /// Forgets account `id`.
+    pub fn remove(&mut self, id: &str) {
         self.accounts.retain(|account| account.id != id);
-        if signed_in == Some(id) {
-            self.declined = Some(id.to_owned());
-        }
     }
 
-    /// Takes in the account the CLI is signed in to now, and says whether
-    /// tern keeps it on its own: one it does not keep yet, unless the user
-    /// removed it while the CLI stayed signed in to it. Leaving that
-    /// account, by signing out or in to another, lifts it, so signing in to
-    /// it again keeps it.
-    pub fn should_keep(&mut self, signed_in: Option<&str>) -> bool {
-        if self.declined.is_some() && self.declined.as_deref() != signed_in {
-            self.declined = None;
+    /// Marks account `id` signed out, as when its folder no longer names it.
+    pub fn signed_out(&mut self, id: &str) {
+        if let Some(account) = self.accounts.iter_mut().find(|a| a.id == id) {
+            account.home = Home::SignedOut;
         }
-        signed_in.is_some_and(|id| self.get(id).is_none() && self.declined.as_deref() != Some(id))
     }
 
     /// Notes `limits` as account `id`'s. Only the windows for every model
@@ -746,32 +837,12 @@ pub fn offer(local: bool, accounts: &Accounts, active: Option<&str>) -> Offer {
     if accounts
         .accounts
         .iter()
-        .any(|account| Some(account.id.as_str()) != active)
+        .any(|account| account.signed_in() && Some(account.id.as_str()) != active)
     {
         Offer::Switch
     } else {
         Offer::Add
     }
-}
-
-/// What switching to an account does first.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Plan {
-    /// Keeps the credential of the account signed in now, since the CLI
-    /// rotates it while it is in use and the copy tern has goes stale, then
-    /// writes the target's.
-    CaptureThenWrite { capture: Identity, target: String },
-    /// Nobody is signed in: writes the target's.
-    Write { target: String },
-}
-
-/// Why switching cannot start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum PlanError {
-    #[error("that account is already signed in")]
-    AlreadyActive,
-    #[error("that account is not kept")]
-    Unknown,
 }
 
 /// Why a step with the accounts failed.
@@ -785,14 +856,28 @@ pub enum AccountError {
     Broken,
     /// tern has no credential kept for the account.
     Missing,
-    AlreadyActive,
-    Unknown,
     /// A test run would reach the real sign-in.
     NotInTests,
+    /// No folder is signed in to the account: sign in to it again.
+    NeedsSignIn,
+    AlreadyActive,
+    Unknown,
+    /// The account a new folder signed in to is already kept, so the
+    /// folder was removed.
+    AlreadyKept,
+    /// The account Claude runs with now cannot be removed.
+    InUse,
+    /// A turn that began before a switch still runs on the account.
+    StillRunning,
+    /// The default account lives in the Claude instance's own home, which
+    /// tern does not remove; signing out of it is Claude Code's.
+    DefaultHome,
+    /// No server on this Mac takes the switch.
+    NoServer,
     /// `claude auth logout` did not sign the folder out, in its words, so
     /// the folder stays.
     LogoutFailed(String),
-    /// The Keychain or a file refused, as it explains it.
+    /// A file or folder refused, as it explains it.
     Failed(String),
 }
 
@@ -806,42 +891,40 @@ impl From<CredentialError> for AccountError {
     }
 }
 
-impl From<PlanError> for AccountError {
-    fn from(error: PlanError) -> Self {
-        match error {
-            PlanError::AlreadyActive => AccountError::AlreadyActive,
-            PlanError::Unknown => AccountError::Unknown,
-        }
-    }
-}
-
 impl From<std::io::Error> for AccountError {
     fn from(error: std::io::Error) -> Self {
         AccountError::Failed(error.to_string())
     }
 }
 
-/// How to switch to `target`, with `on_disk` signed in now. The account
-/// signed in is captured whether or not it is kept, so switching never
-/// loses a sign-in.
-pub fn plan(
+/// Where switching to `target`, with `active` in use, runs Claude: the home
+/// the account is signed in to.
+pub fn switch_home(
     accounts: &Accounts,
-    on_disk: Option<&Identity>,
+    active: Option<&str>,
     target: &str,
-) -> Result<Plan, PlanError> {
-    if accounts.get(target).is_none() {
-        return Err(PlanError::Unknown);
+) -> Result<Home, AccountError> {
+    let account = accounts.get(target).ok_or(AccountError::Unknown)?;
+    if active == Some(target) {
+        return Err(AccountError::AlreadyActive);
     }
-    match on_disk {
-        Some(identity) if identity.id == target => Err(PlanError::AlreadyActive),
-        Some(identity) => Ok(Plan::CaptureThenWrite {
-            capture: identity.clone(),
-            target: target.to_owned(),
-        }),
-        None => Ok(Plan::Write {
-            target: target.to_owned(),
-        }),
+    match &account.home {
+        Home::SignedOut => Err(AccountError::NeedsSignIn),
+        home => Ok(home.clone()),
     }
+}
+
+/// Whether account `id` can be removed with `active` in use: not the one in
+/// use, and not the default one, whose home is Claude Code's own.
+pub fn removable(accounts: &Accounts, active: Option<&str>, id: &str) -> Result<(), AccountError> {
+    let account = accounts.get(id).ok_or(AccountError::Unknown)?;
+    if active == Some(id) {
+        return Err(AccountError::InUse);
+    }
+    if account.home == Home::Default {
+        return Err(AccountError::DefaultHome);
+    }
+    Ok(())
 }
 
 /// Turns of Claude threads that a usage limit stopped, as they come in.
@@ -971,7 +1054,7 @@ mod tests {
             label: None,
             email: Some(format!("{id}@example.com")),
             organization: None,
-            oauth_account: json!({ "accountUuid": id }),
+            home: Home::Default,
             comparison_limits: None,
             limits: (!windows.is_empty()).then(|| KnownLimits {
                 checked_at: "2026-12-01T11:00:00Z".to_owned(),
@@ -1002,6 +1085,24 @@ mod tests {
             used_percent: used,
             resets_at: resets.map(str::to_owned),
             window_duration_mins: None,
+        }
+    }
+
+    fn me(id: &str) -> Identity {
+        identity(&json!({ "oauthAccount": { "accountUuid": id, "emailAddress": format!("{id}@example.com") } }).to_string()).unwrap()
+    }
+
+    fn homes(accounts: &Accounts) -> Vec<(&str, &Home)> {
+        accounts
+            .accounts
+            .iter()
+            .map(|account| (account.id.as_str(), &account.home))
+            .collect()
+    }
+
+    fn profile(folder: &str) -> Home {
+        Home::Profile {
+            folder: folder.to_owned(),
         }
     }
 
@@ -1120,79 +1221,169 @@ mod tests {
     }
 
     #[test]
-    fn keeping_an_account_twice_updates_it() {
+    fn the_identity_names_the_account_not_a_credential() {
+        let config = r#"{"numStartups": 3, "oauthAccount": {"accountUuid": "a-1", "emailAddress": "me@example.com", "organizationUuid": "o-1", "organizationName": "Me"}}"#;
+        let me = identity(config).unwrap();
+        assert_eq!(me.id, "a-1/o-1");
+        assert_eq!(me.email.as_deref(), Some("me@example.com"));
+        assert_eq!(me.organization.as_deref(), Some("Me"));
+        assert_eq!(identity(r#"{"numStartups": 3}"#), None);
+    }
+
+    #[test]
+    fn the_default_account_follows_the_default_home() {
         let mut accounts = Accounts::default();
-        let me = identity(
-            r#"{"oauthAccount": {"accountUuid": "a-1", "emailAddress": "me@example.com"}}"#,
-        )
-        .unwrap();
-        assert!(accounts.keep(&me));
-        accounts.rename("a-1", "  Work ");
-        assert_eq!(accounts.get("a-1").unwrap().name(), "Work");
-        let renamed = Identity {
-            email: Some("new@example.com".to_owned()),
-            ..me
-        };
-        assert!(!accounts.keep(&renamed));
-        let kept = accounts.get("a-1").unwrap();
+        assert!(!accounts.default_signed_in(None));
+        // The first look keeps the account the default home holds.
+        assert!(accounts.default_signed_in(Some(&me("a"))));
+        assert!(!accounts.default_signed_in(Some(&me("a"))), "nothing new");
+        assert_eq!(homes(&accounts), [("a", &Home::Default)]);
+        accounts.rename("a", "Work");
+        // Signing in there to another account changes the default account:
+        // the one it held before stays, with its name, needing a sign-in.
+        assert!(accounts.default_signed_in(Some(&me("b"))));
         assert_eq!(
-            (kept.name(), kept.email.as_deref()),
-            ("Work", Some("new@example.com"))
+            homes(&accounts),
+            [("a", &Home::SignedOut), ("b", &Home::Default)]
         );
-        // A name the user gave shows as it is, the email masked.
-        assert_eq!(kept.email_name(), None);
-        accounts.rename("a-1", " ");
-        let kept = accounts.get("a-1").unwrap();
-        assert_eq!(kept.name(), "new@example.com");
-        assert_eq!(kept.shown_name().email(), Some("new@example.com"));
-        accounts.remove("a-1", None);
-        assert!(accounts.accounts.is_empty());
+        assert_eq!(accounts.get("a").unwrap().name(), "Work");
+        // Signing in there to it again brings it back in its place.
+        assert!(accounts.default_signed_in(Some(&me("a"))));
+        assert_eq!(
+            homes(&accounts),
+            [("a", &Home::Default), ("b", &Home::SignedOut)]
+        );
+        // Signing out of the default home leaves no default account.
+        assert!(accounts.default_signed_in(None));
+        assert_eq!(
+            homes(&accounts),
+            [("a", &Home::SignedOut), ("b", &Home::SignedOut)]
+        );
+        // An account with a folder of its own keeps it, even when the
+        // default home signs in to it too.
+        accounts.add_in_folder(&me("b"), "p1");
+        assert!(!accounts.default_signed_in(Some(&me("b"))));
+        assert_eq!(accounts.get("b").unwrap().home, profile("p1"));
     }
 
     #[test]
-    fn the_account_signed_in_is_kept_on_its_own() {
+    fn a_new_folder_adds_an_account_or_signs_one_in_again() {
         let mut accounts = Accounts::default();
-        assert!(!accounts.should_keep(None), "signed out");
-        assert!(accounts.should_keep(Some("a")));
-        accounts.accounts.push(account("a", &[]));
-        assert!(!accounts.should_keep(Some("a")), "kept already");
-        assert!(accounts.should_keep(Some("b")));
+        accounts.default_signed_in(Some(&me("a")));
+        assert_eq!(accounts.add_in_folder(&me("b"), "p1"), Added::New);
+        // Kept already, in the default home or a folder: the new folder goes.
+        assert_eq!(accounts.add_in_folder(&me("a"), "p2"), Added::AlreadyKept);
+        assert_eq!(accounts.add_in_folder(&me("b"), "p3"), Added::AlreadyKept);
+        assert_eq!(
+            homes(&accounts),
+            [("a", &Home::Default), ("b", &profile("p1"))]
+        );
+        // An account kept as signed out keeps its name and place.
+        accounts.rename("b", "Studio");
+        accounts.signed_out("b");
+        accounts.add_in_folder(&me("c"), "p4");
+        let again = Identity {
+            email: Some("new@example.com".to_owned()),
+            ..me("b")
+        };
+        assert_eq!(accounts.add_in_folder(&again, "p5"), Added::SignedInAgain);
+        let b = accounts.get("b").unwrap();
+        assert_eq!(
+            (b.name(), b.email.as_deref(), &b.home),
+            ("Studio", Some("new@example.com"), &profile("p5"))
+        );
+        assert_eq!(accounts.accounts[1].id, "b");
     }
 
     #[test]
-    fn an_account_removed_while_signed_in_waits_for_a_new_sign_in() {
-        let mut accounts = Accounts {
-            accounts: vec![account("a", &[]), account("b", &[])],
-            ..Accounts::default()
-        };
-        accounts.remove("a", Some("a"));
-        assert!(!accounts.should_keep(Some("a")), "still signed in to it");
-        assert!(!accounts.should_keep(Some("a")), "every look after");
-        // Signing out, then in again, keeps it.
-        assert!(!accounts.should_keep(None));
-        assert!(accounts.should_keep(Some("a")));
+    fn only_accounts_signed_in_to_a_folder_can_be_switched_to() {
+        let mut accounts = Accounts::default();
+        accounts.default_signed_in(Some(&me("a")));
+        accounts.add_in_folder(&me("b"), "p1");
+        accounts.add_in_folder(&me("c"), "p2");
+        accounts.signed_out("c");
+        let ids: Vec<String> = accounts.switchable().into_iter().map(|a| a.id).collect();
+        assert_eq!(ids, ["a", "b"]);
+        assert_eq!(switch_home(&accounts, Some("a"), "b"), Ok(profile("p1")));
+        assert_eq!(switch_home(&accounts, Some("b"), "a"), Ok(Home::Default));
+        assert_eq!(
+            switch_home(&accounts, Some("a"), "a"),
+            Err(AccountError::AlreadyActive)
+        );
+        assert_eq!(
+            switch_home(&accounts, Some("a"), "c"),
+            Err(AccountError::NeedsSignIn)
+        );
+        assert_eq!(
+            switch_home(&accounts, Some("a"), "nobody"),
+            Err(AccountError::Unknown)
+        );
+        // Only another account signed in somewhere is offered.
+        assert_eq!(offer(true, &accounts, Some("a")), Offer::Switch);
+        accounts.signed_out("b");
+        assert_eq!(offer(true, &accounts, Some("a")), Offer::Add);
+    }
 
-        accounts.accounts.push(account("a", &[]));
-        accounts.remove("a", Some("a"));
-        // So does signing in to another account first.
-        assert!(!accounts.should_keep(Some("b")));
-        assert!(accounts.should_keep(Some("a")));
+    #[test]
+    fn neither_the_account_in_use_nor_the_default_one_is_removed() {
+        let mut accounts = Accounts::default();
+        accounts.default_signed_in(Some(&me("a")));
+        accounts.add_in_folder(&me("b"), "p1");
+        accounts.add_in_folder(&me("c"), "p2");
+        accounts.signed_out("c");
+        assert_eq!(
+            removable(&accounts, Some("b"), "a"),
+            Err(AccountError::DefaultHome)
+        );
+        assert_eq!(
+            removable(&accounts, Some("b"), "b"),
+            Err(AccountError::InUse)
+        );
+        assert_eq!(removable(&accounts, Some("a"), "b"), Ok(()));
+        assert_eq!(removable(&accounts, Some("a"), "c"), Ok(()));
+        accounts.remove("b");
+        assert_eq!(homes(&accounts).len(), 2);
+    }
 
-        // An account removed while another is signed in comes back at once.
-        accounts.remove("b", Some("a"));
-        assert_eq!(accounts.declined, None);
-        assert!(accounts.should_keep(Some("b")));
+    #[test]
+    fn a_list_kept_before_folders_reads_as_signed_out() {
+        let old = json!({ "accounts": [
+            { "id": "a", "email": "a@example.com", "oauthAccount": { "accountUuid": "a" } },
+        ], "declined": "x" });
+        let accounts: Accounts = serde_json::from_value(old).unwrap();
+        assert_eq!(homes(&accounts), [("a", &Home::SignedOut)]);
+        // Written again, it has no credential's or old field's trace.
+        let written = serde_json::to_value(&accounts).unwrap();
+        assert_eq!(
+            written["accounts"][0]["home"],
+            json!({ "kind": "signedOut" })
+        );
+        assert!(written["accounts"][0].get("oauthAccount").is_none());
+        assert!(written.get("declined").is_none());
+    }
+
+    #[test]
+    fn renaming_shows_the_name_and_masks_the_email() {
+        let mut accounts = Accounts::default();
+        accounts.default_signed_in(Some(&me("a")));
+        accounts.rename("a", "  Work ");
+        let kept = accounts.get("a").unwrap();
+        assert_eq!(kept.name(), "Work");
+        assert_eq!(kept.email_name(), None);
+        accounts.rename("a", " ");
+        let kept = accounts.get("a").unwrap();
+        assert_eq!(kept.name(), "a@example.com");
+        assert_eq!(kept.shown_name().email(), Some("a@example.com"));
     }
 
     #[test]
     fn an_account_with_no_email_is_named_by_its_organization() {
         let mut accounts = Accounts::default();
-        accounts.keep(&Identity {
+        accounts.default_signed_in(Some(&Identity {
             id: "a".to_owned(),
             email: None,
             organization: Some("Example Inc".to_owned()),
-            oauth_account: json!({ "accountUuid": "a" }),
-        });
+        }));
         assert_eq!(accounts.get("a").unwrap().name(), "Example Inc");
     }
 
@@ -1243,25 +1434,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_is_read_from_the_sign_in_and_weighs_the_room() {
-        let sign_in = |oauth: Value| {
-            let Value::Object(map) = json!({ "claudeAiOauth": oauth }) else {
-                unreachable!()
-            };
-            plan_of(&map)
-        };
-        // The tier says more than the subscription.
-        assert_eq!(
-            sign_in(
-                json!({ "subscriptionType": "max", "rateLimitTier": "default_claude_max_20x" })
-            ),
-            Some("default_claude_max_20x".to_owned())
-        );
-        assert_eq!(
-            sign_in(json!({ "subscriptionType": "pro", "rateLimitTier": "default" })),
-            Some("pro".to_owned())
-        );
-        assert_eq!(sign_in(json!({ "accessToken": "x" })), None);
+    fn the_plan_comes_from_the_server_and_weighs_the_room() {
         assert_eq!(plan_size(Some("pro")), 1.);
         assert_eq!(plan_size(Some("max")), 5.);
         assert_eq!(plan_size(Some("default_claude_max_5x")), 5.);
@@ -1276,14 +1449,19 @@ mod tests {
             ..account("a", &[(60., None), (20., None)])
         };
         assert_eq!(max.room(now), Some(2.));
-        // A plan a sign-in does not name leaves the one noted.
         let mut accounts = Accounts {
             accounts: vec![max],
             ..Accounts::default()
         };
         assert!(!accounts.note_plan("a", None));
-        assert!(accounts.note_plan("a", Some("ultra".to_owned())));
+        assert!(!accounts.note_plan("a", Some(" ")));
+        assert!(accounts.note_plan("a", Some("ultra")));
         assert_eq!(accounts.get("a").unwrap().plan.as_deref(), Some("ultra"));
+        // A tier kept from before says more than the server's "max".
+        accounts.accounts[0].plan = Some("default_claude_max_20x".to_owned());
+        assert!(!accounts.note_plan("a", Some("max")));
+        assert!(accounts.note_plan("a", Some("pro")));
+        assert_eq!(accounts.get("a").unwrap().plan.as_deref(), Some("pro"));
     }
 
     #[test]
@@ -1457,46 +1635,6 @@ mod tests {
         assert_eq!(offer(true, &one, Some("a")), Offer::Add);
         assert_eq!(offer(true, &one, None), Offer::Switch);
         assert_eq!(offer(true, &Accounts::default(), None), Offer::Add);
-    }
-
-    #[test]
-    fn switching_captures_the_account_signed_in_first() {
-        let accounts = Accounts {
-            accounts: vec![account("a", &[]), account("b", &[])],
-            ..Accounts::default()
-        };
-        let signed_in = |id: &str| Identity {
-            id: id.to_owned(),
-            email: None,
-            organization: None,
-            oauth_account: json!({ "accountUuid": id }),
-        };
-        assert_eq!(
-            plan(&accounts, Some(&signed_in("a")), "b"),
-            Ok(Plan::CaptureThenWrite {
-                capture: signed_in("a"),
-                target: "b".to_owned()
-            })
-        );
-        // One tern does not keep yet is captured too, so it is not lost.
-        assert_eq!(
-            plan(&accounts, Some(&signed_in("z")), "b"),
-            Ok(Plan::CaptureThenWrite {
-                capture: signed_in("z"),
-                target: "b".to_owned()
-            })
-        );
-        assert_eq!(
-            plan(&accounts, None, "b"),
-            Ok(Plan::Write {
-                target: "b".to_owned()
-            })
-        );
-        assert_eq!(
-            plan(&accounts, Some(&signed_in("b")), "b"),
-            Err(PlanError::AlreadyActive)
-        );
-        assert_eq!(plan(&accounts, None, "c"), Err(PlanError::Unknown));
     }
 
     fn thread(id: &str, limited_run: Option<&str>, claude: bool) -> ThreadShell {

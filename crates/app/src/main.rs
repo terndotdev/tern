@@ -1,9 +1,9 @@
 mod app_nap;
-mod claude_accounts;
 #[expect(
     dead_code,
-    reason = "the accounts move into these folders in the next step of #764"
+    reason = "the next step of #764 removes the credential code nothing calls now"
 )]
+mod claude_accounts;
 mod claude_profiles;
 mod claude_switch_log;
 mod google_accounts;

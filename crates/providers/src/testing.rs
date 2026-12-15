@@ -3,12 +3,11 @@
 //! feature.
 
 use jiff::{Timestamp, ToSpan as _};
-use serde_json::{Map, Value};
 use tern_protocol::server::{
     AuthStatus, ProviderAuth, ProviderModel, ProviderStatus, ServerProvider,
 };
 
-use crate::claude_accounts::{Account, KnownLimits, KnownWindow};
+use crate::claude_accounts::{Account, Home, KnownLimits, KnownWindow};
 
 /// A server's providers: Codex and Claude Code signed in and ready, each
 /// with a few models, and the Antigravity runtime not installed.
@@ -99,20 +98,24 @@ pub fn providers() -> Vec<ServerProvider> {
 /// The id of the fake account the CLI is signed in to.
 pub const SIGNED_IN: &str = "account-1";
 
-/// Four Claude accounts around `now`: the one signed in, half used; one the
-/// user named, whose weekly window is nearly full and resets in two days;
-/// one at its limit for another hour; and one whose limits tern has not
-/// seen.
+/// Four Claude accounts around `now`: the one in use, in the default home,
+/// half used; one the user named, in a folder of its own, whose weekly
+/// window is nearly full and resets in two days; one at its limit for
+/// another hour; and one kept from before accounts had folders, which needs
+/// a sign-in and whose limits tern has not seen.
 pub fn claude_accounts(now: Timestamp) -> Vec<Account> {
     let account = |id: &str, email: &str| Account {
         id: id.into(),
         label: None,
         email: Some(email.into()),
         organization: None,
-        oauth_account: Value::Object(Map::new()),
+        home: Home::SignedOut,
         limits: None,
         comparison_limits: None,
         plan: None,
+    };
+    let profile = |folder: &str| Home::Profile {
+        folder: folder.into(),
     };
     let checked_at = now.to_string();
     let limits = |windows| KnownLimits {
@@ -133,15 +136,18 @@ pub fn claude_accounts(now: Timestamp) -> Vec<Account> {
     vec![
         Account {
             limits: Some(limits(vec![session(48., 3), weekly(31., 100)])),
+            home: Home::Default,
             ..account(SIGNED_IN, "work@example.com")
         },
         Account {
             label: Some("Personal".into()),
             limits: Some(limits(vec![weekly(92., 48)])),
+            home: profile("account-2"),
             ..account("account-2", "me@example.com")
         },
         Account {
             limits: Some(limits(vec![session(100., 1)])),
+            home: profile("account-3"),
             ..account("account-3", "jiwoo.lee@example.com")
         },
         Account {

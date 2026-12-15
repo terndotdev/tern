@@ -1,11 +1,12 @@
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::component::Root;
 use gpui_kit::{AppContext as _, Context, TestAppContext};
 use serde_json::json;
-use tern_backend::{Backend, ConnectionStatus};
+use tern_backend::{Backend, ConnectionStatus, Recorded};
 use tern_connections::servers::ServerKey;
 use tern_connections::{local_server, saved};
 use tern_core::Shell;
@@ -16,12 +17,12 @@ use tern_protocol::shell::ShellThreadStatus;
 use tern_protocol::shell::ThreadShell;
 use tern_scheduled_view::host::ScheduledState;
 
-use super::{AccountError, Accounts, CLAUDE, logic, store, switch_claude_account};
+use super::{AccountError, Accounts, CLAUDE, Home, logic, profiles, store, switch_claude_account};
 use crate::prefs;
 use crate::workspace::{Links, Server, Workspace};
 
 #[test]
-fn manual_switch_resumes_held_runs() {
+fn switching_moves_claude_to_the_accounts_folder() {
     crate::workspace::test_support::run_in_scratch(concat!(module_path!(), "::switch_in_scratch"));
 }
 
@@ -60,8 +61,8 @@ fn config() -> ServerConfig {
 fn fake_server(
     threads: Vec<ThreadShell>,
     cx: &mut Context<Workspace>,
-) -> (Server, impl FnMut() -> Vec<Command> + use<>) {
-    let (backend, received) = Backend::record_dispatches();
+) -> (Server, impl FnMut() -> Vec<Recorded> + use<>) {
+    let (backend, received) = Backend::record_requests();
     (
         Server {
             token: "fake-session".into(),
@@ -93,6 +94,63 @@ fn fake_server(
     )
 }
 
+/// The commands among `recorded`.
+fn dispatched(recorded: &[Recorded]) -> Vec<&Command> {
+    recorded
+        .iter()
+        .filter_map(|recorded| match recorded {
+            Recorded::Dispatch(command) => Some(command),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The homes `recorded` saved, by instance.
+fn homes_saved(recorded: &[Recorded]) -> Vec<(String, Option<String>)> {
+    recorded
+        .iter()
+        .filter_map(|recorded| match recorded {
+            Recorded::Settings(input) => {
+                let mutation = input.provider_instance_mutation.as_ref()?;
+                Some((
+                    mutation["instanceId"].as_str()?.to_owned(),
+                    mutation["instance"]["config"]["homePath"]
+                        .as_str()
+                        .map(str::to_owned),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn account(id: &str) -> String {
+    json!({ "oauthAccount": { "accountUuid": id, "emailAddress": format!("{id}@example.com") } })
+        .to_string()
+}
+
+/// A fake `claude` that signs its folder out on `auth logout`, as Claude
+/// Code does, or refuses to when `works` is false.
+fn fake_claude(scratch: &Path, works: bool) -> String {
+    let path = scratch.join(if works { "claude-ok" } else { "claude-broken" });
+    let script = if works {
+        "#!/bin/sh\n[ \"$1 $2\" = 'auth logout' ] || exit 2\nprintf '{}' > \"$CLAUDE_CONFIG_DIR/.claude.json\"\n"
+    } else {
+        "#!/bin/sh\necho 'fake: could not sign out' >&2\nexit 1\n"
+    };
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path.display().to_string()
+}
+
+/// A new account folder signed in to `id`.
+fn folder_for(id: &str, default_home: &Path) -> (String, PathBuf) {
+    let name = profiles::make_folder(default_home).unwrap();
+    let path = profiles::profile_path(&name).unwrap();
+    fs::write(path.join(".claude.json"), account(id)).unwrap();
+    (name, path)
+}
+
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn switch_in_scratch(cx: &mut TestAppContext) {
@@ -102,26 +160,52 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         scratch.canonicalize().unwrap()
     );
     assert_eq!(std::env::var_os("HOME").unwrap(), scratch.join("home"));
-    assert_eq!(
-        std::env::var_os("CLAUDE_CONFIG_DIR").unwrap(),
-        scratch.join("claude")
-    );
     assert_eq!(std::env::var("TERN_KEYCHAIN").unwrap(), "off");
-    let identity = scratch.join("claude/.claude.json");
-    let credential = scratch.join("claude/fake-credential.json");
-    let account = |id: &str| json!({ "oauthAccount": { "accountUuid": id } }).to_string();
-    let sign_in =
-        |id: &str| json!({ "claudeAiOauth": { "accessToken": format!("fake-{id}") } }).to_string();
-    fs::write(&identity, account("before")).unwrap();
-    fs::write(&credential, sign_in("before")).unwrap();
-    let mut accounts = Accounts::default();
-    for id in ["before", "after", "missing"] {
-        accounts.keep(&logic::identity(&account(id)).unwrap());
+    // The default home is the scratch `CLAUDE_CONFIG_DIR`, with the user's
+    // own skills and memory in it.
+    let default_home = scratch.join("claude");
+    assert_eq!(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap(), default_home);
+    fs::create_dir(default_home.join("skills")).unwrap();
+    fs::write(default_home.join("CLAUDE.md"), "be kind").unwrap();
+    fs::write(default_home.join(".claude.json"), account("before")).unwrap();
+
+    // A folder shares the user's content and the sessions, and keeps its
+    // own sign-in.
+    let (after_folder, after_path) = folder_for("after", &default_home);
+    for shared in ["skills", "CLAUDE.md", "projects", "file-history"] {
+        assert_eq!(
+            fs::read_link(after_path.join(shared)).unwrap(),
+            default_home.join(shared),
+            "{shared}"
+        );
     }
+    assert!(default_home.join("projects").is_dir(), "made to be shared");
+    assert!(
+        after_path.join("agents").symlink_metadata().is_err(),
+        "none to share"
+    );
+    assert!(!after_path.join(".claude.json").is_symlink());
+
+    let mut accounts = Accounts::default();
+    let identity = |id: &str| logic::identity(&account(id)).unwrap();
+    accounts.default_signed_in(Some(&identity("before")));
+    accounts.add_in_folder(&identity("after"), &after_folder);
+    accounts.add_in_folder(&identity("missing"), "account-gone");
+    accounts.signed_out("missing");
     store::save(&accounts).unwrap();
-    saved::secrets("-claude-accounts", "claude-credentials.json")
-        .set("after", &sign_in("after"))
-        .unwrap();
+
+    // Folders left by a tern that quit while adding: one signed in to an
+    // account not kept yet, one signed in to nobody.
+    let (left_folder, _) = folder_for("left", &default_home);
+    let empty = profiles::make_folder(&default_home).unwrap();
+    assert!(store::settle_leftovers(&mut accounts));
+    assert_eq!(accounts.get("left").unwrap().folder(), Some(&*left_folder));
+    assert!(!profiles::profile_path(&empty).unwrap().exists());
+    assert!(after_path.exists(), "an account's own folder stays");
+    assert!(!store::settle_leftovers(&mut accounts));
+    accounts.remove("left");
+    profiles::remove_folder(&left_folder).unwrap();
+    store::save(&accounts).unwrap();
 
     cx.update(|cx| {
         gpui_kit::component::init(cx);
@@ -141,14 +225,15 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         Root::new(view, window, cx)
     });
     let workspace = workspace.unwrap();
+    cx.run_until_parked();
     let local = ServerKey("ws://127.0.0.1:3774".into());
     let remote = ServerKey("wss://fake-remote.invalid".into());
     let limit = Some("usage_limit");
-    let (mut local_commands, mut remote_commands) = cx.update(|_, cx| {
+    let (mut local_requests, mut remote_requests) = cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             assert!(this.servers.is_empty());
             assert!(!prefs::get(cx).auto_switch_claude);
-            let (server, local_commands) = fake_server(
+            let (server, local_requests) = fake_server(
                 vec![
                     thread("paused", CLAUDE, "failed", limit),
                     thread("already-resumed", CLAUDE, "failed", limit),
@@ -164,30 +249,35 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
             this.claude_runs_changed(&local, cx);
             // A shell can arrive before its provider config.
             this.servers.get_mut(&local).unwrap().config = Some(config());
-            let (mut server, remote_commands) =
+            let (mut server, remote_requests) =
                 fake_server(vec![thread("remote", CLAUDE, "failed", limit)], cx);
             server.config = Some(config());
             this.servers.insert(remote.clone(), server);
             this.claude_runs_changed(&remote, cx);
-            (local_commands, remote_commands)
+            (local_requests, remote_requests)
         })
+    });
+    // The watch finds Claude in the default home.
+    cx.background_executor
+        .advance_clock(tern_providers::claude_sign_in::POLL);
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let this = workspace.read(cx);
+        assert_eq!(this.claude.signed_in.as_deref(), Some("before"));
     });
 
     for (target, error) in [
         ("before", AccountError::AlreadyActive),
-        ("missing", AccountError::Missing),
+        ("missing", AccountError::NeedsSignIn),
     ] {
         cx.update(|_, cx| switch_claude_account(target.into(), cx));
-        cx.run_until_parked();
-        cx.background_executor.advance_clock(logic::RESUME_AFTER);
         cx.run_until_parked();
         cx.update(|_, cx| {
             let this = workspace.read(cx);
             assert_eq!(this.claude.error.as_ref(), Some(&error));
             assert!(this.claude.left_limit.is_none());
-            assert_eq!(fs::read_to_string(&identity).unwrap(), account("before"));
         });
-        assert!(local_commands().is_empty());
+        assert!(homes_saved(&local_requests()).is_empty());
     }
 
     cx.update(|_, cx| {
@@ -200,6 +290,22 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         });
     });
     cx.run_until_parked();
+    // Only the instance in the accounts' homes moves, to the folder.
+    let switched = local_requests();
+    assert_eq!(
+        homes_saved(&switched),
+        [(
+            CLAUDE.to_owned(),
+            Some(after_path.to_string_lossy().into_owned())
+        )]
+    );
+    assert!(
+        switched
+            .iter()
+            .any(|recorded| matches!(recorded, Recorded::RecheckSignIn(id) if id == CLAUDE))
+    );
+    // The turn running is left alone.
+    assert!(dispatched(&switched).is_empty());
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             assert_eq!(this.claude.signed_in.as_deref(), Some("after"));
@@ -207,6 +313,7 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
             let switch = this.claude.left_limit.as_ref().unwrap().at;
             this.claude_signed_in(
                 Some("before".into()),
+                None,
                 switch - jiff::SignedDuration::from_secs(1),
                 cx,
             );
@@ -220,20 +327,21 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
             this.claude_runs_changed(&local, cx);
         });
     });
-    let current = logic::identity(&fs::read_to_string(&identity).unwrap()).unwrap();
-    assert_eq!(current.id, "after");
-    let current: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&credential).unwrap()).unwrap();
-    assert_eq!(current["claudeAiOauth"]["accessToken"], "fake-after");
+    // The default home is never written.
+    assert_eq!(
+        fs::read_to_string(default_home.join(".claude.json")).unwrap(),
+        account("before")
+    );
 
     cx.run_until_parked();
     cx.background_executor
         .advance_clock(logic::RESUME_AFTER - Duration::from_secs(1));
     cx.run_until_parked();
-    assert!(local_commands().is_empty());
+    assert!(dispatched(&local_requests()).is_empty());
     cx.background_executor.advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-    let mut resumed: Vec<_> = local_commands()
+    let recorded = local_requests();
+    let mut resumed: Vec<_> = dispatched(&recorded)
         .into_iter()
         .map(|command| match command {
             Command::MessageDispatch {
@@ -242,17 +350,90 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
                 ..
             } => {
                 assert_eq!(run.0, format!("run-{}", thread_id.0));
-                thread_id.0
+                thread_id.0.clone()
             }
             command => panic!("unexpected command: {command:?}"),
         })
         .collect();
     resumed.sort();
     assert_eq!(resumed, ["during-switch", "late-stop", "paused"]);
-    assert!(remote_commands().is_empty());
-    cx.background_executor.advance_clock(logic::RESUME_AFTER);
+    assert!(remote_requests().is_empty());
+    // The watch now reads the folder Claude runs in.
+    cx.background_executor
+        .advance_clock(tern_providers::claude_sign_in::POLL);
     cx.run_until_parked();
-    assert!(local_commands().is_empty());
+    cx.update(|_, cx| {
+        let this = workspace.read(cx);
+        assert_eq!(this.claude.signed_in.as_deref(), Some("after"));
+        assert!(this.claude.error.is_none());
+    });
+
+    // A turn that began before the switch and stops on its limit long after
+    // it stopped on the account left: it carries on with the one in use, and
+    // until it ends that account stays.
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            let rows = &mut this.servers.get_mut(&local).unwrap().shell.threads;
+            rows.push(thread("long", CLAUDE, "running", None));
+            let run = (
+                local.clone(),
+                rows.last().unwrap().id.clone(),
+                RunId("run-long".into()),
+            );
+            this.claude.left_running.insert(run, "other".into());
+            assert!(this.claude_run_left_on("other"));
+            this.claude.left_limit = None;
+            let rows = &mut this.servers.get_mut(&local).unwrap().shell.threads;
+            *rows.last_mut().unwrap() = thread("long", CLAUDE, "failed", limit);
+            this.claude_runs_changed(&local, cx);
+            assert!(!this.claude_run_left_on("other"));
+            assert!(!this.claude.pending.is_limited());
+        });
+    });
+    assert!(matches!(
+        dispatched(&local_requests())[..],
+        [Command::MessageDispatch { thread_id, .. }] if thread_id.0 == "long"
+    ));
+
+    // Removing: never the account in use or the default one, and a folder
+    // only once Claude Code has signed it out.
+    let (ok, broken) = (fake_claude(&scratch, true), fake_claude(&scratch, false));
+    let mut list = store::load();
+    let (third_folder, third_path) = folder_for("third", &default_home);
+    list.add_in_folder(&identity("third"), &third_folder);
+    for (id, error) in [
+        ("after", AccountError::InUse),
+        ("before", AccountError::DefaultHome),
+    ] {
+        assert_eq!(store::remove(&mut list, Some("after"), id, &ok), Err(error));
+    }
+    let failed = store::remove(&mut list, Some("after"), "third", &broken);
+    assert!(
+        matches!(&failed, Err(AccountError::LogoutFailed(said)) if said.contains("could not sign out")),
+        "{failed:?}"
+    );
+    assert!(third_path.is_dir());
+    assert!(list.get("third").is_some());
+    store::remove(&mut list, Some("after"), "third", &ok).unwrap();
+    assert!(!third_path.exists());
+    assert!(list.get("third").is_none());
+    // Only the link went, not what it pointed to.
+    assert!(default_home.join("skills").is_dir());
+    assert_eq!(
+        fs::read_to_string(default_home.join("CLAUDE.md")).unwrap(),
+        "be kind"
+    );
+    // An account signed out of its folder outside tern can be removed too.
+    store::remove(&mut list, Some("after"), "missing", &broken).unwrap();
+
+    // A folder signed in to an account kept already goes again.
+    let (twice, twice_path) = folder_for("before", &default_home);
+    assert_eq!(
+        store::keep_added(&mut list, &twice, &ok).map(|identity| identity.id),
+        Err(AccountError::AlreadyKept)
+    );
+    assert!(!twice_path.exists());
+    assert_eq!(list.get("before").unwrap().home, Home::Default);
 
     // A reading queued before a rename must keep the current label, and an
     // account edit queued before the reading must keep its new model window.

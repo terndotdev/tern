@@ -1,11 +1,11 @@
-//! The Claude accounts in Claude Code's settings: the account the CLI is
-//! signed in to, each account in the user's order with its last known
-//! limits, a handle to drag it to another
-//! place, a switch and a menu to rename or remove it, then whether tern
-//! switches on a usage limit, how it picks the account and whether it goes
-//! back up the order. "Add Account" signs the CLI in to another account in a
-//! terminal on the server, then asks whether to keep using it
-//! ([`tern_providers::claude_add`]).
+//! The Claude accounts in Claude Code's settings: each account in the
+//! user's order with its last known limits, whether it is the one in use or
+//! the default one, a handle to drag it to another place, a switch, or a
+//! sign-in for one that needs it, and a menu to rename or remove it, then
+//! whether tern switches on a usage limit, how it picks the account and
+//! whether it goes back up the order. "Add Account" signs a new folder in to
+//! another account in a terminal on the server, then asks whether to switch
+//! to it ([`tern_providers::claude_add`]).
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -18,7 +18,7 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use std::cell::Cell;
 use std::rc::Rc;
-use tern_providers::claude_accounts::{Account, AccountError};
+use tern_providers::claude_accounts::{Account, AccountError, Home};
 use tern_providers::claude_add::{Choice, Phase};
 use tern_providers::claude_switch::{Mode, Reason};
 use tern_providers::claude_usage::CheckFailure;
@@ -43,9 +43,15 @@ pub fn describe(error: &AccountError, cx: &App) -> String {
         AccountError::Sealed => at.error_sealed.to_owned(),
         AccountError::Broken => at.error_broken.to_owned(),
         AccountError::Missing => at.error_missing.to_owned(),
+        AccountError::NotInTests => at.error_in_tests.to_owned(),
+        AccountError::NeedsSignIn => at.error_needs_sign_in.to_owned(),
         AccountError::AlreadyActive => at.error_already.to_owned(),
         AccountError::Unknown => at.error_unknown.to_owned(),
-        AccountError::NotInTests => at.error_in_tests.to_owned(),
+        AccountError::AlreadyKept => at.error_already_kept.to_owned(),
+        AccountError::InUse => at.error_in_use.to_owned(),
+        AccountError::StillRunning => at.error_still_running.to_owned(),
+        AccountError::DefaultHome => at.error_default.to_owned(),
+        AccountError::NoServer => at.error_no_server.to_owned(),
         AccountError::LogoutFailed(error) => (at.error_logout)(error),
         AccountError::Failed(error) => (at.error_failed)(error),
     }
@@ -174,16 +180,31 @@ fn summary(
             .child(email::name(account.name(), account.email_name().is_some()))
             .into_any_element()
     });
-    let badge = active.then(|| {
+    let pill = |color: Hsla, text: &'static str| {
         div()
             .flex_none()
             .px_1p5()
             .rounded(px(4.))
-            .bg(theme.success.opacity(0.12))
-            .text_color(theme.success)
+            .bg(color.opacity(0.12))
+            .text_color(color)
             .text_size(px(11.))
             .font_medium()
-            .child(at.in_use)
+            .child(text)
+    };
+    let badge = if active {
+        Some(pill(theme.success, at.in_use))
+    } else if !account.signed_in() {
+        Some(pill(theme.warning, at.needs_sign_in))
+    } else {
+        None
+    };
+    // The default account's folder is Claude Code's own, which is why it
+    // has no Remove.
+    let default = (account.home == Home::Default).then(|| {
+        div()
+            .id(SharedString::from(format!("default-{}", account.id)))
+            .child(pill(muted, at.default_badge))
+            .tooltip(|window, cx| Tooltip::new(self::at(cx).default_help).build(window, cx))
     });
     // Who it is, when the name does not already say.
     let who: Vec<&str> = [
@@ -281,7 +302,14 @@ fn summary(
         .flex_1()
         .min_w_0()
         .gap_0p5()
-        .child(h_flex().gap_2().min_w_0().child(name).children(badge))
+        .child(
+            h_flex()
+                .gap_2()
+                .min_w_0()
+                .child(name)
+                .children(badge)
+                .children(default),
+        )
         .when(!who.is_empty(), |this| {
             let email = account.label.as_ref().and(account.email.as_deref());
             this.child(
@@ -472,7 +500,7 @@ impl ClaudeAccountsView {
             .tooltip(at.add_help)
             .loading(matches!(
                 adding.as_ref().map(|adding| &adding.phase),
-                Some(Phase::Keeping)
+                Some(Phase::Preparing)
             ))
             .disabled(!shown.local || !connected || shown.loading || shown.busy || adding.is_some())
             .on_click(|_, _, cx| host::add_claude_account(cx));
@@ -512,19 +540,36 @@ impl ClaudeAccountsView {
         let summary = summary(account, active, check, renaming, cx);
 
         let id = account.id.clone();
+        let adding = host::claude_add_shown(cx).is_some();
         let switch = (!active).then(|| {
             let id = id.clone();
-            Button::new(("switch-account", index))
-                .outline()
-                .small()
-                .label(at.switch)
-                .tooltip(mask_email_in(
-                    &(at.switch_to)(account.name()),
-                    account.email_name(),
-                ))
-                .disabled(!shown.local || shown.busy)
-                .on_click(move |_, _, cx| host::switch_claude_account(id.clone(), cx))
+            if account.signed_in() {
+                Button::new(("switch-account", index))
+                    .outline()
+                    .small()
+                    .label(at.switch)
+                    .tooltip(mask_email_in(
+                        &(at.switch_to)(account.name()),
+                        account.email_name(),
+                    ))
+                    .disabled(!shown.local || shown.busy)
+                    .on_click(move |_, _, cx| host::switch_claude_account(id.clone(), cx))
+            } else {
+                // Signing in again runs as adding does, in a new folder.
+                Button::new(("sign-in-account", index))
+                    .outline()
+                    .small()
+                    .label(at.sign_in)
+                    .tooltip(mask_email_in(
+                        &(at.sign_in_to)(account.name()),
+                        account.email_name(),
+                    ))
+                    .disabled(!shown.local || shown.busy || adding)
+                    .on_click(move |_, _, cx| host::sign_in_claude_again(id.clone(), cx))
+            }
         });
+        // Neither the account in use nor the default one is removed.
+        let removable = !active && account.home != Home::Default;
         let menu_view = cx.weak_entity();
         let menu_account = account.clone();
         let menu = Button::new(("account-menu", index))
@@ -537,16 +582,20 @@ impl ClaudeAccountsView {
                 let at = self::at(cx);
                 let (view, account) = (menu_view.clone(), menu_account.clone());
                 let removed = menu_account.clone();
-                menu.item(PopupMenuItem::new(at.rename).icon(Lucide::Pencil).on_click(
+                let menu = menu.item(PopupMenuItem::new(at.rename).icon(Lucide::Pencil).on_click(
                     move |_, window, cx| {
                         let _ = view.update(cx, |view, cx| view.start_rename(&account, window, cx));
                     },
-                ))
-                .item(
-                    PopupMenuItem::new(at.remove)
-                        .icon(Lucide::Trash)
-                        .on_click(move |_, window, cx| remove_dialog(&removed, window, cx)),
-                )
+                ));
+                if removable {
+                    menu.item(
+                        PopupMenuItem::new(at.remove)
+                            .icon(Lucide::Trash)
+                            .on_click(move |_, window, cx| remove_dialog(&removed, window, cx)),
+                    )
+                } else {
+                    menu
+                }
             });
 
         // Dragged by its handle; the row follows the cursor from where it
@@ -664,42 +713,53 @@ fn render_adding(adding: AddShown, cx: &App) -> AnyElement {
             .overflow_hidden()
     };
     match (&adding.phase, adding.terminal) {
-        (Phase::Keeping, _) => div()
+        (Phase::Preparing, _) => div()
             .text_xs()
             .text_color(muted)
-            .child(at.keeping)
+            .child(at.preparing)
             .into_any_element(),
-        (Phase::SigningIn, terminal) => frame()
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .px_3()
-                    .py_1p5()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .child(div().text_color(theme.foreground).child(at.signing_in))
-                            .child(div().text_color(muted).child(at.terminal_hint)),
-                    )
-                    .child(
-                        Button::new("cancel-adding-claude")
-                            .ghost()
-                            .xsmall()
-                            .label(t(cx).cancel)
-                            .on_click(|_, _, cx| host::cancel_adding_claude(cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .h(px(256.))
-                    .w_full()
-                    .children(terminal.map(|terminal| terminal.into_any_element())),
-            )
+        (Phase::SigningIn, terminal) => {
+            let signing_in = match &adding.again {
+                Some(again) => email::text_with(&(at.signing_in_again)(&again.text), again.email()),
+                None => div().child(at.signing_in).into_any_element(),
+            };
+            frame()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .px_3()
+                        .py_1p5()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .child(div().text_color(theme.foreground).child(signing_in))
+                                .child(div().text_color(muted).child(at.terminal_hint)),
+                        )
+                        .child(
+                            Button::new("cancel-adding-claude")
+                                .ghost()
+                                .xsmall()
+                                .label(t(cx).cancel)
+                                .on_click(|_, _, cx| host::cancel_adding_claude(cx)),
+                        ),
+                )
+                .child(
+                    div()
+                        .h(px(256.))
+                        .w_full()
+                        .children(terminal.map(|terminal| terminal.into_any_element())),
+                )
+                .into_any_element()
+        }
+        (Phase::Keeping { .. }, _) => div()
+            .text_xs()
+            .text_color(muted)
+            .child(at.keeping_added)
             .into_any_element(),
         (Phase::Finished { .. }, _) => {
             let Some(added) = adding.added else {
@@ -709,29 +769,29 @@ fn render_adding(adding: AddShown, cx: &App) -> AnyElement {
                     .child(at.keeping_added)
                     .into_any_element();
             };
-            let previous = adding.previous.filter(|_| adding.can_go_back);
+            let active = adding.active.filter(|_| adding.can_switch);
             let buttons = h_flex()
                 .gap_1p5()
                 .flex_none()
-                .when_some(previous.as_ref(), |this, _| {
+                .when(adding.can_switch, |this| {
                     this.child(
-                        Button::new("adding-claude-go-back")
+                        Button::new("adding-claude-stay")
                             .outline()
                             .small()
-                            .label(at.go_back)
-                            .on_click(|_, _, cx| host::finish_adding_claude(Choice::GoBack, cx)),
+                            .label(at.stay)
+                            .on_click(|_, _, cx| host::finish_adding_claude(Choice::Stay, cx)),
                     )
                 })
                 .child(
-                    Button::new("adding-claude-keep")
+                    Button::new("adding-claude-switch")
                         .primary()
                         .small()
-                        .label(if previous.is_some() {
-                            at.keep_new
+                        .label(if adding.can_switch {
+                            at.switch_now
                         } else {
                             at.done
                         })
-                        .on_click(|_, _, cx| host::finish_adding_claude(Choice::KeepNew, cx)),
+                        .on_click(|_, _, cx| host::finish_adding_claude(Choice::Switch, cx)),
                 );
             frame()
                 .child(
@@ -760,10 +820,10 @@ fn render_adding(adding: AddShown, cx: &App) -> AnyElement {
                                             added.email(),
                                         )),
                                 )
-                                .children(previous.map(|previous| {
+                                .children(active.map(|active| {
                                     div().text_xs().text_color(muted).child(email::text_with(
-                                        &(at.finish_help)(&previous.text),
-                                        previous.email(),
+                                        &(at.finish_help)(&active.text),
+                                        active.email(),
                                     ))
                                 })),
                         )
