@@ -67,7 +67,7 @@ pub struct Prefs {
     pub text_size: TextSize,
     /// How the tool panel and terminal drawer are laid out.
     pub panels: PanelLayouts,
-    /// The order of the panel's tools, and which the user hid.
+    /// Which of the panel's tools the user hid.
     pub panel_tools: ToolLayout,
     /// Whether the thread panel stays beside the conversation, where there
     /// is room, instead of opening as a popover.
@@ -394,10 +394,7 @@ fn parse(text: &str) -> Prefs {
             .and_then(TextSize::new)
             .unwrap_or_default(),
         panels: PanelLayouts::read(&value),
-        panel_tools: ToolLayout::from_keys(
-            strings(value.get("panelToolOrder")),
-            strings(value.get("panelToolsHidden")),
-        ),
+        panel_tools: ToolLayout::from_keys(strings(value.get("panelToolsHidden"))),
         thread_panel_pinned: value
             .get("threadPanelPinned")
             .and_then(serde_json::Value::as_bool)
@@ -530,14 +527,16 @@ fn strings(value: Option<&serde_json::Value>) -> impl Iterator<Item = &str> {
 }
 
 /// Keys of settings tern no longer has: pairing with, starting and fronting
-/// the server it used to connect to on this Mac, and folding the work board
-/// that sat at the top of the sidebar.
-const RETIRED: [&str; 7] = [
+/// the server it used to connect to on this Mac, the order of the right
+/// panel's tools, and folding the work board that sat at the top of the
+/// sidebar.
+const RETIRED: [&str; 8] = [
     "localServerAutoConnect",
     "localServerAutoStart",
     "localServerKeepRunning",
     "localServerViaTernServer",
     "localServerOwn",
+    "panelToolOrder",
     "t3CliPath",
     "workBoardOpen",
 ];
@@ -574,17 +573,6 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
             json!(prefs.continue_markdown_lists),
         ),
         ("textSize", json!(prefs.text_size.get())),
-        (
-            "panelToolOrder",
-            json!(
-                prefs
-                    .panel_tools
-                    .order()
-                    .iter()
-                    .map(|tool| tool.key())
-                    .collect::<Vec<_>>()
-            ),
-        ),
         (
             "panelToolsHidden",
             json!(
@@ -1368,7 +1356,7 @@ mod tests {
             text_size: TextSize::new(18).unwrap(),
             notification_mode: NotificationMode::Sound,
             in_app_notifications: true,
-            panel_tools: ToolLayout::from_keys(["device"], ["explorer"]),
+            panel_tools: ToolLayout::from_keys(["explorer"]),
             thread_panel_pinned: true,
             thread_sections: SectionChoices::from_keys(["tasks"], ["git"], ["limits"]),
             usage_providers: ProviderChoices::from_keys(

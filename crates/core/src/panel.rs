@@ -1,5 +1,5 @@
 //! The tabs of the panel beside the conversation: what is open there, which
-//! tab shows, and how the user arranged the panel's tools.
+//! tab shows, and which of the panel's tools the user hid.
 //!
 //! A panel holds two kinds of tab, as Orca's right sidebar does. A tool is
 //! one of a fixed set of views, and the user can hide one. An item is
@@ -31,7 +31,7 @@ pub enum ToolTab {
 }
 
 impl ToolTab {
-    /// Every tool, in the order the panel starts with.
+    /// Every tool once.
     pub const ALL: [ToolTab; 8] = [
         ToolTab::Explorer,
         ToolTab::Search,
@@ -82,61 +82,28 @@ pub enum PanelTab {
     SideChat(tern_protocol::ids::ThreadId),
 }
 
-/// The order of the panel's tools and which of them the user hid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which of the panel's tools the user hid.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ToolLayout {
-    /// Every tool once.
-    order: [ToolTab; ToolTab::ALL.len()],
     /// Whether each tool is hidden, by its place in [`ToolTab::ALL`].
     hidden: [bool; ToolTab::ALL.len()],
 }
 
-impl Default for ToolLayout {
-    fn default() -> Self {
-        Self {
-            order: ToolTab::ALL,
-            hidden: [false; ToolTab::ALL.len()],
-        }
-    }
-}
-
 impl ToolLayout {
-    /// The layout settings name: tools in `order` first, then any it leaves
-    /// out in their first order, with those in `hidden` hidden. A name tern
-    /// does not know, such as one a later version wrote, is passed over.
-    pub fn from_keys<'a>(
-        order: impl IntoIterator<Item = &'a str>,
-        hidden: impl IntoIterator<Item = &'a str>,
-    ) -> Self {
-        let mut tools: Vec<ToolTab> = Vec::with_capacity(ToolTab::ALL.len());
-        for tool in order.into_iter().filter_map(ToolTab::from_key) {
-            if !tools.contains(&tool) {
-                tools.push(tool);
-            }
-        }
-        for tool in ToolTab::ALL {
-            if !tools.contains(&tool) {
-                tools.push(tool);
-            }
-        }
+    /// The layout settings name, with the tools in `hidden` hidden. A name
+    /// tern does not know, such as one a later version wrote, is passed over.
+    pub fn from_keys<'a>(hidden: impl IntoIterator<Item = &'a str>) -> Self {
         let mut layout = Self::default();
-        layout.order.copy_from_slice(&tools);
         for tool in hidden.into_iter().filter_map(ToolTab::from_key) {
             layout.hide(tool);
         }
         layout
     }
 
-    /// Every tool, in the user's order, hidden ones too.
-    pub fn order(&self) -> &[ToolTab] {
-        &self.order
-    }
-
-    /// The tools the user hid, in the user's order.
+    /// The tools the user hid.
     pub fn hidden(&self) -> impl Iterator<Item = ToolTab> + '_ {
-        self.order
-            .iter()
-            .copied()
+        ToolTab::ALL
+            .into_iter()
             .filter(|tool| self.is_hidden(*tool))
     }
 
@@ -150,35 +117,6 @@ impl ToolLayout {
 
     pub fn show(&mut self, tool: ToolTab) {
         self.hidden[slot(tool)] = false;
-    }
-
-    /// Moves `tool` one place to the left, if it is not first.
-    pub fn move_left(&mut self, tool: ToolTab) {
-        let place = self.place(tool);
-        if place > 0 {
-            self.order.swap(place, place - 1);
-        }
-    }
-
-    /// Moves `tool` one place to the right, if it is not last.
-    pub fn move_right(&mut self, tool: ToolTab) {
-        let place = self.place(tool);
-        if place + 1 < self.order.len() {
-            self.order.swap(place, place + 1);
-        }
-    }
-
-    /// Puts the tools back in their first order, every one shown.
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-
-    /// Where `tool` is in the user's order.
-    fn place(&self, tool: ToolTab) -> usize {
-        self.order
-            .iter()
-            .position(|other| *other == tool)
-            .unwrap_or_default()
     }
 }
 
@@ -513,7 +451,7 @@ mod tests {
     fn a_new_tab_goes_after_the_open_ones_whatever_its_kind() {
         let layout = ToolLayout::default();
         let mut tabs = tabs(&[file("a.rs")]);
-        // After an item, then after a tool that is later in the order.
+        // After an item, then after another tool.
         assert!(tabs.open(tool(ToolTab::PullRequest), &layout));
         assert!(tabs.open(tool(ToolTab::Explorer), &layout));
         assert!(tabs.open(file("b.rs"), &layout));
@@ -616,8 +554,6 @@ mod tests {
             tool(ToolTab::Device),
         ]);
         let mut layout = ToolLayout::default();
-        layout.move_left(ToolTab::Device);
-        layout.move_left(ToolTab::Device);
         layout.hide(ToolTab::Explorer);
         tabs.arrange(&layout);
         assert_eq!(
@@ -632,47 +568,8 @@ mod tests {
     }
 
     #[test]
-    fn tools_move_within_the_row() {
-        let mut layout = ToolLayout::default();
-        layout.move_left(ToolTab::Explorer);
-        assert_eq!(layout.order(), ToolTab::ALL);
-        layout.move_right(ToolTab::WorkBoard);
-        assert_eq!(layout.order(), ToolTab::ALL);
-        layout.move_right(ToolTab::Explorer);
-        assert_eq!(
-            layout.order(),
-            [
-                ToolTab::Search,
-                ToolTab::Explorer,
-                ToolTab::SourceControl,
-                ToolTab::Changes,
-                ToolTab::PullRequest,
-                ToolTab::Device,
-                ToolTab::Docker,
-                ToolTab::WorkBoard
-            ]
-        );
-        layout.hide(ToolTab::Device);
-        layout.reset();
-        assert_eq!(layout, ToolLayout::default());
-    }
-
-    #[test]
-    fn a_layout_saved_before_the_work_board_puts_it_last() {
-        let layout = ToolLayout::from_keys(
-            [
-                "explorer",
-                "search",
-                "source-control",
-                "changes",
-                "pull-request",
-                "device",
-                "docker",
-            ],
-            [],
-        );
-        assert_eq!(layout.order().last(), Some(&ToolTab::WorkBoard));
-        assert!(!layout.is_hidden(ToolTab::WorkBoard));
+    fn the_work_board_comes_back_after_the_open_tabs() {
+        let layout = ToolLayout::default();
         let mut tabs = tabs(&[file("a.rs")]);
         assert!(tabs.open(tool(ToolTab::WorkBoard), &layout));
         assert!(tabs.open(tool(ToolTab::Device), &layout));
@@ -696,27 +593,15 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_layout_keeps_every_tool_once() {
-        let layout = ToolLayout::from_keys(
-            ["device", "terminal", "device", "explorer"],
-            ["pull-request", "nothing"],
+    fn a_saved_layout_passes_over_names_it_does_not_know() {
+        let layout = ToolLayout::from_keys(["pull-request", "nothing", "device"]);
+        assert_eq!(
+            layout.hidden().collect::<Vec<_>>(),
+            [ToolTab::PullRequest, ToolTab::Device]
         );
         assert_eq!(
-            layout.order(),
-            [
-                ToolTab::Device,
-                ToolTab::Explorer,
-                ToolTab::Search,
-                ToolTab::SourceControl,
-                ToolTab::Changes,
-                ToolTab::PullRequest,
-                ToolTab::Docker,
-                ToolTab::WorkBoard
-            ]
+            ToolLayout::from_keys(layout.hidden().map(ToolTab::key)),
+            layout
         );
-        assert_eq!(layout.hidden().collect::<Vec<_>>(), [ToolTab::PullRequest]);
-        let keys: Vec<&str> = layout.order().iter().map(|tool| tool.key()).collect();
-        let hidden: Vec<&str> = layout.hidden().map(ToolTab::key).collect();
-        assert_eq!(ToolLayout::from_keys(keys, hidden), layout);
     }
 }
