@@ -41,7 +41,7 @@ install -Dm644 "packaging/linux/$app_id.desktop" "$stage/usr/share/applications/
 # Desktop entries name one icon for every theme, so Linux uses the dark artwork.
 install -Dm644 assets/icons/tern-dark.svg "$stage/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
 install -Dm644 LICENSE "$stage/usr/share/licenses/tern-desktop/LICENSE"
-install -Dm644 LICENSE-T3-MIT "$stage/usr/share/licenses/tern-desktop/LICENSE-T3-MIT"
+install -Dm644 licenses/T3-CODE "$stage/usr/share/licenses/tern-desktop/T3-CODE"
 install -Dm644 licenses/LUCIDE "$stage/usr/share/licenses/tern-desktop/LUCIDE"
 install -Dm644 crates/explorer-view/assets/file-icons/LICENSE.md "$stage/usr/share/licenses/tern-desktop/PIERRE"
 
@@ -60,7 +60,7 @@ copyright_block() {
 }
 {
 	copyright_block "tern: AGPL-3.0-only" LICENSE
-	copyright_block "Code ported from T3 Code, and tern's code from before the relicensing: MIT" LICENSE-T3-MIT
+	copyright_block "Code ported from T3 Code: MIT" licenses/T3-CODE
 	copyright_block "Lucide icons: ISC, with Feather-derived icons under MIT" licenses/LUCIDE
 	copyright_block "Pierre file icons: Apache-2.0" crates/explorer-view/assets/file-icons/LICENSE.md
 } > "$stage/usr/share/doc/tern-desktop/copyright"
