@@ -93,6 +93,8 @@ const housekeeping = new Map([
   ["account/read", { account: { type: "chatgpt", email: "replay@example.test", planType: "plus" }, requiresOpenaiAuth: false }],
   ["model/list", { data: [], nextCursor: null }],
   ["skills/list", { data: [] }],
+  // A reached limit has the instance's usage read again once its turn ended.
+  ["account/rateLimits/read", { rateLimits: null }],
 ]);
 
 for await (const line of input) {

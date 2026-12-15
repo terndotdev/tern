@@ -2,9 +2,9 @@
 //! app-server (`fixtures/fake-codex.mjs`) that plays a transcript and checks each frame tern
 //! sends against it. No Codex or model runs.
 //!
-//! The tests need Node (`TERN_NODE`, or `node` on `PATH`), and `controls` and `tool_turn` the
-//! Claude adapter's packages (`npm ci --omit=optional` in `bridge/`), since own mode attaches the
-//! adapter from source:
+//! The tests need Node (`TERN_NODE`, or `node` on `PATH`), and `controls`, `limited_turns` and
+//! `tool_turn` the Claude adapter's packages (`npm ci --omit=optional` in `bridge/`), since own
+//! mode attaches the adapter from source:
 //!
 //! ```sh
 //! cargo test -p tern-server --test codex_app_server -- --ignored
@@ -13,6 +13,8 @@
 mod common;
 #[path = "codex_app_server/controls.rs"]
 mod controls;
+#[path = "codex_app_server/limits.rs"]
+mod limits;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -113,7 +115,8 @@ impl Replay {
             self.assert_replay_complete().await;
         };
         assert!(
-            tokio::time::timeout(Duration::from_secs(25), settled)
+            // Own mode's start takes over 10 seconds while macOS is slow to stop its file watches.
+            tokio::time::timeout(Duration::from_secs(60), settled)
                 .await
                 .is_ok(),
             "Codex did not settle and finish replay ({})",
@@ -545,4 +548,12 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) {
 #[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
 async fn controls() {
     controls::run().await;
+}
+
+/// A turn stopped by the usage limit leaves its thread limited, with the reset however Codex
+/// tells it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Node and the Claude adapter's packages; see the file's comment"]
+async fn limited_turns() {
+    limits::run().await;
 }
