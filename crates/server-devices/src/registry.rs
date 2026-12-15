@@ -35,8 +35,35 @@ struct Hosts {
 #[derive(Clone)]
 struct Registered {
     config: Config,
-    host: Arc<dyn DeviceHost>,
+    host: Remote,
     present: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+enum Remote {
+    Ssh(Arc<SshHost>),
+    Cloud(Arc<dyn DeviceHost>),
+}
+
+impl Remote {
+    fn device(&self) -> Arc<dyn DeviceHost> {
+        match self {
+            Self::Ssh(host) => host.clone(),
+            Self::Cloud(host) => host.clone(),
+        }
+    }
+
+    fn entry(&self) -> HostEntry {
+        let host = self.device();
+        (host.summary(), host)
+    }
+
+    fn ssh(&self) -> Option<&Arc<SshHost>> {
+        match self {
+            Self::Ssh(host) => Some(host),
+            Self::Cloud(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -108,14 +135,22 @@ impl Registry {
             .expect("remote host registry")
             .live
             .iter()
-            .map(|entry| (entry.host.summary(), entry.host.clone()))
+            .map(|entry| entry.host.entry())
             .collect()
     }
 
-    pub fn get(&self, id: &str) -> Option<HostEntry> {
+    fn remote(&self, id: &str) -> Option<Remote> {
         let hosts = self.hosts.read().expect("remote host registry");
         let entry = hosts.live.iter().find(|entry| entry.config.id() == id)?;
-        Some((entry.host.summary(), entry.host.clone()))
+        Some(entry.host.clone())
+    }
+
+    pub fn ssh(&self, id: &str) -> Option<Arc<SshHost>> {
+        self.remote(id)?.ssh().cloned()
+    }
+
+    pub fn get(&self, id: &str) -> Option<HostEntry> {
+        Some(self.remote(id)?.entry())
     }
 
     pub async fn reconcile(&self, state: &Arc<StateFeed>, settings: &Value, fixed: &[HostEntry]) {
@@ -143,7 +178,7 @@ impl Registry {
                         return Some(entry.clone());
                     }
                     let present = Arc::new(AtomicBool::new(true));
-                    let host: Arc<dyn DeviceHost> = match &config {
+                    let host = match &config {
                         Config::Ssh(config) => {
                             let ssh = Ssh::new(
                                 config.clone(),
@@ -156,7 +191,7 @@ impl Registry {
                             let present = present.clone();
                             let state = Arc::downgrade(state);
                             let id = config.id.clone();
-                            Arc::new(SshHost::new(
+                            Remote::Ssh(Arc::new(SshHost::new(
                                 ssh,
                                 Arc::new(move |status, detail| {
                                     if let Some(state) = state.upgrade() {
@@ -169,21 +204,23 @@ impl Registry {
                                         });
                                     }
                                 }),
-                            ))
+                            )))
                         }
-                        Config::Eas(config) => Arc::new(eas::EasHost::new(
+                        Config::Eas(config) => Remote::Cloud(Arc::new(eas::EasHost::new(
                             config.clone(),
                             &self.state_dir,
                             self.processes.clone(),
                             self.shutdown.subscribe(),
-                        )),
-                        Config::Simlock(config) => Arc::new(simlock::SimlockHost::new(
-                            config.clone(),
-                            &self.state_dir,
-                            self.processes.clone(),
-                            self.cli.clone(),
-                            self.shutdown.subscribe(),
-                        )),
+                        ))),
+                        Config::Simlock(config) => {
+                            Remote::Cloud(Arc::new(simlock::SimlockHost::new(
+                                config.clone(),
+                                &self.state_dir,
+                                self.processes.clone(),
+                                self.cli.clone(),
+                                self.shutdown.subscribe(),
+                            )))
+                        }
                     };
                     Some(Registered {
                         config,
@@ -201,7 +238,10 @@ impl Registry {
         let same: BTreeSet<_> = existing
             .into_iter()
             .filter_map(|old| {
-                if live.iter().any(|entry| Arc::ptr_eq(&entry.host, &old.host)) {
+                if live
+                    .iter()
+                    .any(|entry| Arc::ptr_eq(&entry.present, &old.present))
+                {
                     return Some(old.config.id().to_owned());
                 }
                 old.present.store(false, Ordering::Release);
@@ -212,8 +252,14 @@ impl Registry {
 
         let next_summaries = fixed
             .iter()
-            .map(|(summary, _)| summary.clone())
-            .chain(live.iter().map(|entry| entry.host.summary()))
+            .map(|(summary, _)| (summary.clone(), false))
+            .chain(live.iter().map(|entry| {
+                let summary = entry.host.device().summary();
+                match entry.host.ssh().and_then(|ssh| ssh.failed_summary()) {
+                    Some(failed) => (failed, true),
+                    None => (summary, false),
+                }
+            }))
             .collect::<Vec<_>>();
         *self.hosts.write().expect("remote host registry") = Hosts { configured, live };
 
@@ -227,20 +273,28 @@ impl Registry {
                 booting.retain(|entry| known(&entry.device.host_id));
             }
             // Preserve the more recent inspected metadata of fixed hosts.
-            let mut summaries = next_summaries;
-            for summary in &mut summaries {
-                if let Some(current) = state
+            let mut summaries = Vec::with_capacity(next_summaries.len());
+            for (mut summary, failed) in next_summaries {
+                if failed {
+                    update_status(
+                        state,
+                        &summary.id,
+                        crate::HostStatus::Failed,
+                        summary.tool_inspection_error.clone(),
+                    );
+                } else if let Some(current) = state
                     .hosts
                     .iter()
                     .find(|current| current.id == summary.id && known(&current.id))
                 {
-                    *summary = current.clone();
+                    summary = current.clone();
                 }
+                summaries.push(summary);
             }
             state.hosts = summaries;
         });
         stream::iter(removed)
-            .for_each_concurrent(4, |entry| async move { entry.host.stop().await })
+            .for_each_concurrent(4, |entry| async move { entry.host.device().stop().await })
             .await;
     }
 }

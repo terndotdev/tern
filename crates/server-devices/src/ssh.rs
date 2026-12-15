@@ -30,6 +30,9 @@ use crate::{Device, DevicePlatform, HostStatus, Inventory, Session};
 type Phase<'a> = dyn Fn(HostStatus, Option<String>) + Send + Sync + 'a;
 type Report = Arc<Phase<'static>>;
 
+pub(crate) const SUMMARY_FAILURE: &str =
+    "Cannot read the SSH device host state. Restart the server and retry.";
+
 const CHECK_EVERY: Duration = Duration::from_secs(10);
 const CHECK_EXIT: Duration = Duration::from_millis(500);
 const FAILED_PROBES: u8 = 3;
@@ -100,8 +103,8 @@ struct Connection {
 }
 
 impl SshHost {
-    pub(crate) fn new(ssh: Ssh, report: Report) -> Self {
-        let summary = HostSummary {
+    fn identity(ssh: &Ssh) -> HostSummary {
+        HostSummary {
             id: ssh.config.id.clone(),
             label: ssh.config.label.clone(),
             kind: HostKind::Ssh,
@@ -110,7 +113,18 @@ impl SshHost {
             agent_device_installed: false,
             tools: None,
             tool_inspection_error: None,
-        };
+        }
+    }
+
+    pub(crate) fn failed_summary(&self) -> Option<HostSummary> {
+        self.inner
+            .summary
+            .is_poisoned()
+            .then(|| self.inner.failure())
+    }
+
+    pub(crate) fn new(ssh: Ssh, report: Report) -> Self {
+        let summary = Self::identity(&ssh);
         Self {
             inner: Arc::new(Inner {
                 ssh: Arc::new(ssh),
@@ -125,12 +139,23 @@ impl SshHost {
 }
 
 impl Inner {
-    fn summary(&self) -> HostSummary {
-        self.summary.lock().expect("SSH summary lock").clone()
+    fn failure(&self) -> HostSummary {
+        let mut summary = SshHost::identity(&self.ssh);
+        summary.tool_inspection_error = Some(SUMMARY_FAILURE.into());
+        summary
     }
 
-    fn publish_probe(&self, probe: &Probe, running: bool) -> HostSummary {
-        let mut summary = self.summary.lock().expect("SSH summary lock");
+    fn lock_summary(&self) -> HostResult<std::sync::MutexGuard<'_, HostSummary>> {
+        self.summary.lock().map_err(|_| self.error(SUMMARY_FAILURE))
+    }
+
+    fn check_summary(&self) -> HostResult<()> {
+        drop(self.lock_summary()?);
+        Ok(())
+    }
+
+    fn publish_probe(&self, probe: &Probe, running: bool) -> HostResult<HostSummary> {
+        let mut summary = self.lock_summary()?;
         summary.platforms.clone_from(&probe.platforms);
         summary.tools.clone_from(&probe.tools);
         summary.hub_installed = running
@@ -146,14 +171,15 @@ impl Inner {
                 .installed_versions
                 .contains(&tools.agent.required_version)
         });
-        summary.clone()
+        Ok(summary.clone())
     }
 
     fn error(&self, reason: &str) -> Value {
-        unavailable(&self.summary(), reason)
+        unavailable(&SshHost::identity(&self.ssh), reason)
     }
 
     async fn probe(&self) -> HostResult<HostSummary> {
+        self.check_summary()?;
         let output = self
             .ssh
             .bootstrap(Mode::Probe)
@@ -162,10 +188,11 @@ impl Inner {
         let Some(probe) = result_line::<Probe>(&output.stdout).filter(Probe::valid) else {
             return Err(self.error("The SSH host returned an invalid device inventory."));
         };
-        Ok(self.publish_probe(&probe, false))
+        self.publish_probe(&probe, false)
     }
 
     async fn connect(&self) -> HostResult<Forward> {
+        self.check_summary()?;
         let output = self
             .ssh
             .bootstrap(Mode::Start)
@@ -185,10 +212,13 @@ impl Inner {
         {
             return Err(self.error("The SSH host did not report a usable device hub endpoint."));
         }
-        self.publish_probe(&started.probe, true);
+        self.publish_probe(&started.probe, true)?;
         let mut error = None;
         for _ in 0..3 {
-            match Forward::start(&self.ssh, &started).await {
+            self.check_summary()?;
+            let result = Forward::start(&self.ssh, &started).await;
+            self.check_summary()?;
+            match result {
                 Ok(forward) => return Ok(forward),
                 Err(why) if why.retry => error = Some(why.message),
                 Err(why) => return Err(self.error(&why.message)),
@@ -202,12 +232,13 @@ impl Inner {
     }
 
     async fn ensure(self: &Arc<Self>, phase: &Phase<'_>) -> HostResult<()> {
+        self.check_summary()?;
         let mut state = self.connection.lock().await;
+        let known = discovery(&self.lock_summary()?.platforms);
         let current = state
             .forward
             .as_mut()
             .and_then(|forward| forward.alive().then_some(forward.discovery));
-        let known = discovery(&self.summary().platforms);
         // A previously missing Android SDK may have been installed on the remote host
         // while the iOS forward stayed running.
         if known.android && current == Some(known) {
@@ -267,6 +298,10 @@ impl Inner {
             if !state.activated || generation != state.generation {
                 return;
             }
+            if inner.summary.is_poisoned() {
+                (inner.report)(HostStatus::Failed, Some(SUMMARY_FAILURE.into()));
+                return;
+            }
             let live = state
                 .forward
                 .as_mut()
@@ -291,6 +326,10 @@ impl Inner {
             }
             if let Some(forward) = state.forward.take() {
                 forward.stop().await;
+            }
+            if inner.summary.is_poisoned() {
+                (inner.report)(HostStatus::Failed, Some(SUMMARY_FAILURE.into()));
+                return;
             }
             (inner.report)(
                 HostStatus::Starting,
@@ -317,6 +356,9 @@ impl Inner {
                         error["reason"].as_str().map(str::to_owned),
                     ),
                 }
+                if inner.summary.is_poisoned() {
+                    return;
+                }
                 backoff = (backoff * 2).min(Duration::from_secs(30));
             }
             misses = 0;
@@ -325,11 +367,14 @@ impl Inner {
     }
 
     async fn bind_agent(&self, device_id: &str) -> HostResult<Option<Binding>> {
+        self.check_summary()?;
         let mut agent = self.agent.lock().await;
+        self.check_summary()?;
         if let Some(forward) = agent.as_mut()
             && forward.alive()
             && forward.endpoint.healthy(&self.agent_http).await
         {
+            self.check_summary()?;
             return Ok(Some(Binding::host(
                 forward.endpoint.clone(),
                 device_id.into(),
@@ -338,6 +383,7 @@ impl Inner {
         if let Some(forward) = agent.take() {
             forward.stop().await;
         }
+        self.check_summary()?;
         let output = self
             .ssh
             .bootstrap(Mode::AgentStart)
@@ -346,6 +392,7 @@ impl Inner {
         let started = result_line::<AgentStarted>(&output.stdout)
             .filter(|value| value.daemon_port != 0)
             .ok_or_else(|| self.error("The SSH host did not report an agent-device endpoint."))?;
+        self.check_summary()?;
         let result = AgentForward::start(
             &self.ssh,
             &self.agent_http,
@@ -355,6 +402,7 @@ impl Inner {
         .await;
         match result {
             Ok(forward) => {
+                self.check_summary()?;
                 let binding = Binding::host(forward.endpoint.clone(), device_id.into());
                 *agent = Some(forward);
                 Ok(Some(binding))
@@ -392,6 +440,7 @@ impl Inner {
     /// The remote Node and serve-sim helpers the running hub reported.
     async fn simulator_tools(&self) -> HostResult<(String, Helpers)> {
         let mut state = self.connection.lock().await;
+        self.check_summary()?;
         if let Some(forward) = state.forward.as_mut()
             && forward.alive()
         {
@@ -402,6 +451,7 @@ impl Inner {
 
     async fn operations(&self) -> HostResult<Arc<crate::hub::HubOperations>> {
         let mut state = self.connection.lock().await;
+        self.check_summary()?;
         if let Some(forward) = state.forward.as_mut()
             && forward.alive()
         {
@@ -413,7 +463,10 @@ impl Inner {
 
 impl DeviceHost for SshHost {
     fn summary(&self) -> HostSummary {
-        self.inner.summary()
+        self.inner
+            .lock_summary()
+            .map(|summary| summary.clone())
+            .unwrap_or_else(|_| self.inner.failure())
     }
 
     fn inspect(&self) -> HostTask<'_, HostSummary> {
@@ -426,10 +479,12 @@ impl DeviceHost for SshHost {
     ) -> HostTask<'_, Option<PlatformAvailability>> {
         Box::pin(async move {
             let cached = self
-                .summary()
+                .inner
+                .lock_summary()?
                 .platforms
-                .into_iter()
-                .find(|value| value.platform == platform && value.available);
+                .iter()
+                .find(|value| value.platform == platform && value.available)
+                .cloned();
             if cached.is_some() {
                 return Ok(cached);
             }
@@ -450,6 +505,7 @@ impl DeviceHost for SshHost {
     fn hub_ready(&self) -> BoxFuture<'_, Option<HubReady>> {
         Box::pin(async {
             let mut state = self.inner.connection.try_lock().ok()?;
+            self.inner.check_summary().ok()?;
             let forward = state.forward.as_mut()?;
             forward
                 .alive()
@@ -468,6 +524,7 @@ impl DeviceHost for SshHost {
             }
             let node = {
                 let state = self.inner.connection.lock().await;
+                self.inner.check_summary()?;
                 state
                     .forward
                     .as_ref()
@@ -509,6 +566,7 @@ if (result.status !== 0 || !/^\s*V\S*[ \t]+libx264(?:[ \t]|$)/m.test((result.std
 
     fn detail<'a>(&'a self, device: &'a Device) -> HostTask<'a, Detail> {
         Box::pin(async {
+            self.inner.check_summary()?;
             if device.platform == DevicePlatform::Android {
                 return Ok(android::read_detail(&*self.inner.ssh, &device.id).await);
             }
@@ -523,6 +581,7 @@ if (result.status !== 0 || !/^\s*V\S*[ \t]+libx264(?:[ \t]|$)/m.test((result.std
 
     fn action<'a>(&'a self, device: &'a Device, input: &'a Value) -> HostTask<'a, ()> {
         Box::pin(async {
+            self.inner.check_summary()?;
             if device.platform == DevicePlatform::Android {
                 return android::action(&*self.inner.ssh, &device.id, input).await;
             }

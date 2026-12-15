@@ -115,9 +115,38 @@ impl DeviceService {
                 json!({ "_tag": "DeviceHostUnavailableError", "hostId": id, "reason": "The device service is stopping." }),
             );
         }
-        self.hosts.iter().find(|(summary, _)| summary.id == id).cloned()
+        let entry = self.hosts.iter().find(|(summary, _)| summary.id == id).cloned()
             .or_else(|| self.registry.as_ref().and_then(|ssh| ssh.get(id)))
-            .ok_or_else(|| json!({ "_tag": "DeviceHostUnavailableError", "hostId": id, "reason": "Unknown host." }))
+            .ok_or_else(|| json!({ "_tag": "DeviceHostUnavailableError", "hostId": id, "reason": "Unknown host." }))?;
+        self.check_ssh_summary(&entry.0)?;
+        Ok(entry)
+    }
+
+    // Inspection errors in the published state are recoverable. Only a failed
+    // live SSH summary invalidates the host, including callers that only need its id.
+    fn check_ssh_summary(&self, summary: &HostSummary) -> HostResult<()> {
+        if summary.kind == HostKind::Ssh
+            && let Some(failed) = self
+                .registry
+                .as_ref()
+                .and_then(|registry| registry.ssh(&summary.id))
+                .and_then(|host| host.failed_summary())
+        {
+            let error = unavailable(&failed, ssh::SUMMARY_FAILURE);
+            self.state.publish(|state| {
+                update_status(
+                    state,
+                    &failed.id,
+                    HostStatus::Failed,
+                    failed.tool_inspection_error.clone(),
+                );
+                if let Some(known) = state.hosts.iter_mut().find(|known| known.id == failed.id) {
+                    *known = failed;
+                }
+            });
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn all_hosts(&self) -> Vec<HostEntry> {
@@ -262,7 +291,16 @@ impl DeviceService {
 
     async fn refresh(&self, summary: &HostSummary, host: &dyn DeviceHost) -> HostResult<()> {
         let inventory = host.list().await?;
-        let latest = host.summary();
+        self.publish_inventory(summary, host.summary(), inventory)
+    }
+
+    fn publish_inventory(
+        &self,
+        summary: &HostSummary,
+        latest: HostSummary,
+        inventory: Inventory,
+    ) -> HostResult<()> {
+        self.check_ssh_summary(&latest)?;
         self.state.publish(|state| {
             if let Some(known) = state.hosts.iter_mut().find(|known| known.id == summary.id) {
                 *known = latest;
@@ -323,7 +361,8 @@ impl DeviceService {
         {
             return;
         }
-        if self.ready(summary, host).await.is_ok()
+        if self.check_ssh_summary(summary).is_ok()
+            && self.ready(summary, host).await.is_ok()
             && let Err(error) = self.refresh(summary, host).await
         {
             self.failed(&summary.id, &error);
@@ -341,6 +380,9 @@ impl DeviceService {
     async fn inspect(&self) {
         for (summary, host) in self.all_hosts() {
             let result = host.inspect().await;
+            if self.check_ssh_summary(&summary).is_err() {
+                continue;
+            }
             self.state.publish(|state| {
                 let known = state.hosts.iter_mut().find(|known| known.id == summary.id).expect("known host");
                 match result {
