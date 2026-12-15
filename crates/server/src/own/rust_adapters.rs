@@ -37,13 +37,16 @@ pub(super) fn registry(
     let settings = Arc::downgrade(&own.settings);
     let attachments_dir = own.assets.attachments_dir().to_owned();
     let hooks = adapter_hooks(Arc::downgrade(&started.registry));
+    let defaults = started.registry.default_instances();
     let adapter = CodexAdapter::new(
         CodexHost {
             instance: Arc::new(move |instance| {
                 let settings = settings.upgrade()?;
-                settings.for_bridge(&settings.current())["providerInstances"]
-                    .get(instance)
-                    .cloned()
+                instance_entry(
+                    &settings.for_bridge(&settings.current()),
+                    &defaults,
+                    instance,
+                )
             }),
             environment: environment.clone(),
             version: crate::store::baseline::SERVER_VERSION.to_owned(),
@@ -92,17 +95,31 @@ fn routes(
 /// The registry rows the ACP adapter takes.
 const ACP_ROWS: [&str; 2] = ["acpRegistry", "antigravity"];
 
+/// The settings entry of `instance_id` in `settings`, or, for the default instance of a driver in
+/// `defaults` that the settings leave out, the entry the provider registry runs it on: its driver
+/// and no config (`config::instances`). Without it a server whose settings never saved an
+/// instance could not start a turn on the instance the registry checks and lists.
+fn instance_entry(settings: &Value, defaults: &[&str], instance_id: &str) -> Option<Value> {
+    settings["providerInstances"]
+        .get(instance_id)
+        .filter(|entry| entry.is_object())
+        .cloned()
+        .or_else(|| {
+            defaults
+                .contains(&instance_id)
+                .then(|| serde_json::json!({ "driver": instance_id }))
+        })
+}
+
 fn acp_host(own: &Arc<Own>, environment: &HashMap<String, String>, started: &Started) -> AcpHost {
     let settings = Arc::downgrade(&own.settings);
     let attachments_dir = own.assets.attachments_dir().to_owned();
+    let defaults = started.registry.default_instances();
     AcpHost {
         instance: Arc::new(move |instance_id| {
             let settings = settings.upgrade()?;
             let current = settings.for_bridge(&settings.current());
-            let mut entry = current["providerInstances"]
-                .get(instance_id)
-                .filter(|entry| !entry.is_null())
-                .cloned()?;
+            let mut entry = instance_entry(&current, &defaults, instance_id)?;
             settings.apply_provider_defaults(&mut entry);
             Some(entry)
         }),
@@ -134,6 +151,7 @@ fn claude_host(
     Arc::new(OwnClaude {
         registry: Arc::downgrade(&started.registry),
         settings: Arc::downgrade(&own.settings),
+        defaults: started.registry.default_instances(),
         mcp: Arc::new(ThreadMcp {
             mcp: Arc::downgrade(&own.turns.mcp),
         }),
@@ -147,6 +165,8 @@ fn claude_host(
 struct OwnClaude {
     registry: Weak<tern_server_providers::Registry>,
     settings: Weak<super::Settings>,
+    /// The drivers whose default instance the registry runs though the settings leave it out.
+    defaults: Vec<&'static str>,
     mcp: Arc<ThreadMcp>,
     environment: HashMap<String, String>,
     sdk: Arc<dyn ClaudeSdk>,
@@ -171,11 +191,11 @@ impl OwnClaude {
 impl ClaudeHost for OwnClaude {
     fn instance(&self, instance_id: &str) -> Option<Value> {
         let settings = self.settings.upgrade()?;
-        let current = settings.for_bridge(&settings.current());
-        current["providerInstances"]
-            .get(instance_id)
-            .filter(|entry| !entry.is_null())
-            .cloned()
+        instance_entry(
+            &settings.for_bridge(&settings.current()),
+            &self.defaults,
+            instance_id,
+        )
     }
 
     fn environment(&self) -> HashMap<String, String> {
@@ -380,6 +400,30 @@ mod tests {
             .collect();
         assert_eq!(slugs, ["claude-opus-5-5", "my-model"]);
         assert!(snapshot_catalog(&providers, "missing").models.is_empty());
+    }
+
+    #[test]
+    fn an_instance_the_settings_leave_out_runs_as_its_drivers_default() {
+        let defaults = ["codex", "claudeAgent", "antigravity"];
+        let environment = HashMap::from([("HOME".to_owned(), "/home/user".to_owned())]);
+        let empty = serde_json::json!({});
+        let entry =
+            instance_entry(&empty, &defaults, "claudeAgent").expect("the default Claude instance");
+        assert!(
+            tern_server_claude::adapter::instance::resolve("claudeAgent", &entry, &environment)
+                .is_some()
+        );
+        // Only a driver's own default instance, not any id or a driver without one.
+        assert_eq!(instance_entry(&empty, &defaults, "work"), None);
+        assert_eq!(instance_entry(&empty, &defaults, "acpRegistry"), None);
+        // An instance the settings list keeps its own entry.
+        let saved = serde_json::json!({ "providerInstances": {
+            "claudeAgent": { "driver": "claudeAgent", "config": { "binaryPath": "/bin/claude" } },
+        } });
+        assert_eq!(
+            instance_entry(&saved, &defaults, "claudeAgent").unwrap()["config"]["binaryPath"],
+            "/bin/claude"
+        );
     }
 
     #[test]
