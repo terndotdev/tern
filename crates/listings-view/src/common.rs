@@ -3,17 +3,22 @@
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 use tern_core::timestamps::Ago;
 use tern_listings::read::{Failure, Problem, ViewMode};
-use tern_protocol::pull_request_list::PullRequestLabel;
+use tern_protocol::pull_request_list::{PullRequestActor, PullRequestLabel};
+use tern_ui::avatar::Avatar;
 use tern_ui::github_label::github_label;
 use tern_ui::look::{self, SkeletonShape::*};
 
 use crate::text::Text;
+
+#[cfg(test)]
+mod tests;
 
 /// The widest the list runs, as upstream's `WorkspacePageContainer`.
 pub(crate) const LIST_WIDTH: f32 = 960.;
@@ -322,6 +327,104 @@ pub(crate) fn labels(labels: &[PullRequestLabel], max: usize, cx: &App) -> Div {
         .when(more > 0, |this| {
             this.child(div().flex_none().child(format!("+{more}")))
         })
+}
+
+/// How many assignees a row shows pictures of, upstream's three.
+pub(crate) const ROW_ASSIGNEES: usize = 3;
+/// How far each assignee's picture slides under the one before it,
+/// upstream's `-space-x-1`.
+const ASSIGNEE_OVERLAP: f32 = 4.;
+/// The author's picture in a row, upstream's `size-3.5`.
+const AUTHOR_SIZE: f32 = 14.;
+/// The login GitHub shows for a deleted account, as upstream does.
+const GHOST: &str = "ghost";
+
+/// A row's author: their picture and login, and their name with the login in
+/// a tooltip, as upstream's `PullRequestRowAuthor`. A deleted account
+/// (`None`) is GitHub's ghost.
+pub(crate) fn author(row: &SharedString, actor: Option<&PullRequestActor>) -> Stateful<Div> {
+    let login = actor.map_or(GHOST, |actor| actor.login.as_str());
+    let url = actor.and_then(|actor| actor.avatar_url.clone());
+    let label = SharedString::from(actor_label(actor));
+    h_flex()
+        .id(SharedString::from(format!("{row}-author")))
+        .flex_none()
+        .max_w(px(160.))
+        .gap_1()
+        .child(Avatar::new(login.to_owned(), url).size(px(AUTHOR_SIZE)))
+        .child(div().min_w_0().truncate().child(login.to_owned()))
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+}
+
+/// Who `actor` is, for a tooltip: "Mona Lisa (@octocat)", or the login
+/// alone when the name is missing or the same.
+pub(crate) fn actor_label(actor: Option<&PullRequestActor>) -> String {
+    let Some(actor) = actor else {
+        return GHOST.to_owned();
+    };
+    match actor.name.as_deref().map(str::trim) {
+        Some(name) if !name.is_empty() && name != actor.login => {
+            format!("{name} (@{})", actor.login)
+        }
+        _ => actor.login.clone(),
+    }
+}
+
+/// A row's assignees: up to [`ROW_ASSIGNEES`] overlapping pictures and
+/// the same people's logins, then `+N` for the rest, with every login in a
+/// tooltip. Upstream shows the pictures alone; tern keeps the logins too, as
+/// the user asked, and cuts them by person so a long list never ends in half
+/// a name. Nothing when nobody is assigned.
+pub(crate) fn assignees(
+    row: &SharedString,
+    assignees: &[PullRequestActor],
+) -> Option<Stateful<Div>> {
+    if assignees.is_empty() {
+        return None;
+    }
+    let (shown, more) = assignee_logins(assignees);
+    let everyone = SharedString::from(
+        assignees
+            .iter()
+            .map(|a| a.login.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    let pictures = assignees
+        .iter()
+        .take(ROW_ASSIGNEES)
+        .enumerate()
+        .map(|(index, a)| {
+            // The ring is drawn inside the circle, so the overlap keeps the
+            // row's height.
+            div()
+                .when(index > 0, |this| this.ml(px(-ASSIGNEE_OVERLAP)))
+                .child(Avatar::new(a.login.clone(), a.avatar_url.clone()).ring())
+        });
+    Some(
+        h_flex()
+            .id(SharedString::from(format!("{row}-assignees")))
+            .min_w_0()
+            .gap_1()
+            .child(h_flex().flex_none().children(pictures))
+            .child(div().min_w_0().truncate().child(shown))
+            .when(more > 0, |this| {
+                this.child(div().flex_none().child(format!("+{more}")))
+            })
+            .tooltip(move |window, cx| Tooltip::new(everyone.clone()).build(window, cx)),
+    )
+}
+
+/// The logins a row writes out, those of the pictures it shows, and how
+/// many more people are assigned.
+pub(crate) fn assignee_logins(assignees: &[PullRequestActor]) -> (String, usize) {
+    let shown = assignees
+        .iter()
+        .take(ROW_ASSIGNEES)
+        .map(|a| a.login.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    (shown, assignees.len().saturating_sub(ROW_ASSIGNEES))
 }
 
 /// How long ago `at`, an ISO 8601 time, was: "5m ago", "3d ago".

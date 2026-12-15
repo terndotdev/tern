@@ -17,6 +17,14 @@ use tern_protocol::shell::ThreadShell;
 /// The account the fake listings are read as.
 pub const VIEWER: &str = "octocat";
 
+/// Public GitHub pictures for the fake issues' people: the Octocat's and
+/// the GitHub organization's.
+const OCTOCAT_AVATAR: &str = "https://avatars.githubusercontent.com/u/583231?v=4";
+const GITHUB_AVATAR: &str = "https://avatars.githubusercontent.com/u/9919?v=4";
+/// A picture that never loads (`.invalid` never resolves), so the fake
+/// issues show the initial in its place.
+const FAILING_AVATAR: &str = "https://avatars.invalid/u/1?v=4";
+
 fn label(name: &str, color: &str) -> Value {
     json!({"name": name, "color": color})
 }
@@ -232,7 +240,7 @@ fn issue(
         "key": number.to_string(), "displayKey": format!("#{number}"),
         "title": title,
         "url": format!("https://github.com/{repository}/issues/{number}"),
-        "author": {"login": "dana", "name": null, "avatarUrl": null},
+        "author": {"login": "dana", "name": "Dana Kim", "avatarUrl": GITHUB_AVATAR},
         "state": {"category": "open", "name": "Open"},
         "createdAt": created, "updatedAt": updated, "closedAt": null,
         "assignees": [], "labels": [], "commentCount": 0,
@@ -307,7 +315,12 @@ pub fn issues() -> IssueListResult {
             "2026-12-11T09:30:00Z",
             json!({
                 "labels": [label("app", "0e8a16"), label("enhancement", "a2eeef"), label("feature", "fbca04")],
-                "assignees": [{"login": VIEWER, "name": null, "avatarUrl": null}],
+                "assignees": [
+                    {"login": VIEWER, "name": "The Octocat", "avatarUrl": OCTOCAT_AVATAR},
+                    {"login": "dana", "name": "Dana Kim", "avatarUrl": GITHUB_AVATAR},
+                    {"login": "lee", "name": null, "avatarUrl": FAILING_AVATAR},
+                    {"login": "sam", "name": null, "avatarUrl": null},
+                ],
                 "commentCount": 3,
                 "milestone": {"number": 4, "title": "1.20261212.0", "dueOn": "2026-12-12T00:00:00Z"},
             }),
@@ -319,6 +332,8 @@ pub fn issues() -> IssueListResult {
             "2026-12-08T00:00:00Z",
             "2026-12-10T15:00:00Z",
             json!({
+                "author": {"login": "lee", "name": null, "avatarUrl": FAILING_AVATAR},
+                "assignees": [{"login": "dana", "name": "Dana Kim", "avatarUrl": GITHUB_AVATAR}],
                 "labels": [label("bug", "d73a4a")], "commentCount": 1,
                 "milestone": {"number": 2, "title": "Backlog", "dueOn": null},
             }),
@@ -329,7 +344,10 @@ pub fn issues() -> IssueListResult {
             "Document the merge queue",
             "2026-12-02T00:00:00Z",
             "2026-12-04T15:00:00Z",
-            json!({"labels": [label("documentation", "0075ca")]}),
+            json!({
+                "author": {"login": VIEWER, "name": "The Octocat", "avatarUrl": OCTOCAT_AVATAR},
+                "labels": [label("documentation", "0075ca")],
+            }),
         ),
         issue(
             7,
@@ -337,7 +355,8 @@ pub fn issues() -> IssueListResult {
             "Uploads fail on slow networks",
             "2026-12-11T00:00:00Z",
             "2026-12-11T01:00:00Z",
-            json!({"labels": [label("bug", "d73a4a")]}),
+            // Its author's account was deleted.
+            json!({"author": null, "labels": [label("bug", "d73a4a")]}),
         ),
     ];
     serde_json::from_value(json!({
