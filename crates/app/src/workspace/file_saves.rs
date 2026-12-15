@@ -11,6 +11,7 @@ use tern_backend::Backend;
 use tern_conversation::file_save::{Next, SaveQueue, SaveTarget};
 use tern_conversation_view::file_panel::Saver;
 use tern_core::RpcError;
+use tern_core::panel::PanelTab;
 use tern_protocol::project::{WRITE_FILE, WriteFileInput, WriteFileResult};
 
 use super::*;
@@ -179,22 +180,24 @@ impl Workspace {
             Some(target) => {
                 let mut file = file.editable(target.clone(), self.file_saver(cx));
                 file.set_save_failure(failure);
-                // The same file open in a tab and in the Files tab is one
-                // text, so neither writes back what the other replaced.
-                // The panel this one replaces is left out: it closes.
-                let to_files_tab = self.files_tab.is_some()
-                    && self
-                        .files_pending
-                        .as_ref()
-                        .is_some_and(|(pending, _)| *pending == path);
-                let other = if to_files_tab {
-                    self.files.get_mut(&path)
-                } else {
-                    self.files_preview.as_mut()
-                };
-                let open = other.filter(|open| open.save_target() == Some(&target));
-                if let Some(open) = open {
-                    file.share_editor(open);
+                // The same file open in several tabs is one text, so none
+                // writes back what another replaced. The panel this one
+                // replaces is left out: it closes.
+                let into = self.tab_for_file(&path);
+                let tabs = self
+                    .files
+                    .iter_mut()
+                    .filter(|(open, _)| into != PanelTab::File((*open).clone()))
+                    .map(|(_, open)| open);
+                let previews = self
+                    .files_tabs
+                    .iter_mut()
+                    .filter(|tab| into != PanelTab::Files(tab.id))
+                    .filter_map(|tab| tab.preview.as_mut());
+                for open in tabs.chain(previews) {
+                    if open.save_target() == Some(&target) {
+                        file.share_editor(open);
+                    }
                 }
                 file
             }
@@ -331,7 +334,11 @@ impl Workspace {
         let open = self
             .files
             .values_mut()
-            .chain(self.files_preview.as_mut())
+            .chain(
+                self.files_tabs
+                    .iter_mut()
+                    .filter_map(|tab| tab.preview.as_mut()),
+            )
             .filter(|file| file.save_target() == Some(&target));
         for file in open {
             file.set_save_failure(failure.clone());

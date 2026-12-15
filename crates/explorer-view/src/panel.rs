@@ -96,6 +96,10 @@ pub struct FilesPanel {
     error_hidden: Option<String>,
     /// Where the tab is, once a file opened in it or the crumbs moved it.
     location: Option<Location>,
+    /// Where the crumbs are scrolled to, and how wide their bar was last
+    /// drawn.
+    crumbs_scroll: ScrollHandle,
+    crumbs_width: Pixels,
     /// What the first crumb says: the project's name.
     root_name: String,
     /// Whether the tree shows beside a file.
@@ -137,6 +141,8 @@ impl FilesPanel {
             hovered: false,
             error_hidden: None,
             location: None,
+            crumbs_scroll: ScrollHandle::new(),
+            crumbs_width: px(0.),
             root_name: String::new(),
             explorer_open: true,
             pane_width: px(PANE_WIDTH),
@@ -224,7 +230,30 @@ impl FilesPanel {
     /// show, and the tree selects it.
     pub fn show_file(&mut self, path: &str, cx: &mut Context<Self>) {
         self.location = Some(Location::file(path));
+        self.reveal_crumb();
         self.reveal(path, cx);
+    }
+
+    /// Scrolls the crumbs to the place the tab shows, so a file's name shows
+    /// under a long path too. Each crumb but the last has its menu after it.
+    fn reveal_crumb(&self) {
+        let Some(location) = &self.location else {
+            return;
+        };
+        let crumbs = location.crumbs(&self.root_name);
+        if let Some(at) = crumbs.iter().position(|crumb| crumb.current) {
+            self.crumbs_scroll.scroll_to_item(at * 2);
+        }
+    }
+
+    /// Takes how wide the crumbs' bar was drawn. A new width can leave the
+    /// place the tab shows out of view.
+    fn crumbs_drawn(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        if self.crumbs_width != width {
+            self.crumbs_width = width;
+            self.reveal_crumb();
+            cx.notify();
+        }
     }
 
     /// Whether the tree shows beside a file.
@@ -271,6 +300,7 @@ impl FilesPanel {
             return;
         }
         self.location = Some(location.go_to(path));
+        self.reveal_crumb();
         if path.is_empty() {
             if let Some(tree) = self.tree.as_mut() {
                 tree.clear_selection();
@@ -672,13 +702,36 @@ impl FilesPanel {
         let border = theme.border.opacity(0.6);
         let background = theme.background;
         let count = crumbs.len();
-        let mut trail = h_flex().h_full().items_center().text_xs();
+        let mut trail = h_flex()
+            .id("files-crumbs")
+            .size_full()
+            .items_center()
+            .text_xs()
+            .overflow_x_scroll()
+            .track_scroll(&self.crumbs_scroll);
         for (at, crumb) in crumbs.iter().enumerate() {
             trail = trail.child(self.render_crumb(at, crumb, cx));
             if at + 1 < count {
                 trail = trail.child(self.render_crumb_menu(at, crumb, current_file.clone(), cx));
             }
         }
+        let panel = cx.weak_entity();
+        let drawn_width = self.crumbs_width;
+        let measure = canvas(
+            move |bounds, window, cx| {
+                let width = bounds.size.width;
+                if width != drawn_width {
+                    // The views take no change while they are drawn.
+                    window.defer(cx, move |_, cx| {
+                        // The tab can close first.
+                        let _ = panel.update(cx, |panel, cx| panel.crumbs_drawn(width, cx));
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
         let toggle = self.previewing().then(|| {
             look::icon_button(
                 "files-toggle-explorer",
@@ -703,12 +756,12 @@ impl FilesPanel {
                 .bg(background)
                 .child(
                     div()
-                        .id("files-crumbs")
+                        .relative()
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .overflow_x_scroll()
-                        .child(trail),
+                        .child(trail)
+                        .child(measure),
                 )
                 .children(actions)
                 .children(toggle)
@@ -729,6 +782,7 @@ impl FilesPanel {
         if crumb.current {
             return div()
                 .id(("files-crumb", at))
+                .flex_none()
                 .px(px(2.))
                 .text_color(theme.foreground)
                 .font_weight(FontWeight::MEDIUM)
@@ -740,6 +794,7 @@ impl FilesPanel {
         let (hover_bg, hover_fg) = (theme.accent, theme.foreground);
         div()
             .id(("files-crumb", at))
+            .flex_none()
             .px(px(2.))
             .rounded(px(4.))
             .cursor_pointer()
@@ -774,6 +829,7 @@ impl FilesPanel {
         Button::new(("files-crumb-menu", at))
             .ghost()
             .xsmall()
+            .flex_none()
             .icon(Icon::new(IconName::ChevronRight).size_3p5())
             .tooltip((t.browse_folder)(&label))
             .dropdown_menu(move |menu, window, cx| {
@@ -1128,4 +1184,75 @@ fn row_menu(
 /// The path of `relative` on the server, from the folder `root`.
 pub fn absolute_path(root: &str, relative: &str) -> String {
     format!("{}/{relative}", root.trim_end_matches('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::Root;
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
+        Styled as _, TestAppContext, VisualTestContext, Window, div, px,
+    };
+
+    use super::FilesPanel;
+
+    /// The bar of crumbs over a file, `width` wide.
+    struct Bar {
+        files: Entity<FilesPanel>,
+        width: Pixels,
+    }
+
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let bar = self
+                .files
+                .update(cx, |files, cx| files.render_subheader(Vec::new(), cx));
+            div().w(self.width).children(bar)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_files_name_stays_in_view_as_the_file_and_the_width_change(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        let mut made = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let bar = cx.new(|cx| Bar {
+                files: cx.new(|cx| FilesPanel::new(window, cx)),
+                width: px(600.),
+            });
+            made = Some(bar.clone());
+            Root::new(bar, window, cx)
+        });
+        let bar = made.unwrap();
+        let files = bar.read_with(cx, |bar, _| bar.files.clone());
+        let name_in_view = |crumb: usize, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            files.read_with(cx, |files, _| {
+                let (scroll, view) = (&files.crumbs_scroll, files.crumbs_scroll.bounds());
+                let name = scroll.bounds_for_item(crumb * 2).unwrap();
+                let left = name.left() + scroll.offset().x;
+                let right = name.right() + scroll.offset().x;
+                assert!(view.size.width > px(0.));
+                left >= view.left() - px(1.) && right <= view.right() + px(1.)
+            })
+        };
+        files.update(cx, |files, cx| {
+            files.show_file("crates/explorer-view/src/nested/deeper/panel.rs", cx)
+        });
+        bar.update(cx, |_, cx| cx.notify());
+        assert!(name_in_view(6, cx));
+        bar.update(cx, |bar, cx| {
+            bar.width = px(260.);
+            cx.notify();
+        });
+        assert!(name_in_view(6, cx));
+        files.update(cx, |files, cx| files.show_file("README.md", cx));
+        bar.update(cx, |_, cx| cx.notify());
+        assert!(name_in_view(1, cx));
+        files.update(cx, |files, cx| {
+            files.show_file("crates/explorer-view/src/nested/other/location.rs", cx)
+        });
+        bar.update(cx, |_, cx| cx.notify());
+        assert!(name_in_view(6, cx));
+    }
 }

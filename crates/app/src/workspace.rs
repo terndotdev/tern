@@ -311,6 +311,8 @@ pub struct Workspace {
     dragged_sidebar_width: Option<f32>,
     /// The tabs of the panel beside the conversation.
     panel_tabs: tern_core::panel::Tabs,
+    /// Where their strip is scrolled to.
+    panel_tab_scroll: right_panel::TabScroll,
     /// What the panel shows with no tab open, to pick what to open.
     panel_launcher: Entity<launcher::Launcher>,
     /// The menu of the "+" after the panel's tabs, and whether it is open.
@@ -346,13 +348,10 @@ pub struct Workspace {
     next_preview: u64,
     /// The search of the thread's files, while its tab is open.
     project_search: Option<(Entity<SearchPanel>, Subscription)>,
-    /// The tree of the thread's files, while its tab is open.
-    files_tab: Option<(Entity<tern_explorer_view::panel::FilesPanel>, Subscription)>,
-    /// The file the Files tab shows beside its tree.
-    files_preview: Option<FilePanel>,
-    /// The file the Files tab asked to open, by its path on the server and
-    /// from the folder, until it is read.
-    files_pending: Option<(String, String)>,
+    /// The Files tabs, in the order they opened.
+    files_tabs: Vec<files::FilesTab>,
+    /// The number the last Files tab took.
+    next_files: u64,
     /// Whether the edge of the Files tab's tree is being dragged.
     files_pane_dragged: bool,
     /// The last layout and the size previewed during a splitter drag.
@@ -624,6 +623,7 @@ impl Workspace {
             dragged_sidebar_width: None,
             message_search: None,
             panel_tabs,
+            panel_tab_scroll: Default::default(),
             panel_launcher,
             add_menu,
             add_menu_open: false,
@@ -641,9 +641,8 @@ impl Workspace {
             previews: Vec::new(),
             next_preview: 0,
             project_search: None,
-            files_tab: None,
-            files_preview: None,
-            files_pending: None,
+            files_tabs: Vec::new(),
+            next_files: 0,
             files_pane_dragged: false,
             docks: None,
             dragged_dock: None,
@@ -1033,7 +1032,7 @@ impl Workspace {
         self.show_scheduled(cx);
         self.sync_docker(cx);
         self.sync_project_search(cx);
-        self.sync_files_tab(cx);
+        self.sync_files_tabs(cx);
         self.sync_stashes(cx);
         self.search_messages(cx);
         cx.notify();
@@ -1180,7 +1179,7 @@ impl Workspace {
         self.sync_pull_request(cx);
         self.sync_docker(cx);
         self.sync_project_search(cx);
-        self.sync_files_tab(cx);
+        self.sync_files_tabs(cx);
         self.sync_stashes(cx);
         self.sync_git();
         self.sync_panel_terminals();
@@ -1823,7 +1822,7 @@ impl Render for Workspace {
                         ))
                         .on_drop(cx.listener(|this, _: &files::FilesPaneResize, _, cx| {
                             this.files_pane_dragged = false;
-                            this.keep_files_tab(cx);
+                            this.keep_files_tab(None, cx);
                             cx.notify();
                         }))
                         .on_drag_move(cx.listener(

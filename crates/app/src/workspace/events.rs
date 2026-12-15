@@ -143,7 +143,7 @@ impl Workspace {
                     self.sync_pull_request(cx);
                     self.sync_docker(cx);
                     self.sync_project_search(cx);
-                    self.sync_files_tab(cx);
+                    self.sync_files_tabs(cx);
                     self.sync_stashes(cx);
                     self.sync_git();
                     if let Some(selected) = &self.selected

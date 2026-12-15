@@ -25,6 +25,18 @@ pub fn hover_fill(cx: &App) -> Hsla {
     cx.theme().accent
 }
 
+/// The fill of the tab that shows: `accent`, as T3 Code's, in light. In dark
+/// that is white at 4% on black, which hardly shows, so it is the fill of the
+/// sidebar's selected thread there.
+fn tab_fill(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if theme.is_dark() {
+        theme.sidebar_accent
+    } else {
+        theme.accent
+    }
+}
+
 /// The surface of code and command output, as T3 Code's chat code blocks
 /// (`MarkdownCodeBlock`): `secondary` in light, `input` at 32% in dark,
 /// laid on the page so it stays opaque for command output's colors.
@@ -441,8 +453,8 @@ pub fn tab_strip(
 }
 
 /// A tab of a [`tab_strip`], as upstream's: a 24px pill with 6px corners,
-/// `icon` and `label` in `text_xs`, `accent` while it shows and muted with a
-/// faint fill on hover otherwise. While the pointer is on it, a close button
+/// `icon` and `label` in `text_xs`, filled while it shows ([`tab_fill`]) and
+/// muted with a faint fill on hover otherwise. While the pointer is on it, a close button
 /// takes the icon's place.
 pub fn pill_tab(
     id: impl Into<ElementId>,
@@ -467,6 +479,7 @@ pub fn pill_tab_marked(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
+    let fill = tab_fill(cx);
     let dot = if active {
         theme.foreground
     } else {
@@ -489,13 +502,10 @@ pub fn pill_tab_marked(
         .cursor_pointer()
         .map(|this| {
             if active {
-                this.bg(theme.accent).text_color(theme.foreground)
+                this.bg(fill).text_color(theme.foreground)
             } else {
-                this.text_color(theme.muted_foreground).hover(|style| {
-                    style
-                        .bg(theme.accent.opacity(0.6))
-                        .text_color(theme.foreground)
-                })
+                this.text_color(theme.muted_foreground)
+                    .hover(|style| style.bg(fill.opacity(0.6)).text_color(theme.foreground))
             }
         })
         .child(

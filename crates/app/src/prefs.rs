@@ -67,7 +67,7 @@ pub struct Prefs {
     pub text_size: TextSize,
     /// How the tool panel and terminal drawer are laid out.
     pub panels: PanelLayouts,
-    /// The order of the panel's tools, and which the user hid.
+    /// Which of the panel's tools the user hid.
     pub panel_tools: ToolLayout,
     /// Whether the thread panel stays beside the conversation, where there
     /// is room, instead of opening as a popover.
@@ -394,10 +394,7 @@ fn parse(text: &str) -> Prefs {
             .and_then(TextSize::new)
             .unwrap_or_default(),
         panels: PanelLayouts::read(&value),
-        panel_tools: ToolLayout::from_keys(
-            strings(value.get("panelToolOrder")),
-            strings(value.get("panelToolsHidden")),
-        ),
+        panel_tools: ToolLayout::from_keys(strings(value.get("panelToolsHidden"))),
         thread_panel_pinned: value
             .get("threadPanelPinned")
             .and_then(serde_json::Value::as_bool)
@@ -529,30 +526,10 @@ fn strings(value: Option<&serde_json::Value>) -> impl Iterator<Item = &str> {
         .filter_map(serde_json::Value::as_str)
 }
 
-/// Keys of settings tern no longer has: pairing with, starting and fronting
-/// the server it used to connect to on this Mac, and folding the work board
-/// that sat at the top of the sidebar.
-const RETIRED: [&str; 7] = [
-    "localServerAutoConnect",
-    "localServerAutoStart",
-    "localServerKeepRunning",
-    "localServerViaTernServer",
-    "localServerOwn",
-    "t3CliPath",
-    "workBoardOpen",
-];
-
-/// `existing`, the file as it was, with `prefs` written over it. Fields tern
-/// does not know stay as they were, so a setting another version keeps there
-/// is not lost.
-fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
-    let mut object = existing
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-        .and_then(|value| match value {
-            serde_json::Value::Object(object) => Some(object),
-            _ => None,
-        })
-        .unwrap_or_default();
+/// The file `prefs` is saved as. It holds only the settings tern has, so one
+/// an earlier version left there goes at the next save.
+fn written(prefs: &Prefs) -> String {
+    let mut object = serde_json::Map::new();
     let fields = [
         ("accountDisplayOrders", json!(*prefs.account_display_orders)),
         ("openFilesWith", json!(prefs.open_files_with.key())),
@@ -574,17 +551,6 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
             json!(prefs.continue_markdown_lists),
         ),
         ("textSize", json!(prefs.text_size.get())),
-        (
-            "panelToolOrder",
-            json!(
-                prefs
-                    .panel_tools
-                    .order()
-                    .iter()
-                    .map(|tool| tool.key())
-                    .collect::<Vec<_>>()
-            ),
-        ),
         (
             "panelToolsHidden",
             json!(
@@ -669,17 +635,13 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
         "sidebarCollapsedGroups".to_owned(),
         json!(prefs.collapsed_groups),
     );
-    match width::stored(f32::from(prefs.sidebar_width)) {
-        Some(width) => object.insert("sidebarWidth".to_owned(), json!(width)),
-        None => object.remove("sidebarWidth"),
-    };
-    match &prefs.xcode_path {
-        Some(path) => object.insert("xcodePath".to_owned(), json!(path)),
-        None => object.remove("xcodePath"),
-    };
-    if prefs.model_options.is_empty() {
-        object.remove("modelOptionsByModel");
-    } else {
+    if let Some(width) = width::stored(f32::from(prefs.sidebar_width)) {
+        object.insert("sidebarWidth".to_owned(), json!(width));
+    }
+    if let Some(path) = &prefs.xcode_path {
+        object.insert("xcodePath".to_owned(), json!(path));
+    }
+    if !prefs.model_options.is_empty() {
         object.insert(
             "modelOptionsByModel".to_owned(),
             prefs.model_options.write(),
@@ -687,15 +649,8 @@ fn merged(existing: Option<&str>, prefs: &Prefs) -> String {
     }
     object.insert("filesExplorer".to_owned(), prefs.files.write());
     // Left out while every shortcut is tern's default.
-    if prefs.keybindings.is_empty() {
-        object.remove("keybindings");
-    } else {
+    if !prefs.keybindings.is_empty() {
         object.insert("keybindings".to_owned(), prefs.keybindings.write());
-    }
-    // Settings for the server tern used to pair with, which it no longer
-    // does.
-    for name in RETIRED {
-        object.remove(name);
     }
     serde_json::Value::Object(object).to_string()
 }
@@ -718,13 +673,15 @@ fn save_at(path: &std::path::Path, prefs: &Prefs) -> io::Result<()> {
         .parent()
         .ok_or_else(|| io::Error::other("Settings directory is missing"))?;
     fs::create_dir_all(dir)?;
-    let existing = match fs::read_to_string(path) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+    // A file that cannot be read was not loaded either, so it is left alone
+    // instead of being replaced with the defaults.
+    match fs::read_to_string(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
-    };
+    }
     let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
-    temporary.write_all(merged(existing.as_deref(), prefs).as_bytes())?;
+    temporary.write_all(written(prefs).as_bytes())?;
     temporary.as_file().sync_all()?;
     temporary.persist(path)?;
     Ok(())
@@ -1132,18 +1089,12 @@ mod tests {
 
     #[test]
     fn github_star_dismissal_survives_reloading_an_older_preferences_file() {
-        let existing = r#"{"language":"ko","future":42}"#;
-        let mut prefs = parse(existing);
+        let mut prefs = parse(r#"{"language":"ko"}"#);
         assert!(!prefs.github_star_prompt_dismissed);
         assert!(!parse(r#"{"githubStarPromptDismissed":"true"}"#).github_star_prompt_dismissed);
 
         prefs.github_star_prompt_dismissed = true;
-        let saved = merged(Some(existing), &prefs);
-        assert_eq!(parse(&saved), prefs);
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&saved).unwrap()["future"],
-            42
-        );
+        assert_eq!(parse(&written(&prefs)), prefs);
     }
 
     #[test]
@@ -1181,7 +1132,7 @@ mod tests {
         assert_eq!(layouts.tools.extent(Dock::Right), 700.);
         assert_eq!(layouts.terminal, PanelLayouts::default().terminal);
         assert_eq!(
-            parse(&merged(None, &parse(r#"{"panelWidth":700}"#))).panels,
+            parse(&written(&parse(r#"{"panelWidth":700}"#))).panels,
             layouts
         );
     }
@@ -1226,11 +1177,11 @@ mod tests {
         assert_eq!(layouts.tools.mode, PanelMode::Expanded);
         assert_eq!(layouts.tools.extent(Dock::Right), 640.);
         assert_eq!(layouts.tools.extent(Dock::Bottom), 480.);
-        assert_eq!(parse(&merged(None, &prefs)).panels, prefs.panels);
+        assert_eq!(parse(&written(&prefs)).panels, prefs.panels);
         prefs
             .panels
             .set_mode(Surface::Terminal, PanelMode::Collapsed);
-        assert_eq!(parse(&merged(None, &prefs)).panels, prefs.panels);
+        assert_eq!(parse(&written(&prefs)).panels, prefs.panels);
     }
 
     #[test]
@@ -1255,7 +1206,7 @@ mod tests {
         let mut prefs = parse(old);
         assert!(prefs.continue_markdown_lists);
         prefs.continue_markdown_lists = false;
-        assert_eq!(parse(&merged(Some(old), &prefs)), prefs);
+        assert_eq!(parse(&written(&prefs)), prefs);
     }
 
     #[test]
@@ -1319,7 +1270,7 @@ mod tests {
             ),
             Mode::InOrder
         );
-        let value: serde_json::Value = serde_json::from_str(&merged(None, &smart)).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&written(&smart)).unwrap();
         assert_eq!(value["claudeSwitchMode"], json!("smart"));
         assert_eq!(value["claudeSwitchWhen"], json!("beforeWarning"));
         assert_eq!(value["claudeSwitchStrategy"], json!("mostRoom"));
@@ -1333,7 +1284,7 @@ mod tests {
         assert_eq!(prefs.usage_providers.shown(), ["antigravity", "codex"]);
         assert_eq!(prefs.usage_providers.hidden(), ["claudeAgent"]);
         assert!(prefs.usage_providers.order().is_empty());
-        assert_eq!(parse(&merged(None, &prefs)), prefs);
+        assert_eq!(parse(&written(&prefs)), prefs);
     }
 
     #[test]
@@ -1341,7 +1292,7 @@ mod tests {
         use tern_providers::provider_settings::Service;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        fs::write(&path, r#"{"unknown":true}"#).unwrap();
+        fs::write(&path, r#"{"retired":true}"#).unwrap();
         let saved = json!({"work":{"driver":"codex","displayName":"Work"}});
         let instances =
             tern_providers::accounts::instances(Service::Codex, &[], saved.as_object().unwrap());
@@ -1356,19 +1307,19 @@ mod tests {
         save_at(&path, &prefs).unwrap();
         let text = fs::read_to_string(path).unwrap();
         assert_eq!(parse(&text), prefs);
-        assert!(text.contains("unknown"));
+        assert!(!text.contains("retired"));
         assert!(!text.contains("displayName"));
         assert_eq!(parse(r#"{"accountDisplayOrders":false}"#), Prefs::default());
     }
 
     #[test]
-    fn saving_keeps_fields_tern_does_not_know() {
+    fn saving_writes_every_setting_and_leaves_out_unset_ones() {
         let prefs = Prefs {
             chat_width: ChatWidth::Full,
             text_size: TextSize::new(18).unwrap(),
             notification_mode: NotificationMode::Sound,
             in_app_notifications: true,
-            panel_tools: ToolLayout::from_keys(["device"], ["explorer"]),
+            panel_tools: ToolLayout::from_keys(["explorer"]),
             thread_panel_pinned: true,
             thread_sections: SectionChoices::from_keys(["tasks"], ["git"], ["limits"]),
             usage_providers: ProviderChoices::from_keys(
@@ -1410,19 +1361,13 @@ mod tests {
             ),
             ..Prefs::default()
         };
-        let text = merged(Some(r#"{"future": [1], "chatWidth": "wide"}"#), &prefs);
-        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(value["future"], json!([1]));
-        assert_eq!(parse(&text), prefs);
-        // A file that is not an object is replaced.
-        assert_eq!(parse(&merged(Some("[]"), &prefs)), prefs);
-        assert_eq!(parse(&merged(None, &prefs)), prefs);
+        assert_eq!(parse(&written(&prefs)), prefs);
         // Going back to finding Xcode leaves no path behind.
         let automatic = Prefs {
             xcode_path: None,
             ..prefs.clone()
         };
-        let text = merged(Some(&text), &automatic);
+        let text = written(&automatic);
         assert!(!text.contains("xcodePath"));
         assert_eq!(parse(&text), automatic);
         // Going back to every default shortcut leaves none behind.
@@ -1430,26 +1375,14 @@ mod tests {
             keybindings: Overrides::default(),
             ..automatic
         };
-        let text = merged(Some(&text), &defaults);
+        let text = written(&defaults);
         assert!(!text.contains("keybindings"));
         assert_eq!(parse(&text), defaults);
     }
 
     #[test]
-    fn settings_for_pairing_with_another_server_are_dropped() {
-        let old = r#"{"t3CliPath": "/opt/t3/bin/t3", "localServerAutoStart": true, "localServerOwn": false, "nodePath": "/opt/node"}"#;
-        let text = merged(Some(old), &parse(old));
-        for name in RETIRED {
-            assert!(!text.contains(name), "{text}");
-        }
-        assert_eq!(parse(&text).node_path.as_deref(), Some("/opt/node"));
-    }
-
-    #[test]
-    fn the_work_board_keeps_its_settings_without_the_sidebar_fold() {
-        // A file from when the work board also sat folded at the top of the
-        // sidebar.
-        let old = r#"{"workBoardOpen": false, "workBoardIssues": "mine", "workBoardStarted": [{"thread": "thread-1", "repository": "example/tern", "number": 543}]}"#;
+    fn the_work_board_keeps_its_settings() {
+        let old = r#"{"workBoardIssues": "mine", "workBoardStarted": [{"thread": "thread-1", "repository": "example/tern", "number": 543}]}"#;
         let prefs = parse(old);
         assert_eq!(prefs.work_board_filter, Filter::Mine);
         assert_eq!(
@@ -1462,8 +1395,7 @@ mod tests {
                 },
             )]
         );
-        let text = merged(Some(old), &prefs);
-        assert!(!text.contains("workBoardOpen"), "{text}");
+        let text = written(&prefs);
         assert_eq!(parse(&text), prefs);
     }
 

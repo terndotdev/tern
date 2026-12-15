@@ -222,6 +222,7 @@ impl Workspace {
             PanelTab::Tool(ToolTab::WorkBoard) => Some(Source::WorkBoard),
             PanelTab::Tool(_)
             | PanelTab::File(_)
+            | PanelTab::Files(_)
             | PanelTab::Preview(_)
             | PanelTab::Terminal(_)
             | PanelTab::SideChat(_) => None,

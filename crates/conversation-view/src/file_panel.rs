@@ -293,6 +293,11 @@ impl FilePanel {
     }
 
     /// The name its tab shows.
+    /// The path the file was read at.
+    pub fn path(&self) -> SharedString {
+        self.path.clone()
+    }
+
     pub fn name(&self) -> SharedString {
         Path::new(self.path.as_ref()).file_name().map_or_else(
             || self.path.clone(),

@@ -1,6 +1,10 @@
 //! The panel beside the conversation: a tab per tool, such as the device,
 //! and per item opened there, such as a file.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gpui_kit::ScrollHandle;
 use tern_core::panel::launcher::{self, Offer, Place, Surface};
 use tern_core::panel::{PanelTab, ToolTab};
 
@@ -10,6 +14,58 @@ use super::*;
 
 #[cfg(test)]
 struct PanelResize;
+
+/// Where the panel's tab strip is scrolled to, and what it last brought
+/// into view.
+#[derive(Default, Clone)]
+pub(super) struct TabScroll {
+    handle: ScrollHandle,
+    /// The tab that showed when the strip was last drawn.
+    shown: Rc<RefCell<Option<PanelTab>>>,
+    /// How wide the strip was, and where in it and how wide that tab was.
+    place: Rc<Cell<Option<[Pixels; 3]>>>,
+}
+
+impl TabScroll {
+    /// Scrolls the strip to the tab that shows when another one comes to
+    /// show, as upstream's does. Otherwise it stays where the user scrolled
+    /// it.
+    fn follow(&self, tabs: &[PanelTab], active: Option<&PanelTab>) {
+        if self.shown.borrow().as_ref() == active {
+            return;
+        }
+        self.shown.replace(active.cloned());
+        if let Some(index) = tabs.iter().position(|tab| Some(tab) == active) {
+            self.handle.scroll_to_item(index);
+        }
+    }
+
+    /// Goes over the strip, after it, and scrolls to the tab at `active`
+    /// again when the strip's width or the tab's place or width changed, such
+    /// as by taking a file's name. `view` draws the strip.
+    fn watch(&self, active: Option<usize>, view: EntityId) -> impl IntoElement + use<> {
+        let scroll = self.clone();
+        canvas(
+            move |_, window, cx| {
+                let strip = scroll.handle.bounds();
+                let Some((index, tab)) =
+                    active.and_then(|index| Some((index, scroll.handle.bounds_for_item(index)?)))
+                else {
+                    return;
+                };
+                let place = Some([strip.size.width, tab.left() - strip.left(), tab.size.width]);
+                if scroll.place.replace(place) != place {
+                    scroll.handle.scroll_to_item(index);
+                    // A view takes no change while it is drawn.
+                    window.defer(cx, move |_, cx| cx.notify(view));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+}
 
 /// What shows under the pointer while the panel's edge is dragged: nothing,
 /// as the edge itself moves.
@@ -26,7 +82,7 @@ impl Workspace {
     pub(super) fn active_file(&self) -> Option<&FilePanel> {
         match self.panel_tabs.active()? {
             PanelTab::File(path) => self.files.get(path),
-            PanelTab::Tool(ToolTab::Explorer) => self.files_preview.as_ref(),
+            PanelTab::Files(id) => self.files_tab(*id)?.preview.as_ref(),
             PanelTab::Tool(_)
             | PanelTab::MacApp
             | PanelTab::Preview(_)
@@ -35,28 +91,23 @@ impl Workspace {
         }
     }
 
-    /// Shows a file the server read in its tab, adding the tab unless the
-    /// file is open already. An open file takes what was read now.
-    pub(super) fn open_file(&mut self, path: String, file: FilePanel, cx: &mut Context<Self>) {
-        let Some(file) = self.take_files_preview(&path, file, cx) else {
-            return;
-        };
-        if let Some(old) = self.files.insert(path.clone(), file) {
-            self.flush_file(old.save_target(), cx);
+    fn active_file_mut(&mut self) -> Option<&mut FilePanel> {
+        match self.panel_tabs.active()? {
+            PanelTab::File(path) => self.files.get_mut(path),
+            PanelTab::Files(id) => self
+                .files_tabs
+                .iter_mut()
+                .find(|tab| tab.id == *id)?
+                .preview
+                .as_mut(),
+            _ => None,
         }
-        self.panel_tabs
-            .open(PanelTab::File(path), &prefs::get(cx).panel_tools);
     }
 
     /// Switches the SVG in the tab that shows between its picture and its
     /// code.
     pub(super) fn toggle_file_preview(&mut self, cx: &mut Context<Self>) {
-        let file = match self.panel_tabs.active() {
-            Some(PanelTab::File(path)) => self.files.get_mut(path),
-            Some(PanelTab::Tool(ToolTab::Explorer)) => self.files_preview.as_mut(),
-            _ => None,
-        };
-        if let Some(file) = file {
+        if let Some(file) = self.active_file_mut() {
             if let Some(rendered) = file.toggle_preview() {
                 prefs::set_render_markdown(rendered, cx);
             }
@@ -66,12 +117,7 @@ impl Workspace {
 
     /// Wraps the long lines of the file in the tab that shows, or stops.
     pub(super) fn toggle_word_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let file = match self.panel_tabs.active() {
-            Some(PanelTab::File(path)) => self.files.get_mut(path),
-            Some(PanelTab::Tool(ToolTab::Explorer)) => self.files_preview.as_mut(),
-            _ => None,
-        };
-        if let Some(file) = file {
+        if let Some(file) = self.active_file_mut() {
             file.toggle_word_wrap(window, cx);
             cx.notify();
         }
@@ -143,13 +189,9 @@ impl Workspace {
             // Dropping the tab stops the CLI it runs.
             PanelTab::Tool(ToolTab::Docker) => self.docker = None,
             PanelTab::Tool(ToolTab::Search) => self.drop_project_search(),
-            PanelTab::Tool(ToolTab::Explorer) => {
-                self.files_tab = None;
-                if let Some(file) = self.files_preview.take() {
-                    self.flush_file(file.save_target(), cx);
-                }
-                self.files_pending = None;
-            }
+            PanelTab::Files(id) => self.drop_files_tab(*id, cx),
+            // Files opens as [`PanelTab::Files`].
+            PanelTab::Tool(ToolTab::Explorer) => {}
             // Source Control draws from the workspace's Git state.
             PanelTab::Tool(ToolTab::SourceControl) => {}
             // The board goes below, once its tab is gone, unless it shows
@@ -343,7 +385,9 @@ impl Workspace {
                 self.project_search.as_ref()?.0.clone().into_any_element()
             }
             PanelTab::Tool(ToolTab::SourceControl) => self.render_source_control(cx),
-            PanelTab::Tool(ToolTab::Explorer) => self.render_files_tab(window, cx)?,
+            PanelTab::Files(id) => self.render_files_tab(*id, window, cx)?,
+            // Files opens as [`PanelTab::Files`].
+            PanelTab::Tool(ToolTab::Explorer) => return None,
             PanelTab::Terminal(id) => self.render_panel_terminal(id, cx)?,
             #[cfg(not(target_os = "macos"))]
             PanelTab::MacApp => return None,
@@ -443,6 +487,8 @@ impl Workspace {
     /// bar sits in the top bar's row.
     pub(super) fn render_panel_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let active = self.panel_tabs.active().cloned();
+        self.panel_tab_scroll
+            .follow(self.panel_tabs.tabs(), active.as_ref());
         let tabs: Vec<AnyElement> = self
             .panel_tabs
             .tabs()
@@ -450,15 +496,27 @@ impl Workspace {
             .enumerate()
             .map(|(index, tab)| self.render_panel_tab(index, tab, Some(tab) == active.as_ref(), cx))
             .collect();
-        h_flex()
-            .id("panel-tabs")
+        let shown = self
+            .panel_tabs
+            .tabs()
+            .iter()
+            .position(|tab| Some(tab) == active.as_ref());
+        div()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
-            .gap_1()
-            .overflow_x_scroll()
-            .children(tabs)
-            .children(self.render_add_tool(cx))
+            .child(
+                h_flex()
+                    .id("panel-tabs")
+                    .size_full()
+                    .gap_1()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.panel_tab_scroll.handle)
+                    .children(tabs)
+                    .children(self.render_add_tool(cx)),
+            )
+            .child(self.panel_tab_scroll.watch(shown, cx.entity_id()))
             .into_any_element()
     }
 
@@ -613,7 +671,13 @@ impl Workspace {
                 Icon::empty().path("icons/git-branch.svg"),
                 git_text(cx).source_control.into(),
             ),
-            PanelTab::Tool(ToolTab::Explorer) => (
+            // Named after the file it shows, as upstream's file tab.
+            PanelTab::Files(id)
+                if let Some(file) = self.files_tab(*id).and_then(|tab| tab.preview.as_ref()) =>
+            {
+                (IconName::File.into(), file.name())
+            }
+            PanelTab::Files(_) | PanelTab::Tool(ToolTab::Explorer) => (
                 Icon::new(tern_ui::look::Lucide::Files),
                 tern_explorer_view::text::t(cx).files.into(),
             ),
@@ -642,10 +706,21 @@ impl Workspace {
             PanelTab::File(path) => {
                 self.file_pending(self.files.get(path).and_then(FilePanel::save_target))
             }
-            PanelTab::Tool(ToolTab::Explorer) => {
-                self.file_pending(self.files_preview.as_ref().and_then(FilePanel::save_target))
-            }
+            PanelTab::Files(id) => self.file_pending(
+                self.files_tab(*id)
+                    .and_then(|tab| tab.preview.as_ref())
+                    .and_then(FilePanel::save_target),
+            ),
             _ => false,
+        };
+        // A long name is cut short in the tab; the whole path says which.
+        let path = match tab {
+            PanelTab::File(path) => Some(SharedString::from(path.clone())),
+            PanelTab::Files(id) => self
+                .files_tab(*id)
+                .and_then(|tab| tab.preview.as_ref())
+                .map(FilePanel::path),
+            _ => None,
         };
         look::pill_tab_marked(
             ("panel-tab", index),
@@ -656,6 +731,9 @@ impl Workspace {
             close,
             cx,
         )
+        .when_some(path, |this, path| {
+            this.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+        })
         .on_click(cx.listener(move |this, _, _, cx| {
             this.panel_tabs.activate(&shown);
             cx.notify();
@@ -727,7 +805,80 @@ mod tests {
     };
     use tern_terminal_view::drawer::{self, TerminalResize};
 
-    use super::{NoDragImage, PanelResize, files, resize_edge, sidebar};
+    use super::{NoDragImage, PanelResize, PanelTab, TabScroll, files, resize_edge, sidebar};
+
+    /// A strip 200px wide of tabs `tab_width` wide.
+    struct Strip {
+        tabs: Vec<PanelTab>,
+        tab_width: Pixels,
+        active: usize,
+        scroll: TabScroll,
+    }
+
+    impl Render for Strip {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.scroll.follow(&self.tabs, self.tabs.get(self.active));
+            div()
+                .relative()
+                .w(px(200.))
+                .h(px(20.))
+                .child(
+                    h_flex()
+                        .id("strip")
+                        .size_full()
+                        .overflow_x_scroll()
+                        .track_scroll(&self.scroll.handle)
+                        .children(
+                            self.tabs
+                                .iter()
+                                .map(|_| div().flex_none().w(self.tab_width).h(px(20.))),
+                        ),
+                )
+                .child(self.scroll.watch(Some(self.active), cx.entity_id()))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_strip_scrolls_to_a_tab_only_as_it_comes_to_show(cx: &mut TestAppContext) {
+        let (strip, cx) = cx.add_window_view(|_, _| Strip {
+            tabs: (0..2).map(PanelTab::Preview).collect(),
+            tab_width: px(80.),
+            active: 0,
+            scroll: TabScroll::default(),
+        });
+        let offset = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            strip.read_with(cx, |strip, _| strip.scroll.handle.offset().x)
+        };
+        assert_eq!(offset(cx), px(0.));
+        // Two tabs open at the end and the last one shows.
+        strip.update(cx, |strip, cx| {
+            strip.tabs.extend((2..4).map(PanelTab::Preview));
+            strip.active = 3;
+            cx.notify();
+        });
+        assert_eq!(offset(cx), px(-120.));
+        strip.update(cx, |_, cx| cx.notify());
+        assert_eq!(offset(cx), px(-120.));
+        // The user scrolls back, and a redraw leaves the strip there.
+        strip.update(cx, |strip, cx| {
+            strip.scroll.handle.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        });
+        assert_eq!(offset(cx), px(0.));
+        // A tab half out of view comes in whole.
+        strip.update(cx, |strip, cx| {
+            strip.active = 2;
+            cx.notify();
+        });
+        assert_eq!(offset(cx), px(-40.));
+        // It stays whole as the tabs take longer names.
+        strip.update(cx, |strip, cx| {
+            strip.tab_width = px(100.);
+            cx.notify();
+        });
+        assert_eq!(offset(cx), px(-100.));
+    }
 
     struct ResizeHarness {
         editor: Entity<EditorState>,
