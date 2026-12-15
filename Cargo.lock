@@ -8213,6 +8213,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "tern-composer",
+ "tern-core",
  "tern-l10n",
  "tern-protocol",
  "tern-ui",

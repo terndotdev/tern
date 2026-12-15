@@ -20,6 +20,7 @@ pub(super) use tern_composer_view::intake::Preview;
 use tern_composer_view::intake::{Source, clipboard_sources, file_sources, prepare, preview};
 use tern_composer_view::text::t;
 pub(super) use tern_conversation_view::images::{SentImage, SentImageRef, SentImages};
+use tern_core::label_text::composed;
 use tern_protocol::attachments::Attachment;
 
 use super::*;
@@ -163,7 +164,7 @@ impl ThreadView {
     pub fn add_file_mention(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let link = tern_composer::composer_menu::file_link(path);
         let token = InlineToken::new(path.to_owned(), link)
-            .with_label(tern_composer::composer_menu::file_name(path).to_owned());
+            .with_label(tern_composer::composer_menu::file_label(path));
         self.composer.update(cx, |composer, cx| {
             let end = composer.value().len();
             composer.set_selected_range(end..end, cx);
@@ -510,7 +511,7 @@ impl ThreadView {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .child(SharedString::from(staged.name.clone())),
+                    .child(SharedString::from(composed(&staged.name).into_owned())),
             )
             .children(size.map(|size| {
                 div()

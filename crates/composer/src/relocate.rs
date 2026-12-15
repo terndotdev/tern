@@ -125,7 +125,7 @@ pub fn display_text(text: &str) -> std::borrow::Cow<'_, str> {
             open
         };
         shown.push_str(&rest[..start]);
-        shown.push_str(label);
+        shown.push_str(&tern_core::label_text::composed(label));
         rest = &rest[link + close + 1..];
     }
     shown.push_str(rest);
@@ -209,6 +209,11 @@ mod tests {
                 "Continue [Fix build](t3-context://v1/thread/thread_1) and see ![shot](t3-context://v1/image/a)."
             ),
             "Continue Fix build and see shot."
+        );
+        // A decomposed Korean name shows composed.
+        assert_eq!(
+            display_text("see [\u{1112}\u{1161}\u{11ab}.pdf](t3-context://v1/file/a)"),
+            "see 한.pdf"
         );
         // A link to anything else stays as written.
         assert_eq!(

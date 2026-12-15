@@ -16,6 +16,7 @@ part = "view"
 gpui-kit.workspace = true
 image.workspace = true
 tern-composer.workspace = true
+tern-core.workspace = true
 tern-protocol.workspace = true
 tern-l10n.workspace = true
 tern-ui.workspace = true
