@@ -2,9 +2,9 @@
 //! tab shows, and how the user arranged the panel's tools.
 //!
 //! A panel holds two kinds of tab, as Orca's right sidebar does. A tool is
-//! one of a fixed set of views, kept in the order the user chose, and the
-//! user can hide one. An item is something opened from the conversation,
-//! such as a file, and comes and goes.
+//! one of a fixed set of views, and the user can hide one. An item is
+//! something opened from the conversation, such as a file, and comes and
+//! goes. The tabs of both stay in the order they opened.
 
 pub mod launcher;
 
@@ -190,11 +190,11 @@ fn slot(tool: ToolTab) -> usize {
         .unwrap_or_default()
 }
 
-/// The open tabs, the one that shows, and whether the panel shows. Tools
-/// come first, in the layout's order, then items in the order they opened.
-/// Showing a tab shows the panel, and closing the last one hides it, as
-/// upstream's right panel does. The user can show the panel with no tab,
-/// to pick what to open, or put it away with its tabs kept.
+/// The open tabs, the one that shows, and whether the panel shows. Tabs stay
+/// in the order they opened, whatever their kind. Showing a tab shows the
+/// panel, and closing the last one hides it. All of this is as upstream's
+/// right panel does. The user can show the panel with no tab, to pick what
+/// to open, or put it away with its tabs kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tabs {
     open: Vec<PanelTab>,
@@ -251,31 +251,19 @@ impl Tabs {
         self.open.contains(tab)
     }
 
-    /// Shows `tab`, adding it unless it is open already, and says whether it
-    /// was added. A tool takes its place in `layout`'s order, and a tool the
-    /// user hid stays out.
+    /// Shows `tab`, adding it after the last one unless it is open already,
+    /// and says whether it was added. A tool the user hid stays out.
     pub fn open(&mut self, tab: PanelTab, layout: &ToolLayout) -> bool {
         if let Some(index) = self.position(&tab) {
             self.active = Some(index);
             self.shown = true;
             return false;
         }
-        let index = match &tab {
-            PanelTab::Tool(tool) if layout.is_hidden(*tool) => return false,
-            PanelTab::Tool(tool) => {
-                let place = layout.place(*tool);
-                self.open
-                    .iter()
-                    .position(|open| match open {
-                        PanelTab::Tool(other) => layout.place(*other) > place,
-                        _ => true,
-                    })
-                    .unwrap_or(self.open.len())
-            }
-            _ => self.open.len(),
-        };
-        self.open.insert(index, tab);
-        self.active = Some(index);
+        if matches!(&tab, PanelTab::Tool(tool) if layout.is_hidden(*tool)) {
+            return false;
+        }
+        self.open.push(tab);
+        self.active = Some(self.open.len() - 1);
         self.shown = true;
         true
     }
@@ -313,26 +301,11 @@ impl Tabs {
         }
     }
 
-    /// Follows a change to the tools' layout: the open tools take its order,
-    /// and one it hides closes. The tab that showed still shows, if it is
-    /// still open.
+    /// Follows a change to the tools' layout: an open tool it hides closes.
+    /// The other tabs stay where they are, and the one that showed still
+    /// shows, if it is still open.
     pub fn arrange(&mut self, layout: &ToolLayout) {
         self.close_where(|tab| matches!(tab, PanelTab::Tool(tool) if layout.is_hidden(*tool)));
-        let current = self.current().cloned();
-        let shown = self.shown;
-        let tools = self
-            .open
-            .iter()
-            .take_while(|tab| matches!(tab, PanelTab::Tool(_)))
-            .count();
-        self.open[..tools].sort_by_key(|tab| match tab {
-            PanelTab::Tool(tool) => layout.place(*tool),
-            _ => usize::MAX,
-        });
-        if let Some(current) = current {
-            self.activate(&current);
-        }
-        self.shown = shown;
     }
 
     /// Makes the panel's terminal tabs those of `terminals`, as the thread
@@ -537,23 +510,25 @@ mod tests {
     }
 
     #[test]
-    fn tools_come_before_items_in_the_layouts_order() {
-        let mut layout = ToolLayout::default();
-        layout.move_left(ToolTab::Device);
+    fn a_new_tab_goes_after_the_open_ones_whatever_its_kind() {
+        let layout = ToolLayout::default();
         let mut tabs = tabs(&[file("a.rs")]);
-        tabs.open(tool(ToolTab::PullRequest), &layout);
-        tabs.open(tool(ToolTab::Explorer), &layout);
-        tabs.open(tool(ToolTab::Device), &layout);
-        assert_eq!(
-            tabs.tabs(),
-            [
-                tool(ToolTab::Explorer),
-                tool(ToolTab::Device),
-                tool(ToolTab::PullRequest),
-                file("a.rs"),
-            ]
-        );
-        assert_eq!(tabs.active(), Some(&tool(ToolTab::Device)));
+        // After an item, then after a tool that is later in the order.
+        assert!(tabs.open(tool(ToolTab::PullRequest), &layout));
+        assert!(tabs.open(tool(ToolTab::Explorer), &layout));
+        assert!(tabs.open(file("b.rs"), &layout));
+        let opened = [
+            file("a.rs"),
+            tool(ToolTab::PullRequest),
+            tool(ToolTab::Explorer),
+            file("b.rs"),
+        ];
+        assert_eq!(tabs.tabs(), opened);
+        assert_eq!(tabs.active(), Some(&file("b.rs")));
+        // One already open shows where it is.
+        assert!(!tabs.open(tool(ToolTab::PullRequest), &layout));
+        assert_eq!(tabs.tabs(), opened);
+        assert_eq!(tabs.active(), Some(&tool(ToolTab::PullRequest)));
     }
 
     #[test]
@@ -624,23 +599,22 @@ mod tests {
         tabs.close_where(|tab| matches!(tab, PanelTab::File(_)));
         assert_eq!(
             tabs.tabs(),
-            [tool(ToolTab::Explorer), tool(ToolTab::Device)]
+            [tool(ToolTab::Device), tool(ToolTab::Explorer)]
         );
-        assert_eq!(tabs.active(), Some(&tool(ToolTab::Device)));
+        assert_eq!(tabs.active(), Some(&tool(ToolTab::Explorer)));
         tabs.close_where(|_| true);
         assert!(tabs.is_empty());
         assert_eq!(tabs.active(), None);
     }
 
     #[test]
-    fn arranging_follows_a_new_layout() {
+    fn arranging_closes_hidden_tools_and_moves_no_tab() {
         let mut tabs = tabs(&[
-            tool(ToolTab::Explorer),
             tool(ToolTab::PullRequest),
-            tool(ToolTab::Device),
             file("a.rs"),
+            tool(ToolTab::Explorer),
+            tool(ToolTab::Device),
         ]);
-        tabs.activate(&tool(ToolTab::Device));
         let mut layout = ToolLayout::default();
         layout.move_left(ToolTab::Device);
         layout.move_left(ToolTab::Device);
@@ -649,9 +623,9 @@ mod tests {
         assert_eq!(
             tabs.tabs(),
             [
-                tool(ToolTab::Device),
                 tool(ToolTab::PullRequest),
-                file("a.rs")
+                file("a.rs"),
+                tool(ToolTab::Device)
             ]
         );
         assert_eq!(tabs.active(), Some(&tool(ToolTab::Device)));
@@ -705,19 +679,19 @@ mod tests {
         assert_eq!(
             tabs.tabs(),
             [
-                tool(ToolTab::Device),
+                file("a.rs"),
                 tool(ToolTab::WorkBoard),
-                file("a.rs")
+                tool(ToolTab::Device)
             ]
         );
         // Popping the board out closes its tab, and the tab it sat beside
         // shows.
         tabs.activate(&tool(ToolTab::WorkBoard));
         assert!(tabs.close(&tool(ToolTab::WorkBoard)));
-        assert_eq!(tabs.active(), Some(&file("a.rs")));
-        // Docking it back opens it in its place.
+        assert_eq!(tabs.active(), Some(&tool(ToolTab::Device)));
+        // Docking it back opens it after the others.
         assert!(tabs.open(tool(ToolTab::WorkBoard), &layout));
-        assert_eq!(tabs.tabs()[1], tool(ToolTab::WorkBoard));
+        assert_eq!(tabs.tabs().last(), Some(&tool(ToolTab::WorkBoard)));
         assert_eq!(tabs.active(), Some(&tool(ToolTab::WorkBoard)));
     }
 
