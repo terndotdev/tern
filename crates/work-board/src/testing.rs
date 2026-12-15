@@ -4,8 +4,9 @@
 
 use jiff::{Timestamp, ToSpan as _};
 use serde_json::{Value, json};
+use tern_protocol::pull_request::PullRequestState;
 use tern_protocol::shell::ThreadShell;
-use tern_protocol::work_board::WorkBoardIssues;
+use tern_protocol::work_board::{Issue, IssueLabel, IssuePullRequest, Milestone, WorkBoardIssues};
 
 /// The project the fake threads belong to.
 pub const PROJECT: &str = "tern";
@@ -113,55 +114,88 @@ pub fn threads(now: Timestamp) -> Vec<ThreadShell> {
 /// The open issues of [`PROJECT`]'s repository, in three groups, some
 /// matched to [`threads`]: by a pull request, by a title, by a branch.
 pub fn issues() -> WorkBoardIssues {
-    let issue = |number: u64, title: &str, milestone: Option<(u64, &str)>, extra: Value| {
-        let mut base = json!({
-            "number": number,
-            "title": title,
-            "url": format!("https://github.com/example/tern/issues/{number}"),
-            "milestone": milestone.map(|(number, title)| json!({
-                "number": number, "title": title,
-                "dueOn": (number == 1).then_some("2026-12-12T00:00:00Z"),
-                "openIssues": if number == 1 { 3 } else { 2 },
-                "closedIssues": if number == 1 { 9 } else { 1 },
-            })),
-        });
-        if let (Value::Object(base), Value::Object(extra)) = (&mut base, extra) {
-            base.extend(extra);
-        }
-        base
+    let url = "https://github.com/example/tern";
+    let issue = |number, title: &str, milestone| Issue {
+        number,
+        title: title.to_owned(),
+        url: format!("{url}/issues/{number}"),
+        labels: Vec::new(),
+        milestone,
+        assignees: Vec::new(),
+        updated_at: None,
+        pull_requests: Vec::new(),
     };
-    let release = Some((1, "1.20261212.0"));
-    let next = Some((2, "1.20261219.0"));
-    serde_json::from_value(json!({
-        "repository": "example/tern",
-        "url": "https://github.com/example/tern",
-        "viewer": "me",
-        "issues": [
-            issue(180, "Show the work board in the sidebar", release, json!({
-                "labels": [{"name": "app", "color": "1d76db"}, {"name": "feat", "color": "0e8a16"}],
-                "assignees": ["me"],
-                "pullRequests": [{"number": 203, "url": "https://github.com/example/tern/pull/203", "state": "open"}],
-            })),
-            issue(181, "Serve settings in own mode", release, json!({
-                "labels": [{"name": "server", "color": "5319e7"}],
-                "assignees": ["me"],
-                "pullRequests": [{"number": 198, "url": "https://github.com/example/tern/pull/198", "state": "open"}],
-            })),
-            issue(185, "MCP servers and skills settings", release, json!({
-                "labels": [{"name": "app", "color": "1d76db"}, {"name": "feat", "color": "0e8a16"}, {"name": "ui", "color": "fbca04"}],
-            })),
-            issue(190, "Scheduled tasks run on time after sleep", next, json!({
-                "labels": [{"name": "bug", "color": "d73a4a"}],
-                "assignees": ["someone"],
-            })),
-            issue(192, "Port orchestration's read path", next, json!({
-                "labels": [{"name": "server", "color": "5319e7"}],
-                "pullRequests": [{"number": 210, "url": "https://github.com/example/tern/pull/210", "state": "open"}],
-            })),
-            issue(170, "Web client spike", None, json!({})),
+    let label = |name: &str, color: &str| IssueLabel {
+        name: name.to_owned(),
+        color: Some(color.to_owned()),
+    };
+    let pull_request = |number| IssuePullRequest {
+        number,
+        url: format!("{url}/pull/{number}"),
+        state: PullRequestState::Open,
+    };
+    let release = Milestone {
+        number: 1,
+        title: "1.20261212.0".to_owned(),
+        due_on: Some("2026-12-12T00:00:00Z".to_owned()),
+        open_issues: Some(3),
+        closed_issues: Some(9),
+    };
+    let next = Milestone {
+        number: 2,
+        title: "1.20261219.0".to_owned(),
+        due_on: None,
+        open_issues: Some(2),
+        closed_issues: Some(1),
+    };
+
+    WorkBoardIssues {
+        repository: "example/tern".to_owned(),
+        url: url.to_owned(),
+        viewer: Some("me".to_owned()),
+        issues: vec![
+            Issue {
+                labels: vec![label("app", "1d76db"), label("feat", "0e8a16")],
+                assignees: vec!["me".to_owned()],
+                pull_requests: vec![pull_request(203)],
+                ..issue(
+                    180,
+                    "Show the work board in the sidebar",
+                    Some(release.clone()),
+                )
+            },
+            Issue {
+                labels: vec![label("server", "5319e7")],
+                assignees: vec!["me".to_owned()],
+                pull_requests: vec![pull_request(198)],
+                ..issue(181, "Serve settings in own mode", Some(release.clone()))
+            },
+            Issue {
+                labels: vec![
+                    label("app", "1d76db"),
+                    label("feat", "0e8a16"),
+                    label("ui", "fbca04"),
+                ],
+                ..issue(185, "MCP servers and skills settings", Some(release))
+            },
+            Issue {
+                labels: vec![label("bug", "d73a4a")],
+                assignees: vec!["someone".to_owned()],
+                ..issue(
+                    190,
+                    "Scheduled tasks run on time after sleep",
+                    Some(next.clone()),
+                )
+            },
+            Issue {
+                labels: vec![label("server", "5319e7")],
+                pull_requests: vec![pull_request(210)],
+                ..issue(192, "Port orchestration's read path", Some(next))
+            },
+            issue(170, "Web client spike", None),
         ],
-    }))
-    .expect("fake issues read as the server's")
+        truncated: false,
+    }
 }
 
 /// A pull request link in `state` (`open`, `merged` or `closed`), its checks
