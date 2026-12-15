@@ -91,6 +91,7 @@ impl Vcs {
         match refs::list(payload) {
             Outcome::Value(value) => Answer::Exit(Ok(value)),
             Outcome::Failure(error) => Answer::Exit(Err(error)),
+            Outcome::Defect(message) => Answer::Defect(message.to_owned()),
             Outcome::Unanswered => {
                 let Some(cwd) = wire::Fields::of(payload).and_then(|f| f.trimmed_non_empty("cwd"))
                 else {
