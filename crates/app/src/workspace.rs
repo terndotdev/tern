@@ -311,6 +311,8 @@ pub struct Workspace {
     dragged_sidebar_width: Option<f32>,
     /// The tabs of the panel beside the conversation.
     panel_tabs: tern_core::panel::Tabs,
+    /// Where their strip is scrolled to.
+    panel_tab_scroll: right_panel::TabScroll,
     /// What the panel shows with no tab open, to pick what to open.
     panel_launcher: Entity<launcher::Launcher>,
     /// The menu of the "+" after the panel's tabs, and whether it is open.
@@ -624,6 +626,7 @@ impl Workspace {
             dragged_sidebar_width: None,
             message_search: None,
             panel_tabs,
+            panel_tab_scroll: Default::default(),
             panel_launcher,
             add_menu,
             add_menu_open: false,

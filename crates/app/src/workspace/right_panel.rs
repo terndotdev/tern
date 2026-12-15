@@ -1,6 +1,9 @@
 //! The panel beside the conversation: a tab per tool, such as the device,
 //! and per item opened there, such as a file.
 
+use std::cell::RefCell;
+
+use gpui_kit::ScrollHandle;
 use tern_core::panel::launcher::{self, Offer, Place, Surface};
 use tern_core::panel::{PanelTab, ToolTab};
 
@@ -10,6 +13,32 @@ use super::*;
 
 #[cfg(test)]
 struct PanelResize;
+
+/// Where the panel's tab strip is scrolled to, and what it last brought
+/// into view.
+#[derive(Default)]
+pub(super) struct TabScroll {
+    handle: ScrollHandle,
+    /// The tab that showed when the strip was last drawn, and whether the
+    /// tabs overflowed it.
+    seen: RefCell<(Option<PanelTab>, bool)>,
+}
+
+impl TabScroll {
+    /// Scrolls the strip to the tab that shows when another one comes to
+    /// show or the tabs start to overflow, as upstream's does. Otherwise it
+    /// stays where the user scrolled it.
+    fn follow(&self, tabs: &[PanelTab], active: Option<&PanelTab>) {
+        let now = (active.cloned(), self.handle.max_offset().x > px(0.));
+        let before = self.seen.replace(now.clone());
+        if before.0 == now.0 && (before.1 || !now.1) {
+            return;
+        }
+        if let Some(index) = tabs.iter().position(|tab| Some(tab) == active) {
+            self.handle.scroll_to_item(index);
+        }
+    }
+}
 
 /// What shows under the pointer while the panel's edge is dragged: nothing,
 /// as the edge itself moves.
@@ -443,6 +472,8 @@ impl Workspace {
     /// bar sits in the top bar's row.
     pub(super) fn render_panel_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let active = self.panel_tabs.active().cloned();
+        self.panel_tab_scroll
+            .follow(self.panel_tabs.tabs(), active.as_ref());
         let tabs: Vec<AnyElement> = self
             .panel_tabs
             .tabs()
@@ -457,6 +488,7 @@ impl Workspace {
             .h_full()
             .gap_1()
             .overflow_x_scroll()
+            .track_scroll(&self.panel_tab_scroll.handle)
             .children(tabs)
             .children(self.render_add_tool(cx))
             .into_any_element()
@@ -727,7 +759,66 @@ mod tests {
     };
     use tern_terminal_view::drawer::{self, TerminalResize};
 
-    use super::{NoDragImage, PanelResize, files, resize_edge, sidebar};
+    use super::{NoDragImage, PanelResize, PanelTab, TabScroll, files, resize_edge, sidebar};
+
+    /// A strip 200px wide of tabs 80px wide.
+    struct Strip {
+        tabs: Vec<PanelTab>,
+        active: usize,
+        scroll: TabScroll,
+    }
+
+    impl Render for Strip {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.scroll.follow(&self.tabs, self.tabs.get(self.active));
+            h_flex()
+                .id("strip")
+                .w(px(200.))
+                .h(px(20.))
+                .overflow_x_scroll()
+                .track_scroll(&self.scroll.handle)
+                .children(
+                    self.tabs
+                        .iter()
+                        .map(|_| div().flex_none().w(px(80.)).h(px(20.))),
+                )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_strip_scrolls_to_a_tab_only_as_it_comes_to_show(cx: &mut TestAppContext) {
+        let (strip, cx) = cx.add_window_view(|_, _| Strip {
+            tabs: (0..2).map(PanelTab::Preview).collect(),
+            active: 0,
+            scroll: TabScroll::default(),
+        });
+        let offset = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            strip.read_with(cx, |strip, _| strip.scroll.handle.offset().x)
+        };
+        assert_eq!(offset(cx), px(0.));
+        // Two tabs open at the end and the last one shows.
+        strip.update(cx, |strip, cx| {
+            strip.tabs.extend((2..4).map(PanelTab::Preview));
+            strip.active = 3;
+            cx.notify();
+        });
+        assert_eq!(offset(cx), px(-120.));
+        strip.update(cx, |_, cx| cx.notify());
+        assert_eq!(offset(cx), px(-120.));
+        // The user scrolls back, and a redraw leaves the strip there.
+        strip.update(cx, |strip, cx| {
+            strip.scroll.handle.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        });
+        assert_eq!(offset(cx), px(0.));
+        // A tab half out of view comes in whole.
+        strip.update(cx, |strip, cx| {
+            strip.active = 2;
+            cx.notify();
+        });
+        assert_eq!(offset(cx), px(-40.));
+    }
 
     struct ResizeHarness {
         editor: Entity<EditorState>,
