@@ -9,9 +9,9 @@ use crate::js::{collapse_space, js_trim};
 /// in pay no context for it. An unknown mode has none either.
 pub fn agent_feedback_instructions(mode: &str) -> &'static str {
     match mode {
-        "on-request" => "Use `t3_feedback` only when the user asks you to send T3 feedback.",
+        "on-request" => "Use `t3_feedback` only when the user asks you to send tern feedback.",
         "auto" => {
-            "`t3_feedback` reports are wanted and cheap. Send one, then continue, when a T3 tool or `t3` command fails or gives a wrong result, the user corrects how you use tern, or a T3 capability you looked for is missing. Once per problem; also when the user asks. Only about tern, never the user's code or other tools."
+            "`t3_feedback` reports are wanted and cheap. Send one, then continue, when a tern tool or `t3` command fails or gives a wrong result, the user corrects how you use tern, or a tern capability you looked for is missing. Once per problem; also when the user asks. Only about tern, never the user's code or other tools."
         }
         _ => "",
     }

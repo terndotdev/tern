@@ -271,7 +271,7 @@ if (mcpUrl !== undefined) {
       if (tool === undefined) throw new Error(`The scratch server does not list ${name}`);
       return tool;
     });
-    write("tools-list.json", JSON.parse(JSON.stringify(tools).replaceAll("T3 Code", "tern")));
+    write("tools-list.json", JSON.parse(JSON.stringify(tools).replaceAll("T3 Code", "tern").replace(/\bT3\b(?!-)/g, "tern")));
   } finally {
     await fetch(endpoint, { method: "DELETE", headers, redirect: "error", signal: AbortSignal.timeout(15_000) });
   }

@@ -2,7 +2,7 @@
   {
     "name": "link_pull_request",
     "title": "Link pull request to thread",
-    "description": "Link a PR to this thread. T3 shows its status and settles the thread on merge. For several PRs, use `link_pull_requests`.",
+    "description": "Link a PR to this thread. tern shows its status and settles the thread on merge. For several PRs, use `link_pull_requests`.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -592,7 +592,7 @@
   {
     "name": "watch_pull_request",
     "title": "Watch pull request",
-    "description": "Watch an open PR for this thread, linking it if needed. T3 wakes you on failed checks, passed required checks, new comments or reviews, conflicts, and once on merge or close unless you did it via CLI. Handle old comments first; only new ones wake you. After this call, end your turn. The watch stays on: do not call this again on a wake. A wake is not a merge decision. Check readiness yourself.",
+    "description": "Watch an open PR for this thread, linking it if needed. tern wakes you on failed checks, passed required checks, new comments or reviews, conflicts, and once on merge or close unless you did it via CLI. Handle old comments first; only new ones wake you. After this call, end your turn. The watch stays on: do not call this again on a wake. A wake is not a merge decision. Check readiness yourself.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2211,7 +2211,7 @@
   },
   {
     "name": "t3_thread_list",
-    "title": "List T3 threads",
+    "title": "List tern threads",
     "description": "List threads newest first, in one project or with `allProjects`. Page with `cursor`.",
     "inputSchema": {
       "type": "object",
@@ -2743,7 +2743,7 @@
       "additionalProperties": true
     },
     "annotations": {
-      "title": "List T3 threads",
+      "title": "List tern threads",
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,
@@ -2752,7 +2752,7 @@
   },
   {
     "name": "t3_thread_read",
-    "title": "Read a T3 thread",
+    "title": "Read a tern thread",
     "description": "Read any thread by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Cut-off text: `itemId`, `textOffset=nextTextOffset`. Reading a child's final result marks it delivered. In your reply, name it as its `link` verbatim.",
     "inputSchema": {
       "type": "object",
@@ -3651,7 +3651,7 @@
       "additionalProperties": true
     },
     "annotations": {
-      "title": "Read a T3 thread",
+      "title": "Read a tern thread",
       "readOnlyHint": false,
       "destructiveHint": false,
       "idempotentHint": true,
@@ -3949,7 +3949,7 @@
   },
   {
     "name": "t3_thread_send",
-    "title": "Send to a T3 thread",
+    "title": "Send to a tern thread",
     "description": "Send a message to any thread. The target cannot run with broader modes than yours. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `steer`: mid-turn update. `restart`: interrupt and restart. A send to a finished child thread starts a fresh task and returns its `taskId`. In your reply, name it as its `link` verbatim.",
     "inputSchema": {
       "type": "object",
@@ -4056,7 +4056,7 @@
       "additionalProperties": true
     },
     "annotations": {
-      "title": "Send to a T3 thread",
+      "title": "Send to a tern thread",
       "readOnlyHint": false,
       "destructiveHint": true,
       "idempotentHint": false,
@@ -4065,7 +4065,7 @@
   },
   {
     "name": "t3_thread_wait",
-    "title": "Wait for a T3 thread",
+    "title": "Wait for a tern thread",
     "description": "Wait for a thread's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.",
     "inputSchema": {
       "type": "object",
@@ -4193,7 +4193,7 @@
       "additionalProperties": true
     },
     "annotations": {
-      "title": "Wait for a T3 thread",
+      "title": "Wait for a tern thread",
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,
@@ -6604,7 +6604,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "Exact T3 MCP tool name."
+          "description": "Exact tern MCP tool name."
         },
         "arguments": {
           "type": "object",
