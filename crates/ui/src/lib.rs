@@ -10,6 +10,7 @@ pub mod banner;
 pub mod copy_feedback;
 pub mod find_bar;
 pub mod github_label;
+pub mod github_state;
 pub mod hover_card;
 pub mod look;
 pub mod redraw;

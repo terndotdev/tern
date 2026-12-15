@@ -8,6 +8,7 @@ use gpui_kit::*;
 use tern_protocol::issue_list::IssueStateCategory;
 use tern_protocol::pull_request::{ChecksState, PullRequestState, ReviewDecision};
 use tern_protocol::pull_request_list::Mergeability;
+use tern_ui::github_state::{GithubState, github_state};
 
 use crate::text::Text;
 
@@ -59,21 +60,22 @@ pub(crate) fn pull_state(
         .into_any_element()
 }
 
-/// A pull request's state as a word in its color, for the detail.
+/// A pull request's state as GitHub's badge, for the detail.
 pub(crate) fn pull_badge(
     state: PullRequestState,
     draft: bool,
     text: &'static Text,
     cx: &App,
 ) -> Div {
-    let (path, color) = pull_icon(state, draft, cx);
-    let word = match state {
-        PullRequestState::Merged => text.merged,
-        PullRequestState::Closed => text.closed,
-        PullRequestState::Open | PullRequestState::Unknown if draft => text.draft,
-        PullRequestState::Open | PullRequestState::Unknown => text.open,
+    let (state, word) = match state {
+        PullRequestState::Merged => (GithubState::PullMerged, text.merged),
+        PullRequestState::Closed => (GithubState::PullClosed, text.closed),
+        PullRequestState::Open | PullRequestState::Unknown if draft => {
+            (GithubState::PullDraft, text.draft)
+        }
+        PullRequestState::Open | PullRequestState::Unknown => (GithubState::PullOpen, text.open),
     };
-    badge(path, word, color, cx)
+    github_state(state, word, cx)
 }
 
 /// An issue's state icon and color: open in `success`, closed as completed
@@ -115,28 +117,14 @@ pub(crate) fn issue_badge(
     text: &'static Text,
     cx: &App,
 ) -> Div {
-    let (path, color) = issue_icon(category, reason, cx);
-    let word = match category {
-        IssueStateCategory::Open => text.open,
-        IssueStateCategory::Closed => text.closed,
+    let (state, word) = match (category, reason) {
+        (IssueStateCategory::Open, _) => (GithubState::IssueOpen, text.open),
+        (IssueStateCategory::Closed, Some("completed") | None) => {
+            (GithubState::IssueCompleted, text.closed)
+        }
+        (IssueStateCategory::Closed, Some(_)) => (GithubState::IssueNotPlanned, text.closed),
     };
-    badge(path, word, color, cx)
-}
-
-fn badge(path: &'static str, word: &'static str, color: Hsla, cx: &App) -> Div {
-    h_flex()
-        .flex_none()
-        .gap_1()
-        .px_2()
-        .py_0p5()
-        .rounded_full()
-        .bg(color.opacity(0.12))
-        .text_xs()
-        .font_bold()
-        .text_color(color)
-        .child(Icon::empty().path(path).size_3p5().text_color(color))
-        .child(word)
-        .rounded(cx.theme().radius_lg)
+    github_state(state, word, cx)
 }
 
 /// The checks' mark: a `success` check, a `danger` x, or a `warning` dashed

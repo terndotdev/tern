@@ -319,11 +319,11 @@ pub(crate) fn labels(labels: &[PullRequestLabel], max: usize, cx: &App) -> Div {
         .min_w_0()
         .gap_1()
         .overflow_hidden()
-        .children(
-            labels.iter().take(max).map(|label| {
-                github_label(label.name.clone(), label.color.as_deref(), cx).flex_none()
-            }),
-        )
+        .children(labels.iter().take(max).map(|label| {
+            // A pill with no room is cut with an ellipsis, not through
+            // its edge.
+            github_label(label.name.clone(), label.color.as_deref(), cx).flex_initial()
+        }))
         .when(more > 0, |this| {
             this.child(div().flex_none().child(format!("+{more}")))
         })
@@ -336,6 +336,11 @@ pub(crate) const ROW_ASSIGNEES: usize = 3;
 const ASSIGNEE_OVERLAP: f32 = 4.;
 /// The author's picture in a row, upstream's `size-3.5`.
 const AUTHOR_SIZE: f32 = 14.;
+/// A reviewer's picture, as beside a pull request on GitHub.
+const REVIEWER_SIZE: f32 = 20.;
+/// How tall a row's second line is: a label's pill, so a row without one is
+/// as tall as a row with one.
+pub(crate) const META_HEIGHT: f32 = 20.;
 /// The login GitHub shows for a deleted account, as upstream does.
 const GHOST: &str = "ghost";
 
@@ -360,7 +365,7 @@ pub(crate) fn reviewers(reviewers: &[PullRequestActor]) -> Div {
             person(
                 format!("pull-reviewer-{index}"),
                 Some(reviewer),
-                tern_ui::avatar::SIZE,
+                REVIEWER_SIZE,
             )
             .max_w_full()
         }))

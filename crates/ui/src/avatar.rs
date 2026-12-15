@@ -84,12 +84,11 @@ impl RenderOnce for Avatar {
                 .text_color(muted_foreground)
                 // Upstream's `text-3xs`, 10px in a 16px circle.
                 .text_size(size * 0.625)
-                .font_weight(FontWeight::BOLD)
+                .font_weight(FontWeight::SEMIBOLD)
                 .child(letter.clone())
                 .into_any_element()
         };
-        div()
-            .flex_none()
+        let circle = div()
             .size(size)
             .rounded_full()
             .overflow_hidden()
@@ -106,6 +105,24 @@ impl RenderOnce for Avatar {
                     .with_fallback(fallback)
                     .into_any_element(),
                 None => fallback(),
+            });
+        div()
+            .relative()
+            .flex_none()
+            .size(size)
+            .child(circle)
+            // GitHub's hairline, around the picture and not over it.
+            .when(!self.ring, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(-1.))
+                        .left(px(-1.))
+                        .size(size + px(2.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(crate::theme::github_avatar_edge(theme.is_dark())),
+                )
             })
     }
 }

@@ -764,7 +764,12 @@ impl PullRequestsPage {
                     .child(
                         h_flex()
                             .min_w_0()
-                            .gap_1p5()
+                            .min_h(px(common::META_HEIGHT))
+                            // What does not fit goes on a line of its own, as
+                            // GitHub's labels do, rather than being cut.
+                            .flex_wrap()
+                            .gap_x_1p5()
+                            .gap_y_1()
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
                             .child(div().flex_none().child(entry.project_title.clone()))
