@@ -2,7 +2,7 @@
 //! upstream's `HostResources.read` samples them and kept for five seconds.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -15,6 +15,7 @@ const TIME_TO_LIVE: Duration = Duration::from_secs(5);
 const CPU_SAMPLE_GAP: Duration = Duration::from_millis(200);
 /// A hung network mount must not hold the sample.
 const STATFS_TIMEOUT: Duration = Duration::from_secs(1);
+const HOST_FAILURE: &str = "Could not read host resources. Restart the server and try again.";
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 #[derive(Default)]
@@ -35,22 +36,31 @@ pub fn answer(reads: &Reads, payload: &Value) -> Outcome {
     let Some(paths) = reads.server_paths() else {
         return Outcome::Unanswered;
     };
-    let mut cache = reads.host.cache.lock().expect("host cache lock");
+    let Ok(mut cache) = reads.host.cache.lock() else {
+        return Outcome::Defect(HOST_FAILURE);
+    };
+    // A timed-out worker may have failed to clean up since the last sample.
+    if reads.host.pending_statfs.is_poisoned() {
+        return Outcome::Defect(HOST_FAILURE);
+    }
     if let Some((at, value)) = cache.as_ref()
         && at.elapsed() < TIME_TO_LIVE
     {
         return Outcome::Value(value.clone());
     }
-    let value = sample(&reads.host, paths);
+    let value = match sample(&reads.host, paths) {
+        Ok(value) => value,
+        Err(message) => return Outcome::Defect(message),
+    };
     *cache = Some((Instant::now(), value.clone()));
     Outcome::Value(value)
 }
 
-fn sample(state: &HostState, paths: &ServerPaths) -> Value {
+fn sample(state: &HostState, paths: &ServerPaths) -> Result<Value, &'static str> {
     let cpu = cpu_sample();
     let sampled_at = jiff::Timestamp::now().as_millisecond();
-    let disk = disk_space(state, &[paths.base_dir.clone(), paths.worktrees_dir()]);
-    json!({
+    let disk = disk_space(state, &[paths.base_dir.clone(), paths.worktrees_dir()])?;
+    Ok(json!({
         "sampledAt": sampled_at,
         "cpuUtilization": cpu.utilization.map(js_number),
         "cpuCount": cpu.count,
@@ -58,7 +68,7 @@ fn sample(state: &HostState, paths: &ServerPaths) -> Value {
         "totalMemoryBytes": js_number(cpu.total_memory),
         "diskFreeBytes": disk.map(|disk| js_number(disk.free)),
         "diskTotalBytes": disk.map(|disk| js_number(disk.total)),
-    })
+    }))
 }
 
 /// A number as JSON.stringify writes it: integers without a fraction.
@@ -248,17 +258,17 @@ struct Volume {
 
 /// The volume under the most pressure decides, so a severe small volume is
 /// not hidden by a larger one.
-fn disk_space(state: &HostState, directories: &[String]) -> Option<Volume> {
+fn disk_space(state: &HostState, directories: &[String]) -> Result<Option<Volume>, &'static str> {
     let mut seen = HashSet::new();
-    let volumes: Vec<Option<Volume>> = directories
+    let volumes = directories
         .iter()
         .filter(|directory| seen.insert(directory.as_str()))
         .map(|directory| statfs(state, directory))
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
     // Upstream grades against its pressure state, which only its pressure
     // stream moves; with nobody listening to it, that is calm.
     let rank = |volume: &Volume| disk_rank(volume.free, volume.total);
-    volumes
+    Ok(volumes
         .into_iter()
         .flatten()
         .fold(None, |chosen, volume| match chosen {
@@ -272,7 +282,7 @@ fn disk_space(state: &HostState, directories: &[String]) -> Option<Volume> {
                     Some(chosen)
                 }
             }
-        })
+        }))
 }
 
 /// Upstream's disk level from calm: 2 severe, 1 elevated, 0 none.
@@ -286,25 +296,43 @@ fn disk_rank(free: f64, total: f64) -> u8 {
     }
 }
 
-fn statfs(state: &HostState, directory: &str) -> Option<Volume> {
+fn statfs(state: &HostState, directory: &str) -> Result<Option<Volume>, &'static str> {
+    statfs_with(state, directory, STATFS_TIMEOUT, |path| {
+        rustix::fs::statfs(path).ok().map(|stats| Volume {
+            free: stats.f_bavail as f64 * stats.f_bsize as f64,
+            total: stats.f_blocks as f64 * stats.f_bsize as f64,
+        })
+    })
+}
+
+fn statfs_with(
+    state: &HostState,
+    directory: &str,
+    timeout: Duration,
+    read: impl FnOnce(&str) -> Option<Volume> + Send + 'static,
+) -> Result<Option<Volume>, &'static str> {
     {
-        let mut pending = state.pending_statfs.lock().expect("statfs lock");
+        let mut pending = state.pending_statfs.lock().map_err(|_| HOST_FAILURE)?;
         if !pending.insert(directory.to_owned()) {
-            return None;
+            return Ok(None);
         }
     }
-    let (sender, receiver) = std::sync::mpsc::channel();
+    let (sender, receiver) = mpsc::channel();
     let pending = state.pending_statfs.clone();
     let owned = directory.to_owned();
     std::thread::spawn(move || {
-        let stats = rustix::fs::statfs(owned.as_str()).ok().map(|stats| Volume {
-            free: stats.f_bavail as f64 * stats.f_bsize as f64,
-            total: stats.f_blocks as f64 * stats.f_bsize as f64,
+        let stats = read(&owned);
+        let result = pending.lock().map_err(|_| HOST_FAILURE).map(|mut pending| {
+            pending.remove(&owned);
+            stats
         });
-        pending.lock().expect("statfs lock").remove(&owned);
-        let _ = sender.send(stats);
+        let _ = sender.send(result);
     });
-    receiver.recv_timeout(STATFS_TIMEOUT).ok().flatten()
+    match receiver.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) if !state.pending_statfs.is_poisoned() => Ok(None),
+        Err(_) => Err(HOST_FAILURE),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -449,6 +477,92 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn poison<T>(lock: &Mutex<T>) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = lock.lock().unwrap();
+            panic!("synthetic lock failure");
+        }));
+        assert!(lock.is_poisoned());
+    }
+
+    fn host_reads() -> std::sync::Arc<Reads> {
+        let base = std::path::Path::new("/synthetic");
+        Reads::with_paths("/synthetic", Some(ServerPaths::own(base, base)))
+    }
+
+    #[test]
+    fn poisoned_cache_never_serves_its_sample() {
+        let reads = host_reads();
+        *reads.host.cache.lock().unwrap() = Some((Instant::now(), json!({"sampledAt": 1})));
+        poison(&reads.host.cache);
+        assert_eq!(answer(&reads, &json!({})), Outcome::Defect(HOST_FAILURE));
+        assert_eq!(answer(&reads, &Value::Null), Outcome::Unanswered);
+    }
+
+    #[test]
+    fn poisoned_pending_set_fails_the_read_without_filling_the_cache() {
+        let reads = host_reads();
+        poison(&reads.host.pending_statfs);
+        assert!(matches!(statfs(&reads.host, "folder"), Err(HOST_FAILURE)));
+        let payload = serde_json::value::RawValue::from_string("{}".into()).unwrap();
+        let result = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(crate::answer(
+                crate::Read::HostResources,
+                Some(&payload),
+                &reads,
+            ));
+        assert_eq!(result, Outcome::Defect(HOST_FAILURE));
+        assert!(reads.host.cache.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn cleanup_failure_discards_even_a_successful_disk_read() {
+        let state = HostState::default();
+        let pending = state.pending_statfs.clone();
+        let result = statfs_with(&state, "folder", STATFS_TIMEOUT, move |_| {
+            poison(&pending);
+            Some(Volume {
+                free: GIB,
+                total: 2.0 * GIB,
+            })
+        });
+        assert!(matches!(result, Err(HOST_FAILURE)));
+    }
+
+    #[test]
+    fn timeout_leaves_only_one_read_in_flight_per_folder() {
+        let state = HostState::default();
+        let (release, wait) = mpsc::channel();
+        let result = statfs_with(&state, "slow", Duration::ZERO, move |_| {
+            let _ = wait.recv();
+            None
+        });
+        assert!(matches!(result, Ok(None)));
+        assert!(matches!(
+            statfs_with(&state, "slow", STATFS_TIMEOUT, |_| {
+                panic!("duplicate read")
+            }),
+            Ok(None)
+        ));
+        assert!(matches!(
+            statfs_with(&state, "other", STATFS_TIMEOUT, |_| None),
+            Ok(None)
+        ));
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn a_late_cleanup_failure_stops_cached_reads() {
+        let reads = host_reads();
+        let sample = json!({"sampledAt": 1});
+        *reads.host.cache.lock().unwrap() = Some((Instant::now(), sample.clone()));
+        assert_eq!(answer(&reads, &json!({})), Outcome::Value(sample));
+        poison(&reads.host.pending_statfs);
+        assert_eq!(answer(&reads, &json!({})), Outcome::Defect(HOST_FAILURE));
+    }
 
     #[test]
     fn vm_stat_counts_free_inactive_and_speculative_pages() {

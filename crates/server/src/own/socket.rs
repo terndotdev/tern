@@ -449,6 +449,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 match crate::reads::answer(read, payload.as_deref(), &reads).await {
                     ReadOutcome::Value(value) => socket.finish(&id, Ok(value)).await,
                     ReadOutcome::Failure(error) => socket.finish(&id, Err(error)).await,
+                    ReadOutcome::Defect(message) => socket.finish_defect(&id, message).await,
                     ReadOutcome::Unanswered => {
                         let defect = format!("tern-server does not answer this {method} yet");
                         socket.finish_defect(&id, &defect).await;

@@ -37,6 +37,8 @@ pub enum Outcome {
     Value(Value),
     /// The error its `Exit` fails with.
     Failure(Value),
+    /// An unexpected failure outside the method's declared errors.
+    Defect(&'static str),
     /// Rust has no answer: a payload upstream's schema refuses, or a case
     /// not ported.
     Unanswered,
