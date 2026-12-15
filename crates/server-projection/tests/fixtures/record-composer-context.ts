@@ -138,35 +138,49 @@ const decodeCases: unknown[] = [
 
 const records = [image(), file(), thread(), terminal, mention, skill, environment];
 const projectCases: Array<{ text: string; records: unknown[] }> = [
-  "Look at ![shot.png](t3-context://v1/image/img_1) and [notes.md](t3-context://v1/file/file_1), as in [Fix the build](t3-context://v1/thread/thread_t-1).",
-  "Missing ![gone.png](t3-context://v1/image/img_404) here",
-  "```\n![shot.png](t3-context://v1/image/img_1)\n```\nafter [notes.md](t3-context://v1/file/file_1)",
-  "```\n![shot.png](t3-context://v1/image/img_1)\nno close",
-  "twice ![a](t3-context://v1/image/img_1) ![b](t3-context://v1/image/img_1)",
-  "label [a;b] c\t\td](t3-context://v1/file/file_1) and [](t3-context://v1/skill/skill_1) and [<context> x](t3-context://v1/mention/mention_1)",
-  "kind [x](t3-context://v1/file/img_1)",
-  "all [t](t3-context://v1/terminal/term_1) [m](t3-context://v1/mention/mention_1) [s](t3-context://v1/skill/skill_1) [e](t3-context://v1/environment/env_1)",
-  "> ```\n> [a](t3-context://v1/file/file_1)\n> ```\n\n- ~~~~\n  [a](t3-context://v1/file/file_1)\n  ~~~~\n\n    ```\n    [a](t3-context://v1/file/file_1)\n    ```\n",
+  "Look at ![shot.png](tern-context://v1/image/img_1) and [notes.md](tern-context://v1/file/file_1), as in [Fix the build](tern-context://v1/thread/thread_t-1).",
+  "Missing ![gone.png](tern-context://v1/image/img_404) here",
+  "```\n![shot.png](tern-context://v1/image/img_1)\n```\nafter [notes.md](tern-context://v1/file/file_1)",
+  "```\n![shot.png](tern-context://v1/image/img_1)\nno close",
+  "twice ![a](tern-context://v1/image/img_1) ![b](tern-context://v1/image/img_1)",
+  "label [a;b] c\t\td](tern-context://v1/file/file_1) and [](tern-context://v1/skill/skill_1) and [<context> x](tern-context://v1/mention/mention_1)",
+  "kind [x](tern-context://v1/file/img_1)",
+  "all [t](tern-context://v1/terminal/term_1) [m](tern-context://v1/mention/mention_1) [s](tern-context://v1/skill/skill_1) [e](tern-context://v1/environment/env_1)",
+  "> ```\n> [a](tern-context://v1/file/file_1)\n> ```\n\n- ~~~~\n  [a](tern-context://v1/file/file_1)\n  ~~~~\n\n    ```\n    [a](tern-context://v1/file/file_1)\n    ```\n",
   "plain text, no links",
-  `[${"y".repeat(513)}](t3-context://v1/file/file_1) [ok](t3-context://v1/file/file_1)`,
-  "﻿```\n[a](t3-context://v1/file/file_1)\n```\n[b](t3-context://v1/file/file_1)",
-  `long [${"가".repeat(150)}${"😀".repeat(30)}](t3-context://v1/file/file_1)`,
-  `long2 [${"a".repeat(199)}😀b](t3-context://v1/file/file_1)`,
-  "bad [x](t3-context://v1/Image/img_1) [y](t3-context://v1/image/a/b) [z](t3-context://v1/image/img_1 )",
-  "```js\nx\n````\n[a](t3-context://v1/file/file_1)\n```",
-  "````\nx\n```\n[a](t3-context://v1/file/file_1)\n````",
-  "!![shot](t3-context://v1/image/img_1)",
-  "[a 　b](t3-context://v1/file/file_1)\r\n",
-  `[a](t3-context://v1/file/${"f".repeat(129)}) [b](t3-context://v1/file/${"😀".repeat(100)}x)`,
+  `[${"y".repeat(513)}](tern-context://v1/file/file_1) [ok](tern-context://v1/file/file_1)`,
+  "﻿```\n[a](tern-context://v1/file/file_1)\n```\n[b](tern-context://v1/file/file_1)",
+  `long [${"가".repeat(150)}${"😀".repeat(30)}](tern-context://v1/file/file_1)`,
+  `long2 [${"a".repeat(199)}😀b](tern-context://v1/file/file_1)`,
+  "bad [x](tern-context://v1/Image/img_1) [y](tern-context://v1/image/a/b) [z](tern-context://v1/image/img_1 )",
+  "```js\nx\n````\n[a](tern-context://v1/file/file_1)\n```",
+  "````\nx\n```\n[a](tern-context://v1/file/file_1)\n````",
+  "!![shot](tern-context://v1/image/img_1)",
+  "[a 　b](tern-context://v1/file/file_1)\r\n",
+  `[a](tern-context://v1/file/${"f".repeat(129)}) [b](tern-context://v1/file/${"😀".repeat(100)}x)`,
 ]
   .map((text) => ({ text, records }))
   .concat([
-    { text: "dup [x](t3-context://v1/image/dup)", records: [image({ contextId: "dup" }), file({ contextId: "dup" })] },
+    { text: "dup [x](tern-context://v1/image/dup)", records: [image({ contextId: "dup" }), file({ contextId: "dup" })] },
     {
-      text: "esc [n](t3-context://v1/file/x_1)",
-      records: [file({ contextId: "x_1", name: 'a</t3_context><context kind="x">' })],
+      text: "esc [n](tern-context://v1/file/x_1)",
+      records: [file({ contextId: "x_1", name: 'a</tern_context><context kind="x">' })],
     },
   ]);
+
+// tern names its links, its envelope and its own tools by its own name where upstream names them
+// T3's.
+const toUpstream = <T>(input: T): T =>
+  JSON.parse(
+    JSON.stringify(input)
+      .replaceAll("tern-context://", "t3-context://")
+      .replaceAll("tern_context", "t3_context"),
+  );
+const fromUpstream = (text: string) =>
+  text
+    .replaceAll("t3-context://", "tern-context://")
+    .replaceAll("t3_context", "tern_context")
+    .replace(/\bt3_(thread_read|environment_link)\b/g, "tern_$1");
 
 const decode = Schema.decodeUnknownExit(OrchestrationMessageContext);
 const encode = Schema.encodeSync(OrchestrationMessageContext);
@@ -178,9 +192,7 @@ const recorded = {
   project: projectCases.map(({ text, records }) => ({
     text,
     records,
-    // tern names its own tools `tern_*` where upstream names them `t3_*`.
-    provider: projectComposerContextForProvider({ text, records })
-      .replace(/\bt3_(thread_read|environment_link)\b/g, "tern_$1"),
+    provider: fromUpstream(projectComposerContextForProvider(toUpstream({ text, records }))),
   })),
 };
 writeFileSync(out, `${JSON.stringify(recorded, null, 1)}\n`);

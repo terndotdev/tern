@@ -112,16 +112,16 @@ const MODES: fn() -> Value = || {
     })
 };
 
-/// Opens a session whose user picked `mode`, answering the agent's `session/set_mode` writes;
+/// Opens a session whose user picked `mode` as `option`, answering the agent's `session/set_mode` writes;
 /// the modes the session set, in order.
-async fn open_picking(mode: &str) -> Vec<String> {
+async fn open_picking(option: &str, mode: &str) -> Vec<String> {
     let input = json!({
         "providerSessionId": "ps1",
         "threadId": "t1",
         "modelSelection": {
             "instanceId": "local",
             "model": "default",
-            "options": [{ "id": "_t3/session-mode", "value": mode }],
+            "options": [{ "id": option, "value": mode }],
         },
         "runtimePolicy": policy("approval-required"),
     });
@@ -159,12 +159,20 @@ async fn open_picking(mode: &str) -> Vec<String> {
 
 #[tokio::test(start_paused = true)]
 async fn the_policys_mode_goes_first_and_a_picked_mode_stays_within_the_runtime_mode() {
-    assert_eq!(
-        open_picking("ask").await,
-        ["policy-approval-required", "ask"]
-    );
-    // Yolo grants full access, above the thread's approval-required.
-    assert_eq!(open_picking("yolo").await, ["policy-approval-required"]);
+    // Today's id, and the one a thread saved before #910 has.
+    for option in ["_tern/session-mode", "_t3/session-mode"] {
+        assert_eq!(
+            open_picking(option, "ask").await,
+            ["policy-approval-required", "ask"],
+            "{option}"
+        );
+        // Yolo grants full access, above the thread's approval-required.
+        assert_eq!(
+            open_picking(option, "yolo").await,
+            ["policy-approval-required"],
+            "{option}"
+        );
+    }
 }
 
 async fn opened() -> Harness {

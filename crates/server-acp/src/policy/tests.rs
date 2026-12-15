@@ -272,7 +272,7 @@ fn reads_diffs_and_raw_input_as_well_as_locations() {
         json!({ "locations": inside, "rawInput": { "path": " " } }),
         json!({ "locations": inside, "content": [{ "type": "diff", "newText": "" }] }),
         json!({ "locations": inside, "content": [{ "type": "diff", "changes": {} }] }),
-        json!({ "locations": inside, "content": [{ "type": "_t3_unknown", "originalType": "_patch", "raw": {} }] }),
+        json!({ "locations": inside, "content": [{ "type": "_tern_unknown", "originalType": "_patch", "raw": {} }] }),
         json!({ "locations": inside, "content": "diff" }),
         json!({ "locations": { "path": "src/a.ts" } }),
         // A diff that carries a path beside its changes changes both.

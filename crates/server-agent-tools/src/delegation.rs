@@ -22,8 +22,9 @@ const FULL_CATALOG_DRIVERS: &[&str] = &["codex", "claudeAgent", "muse", "grok"];
 const LISTED_MODEL_LIMIT: usize = 8;
 /// `MAX_LISTED_TASKS`.
 const MAX_LISTED_TASKS: usize = 10;
-/// Option ids that set an agent's own session mode whatever the descriptors say.
-const SESSION_MODE_OPTION: &str = "_t3/session-mode";
+/// Option ids that set an agent's own session mode whatever the descriptors say: today's, and the
+/// one it had before, which the agent's adapter still takes.
+pub(super) const SESSION_MODE_OPTIONS: [&str; 2] = ["_tern/session-mode", "_t3/session-mode"];
 const TERMINAL: &[&str] = &["completed", "failed", "cancelled", "interrupted"];
 /// `ORCHESTRATOR_MCP_RUNNING_TASK_NEXT`: what a running task's answer tells its agent.
 pub(super) const RUNNING_TASK_NEXT: &str = "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
@@ -383,7 +384,7 @@ fn refuse_agent_mode_pick(
     }
     let pick = picked.iter().find(|selection| {
         let id = text(selection, "id");
-        (id == SESSION_MODE_OPTION
+        (SESSION_MODE_OPTIONS.contains(&id)
             || descriptors
                 .iter()
                 .any(|descriptor| descriptor["id"] == id && descriptor["role"] == "mode"))

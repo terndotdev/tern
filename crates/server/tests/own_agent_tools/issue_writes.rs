@@ -3,7 +3,7 @@ use super::*;
 const CREATE: &str = "create_issue";
 const COMMENT: &str = "comment_on_issue";
 const STATE: &str = "set_issue_state";
-const PROXY: [(&str, &str); 1] = [("t3-tool-exposure", "deferred-proxy")];
+const PROXY: [(&str, &str); 1] = [("tern-tool-exposure", "deferred-proxy")];
 
 async fn invoke(client: &mut McpClient, name: &str, input: Value, proxy: bool) -> Value {
     if proxy {
@@ -214,7 +214,7 @@ async fn denied_issue_calls_never_read_credentials_or_send_a_write() {
         .invoke(
             CREATE,
             json!({"projectId":PROJECT,"title":"Blocked"}),
-            &[("t3-mode-limit", "approval-required/plan")],
+            &[("tern-mode-limit", "approval-required/plan")],
         )
         .await;
     assert_eq!(refusal(&plan)["code"], "interaction_mode_escalation_denied");

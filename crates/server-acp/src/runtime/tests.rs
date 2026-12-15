@@ -357,7 +357,7 @@ async fn a_load_that_never_answers_is_loaded_once_its_replay_goes_quiet() {
     let started = start.await.unwrap().unwrap();
     assert_eq!(started.session_id, "old");
     assert_eq!(
-        started.session_setup_result["_meta"]["t3SessionLoadReady"],
+        started.session_setup_result["_meta"]["ternSessionLoadReady"],
         "replay_idle"
     );
 }

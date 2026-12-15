@@ -5,7 +5,7 @@
 //! Ported in behavior from `useComposerAttachmentIntake.ts`,
 //! `composerContextReferences.ts` and `composerContextUndo.ts` in
 //! `upstream/apps/web/src`. A chip is a context link in the text, such as
-//! `![shot.png](t3-context://v1/image/image_<id>)`, which the message carries
+//! `![shot.png](tern-context://v1/image/image_<id>)`, which the message carries
 //! with a record naming the stored attachment.
 
 use std::collections::HashMap;
@@ -13,13 +13,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use tern_protocol::attachments::Attachment;
+use tern_protocol::context_links;
 use uuid::Uuid;
 
 use crate::attachments::{self, AttachError};
 use crate::relocate::context_label;
 use tern_core::outgoing::{ChipRecord, Outgoing};
-
-const LINK_PREFIX: &str = "](t3-context://v1/";
 
 /// Whether an attachment goes as an image or as a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,8 +80,9 @@ impl<P> Staged<P> {
         let bang = if self.kind == Kind::Image { "!" } else { "" };
         let tag = self.kind.tag();
         format!(
-            "{bang}[{}](t3-context://v1/{tag}/{})",
+            "{bang}[{}]({}{tag}/{})",
             context_label(&self.name, tag),
+            context_links::PREFIX,
             self.context_id()
         )
     }
@@ -111,9 +111,9 @@ pub struct ChipLink {
 pub fn chip_links(text: &str) -> Vec<ChipLink> {
     let mut links = Vec::new();
     let mut from = 0;
-    while let Some(found) = text[from..].find(LINK_PREFIX) {
+    while let Some((found, marker_len)) = context_links::find(&text[from..]) {
         let link = from + found;
-        from = link + LINK_PREFIX.len();
+        from = link + marker_len;
         let Some(open) = text[..link].rfind('[') else {
             continue;
         };
@@ -576,20 +576,23 @@ mod tests {
         let image = &list.items()[0];
         assert_eq!(
             image.chip(),
-            format!("![Screen 1 .png](t3-context://v1/image/image_{})", image.id)
+            format!(
+                "![Screen 1 .png](tern-context://v1/image/image_{})",
+                image.id
+            )
         );
         let file = &list.items()[1];
         assert_eq!(
             file.chip(),
-            format!("[notes.md](t3-context://v1/file/file_{})", file.id)
+            format!("[notes.md](tern-context://v1/file/file_{})", file.id)
         );
     }
 
     #[test]
     fn finds_the_chips_in_text() {
-        let text = "see ![a.png](t3-context://v1/image/image_1) and \
-                    [b.md](t3-context://v1/file/file_2), \
-                    [old](t3-context://v1/thread/thread_3) [x](t3-context://v1/image/bad id)";
+        let text = "see ![a.png](tern-context://v1/image/image_1) and \
+                    [b.md](tern-context://v1/file/file_2), \
+                    [old](tern-context://v1/thread/thread_3) [x](tern-context://v1/image/bad id)";
         let chips = chip_links(text);
         let found: Vec<(&str, &str)> = chips
             .iter()
@@ -598,8 +601,8 @@ mod tests {
         assert_eq!(
             found,
             [
-                ("![a.png](t3-context://v1/image/image_1)", "image_1"),
-                ("[b.md](t3-context://v1/file/file_2)", "file_2"),
+                ("![a.png](tern-context://v1/image/image_1)", "image_1"),
+                ("[b.md](tern-context://v1/file/file_2)", "file_2"),
             ]
         );
         assert_eq!(chips[0].label, "a.png");
@@ -607,7 +610,7 @@ mod tests {
 
     #[test]
     fn an_image_gets_a_chip_only_among_words() {
-        let chip = "![a.png](t3-context://v1/image/image_1)";
+        let chip = "![a.png](tern-context://v1/image/image_1)";
         assert!(!gets_chip("shot.png", ""));
         assert!(!gets_chip("shot.png", &format!("  {chip} \n")));
         assert!(gets_chip("shot.png", &format!("look at {chip}")));

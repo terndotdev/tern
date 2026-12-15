@@ -2,8 +2,8 @@
 //! `tern-server acp-mcp-bridge` ([`crate::mcp_bridge`]) against the thread's MCP endpoint, the
 //! MCP-over-ACP entry, an HTTP entry for a flavor that takes it (`mcpOverHttp`), and the
 //! variables every process the agent starts inherits.
-//! `T3_ACP_MCP_NODE` keeps upstream's name, which the agents' instructions use for the
-//! terminal fallback (`acp-mcp-call`), but names `tern-server`.
+//! `TERN_ACP_MCP_NODE` is upstream's `T3_ACP_MCP_NODE`, which the agents' instructions use for
+//! the terminal fallback (`acp-mcp-call`), and names `tern-server`.
 //!
 //! The user's own MCP servers (`session.tools.servers`) are resolved in the bridge and do not
 //! reach Rust yet, so the generic adapter offers T3's server only.
@@ -60,23 +60,24 @@ impl McpContext {
         let bridge_exposure = exposure.filter(|mode| *mode == McpToolExposure::DeferredProxy);
         let mut environment = HashMap::from([
             ("T3CODE_THREAD_ID".to_owned(), session.thread_id.clone()),
-            ("T3_ACP_MCP_ENDPOINT".to_owned(), session.endpoint.clone()),
+            ("TERN_ACP_MCP_ENDPOINT".to_owned(), session.endpoint.clone()),
             (
-                "T3_ACP_MCP_AUTHORIZATION".to_owned(),
+                "TERN_ACP_MCP_AUTHORIZATION".to_owned(),
                 session.authorization_header.clone(),
             ),
-            ("T3_ACP_MCP_NODE".to_owned(), invocation.command.clone()),
+            ("TERN_ACP_MCP_NODE".to_owned(), invocation.command.clone()),
         ]);
         if let Some(entrypoint) = &invocation.entrypoint {
-            environment.insert("T3_ACP_MCP_ENTRYPOINT".to_owned(), entrypoint.clone());
+            environment.insert("TERN_ACP_MCP_ENTRYPOINT".to_owned(), entrypoint.clone());
         }
         let mut bridge_env = vec![
             json!({ "name": "ELECTRON_RUN_AS_NODE", "value": "1" }),
-            json!({ "name": "T3_ACP_MCP_ENDPOINT", "value": session.endpoint }),
-            json!({ "name": "T3_ACP_MCP_AUTHORIZATION", "value": session.authorization_header }),
+            json!({ "name": "TERN_ACP_MCP_ENDPOINT", "value": session.endpoint }),
+            json!({ "name": "TERN_ACP_MCP_AUTHORIZATION", "value": session.authorization_header }),
         ];
         if let Some(mode) = bridge_exposure {
-            bridge_env.push(json!({ "name": "T3_ACP_MCP_TOOL_EXPOSURE", "value": mode.as_str() }));
+            bridge_env
+                .push(json!({ "name": "TERN_ACP_MCP_TOOL_EXPOSURE", "value": mode.as_str() }));
         }
         let http_servers = if over_http {
             let mut headers =
@@ -140,7 +141,7 @@ mod tests {
         );
         let environment = context.process_environment.unwrap();
         assert_eq!(environment["T3CODE_THREAD_ID"], "t");
-        assert_eq!(environment["T3_ACP_MCP_ENTRYPOINT"], "/bridge/bin.ts");
+        assert_eq!(environment["TERN_ACP_MCP_ENTRYPOINT"], "/bridge/bin.ts");
         assert!(context.http_servers.is_empty());
         assert_eq!(
             McpContext::of(None, &invocation, true, None),
@@ -171,13 +172,15 @@ mod tests {
                 "url": "http://127.0.0.1:1/mcp",
                 "headers": [
                     { "name": "Authorization", "value": "Bearer x" },
-                    { "name": "t3-tool-exposure", "value": "deferred-proxy" },
+                    { "name": "tern-tool-exposure", "value": "deferred-proxy" },
                 ],
             })]
         );
         let env = context.servers[0]["env"].as_array().unwrap();
         assert!(
-            env.contains(&json!({ "name": "T3_ACP_MCP_TOOL_EXPOSURE", "value": "deferred-proxy" }))
+            env.contains(
+                &json!({ "name": "TERN_ACP_MCP_TOOL_EXPOSURE", "value": "deferred-proxy" })
+            )
         );
         // Only the proxy reaches the stdio bridge.
         let deferred = McpContext::of(

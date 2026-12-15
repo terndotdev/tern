@@ -439,7 +439,8 @@ fn run_attachment_ids(
         .prepare_cached(
             "SELECT item.payload_json FROM orchestration_v2_projection_turn_items AS item \
              WHERE item.thread_id = ?1 AND item.type = 'dynamic_tool' \
-               AND (item.payload_json LIKE '%htmlRender%' OR item.payload_json LIKE '%t3McpApp%' \
+               AND (item.payload_json LIKE '%htmlRender%' OR item.payload_json LIKE '%ternMcpApp%' \
+                 OR item.payload_json LIKE '%t3McpApp%' \
                  OR item.payload_json LIKE '%preview_recording_stop%') \
                AND COALESCE((SELECT run.ordinal FROM orchestration_v2_projection_runs AS run \
                  WHERE run.run_id = item.run_id), -1) BETWEEN ?2 AND ?3",

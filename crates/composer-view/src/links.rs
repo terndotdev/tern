@@ -318,7 +318,7 @@ mod tests {
     fn web_links_leave_chips_alone() {
         let mention = composer_menu::file_link("src/main.rs");
         let text = format!(
-            "{mention} and ![shot.png](t3-context://v1/image/image_1) at https://example.com"
+            "{mention} and ![shot.png](tern-context://v1/image/image_1) at https://example.com"
         );
         assert_eq!(
             composer_links(&text)

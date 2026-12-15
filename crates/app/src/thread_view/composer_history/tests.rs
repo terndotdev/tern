@@ -130,7 +130,10 @@ fn history_leaves_ime_preedit_in_the_composer(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn history_keeps_draft_attachments_and_recalls_only_old_text(cx: &mut TestAppContext) {
-    let (view, cx) = thread(&["Look at ![old.png](t3-context://v1/image/image_old)"], cx);
+    let (view, cx) = thread(
+        &["Look at ![old.png](tern-context://v1/image/image_old)"],
+        cx,
+    );
     let chip = view.update(cx, |view, _| {
         view.attachments.begin("draft.txt", true).chip()
     });

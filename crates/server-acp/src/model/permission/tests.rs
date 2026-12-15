@@ -372,7 +372,7 @@ fn remembers_that_a_tracked_tool_calls_paths_were_incomplete() {
         with_inside(json!({})),
         json!({ "locations": inside, "rawInput": { "path": 7 } }),
         json!({ "locations": inside, "content": [{ "type": "diff", "changes": [{ "operation": "_swap" }] }] }),
-        json!({ "locations": inside, "content": [{ "type": "_t3_unknown", "originalType": "_patch", "raw": {} }] }),
+        json!({ "locations": inside, "content": [{ "type": "_tern_unknown", "originalType": "_patch", "raw": {} }] }),
     ] {
         let tracked = tracked_tool_call(std::slice::from_ref(&update));
         // The card still lists the paths it can show.

@@ -557,7 +557,7 @@ impl ThreadView {
                 .collect(),
         );
         move |token, window, cx| {
-            if token.token().text().contains("](t3-context://v1/") {
+            if tern_protocol::context_links::contains(token.token().text()) {
                 attachment_chip(token, chips.get(token.token().id().as_ref()), cx)
                     .into_any_element()
             } else {

@@ -1884,6 +1884,10 @@ async fn older_page(
                 ORCHESTRATION_PROTOCOL_HEADER,
                 &tern_protocol::ORCHESTRATION_PROTOCOL_VERSION.to_string(),
             )
+            .header(
+                tern_protocol::thread::FORMER_ORCHESTRATION_PROTOCOL_HEADER,
+                &tern_protocol::ORCHESTRATION_PROTOCOL_VERSION.to_string(),
+            )
             .call()
             .map_err(|error| error.to_string())?;
         if !response.status().is_success() {

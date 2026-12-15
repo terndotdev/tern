@@ -442,7 +442,7 @@ pub struct InitialMessage {
     pub text: String,
     /// Attachments the server already stored.
     pub attachments: Vec<Value>,
-    /// What the text's context links, such as `[title](t3-context://v1/thread/…)`,
+    /// What the text's context links, such as `[title](tern-context://v1/thread/…)`,
     /// refer to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<MessageContext>,

@@ -24,8 +24,12 @@ use crate::auth::Upgrade;
 use crate::orchestration::schema::js_trim;
 use crate::own::Body;
 
-/// `ORCHESTRATION_PROTOCOL_HEADER` and the version it must name.
-const PROTOCOL_HEADER: &str = "x-t3-orchestration-protocol";
+/// The header that names the protocol, today's first and then the one apps from before #910 send,
+/// and the version it must name.
+const PROTOCOL_HEADERS: [&str; 2] = [
+    "x-tern-orchestration-protocol",
+    "x-t3-orchestration-protocol",
+];
 const PROTOCOL_VERSION: &str = "2";
 
 /// The thread a history request names, when the path is the history route.
@@ -81,9 +85,13 @@ fn trace_id() -> String {
 }
 
 /// Where own mode describes itself without a session.
-pub const DESCRIPTOR_ROUTE: &str = "/.well-known/t3/environment";
+pub const DESCRIPTOR_ROUTES: [&str; 2] = [
+    "/.well-known/tern/environment",
+    // Where it was before #910.
+    "/.well-known/t3/environment",
+];
 
-/// `GET /.well-known/t3/environment`.
+/// `GET /.well-known/tern/environment`.
 pub fn descriptor(request: &Request<Incoming>, own: &Own) -> Response<Body> {
     match own.environment() {
         Some(environment) if request.method() == Method::GET => {
@@ -262,9 +270,9 @@ pub async fn history(
             return respond(access::http::internal("internal_error"));
         }
     }
-    let protocol = request
-        .headers()
-        .get(PROTOCOL_HEADER)
+    let protocol = PROTOCOL_HEADERS
+        .iter()
+        .find_map(|name| request.headers().get(*name))
         .and_then(|value| value.to_str().ok());
     if protocol != Some(PROTOCOL_VERSION) {
         return schema_error();

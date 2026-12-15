@@ -35,8 +35,8 @@ create` does, whether or not the server runs. The code is valid for 5 minutes un
 says otherwise (such as 2m, 1h or 30d).
 
 `tern-server acp-mcp-bridge` and `tern-server acp-mcp-call <tool> <arguments-json | ->` are what
-an ACP agent runs to reach its thread's MCP server, with T3_ACP_MCP_ENDPOINT and
-T3_ACP_MCP_AUTHORIZATION set. `tern-server antigravity-browser-helper <url>` is what a managed
+an ACP agent runs to reach its thread's MCP server, with TERN_ACP_MCP_ENDPOINT and
+TERN_ACP_MCP_AUTHORIZATION set. `tern-server antigravity-browser-helper <url>` is what a managed
 Antigravity agent runs in place of a browser while it signs in.
 
 Once it listens, it prints `tern-server listening on http://<address:port>` to standard output.

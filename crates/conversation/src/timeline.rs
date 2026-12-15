@@ -1674,7 +1674,7 @@ mod tests {
             "mcp__charts__show_chart",
             serde_json::json!({ "series": [1, 2] }),
             Some(serde_json::json!({
-                "t3McpApp": {
+                "ternMcpApp": {
                     "attachmentId": "a1",
                     "server": "charts",
                     "tool": "show_chart",

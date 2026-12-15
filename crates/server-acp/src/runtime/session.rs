@@ -141,7 +141,7 @@ impl AcpRuntime {
             .as_ref()
             .ok_or_else(|| AcpError::transport("ACP session runtime has not been started"))?;
         let initialize_result = current.initialize_result.clone();
-        let synthetic_replay_idle = setup["_meta"]["t3SessionLoadReady"] == "replay_idle";
+        let synthetic_replay_idle = setup["_meta"]["ternSessionLoadReady"] == "replay_idle";
         let model_config_id = model::extract_model_config_id(&setup).or_else(|| {
             synthetic_replay_idle
                 .then(|| current.model_config_id.clone())

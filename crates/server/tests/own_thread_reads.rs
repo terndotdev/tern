@@ -25,7 +25,9 @@ const FIXTURE: &str = concat!(
 
 const DISPATCH: &str = "orchestration.dispatchCommand";
 const SUBSCRIBE: &str = "orchestration.subscribeThread";
-const PROTOCOL: (&str, &str) = ("x-t3-orchestration-protocol", "2");
+const PROTOCOL: (&str, &str) = ("x-tern-orchestration-protocol", "2");
+/// What an app from before #910 sends in its place.
+const FORMER_PROTOCOL: (&str, &str) = ("x-t3-orchestration-protocol", "2");
 
 /// The threads the recording keeps, so the fixture stays small: `t-paged` has one older page.
 const RECORDED: &[&str] = &["t-empty", "t-show", "t-command", "t-question", "t-paged"];
@@ -132,8 +134,10 @@ async fn reads(target: &Target<'_>, resumes: &BTreeMap<String, Vec<i64>>) -> Vec
         while let Some(at) = cursor.take()
             && page < 8
         {
+            // The first page asks under the former name, which answers the same.
+            let protocol = if page == 0 { FORMER_PROTOCOL } else { PROTOCOL };
             let (status, body) =
-                http_get(port, &history_path(thread, &at), &[auth, PROTOCOL]).await;
+                http_get(port, &history_path(thread, &at), &[auth, protocol]).await;
             let body: Value = serde_json::from_str(&body).unwrap_or(Value::String(body));
             cursor = body["nextCursor"].as_str().map(ToOwned::to_owned);
             observations.push((

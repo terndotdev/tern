@@ -949,7 +949,7 @@ pub fn apply(
 /// defers. A tool name counts anywhere after the first `"toolName":"`.
 fn inline_work_output(payload_json: &str) -> bool {
     static INLINE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)htmlRender|t3McpApp|"viewedImagePath"|sentMessage"#)
+        Regex::new(r#"(?i)htmlRender|(?:tern|t3)McpApp|"viewedImagePath"|sentMessage"#)
             .expect("a valid regex")
     });
     static TOOL_NAME: LazyLock<Regex> =

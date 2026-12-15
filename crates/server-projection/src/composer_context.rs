@@ -1,4 +1,4 @@
-//! A user message's composer context: the records behind its `t3-context://v1/…` links, such as
+//! A user message's composer context: the records behind its `tern-context://v1/…` links, such as
 //! an image's chip, kept with the message and handed to the provider with its text.
 //!
 //! Ported from `OrchestrationMessageContext` and its records in
@@ -340,7 +340,7 @@ pub fn insert(object: &mut Map<String, Value>, context: Option<&Value>) {
 }
 
 /// `CONTEXT_ENVELOPE_TAG`.
-const ENVELOPE_TAG: &str = "t3_context";
+const ENVELOPE_TAG: &str = "tern_context";
 /// `CONTEXT_ENTRY_TAG`.
 const ENTRY_TAG: &str = "context";
 
@@ -363,7 +363,7 @@ struct Occurrence<'a> {
 static CONTEXT_LINK: LazyLock<Regex> = LazyLock::new(|| {
     const WS: &str = r"\t\n\x0B\x0C\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
     Regex::new(&format!(
-        r"(!?)\[([^\[\]\n]*)\]\((t3-context://v1/([^{WS})]+))\)"
+        r"(!?)\[([^\[\]\n]*)\]\(((?:tern|t3)-context://v1/([^{WS})]+))\)"
     ))
     .expect("valid composer context link pattern")
 });
@@ -372,7 +372,7 @@ static CONTEXT_LINK: LazyLock<Regex> = LazyLock::new(|| {
 /// closed fenced code block.
 fn occurrences(text: &str) -> Vec<Occurrence<'_>> {
     let mut found = Vec::new();
-    if !text.contains("](t3-context:") {
+    if !text.contains("](tern-context:") && !text.contains("](t3-context:") {
         return found;
     }
     let fences = fenced_code(text);
@@ -740,8 +740,8 @@ mod link_tests {
     #[test]
     fn counts_label_limits_in_utf16_units() {
         let label = "😀".repeat(256);
-        let link = format!("![{label}](t3-context://v1/image/a)");
-        let text = format!("앞 [{label}x](t3-context://v1/file/b) {link}");
+        let link = format!("![{label}](tern-context://v1/image/a)");
+        let text = format!("앞 [{label}x](tern-context://v1/file/b) {link}");
         assert_eq!(
             occurrences(&text),
             [Occurrence {
@@ -756,30 +756,40 @@ mod link_tests {
     #[test]
     fn rescans_inside_a_path_only_past_200_utf16_units() {
         // At the limit the outer link consumes the inner one, then fails href validation.
-        let path = format!("{}[가](t3-context://v1/file/a", "😀".repeat(87));
+        let path = format!("{}[가](tern-context://v1/file/a", "😀".repeat(86));
         assert_eq!(path.encode_utf16().count(), 200);
-        let outer = format!("[bad](t3-context://v1/{path})");
+        let outer = format!("[bad](tern-context://v1/{path})");
         assert!(occurrences(&outer).is_empty());
 
-        let over = format!("[bad](t3-context://v1/x{path})");
+        let over = format!("[bad](tern-context://v1/x{path})");
         let found = occurrences(&over);
         assert_eq!(found.len(), 1);
         assert_eq!(
             &over[found[0].range.clone()],
-            "[가](t3-context://v1/file/a)"
+            "[가](tern-context://v1/file/a)"
         );
     }
 
     #[test]
     fn leaves_malformed_and_fenced_links_alone() {
-        let prefix = "~~~\n[x](t3-context://v1/file/a)\n~~~\n[y](t3-context://v1/file/a/b)";
-        let text = format!("{prefix} [가\u{feff}\u{3000}나](t3-context://v1/file/b)");
+        let prefix = "~~~\n[x](tern-context://v1/file/a)\n~~~\n[y](tern-context://v1/file/a/b)";
+        let text = format!("{prefix} [가\u{feff}\u{3000}나](tern-context://v1/file/b)");
         assert_eq!(
             for_provider(&text, &[]),
             format!(
-                "{prefix} [File: 가 나; ref=b]\n\n<t3_context version=\"1\">\n\
-                 <context kind=\"file\" id=\"b\" unavailable=\"true\"/>\n</t3_context>"
+                "{prefix} [File: 가 나; ref=b]\n\n<tern_context version=\"1\">\n\
+                 <context kind=\"file\" id=\"b\" unavailable=\"true\"/>\n</tern_context>"
             )
         );
+    }
+
+    #[test]
+    fn a_link_under_the_former_name_reads_as_todays() {
+        let former = "see ![a](t3-context://v1/image/i) [b](tern-context://v1/file/f)";
+        assert_eq!(
+            for_provider(former, &[]),
+            for_provider(&former.replace("t3-", "tern-"), &[])
+        );
+        assert_eq!(occurrences(former).len(), 2);
     }
 }

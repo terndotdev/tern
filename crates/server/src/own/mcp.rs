@@ -44,7 +44,11 @@ pub async fn route(request: Request<Incoming>, own: Arc<super::Own>) -> Response
         }
     };
     if let Caller::Client { narrowed_to, .. } = &mut caller
-        && let Some(mode) = request.headers().get("t3-mode-limit")
+        && let Some(mode) = request
+            .headers()
+            .get("tern-mode-limit")
+            // What outside clients set up before #910 send.
+            .or_else(|| request.headers().get("t3-mode-limit"))
     {
         *narrowed_to = mode.to_str().ok().and_then(mode_limit);
         if narrowed_to.is_none() {
@@ -52,7 +56,7 @@ pub async fn route(request: Request<Incoming>, own: Arc<super::Own>) -> Response
                 StatusCode::BAD_REQUEST,
                 &json!({
                     "error": "invalid_mode_limit",
-                    "message": "T3-Mode-Limit must be <runtimeMode>/<interactionMode>, e.g. auto/default."
+                    "message": "Tern-Mode-Limit must be <runtimeMode>/<interactionMode>, e.g. auto/default."
                 }),
                 &[("cache-control", "no-store".to_owned())],
             );
@@ -61,7 +65,7 @@ pub async fn route(request: Request<Incoming>, own: Arc<super::Own>) -> Response
     let exposure_mode = if matches!(&caller, Caller::Thread(_)) {
         request
             .headers()
-            .get("t3-tool-exposure")
+            .get("tern-tool-exposure")
             .and_then(|mode| Mode::parse(mode.to_str().ok()?))
     } else {
         None

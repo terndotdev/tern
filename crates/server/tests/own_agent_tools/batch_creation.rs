@@ -312,7 +312,7 @@ async fn batch_creation_requires_the_live_thread_caller_and_validates_limits() {
             "interaction_mode_escalation_denied",
         ),
         (
-            json!({"target": {"options": {" _t3/session-mode ": "unrestricted"}}}),
+            json!({"target": {"options": {" _tern/session-mode ": "unrestricted"}}}),
             "runtime_mode_escalation_denied",
         ),
         (
@@ -344,7 +344,7 @@ async fn batch_creation_requires_the_live_thread_caller_and_validates_limits() {
     assert_eq!(fixture.batch_thread_count(), 0);
     assert!(fixture.created().is_empty());
 
-    let options = [("t3-tool-exposure", "deferred-proxy")];
+    let options = [("tern-tool-exposure", "deferred-proxy")];
     let (token, _) =
         fixture
             .own

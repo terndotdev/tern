@@ -119,13 +119,13 @@ fn projects_tool_call_updates_as_upstream_serializes_them() {
         "content": [
             { "type": "diff", "path": "/w/src/a.ts", "oldText": "x", "newText": "y" },
             { "type": "terminal", "terminalId": "t1" },
-            { "type": "_t3_unknown", "originalType": " chart ", "raw": { "a": 1 } },
+            { "type": "_tern_unknown", "originalType": " chart ", "raw": { "a": 1 } },
         ],
         "rawOutput": { "stdout": "ok", "exitCode": 0 },
     }));
     assert_eq!(
         events_json(&edit),
-        r#"{"events":[{"_tag":"ToolCallUpdated","toolCall":{"toolCallId":"e-1","kind":"edit","title":"Changed files","status":"inProgress","detail":"/w/src/a.ts","data":{"toolCallId":"e-1","kind":"edit","title":"Edit src/a.ts","rawInput":{"file_path":"/w/src/a.ts","old_string":"x","new_string":"y"},"rawOutput":{"stdout":"ok","exitCode":0},"content":[{"type":"diff","path":"/w/src/a.ts","oldText":"x","newText":"y"},{"type":"terminal","terminalId":"t1"},{"type":"_t3_unknown","originalType":"chart","raw":null}],"locations":[{"path":"/w/src/a.ts"}]},"changedPaths":"unknown"},"rawPayload":{"sessionId":"session-1","update":{"sessionUpdate":"tool_call","toolCallId":"e-1","title":"Edit src/a.ts","kind":"edit","status":"in_progress","rawInput":{"file_path":"/w/src/a.ts","old_string":"x","new_string":"y"},"content":[{"type":"diff","path":"/w/src/a.ts","oldText":"x","newText":"y"},{"type":"terminal","terminalId":"t1"},{"type":"_t3_unknown","originalType":"chart","raw":null}],"rawOutput":{"stdout":"ok","exitCode":0}}}}]}"#
+        r#"{"events":[{"_tag":"ToolCallUpdated","toolCall":{"toolCallId":"e-1","kind":"edit","title":"Changed files","status":"inProgress","detail":"/w/src/a.ts","data":{"toolCallId":"e-1","kind":"edit","title":"Edit src/a.ts","rawInput":{"file_path":"/w/src/a.ts","old_string":"x","new_string":"y"},"rawOutput":{"stdout":"ok","exitCode":0},"content":[{"type":"diff","path":"/w/src/a.ts","oldText":"x","newText":"y"},{"type":"terminal","terminalId":"t1"},{"type":"_tern_unknown","originalType":"chart","raw":null}],"locations":[{"path":"/w/src/a.ts"}]},"changedPaths":"unknown"},"rawPayload":{"sessionId":"session-1","update":{"sessionUpdate":"tool_call","toolCallId":"e-1","title":"Edit src/a.ts","kind":"edit","status":"in_progress","rawInput":{"file_path":"/w/src/a.ts","old_string":"x","new_string":"y"},"content":[{"type":"diff","path":"/w/src/a.ts","oldText":"x","newText":"y"},{"type":"terminal","terminalId":"t1"},{"type":"_tern_unknown","originalType":"chart","raw":null}],"rawOutput":{"stdout":"ok","exitCode":0}}}}]}"#
     );
 
     let generic = parse(
@@ -381,7 +381,7 @@ fn projects_messages_usage_metadata_notices_and_unknown_updates() {
         r#"{"events":[{"_tag":"NoticeReceived","severity":"info","title":"Heads up","rawPayload":{"sessionId":"session-1","update":{"sessionUpdate":"notice","severity":" ","title":" Heads up ","description":" "}}}]}"#
     );
     let unknown = parse(json!({
-        "sessionUpdate": "_t3_unknown",
+        "sessionUpdate": "_tern_unknown",
         "originalSessionUpdate": "timeline_update",
         "raw": { "sessionUpdate": "timeline_update", "entries": [] },
     }));

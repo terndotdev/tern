@@ -312,7 +312,7 @@ pub(crate) fn check_model(
         if !seen.insert(id) {
             return Err(format!("Option {id} was specified more than once."));
         }
-        let mode = id == "_t3/session-mode"
+        let mode = crate::delegation::SESSION_MODE_OPTIONS.contains(&id)
             || known.iter().any(|model| {
                 model["capabilities"]["optionDescriptors"]
                     .as_array()

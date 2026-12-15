@@ -76,7 +76,11 @@ fn recorded() -> Vec<(String, String)> {
         .collect();
     frames
         .chunks(2)
-        .map(|pair| (pair[0].clone(), pair[1].clone()))
+        .map(|pair| {
+            // tern names the key its own way, and reads the stored row's as that.
+            let exit = pair[1].replace("t3McpApp", "ternMcpApp");
+            (pair[0].clone(), exit)
+        })
         .collect()
 }
 

@@ -13,6 +13,7 @@
 use tern_protocol::command::{
     ContextRecord, CreationSource, InitialMessage, LaunchThread, MessageContext, WorkspaceStrategy,
 };
+use tern_protocol::context_links;
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use tern_protocol::shell::ThreadShell;
 use uuid::Uuid;
@@ -43,7 +44,7 @@ fn continue_in(thread: &ThreadShell, project: &ProjectId, environment: &str) -> 
     let label = context_label(&thread.title, "thread");
     let context_id = format!("thread_{}", thread.id.as_str());
     let text = format!(
-        "Continue the work of [{label}](t3-context://v1/thread/{context_id}) here, in this project's folder."
+        "Continue the work of [{label}](tern-context://v1/thread/{context_id}) here, in this project's folder."
     );
     LaunchThread {
         command_id: CommandId(Uuid::new_v4().to_string()),
@@ -104,13 +105,12 @@ pub(crate) fn context_label(title: &str, kind: &str) -> String {
 /// A message's text as people read it: each context link, such as an
 /// attached thread, shows as its label.
 pub fn display_text(text: &str) -> std::borrow::Cow<'_, str> {
-    const PREFIX: &str = "](t3-context://v1/";
-    if !text.contains(PREFIX) {
+    if !context_links::contains(text) {
         return text.into();
     }
     let mut shown = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(link) = rest.find(PREFIX) {
+    while let Some((link, _)) = context_links::find(rest) {
         let Some(open) = rest[..link].rfind('[') else {
             break;
         };
@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(launch.runtime_mode, thread.runtime_mode);
         let context_id = format!("thread_{}", thread.id.as_str());
         assert!(launch.initial_message.text.contains(&format!(
-            "[Fix the build now](t3-context://v1/thread/{context_id})"
+            "[Fix the build now](tern-context://v1/thread/{context_id})"
         )));
         let records = &launch.initial_message.context.as_ref().unwrap().records;
         assert_eq!(
@@ -206,13 +206,13 @@ mod tests {
         assert_eq!(display_text("plain"), "plain");
         assert_eq!(
             display_text(
-                "Continue [Fix build](t3-context://v1/thread/thread_1) and see ![shot](t3-context://v1/image/a)."
+                "Continue [Fix build](tern-context://v1/thread/thread_1) and see ![shot](tern-context://v1/image/a)."
             ),
             "Continue Fix build and see shot."
         );
         // A decomposed Korean name shows composed.
         assert_eq!(
-            display_text("see [\u{1112}\u{1161}\u{11ab}.pdf](t3-context://v1/file/a)"),
+            display_text("see [\u{1112}\u{1161}\u{11ab}.pdf](tern-context://v1/file/a)"),
             "see 한.pdf"
         );
         // A link to anything else stays as written.

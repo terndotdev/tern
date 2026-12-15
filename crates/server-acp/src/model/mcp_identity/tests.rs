@@ -99,7 +99,7 @@ fn recovers_t3_identity_from_fallback_commands() {
     );
     let pi = tool_call(json!({
         "sessionUpdate": "tool_call", "toolCallId": "call_J|fc_0", "kind": "execute",
-        "title": r#""$T3_ACP_MCP_NODE" "$T3_ACP_MCP_ENTRYPOINT" acp-mcp-call orchestrator_capabilities '{}'"#,
+        "title": r#""$TERN_ACP_MCP_NODE" "$TERN_ACP_MCP_ENTRYPOINT" acp-mcp-call orchestrator_capabilities '{}'"#,
         "status": "in_progress", "rawInput": null,
         "content": [{ "type": "terminal", "terminalId": "call_J|fc_0" }],
     }));

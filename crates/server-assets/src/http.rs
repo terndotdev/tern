@@ -23,8 +23,7 @@ const HTML_CONTENT_SECURITY_POLICY: &str =
     "sandbox allow-scripts allow-forms allow-popups allow-downloads";
 const DOWNLOAD_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; sandbox";
 /// `browserApiCorsAllowedHeaders`.
-const CORS_ALLOWED_HEADERS: &str =
-    "authorization,b3,traceparent,content-type,dpop,x-t3-orchestration-protocol";
+const CORS_ALLOWED_HEADERS: &str = "authorization,b3,traceparent,content-type,dpop,x-tern-orchestration-protocol,x-t3-orchestration-protocol";
 
 /// Whether own mode serves `path` here rather than as a missing route.
 pub fn handles(path: &str) -> bool {

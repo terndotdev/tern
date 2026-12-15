@@ -162,13 +162,16 @@ async fn a_minted_code_pairs_once_and_revocation_closes_the_socket() {
 async fn the_descriptor_names_the_folders_environment() {
     let dir = tempfile::tempdir().unwrap();
     let (_own, port) = start(dir.path()).await;
-    let (status, body) = http(port, "GET", "/.well-known/t3/environment", "").await;
+    let (status, body) = http(port, "GET", "/.well-known/tern/environment", "").await;
     assert_eq!(status, 200);
     let descriptor: Value = serde_json::from_str(&body).unwrap();
     let id = std::fs::read_to_string(dir.path().join("userdata/environment-id")).unwrap();
     assert_eq!(descriptor["environmentId"], id.trim());
     assert_eq!(descriptor["orchestrationProtocolVersion"], 2);
     assert_eq!(descriptor["capabilities"]["accessTokenRenewal"], true);
+    // An app from before #910 asks at the former route.
+    let former = http(port, "GET", "/.well-known/t3/environment", "").await;
+    assert_eq!(former, (200, body));
 }
 
 #[test]

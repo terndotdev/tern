@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::BridgeError;
 
 /// `MCP_TOOL_EXPOSURE_HEADER`.
-pub(crate) const TOOL_EXPOSURE_HEADER: &str = "t3-tool-exposure";
+pub(crate) const TOOL_EXPOSURE_HEADER: &str = "tern-tool-exposure";
 
 /// What the MCP endpoint is sent with: the session it opened and the protocol it answered.
 #[derive(Debug, Clone, Default)]

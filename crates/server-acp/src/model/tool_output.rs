@@ -241,10 +241,10 @@ pub fn sanitize_acp_tool_call_content(content: &[Value]) -> Vec<Value> {
                 }
                 Value::Object(out)
             }
-            Some("_t3_unknown") => {
+            Some("_tern_unknown") => {
                 let original = bounded_trimmed(entry.get("originalType").and_then(Value::as_str), 128);
                 json!({
-                    "type": "_t3_unknown",
+                    "type": "_tern_unknown",
                     "originalType": if original.is_empty() { "unknown".to_owned() } else { original },
                     "raw": null,
                 })

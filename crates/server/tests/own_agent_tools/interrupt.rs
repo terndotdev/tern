@@ -88,7 +88,7 @@ async fn interrupt_targets_the_run_and_stop_holds_the_queue_and_ends_the_watch()
         )
         .await;
     assert_eq!(remote["result"]["isError"], true);
-    let proxy = [("t3-tool-exposure", "deferred-proxy")];
+    let proxy = [("tern-tool-exposure", "deferred-proxy")];
     let search = client
         .invoke("tool_search", json!({"query": INTERRUPT}), &proxy)
         .await;

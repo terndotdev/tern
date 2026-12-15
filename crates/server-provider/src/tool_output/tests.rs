@@ -295,7 +295,7 @@ fn reads_the_rendered_page_and_app_only_from_the_tools_that_made_them() {
         None
     );
     let app = json!({
-        "t3McpApp": { "attachmentId": "app-1", "server": "claude.ai Weather", "tool": "show map", "resourceUri": "ui://map" },
+        "ternMcpApp": { "attachmentId": "app-1", "server": "claude.ai Weather", "tool": "show map", "resourceUri": "ui://map" },
     });
     assert_eq!(
         mcp_app_from_tool_item(Some("mcp__claude_ai_Weather__show_map"), Some(&app))

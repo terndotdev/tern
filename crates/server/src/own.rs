@@ -21,7 +21,7 @@
 //!
 //! Sockets and routes authenticate with the sessions own mode issues (`access`): pairing codes
 //! traded at `/oauth/token`, renewals, WebSocket tickets and DPoP proofs. Own mode describes
-//! itself at `/.well-known/t3/environment` (`environment`) and says where it listens in the
+//! itself at `/.well-known/tern/environment` (`environment`) and says where it listens in the
 //! runtime file (`runtime`).
 
 pub use tern_server_assets as assets;
@@ -606,7 +606,7 @@ fn now_ms() -> i64 {
 }
 
 impl Own {
-    /// The environment descriptor (`/.well-known/t3/environment`), once own mode listens.
+    /// The environment descriptor (`/.well-known/tern/environment`), once own mode listens.
     pub fn environment(&self) -> Option<&environment::Environment> {
         self.environment.get()
     }
@@ -683,7 +683,7 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
                     if path == mcp::PATH {
                         return Ok::<_, Infallible>(mcp::route(request, own).await);
                     }
-                    if path == http::DESCRIPTOR_ROUTE {
+                    if http::DESCRIPTOR_ROUTES.contains(&path) {
                         return Ok::<_, Infallible>(http::descriptor(&request, &own));
                     }
                     Ok::<_, Infallible>(answer(request, own).await)

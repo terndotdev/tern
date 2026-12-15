@@ -2508,7 +2508,7 @@ pub(super) mod debug_mcp {
                     "toolName": "mcp__charts__show_chart",
                     "input": { "title": "Weekly signups", "points": [3, 5, 8] },
                     "output": {
-                        "t3McpApp": {
+                        "ternMcpApp": {
                             "attachmentId": "debug-app",
                             "server": "charts",
                             "tool": "show_chart",

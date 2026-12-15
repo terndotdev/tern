@@ -8,7 +8,9 @@ use regex::Regex;
 use serde_json::{Map, Value};
 
 use super::js;
-use crate::turn_item::{MCP_APP_OUTPUT_KEY, mcp_app_reference};
+use crate::turn_item::{
+    FORMER_MCP_APP_OUTPUT_KEY, MCP_APP_OUTPUT_KEY, mcp_app_entry, mcp_app_reference,
+};
 use tern_server_wire::schema::{js_trim, utf16_len};
 
 const MAX_PARSED_BYTES: usize = 16_384;
@@ -219,7 +221,7 @@ pub fn compact_dynamic_tool_output(value: Option<&Value>) -> Option<Value> {
         if let Some(render) = data.get("htmlRender").and_then(html_render_reference) {
             output.insert("htmlRender".to_owned(), render);
         }
-        if let Some(app) = data.get(MCP_APP_OUTPUT_KEY).and_then(mcp_app_reference) {
+        if let Some(app) = mcp_app_entry(data).and_then(mcp_app_reference) {
             output.insert(MCP_APP_OUTPUT_KEY.to_owned(), Value::Object(app));
         }
         let nested = data
@@ -485,7 +487,10 @@ pub fn rendered_attachment_id(tool_name: Option<&str>, output: Option<&Value>) -
     {
         return Some(id.to_owned());
     }
-    if let Some(app) = field(MCP_APP_OUTPUT_KEY).and_then(Value::as_object) {
+    if let Some(app) = field(MCP_APP_OUTPUT_KEY)
+        .or_else(|| field(FORMER_MCP_APP_OUTPUT_KEY))
+        .and_then(Value::as_object)
+    {
         let (server, tool) = (
             app["server"].as_str().unwrap_or_default(),
             app["tool"].as_str().unwrap_or_default(),

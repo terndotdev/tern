@@ -67,7 +67,7 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
     agent.open().await;
     assert!(lists_wait(&mut agent, &[]).await);
 
-    let proxy = [("t3-tool-exposure", "deferred-proxy")];
+    let proxy = [("tern-tool-exposure", "deferred-proxy")];
     let search = agent
         .invoke("tool_search", json!({"query": TOOL}), &proxy)
         .await;
@@ -192,7 +192,7 @@ async fn background_wait_is_hidden_from_other_clients_and_refuses_a_replaced_cre
     let mut unsupported = McpClient::new(port, &token);
     unsupported.open().await;
     assert!(!lists_wait(&mut unsupported, &[]).await);
-    let proxy = [("t3-tool-exposure", "deferred-proxy")];
+    let proxy = [("tern-tool-exposure", "deferred-proxy")];
     let search = unsupported
         .invoke("tool_search", json!({"query": TOOL}), &proxy)
         .await;

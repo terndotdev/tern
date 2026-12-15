@@ -27,8 +27,8 @@ pub use images::{
     tool_output_images,
 };
 pub use references::{
-    HTML_RENDER_TOOL_NAME, MCP_APP_OUTPUT_KEY, claude_mcp_tool_name, read_html_render_reference,
-    read_mcp_app_reference,
+    HTML_RENDER_TOOL_NAME, MCP_APP_OUTPUT_KEY, claude_mcp_tool_name, mcp_app_entry,
+    read_html_render_reference, read_mcp_app_reference,
 };
 
 use crate::js::{js_trim, safe_integer, space, utf16_len, utf16_prefix};
@@ -262,10 +262,7 @@ pub fn compact_dynamic_tool_output(value: Option<&Value>) -> Option<Value> {
         if let Some(render) = data.get("htmlRender").and_then(read_html_render_reference) {
             output.insert("htmlRender".to_owned(), render);
         }
-        if let Some(app) = data
-            .get(MCP_APP_OUTPUT_KEY)
-            .and_then(read_mcp_app_reference)
-        {
+        if let Some(app) = mcp_app_entry(data).and_then(read_mcp_app_reference) {
             output.insert(MCP_APP_OUTPUT_KEY.to_owned(), app);
         }
         let nested = data

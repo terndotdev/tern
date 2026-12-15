@@ -50,7 +50,7 @@ async fn link_and_unlink_preserve_copied_links_and_commit_only_changes() {
     let manual = copied_link(&forge, 11);
     seed_links(&own, &json!([manual]));
 
-    let proxy = [("t3-tool-exposure", "deferred-proxy")];
+    let proxy = [("tern-tool-exposure", "deferred-proxy")];
     for name in [LINK, UNLINK] {
         let found = client
             .invoke("tool_search", json!({"query": name}), &proxy)
@@ -154,7 +154,7 @@ async fn mutations_enforce_owner_client_modes_and_repository_before_issue_lookup
                     .invoke(
                         tool,
                         json!({"threadId": THREAD,"key":"7"}),
-                        &[("t3-mode-limit", "approval-required/plan")]
+                        &[("tern-mode-limit", "approval-required/plan")]
                     )
                     .await
             )["code"],
