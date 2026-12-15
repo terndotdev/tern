@@ -10,7 +10,7 @@
 //! Claude credential: Claude Code keeps each folder's sign-in where it
 //! always does. The design is in `docs/accounts.md`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -92,6 +92,31 @@ pub struct KnownWindow {
     /// How fast its use has been rising in this period of the window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burn: Option<Burn>,
+    /// When it was read, if a later reading of the account left it out
+    /// ([`still_holds`]); otherwise it is as new as [`KnownLimits::checked_at`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<String>,
+}
+
+/// Whether a window read at `read` still says how much is used at `now`,
+/// when a reading left it out then: it has not reset since, as far as its
+/// reset time or else its length says. Spend and unknown windows do not,
+/// since a reading without them means they no longer apply.
+fn still_holds(
+    kind: WindowKind,
+    resets_at: Option<Timestamp>,
+    read: Timestamp,
+    now: Timestamp,
+) -> bool {
+    let length = match kind {
+        WindowKind::Session => jiff::SignedDuration::from_hours(5),
+        WindowKind::Weekly => jiff::SignedDuration::from_hours(7 * 24),
+        WindowKind::Monthly | WindowKind::Other => return false,
+    };
+    match resets_at {
+        Some(resets_at) => resets_at > now,
+        None => now.duration_since(read) < length,
+    }
 }
 
 /// How long the readings a burn rate runs between must be apart at least,
@@ -180,6 +205,7 @@ impl KnownWindow {
             used_percent: window.used_percent,
             resets_at: window.resets_at.clone(),
             burn: None,
+            checked_at: None,
         }
     }
 
@@ -224,12 +250,50 @@ pub struct KnownLimits {
     pub windows: Vec<KnownWindow>,
 }
 
+impl KnownLimits {
+    /// When `window`, one of these, was read.
+    pub fn window_read(&self, window: &KnownWindow) -> Option<Timestamp> {
+        let read = window.checked_at.as_ref().unwrap_or(&self.checked_at);
+        read.parse().ok()
+    }
+
+    /// When its oldest window was read, so no time shown for them all
+    /// claims a window is newer than it is.
+    pub fn oldest_read(&self) -> &str {
+        oldest(
+            &self.checked_at,
+            self.windows
+                .iter()
+                .filter_map(|window| window.checked_at.as_deref()),
+        )
+    }
+}
+
+/// The earliest of `checked_at` and `others` that reads as a time.
+fn oldest<'a>(checked_at: &'a str, others: impl Iterator<Item = &'a str>) -> &'a str {
+    std::iter::once(checked_at)
+        .chain(others)
+        .filter_map(|at| Some((at.parse::<Timestamp>().ok()?, at)))
+        .min_by_key(|(at, _)| *at)
+        .map_or(checked_at, |(_, at)| at)
+}
+
 /// The last successful reading for a saved account, including model windows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComparisonLimits {
     pub checked_at: String,
     pub windows: Vec<UsageWindow>,
+    /// When each window a later reading left out was read, by its id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub older: BTreeMap<String, String>,
+}
+
+impl ComparisonLimits {
+    /// When its oldest window was read.
+    pub fn oldest_read(&self) -> &str {
+        oldest(&self.checked_at, self.older.values().map(String::as_str))
+    }
 }
 
 /// A Claude account tern keeps: what the list shows, and where its sign-in
@@ -571,8 +635,10 @@ impl Accounts {
 
     /// Notes `limits` as account `id`'s. Only the windows for every model
     /// count, since a window for some models stops only those. A reading
-    /// older than the one kept is left out. Returns whether anything
-    /// changed.
+    /// older than the one kept is left out, and so is one with none of those
+    /// windows, which measured nothing. A window the reading leaves out
+    /// stays as it was read before while it still holds, with the time it
+    /// was read. Returns whether anything changed.
     pub fn record(&mut self, id: &str, limits: &UsageLimits) -> bool {
         let Some(account) = self.accounts.iter_mut().find(|a| a.id == id) else {
             return false;
@@ -592,23 +658,44 @@ impl Accounts {
         {
             return false;
         }
+        let mut windows: Vec<KnownWindow> = usage_limits::ordered(&limits.windows)
+            .into_iter()
+            .filter(|window| usage_limits::scope(window).is_none())
+            .map(|window| {
+                let mut window = KnownWindow::of(window);
+                window.burn = checked.map(|checked| {
+                    let same = before.and_then(|(limits, _)| {
+                        let same = limits.windows.iter().find(|w| w.id == window.id)?;
+                        Some((same, limits.window_read(same)?))
+                    });
+                    Burn::after(&window, checked, same)
+                });
+                window
+            })
+            .collect();
+        if windows.is_empty() {
+            return false;
+        }
+        if let (Some(checked), Some((before, _))) = (checked, before) {
+            let left_out: Vec<KnownWindow> = before
+                .windows
+                .iter()
+                .filter(|kept| windows.iter().all(|window| window.id != kept.id))
+                .filter_map(|kept| {
+                    let read = before.window_read(kept)?;
+                    let kind = kept.window().kind;
+                    still_holds(kind, kept.resets_at(), read, checked).then(|| KnownWindow {
+                        checked_at: Some(read.to_string()),
+                        ..kept.clone()
+                    })
+                })
+                .collect();
+            windows.extend(left_out);
+            windows.sort_by_key(|window| usage_limits::kind_rank(window.window().kind));
+        }
         let known = KnownLimits {
             checked_at: limits.checked_at.clone(),
-            windows: usage_limits::ordered(&limits.windows)
-                .into_iter()
-                .filter(|window| usage_limits::scope(window).is_none())
-                .map(|window| {
-                    let mut window = KnownWindow::of(window);
-                    window.burn = checked.map(|checked| {
-                        let same = before.and_then(|(limits, at)| {
-                            let same = limits.windows.iter().find(|w| w.id == window.id)?;
-                            Some((same, at))
-                        });
-                        Burn::after(&window, checked, same)
-                    });
-                    window
-                })
-                .collect(),
+            windows,
         };
         if account.limits.as_ref() == Some(&known) {
             return false;
@@ -617,7 +704,8 @@ impl Accounts {
         true
     }
 
-    /// Saves a reading attributed to this account for the comparison view.
+    /// Saves a reading attributed to this account for the comparison view,
+    /// with the windows it leaves out kept as [`Self::record`] keeps them.
     pub fn record_comparison(&mut self, id: &str, limits: &UsageLimits) -> bool {
         let Some(account) = self.accounts.iter_mut().find(|a| a.id == id) else {
             return false;
@@ -636,9 +724,30 @@ impl Accounts {
         {
             return false;
         }
+        let mut windows = limits.windows.clone();
+        let mut older = BTreeMap::new();
+        for (kept, read) in account.comparison_limits.iter().flat_map(|saved| {
+            let read = |window: &UsageWindow| {
+                let own = saved.older.get(&window.id);
+                own.unwrap_or(&saved.checked_at).parse::<Timestamp>().ok()
+            };
+            saved
+                .windows
+                .iter()
+                .filter_map(move |window| Some((window, read(window)?)))
+        }) {
+            let resets_at = kept.resets_at.as_deref().and_then(|at| at.parse().ok());
+            if limits.windows.iter().all(|window| window.id != kept.id)
+                && still_holds(kept.kind, resets_at, read, checked_at)
+            {
+                windows.push(kept.clone());
+                older.insert(kept.id.clone(), read.to_string());
+            }
+        }
         let known = ComparisonLimits {
             checked_at: limits.checked_at.clone(),
-            windows: limits.windows.clone(),
+            windows,
+            older,
         };
         if account.comparison_limits.as_ref() == Some(&known) {
             return false;
@@ -931,6 +1040,7 @@ mod tests {
                         used_percent: *used,
                         resets_at: resets.map(str::to_owned),
                         burn: None,
+                        checked_at: None,
                     })
                     .collect(),
             }),
@@ -1254,6 +1364,79 @@ mod tests {
             ("2026-12-01T12:00:00Z", 40.)
         );
         assert!(accounts.record("a", &reading("2026-12-01T12:01:00Z", 41.)));
+    }
+
+    #[test]
+    fn a_window_a_reading_leaves_out_keeps_its_own_time_while_it_holds() {
+        let mut accounts = Accounts {
+            accounts: vec![account("a", &[])],
+            ..Accounts::default()
+        };
+        let of = |kind, id: &str, used, resets| UsageWindow {
+            kind,
+            ..window(id, used, resets, None)
+        };
+        let session = |used, resets| of(WindowKind::Session, "five_hour", used, resets);
+        let weekly = |used, resets| of(WindowKind::Weekly, "seven_day", used, resets);
+        let reading = |checked: &str, windows: Vec<UsageWindow>| UsageLimits {
+            checked_at: checked.to_owned(),
+            windows,
+            ..UsageLimits::default()
+        };
+        let mut read = |checked: &str, windows: Vec<UsageWindow>| {
+            let limits = reading(checked, windows);
+            let changed = accounts.record("a", &limits);
+            assert_eq!(accounts.record_comparison("a", &limits), changed);
+            let account = accounts.get("a").unwrap();
+            let known = account.limits.clone().unwrap();
+            let compared = account.comparison_limits.as_ref().unwrap();
+            assert_eq!(known.oldest_read(), compared.oldest_read());
+            assert_eq!(known.windows.len(), compared.windows.len());
+            let windows: Vec<_> = known
+                .windows
+                .iter()
+                .map(|w| (w.id.clone(), w.used_percent, w.checked_at.clone()))
+                .collect();
+            (changed, known.oldest_read().to_owned(), windows)
+        };
+        let first = "2026-12-01T10:00:00Z";
+        let spend = of(WindowKind::Monthly, "monthly_spend", 5., None);
+        read(
+            first,
+            vec![
+                session(10., Some("2026-12-01T13:00:00Z")),
+                weekly(40., None),
+                spend,
+            ],
+        );
+
+        // Nothing was measured, so nothing looks newer.
+        let (changed, oldest, windows) = read("2026-12-01T10:30:00Z", Vec::new());
+        assert!(!changed && oldest == first && windows.len() == 3);
+
+        // The weekly one stays as it was read; spend turned off goes.
+        let second = "2026-12-01T11:00:00Z";
+        let (_, oldest, windows) = read(second, vec![session(20., Some("2026-12-01T13:00:00Z"))]);
+        assert_eq!(oldest, first);
+        assert_eq!(
+            windows,
+            [
+                ("five_hour".to_owned(), 20., None),
+                ("seven_day".to_owned(), 40., Some(first.to_owned())),
+            ]
+        );
+
+        // Left out twice, it keeps its first time. The session reset since.
+        let (_, _, windows) = read("2026-12-01T14:00:00Z", vec![weekly(41., None)]);
+        assert_eq!(windows, [("seven_day".to_owned(), 41., None)]);
+        read("2026-12-01T14:10:00Z", vec![session(1., None)]);
+        let (_, oldest, windows) = read("2026-12-01T14:20:00Z", vec![session(2., None)]);
+        assert_eq!(oldest, "2026-12-01T14:00:00Z");
+        assert_eq!(windows[1].1, 41.);
+
+        // With no reset time, it holds for as long as the window lasts.
+        let (_, _, windows) = read("2026-12-08T14:30:00Z", vec![session(3., None)]);
+        assert_eq!(windows, [("five_hour".to_owned(), 3., None)]);
     }
 
     #[test]

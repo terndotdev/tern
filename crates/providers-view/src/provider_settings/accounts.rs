@@ -84,16 +84,11 @@ impl Check {
 fn failure_text(failure: CheckFailure, cx: &App) -> &'static str {
     let at = at(cx);
     match failure {
-        CheckFailure::Expired => at.check_expired,
         CheckFailure::SignedOut => at.check_signed_out,
-        CheckFailure::Missing => at.check_missing,
-        CheckFailure::Unreadable => at.check_unreadable,
         CheckFailure::Offline => at.check_offline,
         CheckFailure::RateLimited => at.check_rate_limited,
         CheckFailure::Unavailable => at.check_unavailable,
-        CheckFailure::NotSaved => at.check_not_saved,
-        // Never kept: the server reads the account in use.
-        CheckFailure::InUse => "",
+        CheckFailure::TurnRunning => at.check_turn_running,
     }
 }
 
@@ -254,7 +249,7 @@ fn summary(
                 .filter_map(|window| window.resets_at.as_deref())
                 .filter_map(|at| usage_limits::resets_now(at, locale))
                 .next();
-            let checked = usage_limits::checked_now(&limits.checked_at, locale)
+            let checked = usage_limits::checked_now(limits.oldest_read(), locale)
                 .filter(|_| checking.is_none());
             h_flex()
                 .gap_2()
@@ -263,10 +258,7 @@ fn summary(
                 .children(fullest.map(|resets| div().text_color(theme.warning).child(resets)))
                 .children(checked.map(|checked| {
                     div()
-                        .when(
-                            failed.is_some_and(CheckFailure::leaves_reading_old),
-                            |this| this.text_color(theme.warning),
-                        )
+                        .when(failed.is_some(), |this| this.text_color(theme.warning))
                         .child(checked)
                 }))
                 .children(checking)

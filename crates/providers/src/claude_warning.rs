@@ -212,7 +212,6 @@ impl fmt::Display for Past {
 /// limits tern has not seen is below its thresholds.
 pub fn past(account: &Account, now: Timestamp) -> Option<Past> {
     let limits = account.limits.as_ref()?;
-    let checked = limits.checked_at.parse().ok();
     limits.windows.iter().find_map(|window| {
         let rule = Rule::of(window)?;
         let used = window.used_at(now);
@@ -220,7 +219,7 @@ pub fn past(account: &Account, now: Timestamp) -> Option<Past> {
             .resets_at()
             .filter(|resets| *resets > now)
             .map(|resets| rule.passed(resets, now));
-        let margin = margin(rule, window, checked, now);
+        let margin = margin(rule, window, limits.window_read(window), now);
         let threshold = rule.threshold(passed, margin);
         (used >= threshold).then_some(Past {
             kind: rule.kind,
@@ -290,6 +289,7 @@ mod tests {
             used_percent: used,
             resets_at: Some((now + left).to_string()),
             burn: None,
+            checked_at: None,
         };
         Account {
             id: "a".to_owned(),

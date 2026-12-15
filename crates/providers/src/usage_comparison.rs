@@ -85,7 +85,7 @@ pub fn sources(
         let availability = availability(shared, report);
         let reported = reading(report, !connected || availability != Availability::Reported);
         let prior = account.comparison_limits.as_ref().map(|saved| Reading {
-            checked_at: saved.checked_at.clone(),
+            checked_at: saved.oldest_read().to_owned(),
             cached: true,
             windows: saved.windows.clone(),
         });
@@ -104,7 +104,7 @@ pub fn sources(
                     .as_ref()
                     .filter(|limits| !limits.windows.is_empty())?;
                 Some(Reading {
-                    checked_at: limits.checked_at.clone(),
+                    checked_at: limits.oldest_read().to_owned(),
                     cached: true,
                     windows: limits
                         .windows

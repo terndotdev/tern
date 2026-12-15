@@ -660,6 +660,7 @@ mod tests {
                         used_percent: *used,
                         resets_at: resets.map(str::to_owned),
                         burn: None,
+                        checked_at: None,
                     })
                     .collect(),
             }),
@@ -1367,6 +1368,7 @@ mod tests {
             used_percent: used,
             resets_at: Some((now + left).to_string()),
             burn: None,
+            checked_at: None,
         };
         Account {
             limits: Some(KnownLimits {
