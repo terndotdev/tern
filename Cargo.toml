@@ -99,8 +99,11 @@ tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 tokio-tungstenite = "0.30"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt"] }
+# Composes decomposed Korean in labels (NFC). `url` already brings it in.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 unicode-script = "0.5"
+unicode-segmentation = "1"
 unicode-width = "0.2"
 ureq = "3"
 url = "2"

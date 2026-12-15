@@ -15,7 +15,7 @@ tier = "feature"
 futures-util.workspace = true
 # NFC and NFKD for the palette queries a thread visit records, as upstream's
 # `String.prototype.normalize`; already in the lock through `url`.
-icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_normalizer.workspace = true
 jiff.workspace = true
 regex = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }

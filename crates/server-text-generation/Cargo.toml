@@ -15,7 +15,7 @@ tier = "feature"
 base64.workspace = true
 futures-util.workspace = true
 # `foldLatinDiacritics` normalizes to NFKD, as `String.prototype.normalize`.
-icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_normalizer.workspace = true
 percent-encoding = "2"
 regex = "1"
 serde_json.workspace = true
@@ -25,7 +25,7 @@ tern-server-store.workspace = true
 tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "process", "rt-multi-thread"] }
 tracing.workspace = true
-unicode-segmentation = "1"
+unicode-segmentation.workspace = true
 url.workspace = true
 
 [lints]
