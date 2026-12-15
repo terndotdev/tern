@@ -170,9 +170,13 @@ async fn pushing_publishes_a_branch_and_keeps_tracking_on_a_separate_push_remote
     assert_eq!(items[1]["phase"], "push");
     assert_eq!(items[2]["result"]["push"]["setUpstream"], true);
     assert_eq!(
-        git(&actions, cwd, &["config", "branch.topic.t3-merge-base-ref"])
-            .await
-            .trim(),
+        git(
+            &actions,
+            cwd,
+            &["config", "branch.topic.tern-merge-base-ref"]
+        )
+        .await
+        .trim(),
         "refs/remotes/origin/main"
     );
     assert_eq!(
@@ -219,4 +223,39 @@ async fn pushing_publishes_a_branch_and_keeps_tracking_on_a_separate_push_remote
         "{events:?}"
     );
     assert_eq!(events[2]["kind"], "action_failed");
+}
+
+/// What a repository holds from before #910 is still read, and today's name goes first.
+#[tokio::test]
+async fn branches_recorded_under_the_former_names_are_kept() {
+    let workspace = tempfile::tempdir().unwrap();
+    let cwd = workspace.path().to_str().unwrap();
+    let actions = GitActions::default();
+    repo(&actions, cwd).await;
+    let base = || actions.branch_config(cwd, "main", "merge-base");
+    assert_eq!(base().await, None);
+    git(
+        &actions,
+        cwd,
+        &["config", "branch.main.t3-merge-base", "old"],
+    )
+    .await;
+    assert_eq!(base().await.as_deref(), Some("old"));
+    git(
+        &actions,
+        cwd,
+        &["config", "branch.main.tern-merge-base", "new"],
+    )
+    .await;
+    assert_eq!(base().await.as_deref(), Some("new"));
+
+    let branch = async || {
+        actions
+            .fork_branch(cwd, 7, "fix/a")
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.message))
+    };
+    assert_eq!(branch().await, "tern/pr-7/fix/a");
+    git(&actions, cwd, &["branch", "t3code/pr-7/fix/a"]).await;
+    assert_eq!(branch().await, "t3code/pr-7/fix/a");
 }

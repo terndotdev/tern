@@ -62,7 +62,7 @@ pub use probe::KeychainReader;
 
 pub const DRIVER: &str = "antigravity";
 const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
-const PROBE_TIMEOUT_VARIABLE: &str = "T3CODE_ANTIGRAVITY_PROBE_TIMEOUT_MS";
+const PROBE_TIMEOUT_VARIABLE: &str = "TERN_ANTIGRAVITY_PROBE_TIMEOUT_MS";
 /// What the existing mode asks of a user whose agy has no sign-in, or one agy refused.
 pub(crate) const LOCAL_SIGN_IN: &str = "Run `agy acp --login` in a terminal, then refresh.";
 

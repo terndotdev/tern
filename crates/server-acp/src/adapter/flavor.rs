@@ -352,19 +352,19 @@ pub(crate) trait Flavor: Send + Sync + 'static {
         None
     }
 
-    /// `mcpOverHttp`: the agent gets T3's MCP server over HTTP when it advertises HTTP MCP.
+    /// `mcpOverHttp`: the agent gets tern's MCP server over HTTP when it advertises HTTP MCP.
     fn mcp_over_http(&self) -> bool {
         false
     }
 
-    /// `deferMcpTools`: the agent has no tool search of its own, so T3 lists optional tools on
+    /// `deferMcpTools`: the agent has no tool search of its own, so tern lists optional tools on
     /// demand.
     fn defer_mcp_tools(&self) -> Option<McpToolExposure> {
         None
     }
 
     /// `sessionCarriesPullRequestLinking`, read from the agent's `initialize` answer: the
-    /// session's system prompt already carries T3's pull request linking, so turns leave it out.
+    /// session's system prompt already carries tern's pull request linking, so turns leave it out.
     fn session_carries_pull_request_linking(&self, _initialize: &Value) -> bool {
         false
     }

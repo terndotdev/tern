@@ -15,7 +15,7 @@ use crate::auth::{Authenticator, Binding, FlowContext, SetupError};
 /// The credentials a managed instance keeps in tern's secrets, its own.
 pub(super) fn binding(instance_id: &str) -> Binding {
     Binding {
-        owner: "t3".into(),
+        owner: "tern".into(),
         key: secrets::credential_name(NAMESPACE, instance_id),
     }
 }

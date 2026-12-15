@@ -1,6 +1,6 @@
 //! What a Rust adapter reads of a thread's MCP session (`McpProviderSessions.read`): the
 //! endpoint and credential `tern-server-mcp` prepared for the thread before its session opened,
-//! which the adapter hands its agent as T3's MCP server.
+//! which the adapter hands its agent as tern's MCP server.
 
 /// A thread's prepared MCP session (`McpProviderSessionConfig`), as far as an adapter reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]

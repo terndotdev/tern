@@ -156,7 +156,7 @@ fn tool_transcript(scratch: &Path) -> PathBuf {
         })
         .unwrap();
     start["frame"]["params"]["config"] = json!({
-        "shell_environment_policy.set.T3CODE_THREAD_ID": THREAD,
+        "shell_environment_policy.set.TERN_THREAD_ID": THREAD,
         "tools.update_plan.enabled": true,
         "mcp_optional_startup_grace_ms": 10_000,
     });

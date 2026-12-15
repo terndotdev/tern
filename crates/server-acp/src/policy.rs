@@ -439,7 +439,7 @@ pub fn acp_permission_disposition(
 
 /// Whether an MCP tool approval elicitation is answered by policy
 /// (`acpMcpToolApprovalElicitationDisposition`): `None` unless the request is a form tagged as an
-/// MCP tool approval, by `_meta.codex_approval_kind` or a native request id. T3's authenticated MCP
+/// MCP tool approval, by `_meta.codex_approval_kind` or a native request id. tern's authenticated MCP
 /// endpoint enforces scope, so only explicit approval mode needs a user prompt.
 pub fn acp_mcp_tool_approval_elicitation_disposition(
     policy: &AcpRuntimePolicy,

@@ -78,7 +78,7 @@ fn message(bytes: Option<&[u8]>, field: u64) -> Result<Option<&[u8]>, ProtoError
     }
 }
 
-/// A text field. The decoder is strict and keeps a leading byte order mark, since T3 stores
+/// A text field. The decoder is strict and keeps a leading byte order mark, since tern stores
 /// launch text with it.
 fn text(bytes: Option<&[u8]>, field: u64) -> Result<Option<String>, ProtoError> {
     match message(bytes, field)? {

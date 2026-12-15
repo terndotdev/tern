@@ -125,7 +125,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-server-wire` | Server, core | The Effect RPC envelope on `/ws`, Effect Schema, Base64Url, an RPC's answer, and JavaScript's time, URI and terminal-text rules, as upstream writes them, and the body of an HTTP answer. |
 | `tern-server-files` | Server, core | The stateless reads of the disk: host resources, browsing, project file reads and search, and a folder's Git refs; and the folder copy the server's repairs of a copied database use. |
 | `tern-server-bridge` | Server, core | The JSON-RPC codec, peer and Node process handling that the Claude SDK pipe, Codex's app-server client and the ACP client use. It keeps the provider bridge's name. |
-| `tern-server-provider` | Server, core | The adapter seam: the provider adapter and session runtime traits, their events and errors, the id allocator, the runtime request flow, how tool calls read (`tool_activity`, `t3_mcp_tools`, `tool_output`, `text_diff` and the rest), provider failures (`failure`), the notice of finished background work (`notification`), upstream's tagged adapter errors and the entities' schemas every Rust adapter reports with (`adapter_error`, `schema`), an instance's environment (`instance_environment`), and the instance-to-adapter registry, whose adapter for a driver tern does not run refuses every operation. |
+| `tern-server-provider` | Server, core | The adapter seam: the provider adapter and session runtime traits, their events and errors, the id allocator, the runtime request flow, how tool calls read (`tool_activity`, `tern_mcp_tools`, `tool_output`, `text_diff` and the rest), provider failures (`failure`), the notice of finished background work (`notification`), upstream's tagged adapter errors and the entities' schemas every Rust adapter reports with (`adapter_error`, `schema`), an instance's environment (`instance_environment`), and the instance-to-adapter registry, whose adapter for a driver tern does not run refuses every operation. |
 
 Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 
@@ -188,7 +188,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | | `tern-server-text-generation` | `tern-server-store`, `tern-server-assets` |
 | | `tern-server-vcs` | `tern-server-files`, `tern-server-store`, `tern-server-projection`, `tern-server-provider`, `tern-server-text-generation` |
 | | `tern-server-mcp` | `tern-server-store` |
-| | `tern-server-agent-tools` | `tern-server-mcp`, `tern-server-threads`, `tern-server-projection`, `tern-server-vcs`, `tern-server-devices`, `tern-server-scheduled` |
+| | `tern-server-agent-tools` | `tern-server-mcp`, `tern-server-threads`, `tern-server-projection`, `tern-server-vcs`, `tern-server-files`, `tern-server-devices`, `tern-server-scheduled` |
 | | `tern-server-assets` | `tern-server-files`, `tern-server-store` |
 | | `tern-server-auth` | `tern-server-files`, `tern-server-store` |
 | | `tern-server-command-output` | `tern-server-store` |

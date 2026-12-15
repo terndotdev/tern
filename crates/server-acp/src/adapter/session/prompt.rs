@@ -1,5 +1,5 @@
 //! The prompt a turn sends (`resolvePromptParts`): the message with its attachments' paths and
-//! images, T3's instructions when they changed, and the app context the agent does not have.
+//! images, tern's instructions when they changed, and the app context the agent does not have.
 
 use std::collections::HashMap;
 
@@ -9,7 +9,7 @@ use tern_server_provider::attachment_prompt::{
     is_provider_native_image_attachment, provider_message_text_with_attachment_paths,
 };
 use tern_server_provider::instructions::orchestration::{
-    T3AcpInstructionState, t3_acp_prompt_with_instructions,
+    TernAcpInstructionState, tern_acp_prompt_with_instructions,
 };
 use tern_server_provider::instructions::runtime::{
     RuntimeInstructionsInput, build_runtime_instructions,
@@ -88,10 +88,10 @@ pub(crate) fn format_app_context_entry(entry: &Value) -> String {
     format!("<external_{key}{updated_at}>{text}</external_{key}>")
 }
 
-fn borrowed(state: &InstructionState) -> T3AcpInstructionState<'_> {
-    T3AcpInstructionState {
+fn borrowed(state: &InstructionState) -> TernAcpInstructionState<'_> {
+    TernAcpInstructionState {
         interaction_mode: &state.interaction_mode,
-        has_t3_mcp: state.has_t3_mcp,
+        has_tern_mcp: state.has_tern_mcp,
         has_device_tools: state.has_device_tools,
         tool_exposure: state.tool_exposure.map(|mode| mode.as_str()),
     }
@@ -114,7 +114,7 @@ impl Session {
             .to_owned();
         let instruction_state = InstructionState {
             interaction_mode,
-            has_t3_mcp: mcp.is_some(),
+            has_tern_mcp: mcp.is_some(),
             has_device_tools: mcp
                 .as_ref()
                 .is_some_and(|mcp| mcp.capabilities.iter().any(|c| c == "device")),
@@ -147,14 +147,14 @@ impl Session {
         let previous = previous
             .filter(|_| compaction_marker.is_none())
             .map(borrowed);
-        let text = t3_acp_prompt_with_instructions(
+        let text = tern_acp_prompt_with_instructions(
             &message_text,
             &borrowed(&instruction_state),
             previous.as_ref(),
         );
         let runtime_instructions = build_runtime_instructions(&RuntimeInstructionsInput {
             harness: self.flavor.harness_name().unwrap_or(self.driver),
-            agent_feedback: Some(if instruction_state.has_t3_mcp {
+            agent_feedback: Some(if instruction_state.has_tern_mcp {
                 input["agentFeedback"].as_str().unwrap_or("off")
             } else {
                 "off"

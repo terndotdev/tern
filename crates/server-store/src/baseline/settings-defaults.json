@@ -120,7 +120,7 @@
   },
   "threadTitleInstructions": "",
   "branchNamingMode": "static",
-  "branchNamePrefix": "t3",
+  "branchNamePrefix": "tern",
   "branchNameInstructions": "",
   "removeAgentCreditsOnMerge": false,
   "sourceControlWritingStyle": {

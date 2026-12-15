@@ -35,7 +35,7 @@ const MAX_DETACHED_CHILDREN: usize = 64;
 static STEP_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"^({JS_DOT}+):([0-9]+)$")).expect("step id pattern"));
 
-/// What a read asks about: the subagent call, the launch text T3 stored for it, and the thread's
+/// What a read asks about: the subagent call, the launch text tern stored for it, and the thread's
 /// other Antigravity batches from this instance.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InvokeQuery<'a> {
@@ -203,7 +203,7 @@ pub(crate) fn find_invoke_record(
         {
             continue;
         }
-        // T3 stored the launch from the bounded tool payload, so bound the record the same way.
+        // tern stored the launch from the bounded tool payload, so bound the record the same way.
         let bounded: Vec<ChildLaunch> = record
             .launches
             .iter()

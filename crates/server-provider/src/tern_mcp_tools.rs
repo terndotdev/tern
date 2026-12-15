@@ -1,5 +1,5 @@
-//! T3's own MCP tools as agents name them, ported from the non-UI part of
-//! `packages/shared/src/t3McpToolPresentation.ts`: which names are T3 tools, the tool a
+//! tern's own MCP tools as agents name them, ported from the non-UI part of
+//! `packages/shared/src/t3McpToolPresentation.ts`: which names are tern tools, the tool a
 //! provider-prefixed name resolves to, and each tool's labels and summary action. The logos,
 //! icons and translated copy stay with the UI.
 
@@ -11,15 +11,15 @@ use serde_json::Value;
 use tern_server_wire::own_tools::{SERVER, current_tool_name};
 use tern_server_wire::schema::js_trim;
 
-/// `T3McpToolDefinition`, without its icon.
+/// `TernMcpToolDefinition`, without its icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct T3McpToolDefinition {
-    /// The tool's own name, as `T3_MCP_TOOLS` keys it.
+pub struct TernMcpToolDefinition {
+    /// The tool's own name, as `TERN_MCP_TOOLS` keys it.
     pub name: &'static str,
     pub display_name: &'static str,
     /// The action, running, completed and detail labels.
     pub labels: [&'static str; 4],
-    /// `T3McpToolSummaryAction`.
+    /// `TernMcpToolSummaryAction`.
     pub summary_action: &'static str,
 }
 
@@ -28,8 +28,8 @@ const fn tool(
     display_name: &'static str,
     labels: [&'static str; 4],
     summary_action: &'static str,
-) -> T3McpToolDefinition {
-    T3McpToolDefinition {
+) -> TernMcpToolDefinition {
+    TernMcpToolDefinition {
         name,
         display_name,
         labels,
@@ -37,10 +37,10 @@ const fn tool(
     }
 }
 
-/// `T3_MCP_TOOLS`: each tool's name, display name, labels (action, running, completed, detail)
+/// `TERN_MCP_TOOLS`: each tool's name, display name, labels (action, running, completed, detail)
 /// and summary action, in source order.
 #[rustfmt::skip]
-const T3_MCP_TOOLS: &[T3McpToolDefinition] = &[
+const TERN_MCP_TOOLS: &[TernMcpToolDefinition] = &[
     tool("link_pull_request", "Link a pull request", ["Link", "Linking", "Linked", "a pull request"], "link-pr"),
     tool("link_pull_requests", "Link pull requests", ["Link", "Linking", "Linked", "pull requests"], "link-pr"),
     tool("unlink_pull_request", "Unlink a pull request", ["Unlink", "Unlinking", "Unlinked", "a pull request"], "unlink-pr"),
@@ -159,8 +159,8 @@ const T3_MCP_TOOLS: &[T3McpToolDefinition] = &[
     tool("send_to_user", "Send a message", ["Send", "Sending", "Sent", "a message"], "send-to-user"),
 ];
 
-/// `T3_MCP_TOOL_NAMES`: the T3 tool names, in source order.
-pub const T3_MCP_TOOL_NAMES: &[&str] = &[
+/// `TERN_MCP_TOOL_NAMES`: the tern tool names, in source order.
+pub const TERN_MCP_TOOL_NAMES: &[&str] = &[
     "link_pull_request",
     "link_pull_requests",
     "unlink_pull_request",
@@ -281,7 +281,7 @@ pub const T3_MCP_TOOL_NAMES: &[&str] = &[
 
 /// The MCP server names tern's tools are or were registered under, as agents write them. Codex
 /// registers `tern-direct` for the tools kept out of Code Mode.
-const T3_MCP_SERVER_ALIASES: [&str; 8] = [
+const TERN_MCP_SERVER_ALIASES: [&str; 8] = [
     "tern",
     "tern-direct",
     "tern_direct",
@@ -292,16 +292,21 @@ const T3_MCP_SERVER_ALIASES: [&str; 8] = [
     "t3_code_direct",
 ];
 
-static TOOLS_BY_NAME: LazyLock<HashMap<&'static str, &'static T3McpToolDefinition>> =
-    LazyLock::new(|| T3_MCP_TOOLS.iter().map(|tool| (tool.name, tool)).collect());
+static TOOLS_BY_NAME: LazyLock<HashMap<&'static str, &'static TernMcpToolDefinition>> =
+    LazyLock::new(|| {
+        TERN_MCP_TOOLS
+            .iter()
+            .map(|tool| (tool.name, tool))
+            .collect()
+    });
 
 /// One of tern's tools by its own name, today's or the one it had before.
-fn definition(name: &str) -> Option<&'static T3McpToolDefinition> {
+fn definition(name: &str) -> Option<&'static TernMcpToolDefinition> {
     TOOLS_BY_NAME.get(&*current_tool_name(name)).copied()
 }
 
-/// `T3_MCP_TOOL_NAMES.has(name)`: whether `name` is exactly one of tern's tools' own names.
-pub fn is_t3_mcp_tool(name: &str) -> bool {
+/// `TERN_MCP_TOOL_NAMES.has(name)`: whether `name` is exactly one of tern's tools' own names.
+pub fn is_tern_mcp_tool(name: &str) -> bool {
     definition(name).is_some()
 }
 
@@ -337,12 +342,12 @@ static THREAD_SERVER_PREFIX: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)^t3-
 
 /// `parseT3McpToolName`: the tool a label names. ACP tool prefixes vary, so it matches loosely,
 /// but an unqualified name must be a known tool.
-fn parse_t3_mcp_tool_name(value: &str) -> Option<String> {
+fn parse_tern_mcp_tool_name(value: &str) -> Option<String> {
     let label = COMPLETION_SUFFIX.replace(value, "");
     let label = js_trim(&label);
     if let Some(captures) = MCP_NAME.captures(label) {
         let server = captures["server"].to_lowercase();
-        return T3_MCP_SERVER_ALIASES
+        return TERN_MCP_SERVER_ALIASES
             .contains(&server.as_str())
             .then(|| captures["tool"].to_owned());
     }
@@ -350,13 +355,13 @@ fn parse_t3_mcp_tool_name(value: &str) -> Option<String> {
         return Some(captures["tool"].to_owned());
     }
     // First, since `tern_thread_read` also reads as the tool `thread_read` of the server `tern`.
-    if is_t3_mcp_tool(label) {
+    if is_tern_mcp_tool(label) {
         return Some(label.to_owned());
     }
     let candidate = PREFIXED_NAME.captures(label).map_or(label, |captures| {
         captures.name("tool").map_or(label, |tool| tool.as_str())
     });
-    if is_t3_mcp_tool(candidate) {
+    if is_tern_mcp_tool(candidate) {
         return Some(candidate.to_owned());
     }
     // OpenCode 2's per-thread server names can hold underscores; take the longest known suffix.
@@ -366,7 +371,7 @@ fn parse_t3_mcp_tool_name(value: &str) -> Option<String> {
     // Only former names are read here: no agent names servers so since tern's took its name.
     let label = label.replace("_t3_", "_tern_");
     let mut longest: Option<&str> = None;
-    for tool in T3_MCP_TOOL_NAMES {
+    for tool in TERN_MCP_TOOL_NAMES {
         let suffixed = label.len() > tool.len()
             && label.ends_with(tool)
             && label.as_bytes()[label.len() - tool.len() - 1] == b'_';
@@ -377,9 +382,9 @@ fn parse_t3_mcp_tool_name(value: &str) -> Option<String> {
     longest.map(str::to_owned)
 }
 
-/// `resolveT3McpToolId`: the T3 tool a provider's tool name resolves to.
-pub fn resolve_t3_mcp_tool_id(tool_name: Option<&str>) -> Option<&'static str> {
-    definition(&parse_t3_mcp_tool_name(tool_name?)?).map(|tool| tool.name)
+/// `resolveT3McpToolId`: the tern tool a provider's tool name resolves to.
+pub fn resolve_tern_mcp_tool_id(tool_name: Option<&str>) -> Option<&'static str> {
+    definition(&parse_tern_mcp_tool_name(tool_name?)?).map(|tool| tool.name)
 }
 
 /// `ACTION_TOOLS`: an action tool presents each call as the single-purpose tool its action
@@ -401,11 +406,11 @@ fn action_tool(name: &str, action: &str) -> Option<String> {
 
 /// `resolveT3McpToolDefinition`: a call's tool. Pass the call's input so an action tool resolves
 /// to the labels and summary of its action.
-pub fn resolve_t3_mcp_tool_definition(
+pub fn resolve_tern_mcp_tool_definition(
     tool_name: Option<&str>,
     input: Option<&Value>,
-) -> Option<&'static T3McpToolDefinition> {
-    let tool = definition(&parse_t3_mcp_tool_name(tool_name?)?)?;
+) -> Option<&'static TernMcpToolDefinition> {
+    let tool = definition(&parse_tern_mcp_tool_name(tool_name?)?)?;
     let action = input
         .and_then(|input| input.get("action"))
         .and_then(Value::as_str);
@@ -432,8 +437,8 @@ pub fn own_approval_tool(server: &str, tool: &str, input: Option<&Value>) -> Opt
     } else {
         (tool, input)
     };
-    let known = is_t3_mcp_tool(tool)
-        .then(|| resolve_t3_mcp_tool_definition(Some(tool), input))
+    let known = is_tern_mcp_tool(tool)
+        .then(|| resolve_tern_mcp_tool_definition(Some(tool), input))
         .flatten()?;
     Some(format!("{SERVER}.{}", known.name))
 }
@@ -446,12 +451,12 @@ pub fn own_approval_tool_named(name: &str, input: Option<&Value>) -> Option<Stri
 
 /// `resolveT3McpSummaryAction`: the summary a call reads as. Some tools' summaries depend on which
 /// fields a call sets (`ACTION_SUMMARIES`).
-pub fn resolve_t3_mcp_summary_action(
+pub fn resolve_tern_mcp_summary_action(
     tool_name: Option<&str>,
     input: Option<&Value>,
 ) -> Option<&'static str> {
-    let definition = resolve_t3_mcp_tool_definition(tool_name, input)?;
-    let name = tool_name.and_then(|name| resolve_t3_mcp_tool_id(Some(name)));
+    let definition = resolve_tern_mcp_tool_definition(tool_name, input)?;
+    let name = tool_name.and_then(|name| resolve_tern_mcp_tool_id(Some(name)));
     // `typeof input === "object"`: an array has none of the fields.
     let has = |key: &str| match input {
         Some(Value::Object(fields)) => Some(fields.contains_key(key)),
@@ -479,11 +484,11 @@ pub fn resolve_t3_mcp_summary_action(
 }
 
 /// `resolveT3McpToolPresentation`'s display name.
-pub fn resolve_t3_mcp_tool_display_name(
+pub fn resolve_tern_mcp_tool_display_name(
     tool_name: Option<&str>,
     input: Option<&Value>,
 ) -> Option<&'static str> {
-    resolve_t3_mcp_tool_definition(tool_name, input).map(|tool| tool.display_name)
+    resolve_tern_mcp_tool_definition(tool_name, input).map(|tool| tool.display_name)
 }
 
 #[cfg(test)]
@@ -493,15 +498,15 @@ mod tests {
 
     #[test]
     fn the_names_are_the_table_in_order() {
-        let names: Vec<&str> = T3_MCP_TOOLS.iter().map(|tool| tool.name).collect();
-        assert_eq!(names, T3_MCP_TOOL_NAMES);
-        assert_eq!(TOOLS_BY_NAME.len(), T3_MCP_TOOL_NAMES.len());
+        let names: Vec<&str> = TERN_MCP_TOOLS.iter().map(|tool| tool.name).collect();
+        assert_eq!(names, TERN_MCP_TOOL_NAMES);
+        assert_eq!(TOOLS_BY_NAME.len(), TERN_MCP_TOOL_NAMES.len());
     }
 
     #[test]
-    fn recognizes_every_t3_tool_across_provider_prefixes_and_completion_suffixes() {
-        for tool in T3_MCP_TOOL_NAMES {
-            let presentation = resolve_t3_mcp_tool_display_name(Some(tool), None);
+    fn recognizes_every_tern_tool_across_provider_prefixes_and_completion_suffixes() {
+        for tool in TERN_MCP_TOOL_NAMES {
+            let presentation = resolve_tern_mcp_tool_display_name(Some(tool), None);
             assert!(presentation.is_some(), "{tool}");
             for prefix in [
                 "mcp__t3-code__",
@@ -526,14 +531,14 @@ mod tests {
             ] {
                 let name = format!("{prefix}{tool} completed");
                 assert_eq!(
-                    resolve_t3_mcp_tool_display_name(Some(&name), None),
+                    resolve_tern_mcp_tool_display_name(Some(&name), None),
                     presentation,
                     "{name}"
                 );
             }
             let other = format!("mcp__another-server__{tool}");
             assert_eq!(
-                resolve_t3_mcp_tool_display_name(Some(&other), None),
+                resolve_tern_mcp_tool_display_name(Some(&other), None),
                 None,
                 "{tool}"
             );
@@ -549,21 +554,21 @@ mod tests {
             "t3-code-thread_1_t3_thread_wait",
         ] {
             assert_eq!(
-                resolve_t3_mcp_tool_id(Some(name)),
+                resolve_tern_mcp_tool_id(Some(name)),
                 Some("tern_thread_wait"),
                 "{name}"
             );
         }
         assert_eq!(
-            resolve_t3_mcp_tool_id(Some("tern_thread_wait")),
+            resolve_tern_mcp_tool_id(Some("tern_thread_wait")),
             Some("tern_thread_wait")
         );
         assert_eq!(
-            resolve_t3_mcp_tool_id(Some("mcp__other__t3_thread_wait")),
+            resolve_tern_mcp_tool_id(Some("mcp__other__t3_thread_wait")),
             None
         );
         assert_eq!(
-            resolve_t3_mcp_summary_action(Some("t3_thread_configure"), Some(&json!({}))),
+            resolve_tern_mcp_summary_action(Some("t3_thread_configure"), Some(&json!({}))),
             Some("thread-configuration")
         );
         // A call is asked about in tern's words only when tern's own server asks.
@@ -577,14 +582,14 @@ mod tests {
     #[test]
     fn matches_opencode_2_per_thread_server_names_whose_thread_ids_hold_underscores() {
         assert_eq!(
-            resolve_t3_mcp_tool_display_name(
+            resolve_tern_mcp_tool_display_name(
                 Some("t3-code-thread_opencode2-adapter_delegate_task"),
                 None
             ),
             Some("Delegate a child task"),
         );
         assert_eq!(
-            resolve_t3_mcp_tool_display_name(
+            resolve_tern_mcp_tool_display_name(
                 Some("t3-code-thread_opencode2-adapter_not_a_tool"),
                 None
             ),
@@ -595,7 +600,7 @@ mod tests {
     #[test]
     fn labels_an_action_tool_call_as_the_action_it_ran() {
         let labels = |name: &str, input: Value| {
-            resolve_t3_mcp_tool_definition(Some(name), Some(&input)).map(|tool| tool.labels)
+            resolve_tern_mcp_tool_definition(Some(name), Some(&input)).map(|tool| tool.labels)
         };
         assert_eq!(
             labels("mcp__t3-code__preview_act", json!({ "action": "type" })),
@@ -614,7 +619,7 @@ mod tests {
     #[test]
     fn summarizes_an_action_tool_by_the_action_each_call_ran() {
         let summary =
-            |name: &str, input: Value| resolve_t3_mcp_summary_action(Some(name), Some(&input));
+            |name: &str, input: Value| resolve_tern_mcp_summary_action(Some(name), Some(&input));
         assert_eq!(
             summary("mcp__t3-code__tern_queue", json!({ "action": "list" })),
             Some("queue-list")
@@ -648,13 +653,13 @@ mod tests {
     #[test]
     fn resolves_ids_only_for_known_tools() {
         assert_eq!(
-            resolve_t3_mcp_tool_id(Some("t3-code.html_render")),
+            resolve_tern_mcp_tool_id(Some("t3-code.html_render")),
             Some("html_render")
         );
-        assert_eq!(resolve_t3_mcp_tool_id(Some("t3-code.unknown")), None);
-        assert_eq!(resolve_t3_mcp_tool_id(Some("Bash")), None);
-        assert_eq!(resolve_t3_mcp_tool_id(None), None);
-        assert!(is_t3_mcp_tool("device_open"));
-        assert!(!is_t3_mcp_tool("mcp__t3-code__device_open"));
+        assert_eq!(resolve_tern_mcp_tool_id(Some("t3-code.unknown")), None);
+        assert_eq!(resolve_tern_mcp_tool_id(Some("Bash")), None);
+        assert_eq!(resolve_tern_mcp_tool_id(None), None);
+        assert!(is_tern_mcp_tool("device_open"));
+        assert!(!is_tern_mcp_tool("mcp__t3-code__device_open"));
     }
 }

@@ -537,7 +537,7 @@ fn pending_background_work(
         .collect()
 }
 
-/// `deriveBlockedOnThreadWait`: the running run waits only on T3 thread waits.
+/// `deriveBlockedOnThreadWait`: the running run waits only on tern thread waits.
 fn blocked_on_thread_wait(active_running_run: Option<&str>, items: &[PendingItem]) -> bool {
     let Some(run_id) = active_running_run else {
         return false;
@@ -564,7 +564,10 @@ fn blocked_on_thread_wait(active_running_run: Option<&str>, items: &[PendingItem
         if item.kind != "dynamic_tool" {
             return false;
         }
-        let tool = item.tool_name.as_deref().and_then(super::tools::t3_tool_id);
+        let tool = item
+            .tool_name
+            .as_deref()
+            .and_then(super::tools::tern_tool_id);
         let waits = match tool {
             Some("tern_thread_wait") => true,
             Some("delegate_task") => item.input.get("mode") == Some(&json!("wait")),

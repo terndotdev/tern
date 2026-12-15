@@ -468,7 +468,7 @@ async fn remote_command_quotes_each_argument() {
     let records = fixture.records();
     let args = records[0]["args"].as_array().unwrap();
     let expected = quote(&format!(
-        "{}cd \"$HOME/.t3/device/hosts/aabbccddeeff001122334455\" && exec 'adb' 'shell' {} {}",
+        "{}cd \"$HOME/.tern/device/hosts/aabbccddeeff001122334455\" && exec 'adb' 'shell' {} {}",
         include_str!("environment.sh"),
         quote("one'two"),
         quote("space and ;")

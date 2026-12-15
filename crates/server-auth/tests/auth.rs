@@ -284,7 +284,7 @@ fn a_session_cookie_is_undecided() {
     let mut headers = case.upgrade_headers();
     headers.insert(
         "cookie",
-        HeaderValue::from_static("theme=dark; t3_session_3931_abc=x"),
+        HeaderValue::from_static("theme=dark; tern_session_3931_abc=x"),
     );
     let verdict = verify(&store, Upgrade::read(&headers, &case.path), case.at);
     assert_eq!(verdict, Err(Failure::Undecided(Undecided::Cookie)));

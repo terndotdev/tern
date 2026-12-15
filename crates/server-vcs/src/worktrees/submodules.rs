@@ -12,7 +12,7 @@ use tern_server_files::node;
 
 impl Worktrees {
     /// `worktree add` leaves submodules empty. They are initialized as the project's
-    /// `worktreeSubmodules` setting says, else `t3.json` on the new `HEAD`, else recursively;
+    /// `worktreeSubmodules` setting says, else `tern.json` on the new `HEAD`, else recursively;
     /// a failure leaves them as far as they got.
     pub(super) async fn init_submodules(
         &self,
@@ -36,7 +36,7 @@ impl Worktrees {
             Some(mode) => mode.to_owned(),
             None => {
                 let file = self.project_file(path, "HEAD").await.ok().flatten();
-                file.and_then(|file| file.submodules)
+                file.and_then(|(_, file)| file.submodules)
                     .unwrap_or_else(|| "recursive".to_owned())
             }
         };

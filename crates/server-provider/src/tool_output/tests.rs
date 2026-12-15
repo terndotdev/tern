@@ -9,7 +9,7 @@ fn compact(value: Value) -> Option<Value> {
 }
 
 #[test]
-fn extracts_ids_through_the_mcp_result_envelopes_used_by_t3_summaries() {
+fn extracts_ids_through_the_mcp_result_envelopes_used_by_tern_summaries() {
     let metadata = json!({ "threadId": "thread-1", "messageId": "message-1" });
     let body = json!({
         "threadId": "thread-1",
@@ -50,11 +50,11 @@ fn keeps_a_send_to_user_message_up_to_its_limit_even_in_3_byte_characters() {
         Some("Draft")
     );
     assert_eq!(
-        compact_t3_mcp_tool_output(Some("t3-code.send_to_user"), Some(&output)),
+        compact_tern_mcp_tool_output(Some("t3-code.send_to_user"), Some(&output)),
         Some(json!({ "sentMessage": "Draft" })),
     );
     assert_eq!(
-        compact_t3_mcp_tool_output(
+        compact_tern_mcp_tool_output(
             Some("t3-code.preview_recording_stop"),
             Some(
                 &json!({ "structuredContent": { "id": "thread-rec-1", "path": "/tmp/rec.webm" } })
@@ -63,14 +63,14 @@ fn keeps_a_send_to_user_message_up_to_its_limit_even_in_3_byte_characters() {
         Some(json!({ "id": "thread-rec-1" })),
     );
     assert_eq!(
-        compact_t3_mcp_tool_output(
+        compact_tern_mcp_tool_output(
             Some("t3-code.preview_recording_stop"),
             Some(&json!({ "isError": true, "id": "ignored" })),
         ),
         Some(json!({ "isError": true })),
     );
     assert_eq!(
-        compact_t3_mcp_tool_output(Some("other.send_to_user"), Some(&output)),
+        compact_tern_mcp_tool_output(Some("other.send_to_user"), Some(&output)),
         None
     );
 }

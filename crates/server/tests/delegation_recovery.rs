@@ -43,7 +43,6 @@ async fn boot(base: &Path, home: &Path) -> Child {
         .env("XDG_DATA_HOME", home.join("data"))
         .env("XDG_RUNTIME_DIR", home.join("runtime"))
         .env("XDG_STATE_HOME", home.join("state"))
-        .env("T3CODE_HOME", home.join("t3"))
         .env("TERN_KEYCHAIN", "off")
         .env("RUST_LOG", "tern_server_threads::threads::delegation=debug")
         .stdin(Stdio::piped())

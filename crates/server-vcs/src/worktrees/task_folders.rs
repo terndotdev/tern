@@ -139,8 +139,7 @@ impl Worktrees {
                 })
                 .collect::<Vec<_>>();
             let config =
-                std::fs::read_to_string(Path::new(&discovery.workspace_root).join("t3.json"))
-                    .ok()
+                tern_server_files::project_file::read(Path::new(&discovery.workspace_root))
                     .and_then(|text| serde_json::from_str::<Value>(&text).ok());
             let has_layout = config
                 .as_ref()

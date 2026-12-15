@@ -17,7 +17,7 @@ pub const ANTIGRAVITY_AUTH_STDOUT_PREFIX: &str =
     "Open the following link to authenticate the ACP server: ";
 /// `ANTIGRAVITY_AUTH_BROWSER_MARKER`: what the browser helper of a managed profile prints
 /// before the link it was asked to open, as a JSON string.
-pub const ANTIGRAVITY_AUTH_BROWSER_MARKER: &str = "__T3_ANTIGRAVITY_AUTH_URL__";
+pub const ANTIGRAVITY_AUTH_BROWSER_MARKER: &str = "__TERN_ANTIGRAVITY_AUTH_URL__";
 /// `ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE`.
 pub const ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE: &str =
     "Sign in to Antigravity in Settings before you continue.";

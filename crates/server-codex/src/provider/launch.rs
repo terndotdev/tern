@@ -15,7 +15,7 @@ use super::settings::{HomeLayout, Settings};
 use crate::ExistingSpawn;
 
 /// When it is not blank, it replaces an instance's `launchArgs` entirely.
-pub const LAUNCH_ARGS_VARIABLE: &str = "T3CODE_CODEX_LAUNCH_ARGS";
+pub const LAUNCH_ARGS_VARIABLE: &str = "TERN_CODEX_LAUNCH_ARGS";
 /// The originator Codex tailors its model catalog to; sessions and probes must agree, since
 /// they share `models_cache.json`.
 pub const ORIGINATOR: &str = "tern";
@@ -169,11 +169,11 @@ pub fn mcp_list_launch_args(launch_args: &str) -> Vec<String> {
     )
 }
 
-/// `resolveProviderProbeTimeoutMs("codex", default)`: `T3CODE_CODEX_PROBE_TIMEOUT_MS` may extend
+/// `resolveProviderProbeTimeoutMs("codex", default)`: `TERN_CODEX_PROBE_TIMEOUT_MS` may extend
 /// a probe's time, never shorten it.
 pub fn probe_timeout(default_ms: u64, environment: &HashMap<String, String>) -> Duration {
     let configured = environment
-        .get("T3CODE_CODEX_PROBE_TIMEOUT_MS")
+        .get("TERN_CODEX_PROBE_TIMEOUT_MS")
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > default_ms && *value <= 2_147_483_647);
     Duration::from_millis(configured.unwrap_or(default_ms))
@@ -415,7 +415,7 @@ mod tests {
     #[test]
     fn a_probe_timeout_only_grows_and_the_version_keeps_its_prerelease() {
         let environment = |value: &str| {
-            HashMap::from([("T3CODE_CODEX_PROBE_TIMEOUT_MS".to_owned(), value.to_owned())])
+            HashMap::from([("TERN_CODEX_PROBE_TIMEOUT_MS".to_owned(), value.to_owned())])
         };
         assert_eq!(
             probe_timeout(20_000, &environment("100")).as_millis(),

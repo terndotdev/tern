@@ -56,7 +56,7 @@ async function withToolMaintenance(root, operation) {
 }
 function pruneTools(root, specs, flat) {
   return withToolMaintenance(root, () => {
-    // Keep installs used by any running helper, including older T3 releases.
+    // Keep installs used by any running helper, including older releases.
     const scan = process.platform === 'win32'
       ? require('node:child_process').spawnSync((process.env.SystemRoot || process.env.windir || 'C:\\Windows') + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process | Select-Object -ExpandProperty CommandLine'], { encoding: 'utf8', timeout: 10000 })
       : require('node:child_process').spawnSync('ps', ['-ax', '-o', 'command='], { encoding: 'utf8', timeout: 10000 });
@@ -91,7 +91,7 @@ const path = require('node:path');
 const os = require('node:os');
 const net = require('node:net');
 const { spawn, spawnSync } = require('node:child_process');
-const root = path.join(os.homedir(), '.t3', 'device');
+const root = path.join(os.homedir(), '.tern', 'device');
 if (!/^[0-9a-f]{24}$/.test(owner)) throw Error('Invalid device host owner.');
 const state = path.join(root, 'hosts', owner);
 const run = (command, args, options = {}) => spawnSync(command, args, { encoding: 'utf8', timeout: 30000, ...options });

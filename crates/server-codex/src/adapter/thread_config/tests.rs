@@ -46,17 +46,17 @@ fn mcp_configuration_is_bound_to_its_application_thread() {
         matching["mcp_servers.local"]["env"][THREAD_ENV],
         "app-thread"
     );
-    assert!(!matching.contains_key("mcp_servers.local.env.T3CODE_THREAD_ID"));
+    assert!(!matching.contains_key("mcp_servers.local.env.TERN_THREAD_ID"));
     assert_eq!(
         matching["mcp_servers.remote"]["http_headers"]["X-Example"],
         "fixture"
     );
     assert!(matching["mcp_servers.remote"].get("env").is_none());
     assert_eq!(
-        matching["mcp_servers.from_file.env.T3CODE_THREAD_ID"],
+        matching["mcp_servers.from_file.env.TERN_THREAD_ID"],
         "app-thread"
     );
-    assert!(!matching.contains_key("mcp_servers.has.dot.env.T3CODE_THREAD_ID"));
+    assert!(!matching.contains_key("mcp_servers.has.dot.env.TERN_THREAD_ID"));
     assert_eq!(matching["skills"]["config"][0]["name"], "fixture-skill");
 
     let unrelated = config.settings("other-thread", &loaded);

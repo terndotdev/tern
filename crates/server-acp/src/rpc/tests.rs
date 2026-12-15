@@ -121,7 +121,7 @@ async fn a_request_finds_the_notifications_before_it_handled_and_its_answer_ackn
     }
     assert_eq!(
         *recorder.responded.lock().unwrap(),
-        [("$t3:jsonrpc:number:7".to_owned(), true)]
+        [("$tern:jsonrpc:number:7".to_owned(), true)]
     );
 }
 

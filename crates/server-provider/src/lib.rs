@@ -12,7 +12,7 @@
 //! - [`runtime_requests`]: the questions and approvals a session waits on.
 //! - [`mcp_sessions`]: what an adapter reads of a thread's prepared MCP session.
 //! - What every Rust adapter shares, ported from upstream's `shared` and `provider-core`
-//!   packages: [`tool_activity`], [`t3_mcp_tools`], [`text_diff`] (jsdiff's patches),
+//!   packages: [`tool_activity`], [`tern_mcp_tools`], [`text_diff`] (jsdiff's patches),
 //!   [`tool_output`], [`grep_output`], [`media_preview`], [`mcp_tool_presentation`],
 //!   [`failure`] (a provider failure and its turn items), [`instructions`],
 //!   [`selection_transition`], [`attachment_prompt`], [`instance_environment`], [`cli_args`],
@@ -45,7 +45,7 @@ pub mod schema;
 pub mod selection_transition;
 pub mod semver;
 pub mod subagent_projection;
-pub mod t3_mcp_tools;
+pub mod tern_mcp_tools;
 pub mod text_diff;
 pub mod tool_activity;
 pub mod tool_output;

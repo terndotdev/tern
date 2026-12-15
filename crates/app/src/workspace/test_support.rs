@@ -50,7 +50,6 @@ pub(super) fn run_in_scratch(test: &str) {
         ("XDG_STATE_HOME", "state"),
         ("XDG_RUNTIME_DIR", "runtime"),
         ("TMPDIR", "tmp"),
-        ("T3CODE_HOME", "tern"),
         ("CLAUDE_CONFIG_DIR", "claude"),
     ] {
         let path = scratch.0.join(dir);

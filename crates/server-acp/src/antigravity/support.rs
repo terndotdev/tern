@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Value, json};
-use tern_server_provider::t3_mcp_tools::{is_t3_mcp_tool, own_approval_tool};
+use tern_server_provider::tern_mcp_tools::{is_tern_mcp_tool, own_approval_tool};
 use tern_server_wire::own_tools::SERVER;
 
 use crate::model::js::js_trim;
@@ -62,7 +62,7 @@ pub fn antigravity_steers_with_prompt(initialize: &Value) -> bool {
 
 /// Whether the reported version opened model access to all clients. An unrecognized report
 /// gives no evidence either way.
-pub fn antigravity_serves_t3_code(version: &str) -> Option<bool> {
+pub fn antigravity_serves_tern(version: &str) -> Option<bool> {
     parse_version(Some(version)).map(|version| at_least(version, OPEN_MODEL_ACCESS_RELEASE))
 }
 
@@ -191,9 +191,9 @@ pub fn antigravity_runtime_mode_for_session_mode(mode_id: &str) -> Option<&'stat
     }
 }
 
-// Only calls that name T3's server: before agy 1.5.8 "Running <tool>" names no server, so another
+// Only calls that name tern's server: before agy 1.5.8 "Running <tool>" names no server, so another
 // MCP server's tool of the same name would pass.
-static T3_MCP_TITLE: LazyLock<Regex> =
+static TERN_MCP_TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^Run mcp_tern_([A-Za-z0-9_]+)\??$").expect("valid regex"));
 // call_mcp_tool is the one call whose rawInput names a server and tool; in every other call
 // rawInput is the tool's own arguments.
@@ -201,8 +201,8 @@ static PROXIED_MCP_TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^MCP Tool ([A-Za-z0-9_]+)\??$").expect("valid regex"));
 
 /// `isAntigravityT3McpTool`.
-fn is_t3_tool(tool: &str, arguments: Option<&serde_json::Map<String, Value>>) -> bool {
-    if is_t3_mcp_tool(tool) || tool == TOOL_SEARCH {
+fn is_tern_tool(tool: &str, arguments: Option<&serde_json::Map<String, Value>>) -> bool {
+    if is_tern_mcp_tool(tool) || tool == TOOL_SEARCH {
         return true;
     }
     if tool != TOOL_CALL {
@@ -212,11 +212,11 @@ fn is_t3_tool(tool: &str, arguments: Option<&serde_json::Map<String, Value>>) ->
         .and_then(|arguments| arguments.get("name"))
         .and_then(Value::as_str)
         .map_or("", js_trim);
-    !target.is_empty() && target != TOOL_CALL && target != TOOL_SEARCH && is_t3_mcp_tool(target)
+    !target.is_empty() && target != TOOL_CALL && target != TOOL_SEARCH && is_tern_mcp_tool(target)
 }
 
 /// The tool of tern's own MCP server a permission request names by its server, and its arguments.
-fn t3_mcp_call(request: &Value) -> Option<(String, Option<&Value>)> {
+fn tern_mcp_call(request: &Value) -> Option<(String, Option<&Value>)> {
     let tool_call = &request["toolCall"];
     let title = tool_call["title"].as_str().map_or("", js_trim);
     let raw_input = unknown_record(tool_call.get("rawInput"));
@@ -230,20 +230,20 @@ fn t3_mcp_call(request: &Value) -> Option<(String, Option<&Value>)> {
     if field("CommandLine").is_some_and(Value::is_string) {
         return None;
     }
-    T3_MCP_TITLE
+    TERN_MCP_TITLE
         .captures(title)
         .map(|captures| (captures[1].to_owned(), tool_call.get("rawInput")))
 }
 
-/// `isAntigravityT3McpRequest`: a permission request for one of T3's own MCP tools, named by its
+/// `isAntigravityT3McpRequest`: a permission request for one of tern's own MCP tools, named by its
 /// server.
-fn is_t3_mcp_request(request: &Value) -> bool {
-    t3_mcp_call(request).is_some_and(|(tool, input)| is_t3_tool(&tool, unknown_record(input)))
+fn is_tern_mcp_request(request: &Value) -> bool {
+    tern_mcp_call(request).is_some_and(|(tool, input)| is_tern_tool(&tool, unknown_record(input)))
 }
 
 /// The tool of tern's own server an approval is for, as `tern.<tool>`.
 pub fn antigravity_own_approval_tool(request: &Value) -> Option<String> {
-    let (tool, input) = t3_mcp_call(request)?;
+    let (tool, input) = tern_mcp_call(request)?;
     own_approval_tool(SERVER, &tool, input)
 }
 
@@ -261,9 +261,9 @@ pub fn antigravity_permission_disposition(
         .approval_policy
         .as_ref()
         .is_none_or(|approval| approval == "never");
-    // T3 authorizes its own MCP server, so Auto and Auto-accept edits run it unasked, as Claude
+    // tern authorizes its own MCP server, so Auto and Auto-accept edits run it unasked, as Claude
     // does.
-    if matches!(mode, "auto" | "auto-accept-edits") && never_asks && is_t3_mcp_request(request) {
+    if matches!(mode, "auto" | "auto-accept-edits") && never_asks && is_tern_mcp_request(request) {
         return AcpPermissionDisposition::Allow;
     }
     // agy's Auto has already reviewed what it sends; the user decides unless the sandbox forbids

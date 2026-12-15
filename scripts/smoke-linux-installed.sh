@@ -47,7 +47,7 @@ done
 
 export HOME="${2:-$scratch/home}" XDG_CONFIG_HOME="$scratch/config" XDG_DATA_HOME="$scratch/data"
 export XDG_STATE_HOME="$scratch/state" XDG_CACHE_HOME="$scratch/cache"
-export XDG_RUNTIME_DIR="$scratch/runtime" T3CODE_HOME="$scratch/t3" TERN_KEYCHAIN=off
+export XDG_RUNTIME_DIR="$scratch/runtime" TERN_KEYCHAIN=off
 export PATH="$scratch/bin:/usr/bin:/bin"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 profile="$HOME/Library/Application Support/tern"

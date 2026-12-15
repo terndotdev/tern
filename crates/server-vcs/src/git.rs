@@ -314,6 +314,22 @@ pub fn config_value(cwd: &str, key: &str) -> Result<Option<String>> {
     Ok((!value.is_empty()).then(|| value.to_owned()))
 }
 
+/// `branch.<branch>.<name>` as tern writes it, and then as it did before #910, for `name` such as
+/// `merge-base`.
+pub fn branch_keys(branch: &str, name: &str) -> [String; 2] {
+    ["tern", "t3"].map(|app| format!("branch.{branch}.{app}-{name}"))
+}
+
+/// What tern recorded for a branch, under today's key or the former one.
+pub fn branch_value(cwd: &str, branch: &str, name: &str) -> Result<Option<String>> {
+    for key in branch_keys(branch, name) {
+        if let Some(value) = config_value(cwd, &key)? {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
+}
+
 /// `branchExists`.
 pub fn branch_exists(cwd: &str, name: &str) -> Result<bool> {
     let reference = format!("refs/heads/{name}");

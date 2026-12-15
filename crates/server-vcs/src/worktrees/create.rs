@@ -31,7 +31,7 @@ pub(super) struct Start {
 /// (`branchNamingMode`, `branchNamePrefix`), the same token under their prefix.
 pub(super) fn temporary_branch(settings: &Value, project_id: &str) -> String {
     let token: String = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
-    let branch = format!("t3/{token}");
+    let branch = format!("tern/{token}");
     if project_setting(settings, project_id, "branchNamingMode") != "static" {
         return branch;
     }
@@ -40,12 +40,13 @@ pub(super) fn temporary_branch(settings: &Value, project_id: &str) -> String {
     tern_server_text_generation::generated_branch_name(&token, &naming)
 }
 
-/// `flattenTemporaryWorktreeBranchName`: `t3-<token>`, since a `t3` branch blocks `t3/...`.
+/// `flattenTemporaryWorktreeBranchName`: `tern-<token>`, since a `tern` branch blocks
+/// `tern/...`.
 pub(super) fn flatten_temporary(branch: &str) -> String {
     let normalized = crate::git::trim(branch).to_lowercase();
     let start = normalized.find(['-', '/']).map_or(0, |index| index + 1);
     let token: String = normalized[start..].chars().take(8).collect();
-    format!("t3-{token}")
+    format!("tern-{token}")
 }
 
 impl Worktrees {
@@ -198,7 +199,7 @@ mod tests {
         assert!(is_temporary_branch(&dynamic), "{dynamic}");
         let settings = json!({
             "branchNamingMode": "static",
-            "branchNamePrefix": "t3",
+            "branchNamePrefix": "tern",
             "projectSettingsOverrides": { "p": { "branchNamePrefix": "me/x y" } },
         });
         let plain = temporary_branch(&settings, "other");
@@ -208,11 +209,11 @@ mod tests {
     }
 
     #[test]
-    fn a_temporary_branch_flattens_to_a_sibling_of_t3() {
-        assert_eq!(flatten_temporary("t3/0A1B2C3D"), "t3-0a1b2c3d");
+    fn a_temporary_branch_flattens_to_a_sibling() {
+        assert_eq!(flatten_temporary("tern/0A1B2C3D"), "tern-0a1b2c3d");
         assert_eq!(
             flatten_temporary("t3code/0a1b2c3d-0000-4000-8000-000000000000"),
-            "t3-0a1b2c3d"
+            "tern-0a1b2c3d"
         );
     }
 }

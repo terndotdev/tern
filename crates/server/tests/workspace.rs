@@ -386,7 +386,7 @@ async fn worktree_launches() {
     assert_eq!(run_status(&db, "t-wt"), "completed");
     let (branch, worktree) = workspace_of(&db, "t-wt");
     let (branch, worktree) = (branch.unwrap(), PathBuf::from(worktree.unwrap()));
-    assert!(branch.starts_with("t3/"), "{branch}");
+    assert!(branch.starts_with("tern/"), "{branch}");
     assert_eq!(
         std::fs::read_to_string(worktree.join("setup.txt")).unwrap(),
         "prepared"
@@ -684,7 +684,7 @@ async fn tracked_folder_launch_and_settlement() {
     set_setup_script(&db, "printf ready > setup-resource");
     let mut socket = open(&address).await;
     let method = "orchestration.launchThread";
-    let config = project.join("t3.json");
+    let config = project.join("tern.json");
     std::fs::write(
         &config,
         r#"{"worktreeLayout":{"create":"touch unexpected"}}"#,
@@ -781,11 +781,11 @@ async fn tracked_folder_launch_and_settlement() {
     // Checkout of the second repository fails after the first was made. The thread never
     // binds to the failed attempt, and the earlier successful thread stays intact.
     std::fs::write(
-        excluded.join("t3.json"),
+        excluded.join("tern.json"),
         r#"{"worktreeSparsePatternsPath":"missing-patterns"}"#,
     )
     .unwrap();
-    common::git(&excluded, &["add", "t3.json"]);
+    common::git(&excluded, &["add", "tern.json"]);
     common::git(&excluded, &["commit", "-qm", "Missing patterns"]);
     let fails = launch(
         "c-tracked-fails",

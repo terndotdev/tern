@@ -23,4 +23,4 @@ pub use shell::{
 };
 pub use signal::{escalate_kill, signal_process};
 
-pub const AGENT_THREAD_ENV: &str = "T3CODE_THREAD_ID";
+pub const AGENT_THREAD_ENV: &str = "TERN_THREAD_ID";

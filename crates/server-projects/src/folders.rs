@@ -1,6 +1,6 @@
 //! The folders a project works in besides its own, as upstream finds them on
 //! disk: the repositories inside the project folder and the folders its
-//! `.code-workspace` file lists, less those its `t3.json` leaves out.
+//! `.code-workspace` file lists, less those its `tern.json` leaves out.
 //!
 //! Ported from `workspace/WorkspaceFolders.ts` (`discoverFolders`,
 //! `mergeProjectFolders`, `sameProjectFolders`, `parseGitmodulesPaths`) and
@@ -21,7 +21,6 @@ pub const TRACKED_FOLDERS_MAX: usize = 128;
 /// What `ProjectTrackedFolder.name` allows, in UTF-16 code units.
 const FOLDER_NAME_MAX: usize = 128;
 const CODE_WORKSPACE_EXTENSION: &str = ".code-workspace";
-const T3_PROJECT_FILE_NAME: &str = "t3.json";
 
 /// One entry of a project's `trackedFolders`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -296,12 +295,12 @@ fn relative(from: &Path, to: &Path) -> String {
     parts.join("/")
 }
 
-/// The paths `t3.json` names in `ignoreRepositories`.
+/// The paths `tern.json` names in `ignoreRepositories`.
 ///
 /// Upstream honors the list only when the whole file passes its schema;
 /// this reads the list whatever the other fields hold.
 fn ignored_repositories(root: &Path) -> Vec<PathBuf> {
-    let Ok(text) = std::fs::read_to_string(root.join(T3_PROJECT_FILE_NAME)) else {
+    let Some(text) = tern_server_files::project_file::read(root) else {
         return Vec::new();
     };
     let Some(Value::Object(file)) = tern_server_files::json::parse_lenient(&text) else {
@@ -318,7 +317,7 @@ fn ignored_repositories(root: &Path) -> Vec<PathBuf> {
 }
 
 /// `discoverFolders`: the repositories inside a project folder, read from
-/// disk, less those its `t3.json` leaves out. A folder outside the project is
+/// disk, less those its `tern.json` leaves out. A folder outside the project is
 /// never found this way.
 pub fn discover(workspace_root: &str) -> Vec<Folder> {
     let root = resolve(&expand_home(workspace_root.trim(), &home()));

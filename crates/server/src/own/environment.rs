@@ -22,7 +22,7 @@ pub struct Environment {
     pub id: String,
     pub label: String,
     machine: Option<&'static str>,
-    /// `t3_session_<port>_<hash>`, which own mode names but never sets.
+    /// `tern_session_<port>_<hash>`, which own mode names but never sets.
     cookie_name: String,
 }
 
@@ -60,11 +60,11 @@ fn run(command: &str, args: &[&str]) -> Option<String> {
     (output.status.success() && !text.is_empty()).then_some(text)
 }
 
-/// `resolveServerEnvironmentLabel`: `T3CODE_ENVIRONMENT_LABEL`, else the Mac's name, else the
+/// `resolveServerEnvironmentLabel`: `TERN_ENVIRONMENT_LABEL`, else the Mac's name, else the
 /// host name, else the folder it started in.
 fn label(cwd: &Path) -> String {
     let normalized = |text: String| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
-    std::env::var("T3CODE_ENVIRONMENT_LABEL")
+    std::env::var("TERN_ENVIRONMENT_LABEL")
         .ok()
         .and_then(normalized)
         .or_else(|| {
@@ -123,7 +123,7 @@ fn machine() -> Option<&'static str> {
 /// `resolveSessionCookieName` for a loopback server in web mode.
 fn cookie_name(port: u16, state_dir: &Path) -> String {
     let hash = crate::auth::encoding::sha256_hex(state_dir.to_string_lossy().as_bytes());
-    format!("t3_session_{port}_{}", &hash[..12])
+    format!("tern_session_{port}_{}", &hash[..12])
 }
 
 impl Environment {

@@ -12,7 +12,7 @@ use std::time::Duration;
 use base64::Engine;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tern_server_acp::antigravity::antigravity_serves_t3_code;
+use tern_server_acp::antigravity::antigravity_serves_tern;
 use tern_server_acp::antigravity::support::OPEN_MODEL_ACCESS_RELEASE;
 use tokio::io::AsyncReadExt;
 
@@ -193,7 +193,7 @@ pub(crate) fn runtime_incompatibility(
     let release = OPEN_MODEL_ACCESS_RELEASE
         .map(|part| part.to_string())
         .join(".");
-    match antigravity_serves_t3_code(version) {
+    match antigravity_serves_tern(version) {
         Some(true) => None,
         Some(false) => Some(format!(
             "Antigravity {version} only serves allowlisted editors, not tern. {action} to {release} or newer, then retry."

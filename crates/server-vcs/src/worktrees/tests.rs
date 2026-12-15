@@ -89,9 +89,9 @@ async fn a_launch_is_refused_before_it_writes_anything() {
     );
     // A temporary name never conflicts, and a ref known by its short name resolves.
     git(Path::new(&root), &["tag", "v1"]);
-    git(Path::new(&root), &["branch", "t3"]);
+    git(Path::new(&root), &["branch", "tern"]);
     for ok in [
-        base("main", Some("t3/0a1b2c3d"), false),
+        base("main", Some("tern/0a1b2c3d"), false),
         base("main", None, false),
         base("v1", None, false),
     ] {
@@ -113,8 +113,7 @@ async fn a_temporary_branch_gets_a_worktree_that_records_its_base() {
     let scratch = tempfile::tempdir().unwrap();
     let root = repository(scratch.path(), "main");
     let worktrees = worktrees(scratch.path());
-    let settings =
-        json!({ "branchNamingMode": "static", "branchNamePrefix": "t3", "worktreesDirectory": "" });
+    let settings = json!({ "branchNamingMode": "static", "branchNamePrefix": "tern", "worktreesDirectory": "" });
 
     let created = worktrees
         .create(&project(&root), &base("main", None, false), &settings)
@@ -129,7 +128,7 @@ async fn a_temporary_branch_gets_a_worktree_that_records_its_base() {
         git(Path::new(&created.path), &["branch", "--show-current"]),
         created.branch
     );
-    let key = format!("branch.{}.t3-merge-base", created.branch);
+    let key = format!("branch.{}.tern-merge-base", created.branch);
     assert_eq!(git(Path::new(&root), &["config", "--get", &key]), "main");
 
     worktrees
@@ -139,13 +138,13 @@ async fn a_temporary_branch_gets_a_worktree_that_records_its_base() {
     assert!(!Path::new(&created.path).exists());
     assert!(git(Path::new(&root), &["branch", "--list", &created.branch]).is_empty());
 
-    // A `t3` branch blocks `t3/...`, so the next temporary name is its sibling.
-    git(Path::new(&root), &["branch", "t3"]);
+    // A `tern` branch blocks `tern/...`, so the next temporary name is its sibling.
+    git(Path::new(&root), &["branch", "tern"]);
     let flat = worktrees
         .create(&project(&root), &base("main", None, false), &settings)
         .await
         .unwrap();
-    assert!(flat.branch.starts_with("t3-"), "{}", flat.branch);
+    assert!(flat.branch.starts_with("tern-"), "{}", flat.branch);
 
     // A worktree already gone is pruned, not refused.
     std::fs::remove_dir_all(&flat.path).unwrap();
@@ -179,7 +178,7 @@ async fn a_base_from_origin_is_fetched_and_a_gone_one_falls_back() {
         .await
         .unwrap();
     assert_eq!(git(Path::new(&fetched.path), &["rev-parse", "HEAD"]), head);
-    let key = "branch.feature.t3-merge-base-ref";
+    let key = "branch.feature.tern-merge-base-ref";
     assert_eq!(
         git(Path::new(&root), &["config", "--get", key]),
         "refs/remotes/origin/main"
@@ -337,11 +336,11 @@ async fn a_failed_task_checkout_rolls_back_the_project_and_earlier_repositories(
     let failing_repo = repository(scratch.path(), "project/z");
     let repo = Path::new(&failing_repo);
     std::fs::write(
-        repo.join("t3.json"),
+        repo.join("tern.json"),
         r#"{"worktreeSparsePatternsPath":"missing-patterns"}"#,
     )
     .unwrap();
-    git(repo, &["add", "t3.json"]);
+    git(repo, &["add", "tern.json"]);
     git(repo, &["commit", "-qm", "Missing patterns"]);
     let manager = worktrees(scratch.path());
     let project = project(&project_root);

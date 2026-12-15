@@ -516,7 +516,7 @@ fn spawn_command(
     if managed {
         for key in [
             "ACCESS_TOKEN",
-            "T3CODE_CODEX_LAUNCH_ARGS",
+            "TERN_CODEX_LAUNCH_ARGS",
             "OPENAI_API_KEY",
             "OPENAI_BASE_URL",
         ] {
@@ -635,7 +635,7 @@ mod tests {
             ("OPENAI_API_KEY".into(), "fixture-key".into()),
             ("OPENAI_BASE_URL".into(), "https://example.test".into()),
             ("ACCESS_TOKEN".into(), "fixture-token".into()),
-            ("T3CODE_CODEX_LAUNCH_ARGS".into(), "fixture-args".into()),
+            ("TERN_CODEX_LAUNCH_ARGS".into(), "fixture-args".into()),
         ]
         .into();
         let cmd = spawn_command(
@@ -659,7 +659,7 @@ mod tests {
             "OPENAI_API_KEY",
             "OPENAI_BASE_URL",
             "ACCESS_TOKEN",
-            "T3CODE_CODEX_LAUNCH_ARGS",
+            "TERN_CODEX_LAUNCH_ARGS",
         ] {
             assert!(
                 !cmd.get_envs()

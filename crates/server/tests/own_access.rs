@@ -58,7 +58,7 @@ async fn pair(port: u16, code: &str) -> (u16, Value) {
         .append_pair("subject_token", code)
         .append_pair(
             "subject_token_type",
-            "urn:t3:params:oauth:token-type:environment-bootstrap",
+            "urn:tern:params:oauth:token-type:environment-bootstrap",
         )
         .append_pair(
             "requested_token_type",

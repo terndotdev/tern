@@ -1,8 +1,8 @@
 //! `GitVcsDriverCore.createWorktree` as `GitManager.createWorktree` calls it for a launch: the
 //! project folder must be the repository or a tracked folder in it, the worktree goes to a
 //! stable folder per branch under the worktrees folder, its branch is created from the start
-//! ref, the checkout honors `t3.json`'s sparse patterns, submodules are initialized as the
-//! settings or `t3.json` say, the index is refreshed, and the branch records its base.
+//! ref, the checkout honors `tern.json`'s sparse patterns, submodules are initialized as the
+//! settings or `tern.json` say, the index is refreshed, and the branch records its base.
 
 use std::path::Path;
 use std::time::Duration;
@@ -16,6 +16,7 @@ use super::remote::split_remote_ref;
 use super::run::{Call, Error, NO_TIMEOUT, Result};
 use crate::git::trim;
 use tern_server_files::node;
+use tern_server_files::project_file::NAMES;
 
 /// What a branch's base is recorded as: the ref and the branch it names.
 struct BranchBase {
@@ -277,11 +278,11 @@ impl Worktrees {
         Ok(node::resolve(&[cwd, &path]).unwrap_or(path))
     }
 
-    /// `readWorktreeSparsePatterns`: the pattern file `t3.json` names on the start ref, or `None`
+    /// `readWorktreeSparsePatterns`: the pattern file `tern.json` names on the start ref, or `None`
     /// for a full checkout. A named file that is missing fails the worktree.
     async fn sparse_patterns(&self, cwd: &str, start_ref: &str) -> Result<Option<String>> {
         let revision = super::check::revision(start_ref);
-        let Some(file) = self.project_file(cwd, revision).await? else {
+        let Some((name, file)) = self.project_file(cwd, revision).await? else {
             return Ok(None);
         };
         let Some(named) = file.sparse_patterns_path else {
@@ -312,42 +313,47 @@ impl Worktrees {
                 "git worktree add",
                 cwd,
                 &format!(
-                    "t3.json names the sparse-checkout pattern file \"{named}\", which is not a file in {start_ref}."
+                    "{name} names the sparse-checkout pattern file \"{named}\", which is not a file in {start_ref}."
                 ),
                 &[],
             )),
         }
     }
 
-    /// `t3.json` as it is on `revision`, or `None` when it is missing or invalid.
+    /// `tern.json` as it is on `revision` with the name it goes by there, today's or the former
+    /// `t3.json`, or `None` when it is missing or invalid.
     pub(super) async fn project_file(
         &self,
         cwd: &str,
         revision: &str,
-    ) -> Result<Option<ProjectFile>> {
-        let object = format!("{revision}:{}", project_file::NAME);
-        let out = self
-            .git(
-                Call::new(
-                    "GitVcsDriver.createWorktree.readProjectFile",
-                    cwd,
-                    &["show", &object],
+    ) -> Result<Option<(&'static str, ProjectFile)>> {
+        for name in NAMES {
+            let object = format!("{revision}:{name}");
+            let out = self
+                .git(
+                    Call::new(
+                        "GitVcsDriver.createWorktree.readProjectFile",
+                        cwd,
+                        &["show", &object],
+                    )
+                    .lenient(),
                 )
-                .lenient(),
-            )
-            .await?;
-        if out.exit_code != 0 {
-            return Ok(None);
+                .await?;
+            if out.exit_code != 0 {
+                continue;
+            }
+            let file = project_file::parse(&out.stdout);
+            if file.is_none() {
+                tracing::warn!(
+                    cwd,
+                    revision,
+                    name,
+                    "the project file is invalid; checking out the full worktree"
+                );
+            }
+            return Ok(file.map(|file| (name, file)));
         }
-        let file = project_file::parse(&out.stdout);
-        if file.is_none() {
-            tracing::warn!(
-                cwd,
-                revision,
-                "t3.json is invalid; checking out the full worktree"
-            );
-        }
-        Ok(file)
+        Ok(None)
     }
 
     /// `createBranchAt`: the branch without tracking, then tracking recorded by a write that
@@ -511,10 +517,10 @@ impl Worktrees {
 
     /// The branch records its base for the Git actions, and the remote ref it came from.
     async fn record_base(&self, cwd: &str, branch: &str, base: &BranchBase) -> Result<()> {
-        let key = format!("branch.{branch}.t3-merge-base");
+        let key = format!("branch.{branch}.tern-merge-base");
         self.write_config(cwd, &key, &base.branch_name).await?;
         if base.base_ref.starts_with("refs/remotes/") {
-            let key = format!("branch.{branch}.t3-merge-base-ref");
+            let key = format!("branch.{branch}.tern-merge-base-ref");
             self.write_config(cwd, &key, &base.base_ref).await?;
         }
         Ok(())

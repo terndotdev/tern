@@ -29,7 +29,7 @@ use self::watch::{wait_for_completion, wait_for_shell_readiness};
 const SETTLE_WAIT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const PROMPT_RETURN_TIMEOUT: Duration = Duration::from_secs(1);
 const SHELL_QUIET_FALLBACK: Duration = Duration::from_secs(3);
-const COMPLETION_SENTINEL_PREFIX: &str = "__T3_SETUP_DONE__";
+const COMPLETION_SENTINEL_PREFIX: &str = "__TERN_SETUP_DONE__";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScriptTrigger {
@@ -149,6 +149,9 @@ pub async fn run_script(
 
     let is_async = script.r#async != Some(false);
     let mut env = BTreeMap::from([
+        ("TERN_PROJECT_ROOT".to_owned(), input.workspace_root.clone()),
+        ("TERN_WORKTREE_PATH".to_owned(), input.worktree_path.clone()),
+        // The names setup scripts from before #910 read.
         (
             "T3CODE_PROJECT_ROOT".to_owned(),
             input.workspace_root.clone(),
@@ -158,7 +161,7 @@ pub async fn run_script(
             input.worktree_path.clone(),
         ),
         ("COLORTERM".to_owned(), String::new()),
-        ("T3CODE_TERMINAL_SHELL".to_owned(), String::new()),
+        ("TERN_TERMINAL_SHELL".to_owned(), String::new()),
         ("NO_COLOR".to_owned(), "1".to_owned()),
         ("FORCE_COLOR".to_owned(), "0".to_owned()),
     ]);

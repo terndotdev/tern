@@ -405,6 +405,16 @@ impl GitActions {
         self.read(cwd, &["config", "--get", key]).await
     }
 
+    /// What tern recorded for a branch, under today's key or the former one.
+    async fn branch_config(&self, cwd: &str, branch: &str, name: &str) -> Option<String> {
+        for key in crate::git::branch_keys(branch, name) {
+            if let Some(value) = self.config(cwd, &key).await {
+                return Some(value);
+            }
+        }
+        None
+    }
+
     async fn checkout(&self, top: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut checkouts = self.checkouts.lock().expect("Git action lock table");

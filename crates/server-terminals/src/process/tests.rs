@@ -38,10 +38,12 @@ fn resolves_exec_replaced_root_as_active_command() {
 }
 
 #[test]
-fn builds_spawn_env_stripping_t3code_and_preserving_explicit_colorterm() {
+fn builds_spawn_env_stripping_the_servers_own_and_preserving_explicit_colorterm() {
     let base = BTreeMap::from([
         ("PATH".to_owned(), "/usr/bin".to_owned()),
         ("T3CODE_SECRET".to_owned(), "hidden".to_owned()),
+        ("TERN_TOKEN".to_owned(), "hidden".to_owned()),
+        ("TERN_KEYCHAIN".to_owned(), "off".to_owned()),
         ("TMUX".to_owned(), "/tmp/tmux".to_owned()),
     ]);
     let runtime = BTreeMap::from([
@@ -64,9 +66,11 @@ fn builds_spawn_env_stripping_t3code_and_preserving_explicit_colorterm() {
     })
     .collect();
     assert!(!env.contains_key("T3CODE_SECRET"));
+    assert!(!env.contains_key("TERN_TOKEN"));
+    assert_eq!(env.get("TERN_KEYCHAIN").map(String::as_str), Some("off"));
     assert!(!env.contains_key("TMUX"));
-    assert_eq!(env.get("T3CODE_THREAD_ID").map(String::as_str), Some("t-1"));
-    assert_eq!(env.get("TERM_PROGRAM").map(String::as_str), Some("t3code"));
+    assert_eq!(env.get("TERN_THREAD_ID").map(String::as_str), Some("t-1"));
+    assert_eq!(env.get("TERM_PROGRAM").map(String::as_str), Some("tern"));
     assert_eq!(env.get("COLORTERM").map(String::as_str), Some(""));
     assert_eq!(
         env.get("CODEX_HOME").map(String::as_str),

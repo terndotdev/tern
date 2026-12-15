@@ -190,7 +190,7 @@ impl SimlockHost {
             return Err(self.failure("The Simlock lease limit is reached. Close a lease first."));
         }
 
-        let session = format!("t3-{}", opaque_id().map_err(|_| error())?);
+        let session = format!("tern-{}", opaque_id().map_err(|_| error())?);
         let endpoint = self.endpoint().await?;
         std::fs::create_dir_all(&self.lease_dir).map_err(|_| error())?;
         let dir = tempfile::Builder::new()

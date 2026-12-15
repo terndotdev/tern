@@ -1,4 +1,4 @@
-//! agy's `toolSummary` on T3 MCP calls.
+//! agy's `toolSummary` on tern MCP calls.
 
 use serde_json::{Value, json};
 
@@ -80,11 +80,11 @@ fn normalized_raw_input(update: Value, normalize_first: bool) -> Value {
 }
 
 #[test]
-fn drops_agys_tool_summary_from_t3_mcp_call_arguments_only() {
-    let t3_call = normalized_raw_input(
+fn drops_agys_tool_summary_from_tern_mcp_call_arguments_only() {
+    let tern_call = normalized_raw_input(
         json!({
             "sessionUpdate": "tool_call",
-            "toolCallId": "call_t3_send",
+            "toolCallId": "call_tern_send",
             "title": "Run mcp_tern_send_to_user",
             "kind": "other",
             "status": "in_progress",
@@ -92,12 +92,12 @@ fn drops_agys_tool_summary_from_t3_mcp_call_arguments_only() {
         }),
         true,
     );
-    assert_eq!(t3_call, json!({ "message": "Hello" }));
+    assert_eq!(tern_call, json!({ "message": "Hello" }));
 
     let proxied = normalized_raw_input(
         json!({
             "sessionUpdate": "tool_call",
-            "toolCallId": "call_t3_proxy_send",
+            "toolCallId": "call_tern_proxy_send",
             "title": "Run mcp_tern_tool_call",
             "kind": "other",
             "status": "in_progress",
@@ -117,7 +117,7 @@ fn drops_agys_tool_summary_from_t3_mcp_call_arguments_only() {
     let call_mcp_proxied = normalized_raw_input(
         json!({
             "sessionUpdate": "tool_call",
-            "toolCallId": "call_t3_call_mcp_proxy_send",
+            "toolCallId": "call_tern_call_mcp_proxy_send",
             "title": "MCP Tool tool_call",
             "kind": "execute",
             "status": "in_progress",
@@ -142,7 +142,7 @@ fn drops_agys_tool_summary_from_t3_mcp_call_arguments_only() {
         })
     );
 
-    // Upstream's test leaves this one unnormalized; a titled non-T3 call keeps its summary either
+    // Upstream's test leaves this one unnormalized; a titled non-tern call keeps its summary either
     // way.
     for normalize_first in [false, true] {
         let foreign = normalized_raw_input(

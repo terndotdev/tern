@@ -125,7 +125,9 @@ impl Upgrade {
         let session_cookie = cookie.is_some_and(|cookie| {
             cookie.split(';').any(|pair| {
                 let name = js_trim(pair.split('=').next().unwrap_or_default());
-                name.starts_with("t3_session") || name.starts_with("t3_dev_session_")
+                ["tern_session", "t3_session", "t3_dev_session_"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
             })
         });
         Self {

@@ -35,7 +35,7 @@ pub type StopSessions = BoxFuture<'static, Result<(), SetupError>>;
 /// Who keeps the credentials, and which ones: instances with the same binding share a sign-in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
-    /// `provider` (the provider's own files) or `t3` (tern's secret store).
+    /// `provider` (the provider's own files) or `tern` (its secret store).
     pub owner: String,
     pub key: String,
 }

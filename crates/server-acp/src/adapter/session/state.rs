@@ -233,11 +233,11 @@ impl ActiveTurn {
     }
 }
 
-/// `T3AcpInstructionState`, owned.
+/// `TernAcpInstructionState`, owned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InstructionState {
     pub interaction_mode: String,
-    pub has_t3_mcp: bool,
+    pub has_tern_mcp: bool,
     pub has_device_tools: bool,
     pub tool_exposure: Option<McpToolExposure>,
 }

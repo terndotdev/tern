@@ -20,7 +20,7 @@ use crate::rpc::AcpError;
 
 /// The subcommand of tern-server that stands in for a browser.
 pub const BROWSER_HELPER_SUBCOMMAND: &str = "antigravity-browser-helper";
-const BROWSER_PREFLIGHT_URL: &str = "https://example.invalid/t3-antigravity-browser-preflight";
+const BROWSER_PREFLIGHT_URL: &str = "https://example.invalid/tern-antigravity-browser-preflight";
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(30);
 const PREFLIGHT_OUTPUT_LIMIT: usize = 4_096;
 

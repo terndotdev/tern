@@ -630,7 +630,7 @@ impl Flavor for Antigravity {
         true
     }
 
-    /// agy freezes its tools per turn, so optional T3 tools run through `tool_call`.
+    /// agy freezes its tools per turn, so optional tern tools run through `tool_call`.
     fn defer_mcp_tools(&self) -> Option<McpToolExposure> {
         Some(McpToolExposure::DeferredProxy)
     }

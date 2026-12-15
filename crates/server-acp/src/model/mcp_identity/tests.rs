@@ -83,7 +83,7 @@ fn recovers_antigravity_call_mcp_tool_calls() {
 }
 
 #[test]
-fn recovers_t3_identity_from_fallback_commands() {
+fn recovers_tern_identity_from_fallback_commands() {
     let exec = tool_call(json!({
         "sessionUpdate": "tool_call", "toolCallId": "exec-1", "kind": "execute", "title": "Ran command", "status": "in_progress",
     }));
@@ -120,7 +120,7 @@ fn recovers_t3_identity_from_fallback_commands() {
 }
 
 #[test]
-fn recovers_t3_identity_across_titleless_updates() {
+fn recovers_tern_identity_across_titleless_updates() {
     let created = tool_call(json!({
         "sessionUpdate": "tool_call", "toolCallId": "chatcmpl-1", "kind": "other",
         "title": "tern_orchestrator_capabilities", "status": "pending", "locations": [], "rawInput": {},
@@ -138,7 +138,7 @@ fn recovers_t3_identity_across_titleless_updates() {
 }
 
 #[test]
-fn recovers_t3_identity_across_the_registry_agents_naming_conventions() {
+fn recovers_tern_identity_across_the_registry_agents_naming_conventions() {
     for title in [
         "tern___delegate_task",
         "tern-delegate_task",
@@ -179,7 +179,7 @@ fn recovers_t3_identity_across_the_registry_agents_naming_conventions() {
 }
 
 #[test]
-fn unwraps_t3_tool_call_proxy_invocations() {
+fn unwraps_tern_tool_call_proxy_invocations() {
     let html_args = json!({ "title": "Chart", "html": "<p>hi</p>", "height": 320 });
     let mut proxied = titled("Run mcp_tern_tool_call");
     proxied["rawInput"] = json!({ "name": "html_render", "arguments": html_args });
@@ -203,14 +203,14 @@ fn unwraps_t3_tool_call_proxy_invocations() {
         )
     );
 
-    // A bare non-T3 `tool_call` title must not be misclassified as a T3 proxy call.
+    // A bare non-tern `tool_call` title must not be misclassified as a tern proxy call.
     let mut bare = titled("tool_call");
     bare["rawInput"] = json!({ "name": "html_render", "arguments": html_args });
     assert_eq!(identity(bare), None);
 }
 
 #[test]
-fn recovers_t3_identity_from_hermes_and_kiro_names() {
+fn recovers_tern_identity_from_hermes_and_kiro_names() {
     let mut hermes = titled("mcp__editor_tern_f6129534__html_render");
     hermes["rawInput"] = json!({ "title": "Chart" });
     assert_eq!(identity(hermes), named("tern", "html_render"));
@@ -231,7 +231,7 @@ fn recovers_t3_identity_from_hermes_and_kiro_names() {
 }
 
 #[test]
-fn recovers_t3_identity_from_omp_device_writes_but_not_doc_reads() {
+fn recovers_tern_identity_from_omp_device_writes_but_not_doc_reads() {
     let args = json!({ "html": "<svg/>", "title": "Static SVG" });
     let created = tool_call(json!({
         "sessionUpdate": "tool_call", "toolCallId": "toolu_1", "title": "Rendering static SVG", "kind": "execute",
@@ -300,7 +300,7 @@ fn reads_provider_metadata() {
             "{tool}"
         );
     }
-    // The asserted server wins over a misleading T3 title.
+    // The asserted server wins over a misleading tern title.
     assert_eq!(
         identity(json!({
             "sessionUpdate": "tool_call", "toolCallId": "foreign-1", "kind": "other", "title": "tern_delegate_task",

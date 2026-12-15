@@ -1,4 +1,4 @@
-//! The options an ACP agent offers for its session, as T3's provider option descriptors, ported
+//! The options an ACP agent offers for its session, as tern's provider option descriptors, ported
 //! from `packages/provider-acp/src/server/sessionConfig.ts`.
 //!
 //! Config options arrive as the agent sent them (`SessionConfigOption` in effect-acp's compat
@@ -14,7 +14,7 @@ use tern_server_wire::schema::{js_trim, utf16_len};
 /// The id of the descriptor made from the agent's session modes.
 pub const ACP_SESSION_MODE_OPTION_ID: &str = "_tern/session-mode";
 
-/// Encodes a valid empty ACP choice as a non-empty T3 id; map it back before applying it.
+/// Encodes a valid empty ACP choice as a non-empty tern id; map it back before applying it.
 pub const ACP_EMPTY_OPTION_VALUE: &str = "_tern/empty";
 
 /// Today's form of an option id or value, which a selection saved before tern named them has as
@@ -221,7 +221,7 @@ pub fn acp_provider_option_descriptors(
 
     for option in config_options.unwrap_or_default() {
         let category = str_field(option, "category");
-        // Model and collaboration_mode choices use T3's model and interaction controls.
+        // Model and collaboration_mode choices use tern's model and interaction controls.
         if matches!(category, Some("model" | "collaboration_mode")) {
             continue;
         }

@@ -57,8 +57,8 @@ pub trait Handler: Send + Sync + 'static {
 /// A request id as upstream keys its tables by it (`acpRequestIdentity`).
 pub fn request_identity(id: &Id) -> String {
     match id {
-        Id::Number(number) => format!("$t3:jsonrpc:number:{number}"),
-        Id::String(text) => format!("$t3:jsonrpc:string:{text}"),
+        Id::Number(number) => format!("$tern:jsonrpc:number:{number}"),
+        Id::String(text) => format!("$tern:jsonrpc:string:{text}"),
     }
 }
 

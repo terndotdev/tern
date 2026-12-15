@@ -44,7 +44,7 @@ impl Fixture {
         let home = root.join("home");
         let state = root.join("server/userdata");
         let managed_profile = state.join("providers/antigravity").join(SAVED_PROFILE);
-        for name in ["bin", "config", "cache", "data", "runtime", "state", "t3"] {
+        for name in ["bin", "config", "cache", "data", "runtime", "state"] {
             fs::create_dir(root.join(name)).unwrap();
         }
         let agy = root.join("bin/agy");
@@ -104,7 +104,6 @@ impl Fixture {
             .env("XDG_DATA_HOME", self.root.join("data"))
             .env("XDG_STATE_HOME", self.root.join("state"))
             .env("XDG_RUNTIME_DIR", self.root.join("runtime"))
-            .env("T3CODE_HOME", self.root.join("t3"))
             .env("TMPDIR", &self.root)
             .env("TERN_KEYCHAIN", "off")
             .env("TERN_NODE", "/usr/bin/false")

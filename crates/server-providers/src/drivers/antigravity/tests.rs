@@ -81,7 +81,7 @@ for line in sys.stdin:
 "#;
 
 /// What tern-server's browser helper prints, which the profile's preflight checks.
-const FAKE_HELPER: &str = "#!/bin/sh\nprintf '__T3_ANTIGRAVITY_AUTH_URL__\"%s\"\\n' \"$1\" >&2\n";
+const FAKE_HELPER: &str = "#!/bin/sh\nprintf '__TERN_ANTIGRAVITY_AUTH_URL__\"%s\"\\n' \"$1\" >&2\n";
 
 fn write_executable(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

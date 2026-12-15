@@ -231,7 +231,7 @@ pub(crate) async fn release(http: &Http, endpoint: &Endpoint, claim: &Session) -
 
 pub(crate) fn session_key(claim: &Session) -> String {
     format!(
-        "t3-{}",
+        "tern-{}",
         stable_key(&json!([claim.thread_id, claim.host_id, claim.device_id]).to_string())
     )
 }

@@ -26,13 +26,40 @@ tern-server --listen 127.0.0.1:0 --own <dir> --exit-with-stdin --no-dev-session 
 - **Settings.** Settings, Local server, has the Node path only. The settings that paired with, started and fronted the server tern used to connect to are gone, and the keys they left in tern's `settings.json` are dropped when it is next written.
 - **The code.** `tern_connections::front` decides which server tern runs and runs the process, GPUI-free and tested; `tern_connections::local_server` names this Mac's entry and when to start the server again; `tern_connections::node` finds and checks Node. `tern_connections_view::front` gives each followed server's backend its route and restarts the server; `tern_connections_view::local` adds this Mac's entry. `tern_backend::Route` dials and moves the connection.
 
+## Former names
+
+What tern writes, sends and shows is named tern. Until #910 much of it kept the names of T3 Code, which tern is ported from, and a name that is stored or that an older client sends is still read:
+
+| Where | Today | Read too |
+| :-- | :-- | :-- |
+| MCP servers and tools in stored threads | `tern`, `tern-direct`, `tern_thread_read` | `t3-code`, `t3-code-direct`, `t3_thread_read` |
+| Links in messages | `tern-thread://`, `tern-context://` | `t3-thread://`, `t3-context://`, and `t3-citation://`, which tern never writes |
+| An MCP app in a tool's output | `ternMcpApp` | `t3McpApp` |
+| An ACP agent's saved options | `_tern/session-mode`, `_tern/empty` | `_t3/session-mode`, `_t3/empty` |
+| Checkpoints' Git refs | `refs/tern/orchestration-v2/checkpoints/` | `refs/t3/orchestration-v2/checkpoints/` |
+| When `HEAD` last moved, in a checkpoint's message | `Tern-Head-Moved-At` | `T3-Head-Moved-At` |
+| A branch's base, in the Git config | `branch.<name>.tern-merge-base`, `tern-merge-base-ref` | `t3-merge-base`, `t3-merge-base-ref` |
+| Temporary worktree branches | `tern/<8 hex>`, `tern-<8 hex>` | `t3/`, `t3-` and `t3code/` |
+| A fork's pull request, checked out | `tern/pr-<number>/<branch>` | `t3code/pr-<number>/<branch>`, when it is already there |
+| A project's settings file | `tern.json` | `t3.json`, when there is no `tern.json` |
+| The file that picks a folder's VCS | `.tern/vcs.json` | `.t3code/vcs.json` |
+| A setup script's variables | `TERN_PROJECT_ROOT`, `TERN_WORKTREE_PATH` | `T3CODE_PROJECT_ROOT`, `T3CODE_WORKTREE_PATH`, set as well |
+| The permission modes Antigravity last offered | `tern-runtime-modes.json` | `t3-runtime-modes.json` |
+| HTTP headers | `x-tern-orchestration-protocol`, `tern-mode-limit` | `x-t3-orchestration-protocol`, `t3-mode-limit` |
+| The environment's route | `/.well-known/tern/environment` | `/.well-known/t3/environment` |
+| A pairing code's token type | `urn:tern:params:oauth:token-type:environment-bootstrap` | the same under `urn:t3:` |
+
+- A former name is never trusted: only a server under today's name counts as tern's own when a call asks for approval.
+- Names that live only in a running process, such as the agents' environment variables, have no former form.
+- What names upstream itself keeps its name: the model manifest and its `t3CodeRange`, the license, the recording scripts and the notes on where code was ported from.
+
 ## Order of the move
 
 The steps as they were taken; steps 1 to 7 are done. Each step moves a group of methods whose state Rust can own without sharing it with upstream. Two servers never write the same state.
 
 1. **The proxy and `server.probe`.** `server.probe` takes nothing, reads nothing and answers the server time, so it is the smallest RPC Rust can answer exactly. It is the one clients use to check that a socket still works, so the Rust answer waits for upstream to answer a `Ping` first: a stalled upstream still fails the probe and the client still replaces the socket.
 2. **Stateless reads.** Host resources, filesystem browsing, and project file reads and search. They only read the disk, and file search is one of the hottest paths, so it gains the most from Rust. Each takes its folder as `cwd`, so no upstream state is read. File search runs the same fff core upstream does (`fff-search`, the version upstream's `@ff-labs/fff-node` ships), so ranking matches; Rust keeps its own indexes and rescans one after a `projects.writeFile` upstream completes, as upstream does after its writes. `workspace.listFolders` and `workspace.scanFolders` stay upstream: they read its project and task folder stores.
-3. **Git ref listing.** `vcs.listRefs` reads a folder's branches with `git` and shares nothing with upstream, so it moves on its own. The rest of Git moves in step 6. Upstream keeps a snapshot of a repository's refs for up to two minutes and drops it after its own fetches and checkouts; Rust keeps none and reads the refs on every call, so a branch made outside T3 Code shows at once. That costs time: on macOS a call takes about 30 ms against about 8 ms from upstream's snapshot, mostly two rounds of starting `git` through the `/usr/bin/git` shim. Rust answers a folder given as an absolute path with no `.t3code/vcs.json` above it, and leaves every Git failure to upstream, which words it.
+3. **Git ref listing.** `vcs.listRefs` reads a folder's branches with `git` and shares nothing with upstream, so it moves on its own. The rest of Git moves in step 6. Upstream keeps a snapshot of a repository's refs for up to two minutes and drops it after its own fetches and checkouts; Rust keeps none and reads the refs on every call, so a branch made outside T3 Code shows at once. That costs time: on macOS a call takes about 30 ms against about 8 ms from upstream's snapshot, mostly two rounds of starting `git` through the `/usr/bin/git` shim. Rust answers a folder given as an absolute path with no `.tern/vcs.json` above it, and leaves every Git failure to upstream, which words it.
 4. **Auth.** It splits in two (audit in [Storage and orchestration](server-orchestration.md#auth-step-4)). First, Rust verifies the bearer tokens, WebSocket tickets and DPoP proofs upstream issued, reading the signing key and session rows read-only, so the session lookup above is only a fallback and Rust methods also answer on ticket and DPoP sockets (done). Issuing, pairing, revocation and access management move with orchestration: MCP OAuth, T3 Connect, startup pairing and the `t3` CLI all issue sessions, and only the process holding the connections can revoke them. Own mode issues and checks sessions itself, with pairing codes from `tern-server auth pairing create` ([Auth in own mode](server-orchestration.md#auth-in-own-mode)).
 5. **Storage and orchestration.** The event store, projections, commands and subscriptions. Rust owns the database from here. The design, the PR order and the baseline are in [Storage and orchestration](server-orchestration.md): shadow reads of upstream's database first, then an own mode on scratch folders (`tern-server --own <dir>`) with the provider bridge (`bridge/`), then one cutover. The shadow reads serve `getTurnItem`, `getArchivedShellSnapshot`, `subscribeShell` and `searchThreads` so far, and own mode serves them from its own database.
 6. **Terminals, the rest of Git, and the device hub.** They move with orchestration, in the same cutover, together with the MCP tool server upstream gives agents, because upstream's own services drive the same state these methods serve (see below).

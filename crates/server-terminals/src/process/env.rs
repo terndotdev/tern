@@ -53,7 +53,10 @@ fn expand_home_variable(name: &str, value: &str, home: &Path) -> String {
 
 fn should_exclude_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
-    upper.starts_with("T3CODE_")
+    // The server's own settings, and T3 Code's when tern was started from one of its terminals.
+    // A tern that leaves the Keychain alone keeps what runs in its terminals from it too.
+    (upper.starts_with("TERN_") && upper != "TERN_KEYCHAIN")
+        || upper.starts_with("T3CODE_")
         || upper.starts_with("VITE_")
         || TERMINAL_ENV_BLOCKLIST.contains(&upper.as_str())
 }
@@ -128,7 +131,7 @@ pub fn create_spawn_env(
         }
         spawn_env.insert(key.clone(), value.clone());
     }
-    spawn_env.insert("TERM_PROGRAM".to_owned(), "t3code".to_owned());
+    spawn_env.insert("TERM_PROGRAM".to_owned(), "tern".to_owned());
     spawn_env.insert("TERM_PROGRAM_VERSION".to_owned(), app_version.to_owned());
     if let Some(runtime) = runtime_env {
         for (key, value) in runtime {

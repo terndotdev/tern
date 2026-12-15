@@ -139,15 +139,15 @@ mod tests {
 
     #[test]
     fn a_rename_takes_the_first_free_name_like_the_generated_one() {
-        let branches = names(&["main", "Fix-Login", "fix-login-1", "t3-fix/child"]);
+        let branches = names(&["main", "Fix-Login", "fix-login-1", "tern-fix/child"]);
         assert_eq!(
             available_branch_name(&branches, "fix-login").as_deref(),
             Some("fix-login-2")
         );
         // A branch nested under a name blocks it.
         assert_eq!(
-            available_branch_name(&branches, "t3-fix").as_deref(),
-            Some("t3-fix-1")
+            available_branch_name(&branches, "tern-fix").as_deref(),
+            Some("tern-fix-1")
         );
         // A parent branch blocks every name beneath it, so the name flattens.
         assert_eq!(

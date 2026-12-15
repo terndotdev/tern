@@ -25,7 +25,9 @@ pub const TICKET_ROUTE: &str = "/api/auth/websocket-ticket";
 
 const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 const ACCESS_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
-const BOOTSTRAP_TOKEN_TYPE: &str = "urn:t3:params:oauth:token-type:environment-bootstrap";
+const BOOTSTRAP_TOKEN_TYPE: &str = "urn:tern:params:oauth:token-type:environment-bootstrap";
+/// The name apps from before #910 send.
+const FORMER_BOOTSTRAP_TOKEN_TYPE: &str = "urn:t3:params:oauth:token-type:environment-bootstrap";
 const FORM: &str = "application/x-www-form-urlencoded";
 /// `AuthClientMetadataDeviceType`.
 const DEVICE_TYPES: &[&str] = &["desktop", "mobile", "tablet", "bot", "unknown"];
@@ -243,7 +245,7 @@ fn decode_form(body: &[u8]) -> Option<TokenForm> {
         return None;
     }
     let renewal = match text("subject_token_type")? {
-        BOOTSTRAP_TOKEN_TYPE => false,
+        BOOTSTRAP_TOKEN_TYPE | FORMER_BOOTSTRAP_TOKEN_TYPE => false,
         ACCESS_TOKEN_TYPE => true,
         _ => return None,
     };

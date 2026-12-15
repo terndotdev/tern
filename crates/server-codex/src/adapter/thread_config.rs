@@ -8,7 +8,7 @@ use crate::Session;
 
 /// The names tern's own MCP server is registered under, and so the ones Codex gives for it.
 pub(super) const OWN_SERVERS: [&str; 2] = [own_tools::SERVER, own_tools::DIRECT_SERVER];
-const THREAD_ENV: &str = "T3CODE_THREAD_ID";
+const THREAD_ENV: &str = "TERN_THREAD_ID";
 const DIRECT_TOOLS: &[&str] = &["tern_thread_wait", "delegate_task"];
 const AGENT_TOOL_TIMEOUT_SECS: u64 = 65 * 60;
 

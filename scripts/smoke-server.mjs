@@ -62,7 +62,7 @@ const env = {
   HOME: home, TMPDIR: tmp, PATH, TERN_NODE: node, TERN_KEYCHAIN: "off",
   XDG_CONFIG_HOME: path.join(scratch, "config"), XDG_DATA_HOME: path.join(scratch, "data"),
   XDG_CACHE_HOME: path.join(scratch, "cache"), XDG_STATE_HOME: path.join(scratch, "state"),
-  XDG_RUNTIME_DIR: path.join(scratch, "runtime"), T3CODE_HOME: path.join(scratch, "t3"),
+  XDG_RUNTIME_DIR: path.join(scratch, "runtime"),
 };
 fs.mkdirSync(env.XDG_RUNTIME_DIR, { mode: 0o700 });
 if (bridge !== "-") env.TERN_BRIDGE = bridge;

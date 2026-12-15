@@ -268,7 +268,7 @@ impl Ssh {
             .collect::<Vec<_>>()
             .join(" ");
         let script = format!(
-            "cd \"$HOME/.t3/device/hosts/{}\" && exec {command}",
+            "cd \"$HOME/.tern/device/hosts/{}\" && exec {command}",
             self.owner
         );
         self.execute(&[], &shell(&script), limits, input).await

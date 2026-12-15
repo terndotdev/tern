@@ -19,7 +19,6 @@ pub const TRACKED_FOLDERS_MAX: usize = 128;
 const FOLDER_NAME_MAX: usize = 128;
 const THREAD_SUBMODULES_MAX: usize = 32;
 const CODE_WORKSPACE_EXTENSION: &str = ".code-workspace";
-const T3_PROJECT_FILE_NAME: &str = "t3.json";
 
 /// One entry of a project's `trackedFolders`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -633,7 +632,7 @@ fn code_workspace_folders(root: &str, file_name: &str) -> Option<Vec<(String, St
 }
 
 fn ignored_repositories(root: &str) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(node::join(&[root, T3_PROJECT_FILE_NAME])) else {
+    let Some(text) = tern_server_files::project_file::read(Path::new(root)) else {
         return Vec::new();
     };
     let Some(Value::Object(file)) = json::parse_lenient(&text) else {

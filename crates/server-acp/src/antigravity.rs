@@ -72,7 +72,7 @@ pub use support::{
     AntigravitySignIn, antigravity_appends_system_prompt, antigravity_model_options,
     antigravity_model_selection, antigravity_own_approval_tool, antigravity_permission_disposition,
     antigravity_permission_mode, antigravity_runtime_mode_for_session_mode,
-    antigravity_runtime_options, antigravity_serves_t3_code, antigravity_session_meta,
+    antigravity_runtime_options, antigravity_serves_tern, antigravity_session_meta,
     antigravity_session_mode, antigravity_steers_with_prompt, antigravity_thinking_config,
 };
 pub use swarm::AntigravitySwarmToolName;

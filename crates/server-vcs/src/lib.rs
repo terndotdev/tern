@@ -130,7 +130,7 @@ impl Vcs {
     fn status(&self, cwd: &str, local_only: bool) -> git::Result<Value> {
         if !node::is_absolute(cwd) || refs::picks_vcs(cwd) {
             return Err(Fail::Unported(
-                "a folder whose .t3code/vcs.json picks the VCS".to_owned(),
+                "a folder whose vcs.json picks the VCS".to_owned(),
             ));
         }
         let Some(detected) = refs::detect(cwd) else {
@@ -459,7 +459,7 @@ impl Vcs {
 fn resolve(operation: &str, cwd: &str) -> git::Result<()> {
     if refs::picks_vcs(cwd) {
         return Err(Fail::Unported(
-            "a folder whose .t3code/vcs.json picks the VCS".to_owned(),
+            "a folder whose vcs.json picks the VCS".to_owned(),
         ));
     }
     match refs::detect(cwd) {

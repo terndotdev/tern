@@ -1,4 +1,4 @@
-//! T3's MCP server as the agent gets it (`acpMcpContext`): a stdio entry that runs
+//! tern's MCP server as the agent gets it (`acpMcpContext`): a stdio entry that runs
 //! `tern-server acp-mcp-bridge` ([`crate::mcp_bridge`]) against the thread's MCP endpoint, the
 //! MCP-over-ACP entry, an HTTP entry for a flavor that takes it (`mcpOverHttp`), and the
 //! variables every process the agent starts inherits.
@@ -6,7 +6,7 @@
 //! the terminal fallback (`acp-mcp-call`), and names `tern-server`.
 //!
 //! The user's own MCP servers (`session.tools.servers`) are resolved in the bridge and do not
-//! reach Rust yet, so the generic adapter offers T3's server only.
+//! reach Rust yet, so the generic adapter offers tern's server only.
 
 use std::collections::HashMap;
 
@@ -59,7 +59,7 @@ impl McpContext {
         };
         let bridge_exposure = exposure.filter(|mode| *mode == McpToolExposure::DeferredProxy);
         let mut environment = HashMap::from([
-            ("T3CODE_THREAD_ID".to_owned(), session.thread_id.clone()),
+            ("TERN_THREAD_ID".to_owned(), session.thread_id.clone()),
             ("TERN_ACP_MCP_ENDPOINT".to_owned(), session.endpoint.clone()),
             (
                 "TERN_ACP_MCP_AUTHORIZATION".to_owned(),
@@ -140,7 +140,7 @@ mod tests {
             json!(["/bridge/bin.ts", "acp-mcp-bridge"])
         );
         let environment = context.process_environment.unwrap();
-        assert_eq!(environment["T3CODE_THREAD_ID"], "t");
+        assert_eq!(environment["TERN_THREAD_ID"], "t");
         assert_eq!(environment["TERN_ACP_MCP_ENTRYPOINT"], "/bridge/bin.ts");
         assert!(context.http_servers.is_empty());
         assert_eq!(
