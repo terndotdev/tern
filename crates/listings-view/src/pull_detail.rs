@@ -100,7 +100,7 @@ pub(crate) fn render(
     let threads = host::threads(cx);
     let linked = links::pull_request_threads(entry, &threads);
     let threads_section = common::section(
-        text.threads,
+        text.pull_threads(state),
         v_flex()
             .gap_0p5()
             .when(linked.is_empty(), |this| {
@@ -108,7 +108,7 @@ pub(crate) fn render(
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(text.no_threads),
+                        .child(text.no_linked_threads),
                 )
             })
             .children(linked.iter().map(|thread| common::thread_link(thread, cx))),
