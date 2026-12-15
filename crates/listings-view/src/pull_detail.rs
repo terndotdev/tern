@@ -99,21 +99,24 @@ pub(crate) fn render(
         .child(format!("{} → {}", entry.head_branch, entry.base_branch));
     let threads = host::threads(cx);
     let linked = links::pull_request_threads(entry, &threads);
-    let threads_section = common::section(
-        text.pull_threads(state),
-        v_flex()
-            .gap_0p5()
-            .when(linked.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(text.no_linked_threads),
-                )
-            })
-            .children(linked.iter().map(|thread| common::thread_link(thread, cx))),
-        cx,
-    );
+    // Without a thread, its line stands alone: a heading over it would say
+    // there are some.
+    let threads_section = if linked.is_empty() {
+        div()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(text.no_linked_threads)
+    } else {
+        common::section(
+            text.pull_threads(state),
+            v_flex().children(
+                linked
+                    .iter()
+                    .map(|thread| common::thread_link(thread, cx).py_0p5()),
+            ),
+            cx,
+        )
+    };
     let mut body = v_flex()
         .gap_4()
         .child(
@@ -170,14 +173,7 @@ fn loaded_sections(mut body: Div, detail: &PullRequestDetail, cx: &App) -> Div {
     if !detail.reviewers.is_empty() {
         body = body.child(common::section(
             text.reviewers,
-            div().text_sm().child(
-                detail
-                    .reviewers
-                    .iter()
-                    .map(|r| r.login.clone())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ),
+            common::reviewers(&detail.reviewers),
             cx,
         ));
     }

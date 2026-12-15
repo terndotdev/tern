@@ -343,15 +343,43 @@ const GHOST: &str = "ghost";
 /// a tooltip, as upstream's `PullRequestRowAuthor`. A deleted account
 /// (`None`) is GitHub's ghost.
 pub(crate) fn author(row: &SharedString, actor: Option<&PullRequestActor>) -> Stateful<Div> {
+    person(format!("{row}-author"), actor, AUTHOR_SIZE)
+        .flex_none()
+        .max_w(px(160.))
+}
+
+/// A pull request's reviewers, each with their picture and login, wrapping
+/// where they do not fit.
+pub(crate) fn reviewers(reviewers: &[PullRequestActor]) -> Div {
+    h_flex()
+        .flex_wrap()
+        .gap_x_3()
+        .gap_y_1()
+        .text_sm()
+        .children(reviewers.iter().enumerate().map(|(index, reviewer)| {
+            person(
+                format!("pull-reviewer-{index}"),
+                Some(reviewer),
+                tern_ui::avatar::SIZE,
+            )
+            .max_w_full()
+        }))
+}
+
+/// Someone's picture and login, cut where there is no room, with their name
+/// in a tooltip.
+fn person(
+    id: impl Into<SharedString>,
+    actor: Option<&PullRequestActor>,
+    size: f32,
+) -> Stateful<Div> {
     let login = actor.map_or(GHOST, |actor| actor.login.as_str());
     let url = actor.and_then(|actor| actor.avatar_url.clone());
     let label = SharedString::from(actor_label(actor));
     h_flex()
-        .id(SharedString::from(format!("{row}-author")))
-        .flex_none()
-        .max_w(px(160.))
+        .id(id.into())
         .gap_1()
-        .child(Avatar::new(login.to_owned(), url).size(px(AUTHOR_SIZE)))
+        .child(Avatar::new(login.to_owned(), url).size(px(size)))
         .child(div().min_w_0().truncate().child(login.to_owned()))
         .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
 }
@@ -551,7 +579,7 @@ pub(crate) fn section(title: impl Into<SharedString>, content: impl IntoElement,
 }
 
 /// A thread the detail links: its title, opening it on a click.
-pub(crate) fn thread_link(thread: &tern_protocol::shell::ThreadShell, cx: &App) -> AnyElement {
+pub(crate) fn thread_link(thread: &tern_protocol::shell::ThreadShell, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let id = thread.id.clone();
     h_flex()
@@ -577,7 +605,6 @@ pub(crate) fn thread_link(thread: &tern_protocol::shell::ThreadShell, cx: &App) 
                 .child(thread.title.clone()),
         )
         .on_click(move |_, window, cx| crate::host::open_thread(id.clone(), window, cx))
-        .into_any_element()
 }
 
 /// Markdown as the detail shows a body or a comment.

@@ -217,7 +217,10 @@ pub fn pull_request_detail(entry: &PullRequestListEntry) -> PullRequestDetail {
         "additions": 412, "deletions": 87, "changedFiles": 9,
         "mergeability": "mergeable", "reviewDecision": "review-required",
         "labels": entry.labels,
-        "reviewers": [{"login": "alice", "name": null, "avatarUrl": null}],
+        "reviewers": [
+            {"login": "dana", "name": "Dana Kim", "avatarUrl": GITHUB_AVATAR},
+            {"login": "alice", "name": null, "avatarUrl": null},
+        ],
         "checks": [
             {"name": "check", "status": "success", "description": null, "url": null},
             {"name": "macos", "status": "pending", "description": null, "url": null},
