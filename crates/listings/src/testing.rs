@@ -204,9 +204,10 @@ pub fn stats(rows: &[(u64, u64, u64)]) -> PullRequestListStatsResult {
     serde_json::from_value(json!({ "stats": stats })).expect("fake stats read as the server's")
 }
 
-/// The detail of a fake pull request.
+/// The detail of a fake pull request, in the state, review and mergeability
+/// its row shows.
 pub fn pull_request_detail(entry: &PullRequestListEntry) -> PullRequestDetail {
-    serde_json::from_value(json!({
+    let detail: PullRequestDetail = serde_json::from_value(json!({
         "projectId": entry.project_id, "repository": entry.repository,
         "number": entry.number, "title": entry.title, "url": entry.url,
         "state": "open", "isDraft": entry.is_draft,
@@ -216,14 +217,23 @@ pub fn pull_request_detail(entry: &PullRequestListEntry) -> PullRequestDetail {
         "additions": 412, "deletions": 87, "changedFiles": 9,
         "mergeability": "mergeable", "reviewDecision": "review-required",
         "labels": entry.labels,
-        "reviewers": [{"login": "alice", "name": null, "avatarUrl": null}],
+        "reviewers": [
+            {"login": "dana", "name": "Dana Kim", "avatarUrl": GITHUB_AVATAR},
+            {"login": "alice", "name": null, "avatarUrl": null},
+        ],
         "checks": [
             {"name": "check", "status": "success", "description": null, "url": null},
             {"name": "macos", "status": "pending", "description": null, "url": null},
         ],
         "createdAt": entry.created_at, "updatedAt": entry.updated_at,
     }))
-    .expect("a fake pull request detail reads as the server's")
+    .expect("a fake pull request detail reads as the server's");
+    PullRequestDetail {
+        state: entry.state,
+        mergeability: entry.mergeability,
+        review_decision: entry.review_decision,
+        ..detail
+    }
 }
 
 fn issue(

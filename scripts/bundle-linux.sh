@@ -43,6 +43,7 @@ install -Dm644 assets/icons/tern-dark.svg "$stage/usr/share/icons/hicolor/scalab
 install -Dm644 LICENSE "$stage/usr/share/licenses/tern-desktop/LICENSE"
 install -Dm644 licenses/T3-CODE "$stage/usr/share/licenses/tern-desktop/T3-CODE"
 install -Dm644 licenses/LUCIDE "$stage/usr/share/licenses/tern-desktop/LUCIDE"
+install -Dm644 licenses/OCTICONS "$stage/usr/share/licenses/tern-desktop/OCTICONS"
 install -Dm644 crates/explorer-view/assets/file-icons/LICENSE.md "$stage/usr/share/licenses/tern-desktop/PIERRE"
 
 mkdir "$out/arch" "$out/deb"
@@ -62,6 +63,7 @@ copyright_block() {
 	copyright_block "tern: AGPL-3.0-only" LICENSE
 	copyright_block "Code ported from T3 Code: MIT" licenses/T3-CODE
 	copyright_block "Lucide icons: ISC, with Feather-derived icons under MIT" licenses/LUCIDE
+	copyright_block "GitHub Octicons: MIT" licenses/OCTICONS
 	copyright_block "Pierre file icons: Apache-2.0" crates/explorer-view/assets/file-icons/LICENSE.md
 } > "$stage/usr/share/doc/tern-desktop/copyright"
 install -d "$stage/DEBIAN"

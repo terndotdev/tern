@@ -118,6 +118,41 @@ pub fn device_glass() -> Hsla {
     rgb(0x141820).into()
 }
 
+/// What a GitHub state badge says by its color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GithubTone {
+    Open,
+    Done,
+    Closed,
+    Neutral,
+}
+
+/// A GitHub state badge's fill and edge, its `bgColor-*-emphasis` and
+/// `borderColor-*-emphasis`, which are GitHub's whatever the theme.
+pub fn github_state(tone: GithubTone, dark: bool) -> (Hsla, Hsla) {
+    let (fill, edge) = match (tone, dark) {
+        (GithubTone::Open, false) => (0x1f883d, 0x1a7f37),
+        (GithubTone::Open, true) => (0x238636, 0x238636),
+        (GithubTone::Done, false) => (0x8250df, 0x8250df),
+        (GithubTone::Done, true) => (0x8957e5, 0x8957e5),
+        (GithubTone::Closed, false) => (0xcf222e, 0xcf222e),
+        (GithubTone::Closed, true) => (0xda3633, 0xda3633),
+        (GithubTone::Neutral, false) => (0x59636e, 0x59636e),
+        (GithubTone::Neutral, true) => (0x656c76, 0x656c76),
+    };
+    (rgb(fill).into(), rgb(edge).into())
+}
+
+/// The text and icon on a GitHub state badge, `fgColor-onEmphasis`.
+pub fn github_state_ink() -> Hsla {
+    white()
+}
+
+/// The hairline around a GitHub avatar, `avatar-borderColor`.
+pub fn github_avatar_edge(dark: bool) -> Hsla {
+    rgba(if dark { 0xffffff26 } else { 0x1f232826 }).into()
+}
+
 /// A GitHub label's name on its solid color in light: white on a dark
 /// label, black on a light one, as GitHub writes it whatever the theme.
 pub fn label_ink(on_dark: bool) -> Hsla {

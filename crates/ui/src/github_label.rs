@@ -1,5 +1,5 @@
 //! A GitHub label as GitHub draws it: a pill in the label's own color, its
-//! name in medium weight, inside a 1px border. Shared by every view that
+//! name in semibold, inside a 1px border, the size GitHub's issue list has it. Shared by every view that
 //! lists GitHub's issues and pull requests.
 //!
 //! T3 Code draws a label as its small `Badge` (`label` variant): a 4px
@@ -16,10 +16,9 @@ use crate::theme;
 mod tests;
 
 /// How tall a pill is, its border included.
-const HEIGHT: f32 = 16.;
-/// The room on either side of the name, GitHub's `padding: 0 7px` scaled to
-/// the smaller pill.
-const PADDING: f32 = 6.;
+const HEIGHT: f32 = 20.;
+/// The room on either side of the name, inside the border.
+const PADDING: f32 = 8.;
 /// The widest a pill grows before its name is cut, upstream's `max-w-40`.
 const MAX_WIDTH: f32 = 160.;
 
@@ -138,9 +137,9 @@ pub fn github_label(name: impl Into<SharedString>, color: Option<&str>, cx: &App
                 // The ink sits low in GPUI's centered line box at this size.
                 .relative()
                 .top(px(-1.))
-                .text_size(px(10.))
+                .text_size(px(12.))
                 .line_height(px(HEIGHT - 2.))
-                .font_medium()
+                .font_semibold()
                 .text_color(colors.foreground)
                 .truncate()
                 .child(name.into()),

@@ -6,6 +6,7 @@ use tern_l10n::Locale;
 use tern_listings::issues::Due;
 use tern_listings::pulls::{Group, Sort};
 use tern_protocol::issue_list::{IssueInvolvement, IssueListSort, IssueListState};
+use tern_protocol::pull_request::PullRequestState;
 use tern_protocol::pull_request_list::{PullRequestInvolvement, PullRequestListState};
 
 pub fn t(cx: &App) -> &'static Text {
@@ -91,6 +92,11 @@ pub struct Text {
     pub threads: &'static str,
     pub no_threads: &'static str,
     pub start_thread: &'static str,
+    /// Heads a pull request's threads while it is not merged.
+    pub threads_working: &'static str,
+    /// Heads a merged pull request's threads.
+    pub threads_worked: &'static str,
+    pub no_linked_threads: &'static str,
     pub reviewers: &'static str,
     pub checks: &'static str,
     pub no_checks: &'static str,
@@ -106,7 +112,6 @@ pub struct Text {
     pub opened_by: fn(&str) -> String,
     /// When a milestone is due, its year only when it is not this year's.
     pub due: fn(Due) -> String,
-    pub review_prompt: fn(u64, &str, &str) -> String,
     pub resolve_prompt: fn(&str, &str, &str) -> String,
     pub minutes_ago: fn(i64) -> String,
     pub hours_ago: fn(i64) -> String,
@@ -115,6 +120,15 @@ pub struct Text {
 }
 
 impl Text {
+    /// The heading of a pull request's threads: in the past once it is
+    /// merged, in the present in any other state.
+    pub fn pull_threads(&self, state: PullRequestState) -> &'static str {
+        match state {
+            PullRequestState::Merged => self.threads_worked,
+            _ => self.threads_working,
+        }
+    }
+
     pub fn pull_state(&self, state: PullRequestListState) -> &'static str {
         match state {
             PullRequestListState::All => self.all,
@@ -255,6 +269,9 @@ static EN: Text = Text {
     threads: "Threads",
     no_threads: "No thread works on it yet.",
     start_thread: "Start thread",
+    threads_working: "Threads working on it",
+    threads_worked: "Threads that worked on it",
+    no_linked_threads: "No linked threads",
     reviewers: "Reviewers",
     checks: "Checks",
     no_checks: "No checks reported",
@@ -288,7 +305,6 @@ static EN: Text = Text {
             format!("Due {month}/{day}/{}", due.date.year())
         }
     },
-    review_prompt: |number, title, url| format!("Review pull request #{number}: {title}\n\n{url}"),
     resolve_prompt: |key, title, url| format!("Resolve GitHub issue {key}: {title}\n\n{url}"),
     minutes_ago: |count| format!("{count}m ago"),
     hours_ago: |count| format!("{count}h ago"),
@@ -375,6 +391,9 @@ static KO: Text = Text {
     threads: "스레드",
     no_threads: "아직 작업 중인 스레드가 없어요.",
     start_thread: "스레드 시작",
+    threads_working: "작업 중인 스레드",
+    threads_worked: "작업했던 스레드",
+    no_linked_threads: "연결된 스레드가 없습니다",
     reviewers: "리뷰어",
     checks: "검사",
     no_checks: "보고된 검사가 없어요",
@@ -396,9 +415,6 @@ static KO: Text = Text {
             format!("{}년 {month}월 {day}일 마감", due.date.year())
         }
     },
-    review_prompt: |number, title, url| {
-        format!("풀 리퀘스트 #{number}를 리뷰해 주세요: {title}\n\n{url}")
-    },
     resolve_prompt: |key, title, url| {
         format!("GitHub 이슈 {key}을 해결해 주세요: {title}\n\n{url}")
     },
@@ -411,6 +427,14 @@ static KO: Text = Text {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_merged_pull_requests_threads_read_in_the_past() {
+        let heading = |state| KO.pull_threads(state);
+        assert_eq!(heading(PullRequestState::Merged), "작업했던 스레드");
+        assert_eq!(heading(PullRequestState::Open), "작업 중인 스레드");
+        assert_eq!(heading(PullRequestState::Closed), "작업 중인 스레드");
+    }
 
     #[test]
     fn a_due_date_names_its_year_only_when_it_is_not_this_years() {

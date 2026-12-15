@@ -32,6 +32,7 @@ cp "$root/LICENSE" "$app/Contents/Resources/"
 mkdir -p "$app/Contents/Resources/licenses"
 cp "$root/licenses/T3-CODE" "$app/Contents/Resources/licenses/T3-CODE"
 cp "$root/licenses/LUCIDE" "$app/Contents/Resources/licenses/LUCIDE"
+cp "$root/licenses/OCTICONS" "$app/Contents/Resources/licenses/OCTICONS"
 cp "$root/crates/explorer-view/assets/file-icons/LICENSE.md" "$app/Contents/Resources/licenses/PIERRE"
 icons="$(mktemp -d)"
 trap 'rm -rf "$icons"' EXIT
