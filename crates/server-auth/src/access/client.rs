@@ -44,12 +44,32 @@ pub struct Presented {
     pub os: Option<String>,
 }
 
-static BOT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new("bot|crawler|spider|slurp|curl|wget").unwrap());
-static TABLET: LazyLock<Regex> = LazyLock::new(|| Regex::new("ipad|tablet").unwrap());
-static MOBILE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new("iphone|android.+mobile|mobile").unwrap());
-static EDGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"edg(?:e|a|ios)?/").unwrap());
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed bot pattern alternates six short literal words"
+)]
+static BOT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("bot|crawler|spider|slurp|curl|wget").expect("valid bot user-agent regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed tablet pattern alternates two short literal words"
+)]
+static TABLET: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("ipad|tablet").expect("valid tablet user-agent regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed mobile pattern alternates literal words and a branch with + applied to a single wildcard"
+)]
+static MOBILE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("iphone|android.+mobile|mobile").expect("valid mobile user-agent regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed Edge pattern uses a balanced optional group of literal suffixes followed by a literal slash"
+)]
+static EDGE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"edg(?:e|a|ios)?/").expect("valid Edge user-agent regex"));
 
 fn non_empty(value: Option<&str>) -> Option<String> {
     value
@@ -207,6 +227,36 @@ mod tests {
             Client::derive(&HeaderMap::new(), None, &Presented::default()).device_type,
             "unknown"
         );
+    }
+
+    #[test]
+    fn classifies_device_types_in_priority_order() {
+        for (user_agent, expected) in [
+            ("Crawler/1 iPad Mobile/1", "bot"),
+            ("Tablet/1 Android Mobile/1", "tablet"),
+            ("iPhone/1", "mobile"),
+            ("Android Mobile/1", "mobile"),
+            ("Android/1", "desktop"),
+        ] {
+            assert_eq!(agent(user_agent).device_type, expected, "{user_agent}");
+        }
+    }
+
+    #[test]
+    fn recognizes_edge_variants_before_chrome() {
+        for user_agent in [
+            "Chrome/1 Edg/1",
+            "Chrome/1 Edge/1",
+            "Chrome/1 EdgA/1",
+            "Chrome/1 EdgiOS/1",
+        ] {
+            assert_eq!(
+                agent(user_agent).browser.as_deref(),
+                Some("Edge"),
+                "{user_agent}"
+            );
+        }
+        assert_eq!(agent("Chrome/1 Edge").browser.as_deref(), Some("Chrome"));
     }
 
     #[test]
