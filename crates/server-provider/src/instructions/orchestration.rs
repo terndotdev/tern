@@ -1,4 +1,4 @@
-//! T3's orchestration, browser, device and interaction-mode instructions, ported from
+//! tern's orchestration, browser, device and interaction-mode instructions, ported from
 //! `packages/provider-core/src/server/orchestrationInstructions.ts`.
 
 use std::sync::LazyLock;
@@ -37,7 +37,7 @@ const VISUALS_SECTION: &str = r##"### Visuals and preview
 
 /// `t3CodeOrchestrationSections(nativeSubagents)`: the orchestration guidance in sections, each
 /// below the 4,000 bytes Codex keeps of an entry.
-pub fn t3_code_orchestration_sections(native_subagents: bool) -> [String; 3] {
+pub fn tern_orchestration_sections(native_subagents: bool) -> [String; 3] {
     let subagents = if native_subagents {
         NATIVE_SUBAGENTS
     } else {
@@ -50,23 +50,19 @@ pub fn t3_code_orchestration_sections(native_subagents: bool) -> [String; 3] {
     ]
 }
 
-/// `T3_CODE_ORCHESTRATION_INSTRUCTIONS`.
-pub static T3_CODE_ORCHESTRATION_INSTRUCTIONS: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "\n\n{}\n",
-        t3_code_orchestration_sections(true).join("\n\n")
-    )
-});
+/// `TERN_ORCHESTRATION_INSTRUCTIONS`.
+pub static TERN_ORCHESTRATION_INSTRUCTIONS: LazyLock<String> =
+    LazyLock::new(|| format!("\n\n{}\n", tern_orchestration_sections(true).join("\n\n")));
 
-/// `T3_CODE_BROWSER_TOOL_INSTRUCTIONS`.
-pub const T3_CODE_BROWSER_TOOL_INSTRUCTIONS: &str = r##"
+/// `TERN_BROWSER_TOOL_INSTRUCTIONS`.
+pub const TERN_BROWSER_TOOL_INSTRUCTIONS: &str = r##"
 
 ## tern browser
 
 When browser work was asked, `preview_*` is the browser you share with the user: `preview_status` first, then `preview_open` if no tab can be automated. Prefer snapshot locators over coordinates. Switch browsers only if the tools are absent or `preview_open` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
 "##;
 
-const T3_CODE_DEVICE_TOOLS: [&str; 4] = [
+const TERN_DEVICE_TOOLS: [&str; 4] = [
     "device_list",
     "device_open",
     "device_screenshot",
@@ -89,45 +85,44 @@ fn device_tool_instructions(load_tools: &str) -> String {
     format!("{DEVICES_HEAD}{load_tools}{DEVICES_BODY}")
 }
 
-/// `T3_CODE_DEVICE_TOOL_INSTRUCTIONS`: device guidance for sessions holding the `device`
+/// `TERN_DEVICE_TOOL_INSTRUCTIONS`: device guidance for sessions holding the `device`
 /// capability, from top-level threads to delegated children.
-pub static T3_CODE_DEVICE_TOOL_INSTRUCTIONS: LazyLock<String> =
+pub static TERN_DEVICE_TOOL_INSTRUCTIONS: LazyLock<String> =
     LazyLock::new(|| device_tool_instructions(""));
 
-/// `T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH`: Claude Code defers MCP tools behind
+/// `TERN_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH`: Claude Code defers MCP tools behind
 /// ToolSearch, so Claude's copy says how to load them.
-pub static T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH: LazyLock<String> =
-    LazyLock::new(|| {
-        let tools: Vec<String> = T3_CODE_DEVICE_TOOLS
-            .iter()
-            .map(|tool| format!("mcp__tern__{tool}"))
-            .collect();
-        device_tool_instructions(&format!(
-            " Load them with ToolSearch `select:{}`.",
-            tools.join(",")
-        ))
-    });
+pub static TERN_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH: LazyLock<String> = LazyLock::new(|| {
+    let tools: Vec<String> = TERN_DEVICE_TOOLS
+        .iter()
+        .map(|tool| format!("mcp__tern__{tool}"))
+        .collect();
+    device_tool_instructions(&format!(
+        " Load them with ToolSearch `select:{}`.",
+        tools.join(",")
+    ))
+});
 
-const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS: &str = r##"Deferred tern tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any tern tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `tern_thread_*`, `tern_project_*`, `tern_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it."##;
+const TERN_ACP_DEFERRED_PROXY_INSTRUCTIONS: &str = r##"Deferred tern tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any tern tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `tern_thread_*`, `tern_project_*`, `tern_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it."##;
 
 // ACP only: some ACP agents accept the injected MCP server but never expose its tools, so they
 // need the terminal transport other harnesses never use.
-const T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS: &str = r##"ACP fallback: if the tern tools are absent and `TERN_ACP_MCP_NODE` is present, call them through the terminal: `ELECTRON_RUN_AS_NODE=1 "$TERN_ACP_MCP_NODE" ${TERN_ACP_MCP_ENTRYPOINT:+"$TERN_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'` (`TERN_ACP_MCP_ENTRYPOINT` is unset for a standalone executable). Delegate with `acp-mcp-call delegate_task '{"task":"...","target":{"providerInstanceId":"...","model":"..."},"mode":"async","clientRequestId":"..."}'`. On Windows, run `TERN_ACP_MCP_CALL` instead and pipe the JSON to stdin, as in PowerShell `'{}' | & $env:TERN_ACP_MCP_CALL orchestrator_capabilities -`, writing non-ASCII characters as `\uXXXX` escapes."##;
+const TERN_ACP_MCP_FALLBACK_INSTRUCTIONS: &str = r##"ACP fallback: if the tern tools are absent and `TERN_ACP_MCP_NODE` is present, call them through the terminal: `ELECTRON_RUN_AS_NODE=1 "$TERN_ACP_MCP_NODE" ${TERN_ACP_MCP_ENTRYPOINT:+"$TERN_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'` (`TERN_ACP_MCP_ENTRYPOINT` is unset for a standalone executable). Delegate with `acp-mcp-call delegate_task '{"task":"...","target":{"providerInstanceId":"...","model":"..."},"mode":"async","clientRequestId":"..."}'`. On Windows, run `TERN_ACP_MCP_CALL` instead and pipe the JSON to stdin, as in PowerShell `'{}' | & $env:TERN_ACP_MCP_CALL orchestrator_capabilities -`, writing non-ASCII characters as `\uXXXX` escapes."##;
 
-const T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS: &str = r##"## tern interaction mode: Default
+const TERN_ACP_DEFAULT_MODE_INSTRUCTIONS: &str = r##"## tern interaction mode: Default
 
 Prefer making reasonable assumptions and carrying out the user's request. Ask a concise question only when a missing user decision would materially change the result. Treat this mode as active until tern supplies a different interaction-mode instruction."##;
 
-const T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS: &str = r##"## tern interaction mode: Plan
+const TERN_ACP_PLAN_MODE_INSTRUCTIONS: &str = r##"## tern interaction mode: Plan
 
 Investigate with read-only actions and do not edit files or otherwise execute the implementation. Resolve discoverable facts before asking questions. When the requirements are decision complete, return a concrete implementation plan and do not start implementing it. Treat this mode as active until tern supplies a different interaction-mode instruction."##;
 
-/// `T3AcpInstructionState`: what the instructions an ACP prompt carries depend on.
+/// `TernAcpInstructionState`: what the instructions an ACP prompt carries depend on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct T3AcpInstructionState<'a> {
+pub struct TernAcpInstructionState<'a> {
     /// `ProviderInteractionMode`: `"default"` or `"plan"`.
     pub interaction_mode: &'a str,
-    pub has_t3_mcp: bool,
+    pub has_tern_mcp: bool,
     pub has_device_tools: bool,
     /// `McpToolExposureMode`, such as `"deferred-proxy"`.
     pub tool_exposure: Option<&'a str>,
@@ -136,30 +131,29 @@ pub struct T3AcpInstructionState<'a> {
 /// `t3AcpPromptWithInstructions`: ACP has no system or developer field, so the context rides on
 /// the first prompt and on the prompts after a tool or mode change. Slash commands stay as they
 /// are, since they must start the prompt.
-pub fn t3_acp_prompt_with_instructions(
+pub fn tern_acp_prompt_with_instructions(
     prompt: &str,
-    state: &T3AcpInstructionState<'_>,
-    previous_state: Option<&T3AcpInstructionState<'_>>,
+    state: &TernAcpInstructionState<'_>,
+    previous_state: Option<&TernAcpInstructionState<'_>>,
 ) -> String {
     if js_trim_start(prompt).starts_with('/') || previous_state == Some(state) {
         return prompt.to_owned();
     }
     let mut instructions: Vec<&str> = vec![if state.interaction_mode == "plan" {
-        T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
+        TERN_ACP_PLAN_MODE_INSTRUCTIONS
     } else {
-        T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS
+        TERN_ACP_DEFAULT_MODE_INSTRUCTIONS
     }];
-    if state.has_t3_mcp {
-        instructions
-            .push(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim_matches(crate::js::is_js_whitespace));
+    if state.has_tern_mcp {
+        instructions.push(TERN_BROWSER_TOOL_INSTRUCTIONS.trim_matches(crate::js::is_js_whitespace));
         if state.has_device_tools {
-            instructions.push(&T3_CODE_DEVICE_TOOL_INSTRUCTIONS);
+            instructions.push(&TERN_DEVICE_TOOL_INSTRUCTIONS);
         }
-        instructions.push(crate::js::js_trim(&T3_CODE_ORCHESTRATION_INSTRUCTIONS));
+        instructions.push(crate::js::js_trim(&TERN_ORCHESTRATION_INSTRUCTIONS));
         if state.tool_exposure == Some("deferred-proxy") {
-            instructions.push(T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS);
+            instructions.push(TERN_ACP_DEFERRED_PROXY_INSTRUCTIONS);
         }
-        instructions.push(T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS);
+        instructions.push(TERN_ACP_MCP_FALLBACK_INSTRUCTIONS);
     }
     format!(
         "<tern_instructions>\n{}\n</tern_instructions>\n\n<user_request>\n{prompt}\n</user_request>",
@@ -172,18 +166,18 @@ fn orchestration_instructions(has_device_tools: bool) -> String {
     if has_device_tools {
         format!(
             "{}\n{}\n",
-            *T3_CODE_ORCHESTRATION_INSTRUCTIONS, *T3_CODE_DEVICE_TOOL_INSTRUCTIONS
+            *TERN_ORCHESTRATION_INSTRUCTIONS, *TERN_DEVICE_TOOL_INSTRUCTIONS
         )
     } else {
-        T3_CODE_ORCHESTRATION_INSTRUCTIONS.clone()
+        TERN_ORCHESTRATION_INSTRUCTIONS.clone()
     }
 }
 
-/// The input of [`t3_orchestration_prompt`].
+/// The input of [`tern_orchestration_prompt`].
 #[derive(Debug, Clone, Copy, Default)]
-pub struct T3OrchestrationPromptInput<'a> {
+pub struct TernOrchestrationPromptInput<'a> {
     pub prompt: &'a str,
-    pub has_t3_mcp: bool,
+    pub has_tern_mcp: bool,
     pub has_device_tools: bool,
     pub orchestration_delivered: bool,
     pub device_instructions_delivered: bool,
@@ -194,14 +188,14 @@ pub struct T3OrchestrationPromptInput<'a> {
 
 /// `t3OrchestrationPrompt`: for providers whose instructions ride on the prompt, so a compacted
 /// conversation loses them.
-pub fn t3_orchestration_prompt(input: &T3OrchestrationPromptInput<'_>) -> String {
-    if !input.has_t3_mcp {
+pub fn tern_orchestration_prompt(input: &TernOrchestrationPromptInput<'_>) -> String {
+    if !input.has_tern_mcp {
         return input.prompt.to_owned();
     }
     let orchestration = if !input.orchestration_delivered {
         Some(orchestration_instructions(input.has_device_tools))
     } else if input.has_device_tools && !input.device_instructions_delivered {
-        Some(T3_CODE_DEVICE_TOOL_INSTRUCTIONS.clone())
+        Some(TERN_DEVICE_TOOL_INSTRUCTIONS.clone())
     } else {
         None
     };
@@ -220,15 +214,18 @@ pub fn t3_orchestration_prompt(input: &T3OrchestrationPromptInput<'_>) -> String
     }
     // `prependT3OrchestrationInstructions`.
     format!(
-        "<t3_code_orchestration_instructions>{}</t3_code_orchestration_instructions>\n\n<user_request>\n{}\n</user_request>",
+        "<tern_orchestration_instructions>{}</tern_orchestration_instructions>\n\n<user_request>\n{}\n</user_request>",
         crate::js::js_trim(&instructions.join("\n\n")),
         input.prompt
     )
 }
 
 /// `t3OrchestrationSystemPrompt`.
-pub fn t3_orchestration_system_prompt(has_t3_mcp: bool, has_device_tools: bool) -> Option<String> {
-    has_t3_mcp.then(|| orchestration_instructions(has_device_tools))
+pub fn tern_orchestration_system_prompt(
+    has_tern_mcp: bool,
+    has_device_tools: bool,
+) -> Option<String> {
+    has_tern_mcp.then(|| orchestration_instructions(has_device_tools))
 }
 
 #[cfg(test)]
@@ -246,28 +243,28 @@ mod tests {
             "ssh",
             "`hostId`",
         ] {
-            assert!(T3_CODE_DEVICE_TOOL_INSTRUCTIONS.contains(intent));
+            assert!(TERN_DEVICE_TOOL_INSTRUCTIONS.contains(intent));
         }
-        assert!(!T3_CODE_DEVICE_TOOL_INSTRUCTIONS.contains("ToolSearch"));
+        assert!(!TERN_DEVICE_TOOL_INSTRUCTIONS.contains("ToolSearch"));
         let load_line = " Load them with ToolSearch `select:mcp__tern__device_list,mcp__tern__device_open,mcp__tern__device_screenshot,mcp__tern__device_close`.";
-        assert!(T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH.contains(load_line));
+        assert!(TERN_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH.contains(load_line));
         assert_eq!(
-            T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH.replacen(load_line, "", 1),
-            *T3_CODE_DEVICE_TOOL_INSTRUCTIONS
+            TERN_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH.replacen(load_line, "", 1),
+            *TERN_DEVICE_TOOL_INSTRUCTIONS
         );
     }
 
     #[test]
     fn open_the_app_before_the_returned_commands_snapshots_screenshots_and_input() {
         assert!(
-            T3_CODE_DEVICE_TOOL_INSTRUCTIONS
+            TERN_DEVICE_TOOL_INSTRUCTIONS
                 .contains("its snapshots, screenshots and input need `open <app>` first,")
         );
     }
 
     #[test]
     fn keep_the_failure_rule_from_taking_over_or_closing_a_session_another_thread_holds() {
-        assert!(T3_CODE_DEVICE_TOOL_INSTRUCTIONS.contains(
+        assert!(TERN_DEVICE_TOOL_INSTRUCTIONS.contains(
             "follow its advice once, but never reuse or close another session unless the user explicitly asked; if it still fails,"
         ));
     }
@@ -275,47 +272,47 @@ mod tests {
     #[test]
     fn reach_opencode_and_cursor_only_when_the_session_holds_device_access() {
         assert!(
-            t3_orchestration_system_prompt(true, true)
+            tern_orchestration_system_prompt(true, true)
                 .unwrap()
-                .contains(T3_CODE_DEVICE_TOOL_INSTRUCTIONS.as_str())
+                .contains(TERN_DEVICE_TOOL_INSTRUCTIONS.as_str())
         );
         assert!(
-            !t3_orchestration_system_prompt(true, false)
+            !tern_orchestration_system_prompt(true, false)
                 .unwrap()
                 .contains("## tern devices")
         );
-        assert_eq!(t3_orchestration_system_prompt(false, true), None);
+        assert_eq!(tern_orchestration_system_prompt(false, true), None);
 
         let first_run = |has_device_tools| {
-            t3_orchestration_prompt(&T3OrchestrationPromptInput {
+            tern_orchestration_prompt(&TernOrchestrationPromptInput {
                 prompt: LOGIN,
-                has_t3_mcp: true,
+                has_tern_mcp: true,
                 has_device_tools,
                 ..Default::default()
             })
         };
-        assert!(first_run(true).contains(T3_CODE_DEVICE_TOOL_INSTRUCTIONS.as_str()));
+        assert!(first_run(true).contains(TERN_DEVICE_TOOL_INSTRUCTIONS.as_str()));
         assert!(!first_run(false).contains("## tern devices"));
 
         let later_run = |device_instructions_delivered| {
-            t3_orchestration_prompt(&T3OrchestrationPromptInput {
+            tern_orchestration_prompt(&TernOrchestrationPromptInput {
                 prompt: LOGIN,
-                has_t3_mcp: true,
+                has_tern_mcp: true,
                 has_device_tools: true,
                 orchestration_delivered: true,
                 device_instructions_delivered,
                 ..Default::default()
             })
         };
-        assert!(later_run(false).contains(T3_CODE_DEVICE_TOOL_INSTRUCTIONS.as_str()));
-        assert!(!later_run(false).contains(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim()));
+        assert!(later_run(false).contains(TERN_DEVICE_TOOL_INSTRUCTIONS.as_str()));
+        assert!(!later_run(false).contains(TERN_ORCHESTRATION_INSTRUCTIONS.trim()));
         assert_eq!(later_run(true), LOGIN);
 
         // A provider's own guidance reaches a conversation that already had the rest.
         let provider_run = |provider_instructions_delivered| {
-            t3_orchestration_prompt(&T3OrchestrationPromptInput {
+            tern_orchestration_prompt(&TernOrchestrationPromptInput {
                 prompt: LOGIN,
-                has_t3_mcp: true,
+                has_tern_mcp: true,
                 orchestration_delivered: true,
                 provider_instructions: Some("Mark awaited shells."),
                 provider_instructions_delivered,
@@ -323,35 +320,37 @@ mod tests {
             })
         };
         assert!(provider_run(false).contains("Mark awaited shells."));
-        assert!(!provider_run(false).contains(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim()));
+        assert!(!provider_run(false).contains(TERN_ORCHESTRATION_INSTRUCTIONS.trim()));
         assert_eq!(provider_run(true), LOGIN);
     }
 
     #[test]
     fn reach_acp_agents_again_when_device_access_changes_mid_thread() {
-        let state = T3AcpInstructionState {
+        let state = TernAcpInstructionState {
             interaction_mode: "default",
-            has_t3_mcp: true,
+            has_tern_mcp: true,
             has_device_tools: false,
             tool_exposure: None,
         };
-        let with_devices = t3_acp_prompt_with_instructions(
+        let with_devices = tern_acp_prompt_with_instructions(
             LOGIN,
-            &T3AcpInstructionState {
+            &TernAcpInstructionState {
                 has_device_tools: true,
                 ..state
             },
             Some(&state),
         );
-        assert!(with_devices.contains(T3_CODE_DEVICE_TOOL_INSTRUCTIONS.as_str()));
+        assert!(with_devices.contains(TERN_DEVICE_TOOL_INSTRUCTIONS.as_str()));
         assert_eq!(
-            t3_acp_prompt_with_instructions("Again.", &state, Some(&state)),
+            tern_acp_prompt_with_instructions("Again.", &state, Some(&state)),
             "Again."
         );
-        assert!(!t3_acp_prompt_with_instructions("Hi.", &state, None).contains("## tern devices"));
-        let with_proxy = t3_acp_prompt_with_instructions(
+        assert!(
+            !tern_acp_prompt_with_instructions("Hi.", &state, None).contains("## tern devices")
+        );
+        let with_proxy = tern_acp_prompt_with_instructions(
             "Render a chart.",
-            &T3AcpInstructionState {
+            &TernAcpInstructionState {
                 tool_exposure: Some("deferred-proxy"),
                 ..state
             },
@@ -359,25 +358,25 @@ mod tests {
         );
         assert!(with_proxy.contains("including `delegate_task`"));
         assert!(with_proxy.contains("tool_call({ name, arguments })"));
-        assert!(!t3_acp_prompt_with_instructions("Hi.", &state, None).contains("tool_call("));
+        assert!(!tern_acp_prompt_with_instructions("Hi.", &state, None).contains("tool_call("));
     }
 
     #[test]
     fn keeps_slash_commands_at_the_start_of_the_prompt() {
-        let state = T3AcpInstructionState {
+        let state = TernAcpInstructionState {
             interaction_mode: "plan",
-            has_t3_mcp: false,
+            has_tern_mcp: false,
             has_device_tools: false,
             tool_exposure: None,
         };
         assert_eq!(
-            t3_acp_prompt_with_instructions("  /compact", &state, None),
+            tern_acp_prompt_with_instructions("  /compact", &state, None),
             "  /compact"
         );
         assert_eq!(
-            t3_acp_prompt_with_instructions("Plan it.", &state, None),
+            tern_acp_prompt_with_instructions("Plan it.", &state, None),
             format!(
-                "<tern_instructions>\n{T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS}\n</tern_instructions>\n\n<user_request>\nPlan it.\n</user_request>"
+                "<tern_instructions>\n{TERN_ACP_PLAN_MODE_INSTRUCTIONS}\n</tern_instructions>\n\n<user_request>\nPlan it.\n</user_request>"
             )
         );
     }

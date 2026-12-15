@@ -784,16 +784,23 @@ fn active_pick(thread: &ThreadSubject, query: &str, now: f64) -> Option<(f64, bo
     exact.map(|at| (at, true)).or(latest.map(|at| (at, false)))
 }
 
-/// Without the app's worktree prefix, which nearly every branch starts with.
+/// What follows the prefix of a temporary branch made beside a branch named as the app.
+fn without_flat_prefix(branch: &str) -> Option<&str> {
+    branch
+        .strip_prefix("tern-")
+        .or_else(|| branch.strip_prefix("t3-"))
+}
+
+/// Without the app's worktree prefix, today's or a former one, which nearly every branch starts with.
 fn searchable_branch(branch: &str) -> &str {
-    for prefix in ["t3/", "t3code/"] {
+    for prefix in ["tern/", "t3/", "t3code/"] {
         if let Some(rest) = branch.strip_prefix(prefix)
             && rest.starts_with(|c: char| !c.is_whitespace())
         {
             return rest;
         }
     }
-    match branch.strip_prefix("t3-") {
+    match without_flat_prefix(branch) {
         Some(rest) if rest.len() == 8 && rest.bytes().all(|b| b.is_ascii_hexdigit()) => rest,
         _ => branch,
     }
@@ -812,8 +819,8 @@ fn thread_field_query(query: &str) -> String {
             } else {
                 word
             };
-            // "t3-abcd" while its hex is still being typed.
-            match stripped.strip_prefix("t3-") {
+            // "tern-abcd" while its hex is still being typed.
+            match without_flat_prefix(stripped) {
                 Some(hex)
                     if (1..=8).contains(&hex.len())
                         && hex.bytes().all(|b| b.is_ascii_hexdigit()) =>
@@ -1255,7 +1262,7 @@ mod tests {
     fn threads_match_their_branch_and_project_less_than_their_title() {
         let subject = ThreadSubject {
             title: "Fix the login",
-            branch: Some("t3/palette"),
+            branch: Some("tern/palette"),
             project: Some("tern"),
             activity_at: None,
             opens: None,
@@ -1266,7 +1273,7 @@ mod tests {
         assert!(by_title.quality > by_branch.quality);
         assert!(by_branch.quality > by_project.quality);
         // The worktree prefix is not searched.
-        assert!(score_thread("t3", &subject, NOW, false).is_none());
+        assert!(score_thread("tern/", &subject, NOW, false).is_none());
         // A project word narrows a title match.
         assert!(score_thread("tern login", &subject, NOW, false).is_some());
         assert!(score_thread("tern logout", &subject, NOW, false).is_none());

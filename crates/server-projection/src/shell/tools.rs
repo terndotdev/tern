@@ -1,4 +1,4 @@
-//! `resolveT3McpToolId` (`packages/shared/src/t3McpToolPresentation.ts`): which T3 tool a
+//! `resolveT3McpToolId` (`packages/shared/src/t3McpToolPresentation.ts`): which tern tool a
 //! dynamic tool call's name means, as `deriveBlockedOnThreadWait` reads it. The patterns are
 //! upstream's, with JavaScript's `.` and `\s` written out.
 
@@ -9,8 +9,8 @@ use regex::Regex;
 use tern_server_wire::own_tools::current_tool_name;
 use tern_server_wire::schema::js_trim;
 
-/// The keys of `T3_MCP_TOOLS`.
-const T3_MCP_TOOLS: &[&str] = &[
+/// The keys of `TERN_MCP_TOOLS`.
+const TERN_MCP_TOOLS: &[&str] = &[
     "link_pull_request",
     "link_pull_requests",
     "unlink_pull_request",
@@ -129,7 +129,7 @@ const T3_MCP_TOOLS: &[&str] = &[
     "send_to_user",
 ];
 
-/// `T3_MCP_SERVER_ALIASES`.
+/// `TERN_MCP_SERVER_ALIASES`.
 const SERVER_ALIASES: &[&str] = &[
     "tern",
     "tern-direct",
@@ -166,7 +166,7 @@ static OPENCODE: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)\At3-code-"));
 
 fn known(name: &str) -> Option<&'static str> {
     let name = current_tool_name(name);
-    T3_MCP_TOOLS.iter().copied().find(|tool| *tool == name)
+    TERN_MCP_TOOLS.iter().copied().find(|tool| *tool == name)
 }
 
 /// `normalizeT3McpToolLabel`.
@@ -201,7 +201,7 @@ fn parse(value: &str) -> Option<String> {
         return None;
     }
     let label = label.replace("_t3_", "_tern_");
-    T3_MCP_TOOLS
+    TERN_MCP_TOOLS
         .iter()
         .filter(|tool| label.ends_with(&format!("_{tool}")))
         .fold(None::<&str>, |longest, tool| match longest {
@@ -211,14 +211,14 @@ fn parse(value: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// `resolveT3McpToolId`: the T3 tool `tool_name` names, if any.
-pub fn t3_tool_id(tool_name: &str) -> Option<&'static str> {
+/// `resolveT3McpToolId`: the tern tool `tool_name` names, if any.
+pub fn tern_tool_id(tool_name: &str) -> Option<&'static str> {
     parse(tool_name).as_deref().and_then(known)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::t3_tool_id;
+    use super::tern_tool_id;
 
     #[test]
     fn names_resolve_as_upstream_resolves_them() {
@@ -244,7 +244,7 @@ mod tests {
             ("Bash", None),
             ("t3code.unknown_tool", None),
         ] {
-            assert_eq!(t3_tool_id(name), id, "{name}");
+            assert_eq!(tern_tool_id(name), id, "{name}");
         }
     }
 }

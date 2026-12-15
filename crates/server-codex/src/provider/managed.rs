@@ -28,7 +28,7 @@ pub type EnvironmentId = Arc<dyn Fn() -> std::io::Result<String> + Send + Sync>;
 /// The variables a managed launch never inherits, so nothing redirects tern's token.
 const STRIPPED: [&str; 4] = [
     "ACCESS_TOKEN",
-    "T3CODE_CODEX_LAUNCH_ARGS",
+    "TERN_CODEX_LAUNCH_ARGS",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
 ];

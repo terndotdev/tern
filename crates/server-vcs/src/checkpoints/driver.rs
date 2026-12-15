@@ -8,6 +8,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use regex::Regex;
 use tern_server_files::node;
+use tern_server_provider::ids;
 
 use super::capture_index::{self, ClaimInput};
 use super::process::{
@@ -22,7 +23,7 @@ const CHECKPOINT_RECOVERY_MAX_CANDIDATES: usize = 64;
 const CHECKPOINT_RECOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 const GIT_CHECK_IGNORE_MAX_STDIN_BYTES: usize = 256 * 1024;
 const HEAD_MOVES_SCAN_LIMIT: usize = 512;
-const HEAD_MARK_TRAILER: &str = "T3-Head-Moved-At";
+const HEAD_MARK_TRAILER: &str = "Tern-Head-Moved-At";
 
 const PATCH_RENDER_PREFIX_ARGS: &[&str] = &["--src-prefix=a/", "--dst-prefix=b/"];
 const WORKSPACE_GIT_HARDENED_CONFIG_ARGS: &[&str] = &[
@@ -303,7 +304,7 @@ impl GitCheckpointDriver {
             let index_id = uuid::Uuid::new_v4().to_string();
             let temp_index_path = node::join(&[
                 &repo.git_common_dir,
-                &format!("t3-checkpoint-index-{index_id}"),
+                &format!("tern-checkpoint-index-{index_id}"),
             ]);
             let kept_index_path = format!("{temp_index_path}.keep");
             let host_env: HashMap<String, String> = std::env::vars().collect();
@@ -312,7 +313,7 @@ impl GitCheckpointDriver {
 
             let private_objects = node::join(&[
                 &shared_objects,
-                &format!("tmp_objdir-t3-checkpoint-{index_id}"),
+                &format!("tmp_objdir-tern-checkpoint-{index_id}"),
             ]);
             std::fs::create_dir_all(&private_objects).map_err(|error| VcsError::Storage {
                 operation: operation.to_owned(),
@@ -675,11 +676,11 @@ impl GitCheckpointDriver {
                 let message = match &head_mark {
                     Some(mark) => {
                         format!(
-                            "t3 checkpoint ref={}\n\n{HEAD_MARK_TRAILER}: {mark}",
+                            "tern checkpoint ref={}\n\n{HEAD_MARK_TRAILER}: {mark}",
                             input.checkpoint_ref
                         )
                     }
-                    None => format!("t3 checkpoint ref={}", input.checkpoint_ref),
+                    None => format!("tern checkpoint ref={}", input.checkpoint_ref),
                 };
 
                 let parent_head = if !repo.head_exists {
@@ -1218,7 +1219,10 @@ impl GitCheckpointDriver {
         durable: &[String],
     ) -> Result<Option<TurnStart>, VcsError> {
         static TRAILER: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?m)^T3-Head-Moved-At: (\d+) (\d+)$").unwrap());
+            // A checkpoint from before #910 has the second.
+            LazyLock::new(|| {
+                Regex::new(r"(?m)^(?:Tern|T3)-Head-Moved-At: (\d+) (\d+)$").unwrap()
+            });
         let Some(captures) = TRAILER.captures(&previous.message) else {
             return Ok(None);
         };
@@ -1340,7 +1344,7 @@ impl GitCheckpointDriver {
             "-p".to_owned(),
             previous.commit.clone(),
             "-m".to_owned(),
-            format!("t3 checkpoint turn start ref={checkpoint_ref}"),
+            format!("tern checkpoint turn start ref={checkpoint_ref}"),
         ]);
         let mut ct_env = commit_env.to_vec();
         ct_env.push((
@@ -1584,9 +1588,9 @@ impl GitCheckpointDriver {
 
         let message = match head_mark {
             Some(mark) => {
-                format!("t3 checkpoint ref={checkpoint_ref}\n\n{HEAD_MARK_TRAILER}: {mark}")
+                format!("tern checkpoint ref={checkpoint_ref}\n\n{HEAD_MARK_TRAILER}: {mark}")
             }
-            None => format!("t3 checkpoint ref={checkpoint_ref}"),
+            None => format!("tern checkpoint ref={checkpoint_ref}"),
         };
         let mut ct_args = durable.clone();
         ct_args.extend([
@@ -2281,15 +2285,14 @@ impl GitCheckpointDriver {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), VcsError>> + Send + 'a>>
     {
         Box::pin(async move {
-            for checkpoint_ref in checkpoint_refs {
+            let former = checkpoint_refs
+                .iter()
+                .filter_map(|checkpoint_ref| ids::former_checkpoint_ref(checkpoint_ref));
+            for checkpoint_ref in checkpoint_refs.iter().cloned().chain(former) {
                 let mut input = GitInput::new(
                     "GitVcsDriver.checkpoints.deleteCheckpointRefs",
                     cwd,
-                    vec![
-                        "update-ref".to_owned(),
-                        "-d".to_owned(),
-                        checkpoint_ref.clone(),
-                    ],
+                    vec!["update-ref".to_owned(), "-d".to_owned(), checkpoint_ref],
                 );
                 input.allow_non_zero_exit = true;
                 self.process.run_git(input).await?;
@@ -2706,7 +2709,34 @@ impl GitCheckpointDriver {
         Ok(result.exit_code == 0)
     }
 
+    /// The name `checkpoint_ref` has in the repository: the former one when only that is there.
+    pub async fn stored_checkpoint_ref(&self, cwd: &str, checkpoint_ref: String) -> String {
+        let Some(former) = ids::former_checkpoint_ref(&checkpoint_ref) else {
+            return checkpoint_ref;
+        };
+        // A failed lookup leaves today's name, whose own use then says what went wrong.
+        if matches!(self.resolve_ref(cwd, &checkpoint_ref).await, Ok(None))
+            && matches!(self.resolve_ref(cwd, &former).await, Ok(Some(_)))
+        {
+            return former;
+        }
+        checkpoint_ref
+    }
+
+    /// The commit a checkpoint's ref names, under today's name or the former one.
     async fn resolve_checkpoint_commit(
+        &self,
+        cwd: &str,
+        checkpoint_ref: &str,
+    ) -> Result<Option<String>, VcsError> {
+        let commit = self.resolve_ref(cwd, checkpoint_ref).await?;
+        match ids::former_checkpoint_ref(checkpoint_ref) {
+            Some(former) if commit.is_none() => self.resolve_ref(cwd, &former).await,
+            _ => Ok(commit),
+        }
+    }
+
+    async fn resolve_ref(
         &self,
         cwd: &str,
         checkpoint_ref: &str,

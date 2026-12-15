@@ -868,7 +868,7 @@ async fn validate_with_acp(
         )
     };
     let profile_directory = tempfile::Builder::new()
-        .prefix("t3-antigravity-validate-")
+        .prefix("tern-antigravity-validate-")
         .tempdir()
         .map_err(|_| could_not_start())?;
     let auth = AuthConfig {

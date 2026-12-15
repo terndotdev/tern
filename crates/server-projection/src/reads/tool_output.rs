@@ -476,7 +476,7 @@ fn claude_mcp_tool_name(server: &str, tool: &str) -> String {
 /// reads one item: `htmlRenderFromToolItem`, then `mcpAppFromToolItem`, then
 /// `previewRecordingIdFromToolItem`. The caller keeps only the thread's own ids.
 pub fn rendered_attachment_id(tool_name: Option<&str>, output: Option<&Value>) -> Option<String> {
-    let tool = tool_name.and_then(crate::shell::tools::t3_tool_id);
+    let tool = tool_name.and_then(crate::shell::tools::tern_tool_id);
     let compact = compact_dynamic_tool_output(output);
     let field = |key: &str| compact.as_ref().and_then(|compact| compact.get(key));
     let html_render = (tool_name == Some(OPENCODE_CODE_MODE_TOOL_NAME)

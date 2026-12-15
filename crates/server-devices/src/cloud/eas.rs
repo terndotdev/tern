@@ -26,10 +26,10 @@ use crate::hub::{HubQuery, HubReady, HubRoute};
 use crate::process::Processes;
 use crate::{Device, DevicePlatform, HostSummary, Session};
 
-const CREATE: &str = "mutation T3CreateEasSimulatorSession($input: CreateDeviceRunSessionInput!) { deviceRunSession { createDeviceRunSession(deviceRunSessionInput: $input) { id } } }";
-const SESSION: &str = "query T3EasSimulatorSession($id: ID!) { deviceRunSessions { byId(deviceRunSessionId: $id) { id status remoteConfig { __typename ... on AgentDeviceRunSessionRemoteConfig { agentDeviceRemoteSessionUrl agentDeviceRemoteSessionToken webPreviewToken previewApiUrl } } } } }";
-const ACTIVE: &str = "query T3ActiveEasSimulatorSessions($appId: String!, $filter: DeviceRunSessionFilterInput) { app { byId(appId: $appId) { deviceRunSessionsPaginated(first: 50, filter: $filter) { edges { node { id name } } } } } }";
-const STOP: &str = "mutation T3StopEasSimulatorSession($id: ID!) { deviceRunSession { ensureDeviceRunSessionStopped(deviceRunSessionId: $id) { id status } } }";
+const CREATE: &str = "mutation TernCreateEasSimulatorSession($input: CreateDeviceRunSessionInput!) { deviceRunSession { createDeviceRunSession(deviceRunSessionInput: $input) { id } } }";
+const SESSION: &str = "query TernEasSimulatorSession($id: ID!) { deviceRunSessions { byId(deviceRunSessionId: $id) { id status remoteConfig { __typename ... on AgentDeviceRunSessionRemoteConfig { agentDeviceRemoteSessionUrl agentDeviceRemoteSessionToken webPreviewToken previewApiUrl } } } } }";
+const ACTIVE: &str = "query TernActiveEasSimulatorSessions($appId: String!, $filter: DeviceRunSessionFilterInput) { app { byId(appId: $appId) { deviceRunSessionsPaginated(first: 50, filter: $filter) { edges { node { id name } } } } } }";
+const STOP: &str = "mutation TernStopEasSimulatorSession($id: ID!) { deviceRunSession { ensureDeviceRunSessionStopped(deviceRunSessionId: $id) { id status } } }";
 
 #[derive(Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

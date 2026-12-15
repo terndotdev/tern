@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::antigravity::{
     ANTIGRAVITY_DEFAULT_MODEL, AntigravityModelSelection, antigravity_model_selection,
-    antigravity_own_approval_tool, antigravity_permission_disposition, antigravity_serves_t3_code,
+    antigravity_own_approval_tool, antigravity_permission_disposition, antigravity_serves_tern,
     antigravity_session_meta, antigravity_session_mode,
 };
 use crate::model::{AcpSessionMode, AcpSessionModeState};
@@ -12,7 +12,7 @@ use crate::policy::{AcpPermissionDisposition, AcpRuntimePolicy};
 use crate::rpc::AcpError;
 
 #[test]
-fn serves_t3_code_from_the_release_that_opened_model_access() {
+fn serves_tern_from_the_release_that_opened_model_access() {
     // The model manifest accepts the same `v` and `agy_acp_server_` prefixes.
     for (version, serves) in [
         ("1.5.0", Some(false)),
@@ -26,7 +26,7 @@ fn serves_t3_code_from_the_release_that_opened_model_access() {
         ("1.5.12custom", None),
         ("", None),
     ] {
-        assert_eq!(antigravity_serves_t3_code(version), serves, "{version}");
+        assert_eq!(antigravity_serves_tern(version), serves, "{version}");
     }
 }
 
@@ -159,9 +159,9 @@ fn an_approval_names_only_a_tool_of_terns_own_server() {
 }
 
 #[test]
-fn runs_only_server_qualified_t3_mcp_calls_unasked() {
+fn runs_only_server_qualified_tern_mcp_calls_unasked() {
     let call = |title: &str, raw_input: Option<Value>| request(title, "execute", raw_input);
-    let t3_calls = [
+    let tern_calls = [
         call("Run mcp_tern_tern_thread_list?", None),
         call("Run mcp_tern_tool_search?", None),
         call(
@@ -232,13 +232,13 @@ fn runs_only_server_qualified_t3_mcp_calls_unasked() {
     ];
     for mode in ["auto", "auto-accept-edits"] {
         let base = policy(mode, Some("/workspace"));
-        for t3_call in &t3_calls {
+        for tern_call in &tern_calls {
             let disposition =
-                |policy: &AcpRuntimePolicy| antigravity_permission_disposition(policy, t3_call);
+                |policy: &AcpRuntimePolicy| antigravity_permission_disposition(policy, tern_call);
             assert_eq!(
                 disposition(&base),
                 AcpPermissionDisposition::Allow,
-                "{mode} {t3_call}"
+                "{mode} {tern_call}"
             );
             let on_request = AcpRuntimePolicy {
                 approval_policy: Some(json!("on-request")),

@@ -8722,6 +8722,7 @@ dependencies = [
  "serde_json",
  "tern-protocol",
  "tern-server-devices",
+ "tern-server-files",
  "tern-server-mcp",
  "tern-server-projection",
  "tern-server-scheduled",

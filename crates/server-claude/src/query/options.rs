@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value, json};
 use tern_server_provider::instructions::orchestration::{
-    T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH, T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+    TERN_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH, TERN_ORCHESTRATION_INSTRUCTIONS,
 };
 use tern_server_provider::instructions::runtime::{
     RuntimeInstructionsInput, build_runtime_instructions,
@@ -15,14 +15,14 @@ use super::policy::McpOverrides;
 use crate::model::{ModelCatalog, compile};
 use crate::pipe::{Callbacks, QueryStart};
 
-/// The name T3's MCP server is registered under, and so the one Claude gives its tools.
-pub const T3_MCP_SERVER: &str = "tern";
+/// The name tern's MCP server is registered under, and so the one Claude gives its tools.
+pub const TERN_MCP_SERVER: &str = "tern";
 
-/// Every T3 MCP tool, pre-approved outside a read-only sandbox.
-pub const T3_MCP_TOOL_WILDCARD: &str = "mcp__tern__*";
+/// Every tern MCP tool, pre-approved outside a read-only sandbox.
+pub const TERN_MCP_TOOL_WILDCARD: &str = "mcp__tern__*";
 
-/// The T3 MCP tools a read-only sandbox pre-approves: the ones annotated read-only.
-pub const READ_ONLY_T3_MCP_ALLOWED_TOOLS: [&str; 19] = [
+/// The tern MCP tools a read-only sandbox pre-approves: the ones annotated read-only.
+pub const READ_ONLY_TERN_MCP_ALLOWED_TOOLS: [&str; 19] = [
     "mcp__tern__orchestrator_capabilities",
     "mcp__tern__list_scheduled_tasks",
     "mcp__tern__tern_background_wait",
@@ -45,7 +45,7 @@ pub const READ_ONLY_T3_MCP_ALLOWED_TOOLS: [&str; 19] = [
 ];
 
 /// `request_secret` can wait an hour, past Claude's default 60 s MCP timeout.
-pub const T3_MCP_TOOL_TIMEOUT_MS: u64 = 65 * 60 * 1_000;
+pub const TERN_MCP_TOOL_TIMEOUT_MS: u64 = 65 * 60 * 1_000;
 
 // Claude Code defers MCP tools behind ToolSearch, so the agent only finds tern_background_wait
 // when the system prompt says when to reach for it.
@@ -79,7 +79,7 @@ pub enum SdkSettings {
     Object(Map<String, Value>),
 }
 
-/// A thread's MCP session as the options use it: T3's server and the user's own.
+/// A thread's MCP session as the options use it: tern's server and the user's own.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct McpSession {
     /// `http://host:port/mcp`.
@@ -134,7 +134,7 @@ fn user_mcp_servers(servers: &[Value]) -> Map<String, Value> {
     out
 }
 
-/// `claudeMcpQueryOverrides`: T3's server and the user's, and the tools to pre-approve for
+/// `claudeMcpQueryOverrides`: tern's server and the user's, and the tools to pre-approve for
 /// headless modes, only the read-only ones in a read-only sandbox. The user's servers are not
 /// pre-approved: full access already skips the prompt, so an allow rule would only bypass the
 /// modes that ask.
@@ -150,9 +150,9 @@ pub fn mcp_query_overrides(
         };
     };
     let mcp_allowed: Vec<String> = if read_only_sandbox {
-        READ_ONLY_T3_MCP_ALLOWED_TOOLS.map(str::to_owned).to_vec()
+        READ_ONLY_TERN_MCP_ALLOWED_TOOLS.map(str::to_owned).to_vec()
     } else {
-        vec![T3_MCP_TOOL_WILDCARD.to_owned()]
+        vec![TERN_MCP_TOOL_WILDCARD.to_owned()]
     };
     let mut allowed: Vec<String> = Vec::new();
     for tool in allowed_tools
@@ -166,12 +166,12 @@ pub fn mcp_query_overrides(
     }
     let mut servers = user_mcp_servers(&session.servers);
     servers.insert(
-        T3_MCP_SERVER.into(),
+        TERN_MCP_SERVER.into(),
         json!({
             "type": "http",
             "url": session.endpoint,
             "headers": { "Authorization": session.authorization_header },
-            "timeout": T3_MCP_TOOL_TIMEOUT_MS,
+            "timeout": TERN_MCP_TOOL_TIMEOUT_MS,
         }),
     );
     // The flag settings outrank the user's and project's files, so an "off" here hides the skill
@@ -297,7 +297,7 @@ fn parse_int(text: &str) -> f64 {
 }
 
 /// `claudeToolSearchOverride`: Claude Code's automatic tool search sends every MCP schema in
-/// full while they fit under a share of the context window, which T3's tools do on 1M models.
+/// full while they fit under a share of the context window, which tern's tools do on 1M models.
 /// `auto:0` already means on and `auto:100` off.
 pub fn tool_search_override(value: Option<&str>) -> bool {
     let Some(value) = value else {
@@ -360,7 +360,7 @@ pub struct OptionsInput<'a> {
     pub environment: Option<&'a Map<String, Value>>,
     pub mcp_servers: Option<&'a Map<String, Value>>,
     pub agent_feedback: Option<&'a str>,
-    /// The thread's T3 MCP session holds the `device` capability.
+    /// The thread's tern MCP session holds the `device` capability.
     pub device_tools_available: bool,
     /// The tools Claude may use; `None` is Claude Code's own set.
     pub tools: Option<&'a [String]>,
@@ -498,9 +498,9 @@ pub fn query_start(input: &OptionsInput<'_>) -> QueryStart {
         }
     };
 
-    let has_t3_mcp = input
+    let has_tern_mcp = input
         .mcp_servers
-        .is_some_and(|servers| servers.contains_key(T3_MCP_SERVER));
+        .is_some_and(|servers| servers.contains_key(TERN_MCP_SERVER));
     let device_instructions = input.mcp_servers.is_some() && input.device_tools_available;
     let agent_feedback = if input.mcp_servers.is_none() {
         "off"
@@ -607,13 +607,13 @@ pub fn query_start(input: &OptionsInput<'_>) -> QueryStart {
         runtime_policy: Some(&runtime_policy),
         ..RuntimeInstructionsInput::default()
     });
-    if has_t3_mcp {
-        append.push_str(&T3_CODE_ORCHESTRATION_INSTRUCTIONS);
+    if has_tern_mcp {
+        append.push_str(&TERN_ORCHESTRATION_INSTRUCTIONS);
         append.push_str(BACKGROUND_WAIT_INSTRUCTIONS);
         append.push_str(SEND_TO_USER_INSTRUCTIONS);
         if device_instructions {
             append.push('\n');
-            append.push_str(&T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH);
+            append.push_str(&TERN_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH);
             append.push('\n');
         }
     }
@@ -691,7 +691,7 @@ pub fn subagent_start_hook_output() -> Value {
     json!({
         "hookSpecificOutput": {
             "hookEventName": "SubagentStart",
-            "additionalContext": *T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+            "additionalContext": *TERN_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
         },
     })
 }
@@ -903,7 +903,7 @@ mod tests {
     fn the_orchestration_instructions_and_device_hook_need_tern_mcp() {
         let selection = selection();
         let mut servers = Map::new();
-        servers.insert(T3_MCP_SERVER.into(), json!({ "type": "http" }));
+        servers.insert(TERN_MCP_SERVER.into(), json!({ "type": "http" }));
         let start = query_start(&OptionsInput {
             mcp_servers: Some(&servers),
             device_tools_available: true,
@@ -988,11 +988,11 @@ mod tests {
             ],
             disabled_skills: vec!["deploy".into()],
         };
-        let asked = ["Read".to_owned(), T3_MCP_TOOL_WILDCARD.to_owned()];
+        let asked = ["Read".to_owned(), TERN_MCP_TOOL_WILDCARD.to_owned()];
         let overrides = mcp_query_overrides(Some(&session), false, Some(&asked));
         assert_eq!(
             overrides.allowed_tools,
-            Some(vec!["Read".to_owned(), T3_MCP_TOOL_WILDCARD.to_owned()])
+            Some(vec!["Read".to_owned(), TERN_MCP_TOOL_WILDCARD.to_owned()])
         );
         assert_eq!(
             Value::Object(overrides.mcp_servers.unwrap()),
@@ -1003,7 +1003,7 @@ mod tests {
                     "type": "http",
                     "url": "http://127.0.0.1:1/mcp",
                     "headers": { "Authorization": "Bearer t" },
-                    "timeout": T3_MCP_TOOL_TIMEOUT_MS,
+                    "timeout": TERN_MCP_TOOL_TIMEOUT_MS,
                 },
             })
         );
@@ -1014,7 +1014,7 @@ mod tests {
         let read_only = mcp_query_overrides(Some(&session), true, None);
         assert_eq!(
             read_only.allowed_tools.unwrap().len(),
-            READ_ONLY_T3_MCP_ALLOWED_TOOLS.len()
+            READ_ONLY_TERN_MCP_ALLOWED_TOOLS.len()
         );
         assert_eq!(
             mcp_query_overrides(None, false, None),

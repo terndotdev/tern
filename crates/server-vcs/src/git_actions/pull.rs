@@ -19,14 +19,12 @@ pub(super) struct PullPlan {
 impl GitActions {
     pub(super) async fn plan_pull(&self, cwd: &str, branch: &str, writer: PullWriter) -> PullPlan {
         let explicit = self
-            .config(cwd, &format!("branch.{branch}.t3-merge-base-ref"))
+            .branch_config(cwd, branch, "merge-base-ref")
             .await
             .filter(|reference| {
                 reference.starts_with("refs/heads/") || reference.starts_with("refs/remotes/")
             });
-        let named = self
-            .config(cwd, &format!("branch.{branch}.t3-merge-base"))
-            .await;
+        let named = self.branch_config(cwd, branch, "merge-base").await;
         let mut refs = Vec::new();
         refs.extend(explicit);
         if let Some(named) = named {

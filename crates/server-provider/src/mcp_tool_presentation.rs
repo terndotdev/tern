@@ -8,7 +8,7 @@ use regex::Regex;
 use serde_json::{Map, Value};
 
 use crate::js::{DOT, collapse_space, js_trim, utf16_len};
-use crate::t3_mcp_tools::resolve_t3_mcp_tool_definition;
+use crate::tern_mcp_tools::resolve_tern_mcp_tool_definition;
 
 const DEFAULT_MAX_LENGTH: usize = 160;
 const MAX_URL_LENGTH: usize = 4096;
@@ -61,7 +61,7 @@ fn present<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
 
 /// `mcpToolPresentation`: `{title?, toolIcon?, toolSource?}` for a call to another MCP server's
 /// tool, from the call's `toolName`, `serverName`, `title`, `serverDisplayName`, `iconUrl`,
-/// `iconUrlDark` and `source`. Empty for T3's own tools, which present themselves.
+/// `iconUrlDark` and `source`. Empty for tern's own tools, which present themselves.
 pub fn mcp_tool_presentation(input: &Value) -> Value {
     let empty = Map::new();
     let input = input.as_object().unwrap_or(&empty);
@@ -86,7 +86,7 @@ pub fn mcp_tool_presentation(input: &Value) -> Value {
     let tool_value = qualified_part(2).or_else(|| tool_name.cloned());
     let tool = normalize_mcp_text(tool_value.as_ref(), DEFAULT_MAX_LENGTH);
     if let (Some(server), Some(tool)) = (&server, &tool)
-        && resolve_t3_mcp_tool_definition(Some(&format!("{server}.{tool}")), None).is_some()
+        && resolve_tern_mcp_tool_definition(Some(&format!("{server}.{tool}")), None).is_some()
     {
         return Value::Object(Map::new());
     }
@@ -195,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn leaves_t3s_own_tools_and_bare_names_to_present_themselves() {
+    fn leaves_terns_own_tools_and_bare_names_to_present_themselves() {
         assert_eq!(
             mcp_tool_presentation(&json!({ "toolName": "mcp__tern__html_render" })),
             json!({})

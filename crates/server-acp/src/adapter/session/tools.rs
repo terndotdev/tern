@@ -2,9 +2,9 @@
 //! the terminals the agent runs itself (`projectAgentTerminalUpdate`). Plans are in
 //! [`super::plans`].
 //!
-//! The generic flavor has no background tasks or subagents, and T3's MCP tool results are not
+//! The generic flavor has no background tasks or subagents, and tern's MCP tool results are not
 //! recovered from the MCP server yet (`mcpSessions.takeToolResult`, a later slice): a call to
-//! T3's tools shows the output the agent reported.
+//! tern's tools shows the output the agent reported.
 
 use serde_json::{Map, Value, json};
 use tern_server_provider::mcp_tool_presentation::mcp_tool_presentation;
@@ -273,7 +273,7 @@ impl Session {
         self.emit_turn_item(&item);
     }
 
-    /// `markSessionCompacted`: the next prompt resends T3's instructions.
+    /// `markSessionCompacted`: the next prompt resends tern's instructions.
     pub(crate) fn mark_session_compacted(
         &self,
         state: &mut State,

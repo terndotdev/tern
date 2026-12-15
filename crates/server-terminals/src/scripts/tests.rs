@@ -141,13 +141,13 @@ async fn quiet_fallback_ignores_events_from_other_terminals() {
 #[tokio::test]
 async fn completion_deadline_ignores_events_from_other_terminals() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let pattern = Regex::new("__T3_SETUP_DONE___tok:(-?\\d+)").unwrap();
+    let pattern = Regex::new("__TERN_SETUP_DONE___tok:(-?\\d+)").unwrap();
     // The sentinel arrives with no prompt text after it, so only the deadline can finish.
     tx.send(TerminalEvent::Output {
         thread_id: "target-thread".into(),
         terminal_id: "target-term".into(),
         sequence: 1,
-        data: "\n__T3_SETUP_DONE___tok:0\n".into(),
+        data: "\n__TERN_SETUP_DONE___tok:0\n".into(),
     })
     .unwrap();
     let flood = tokio::spawn(async move {

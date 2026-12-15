@@ -39,7 +39,7 @@ fn build_workspace(root: &Path) {
     repository(&alpha.join("node_modules/dep"));
     repository(&alpha.join(".hidden"));
     std::fs::write(
-        alpha.join("t3.json"),
+        alpha.join("tern.json"),
         r#"{ "ignoreRepositories": ["skip"] }"#,
     )
     .unwrap();

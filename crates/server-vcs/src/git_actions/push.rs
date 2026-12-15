@@ -227,15 +227,19 @@ impl GitActions {
             && let Some(up) = &to.upstream
             && (up.remote != to.remote || up.branch != to.branch)
             && self
-                .config(cwd, &format!("branch.{branch}.t3-merge-base"))
+                .branch_config(cwd, branch, "merge-base")
                 .await
                 .is_none()
         {
-            let base = format!("branch.{branch}.t3-merge-base");
+            let base = format!("branch.{branch}.tern-merge-base");
             self.git(PUSH, cwd, &["config", "--local", &base, &up.branch])
                 .await?;
-            let reference = format!("branch.{branch}.t3-merge-base-ref");
-            if self.config(cwd, &reference).await.is_none() {
+            let reference = format!("branch.{branch}.tern-merge-base-ref");
+            if self
+                .branch_config(cwd, branch, "merge-base-ref")
+                .await
+                .is_none()
+            {
                 self.git(
                     PUSH,
                     cwd,

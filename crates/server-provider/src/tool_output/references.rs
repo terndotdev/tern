@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::js::{js_trim, utf16_len, utf16_prefix};
 
-/// `HTML_RENDER_TOOL_NAME`: T3's tool that shows an HTML page in the thread.
+/// `HTML_RENDER_TOOL_NAME`: tern's tool that shows an HTML page in the thread.
 pub const HTML_RENDER_TOOL_NAME: &str = "html_render";
 /// `MCP_APP_OUTPUT_KEY`: where a tool's output names the MCP app it rendered.
 pub const MCP_APP_OUTPUT_KEY: &str = "ternMcpApp";

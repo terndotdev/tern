@@ -149,7 +149,7 @@ fn does_not_expose_arbitrary_cause_messages_and_preserves_explicit_messages() {
 }
 
 #[test]
-fn preserves_actionable_t3_errors_wrapped_by_turn_startup() {
+fn preserves_actionable_tern_errors_wrapped_by_turn_startup() {
     for (error, message) in [
         (
             json!({ "_tag": "ContextHandoffBudgetError" }),

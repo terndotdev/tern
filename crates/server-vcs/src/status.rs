@@ -776,7 +776,7 @@ fn remote_branch_exists(cwd: &str, remote: &str, branch: &str) -> Result<bool> {
 
 /// `readBranchBase`.
 fn branch_base(cwd: &str, branch: &str) -> Result<Option<String>> {
-    match git::config_value(cwd, &format!("branch.{branch}.t3-merge-base"))? {
+    match git::branch_value(cwd, branch, "merge-base")? {
         Some(base) => Ok(Some(base)),
         None => git::config_value(cwd, &format!("branch.{branch}.gh-merge-base")),
     }
@@ -785,7 +785,7 @@ fn branch_base(cwd: &str, branch: &str) -> Result<Option<String>> {
 /// `findBaseBranchForNoUpstream` without `allowRemoteOfCurrent`, which status never asks for.
 /// Upstream keeps the answer while the inputs it read stay the same; own mode reads it again.
 fn base_for_no_upstream(cwd: &str, branch: &str) -> Result<Option<Base>> {
-    let configured_ref = git::config_value(cwd, &format!("branch.{branch}.t3-merge-base-ref"))?;
+    let configured_ref = git::branch_value(cwd, branch, "merge-base-ref")?;
     if let Some(configured) = configured_ref
         .as_deref()
         .filter(|name| name.starts_with("refs/heads/") || name.starts_with("refs/remotes/"))

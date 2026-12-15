@@ -216,7 +216,7 @@ pub(crate) fn activation_payload(
     Value::Object(payload)
 }
 
-/// `sessionMcpServers`: T3's server over ACP or HTTP when the agent takes it, else stdio, and
+/// `sessionMcpServers`: tern's server over ACP or HTTP when the agent takes it, else stdio, and
 /// without HTTP entries for an agent that does not advertise HTTP.
 pub(crate) fn session_mcp_servers(
     inner: &Inner,

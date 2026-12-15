@@ -100,7 +100,7 @@ struct Unit {
 
 /// The shared worker and the streams it serves.
 pub struct Batcher {
-    /// `T3CODE_PROVIDER_COMMIT_BATCHING`: off, every snapshot writes alone, as a control does.
+    /// `TERN_PROVIDER_COMMIT_BATCHING`: off, every snapshot writes alone, as a control does.
     enabled: bool,
     db: Arc<Database>,
     viewers: Arc<Viewers>,
@@ -161,9 +161,9 @@ fn coalesce(stream: u64, jobs: Vec<Job>) -> Vec<Unit> {
 
 impl Batcher {
     /// The batcher and its worker thread, which stops once the batcher is dropped. Batching is on
-    /// unless `T3CODE_PROVIDER_COMMIT_BATCHING` is `false`, as upstream reads it.
+    /// unless `TERN_PROVIDER_COMMIT_BATCHING` is `false`, as upstream reads it.
     pub fn new(db: Arc<Database>, viewers: Arc<Viewers>) -> Arc<Self> {
-        let enabled = std::env::var("T3CODE_PROVIDER_COMMIT_BATCHING")
+        let enabled = std::env::var("TERN_PROVIDER_COMMIT_BATCHING")
             .map_or(true, |value| !value.trim().eq_ignore_ascii_case("false"));
         let batcher = Arc::new(Self {
             enabled,

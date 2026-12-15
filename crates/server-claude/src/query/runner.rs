@@ -1,5 +1,5 @@
 //! Opening a query as upstream's `layerQueryRunner` does it, the part that is not the SDK's own:
-//! a resumed session's history read before it opens, the environment the CLI gets, T3's and the
+//! a resumed session's history read before it opens, the environment the CLI gets, tern's and the
 //! user's MCP servers sent once the CLI booted (so their credentials stay out of its arguments),
 //! and what a query that ended with an error failed with.
 
@@ -17,7 +17,7 @@ use crate::pipe::{
 
 /// The variable the server's port scanner reads to tell which thread started a process
 /// (`AGENT_THREAD_ENV`, `tern-server-terminals`' `process::AGENT_THREAD_ENV`).
-pub const AGENT_THREAD_ENV: &str = "T3CODE_THREAD_ID";
+pub const AGENT_THREAD_ENV: &str = "TERN_THREAD_ID";
 
 /// The SDK has no deadline for a control request, and the CLI waits up to 30 seconds for each
 /// MCP server.

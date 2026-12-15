@@ -175,7 +175,7 @@ impl Drop for AgentGuard {
 
 impl PortDiscovery {
     pub fn new() -> Arc<Self> {
-        let listener_discovery = std::env::var("T3CODE_PORT_DISCOVERY").as_deref() != Ok("0");
+        let listener_discovery = std::env::var("TERN_PORT_DISCOVERY").as_deref() != Ok("0");
         Arc::new(Self {
             listener_discovery,
             terminal_processes: Mutex::default(),

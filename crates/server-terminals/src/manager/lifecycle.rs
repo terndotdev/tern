@@ -66,13 +66,9 @@ impl TerminalManager {
 
         let shell_override = runtime_env
             .as_ref()
-            .and_then(|e| e.get("T3CODE_TERMINAL_SHELL"))
+            .and_then(|e| e.get("TERN_TERMINAL_SHELL"))
             .map(String::as_str)
-            .or_else(|| {
-                self.base_env
-                    .get("T3CODE_TERMINAL_SHELL")
-                    .map(String::as_str)
-            });
+            .or_else(|| self.base_env.get("TERN_TERMINAL_SHELL").map(String::as_str));
         let candidates = resolve_shell_candidates(shell_override, &self.base_env);
         let home = home_directory(&self.base_env);
         let spawn_env = create_spawn_env(

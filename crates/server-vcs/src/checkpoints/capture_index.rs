@@ -1,7 +1,7 @@
 //! Scratch checkpoint capture index reuse, ported from upstream's `vcs/checkpointCaptureIndex.ts`.
 //!
 //! Each checkpoint scope keeps the scratch index of its last capture under
-//! `<gitCommonDir>/t3-checkpoint-indexes/`, so the next capture's `git add` trusts the stat data
+//! `<gitCommonDir>/tern-checkpoint-indexes/`, so the next capture's `git add` trusts the stat data
 //! of files it already hashed instead of rehashing every untracked or modified file.
 
 use std::collections::{HashMap, HashSet};
@@ -15,7 +15,7 @@ use tern_server_files::node;
 
 use super::process::{CHECKPOINT_CAPTURE_OPERATION, GitInput, OutputMode, VcsError, VcsProcess};
 
-const DIRECTORY: &str = "t3-checkpoint-indexes";
+const DIRECTORY: &str = "tern-checkpoint-indexes";
 const IDLE_MS: u128 = 14 * 24 * 60 * 60 * 1000;
 const MAX_INDEXES: usize = 32;
 const LIST_MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -614,8 +614,8 @@ mod tests {
     #[test]
     fn scope_of_keeps_trailing_slash() {
         assert_eq!(
-            scope_of("refs/t3/orchestration-v2/checkpoints/abc/ordinal/3"),
-            "refs/t3/orchestration-v2/checkpoints/abc/ordinal/"
+            scope_of("refs/tern/orchestration-v2/checkpoints/abc/ordinal/3"),
+            "refs/tern/orchestration-v2/checkpoints/abc/ordinal/"
         );
     }
 }

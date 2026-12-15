@@ -161,13 +161,16 @@ impl Settings {
 
     /// Where a managed profile remembers the modes its last session offered.
     pub(crate) fn runtime_modes_path(&self) -> PathBuf {
-        self.profile.join("t3-runtime-modes.json")
+        self.profile.join("tern-runtime-modes.json")
     }
 
     /// The modes remembered for this sign-in method.
     pub(crate) fn remembered_modes(&self) -> Option<Vec<String>> {
-        let saved: Value =
-            serde_json::from_str(&std::fs::read_to_string(self.runtime_modes_path()).ok()?).ok()?;
+        let saved = std::fs::read_to_string(self.runtime_modes_path())
+            // Where they were before #910.
+            .or_else(|_| std::fs::read_to_string(self.profile.join("t3-runtime-modes.json")))
+            .ok()?;
+        let saved: Value = serde_json::from_str(&saved).ok()?;
         if saved["authMethod"] != self.auth.method.as_str() {
             return None;
         }
@@ -185,7 +188,8 @@ impl Settings {
         let written = (|| {
             let parent = path.parent().unwrap_or(Path::new("."));
             std::fs::create_dir_all(parent)?;
-            let temporary = parent.join(format!(".t3-runtime-modes.{}.tmp", uuid::Uuid::new_v4()));
+            let temporary =
+                parent.join(format!(".tern-runtime-modes.{}.tmp", uuid::Uuid::new_v4()));
             std::fs::write(&temporary, contents)?;
             std::fs::rename(&temporary, &path)
         })();

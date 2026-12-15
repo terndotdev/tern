@@ -248,7 +248,7 @@ impl Authenticator for Redirected {
 #[tokio::test]
 async fn a_pasted_redirect_finishes_only_a_browser_sign_in_that_takes_one() {
     let binding = Binding {
-        owner: "t3".into(),
+        owner: "tern".into(),
         key: "codex".into(),
     };
     let flow = AuthFlow::with_timeout("codex", binding, Arc::new(Redirected), DEFAULT_TIMEOUT);

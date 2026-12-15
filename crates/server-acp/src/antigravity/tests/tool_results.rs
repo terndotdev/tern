@@ -443,7 +443,7 @@ fn removes_inline_images_while_preserving_valid_tool_content_and_the_local_image
 }
 
 #[test]
-fn keeps_bounded_screenshot_bytes_from_t3_mcp_tool_results() {
+fn keeps_bounded_screenshot_bytes_from_tern_mcp_tool_results() {
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
     let too_large = "A".repeat(MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH + 4);
     let notification = json!({

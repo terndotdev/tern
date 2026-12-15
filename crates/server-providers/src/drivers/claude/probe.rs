@@ -56,12 +56,12 @@ pub fn options(instance: &ClaudeSettings, cwd: &str) -> Map<String, Value> {
     options
 }
 
-/// `resolveProviderProbeTimeoutMs`: `T3CODE_CLAUDE_PROBE_TIMEOUT_MS` may only lengthen a
+/// `resolveProviderProbeTimeoutMs`: `TERN_CLAUDE_PROBE_TIMEOUT_MS` may only lengthen a
 /// deadline.
 pub fn timeout(instance: &ClaudeSettings, default: Duration) -> Duration {
     instance
         .environment
-        .get("T3CODE_CLAUDE_PROBE_TIMEOUT_MS")
+        .get("TERN_CLAUDE_PROBE_TIMEOUT_MS")
         .and_then(Value::as_str)
         .and_then(|text| text.trim().parse::<u64>().ok())
         .map(Duration::from_millis)

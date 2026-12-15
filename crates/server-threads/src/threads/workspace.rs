@@ -1185,6 +1185,8 @@ mod tests {
     #[test]
     fn temporary_branches_are_the_ones_a_launch_names_itself() {
         for name in [
+            "tern/0a1b2c3d",
+            "tern-0a1b2c3d",
             "t3/0a1b2c3d",
             "t3-0a1b2c3d",
             " T3/0A1B2C3D ",
@@ -1193,7 +1195,13 @@ mod tests {
         ] {
             assert!(is_temporary_branch(name), "{name}");
         }
-        for name in ["main", "t3/fix-build", "t3/0a1b2c3", "t3code-0a1b2c3d-x"] {
+        for name in [
+            "main",
+            "tern/fix-build",
+            "t3/fix-build",
+            "t3/0a1b2c3",
+            "t3code-0a1b2c3d-x",
+        ] {
             assert!(!is_temporary_branch(name), "{name}");
         }
     }

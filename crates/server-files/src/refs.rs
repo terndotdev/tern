@@ -6,7 +6,7 @@
 //! drops it after its own fetches and checkouts. Rust keeps none, and answers
 //! what the snapshot stands in for. Rust does not answer what it cannot answer
 //! exactly as upstream would: a failing `git`, a relative folder, or a
-//! `.t3code/vcs.json` that picks the VCS.
+//! `.tern/vcs.json` that picks the VCS.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -302,12 +302,17 @@ fn git_in(
     })
 }
 
-/// Whether a `.t3code/vcs.json` in the folder or above it picks the VCS,
+/// Where a folder says which VCS it uses, today's first and then the one from before #910.
+const VCS_FILES: [[&str; 2]; 2] = [[".tern", "vcs.json"], [".t3code", "vcs.json"]];
+
+/// Whether a `.tern/vcs.json` in the folder or above it picks the VCS,
 /// found as `VcsProjectConfig` looks for it.
 pub fn picks_vcs(cwd: &str) -> bool {
     let mut current = cwd.to_owned();
     loop {
-        if std::path::Path::new(&node::join(&[&current, ".t3code", "vcs.json"])).exists() {
+        if VCS_FILES.iter().any(|[folder, file]| {
+            std::path::Path::new(&node::join(&[&current, folder, file])).exists()
+        }) {
             return true;
         }
         let parent = node::dirname(&current);

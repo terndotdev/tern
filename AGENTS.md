@@ -12,7 +12,7 @@ Read [CLAUDE.md](CLAUDE.md) for repository conventions, [CONTRIBUTING.md](CONTRI
 	- Credentials in source, fixtures, logs or error messages, or redaction that lets part of one through.
 	- Missing authentication or authorization, caller-controlled paths or commands used without validation, or a GitHub Actions job with write access that runs pull request code.
 	- Code or tests that read or change the user's real data or credentials (the home directory, the keychain, `gh`, `~/.claude*`, `~/.codex`, `~/.ssh`) instead of a scratch folder and fakes, or tests that send paid model requests.
-	- User-visible text that names T3 Code. Identifiers kept for compatibility, such as `.t3code/`, `t3-merge-base`, `mcp.t3-code.*` and `_meta.t3*`, are not findings.
+	- User-visible text that names T3 Code. Former names that are only read, to keep stored data and older clients working, are not findings (`docs/server.md`, "Former names").
 - Everything else is P2 or lower: failures that need rare timing, unusual Git or shell configuration or another narrow edge case, style, naming, refactoring, crate layering, file length, missing tests, docs, performance without a hang, and logging. CI already checks formatting, clippy, layers and tests.
 - Judge from this repository only. `upstream/` is not checked out, so do not report differences from upstream. Skip code marked `matches upstream on purpose` unless it is a security or data-loss bug.
 - Name the trigger and the failure in one or two sentences at the affected line.

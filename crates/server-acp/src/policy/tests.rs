@@ -343,8 +343,8 @@ fn allows_reads_under_on_request_approval() {
 
 #[test]
 fn follows_links_before_checking_containment() {
-    let workspace = TempDir::new("t3-acp-permission-workspace-");
-    let outside = TempDir::new("t3-acp-permission-outside-");
+    let workspace = TempDir::new("tern-acp-permission-workspace-");
+    let outside = TempDir::new("tern-acp-permission-outside-");
     std::fs::write(outside.join("existing.ts"), "outside").unwrap();
     symlink(
         &outside.join("existing.ts"),
@@ -369,8 +369,8 @@ fn follows_links_before_checking_containment() {
 
 #[test]
 fn checks_a_path_exactly_as_the_agent_sent_it() {
-    let workspace = TempDir::new("t3-acp-permission-workspace-");
-    let outside = TempDir::new("t3-acp-permission-outside-");
+    let workspace = TempDir::new("tern-acp-permission-workspace-");
+    let outside = TempDir::new("tern-acp-permission-outside-");
     // Two different files: `target` stays in the folder, `target ` leads out of it.
     std::fs::write(workspace.join("target"), "").unwrap();
     symlink(&outside.join("file"), &workspace.join("target "));
@@ -391,8 +391,8 @@ fn checks_a_path_exactly_as_the_agent_sent_it() {
 
 #[test]
 fn allows_existing_and_new_files_beneath_canonical_roots() {
-    let workspace = TempDir::new("t3-acp-permission-workspace-");
-    let link_parent = TempDir::new("t3-acp-permission-link-parent-");
+    let workspace = TempDir::new("tern-acp-permission-workspace-");
+    let link_parent = TempDir::new("tern-acp-permission-link-parent-");
     std::fs::create_dir_all(workspace.join("src")).unwrap();
     std::fs::write(workspace.join("src/existing.ts"), "existing").unwrap();
     let link = link_parent.join("workspace-link");

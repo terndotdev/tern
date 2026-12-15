@@ -567,13 +567,16 @@ impl Checkpoints {
         let lock = self.workspace_lock(cwd);
         let _guard = lock.lock().await;
 
-        let checkpoint_ref = ids::checkpoint_ref(scope_id, ordinal_within_scope);
+        let mut checkpoint_ref = ids::checkpoint_ref(scope_id, ordinal_within_scope);
         let checkpoint_id = ids::checkpoint(scope_id, ordinal_within_scope);
         let repository = if force_missing {
             "missing"
         } else {
             self.probe_repository(scope).await
         };
+        if repository == "repository" {
+            checkpoint_ref = self.driver.stored_checkpoint_ref(cwd, checkpoint_ref).await;
+        }
         let status = if repository == "repository" {
             match self.driver.has_checkpoint_ref(cwd, &checkpoint_ref).await {
                 Ok(true) => "ready",
@@ -656,6 +659,11 @@ impl Checkpoints {
                 false,
             );
         }
+        // The turn before this one may have been captured before #910.
+        let previous_checkpoint_ref = self
+            .driver
+            .stored_checkpoint_ref(cwd, previous_checkpoint_ref)
+            .await;
 
         let timed_out_while_waiting = clean_head.is_none()
             && self
@@ -1643,6 +1651,93 @@ mod tests {
             .unwrap();
     }
 
+    /// A thread whose first turn ran before #910 goes on: the next turn compares with that
+    /// checkpoint, it can be restored, and deleting one leaves neither name behind.
+    #[tokio::test]
+    async fn checkpoints_under_the_former_name_keep_working() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"]).await;
+        std::fs::write(repo.join("README.md"), "first\n").unwrap();
+        git(repo, &["add", "-A"]).await;
+        git(repo, &["commit", "-q", "-m", "initial"]).await;
+        let checkpoints = Checkpoints::new();
+        let scope = root_scope("t-1", repo);
+        let baseline = || BaselineInput {
+            scope: scope.clone(),
+            ordinal_within_scope: 0,
+            source_ordinal_within_scope: None,
+            thread: None,
+            stores: ThreadStores::default(),
+        };
+        checkpoints.capture_baseline(baseline()).await.unwrap();
+        let today = ids::checkpoint_ref(text(&scope, "id"), 0);
+        let former = ids::former_checkpoint_ref(&today).unwrap();
+        git(repo, &["update-ref", &former, &today]).await;
+        git(repo, &["update-ref", "-d", &today]).await;
+        let refs = || {
+            git(
+                repo,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    "refs/tern",
+                    "refs/t3",
+                ],
+            )
+        };
+
+        std::fs::write(repo.join("README.md"), "second\n").unwrap();
+        // The baseline is there, so the changed file is not taken for it.
+        checkpoints.capture_baseline(baseline()).await.unwrap();
+        assert_eq!(refs().await.trim(), former);
+
+        let captured = checkpoints
+            .capture(CaptureInput {
+                scope: scope.clone(),
+                run_id: ids::run("t-1", 1),
+                node_id: ids::root_node(&ids::run("t-1", 1)),
+                ordinal: 1,
+                requested_at: json!("2026-12-06T00:00:00.000Z"),
+                captured_at: json!("2026-12-06T00:00:01.000Z"),
+                preserved: Vec::new(),
+                repository_scopes: Vec::new(),
+                repository_scopes_with_baseline: Vec::new(),
+                thread: None,
+                stores: ThreadStores::default(),
+                force_missing: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(captured.checkpoint["files"][0]["path"], "README.md");
+        let recorded = captured.baseline.unwrap();
+        assert_eq!(recorded["ref"], former);
+
+        let outcome = checkpoints
+            .restore(
+                &[RestoreTarget {
+                    scope: scope.clone(),
+                    checkpoint: recorded,
+                }],
+                std::slice::from_ref(&scope),
+            )
+            .await;
+        assert!(outcome.restored, "{:?}", outcome.cause);
+        assert_eq!(
+            std::fs::read_to_string(repo.join("README.md")).unwrap(),
+            "first\n"
+        );
+
+        let driver = &checkpoints.driver;
+        let cwd = repo.to_str().unwrap();
+        let next = ids::checkpoint_ref(text(&scope, "id"), 1);
+        driver
+            .delete_checkpoint_refs(cwd, &[today, next])
+            .await
+            .unwrap();
+        assert_eq!(refs().await, "");
+    }
+
     #[tokio::test]
     async fn restore_reports_git_index_lock_detail() {
         let dir = tempfile::tempdir().unwrap();
@@ -1738,6 +1833,9 @@ mod tests {
             assert_eq!(checkpoint["files"], json!([]));
         }
         let refs = git(repo, &["for-each-ref", "--format=%(refname)"]).await;
-        assert!(!refs.contains("t3"), "a side chat wrote a checkpoint ref");
+        assert!(
+            !refs.contains("checkpoints"),
+            "a side chat wrote a checkpoint ref"
+        );
     }
 }

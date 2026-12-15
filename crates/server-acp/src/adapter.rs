@@ -11,7 +11,7 @@
 //! - `host`: what the server lends the adapter.
 //! - `instance`: which instances it runs, and how their agent starts.
 //! - `capabilities`: what a session can do.
-//! - `mcp`: T3's MCP server as the agent gets it.
+//! - `mcp`: tern's MCP server as the agent gets it.
 //! - `session`: one session and its operations.
 //! - `tool_item`: how a tool call reads as a turn item.
 //! - `usage`: a turn's token usage from its prompts.

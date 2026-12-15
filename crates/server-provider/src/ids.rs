@@ -412,9 +412,20 @@ pub fn checkpoint_scope_ref(scope_id: &str, name: &str) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, scope_id.as_bytes());
     let hex = hex(digest.as_ref());
     format!(
-        "refs/t3/orchestration-v2/checkpoints/{}/{name}",
+        "{CHECKPOINT_REFS}{}/{name}",
         tern_server_wire::encoding::base64url_encode(&hex.as_bytes()[..32])
     )
+}
+
+/// Where checkpoints' refs are.
+const CHECKPOINT_REFS: &str = "refs/tern/orchestration-v2/checkpoints/";
+/// Where they were before #910, which checkpoints recorded then still name.
+const FORMER_CHECKPOINT_REFS: &str = "refs/t3/orchestration-v2/checkpoints/";
+
+/// The name a checkpoint's ref had before #910, or `None` for a ref that is not named as today's.
+pub fn former_checkpoint_ref(checkpoint_ref: &str) -> Option<String> {
+    let name = checkpoint_ref.strip_prefix(CHECKPOINT_REFS)?;
+    Some(format!("{FORMER_CHECKPOINT_REFS}{name}"))
 }
 
 /// `checkpointRefFor`: the Git ref a checkpoint names (`ordinal/<ordinal>`).

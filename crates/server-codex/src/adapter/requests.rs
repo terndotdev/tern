@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 use tern_server_bridge::codec::{Id, RpcError};
 use tern_server_provider::runtime_requests::{Pending, Response, RuntimeRequests};
-use tern_server_provider::t3_mcp_tools::own_approval_tool;
+use tern_server_provider::tern_mcp_tools::own_approval_tool;
 use tern_server_provider::{AdapterError, ProviderEvent};
 
 use super::thread_config::OWN_SERVERS;

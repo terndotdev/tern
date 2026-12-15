@@ -57,11 +57,12 @@ pub struct Base<'a> {
     pub start_from_origin: bool,
 }
 
-/// `isTemporaryWorktreeBranch`: `t3/<8 hex>`, `t3-<8 hex>`, or the older `t3code` names.
+/// `isTemporaryWorktreeBranch`: `tern/<8 hex>`, `tern-<8 hex>`, or the `t3` and older
+/// `t3code` names from before #910.
 pub fn is_temporary_branch(name: &str) -> bool {
     static TEMPORARY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            "^(?:t3[-/][0-9a-f]{8}|t3code(?:[-/][0-9a-f]{8}|/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}))$",
+            "^(?:(?:tern|t3)[-/][0-9a-f]{8}|t3code(?:[-/][0-9a-f]{8}|/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}))$",
         )
         .expect("a valid pattern")
     });

@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use tern_server_provider::adapter_error::{self};
 use tern_server_provider::event::ProviderEvent;
 use tern_server_provider::runtime_requests::{Pending, Response};
-use tern_server_provider::t3_mcp_tools::own_approval_tool_named;
+use tern_server_provider::tern_mcp_tools::own_approval_tool_named;
 use tern_server_provider::{AdapterError, ids, schema};
 
 use super::plans::held_tool_use_ids;

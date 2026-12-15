@@ -1,11 +1,11 @@
-//! What a subagent call launches (`antigravitySubagentLaunches`) and the batch text T3 stores
+//! What a subagent call launches (`antigravitySubagentLaunches`) and the batch text tern stores
 //! for it (`describeAntigravitySubagentLaunches`).
 
 use serde_json::{Map, Value};
 
 use crate::model::js::js_trim;
 
-/// `ANTIGRAVITY_SUBAGENT_BATCH_TITLE`: T3's title for a batch whose launch text it never saw.
+/// `ANTIGRAVITY_SUBAGENT_BATCH_TITLE`: tern's title for a batch whose launch text it never saw.
 pub const ANTIGRAVITY_SUBAGENT_BATCH_TITLE: &str = "Antigravity subagent batch";
 
 /// The input cannot launch this many swarm workers: a huge `n` must not allocate a launch per
@@ -19,8 +19,8 @@ pub struct ChildLaunch {
     pub prompt: String,
 }
 
-/// A batch's title and prompt, as T3 stores them; reads match permission-prompt tool call ids
-/// against this exact text. A batch from before T3 kept its text has no title.
+/// A batch's title and prompt, as tern stores them; reads match permission-prompt tool call ids
+/// against this exact text. A batch from before tern kept its text has no title.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BatchLaunch {
     pub title: Option<String>,

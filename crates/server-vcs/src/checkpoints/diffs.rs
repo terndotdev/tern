@@ -494,6 +494,10 @@ async fn get_turn_diff(
             .map(|cp| cp.checkpoint_ref.clone())
     };
 
+    let from_checkpoint_ref = match from_checkpoint_ref {
+        Some(name) => Some(driver.stored_checkpoint_ref(&to_scope.cwd, name).await),
+        None => None,
+    };
     let Some(from_checkpoint_ref) = from_checkpoint_ref else {
         return Err(QueryFailure {
             name: "CheckpointRefUnavailableError",

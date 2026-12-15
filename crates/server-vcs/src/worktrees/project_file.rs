@@ -1,13 +1,10 @@
-//! The two fields of `t3.json` (`T3ProjectFile`) a new worktree reads: its sparse-checkout
+//! The two fields of `tern.json` (upstream's `T3ProjectFile`) a new worktree reads: its sparse-checkout
 //! pattern file and how its submodules are initialized. A file that is not a JSON object, or
 //! whose fields have the wrong type, is invalid as a whole, as upstream's decoding fails it.
 
 use serde_json::Value;
 
-/// `T3_PROJECT_FILE_NAME`.
-pub(super) const NAME: &str = "t3.json";
-
-/// `T3_PROJECT_FILE_PATH_MAX_LENGTH`.
+/// Upstream's `T3_PROJECT_FILE_PATH_MAX_LENGTH`.
 const PATH_MAX_LENGTH: usize = 1024;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -49,10 +46,10 @@ mod tests {
     fn a_worktree_reads_only_valid_fields() {
         assert_eq!(
             parse(
-                r#"{ "worktreeSparsePatternsPath": " .t3/sparse ", "worktreeSubmodules": "none" }"#
+                r#"{ "worktreeSparsePatternsPath": " .tern/sparse ", "worktreeSubmodules": "none" }"#
             ),
             Some(ProjectFile {
-                sparse_patterns_path: Some(".t3/sparse".into()),
+                sparse_patterns_path: Some(".tern/sparse".into()),
                 submodules: Some("none".into()),
             })
         );

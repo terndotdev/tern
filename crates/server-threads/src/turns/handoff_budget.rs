@@ -18,10 +18,10 @@ const HANDOFF_BYTE_CAP: i64 = 64_000;
 const MAX_LISTED_OMITTED_ITEMS: usize = 20;
 const LEGACY_IMPORT_MAX_CHARS: usize = 32_000;
 
-/// `handoffTokenCapConfig`: reads `T3CODE_CONTEXT_HANDOFF_TOKEN_CAP`, defaulting to 16,000 and
+/// `handoffTokenCapConfig`: reads `TERN_CONTEXT_HANDOFF_TOKEN_CAP`, defaulting to 16,000 and
 /// clamping to `[1024, 64000]`.
 pub fn handoff_token_cap() -> i64 {
-    std::env::var("T3CODE_CONTEXT_HANDOFF_TOKEN_CAP")
+    std::env::var("TERN_CONTEXT_HANDOFF_TOKEN_CAP")
         .ok()
         .and_then(|v| v.trim().parse::<i64>().ok())
         .unwrap_or(DEFAULT_HANDOFF_TOKEN_CAP)

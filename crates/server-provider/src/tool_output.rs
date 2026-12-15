@@ -1,5 +1,5 @@
 //! What a turn item keeps of a tool's output, ported from `packages/shared/src/toolOutput.ts`:
-//! the compact metadata T3's own tools report (ids, counts, the page or app they rendered), the
+//! the compact metadata tern's own tools report (ids, counts, the page or app they rendered), the
 //! images a result carries, and whether a command's output reads as a failure.
 //!
 //! - this module: `compactDynamicToolOutput` and the readers built on it.
@@ -32,7 +32,7 @@ pub use references::{
 };
 
 use crate::js::{js_trim, safe_integer, space, utf16_len, utf16_prefix};
-use crate::t3_mcp_tools::resolve_t3_mcp_tool_id;
+use crate::tern_mcp_tools::resolve_tern_mcp_tool_id;
 
 /// `SEND_TO_USER_TOOL_NAME`.
 pub const SEND_TO_USER_TOOL_NAME: &str = "send_to_user";
@@ -51,7 +51,7 @@ const MAX_ENVELOPE_NODES: i64 = 128;
 /// Antigravity's terminal tool prefixes an `acp-mcp-call` result's stdout with timestamps and
 /// exit status.
 const TERMINAL_OUTPUT_MARKER: &str = "\nCommand output:\n";
-/// OpenCode 2 Code Mode reports a script's nested T3 tool calls as one item with the script's
+/// OpenCode 2 Code Mode reports a script's nested tern tool calls as one item with the script's
 /// result.
 const OPENCODE_CODE_MODE_TOOL_NAME: &str = "execute";
 
@@ -345,7 +345,7 @@ pub fn html_render_from_tool_item(
     output: Option<&Value>,
 ) -> Option<Value> {
     if tool_name != Some(OPENCODE_CODE_MODE_TOOL_NAME)
-        && resolve_t3_mcp_tool_id(tool_name) != Some(HTML_RENDER_TOOL_NAME)
+        && resolve_tern_mcp_tool_id(tool_name) != Some(HTML_RENDER_TOOL_NAME)
     {
         return None;
     }
@@ -359,7 +359,7 @@ pub fn sent_message_from_tool_item(
     output: Option<&Value>,
 ) -> Option<String> {
     if tool_name != Some(OPENCODE_CODE_MODE_TOOL_NAME)
-        && resolve_t3_mcp_tool_id(tool_name) != Some(SEND_TO_USER_TOOL_NAME)
+        && resolve_tern_mcp_tool_id(tool_name) != Some(SEND_TO_USER_TOOL_NAME)
     {
         return None;
     }
@@ -372,7 +372,7 @@ pub fn preview_recording_id_from_tool_item(
     tool_name: Option<&str>,
     output: Option<&Value>,
 ) -> Option<String> {
-    if resolve_t3_mcp_tool_id(tool_name) != Some("preview_recording_stop") {
+    if resolve_tern_mcp_tool_id(tool_name) != Some("preview_recording_stop") {
         return None;
     }
     let mut budget = Budget::new();
@@ -383,10 +383,13 @@ pub fn preview_recording_id_from_tool_item(
     bounded_id(result.data.as_ref().and_then(|data| data.get("id")))
 }
 
-/// `compactT3McpToolOutput`: the compact result a T3 MCP tool carries on its turn item, with the
-/// recording's id for `preview_recording_stop`. `None` for a tool that is not T3's.
-pub fn compact_t3_mcp_tool_output(tool_name: Option<&str>, value: Option<&Value>) -> Option<Value> {
-    let resolved = resolve_t3_mcp_tool_id(tool_name)?;
+/// `compactT3McpToolOutput`: the compact result a tern MCP tool carries on its turn item, with the
+/// recording's id for `preview_recording_stop`. `None` for a tool that is not tern's.
+pub fn compact_tern_mcp_tool_output(
+    tool_name: Option<&str>,
+    value: Option<&Value>,
+) -> Option<Value> {
+    let resolved = resolve_tern_mcp_tool_id(tool_name)?;
     let compact = compact_dynamic_tool_output(value);
     let failed = compact
         .as_ref()

@@ -422,7 +422,7 @@ async fn sign_in(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
 async fn code_login(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
     let failed = |detail: &str| Failure::setup("start", detail);
     let cwd = tempfile::Builder::new()
-        .prefix("t3-antigravity-login-")
+        .prefix("tern-antigravity-login-")
         .tempdir()
         .map_err(|_| failed("Could not create an Antigravity setup workspace."))?;
     let prepared = core.prepare(&core.settings.environment).await?;

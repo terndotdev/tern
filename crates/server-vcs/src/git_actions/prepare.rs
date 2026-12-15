@@ -202,7 +202,7 @@ impl GitActions {
                 &[
                     "config",
                     "--local",
-                    &format!("branch.{branch}.t3-pull-request"),
+                    &format!("branch.{branch}.tern-pull-request"),
                     url,
                 ],
             )
@@ -308,7 +308,7 @@ impl GitActions {
         Ok((true, true))
     }
 
-    async fn fork_branch(&self, cwd: &str, number: u64, head: &str) -> Result<String> {
+    pub(super) async fn fork_branch(&self, cwd: &str, number: u64, head: &str) -> Result<String> {
         let refs = self
             .git(
                 OP,
@@ -326,11 +326,24 @@ impl GitActions {
                         .is_some_and(|tail| tail.starts_with('/'))
             })
         };
-        let hierarchical = format!("t3code/pr-{number}/{head}");
+        // A pull request checked out before #910 keeps the branch it got then.
+        let flat_head = head.replace('/', "-");
+        let former = [
+            format!("t3code/pr-{number}/{head}"),
+            format!("t3code-pr-{number}-{flat_head}"),
+        ];
+        if let Some(branch) = refs
+            .stdout
+            .lines()
+            .find(|branch| former.iter().any(|name| name == branch))
+        {
+            return Ok(branch.to_owned());
+        }
+        let hierarchical = format!("tern/pr-{number}/{head}");
         if fits(&hierarchical) {
             return Ok(hierarchical);
         }
-        let flat = format!("t3code-pr-{number}-{}", head.replace('/', "-"));
+        let flat = format!("tern-pr-{number}-{flat_head}");
         Ok(std::iter::once(flat.clone())
             .chain((2..).map(|suffix| format!("{flat}-{suffix}")))
             .find(|name| fits(name))

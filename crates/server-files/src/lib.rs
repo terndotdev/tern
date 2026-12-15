@@ -20,6 +20,7 @@ pub mod json;
 pub mod listing;
 pub mod metadata;
 pub mod node;
+pub mod project_file;
 pub mod read_file;
 pub mod refs;
 pub mod tree;

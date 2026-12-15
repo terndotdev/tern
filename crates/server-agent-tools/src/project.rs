@@ -364,11 +364,8 @@ pub(crate) fn check_model(
 }
 
 async fn default_env_mode(root: String) -> Option<String> {
-    use std::io::Read;
     tokio::task::spawn_blocking(move || {
-        let file = std::fs::File::open(std::path::Path::new(&root).join("t3.json")).ok()?;
-        let mut text = String::new();
-        file.take(1024 * 1024).read_to_string(&mut text).ok()?;
+        let text = tern_server_files::project_file::read(std::path::Path::new(&root))?;
         let value: Value = serde_json::from_str(&text).ok()?;
         value["defaultThreadEnvMode"].as_str().map(str::to_owned)
     })

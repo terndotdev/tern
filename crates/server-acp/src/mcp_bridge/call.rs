@@ -56,7 +56,7 @@ impl ToolSession {
 
     /// `request`: the answer to `method`, or its error.
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, BridgeError> {
-        let id = format!("t3-cli-{}", self.next_id);
+        let id = format!("tern-cli-{}", self.next_id);
         self.next_id += 1;
         let answers = self
             .send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))

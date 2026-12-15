@@ -6,7 +6,7 @@
 //!
 //! - [`paths`]: entries proven to sit at their literal path below the profile.
 //! - [`proto`]: the steps' protobuf fields this reader decodes.
-//! - [`launches`]: what a subagent call launches, and the batch text T3 stores for it.
+//! - [`launches`]: what a subagent call launches, and the batch text tern stores for it.
 //! - [`records`]: the record that proves which children a subagent call launched.
 //! - [`transcript`]: a child's `transcript.jsonl`, and its steps in the child work view.
 //! - [`entries`]: a transcript as the subagent timeline's entries.

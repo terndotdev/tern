@@ -13,6 +13,10 @@ use tern_core::Endpoint;
 /// The query or hash parameter that carries a pairing code.
 const TOKEN_PARAM: &str = "token";
 
+/// What the token exchange calls a pairing code, today and before #910.
+const BOOTSTRAP_TOKEN_TYPE: &str = "urn:tern:params:oauth:token-type:environment-bootstrap";
+const FORMER_BOOTSTRAP_TOKEN_TYPE: &str = "urn:t3:params:oauth:token-type:environment-bootstrap";
+
 /// What to exchange, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingTarget {
@@ -148,32 +152,38 @@ struct TokenResponse {
 /// thread.
 pub fn pair(target: &PairingTarget, label: &str) -> Result<Endpoint, PairingError> {
     let url = format!("{}/oauth/token", target.http_origin);
-    let form = [
-        (
-            "grant_type",
-            "urn:ietf:params:oauth:grant-type:token-exchange",
-        ),
-        ("subject_token", target.code.as_str()),
-        (
-            "subject_token_type",
-            "urn:t3:params:oauth:token-type:environment-bootstrap",
-        ),
-        (
-            "requested_token_type",
-            "urn:ietf:params:oauth:token-type:access_token",
-        ),
-        ("client_label", label),
-        ("client_device_type", "desktop"),
-        ("client_os", "macOS"),
-    ];
+    let form = |token_type| {
+        [
+            (
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:token-exchange",
+            ),
+            ("subject_token", target.code.as_str()),
+            ("subject_token_type", token_type),
+            (
+                "requested_token_type",
+                "urn:ietf:params:oauth:token-type:access_token",
+            ),
+            ("client_label", label),
+            ("client_device_type", "desktop"),
+            ("client_os", "macOS"),
+        ]
+    };
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .build()
         .into();
-    let mut response = agent
-        .post(&url)
-        .send_form(form)
-        .map_err(|error| PairingError::Unreachable(error.to_string()))?;
+    let send = |token_type| {
+        agent
+            .post(&url)
+            .send_form(form(token_type))
+            .map_err(|error| PairingError::Unreachable(error.to_string()))
+    };
+    let mut response = send(BOOTSTRAP_TOKEN_TYPE)?;
+    // A server from before #910 refuses the name without spending the code.
+    if response.status().as_u16() == 400 {
+        response = send(FORMER_BOOTSTRAP_TOKEN_TYPE)?;
+    }
     let status = response.status();
     let body = response
         .body_mut()

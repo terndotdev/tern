@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
-use tern_server_provider::t3_mcp_tools::resolve_t3_mcp_tool_id;
+use tern_server_provider::tern_mcp_tools::resolve_tern_mcp_tool_id;
 
 use super::payload::{
     Budget, decode_tool_call_content, sanitize_antigravity_tool_payload, sanitize_tool_value,
@@ -227,8 +227,8 @@ fn strip_tool_summary(value: &Value) -> Value {
 /// `withoutT3McpToolSummary`: agy adds its own `toolSummary` to MCP call arguments. tern records
 /// its MCP results under the arguments it received, so the summary is dropped before the shared
 /// adapter matches them. Untitled updates cannot be identified and are stripped too; titled
-/// non-T3 calls keep it.
-fn without_t3_mcp_tool_summary(update: &Map<String, Value>, raw_input: &Value) -> Value {
+/// non-tern calls keep it.
+fn without_tern_mcp_tool_summary(update: &Map<String, Value>, raw_input: &Value) -> Value {
     if !raw_input.is_object() {
         return raw_input.clone();
     }
@@ -249,11 +249,11 @@ fn without_t3_mcp_tool_summary(update: &Map<String, Value>, raw_input: &Value) -
             data,
             ..AcpToolCallState::default()
         };
-        let t3 = extract_mcp_tool_call_identity(&tool_call, &[]).is_some_and(|identity| {
-            resolve_t3_mcp_tool_id(Some(&format!("{}.{}", identity.server, identity.tool)))
+        let own = extract_mcp_tool_call_identity(&tool_call, &[]).is_some_and(|identity| {
+            resolve_tern_mcp_tool_id(Some(&format!("{}.{}", identity.server, identity.tool)))
                 .is_some()
         });
-        if !t3 {
+        if !own {
             return raw_input.clone();
         }
     }
@@ -329,7 +329,7 @@ pub fn normalize_antigravity_session_update(notification: Value) -> Value {
     }
     if let Some(raw_input) = sent.get("rawInput") {
         let bounded =
-            sanitize_antigravity_tool_payload(&without_t3_mcp_tool_summary(sent, raw_input));
+            sanitize_antigravity_tool_payload(&without_tern_mcp_tool_summary(sent, raw_input));
         set_or_remove(
             &mut update,
             "rawInput",

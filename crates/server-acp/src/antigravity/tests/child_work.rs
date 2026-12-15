@@ -230,10 +230,10 @@ fn matches_a_permission_prompt_call_by_its_launch_text_only_when_unique() {
     let described = describe_antigravity_subagent_launches(&[launch()]);
     let matched = read(profile.path(), OPAQUE, Some(&described), &[]);
     assert_eq!(roles(&matched), [launch().role]);
-    // T3 knows a second batch with this text that the agent has not recorded yet.
+    // tern knows a second batch with this text that the agent has not recorded yet.
     let twin = sibling("f00d", &described);
     assert!(read(profile.path(), OPAQUE, Some(&described), &[twin]).is_empty());
-    // T3 stores the launch from the bounded tool payload, which keeps only a long prompt's tail.
+    // tern stores the launch from the bounded tool payload, which keeps only a long prompt's tail.
     let payload = sanitize_antigravity_tool_payload(
         &json!({ "Subagents": [{ "Role": long.role, "Prompt": long.prompt }] }),
     );

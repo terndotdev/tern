@@ -174,11 +174,11 @@ pub(crate) async fn disposable_with(
     let managed = core.managed();
     let (prefix, detail) = match purpose {
         Purpose::Text => (
-            "t3-antigravity-text-",
+            "tern-antigravity-text-",
             "Antigravity text generation failed.",
         ),
         Purpose::Setup if managed => (
-            "t3-antigravity-setup-",
+            "tern-antigravity-setup-",
             "Could not create an Antigravity setup workspace.",
         ),
         Purpose::Setup => (
