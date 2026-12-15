@@ -2,24 +2,44 @@
 //! baseline in `UPSTREAM_REF`: an empty project with two threads, then a
 //! rename, an archive, a delete, and the project's rename and removal.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use tern_protocol::rpc::{ServerMessage, decode_frame};
 use tern_protocol::shell::{ShellStreamItem, ShellThreadStatus, ThreadLocation};
 
-fn recorded_items() -> Vec<ShellStreamItem> {
-    include_str!("fixtures/shell-stream.jsonl")
+fn recorded_items() -> Result<Vec<ShellStreamItem>, String> {
+    let mut items = Vec::new();
+    for (index, frame) in include_str!("fixtures/shell-stream.jsonl")
         .lines()
-        .flat_map(|frame| decode_frame(frame).expect("the frame decodes"))
-        .flat_map(|message| match message {
-            ServerMessage::Chunk { values, .. } => values,
-            other => panic!("expected only chunks, got {other:?}"),
-        })
-        .map(|value| serde_json::from_value(value).expect("the item decodes"))
-        .collect()
+        .enumerate()
+    {
+        let line = index + 1;
+        let messages = decode_frame(frame)
+            .map_err(|error| format!("shell-stream.jsonl line {line}: {error}"))?;
+        for (index, message) in messages.into_iter().enumerate() {
+            let message_number = index + 1;
+            let ServerMessage::Chunk { values, .. } = message else {
+                return Err(format!(
+                    "shell-stream.jsonl line {line}, message {message_number}: expected a chunk, got {message:?}"
+                ));
+            };
+            for (index, value) in values.into_iter().enumerate() {
+                let item_number = index + 1;
+                let item = serde_json::from_value(value).map_err(|error| {
+                    format!(
+                        "shell-stream.jsonl line {line}, message {message_number}, item {item_number}: {error}"
+                    )
+                })?;
+                items.push(item);
+            }
+        }
+    }
+    Ok(items)
 }
 
 #[test]
-fn decodes_every_recorded_item() {
-    let kinds: Vec<&str> = recorded_items()
+fn decodes_every_recorded_item() -> Result<(), String> {
+    let kinds: Vec<&str> = recorded_items()?
         .iter()
         .map(|item| match item {
             ShellStreamItem::Snapshot {
@@ -50,11 +70,12 @@ fn decodes_every_recorded_item() {
             "project.removed",
         ],
     );
+    Ok(())
 }
 
 #[test]
-fn reads_the_fields_of_a_snapshot() {
-    let items = recorded_items();
+fn reads_the_fields_of_a_snapshot() -> Result<(), String> {
+    let items = recorded_items()?;
     let ShellStreamItem::Snapshot { snapshot, .. } = &items[0] else {
         panic!("expected a snapshot first, got {:?}", items[0]);
     };
@@ -79,11 +100,12 @@ fn reads_the_fields_of_a_snapshot() {
         assert_eq!(thread.pending_runtime_request, None);
         assert_eq!(thread.latest_visible_message, None);
     }
+    Ok(())
 }
 
 #[test]
-fn an_identity_refresh_carries_no_threads() {
-    let items = recorded_items();
+fn an_identity_refresh_carries_no_threads() -> Result<(), String> {
+    let items = recorded_items()?;
     let ShellStreamItem::Snapshot {
         snapshot,
         resolved_repository_identity_roots: Some(roots),
@@ -93,11 +115,12 @@ fn an_identity_refresh_carries_no_threads() {
     };
     assert_eq!(roots, &["/Users/dev/sample-project"]);
     assert!(snapshot.threads.is_empty());
+    Ok(())
 }
 
 #[test]
-fn reads_the_fields_of_a_thread_update() {
-    let items = recorded_items();
+fn reads_the_fields_of_a_thread_update() -> Result<(), String> {
+    let items = recorded_items()?;
     let ShellStreamItem::ThreadUpdated {
         sequence,
         location,
@@ -108,4 +131,5 @@ fn reads_the_fields_of_a_thread_update() {
     };
     assert_eq!((*sequence, *location), (4, ThreadLocation::Active));
     assert_eq!(thread.title, "Renamed thread");
+    Ok(())
 }
