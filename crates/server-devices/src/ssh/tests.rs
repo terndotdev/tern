@@ -587,3 +587,5 @@ async fn agent_daemon_gets_a_separate_forward_and_can_stop_independently() {
     );
     host.stop().await;
 }
+
+mod summary;
