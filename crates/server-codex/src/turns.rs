@@ -7,15 +7,14 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tern_server_provider::event::TurnTerminal;
-use tern_server_provider::failure::{
-    ProviderFailureInput, make_provider_failure, terminal_failure,
-};
 use tern_server_provider::{ProviderEvent, ids};
 
 use crate::Event;
+use crate::failure::Reported;
 use crate::methods::{NativeTurn, TurnStart, TurnStarted};
 use crate::{Error, Session};
 
+mod failures;
 mod requests;
 mod tools;
 
@@ -102,6 +101,10 @@ pub struct Turn {
     terminal: bool,
     items: HashMap<String, Item>,
     plan_ids: HashMap<String, String>,
+    /// The last error Codex said it would not retry.
+    noticed: Option<Reported>,
+    retry: Option<failures::Retry>,
+    recovered_retries: u64,
 }
 
 #[derive(Clone)]
@@ -135,6 +138,9 @@ impl Turn {
             terminal: false,
             items: HashMap::new(),
             plan_ids: HashMap::new(),
+            noticed: None,
+            retry: None,
+            recovered_retries: 0,
         }
     }
 
@@ -145,10 +151,14 @@ impl Turn {
         if params["threadId"] != self.context.native_thread_id {
             return Vec::new();
         }
+        let mut recovered = None;
         if params["turnId"] == self.native_id {
             let now = format!("{now:.3}");
+            if !self.terminal && answers(&method, &params) {
+                recovered = self.retry_recovered(&now);
+            }
             if let Some(events) = self.handle_tool(&method, &params, &now) {
-                return events;
+                return recovered.into_iter().chain(events).collect();
             }
         }
         if self.terminal {
@@ -164,7 +174,8 @@ impl Turn {
             return Vec::new();
         }
         let now = format!("{now:.3}");
-        match method.as_str() {
+        let events = match method.as_str() {
+            "error" => self.error_notice(&params, &now),
             "item/agentMessage/delta"
             | "item/reasoning/summaryTextDelta"
             | "item/reasoning/textDelta"
@@ -182,7 +193,8 @@ impl Turn {
             "item/completed" => self.complete_item(&params["item"], &now),
             "turn/plan/updated" => self.plan(&params, &now),
             _ => Vec::new(),
-        }
+        };
+        recovered.into_iter().chain(events).collect()
     }
 
     pub(crate) fn mcp_startup_notice(
@@ -283,34 +295,24 @@ impl Turn {
         }];
         if completed {
             self.terminal = true;
+            let ended_at = stopped.unwrap_or_default();
+            let failed = if status == "failed" {
+                self.failed(native.error.as_ref().unwrap_or(&Value::Null), &ended_at)
+            } else {
+                events.extend(self.retry_stopped(status, &ended_at));
+                failures::Failed::default()
+            };
             events.push(ProviderEvent::TurnTerminal(Box::new(TurnTerminal {
                 driver: DRIVER.to_owned(),
                 provider_thread_id: self.context.provider_thread_id.clone(),
                 provider_turn_id: self.provider_turn_id.clone(),
                 run_ordinal: self.context.run_ordinal,
                 status: status.to_owned(),
-                failure: (status == "failed").then(|| {
-                    let message = native
-                        .error
-                        .as_ref()
-                        .and_then(|error| error["message"].as_str())
-                        .filter(|message| !message.trim().is_empty());
-                    let failure = message.map_or_else(
-                        || terminal_failure(&Value::Null).into_owned(),
-                        |message| {
-                            make_provider_failure(&ProviderFailureInput {
-                                class: Some("provider_error"),
-                                message: Some(message),
-                                ..ProviderFailureInput::default()
-                            })
-                        },
-                    );
-                    map(failure)
-                }),
-                failure_item_ordinal: None,
-                failure_item_id: None,
-                retry: None,
-                retry_started_at: None,
+                failure: failed.failure,
+                failure_item_ordinal: failed.item_ordinal,
+                failure_item_id: failed.item_id,
+                retry: failed.retry,
+                retry_started_at: failed.retry_started_at,
                 reason: None,
                 thread_disposition: "reusable".to_owned(),
                 prompt_dropped: None,
@@ -577,6 +579,25 @@ impl Turn {
             "title": null, "startedAt": item.started_at, "completedAt": item.complete.then_some(now),
             "updatedAt": now, "type": kind,
         })
+    }
+}
+
+/// Whether a notification proves the model answered. An item that only completes can be local, and
+/// arrives while Codex still retries.
+fn answers(method: &str, params: &Value) -> bool {
+    match method {
+        "item/agentMessage/delta"
+        | "item/reasoning/summaryTextDelta"
+        | "item/reasoning/textDelta"
+        | "item/plan/delta" => params["delta"]
+            .as_str()
+            .is_some_and(|delta| !delta.is_empty()),
+        "turn/plan/updated" => true,
+        "item/started" => !matches!(
+            params["item"]["type"].as_str(),
+            None | Some("userMessage" | "contextCompaction" | "subAgentActivity")
+        ),
+        _ => false,
     }
 }
 

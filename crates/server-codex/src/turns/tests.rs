@@ -230,3 +230,77 @@ fn mcp_sign_in_notice_belongs_to_the_current_thread_and_run() {
     assert_eq!(item["mcpStartup"]["failure"], "signIn");
     assert_eq!(general["turnItem"]["mcpStartup"]["failure"], "other");
 }
+
+fn limited(message: &str) -> Value {
+    json!({ "message": message, "codexErrorInfo": {
+        "responseTooManyFailedAttempts": { "httpStatusCode": 429 },
+    }})
+}
+
+#[test]
+fn a_retried_request_keeps_one_row_until_the_turn_fails_with_its_limit() {
+    let mut turn = turn();
+    let notice = |message: &str| json!({ "willRetry": true, "error": limited(message) });
+    let first = event(&mut turn, "error", notice("Reconnecting... 1/5"));
+    let second = event(&mut turn, "error", notice("Reconnecting... 2/5"));
+    let row = &second[0]["turnItem"];
+    assert_eq!(row["id"], first[0]["turnItem"]["id"]);
+    assert_eq!(row["status"], "running");
+    assert_eq!(row["failure"]["class"], "usage_limit");
+    assert_eq!(
+        (&row["retry"]["attempt"], &row["retry"]["maxAttempts"]),
+        (&json!(2), &json!(5))
+    );
+    let ended = event(
+        &mut turn,
+        "turn/completed",
+        json!({"turn": {"id": "native-turn", "status": "failed", "error": limited("Giving up.")}}),
+    );
+    let terminal = &ended[1];
+    assert_eq!(terminal["type"], "turn.terminal");
+    assert_eq!(terminal["failure"]["class"], "usage_limit");
+    assert_eq!(terminal["failureItemOrdinal"], row["ordinal"]);
+    assert_eq!(terminal["retry"], row["retry"]);
+    assert_eq!(terminal["retryStartedAt"], row["startedAt"]);
+}
+
+#[test]
+fn a_retry_recovers_once_the_model_answers_and_stops_with_the_turn() {
+    let mut turn = turn();
+    let notice = json!({ "willRetry": true, "error": {
+        "message": "Reconnecting...",
+        "codexErrorInfo": { "responseStreamDisconnected": { "httpStatusCode": null } },
+    }});
+    let retrying = event(&mut turn, "error", notice.clone());
+    assert_eq!(
+        retrying[0]["turnItem"]["failure"]["class"],
+        "transport_error"
+    );
+    // A command that ends while Codex retries is local, and proves nothing.
+    let command = json!({"item": {"type": "commandExecution", "id": "c", "status": "completed"}});
+    let local = event(&mut turn, "item/completed", command);
+    assert!(
+        local
+            .iter()
+            .all(|event| event["turnItem"]["type"] != "error")
+    );
+    let answered = event(
+        &mut turn,
+        "item/agentMessage/delta",
+        json!({"itemId": "answer", "delta": "Hi"}),
+    );
+    assert_eq!(answered[0]["turnItem"]["status"], "completed");
+    assert_eq!(answered[0]["turnItem"]["id"], retrying[0]["turnItem"]["id"]);
+
+    // The next retry gets a row of its own, which the person's stop ends.
+    let again = event(&mut turn, "error", notice);
+    assert_ne!(again[0]["turnItem"]["id"], retrying[0]["turnItem"]["id"]);
+    let stopped = event(
+        &mut turn,
+        "turn/completed",
+        json!({"turn": {"id": "native-turn", "status": "interrupted"}}),
+    );
+    assert_eq!(stopped[1]["turnItem"]["id"], again[0]["turnItem"]["id"]);
+    assert_eq!(stopped[1]["turnItem"]["status"], "interrupted");
+    assert!(stopped[2]["failure"].is_null());
+}
