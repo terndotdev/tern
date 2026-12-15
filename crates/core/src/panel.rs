@@ -67,6 +67,9 @@ impl ToolTab {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PanelTab {
     Tool(ToolTab),
+    /// A Files tab, [`ToolTab::Explorer`], by the number the window gave it
+    /// as it opened. Each has a tree and shows a file of its own.
+    Files(u64),
     /// A file, by the path the server read it at.
     File(String),
     /// A window of another Mac app, mirrored and driven from the panel.
@@ -80,6 +83,17 @@ pub enum PanelTab {
     Terminal(String),
     /// A side chat beside the thread on screen, by its thread.
     SideChat(tern_protocol::ids::ThreadId),
+}
+
+impl PanelTab {
+    /// The tool the tab shows, if it shows one.
+    fn tool(&self) -> Option<ToolTab> {
+        match self {
+            PanelTab::Tool(tool) => Some(*tool),
+            PanelTab::Files(_) => Some(ToolTab::Explorer),
+            _ => None,
+        }
+    }
 }
 
 /// Which of the panel's tools the user hid.
@@ -197,7 +211,7 @@ impl Tabs {
             self.shown = true;
             return false;
         }
-        if matches!(&tab, PanelTab::Tool(tool) if layout.is_hidden(*tool)) {
+        if tab.tool().is_some_and(|tool| layout.is_hidden(tool)) {
             return false;
         }
         self.open.push(tab);
@@ -243,7 +257,7 @@ impl Tabs {
     /// The other tabs stay where they are, and the one that showed still
     /// shows, if it is still open.
     pub fn arrange(&mut self, layout: &ToolLayout) {
-        self.close_where(|tab| matches!(tab, PanelTab::Tool(tool) if layout.is_hidden(*tool)));
+        self.close_where(|tab| tab.tool().is_some_and(|tool| layout.is_hidden(tool)));
     }
 
     /// Makes the panel's terminal tabs those of `terminals`, as the thread
@@ -467,6 +481,21 @@ mod tests {
         assert!(!tabs.open(tool(ToolTab::PullRequest), &layout));
         assert_eq!(tabs.tabs(), opened);
         assert_eq!(tabs.active(), Some(&tool(ToolTab::PullRequest)));
+    }
+
+    #[test]
+    fn several_files_tabs_open_and_hiding_the_tool_closes_them() {
+        let mut tabs = tabs(&[PanelTab::Files(1), file("a.rs"), PanelTab::Files(2)]);
+        assert_eq!(
+            tabs.tabs(),
+            [PanelTab::Files(1), file("a.rs"), PanelTab::Files(2)]
+        );
+        let mut layout = ToolLayout::default();
+        layout.hide(ToolTab::Explorer);
+        tabs.arrange(&layout);
+        assert_eq!(tabs.tabs(), [file("a.rs")]);
+        assert!(!tabs.open(PanelTab::Files(3), &layout));
+        assert_eq!(tabs.tabs(), [file("a.rs")]);
     }
 
     #[test]

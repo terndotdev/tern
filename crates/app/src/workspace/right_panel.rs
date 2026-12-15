@@ -55,12 +55,25 @@ impl Workspace {
     pub(super) fn active_file(&self) -> Option<&FilePanel> {
         match self.panel_tabs.active()? {
             PanelTab::File(path) => self.files.get(path),
-            PanelTab::Tool(ToolTab::Explorer) => self.files_preview.as_ref(),
+            PanelTab::Files(id) => self.files_tab(*id)?.preview.as_ref(),
             PanelTab::Tool(_)
             | PanelTab::MacApp
             | PanelTab::Preview(_)
             | PanelTab::Terminal(_)
             | PanelTab::SideChat(_) => None,
+        }
+    }
+
+    fn active_file_mut(&mut self) -> Option<&mut FilePanel> {
+        match self.panel_tabs.active()? {
+            PanelTab::File(path) => self.files.get_mut(path),
+            PanelTab::Files(id) => self
+                .files_tabs
+                .iter_mut()
+                .find(|tab| tab.id == *id)?
+                .preview
+                .as_mut(),
+            _ => None,
         }
     }
 
@@ -80,12 +93,7 @@ impl Workspace {
     /// Switches the SVG in the tab that shows between its picture and its
     /// code.
     pub(super) fn toggle_file_preview(&mut self, cx: &mut Context<Self>) {
-        let file = match self.panel_tabs.active() {
-            Some(PanelTab::File(path)) => self.files.get_mut(path),
-            Some(PanelTab::Tool(ToolTab::Explorer)) => self.files_preview.as_mut(),
-            _ => None,
-        };
-        if let Some(file) = file {
+        if let Some(file) = self.active_file_mut() {
             if let Some(rendered) = file.toggle_preview() {
                 prefs::set_render_markdown(rendered, cx);
             }
@@ -95,12 +103,7 @@ impl Workspace {
 
     /// Wraps the long lines of the file in the tab that shows, or stops.
     pub(super) fn toggle_word_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let file = match self.panel_tabs.active() {
-            Some(PanelTab::File(path)) => self.files.get_mut(path),
-            Some(PanelTab::Tool(ToolTab::Explorer)) => self.files_preview.as_mut(),
-            _ => None,
-        };
-        if let Some(file) = file {
+        if let Some(file) = self.active_file_mut() {
             file.toggle_word_wrap(window, cx);
             cx.notify();
         }
@@ -172,13 +175,9 @@ impl Workspace {
             // Dropping the tab stops the CLI it runs.
             PanelTab::Tool(ToolTab::Docker) => self.docker = None,
             PanelTab::Tool(ToolTab::Search) => self.drop_project_search(),
-            PanelTab::Tool(ToolTab::Explorer) => {
-                self.files_tab = None;
-                if let Some(file) = self.files_preview.take() {
-                    self.flush_file(file.save_target(), cx);
-                }
-                self.files_pending = None;
-            }
+            PanelTab::Files(id) => self.drop_files_tab(*id, cx),
+            // Files opens as [`PanelTab::Files`].
+            PanelTab::Tool(ToolTab::Explorer) => {}
             // Source Control draws from the workspace's Git state.
             PanelTab::Tool(ToolTab::SourceControl) => {}
             // The board goes below, once its tab is gone, unless it shows
@@ -372,7 +371,9 @@ impl Workspace {
                 self.project_search.as_ref()?.0.clone().into_any_element()
             }
             PanelTab::Tool(ToolTab::SourceControl) => self.render_source_control(cx),
-            PanelTab::Tool(ToolTab::Explorer) => self.render_files_tab(window, cx)?,
+            PanelTab::Files(id) => self.render_files_tab(*id, window, cx)?,
+            // Files opens as [`PanelTab::Files`].
+            PanelTab::Tool(ToolTab::Explorer) => return None,
             PanelTab::Terminal(id) => self.render_panel_terminal(id, cx)?,
             #[cfg(not(target_os = "macos"))]
             PanelTab::MacApp => return None,
@@ -645,7 +646,7 @@ impl Workspace {
                 Icon::empty().path("icons/git-branch.svg"),
                 git_text(cx).source_control.into(),
             ),
-            PanelTab::Tool(ToolTab::Explorer) => (
+            PanelTab::Files(_) | PanelTab::Tool(ToolTab::Explorer) => (
                 Icon::new(tern_ui::look::Lucide::Files),
                 tern_explorer_view::text::t(cx).files.into(),
             ),
@@ -674,9 +675,11 @@ impl Workspace {
             PanelTab::File(path) => {
                 self.file_pending(self.files.get(path).and_then(FilePanel::save_target))
             }
-            PanelTab::Tool(ToolTab::Explorer) => {
-                self.file_pending(self.files_preview.as_ref().and_then(FilePanel::save_target))
-            }
+            PanelTab::Files(id) => self.file_pending(
+                self.files_tab(*id)
+                    .and_then(|tab| tab.preview.as_ref())
+                    .and_then(FilePanel::save_target),
+            ),
             _ => false,
         };
         look::pill_tab_marked(
