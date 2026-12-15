@@ -989,7 +989,7 @@ fn window_values(
         let mut statement = transaction.prepare_cached(&format!("{ELIGIBLE}{ANCHORS}"))?;
         bind(&mut statement, &values)?;
         let mut rows = statement.raw_query();
-        let row = rows.next()?.expect("an aggregate returns a row");
+        let row = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         (row.get(0)?, row.get(1)?)
     };
     // Without deferred work, the window starts at the boundary.
@@ -1551,8 +1551,50 @@ pub fn snapshot(transaction: &Transaction<'_>, thread_id: &str) -> Result<Snapsh
 
 #[cfg(test)]
 mod tests {
-    use super::{ReadError, Sql, records, texts};
+    use super::{ReadError, Sql, Window, records, snapshot_window_spec, texts, window_values};
     use rusqlite::{Connection, Error};
+    use tern_server_store::db::Database;
+
+    #[test]
+    fn window_anchors_cover_empty_and_populated_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path()).unwrap();
+
+        db.write::<_, Error>(|tx| {
+            let mut window = snapshot_window_spec();
+            window.user_turn_limit = 1;
+            let anchors = |window: &Window| {
+                Ok::<_, Error>(
+                    window_values(tx, "thread", window)?
+                        .into_iter()
+                        .filter(|(name, _)| matches!(*name, ":latest" | ":boundary"))
+                        .collect::<Vec<_>>(),
+                )
+            };
+            assert_eq!(
+                anchors(&window)?,
+                [(":latest", Sql::Null), (":boundary", Sql::Integer(0))]
+            );
+
+            tx.execute(
+                "INSERT INTO orchestration_v2_projection_turn_items
+                   (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+                 SELECT 'item-' || value, 'thread', value, 'user_message', 'completed', '', ?1
+                 FROM json_each('[40, 10, 30, 20]')",
+                [r#"{"inputIntent":"turn_start","createdBy":"user"}"#],
+            )?;
+            window.anchor = Some("item-30".into());
+            assert_eq!(
+                anchors(&window)?,
+                [
+                    (":latest", Sql::Integer(30)),
+                    (":boundary", Sql::Integer(10))
+                ]
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn missing_binding_fails_before_reading_and_cached_statement_can_be_reused() {
