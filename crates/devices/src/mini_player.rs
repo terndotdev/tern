@@ -184,6 +184,13 @@ impl<K: Eq + Hash> Players<K> {
             .is_some_and(|player| &player.source == source)
     }
 
+    /// Whether any thread's player shows `source`.
+    pub fn floats_anywhere(&self, source: &Source) -> bool {
+        self.by_thread
+            .values()
+            .any(|player| &player.source == source)
+    }
+
     /// Floats `source` for `thread`. A player the thread has already keeps
     /// its place and size, and takes the new source.
     pub fn open(&mut self, thread: K, source: Source) {

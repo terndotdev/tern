@@ -102,7 +102,7 @@ impl Workspace {
             }
             // The side chat shows at once, as upstream's tab does.
             if self.selected.as_ref() == Some(&started.parent) {
-                self.panel_tabs.open(
+                self.panel.tabs.open(
                     PanelTab::SideChat(started.side),
                     &prefs::get(cx).panel_tools,
                 );
@@ -115,13 +115,13 @@ impl Workspace {
             self.side_chats.prune(&shell.threads);
         }
         let shown = self.side_chats.shown(self.selected.as_ref()).cloned();
-        self.panel_tabs.close_where(
+        self.panel.tabs.close_where(
             |tab| matches!(tab, PanelTab::SideChat(side) if Some(side) != shown.as_ref()),
         );
         if let Some(side) = &shown {
             let tab = PanelTab::SideChat(side.clone());
-            if !self.panel_tabs.contains(&tab) {
-                self.panel_tabs.open(tab, &prefs::get(cx).panel_tools);
+            if !self.panel.tabs.contains(&tab) {
+                self.panel.tabs.open(tab, &prefs::get(cx).panel_tools);
             }
         }
         let row = shown
@@ -155,7 +155,7 @@ impl Workspace {
         if let (Closed::DeleteIfUnused(side), Some(backend)) = (closed, self.backend()) {
             backend.dispatch(command::delete_thread_if_unused(side));
         }
-        self.panel_tabs.close(&PanelTab::SideChat(side.clone()));
+        self.panel.tabs.close(&PanelTab::SideChat(side.clone()));
         self.sync_side_chats(cx);
         cx.notify();
     }
@@ -193,7 +193,7 @@ impl Workspace {
             backend.dispatch(command::delete_thread(side.clone()));
         }
         self.side_chats.deleted(side);
-        self.panel_tabs.close(&PanelTab::SideChat(side.clone()));
+        self.panel.tabs.close(&PanelTab::SideChat(side.clone()));
         self.sync_side_chats(cx);
         cx.notify();
     }

@@ -270,7 +270,7 @@ impl Workspace {
 
     pub(super) fn dock_hides_conversation(&self, cx: &App) -> bool {
         let panels = prefs::get(cx).panels;
-        let tools_fill = self.panel_tabs.is_shown() && panels.tools.mode == PanelMode::Maximized;
+        let tools_fill = self.panel.tabs.is_shown() && panels.tools.mode == PanelMode::Maximized;
         let drawer_fill = self.drawer_is_open() && panels.terminal.mode == PanelMode::Maximized;
         tools_fill || drawer_fill
     }

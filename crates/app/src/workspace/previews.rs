@@ -39,9 +39,10 @@ impl Workspace {
             // The tab's name in the strip follows the page.
             PreviewPanelEvent::Renamed => cx.notify(),
         });
-        self.previews.push((id, panel.clone(), events));
+        self.panel.previews.push((id, panel.clone(), events));
         let tab = PanelTab::Preview(id);
-        self.panel_tabs
+        self.panel
+            .tabs
             .open(tab.clone(), &prefs::get(cx).panel_tools);
         self.sync_previews(true, window, cx);
         // The address bar takes the keys, as a new browser tab's does.
@@ -72,7 +73,8 @@ impl Workspace {
         let PanelTab::Preview(id) = tab else {
             return None;
         };
-        self.previews
+        self.panel
+            .previews
             .iter()
             .find(|(open, _, _)| open == id)
             .map(|(_, panel, _)| panel.clone())
@@ -81,7 +83,7 @@ impl Workspace {
     /// Closes a browser tab, which takes its page off the window and frees
     /// it.
     pub(super) fn drop_preview(&mut self, id: u64) {
-        self.previews.retain(|(open, _, _)| *open != id);
+        self.panel.previews.retain(|(open, _, _)| *open != id);
     }
 
     /// Tells each browser tab where it is and whether it shows, with nothing
@@ -93,7 +95,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.previews.is_empty() {
+        if self.panel.previews.is_empty() {
             return;
         }
         let covered = !tern_preview_view::host::COMPOSITED
@@ -105,10 +107,10 @@ impl Workspace {
                     .context_stack()
                     .iter()
                     .any(|context| OVER_THE_WINDOW.iter().any(|over| context.contains(over))));
-        let active = self.panel_tabs.active().cloned();
+        let active = self.panel.tabs.active().cloned();
         let surroundings = self.preview_surroundings();
         let backend = self.backend().cloned();
-        for (id, panel, _) in &self.previews {
+        for (id, panel, _) in &self.panel.previews {
             let shown = on_screen && !covered && active == Some(PanelTab::Preview(*id));
             let (surroundings, backend) = (surroundings.clone(), backend.clone());
             panel.update(cx, |panel, cx| {
@@ -146,7 +148,7 @@ impl Workspace {
     ) {
         match event {
             PreviewEvent::Servers(servers) => {
-                for (_, panel, _) in &self.previews {
+                for (_, panel, _) in &self.panel.previews {
                     let servers = servers.clone();
                     panel.update(cx, |panel, cx| {
                         panel.set_servers(from.origin(), servers, cx)

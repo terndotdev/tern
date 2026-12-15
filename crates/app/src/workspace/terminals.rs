@@ -263,7 +263,7 @@ impl Workspace {
     ) {
         match place {
             Refocus::Drawer => self.show_terminal(window, cx),
-            Refocus::Panel => match self.panel_tabs.active().cloned() {
+            Refocus::Panel => match self.panel.tabs.active().cloned() {
                 Some(PanelTab::Terminal(id)) => self.show_panel_terminal(&id, window, cx),
                 _ => self
                     .thread_view
@@ -303,10 +303,10 @@ impl Workspace {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
-        let empty_launcher = self.panel_tabs.is_empty() && self.panel_tabs.is_shown();
-        self.panel_tabs.show_terminals(&panel);
-        if empty_launcher && self.panel_tabs.is_empty() {
-            self.panel_tabs.toggle_collapsed();
+        let empty_launcher = self.panel.tabs.is_empty() && self.panel.tabs.is_shown();
+        self.panel.tabs.show_terminals(&panel);
+        if empty_launcher && self.panel.tabs.is_empty() {
+            self.panel.tabs.toggle_collapsed();
         }
     }
 
@@ -335,7 +335,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.panel_tabs.activate(&PanelTab::Terminal(id.to_owned()));
+        self.panel.tabs.activate(&PanelTab::Terminal(id.to_owned()));
         if let Some(view) = self.terminal_view(id, cx) {
             view.update(cx, |view, cx| view.focus(window, cx));
         }
@@ -397,7 +397,8 @@ impl Workspace {
             return;
         };
         let shown = self
-            .panel_tabs
+            .panel
+            .tabs
             .is_active(&PanelTab::Terminal(id.to_owned()));
         self.close_terminal(&key, &thread, id, cx);
         if shown {
@@ -468,7 +469,8 @@ impl Workspace {
                         == Some(closing_id.as_str());
                 let in_panel = thread_on_screen
                     && this
-                        .panel_tabs
+                        .panel
+                        .tabs
                         .is_active(&PanelTab::Terminal(closing_id.clone()));
                 this.close_terminal(&key, &closing_thread, &closing_id, cx);
                 // The next frame moves focus on, to the next tab or the composer.

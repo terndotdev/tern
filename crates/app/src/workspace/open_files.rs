@@ -12,6 +12,7 @@ use tern_conversation_view::file_panel::FilePanel;
 use tern_conversation_view::images::{ImageHost as _, Items, ViewerItem};
 use tern_conversation_view::notice::{self, FileNotice};
 use tern_conversation_view::text::t as conversation_text;
+use tern_core::panel::owners::Owner;
 use tern_protocol::project::ReadFileError;
 
 use super::*;
@@ -48,19 +49,17 @@ impl Workspace {
                     backend.media_url(thread, file.path);
                 }
             }
-            Opening::PanelHere => self.read_here(file, cx),
+            Opening::PanelHere => self.read_here(file, self.panels.on_screen().clone(), cx),
             Opening::PanelFromServer => {
-                if let Some(backend) = self.backend() {
-                    // A path that is already absolute needs no folder.
-                    let cwd = folder.unwrap_or_else(|| "/".into());
-                    backend.read_file(cwd, file.path, file.line);
-                }
+                // A path that is already absolute needs no folder.
+                let cwd = folder.unwrap_or_else(|| "/".into());
+                self.read_for_panel(cwd, file.path, file.line);
             }
         }
     }
 
-    /// Reads `file` from this Mac, off the UI thread, into the file panel.
-    fn read_here(&mut self, file: FileLink, cx: &mut Context<Self>) {
+    /// Reads `file` from this Mac, off the UI thread, into `owner`'s panel.
+    fn read_here(&mut self, file: FileLink, owner: Owner, cx: &mut Context<Self>) {
         let FileLink { path, line } = file;
         let at = PathBuf::from(&path);
         cx.spawn(async move |this, cx| {
@@ -72,7 +71,7 @@ impl Workspace {
                     Ok(read) => {
                         let panel =
                             FilePanel::new(path.clone(), line, read.contents, read.truncated);
-                        this.open_file(path, panel, cx);
+                        this.on_panel_of(owner, cx, |this, cx| this.open_file(path, panel, cx));
                     }
                     Err(ReadError::Binary) => {
                         let reason = conversation_text(cx).not_text;
@@ -86,18 +85,19 @@ impl Workspace {
         .detach();
     }
 
-    /// The server could not read `path` as text, which a link named at
-    /// `line`. A file it keeps out of reach but this Mac has is read here.
+    /// The server could not read `path` as text, which `owner`'s panel asked
+    /// for at `line`. A file it keeps out of reach but this Mac has is read here.
     pub(super) fn file_read_failed(
         &mut self,
         path: String,
         line: Option<u32>,
         error: ReadFileError,
+        owner: Owner,
         cx: &mut Context<Self>,
     ) {
         let t = conversation_text(cx);
         let reason = match file_open::refused(error.failure, &path, self.on_this_mac()) {
-            Refused::ReadHere => return self.read_here(FileLink { path, line }, cx),
+            Refused::ReadHere => return self.read_here(FileLink { path, line }, owner, cx),
             Refused::Notice(Why::OutsideOnRemote) => t.outside_on_remote.to_owned(),
             Refused::Notice(Why::NotAFile) => t.not_a_file.to_owned(),
             Refused::Notice(Why::NotText) => t.not_text.to_owned(),
@@ -108,18 +108,19 @@ impl Workspace {
     }
 
     /// The server sent the bytes of a file a message carries, to show in
-    /// the file panel as upstream opens one in its own, or why it could not.
+    /// `owner`'s panel as upstream opens one in its own, or why it could not.
     /// Its tab goes by its name, as upstream's attachment tab.
     pub(super) fn attachment_opened(
         &mut self,
         path: String,
         result: Result<Vec<u8>, String>,
+        owner: Owner,
         cx: &mut Context<Self>,
     ) {
         match result.map(String::from_utf8) {
             Ok(Ok(contents)) => {
                 let panel = FilePanel::new(path.clone(), None, contents, false);
-                self.open_file(path, panel, cx);
+                self.on_panel_of(owner, cx, |this, cx| this.open_file(path, panel, cx));
             }
             Ok(Err(_)) => self.show_file_notice(path, conversation_text(cx).not_text, cx),
             Err(error) => self.show_file_notice(path, error, cx),

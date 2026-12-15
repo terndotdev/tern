@@ -6,7 +6,7 @@ use std::time::Duration;
 use gpui_kit::component::Root;
 use gpui_kit::{AppContext as _, Context, TestAppContext};
 use serde_json::json;
-use tern_backend::{Backend, ConnectionStatus, Recorded};
+use tern_backend::{Backend, Recorded};
 use tern_connections::servers::ServerKey;
 use tern_connections::{local_server, saved};
 use tern_core::Shell;
@@ -15,11 +15,10 @@ use tern_protocol::ids::RunId;
 use tern_protocol::server::ServerConfig;
 use tern_protocol::shell::ShellThreadStatus;
 use tern_protocol::shell::ThreadShell;
-use tern_scheduled_view::host::ScheduledState;
 
 use super::{AccountError, Accounts, CLAUDE, Home, logic, profiles, store, switch_claude_account};
 use crate::prefs;
-use crate::workspace::{Links, Server, Workspace};
+use crate::workspace::{Links, Server, Workspace, test_support};
 
 #[test]
 fn switching_moves_claude_to_the_accounts_folder() {
@@ -64,32 +63,15 @@ fn fake_server(
 ) -> (Server, impl FnMut() -> Vec<Recorded> + use<>) {
     let (backend, received) = Backend::record_requests();
     (
-        Server {
-            token: "fake-session".into(),
+        test_support::fake_server(
             backend,
-            status: ConnectionStatus::Connected,
-            shell: Shell {
+            Shell {
                 threads,
                 synchronized: true,
                 ..Default::default()
             },
-            notifier: Default::default(),
-            limited_runs: Default::default(),
-            config: None,
-            usage_reports: Default::default(),
-            device_state: Default::default(),
-            device_state_loaded: false,
-            terminals: Default::default(),
-            scheduled: ScheduledState::Loading,
-            provider_setup: Default::default(),
-            setup_watched: Vec::new(),
-            card_refreshing: Default::default(),
-            limits_refresh: Default::default(),
-            limits_timer: None,
-            reset_at: None,
-            _reset_timer: None,
-            _follow: cx.spawn(async |_, _| {}),
-        },
+            cx,
+        ),
         received,
     )
 }

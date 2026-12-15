@@ -7,6 +7,7 @@
 //! goes. The tabs of both stay in the order they opened.
 
 pub mod launcher;
+pub mod owners;
 
 /// A fixed view the panel can show, at most once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

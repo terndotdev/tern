@@ -36,14 +36,15 @@ impl Workspace {
     /// pick another file in.
     pub(super) fn open_files_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let bare = |tab: &&FilesTab| tab.preview.is_none();
-        let id = match self.files_tabs.iter().find(bare) {
+        let id = match self.panel.files_tabs.iter().find(bare) {
             Some(tab) => tab.id,
             None => self.add_files_tab(window, cx),
         };
         let tab = PanelTab::Files(id);
-        self.panel_tabs
+        self.panel
+            .tabs
             .open(tab.clone(), &prefs::get(cx).panel_tools);
-        if !self.panel_tabs.contains(&tab) {
+        if !self.panel.tabs.contains(&tab) {
             // The user hid the tool.
             self.drop_files_tab(id, cx);
             return;
@@ -69,7 +70,7 @@ impl Workspace {
         let events = cx.subscribe_in(&panel, window, move |this, _, event, window, cx| {
             this.files_event(id, event, window, cx)
         });
-        self.files_tabs.push(FilesTab {
+        self.panel.files_tabs.push(FilesTab {
             id,
             panel,
             preview: None,
@@ -81,12 +82,21 @@ impl Workspace {
 
     /// The Files tab that took the number `id`, if it is open.
     pub(super) fn files_tab(&self, id: u64) -> Option<&FilesTab> {
-        self.files_tabs.iter().find(|tab| tab.id == id)
+        self.panel.files_tabs.iter().find(|tab| tab.id == id)
+    }
+
+    /// The tree of the Files tab that took the number `id`, in any thread's
+    /// panel: what it asked for can arrive after the user left its thread.
+    fn files_panel(&self, id: u64) -> Option<Entity<FilesPanel>> {
+        self.all_panels()
+            .flat_map(|own| &own.files_tabs)
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.panel.clone())
     }
 
     /// The Files tab that shows.
     fn active_files_tab(&self) -> Option<&FilesTab> {
-        match self.panel_tabs.active()? {
+        match self.panel.tabs.active()? {
             PanelTab::Files(id) => self.files_tab(*id),
             _ => None,
         }
@@ -94,7 +104,8 @@ impl Workspace {
 
     /// The Files tab that asked to open the file at `path` on the server.
     pub(super) fn files_tab_awaiting(&self, path: &str) -> Option<u64> {
-        self.files_tabs
+        self.panel
+            .files_tabs
             .iter()
             .find(|tab| tab.pending.as_ref().is_some_and(|(file, _)| file == path))
             .map(|tab| tab.id)
@@ -102,8 +113,8 @@ impl Workspace {
 
     /// Lets go of a Files tab. The last edits of its file are written.
     pub(super) fn drop_files_tab(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(index) = self.files_tabs.iter().position(|tab| tab.id == id) {
-            let tab = self.files_tabs.remove(index);
+        if let Some(index) = self.panel.files_tabs.iter().position(|tab| tab.id == id) {
+            let tab = self.panel.files_tabs.remove(index);
             if let Some(file) = tab.preview {
                 self.flush_file(file.save_target(), cx);
             }
@@ -113,7 +124,7 @@ impl Workspace {
     /// Tells the Files tabs which folder to show: the thread's worktree or
     /// project folder, or the project a new thread starts in.
     pub(super) fn sync_files_tabs(&mut self, cx: &mut Context<Self>) {
-        if self.files_tabs.is_empty() {
+        if self.panel.files_tabs.is_empty() {
             return;
         }
         let folder = self.thread_folder().or_else(|| self.draft_root());
@@ -121,7 +132,7 @@ impl Workspace {
         let here = self.on_this_mac();
         let change = self.thread_view.read(cx).folder_change_key();
         let mut left = Vec::new();
-        for tab in &mut self.files_tabs {
+        for tab in &mut self.panel.files_tabs {
             let previewing = tab.panel.update(cx, |panel, cx| {
                 panel.set_folder(folder.clone(), here, cx);
                 panel.set_browser(tern_preview_view::host::SUPPORTED);
@@ -147,6 +158,7 @@ impl Workspace {
     /// the same tree now.
     fn close_spare_files_tabs(&mut self, cx: &mut Context<Self>) {
         let bare: Vec<u64> = self
+            .panel
             .files_tabs
             .iter()
             .filter(|tab| tab.preview.is_none())
@@ -154,12 +166,12 @@ impl Workspace {
             .collect();
         let keep = bare
             .iter()
-            .find(|id| self.panel_tabs.is_active(&PanelTab::Files(**id)))
+            .find(|id| self.panel.tabs.is_active(&PanelTab::Files(**id)))
             .or(bare.first())
             .copied();
         for id in bare.into_iter().filter(|id| Some(*id) != keep) {
             self.drop_files_tab(id, cx);
-            self.panel_tabs.close(&PanelTab::Files(id));
+            self.panel.tabs.close(&PanelTab::Files(id));
         }
     }
 
@@ -186,7 +198,7 @@ impl Workspace {
     /// so no file is open twice, else the Files tab that asked for it, else
     /// a tab of its own.
     pub(super) fn tab_for_file(&self, path: &str) -> PanelTab {
-        if self.files.contains_key(path) {
+        if self.panel.files.contains_key(path) {
             return PanelTab::File(path.to_owned());
         }
         let shows = |tab: &&FilesTab| {
@@ -194,7 +206,8 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|file| file.path().as_ref() == path)
         };
-        self.files_tabs
+        self.panel
+            .files_tabs
             .iter()
             .find(shows)
             .map(|tab| tab.id)
@@ -208,7 +221,11 @@ impl Workspace {
         let into = self.tab_for_file(&path);
         let asked = self.files_tab_awaiting(&path);
         let mut spare = None;
-        if let Some(tab) = self.files_tabs.iter_mut().find(|tab| Some(tab.id) == asked)
+        if let Some(tab) = self
+            .panel
+            .files_tabs
+            .iter_mut()
+            .find(|tab| Some(tab.id) == asked)
             && let Some((_, relative)) = tab.pending.take()
         {
             if into == PanelTab::Files(tab.id) {
@@ -222,19 +239,20 @@ impl Workspace {
         }
         let old = match &into {
             PanelTab::Files(id) => self
+                .panel
                 .files_tabs
                 .iter_mut()
                 .find(|tab| tab.id == *id)
                 .and_then(|tab| tab.preview.replace(file)),
-            _ => self.files.insert(path, file),
+            _ => self.panel.files.insert(path, file),
         };
         if let Some(old) = old {
             self.flush_file(old.save_target(), cx);
         }
-        self.panel_tabs.open(into, &prefs::get(cx).panel_tools);
+        self.panel.tabs.open(into, &prefs::get(cx).panel_tools);
         if let Some(id) = spare {
             self.drop_files_tab(id, cx);
-            self.panel_tabs.close(&PanelTab::Files(id));
+            self.panel.tabs.close(&PanelTab::Files(id));
         }
         cx.notify();
     }
@@ -263,6 +281,7 @@ impl Workspace {
         }
         let menu = self.file_menu(cx);
         let file = self
+            .panel
             .files_tabs
             .iter_mut()
             .find(|tab| tab.id == id)?
@@ -344,12 +363,12 @@ impl Workspace {
     /// Keeps the open folders of the Files tab `id`, or of the one that
     /// shows, and its tree beside a file for the next launch.
     pub(super) fn keep_files_tab(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
-        let tab = match id {
-            Some(id) => self.files_tab(id),
-            None => self.active_files_tab(),
+        let panel = match id {
+            Some(id) => self.files_panel(id),
+            None => self.active_files_tab().map(|tab| tab.panel.clone()),
         };
-        if let Some(tab) = tab {
-            let kept = tab.panel.read(cx).kept();
+        if let Some(panel) = panel {
+            let kept = panel.read(cx).kept();
             prefs::set_files(kept, cx);
         }
     }
@@ -357,7 +376,7 @@ impl Workspace {
     /// Reads the trees again once the agent may have changed the files.
     pub(super) fn sync_files_changes(&mut self, cx: &mut Context<Self>) {
         let change = self.thread_view.read(cx).folder_change_key();
-        for tab in &self.files_tabs {
+        for tab in &self.panel.files_tabs {
             tab.panel
                 .update(cx, |panel, cx| panel.set_mutation(change.clone(), cx));
         }
@@ -371,8 +390,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(folder) = self
-            .files_tab(id)
-            .and_then(|tab| tab.panel.read(cx).folder().map(str::to_owned))
+            .files_panel(id)
+            .and_then(|panel| panel.read(cx).folder().map(str::to_owned))
         else {
             return;
         };
@@ -391,8 +410,8 @@ impl Workspace {
                         Err(_) => Err(RpcError::Interrupted.to_string()),
                     };
                     let _ = this.update(cx, |this, cx| {
-                        if let Some(tab) = this.files_tab(id) {
-                            tab.panel.clone().update(cx, |panel, cx| {
+                        if let Some(panel) = this.files_panel(id) {
+                            panel.update(cx, |panel, cx| {
                                 panel.receive(&folder, &listed, ticket, result, cx)
                             });
                         }
@@ -412,8 +431,8 @@ impl Workspace {
                         Err(_) => Err(RpcError::Interrupted.to_string()),
                     };
                     let _ = this.update(cx, |this, cx| {
-                        if let Some(tab) = this.files_tab(id) {
-                            tab.panel.clone().update(cx, |panel, cx| {
+                        if let Some(panel) = this.files_panel(id) {
+                            panel.update(cx, |panel, cx| {
                                 panel.receive_search(&folder, ticket, result, cx)
                             });
                         }
@@ -427,13 +446,13 @@ impl Workspace {
                     line: None,
                 };
                 // Text read for this path shows in the tab, not its own.
-                if let Some(tab) = self.files_tabs.iter_mut().find(|tab| tab.id == id) {
+                if let Some(tab) = self.panel.files_tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.pending = Some((file.path.clone(), path.clone()));
                 }
                 self.open_in_tern(file, Some(folder), window, cx);
             }
             FilesEvent::Folder => {
-                let tab = self.files_tabs.iter_mut().find(|tab| tab.id == id);
+                let tab = self.panel.files_tabs.iter_mut().find(|tab| tab.id == id);
                 if let Some(file) = tab.and_then(|tab| tab.preview.take()) {
                     self.flush_file(file.save_target(), cx);
                 }
@@ -514,7 +533,11 @@ mod tests {
             workspace.update(cx, |workspace, cx| {
                 let pick = |workspace: &mut Workspace, id: u64, name: &str, cx: &mut _| {
                     let path = format!("/project/{name}");
-                    let tab = workspace.files_tabs.iter_mut().find(|tab| tab.id == id);
+                    let tab = workspace
+                        .panel
+                        .files_tabs
+                        .iter_mut()
+                        .find(|tab| tab.id == id);
                     tab.unwrap().pending = Some((path.clone(), name.to_owned()));
                     let file = read(&path);
                     workspace.open_file(path, file, cx);
@@ -526,30 +549,30 @@ mod tests {
                 workspace.open_files_tab(window, cx);
                 pick(workspace, 2, "b.rs", cx);
                 let two = [PanelTab::Files(1), PanelTab::Files(2)];
-                assert_eq!(workspace.panel_tabs.tabs(), two);
+                assert_eq!(workspace.panel.tabs.tabs(), two);
                 // A file open in the first comes forward there, and the tab
                 // it was picked in, which shows nothing, closes.
                 workspace.open_files_tab(window, cx);
                 pick(workspace, 3, "a.rs", cx);
-                assert_eq!(workspace.panel_tabs.tabs(), two);
-                assert!(workspace.panel_tabs.is_active(&two[0]));
+                assert_eq!(workspace.panel.tabs.tabs(), two);
+                assert!(workspace.panel.tabs.is_active(&two[0]));
                 // One that shows a file keeps it.
                 pick(workspace, 1, "b.rs", cx);
-                assert_eq!(workspace.panel_tabs.tabs(), two);
-                assert!(workspace.panel_tabs.is_active(&two[1]));
+                assert_eq!(workspace.panel.tabs.tabs(), two);
+                assert!(workspace.panel.tabs.is_active(&two[1]));
                 let kept = workspace.files_tab(1).unwrap().preview.as_ref().unwrap();
                 assert_eq!(kept.name().as_ref(), "a.rs");
                 // The file picker and links bring the same tab forward.
                 workspace.open_file("/project/a.rs".into(), read("/project/a.rs"), cx);
-                assert_eq!(workspace.panel_tabs.tabs(), two);
-                assert!(workspace.panel_tabs.is_active(&two[0]));
+                assert_eq!(workspace.panel.tabs.tabs(), two);
+                assert!(workspace.panel.tabs.is_active(&two[0]));
                 // A file in a tab of its own is found from a Files tab too.
                 let own = PanelTab::File("/project/c.rs".into());
                 workspace.open_file("/project/c.rs".into(), read("/project/c.rs"), cx);
                 pick(workspace, 1, "c.rs", cx);
-                assert_eq!(workspace.panel_tabs.tabs().last(), Some(&own));
-                assert_eq!(workspace.panel_tabs.tabs().len(), 3);
-                assert!(workspace.panel_tabs.is_active(&own));
+                assert_eq!(workspace.panel.tabs.tabs().last(), Some(&own));
+                assert_eq!(workspace.panel.tabs.tabs().len(), 3);
+                assert!(workspace.panel.tabs.is_active(&own));
             });
         });
     }

@@ -12,7 +12,7 @@ impl Workspace {
     /// machine has its own containers, which the local CLI cannot see.
     pub(super) fn toggle_docker(&mut self, cx: &mut Context<Self>) {
         let tab = PanelTab::Tool(ToolTab::Docker);
-        if self.panel_tabs.is_active(&tab) {
+        if self.panel.tabs.is_active(&tab) {
             self.close_panel_tab(&tab, cx);
             return;
         }
@@ -22,13 +22,13 @@ impl Workspace {
         if self.docker.is_none() {
             self.docker = Some(cx.new(DockerPanel::new));
         }
-        self.panel_tabs.open(tab, &prefs::get(cx).panel_tools);
+        self.panel.tabs.open(tab, &prefs::get(cx).panel_tools);
         self.sync_docker(cx);
         cx.notify();
     }
 
-    /// Tells the Docker tab, if open, the thread's folders, and closes it
-    /// when the server on screen is not on this Mac.
+    /// Tells the Docker tab, if a thread's panel has it, the folders of the
+    /// thread on screen, and closes it when the server on screen is not on this Mac.
     pub(super) fn sync_docker(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.docker.clone() else {
             return;
