@@ -103,7 +103,7 @@ pub fn context(parent_thread_id: &str, digest: &[Record]) -> String {
     let header = "Main thread activity since this side chat's starting point:";
     let truncated = "- Earlier items truncated.";
     let footer = format!(
-        "Use t3_thread_read on thread {parent_thread_id} to see the main thread's live state."
+        "Use tern_thread_read on thread {parent_thread_id} to see the main thread's live state."
     );
     // The cap covers the whole block, so the fixed lines are reserved before any digest line.
     let fixed = [framing, "", header, truncated, "", &footer].join("\n");
@@ -250,7 +250,7 @@ mod tests {
         ];
         assert_eq!(
             context("thread-1", &digest),
-            "You are in a side chat beside the main thread. The main thread may still be running in the same worktree. Answer the user's questions; do not continue or redo the main thread's task.\n\nMain thread activity since this side chat's starting point:\n- User: Fix the build\n- File change: a.rs, b.rs\n- Checkpoint: 3 files\n- Assistant: Done\n\nUse t3_thread_read on thread thread-1 to see the main thread's live state."
+            "You are in a side chat beside the main thread. The main thread may still be running in the same worktree. Answer the user's questions; do not continue or redo the main thread's task.\n\nMain thread activity since this side chat's starting point:\n- User: Fix the build\n- File change: a.rs, b.rs\n- Checkpoint: 3 files\n- Assistant: Done\n\nUse tern_thread_read on thread thread-1 to see the main thread's live state."
         );
     }
 
@@ -259,7 +259,7 @@ mod tests {
         let note = context("thread-1", &[]);
         assert!(!note.contains("Main thread activity"));
         assert!(note.ends_with(
-            "Use t3_thread_read on thread thread-1 to see the main thread's live state."
+            "Use tern_thread_read on thread thread-1 to see the main thread's live state."
         ));
     }
 

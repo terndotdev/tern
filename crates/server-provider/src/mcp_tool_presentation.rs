@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn leaves_t3s_own_tools_and_bare_names_to_present_themselves() {
         assert_eq!(
-            mcp_tool_presentation(&json!({ "toolName": "mcp__t3-code__html_render" })),
+            mcp_tool_presentation(&json!({ "toolName": "mcp__tern__html_render" })),
             json!({})
         );
         assert_eq!(

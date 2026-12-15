@@ -25,6 +25,7 @@ use tern_server_mcp::ThreadCaller;
 use tern_server_projection::shell_reads::Shell;
 use tern_server_threads::threads::{Answer, Threads};
 use tern_server_threads::turns::intake::Limit;
+use tern_server_wire::own_tools::current_tool_name;
 
 /// Upstream's recorded catalog, then tern's own Mac app tools.
 static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
@@ -149,7 +150,7 @@ impl AgentTools<'_> {
     }
 
     pub(crate) fn available(&self, name: &str) -> bool {
-        if name == "t3_background_wait" {
+        if name == "tern_background_wait" {
             return matches!(&self.caller, Caller::Thread(caller) if caller.background_wait);
         }
         if name.starts_with("mac_app_") {
@@ -187,6 +188,9 @@ impl AgentTools<'_> {
     }
 
     async fn call_named(&self, name: &str, input: Option<&Value>) -> Result<Value, (i32, String)> {
+        // A resumed thread's agent may still call a tool by the name its history has.
+        let current = current_tool_name(name);
+        let name = &*current;
         let tool = TOOLS
             .iter()
             .find(|tool| text(tool, "name") == name && self.available(name));
@@ -219,10 +223,10 @@ impl AgentTools<'_> {
         }
         let normalized = match name {
             "create_threads" => Some(batch_creation::normalize(input.clone()).map_err(invalid)?),
-            "t3_background_wait" => {
+            "tern_background_wait" => {
                 Some(background_wait::normalize(input_object.clone()).map_err(invalid)?)
             }
-            "t3_thread_update" => {
+            "tern_thread_update" => {
                 Some(thread_metadata::normalize(input_object.clone()).map_err(invalid)?)
             }
             name if scheduled::is_tool(name) => {
@@ -247,16 +251,16 @@ impl AgentTools<'_> {
         if name == "tool_search" && self.exposure_mode.is_some() {
             return Ok(tool_result(Ok(self.search(text(input, "query")))));
         }
-        if name == "t3_thread_interrupt" {
+        if name == "tern_thread_interrupt" {
             return Ok(tool_result(self.interrupt_thread(input).await));
         }
-        if name == "t3_thread_update" {
+        if name == "tern_thread_update" {
             return Ok(tool_result(self.update_thread(input).await));
         }
         if name == "create_threads" {
             return Ok(tool_result(self.create_threads(input).await));
         }
-        if name == "t3_background_wait" {
+        if name == "tern_background_wait" {
             return Ok(tool_result(self.background_wait(input).await));
         }
         if scheduled::is_tool(name) {
@@ -306,14 +310,14 @@ impl AgentTools<'_> {
             })));
         }
         let result = match name {
-            "t3_thread_organize" => self.organize(input).await,
-            "t3_thread_list" => self.list_threads(input).await,
-            "t3_thread_read" => self.read_thread(input).await,
-            "t3_thread_send" => self.send(input).await,
-            "t3_thread_wait" => self.wait(input).await,
-            "t3_thread_launch" => self.launch(input).await,
-            "t3_thread_configure" => self.configure_thread(input).await,
-            "t3_thread_search" => self.search_threads(input).await,
+            "tern_thread_organize" => self.organize(input).await,
+            "tern_thread_list" => self.list_threads(input).await,
+            "tern_thread_read" => self.read_thread(input).await,
+            "tern_thread_send" => self.send(input).await,
+            "tern_thread_wait" => self.wait(input).await,
+            "tern_thread_launch" => self.launch(input).await,
+            "tern_thread_configure" => self.configure_thread(input).await,
+            "tern_thread_search" => self.search_threads(input).await,
             "list_thread_pull_requests"
             | "link_pull_request"
             | "unlink_pull_request"
@@ -324,7 +328,7 @@ impl AgentTools<'_> {
             _ => return Err((-32602, format!("Tool '{name}' is unavailable"))),
         };
         Ok(tool_result(result.map_err(|message| {
-            if name.starts_with("t3_thread_") {
+            if name.starts_with("tern_thread_") {
                 let code = if message.contains("above this caller's") {
                     if message.contains("/default, above") && message.contains("/plan limit") {
                         "interaction_mode_escalation_denied"
@@ -346,7 +350,7 @@ impl AgentTools<'_> {
                     "thread_not_found"
                 } else if message == "The calling provider no longer owns an active thread run." {
                     "parent_not_active"
-                } else if name == "t3_thread_launch" || message.starts_with("Pass ") {
+                } else if name == "tern_thread_launch" || message.starts_with("Pass ") {
                     "invalid_request"
                 } else {
                     "orchestration_error"

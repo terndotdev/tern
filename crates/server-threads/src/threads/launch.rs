@@ -270,7 +270,7 @@ pub fn decode(input: &Value) -> Result<Launch, Undecoded> {
     decode_as(input, Caller::Client)
 }
 
-/// `ThreadLaunchInput` as the thread tools send it (`t3_thread_launch`): created by the agent,
+/// `ThreadLaunchInput` as the thread tools send it (`tern_thread_launch`): created by the agent,
 /// with the fields only the server's own callers set.
 pub fn decode_agent(input: &Value) -> Result<Launch, Undecoded> {
     decode_as(input, Caller::Agent)
@@ -387,7 +387,7 @@ fn decode_as(input: &Value, caller: Caller) -> Result<Launch, Undecoded> {
             };
             if message.contains_key("outputSchema") {
                 return Err(not_applied(
-                    "a first message that asks for a result (`t3_submit_output` is not ported)",
+                    "a first message that asks for a result (`tern_submit_output` is not ported)",
                 ));
             }
             if caller == Caller::Agent
@@ -932,7 +932,7 @@ impl Threads {
         }
     }
 
-    /// `ThreadMessageIntake.launchThread` for an agent's launch (`t3_thread_launch`), which its
+    /// `ThreadMessageIntake.launchThread` for an agent's launch (`tern_thread_launch`), which its
     /// handler checks the worktree's base for first (`threads.checkWorktreeBase`).
     pub async fn launch_agent(self: &Arc<Self>, input: &Value) -> Answer {
         match decode_agent(input) {

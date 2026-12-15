@@ -76,7 +76,7 @@ let toolServer = (() => {
   for (const config of configs) {
     try {
       const text = config.trim().startsWith("{") ? config : Fs.readFileSync(config, "utf8");
-      const server = JSON.parse(text)?.mcpServers?.["t3-code"];
+      const server = JSON.parse(text)?.mcpServers?.["tern"];
       if (server?.url !== undefined) return server;
     } catch {}
   }
@@ -310,7 +310,7 @@ const wake = async ({ taskId, toolUseId }, description) => {
   // which the server writes as it reads them, land in one order in either server.
   const answer = await callTool("link_pull_request", toolArgs);
   assistant([
-    { type: "tool_use", id: toolUseId2, name: "mcp__t3-code__link_pull_request", input: toolArgs },
+    { type: "tool_use", id: toolUseId2, name: "mcp__tern__link_pull_request", input: toolArgs },
   ]);
   record({ event: "tool", tool: "link_pull_request", answer });
   toolResult(toolUseId2, answer.text ?? answer.error ?? String(answer.status));
@@ -607,7 +607,7 @@ const control = (request) => {
     }
     case "mcp_set_servers": {
       const servers = request.request.servers ?? {};
-      if (servers["t3-code"]?.url !== undefined) toolServer = servers["t3-code"];
+      if (servers["tern"]?.url !== undefined) toolServer = servers["tern"];
       return respond(request, { added: Object.keys(servers), removed: [], errors: {} });
     }
     default:

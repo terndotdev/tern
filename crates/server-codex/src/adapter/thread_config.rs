@@ -2,13 +2,14 @@
 //! session belongs to the application thread that opened this adapter session.
 
 use serde_json::{Map, Value, json};
+use tern_server_wire::own_tools;
 
 use crate::Session;
 
 /// The names tern's own MCP server is registered under, and so the ones Codex gives for it.
-pub(super) const OWN_SERVERS: [&str; 2] = ["t3-code", "t3-code-direct"];
+pub(super) const OWN_SERVERS: [&str; 2] = [own_tools::SERVER, own_tools::DIRECT_SERVER];
 const THREAD_ENV: &str = "T3CODE_THREAD_ID";
-const DIRECT_TOOLS: &[&str] = &["t3_thread_wait", "delegate_task"];
+const DIRECT_TOOLS: &[&str] = &["tern_thread_wait", "delegate_task"];
 const AGENT_TOOL_TIMEOUT_SECS: u64 = 65 * 60;
 
 pub(super) struct ThreadConfig {
@@ -70,8 +71,8 @@ impl ThreadConfig {
         {
             // A fork or unload-time operation can target a different app thread.
             // Do not inherit either credential-bearing server from its source.
-            config.insert("mcp_servers.t3-code.enabled".into(), json!(false));
-            config.insert("mcp_servers.t3-code-direct.enabled".into(), json!(false));
+            config.insert("mcp_servers.tern.enabled".into(), json!(false));
+            config.insert("mcp_servers.tern-direct.enabled".into(), json!(false));
             return config;
         }
         if let (Some(endpoint), Some(header)) = (
@@ -97,8 +98,8 @@ impl ThreadConfig {
             server["disabled_tools"] = json!(DIRECT_TOOLS);
             direct["enabled_tools"] = json!(DIRECT_TOOLS);
             direct["omit_tools_from"] = json!(["code_mode", "deferred"]);
-            config.insert("mcp_servers.t3-code".into(), server);
-            config.insert("mcp_servers.t3-code-direct".into(), direct);
+            config.insert("mcp_servers.tern".into(), server);
+            config.insert("mcp_servers.tern-direct".into(), direct);
         }
         if let Some(disabled) = self.mcp["tools"]["disabledSkills"].as_array() {
             let skills: Vec<_> = disabled

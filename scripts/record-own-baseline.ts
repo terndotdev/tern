@@ -265,13 +265,18 @@ if (mcpUrl !== undefined) {
     headers.set("t3-tool-exposure", "deferred-proxy");
     const deferred = (await rpc("tools/list", 3, {})).tools;
     const previous = JSON.parse(NodeFS.readFileSync(NodePath.join(outFor("tools-list.json"), "tools-list.json"), "utf-8"));
-    const byName = new Map([...listed, ...deferred].map((tool) => [tool.name, tool]));
+    // tern names its own tools `tern_*` where upstream names them `t3_*`.
+    const renamed = JSON.parse(JSON.stringify([...listed, ...deferred])
+      .replaceAll("T3 Code", "tern")
+      .replace(/\bT3\b(?!-)/g, "tern")
+      .replace(/\bt3_/g, "tern_"));
+    const byName = new Map<string, unknown>(renamed.map((tool: { name: string }) => [tool.name, tool]));
     const tools = previous.map(({ name }: { name: string }) => {
       const tool = byName.get(name);
       if (tool === undefined) throw new Error(`The scratch server does not list ${name}`);
       return tool;
     });
-    write("tools-list.json", JSON.parse(JSON.stringify(tools).replaceAll("T3 Code", "tern").replace(/\bT3\b(?!-)/g, "tern")));
+    write("tools-list.json", tools);
   } finally {
     await fetch(endpoint, { method: "DELETE", headers, redirect: "error", signal: AbortSignal.timeout(15_000) });
   }

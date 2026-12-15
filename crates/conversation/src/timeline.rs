@@ -1592,14 +1592,14 @@ mod tests {
         // Claude's name, and the name ACP agents give it with the server
         // titled after it.
         let mut acp = tool_call(
-            "t3-code.t3_thread_launch",
+            "tern.tern_thread_launch",
             serde_json::json!({ "title": "Fix the build" }),
             None,
         );
-        acp.item.title = Some("t3-code.t3_thread_launch".into());
+        acp.item.title = Some("tern.tern_thread_launch".into());
         for row in [
             tool_call(
-                "mcp__t3-code__t3_thread_launch",
+                "mcp__tern__tern_thread_launch",
                 serde_json::json!({ "title": "Fix the build" }),
                 None,
             ),
@@ -1623,7 +1623,7 @@ mod tests {
         let sent = "Allow the MCP server to run the tool?";
         for (tool, detail, server) in [
             (
-                Some("t3-code.t3_thread_send"),
+                Some("tern.tern_thread_send"),
                 Detail::Text("Send to a thread?"),
                 Some("tern"),
             ),

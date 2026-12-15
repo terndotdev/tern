@@ -1,6 +1,6 @@
 use super::*;
 
-const INTERRUPT: &str = "t3_thread_interrupt";
+const INTERRUPT: &str = "tern_thread_interrupt";
 const PROJECT: &str = "p-main";
 
 fn caller(own: &Own, port: u16, thread: &str, provider: &str) -> McpClient {

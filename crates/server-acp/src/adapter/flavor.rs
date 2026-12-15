@@ -486,7 +486,7 @@ pub(crate) trait Flavor: Send + Sync + 'static {
         None
     }
 
-    /// The tool of tern's own server an approval is for, as `t3-code.<tool>`, when the request
+    /// The tool of tern's own server an approval is for, as `tern.<tool>`, when the request
     /// names the server.
     fn own_approval_tool(&self, _request: &Value) -> Option<String> {
         None

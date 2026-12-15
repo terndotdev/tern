@@ -66,8 +66,8 @@ fn asks() -> Vec<Ask> {
             id: "mcp-tool",
             method: ELICITATION,
             params: json!({
-                "serverName": "t3-code", "mode": "form", "_meta": tool_call,
-                "message": "Allow the t3-code MCP server to run tool \"t3_thread_send\"?",
+                "serverName": "tern", "mode": "form", "_meta": tool_call,
+                "message": "Allow the tern MCP server to run tool \"tern_thread_send\"?",
                 "requestedSchema": form,
             }),
             full_access: Outcome::Unasked(json!({ "action": "accept", "content": {} })),
@@ -77,7 +77,7 @@ fn asks() -> Vec<Ask> {
             id: "own-question",
             method: ELICITATION,
             params: json!({
-                "serverName": "t3-code-direct", "mode": "form", "_meta": null,
+                "serverName": "tern-direct", "mode": "form", "_meta": null,
                 "message": "Run this repository's push hooks?", "requestedSchema": form,
             }),
             full_access: Outcome::Declined,

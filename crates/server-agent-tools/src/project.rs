@@ -269,7 +269,7 @@ async fn registered_worktree(root: String, requested: String) -> Result<String, 
     .ok()
     .flatten()
     .ok_or_else(|| {
-        "worktreePath must be one of the project's git worktrees. t3_worktree_list shows them."
+        "worktreePath must be one of the project's git worktrees. tern_worktree_list shows them."
             .to_owned()
     })
 }

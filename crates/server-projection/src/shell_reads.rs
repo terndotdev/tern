@@ -212,7 +212,7 @@ impl Shell {
         }
     }
 
-    /// `getShellSnapshot({ location: "active", threadIds })`, as `t3_thread_list` reads the
+    /// `getShellSnapshot({ location: "active", threadIds })`, as `tern_thread_list` reads the
     /// shells of a page: `{ snapshotSequence, threads }`. It blocks.
     pub fn active_shells(&self, thread_ids: &[String]) -> Result<Value, String> {
         let filter = shell::rows::Filter {

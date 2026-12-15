@@ -280,7 +280,7 @@ pub fn run_count(db: &Database, thread_id: &str) -> Result<Value, Value> {
         .map_err(|error| store_error(thread_id, ReadError::Sqlite(error)))
 }
 
-/// `getTimelinePage` for `t3_thread_read` (`records`).
+/// `getTimelinePage` for `tern_thread_read` (`records`).
 pub fn timeline_page(
     db: &Database,
     thread_id: &str,

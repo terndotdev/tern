@@ -9,9 +9,9 @@ use crate::js::{collapse_space, js_trim};
 /// in pay no context for it. An unknown mode has none either.
 pub fn agent_feedback_instructions(mode: &str) -> &'static str {
     match mode {
-        "on-request" => "Use `t3_feedback` only when the user asks you to send tern feedback.",
+        "on-request" => "Use `tern_feedback` only when the user asks you to send tern feedback.",
         "auto" => {
-            "`t3_feedback` reports are wanted and cheap. Send one, then continue, when a tern tool or `t3` command fails or gives a wrong result, the user corrects how you use tern, or a tern capability you looked for is missing. Once per problem; also when the user asks. Only about tern, never the user's code or other tools."
+            "`tern_feedback` reports are wanted and cheap. Send one, then continue, when a tern tool fails or gives a wrong result, the user corrects how you use tern, or a tern capability you looked for is missing. Once per problem; also when the user asks. Only about tern, never the user's code or other tools."
         }
         _ => "",
     }
@@ -263,13 +263,13 @@ mod tests {
 
     #[test]
     fn carries_the_feedback_line_of_the_agent_feedback_mode_and_none_while_it_is_off() {
-        assert!(!build_runtime_instructions(&codex()).contains("t3_feedback"));
+        assert!(!build_runtime_instructions(&codex()).contains("tern_feedback"));
         assert!(
             !build_runtime_instructions(&RuntimeInstructionsInput {
                 agent_feedback: Some("off"),
                 ..codex()
             })
-            .contains("t3_feedback")
+            .contains("tern_feedback")
         );
         for agent_feedback in ["on-request", "auto"] {
             for pull_request_linking in [true, false] {

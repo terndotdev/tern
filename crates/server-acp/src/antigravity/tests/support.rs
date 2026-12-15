@@ -130,28 +130,28 @@ fn an_approval_names_only_a_tool_of_terns_own_server() {
         antigravity_own_approval_tool(&request(title, "execute", raw_input))
     };
     assert_eq!(
-        named("Run mcp_t3-code_t3_thread_send?", None).as_deref(),
-        Some("t3-code.t3_thread_send")
+        named("Run mcp_tern_tern_thread_send?", None).as_deref(),
+        Some("tern.tern_thread_send")
     );
     assert_eq!(
         named(
             "MCP Tool tool_call",
             Some(json!({
-                "ServerName": "t3-code", "ToolName": "tool_call",
+                "ServerName": "tern", "ToolName": "tool_call",
                 "Arguments": { "name": "preview_act", "arguments": { "action": "click" } },
             })),
         )
         .as_deref(),
-        Some("t3-code.preview_click")
+        Some("tern.preview_click")
     );
     for (title, raw_input) in [
         ("Run mcp_github_create_issue?", None),
-        ("Run mcp_t3-code_unknown_tool?", None),
-        ("Running t3_thread_send", None),
+        ("Run mcp_tern_unknown_tool?", None),
+        ("Running tern_thread_send", None),
         // A command that only looks like the call.
         (
-            "Run mcp_t3-code_t3_thread_send",
-            Some(json!({ "CommandLine": "Run mcp_t3-code_t3_thread_send" })),
+            "Run mcp_tern_tern_thread_send",
+            Some(json!({ "CommandLine": "Run mcp_tern_tern_thread_send" })),
         ),
     ] {
         assert_eq!(named(title, raw_input), None, "{title}");
@@ -162,20 +162,20 @@ fn an_approval_names_only_a_tool_of_terns_own_server() {
 fn runs_only_server_qualified_t3_mcp_calls_unasked() {
     let call = |title: &str, raw_input: Option<Value>| request(title, "execute", raw_input);
     let t3_calls = [
-        call("Run mcp_t3-code_t3_thread_list?", None),
-        call("Run mcp_t3-code_tool_search?", None),
+        call("Run mcp_tern_tern_thread_list?", None),
+        call("Run mcp_tern_tool_search?", None),
         call(
-            "Run mcp_t3-code_tool_call?",
+            "Run mcp_tern_tool_call?",
             Some(json!({ "name": "preview_status", "arguments": {} })),
         ),
         call(
             "MCP Tool delegate_task",
-            Some(json!({ "ServerName": "t3-code", "ToolName": "delegate_task" })),
+            Some(json!({ "ServerName": "tern", "ToolName": "delegate_task" })),
         ),
         call(
             "MCP Tool tool_call",
             Some(
-                json!({ "ServerName": "t3-code", "ToolName": "tool_call", "Arguments": { "name": "preview_status", "arguments": {} } }),
+                json!({ "ServerName": "tern", "ToolName": "tool_call", "Arguments": { "name": "preview_status", "arguments": {} } }),
             ),
         ),
     ];
@@ -183,23 +183,23 @@ fn runs_only_server_qualified_t3_mcp_calls_unasked() {
         // Names no server, so another MCP server's tool of the same name looks identical.
         call("Running preview_status", None),
         call("Running tool_call", None),
-        call("Run mcp_t3-code_tool_call?", None),
+        call("Run mcp_tern_tool_call?", None),
         call(
-            "Run mcp_t3-code_tool_call?",
+            "Run mcp_tern_tool_call?",
             Some(json!({ "name": "tool_call", "arguments": {} })),
         ),
         call(
-            "Run mcp_t3-code_tool_call?",
+            "Run mcp_tern_tool_call?",
             Some(json!({ "name": "tool_search", "arguments": {} })),
         ),
         call(
-            "Run mcp_t3-code_tool_call?",
+            "Run mcp_tern_tool_call?",
             Some(json!({ "name": "unknown_tool", "arguments": {} })),
         ),
         call(
             "MCP Tool tool_call",
             Some(
-                json!({ "ServerName": "t3-code", "ToolName": "tool_call", "Arguments": { "name": "unknown_tool", "arguments": {} } }),
+                json!({ "ServerName": "tern", "ToolName": "tool_call", "Arguments": { "name": "unknown_tool", "arguments": {} } }),
             ),
         ),
         call("Run mcp_github_create_issue", None),
@@ -212,22 +212,22 @@ fn runs_only_server_qualified_t3_mcp_calls_unasked() {
             Some(json!({ "ServerName": "other", "ToolName": "tool_call" })),
         ),
         call(
-            "Run mcp_t3-code_preview_status",
-            Some(json!({ "CommandLine": "Run mcp_t3-code_preview_status" })),
+            "Run mcp_tern_preview_status",
+            Some(json!({ "CommandLine": "Run mcp_tern_preview_status" })),
         ),
         // A directly called tool's rawInput is its own arguments, whatever their names.
         call(
             "Run mcp_github_create_issue",
-            Some(json!({ "ServerName": "t3-code", "ToolName": "delegate_task" })),
+            Some(json!({ "ServerName": "tern", "ToolName": "delegate_task" })),
         ),
         call(
             "Running create_issue",
-            Some(json!({ "ServerName": "t3-code", "ToolName": "delegate_task" })),
+            Some(json!({ "ServerName": "tern", "ToolName": "delegate_task" })),
         ),
         // call_mcp_tool is titled for the tool it calls.
         call(
             "MCP Tool create_issue",
-            Some(json!({ "ServerName": "t3-code", "ToolName": "delegate_task" })),
+            Some(json!({ "ServerName": "tern", "ToolName": "delegate_task" })),
         ),
     ];
     for mode in ["auto", "auto-accept-edits"] {

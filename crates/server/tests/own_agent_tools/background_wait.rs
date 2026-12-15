@@ -1,6 +1,6 @@
 use super::*;
 
-const TOOL: &str = "t3_background_wait";
+const TOOL: &str = "tern_background_wait";
 const LIST: &str = "tools/list";
 
 async fn lists_wait(client: &mut McpClient, headers: &[(&str, &str)]) -> bool {
@@ -95,7 +95,7 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
     );
 
     let wait = json!({"threadId": "agent", "timeoutMs": 5, "untilDelegatedWorkSettled": true});
-    let held = agent.invoke("t3_thread_wait", wait.clone(), &[]).await;
+    let held = agent.invoke("tern_thread_wait", wait.clone(), &[]).await;
     assert_eq!(success(&held)["timedOut"], true);
     assert!(success(&held).get("resultRun").is_none());
 
@@ -119,7 +119,7 @@ async fn background_wait_marks_and_clears_only_the_live_callers_work_in_plan_mod
             && shell["pendingBackgroundTasks"][0]["awaited"] != true
     })
     .await;
-    let released = agent.invoke("t3_thread_wait", wait, &[]).await;
+    let released = agent.invoke("tern_thread_wait", wait, &[]).await;
     let result = success(&released);
     assert_eq!(result["timedOut"], false);
     assert_eq!(

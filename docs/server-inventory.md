@@ -86,15 +86,15 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 
 - **PR 3** shadows only `getTurnItem`. tern calls neither `getThreadTitles`, `getWorktreeThreadIds`, `getOlderSettledThreads` nor `getThreadFamily`. `getTurnItem` reads one projection row, but first imports a V1 thread's transcript when that is pending, so Rust forwards those threads.
 - **PR 4** also takes `getArchivedShellSnapshot`, which PR 3 found runs the shell read model and the project enrichment the shell needs.
-- **PR 5** shadows only `searchThreads`, without `olderSettledBefore`, which tern does not send. tern calls neither `searchThread` nor `searchThreadStream`. `t3_thread_search` is served on `/mcp` with active thread metadata and the same indexed message search. `t3_thread_configure` reads thread settings and dispatches the native model-selection command.
-- **Thread interruption (#576):** `t3_thread_interrupt` is served on `/mcp` with run-scoped interruption and an explicit thread Stop option. The client RPC continues to refuse `run.interrupt`.
+- **PR 5** shadows only `searchThreads`, without `olderSettledBefore`, which tern does not send. tern calls neither `searchThread` nor `searchThreadStream`. `tern_thread_search` is served on `/mcp` with active thread metadata and the same indexed message search. `tern_thread_configure` reads thread settings and dispatches the native model-selection command.
+- **Thread interruption (#576):** `tern_thread_interrupt` is served on `/mcp` with run-scoped interruption and an explicit thread Stop option. The client RPC continues to refuse `run.interrupt`.
 - **Batch thread creation (#576):** `create_threads` is served on `/mcp` for the provider that owns an active run. It creates top-level threads in that run's project and checkout and records them in the caller's timeline.
-- **Background waits (#576):** `t3_background_wait` is served on `/mcp` for thread credentials from providers that support background waits. It marks and clears waits on the owning live session's background work, including between turns.
-- **Thread titles (#576):** `t3_thread_update` is served on `/mcp` for renaming threads and requesting title regeneration. It uses the native metadata command and checks live caller ownership and mode limits in the write transaction.
+- **Background waits (#576):** `tern_background_wait` is served on `/mcp` for thread credentials from providers that support background waits. It marks and clears waits on the owning live session's background work, including between turns.
+- **Thread titles (#576):** `tern_thread_update` is served on `/mcp` for renaming threads and requesting title regeneration. It uses the native metadata command and checks live caller ownership and mode limits in the write transaction.
 - **Scheduled task tools (#576):** `schedule_task`, `list_scheduled_tasks`, `delete_scheduled_task`, and `run_scheduled_task_now` are served on `/mcp` through the native scheduler. Mutations check access and task modes, and manual runs require full-access/default. Webhook triggers remain outside own mode.
 - **GitHub issues (#576):** `list_issues` and `read_issue` use the native GitHub client. URL reads require a configured host and repository match. `create_issue`, `comment_on_issue` and `set_issue_state` also use the native client and recheck the caller and project repository before sending a write. `list_thread_issues` reads the stored thread shell without GitHub access. `link_issue` and `unlink_issue` change thread-local links, scoped to the configured GitHub repository and guarded by caller ownership, access and mode. The GitHub write tools are served through MCP.
 - **PR 7b** names the HTTP history route, which tern uses for older pages. Its thread commands left `thread.model-selection.set` to PR 9a, which brings the provider registry it checks.
-- **PR 8** also takes the settings and keybindings files, `server.updateSettings` and `subscribeServerConfig`. The bridge gets each instance's settings from Rust, so Rust reads them first, and tern subscribes to the server config on every connection. Agents write settings too (`t3_environment_preferences_update`), which the MCP tool server routes to the same owner in PR 13.
+- **PR 8** also takes the settings and keybindings files, `server.updateSettings` and `subscribeServerConfig`. The bridge gets each instance's settings from Rust, so Rust reads them first, and tern subscribes to the server config on every connection. Agents write settings too (`tern_environment_preferences_update`), which the MCP tool server routes to the same owner in PR 13.
 - **PR 9a** also takes attachment upload and asset URLs, over RPC and HTTP (9a-2, done in own mode), and the two unstored streams, `subscribeCommandOutput` and `subscribePromptSuggestion`, which phase 1 left upstream (9a-3; both done in own mode, `subscribeCommandOutput` without the live tails of output deltas, which the bridge's drivers do not send). 9a-1 also applies `thread.create`, which tern does not send but the harness and agents do.
 - **PR 11** also takes `terminal.clear`, which tern's Cmd-K sends. Terminals run with upstream's terminal manager in the bridge (11a).
 - **PR 12** also takes the pull request reads tern makes (`pullRequests.checks`, `git.resolvePullRequest`), which use the server's source control credential. It splits in three (12a status and branches, 12b source control providers, which run in the bridge, 12c Git actions); review stays not ported, since only upstream's web client calls it.
@@ -113,7 +113,7 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `orchestration.getArchivedShellSnapshot` | unary | `orchestration:read` | tern (backend), web | Reads archived shell rows and every project, with project enrichment (no writes) | Rust | 4a (shadow, done), 7b (own mode, done) |
 | `orchestration.getTurnDiff` | unary | `orchestration:read` | tern (backend), web | Reads checkpoint refs in the thread's repository and its projections | Cutover | 10 (10a done in own mode, through the bridge) |
 | `orchestration.getTurnItem` | unary | `orchestration:read` | tern (backend), web | Reads one turn item projection row; imports a pending V1 transcript first | Rust | 3 (shadow, done), 7b (own mode, done) |
-| `orchestration.launchThread` | unary | `orchestration:operate` † | tern (backend), web, MCP: project (`t3_thread_launch`), orchestrator | Writes a thread and its first message; may make a worktree and run setup scripts in a terminal | Cutover | 11 (own mode: 9a-3 a project's own folder, 11b worktrees and setup scripts) |
+| `orchestration.launchThread` | unary | `orchestration:operate` † | tern (backend), web, MCP: project (`tern_thread_launch`), orchestrator | Writes a thread and its first message; may make a worktree and run setup scripts in a terminal | Cutover | 11 (own mode: 9a-3 a project's own folder, 11b worktrees and setup scripts) |
 | `orchestration.searchThreads` | unary | `orchestration:read` | tern (backend), web | Reads the message search FTS5 table, and shell rows with `olderSettledBefore` | Rust | 5 (shadow, done), 7b (own mode, done) |
 | `orchestration.subscribeCommandOutput` | stream | `orchestration:read` | tern (backend), web | Reads the in-memory command output hub (never stored) | Cutover | 9a (9a-3 done in own mode for stored output; live deltas at the cutover) |
 | `orchestration.subscribePromptSuggestion` | stream | `orchestration:read` | tern (backend), web | Reads the provider session's in-memory prompt suggestion | Cutover | 9a |
@@ -131,7 +131,7 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `orchestration.getWorktreeThreadIds` | unary | `orchestration:read` | web | Reads shell rows by worktree | Not ported | — |
 | `orchestration.searchThread` | unary | `orchestration:read` | web | Reads the FTS5 table for one thread | Not ported | — |
 | `orchestration.searchThreadStream` | stream | `orchestration:read` | web | Reads the FTS5 table for one thread, streamed | Not ported | — |
-| `orchestration.stopWorkflow` | unary | `orchestration:operate` | web, MCP: orchestrator (`t3_workflow_stop`) | Writes workflow run state; stops agents | Not ported | — |
+| `orchestration.stopWorkflow` | unary | `orchestration:operate` | web, MCP: orchestrator (`tern_workflow_stop`) | Writes workflow run state; stops agents | Not ported | — |
 
 ### Projects, files and attachments
 
@@ -145,14 +145,14 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `projects.searchContents` | unary | `filesystem:read` | tern (backend), web | Reads files under `cwd` | Rust | 2 (done) |
 | `projects.searchEntries` | unary | `filesystem:read` | tern (app, backend), web | Reads the disk under `cwd`; own fff index | Rust | 2 (done) |
 | `assets.createUrl` | unary | `orchestration:read` † | tern (backend), web | Reads the asset signing key and, by resource, attachments, workspace files or app icons; signs a URL for `GET /api/assets/*` | Cutover | 9a-2 (own mode: attachments and media files by absolute path, done) |
-| `attachments.createUploadUrl` | unary | `orchestration:operate` | tern (backend), web, MCP: attachment (`t3_attachment_prepare_upload`) | Writes a pending attachment and signs a URL for `POST /api/attachments/upload/*` | Cutover | 9a-2 (own mode, done) |
+| `attachments.createUploadUrl` | unary | `orchestration:operate` | tern (backend), web, MCP: attachment (`tern_attachment_prepare_upload`) | Writes a pending attachment and signs a URL for `POST /api/attachments/upload/*` | Cutover | 9a-2 (own mode, done) |
 | `projects.mutate` | unary | `orchestration:operate` † | tern (backend), web, MCP: project | Writes project events and `projection_projects` (`ProjectStore`) | Cutover | 7a (own mode: create, rename and delete as tern sends them) |
 | `agentSessions.import` | unary | `orchestration:operate` | web | Writes imported threads | Not ported | — |
 | `agentSessions.scan` | unary | `orchestration:read` | web | Reads other agents' session files on disk | Not ported | — |
 | `assets.persistChatAttachments` | unary | `orchestration:operate` | web | Writes chat attachments into the attachments folder | Not ported | — |
-| `attachments.delete` | unary | `orchestration:operate` | web, MCP: attachment (`t3_attachment_discard`) | Deletes a pending attachment | Not ported | — |
+| `attachments.delete` | unary | `orchestration:operate` | web, MCP: attachment (`tern_attachment_discard`) | Deletes a pending attachment | Not ported | — |
 | `projects.createFromThread` | unary | `orchestration:operate` | web | Writes a project from a scratch thread and moves the thread | Not ported | — |
-| `projects.createNew` | unary | `orchestration:operate` | web, MCP: project (`t3_project_create`) | Writes a project and makes its folder | Not ported | — |
+| `projects.createNew` | unary | `orchestration:operate` | web, MCP: project (`tern_project_create`) | Writes a project and makes its folder | Not ported | — |
 | `projects.ensureScratch` | unary | `orchestration:operate` | web | Writes the scratch project and its folder | Not ported | — |
 | `projects.writeFile` | unary | `filesystem:write` | tern (app), web | Writes a file under `cwd` in a folder the server knows; refreshes its index for a new file | Rust | #421 (done) |
 | `shell.openInEditor` | unary | `orchestration:operate` | tern (app), web | Launches an editor or the file manager on the server's machine; reads no stored state (`crates/server/src/own/editors.rs`, which also fills the config's `availableEditors`) | Rust | #421 (done) |
@@ -275,7 +275,7 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `server.getHostResources` | unary | `orchestration:read` | web | Reads host load and the disk where upstream keeps its data | Rust | 2 (done) |
 | `server.probe` | unary | `orchestration:read` | web | Nothing; answers the server time | Rust | 1 (server.md, done) |
 | `server.reportClientActivity` | unary | `orchestration:read` | tern (backend), web, mobile | Writes in-memory client activity leases (`BackgroundPolicy`) that gate background work | Cutover | 15 (own mode: 15a, through the bridge) |
-| `server.updateSettings` | unary | `settings:write` † | tern (backend and New threads settings), web, MCP: environment (`t3_environment_preferences_update`) | Writes `settings.json`; global new-thread model, fallback, workspace and permissions are available on servers advertising `newThreadDefaults`. Custom prices and model mappings merge by model ID, with null removing an entry (#720). | Cutover | 8 (own mode: the changes tern sends) |
+| `server.updateSettings` | unary | `settings:write` † | tern (backend and New threads settings), web, MCP: environment (`tern_environment_preferences_update`) | Writes `settings.json`; global new-thread model, fallback, workspace and permissions are available on servers advertising `newThreadDefaults`. Custom prices and model mappings merge by model ID, with null removing an entry (#720). | Cutover | 8 (own mode: the changes tern sends) |
 | `subscribeServerConfig` | stream | `orchestration:read` | tern (backend), web, MCP: environment, theme | Reads `settings.json`, `keybindings.json`, provider statuses, usage limit sources, themes and host pressure | Cutover | 8 (own mode: snapshot and settings), 14, 15 (own mode: 15a, provider statuses and secrets) |
 | `cloud.getRelayClientStatus` | unary | `relay:read` | web | Reads the relay client install | Not ported | — |
 | `cloud.installRelayClient` | stream | `relay:write` | web | Installs the relay client | Not ported | — |
@@ -353,9 +353,9 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `issues.setState` | unary | `source-control:write` | web, MCP: issues | Issue trackers, their credentials and project bindings | Not ported | — |
 | `issues.templates` | unary | `orchestration:read` | web, MCP: issues | Issue trackers, their credentials and project bindings | Not ported | — |
 | `issues.update` | unary | `source-control:write` | web, MCP: issues | Issue trackers, their credentials and project bindings | Not ported | — |
-| `projectClone.cancel` | unary | `source-control:write` | web, MCP: project (`t3_project_clone`) | Clones a repository and writes a project | Not ported | — |
-| `projectClone.retry` | unary | `source-control:write` | web, MCP: project (`t3_project_clone`) | Clones a repository and writes a project | Not ported | — |
-| `projectClone.start` | unary | `source-control:write` | web, MCP: project (`t3_project_clone`) | Clones a repository and writes a project | Not ported | — |
+| `projectClone.cancel` | unary | `source-control:write` | web, MCP: project (`tern_project_clone`) | Clones a repository and writes a project | Not ported | — |
+| `projectClone.retry` | unary | `source-control:write` | web, MCP: project (`tern_project_clone`) | Clones a repository and writes a project | Not ported | — |
+| `projectClone.start` | unary | `source-control:write` | web, MCP: project (`tern_project_clone`) | Clones a repository and writes a project | Not ported | — |
 | `pullRequests.activity` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
 | `pullRequests.changeBreakdown` | unary | `orchestration:read` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
 | `pullRequests.comment` | unary | `source-control:write` | web, MCP: pullRequests | Pull request service: source control provider, caches, viewed files and sync rows | Not ported | — |
@@ -399,20 +399,20 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `sourceControl.signInWait` | unary | `settings:write` | web | Source control provider and the server's credential | Not ported | — |
 | `sourceControl.star` | unary | `source-control:write` | tern (app), web | Stars a repository with the server's GitHub credential | Rust | — |
 | `sourceControl.starred` | unary | `orchestration:read` | tern (app), web | Reads whether the server's GitHub account starred a repository | Rust | — |
-| `subscribeProjectClones` | stream | `orchestration:read` | web, MCP: project (`t3_project_clone`) | Clones a repository and writes a project | Not ported | — |
+| `subscribeProjectClones` | stream | `orchestration:read` | web, MCP: project (`tern_project_clone`) | Clones a repository and writes a project | Not ported | — |
 
 ### Peer links and sharing
 
 | Method | Kind | Scope | Callers | State it reads and writes | Class | PR |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
 | `guestShare.create` | unary | `access:write` † | web | Writes a guest share and its credential | Not ported | — |
-| `peerLinks.answerRequest` | unary | `access:write` | web, MCP: orchestrator (`t3_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
-| `peerLinks.link` | unary | `access:write` | web, MCP: orchestrator (`t3_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
-| `peerLinks.list` | unary | `access:read` | web, MCP: orchestrator (`t3_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
-| `peerLinks.names` | unary | `orchestration:read` | web, MCP: orchestrator (`t3_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
-| `peerLinks.pairClient` | unary | `access:write` | web, MCP: orchestrator (`t3_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
-| `peerLinks.pairLink` | unary | `access:write` † | web, MCP: orchestrator (`t3_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
-| `peerLinks.subscribeThread` | stream | `orchestration:read` | web, MCP: orchestrator (`t3_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
-| `peerLinks.threadHistoryPage` | unary | `orchestration:read` | web, MCP: orchestrator (`t3_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
-| `peerLinks.threadItem` | unary | `orchestration:read` | web, MCP: orchestrator (`t3_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
-| `peerLinks.unlink` | unary | `access:write` | web, MCP: orchestrator (`t3_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
+| `peerLinks.answerRequest` | unary | `access:write` | web, MCP: orchestrator (`tern_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
+| `peerLinks.link` | unary | `access:write` | web, MCP: orchestrator (`tern_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
+| `peerLinks.list` | unary | `access:read` | web, MCP: orchestrator (`tern_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
+| `peerLinks.names` | unary | `orchestration:read` | web, MCP: orchestrator (`tern_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
+| `peerLinks.pairClient` | unary | `access:write` | web, MCP: orchestrator (`tern_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
+| `peerLinks.pairLink` | unary | `access:write` † | web, MCP: orchestrator (`tern_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
+| `peerLinks.subscribeThread` | stream | `orchestration:read` | web, MCP: orchestrator (`tern_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
+| `peerLinks.threadHistoryPage` | unary | `orchestration:read` | web, MCP: orchestrator (`tern_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
+| `peerLinks.threadItem` | unary | `orchestration:read` | web, MCP: orchestrator (`tern_environment_link`) | Peer link rows and other environments' threads | Not ported | — |
+| `peerLinks.unlink` | unary | `access:write` | web, MCP: orchestrator (`tern_environment_link`) | Peer link rows and other environments' threads | Not ported | — |

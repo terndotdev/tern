@@ -145,12 +145,9 @@ async fn an_approval_names_only_a_tool_of_terns_own() {
     asking_turn(&harness).await;
     let callbacks = harness.sdk.query(0).callbacks();
     for (index, (name, own)) in [
-        (
-            "mcp__t3-code__t3_thread_send",
-            Some("t3-code.t3_thread_send"),
-        ),
-        ("mcp__notion__t3_thread_send", None),
-        ("mcp__t3-code__t3_thread_frobnicate", None),
+        ("mcp__tern__tern_thread_send", Some("tern.tern_thread_send")),
+        ("mcp__notion__tern_thread_send", None),
+        ("mcp__tern__tern_thread_frobnicate", None),
     ]
     .into_iter()
     .enumerate()

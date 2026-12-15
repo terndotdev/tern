@@ -601,7 +601,7 @@ pub fn run_count(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Re
 /// The types the `messages` view shows.
 const MESSAGE_VIEW: &[&str] = &["user_message", "assistant_message", "proposed_plan"];
 
-/// `getTimelinePage` for the options `t3_thread_read` passes: the thread's visible rows, its fork
+/// `getTimelinePage` for the options `tern_thread_read` passes: the thread's visible rows, its fork
 /// source's history included, filtered by view or to one item, and paged by position. A
 /// `beforePosition` of `null` stands for `Infinity`, which JSON cannot carry.
 pub fn timeline_page(

@@ -8,6 +8,8 @@ use regex::Regex;
 use serde_json::{Map, Value};
 use tern_server_provider::t3_mcp_tools::{T3_MCP_TOOL_NAMES, is_t3_mcp_tool};
 
+use tern_server_wire::own_tools::{SERVER, current_tool_name};
+
 use super::js::{JS_DOT, JS_WS_CLASS, as_record, ascii_case_insensitive as ci, js_trim};
 use super::tool_call::AcpToolCallState;
 
@@ -25,9 +27,21 @@ pub struct AcpMcpToolCallIdentity {
 
 impl AcpMcpToolCallIdentity {
     fn new(server: &str, tool: &str) -> Self {
+        if is_t3_server(server) {
+            return Self::own(tool);
+        }
         Self {
             server: server.to_owned(),
             tool: tool.to_owned(),
+            input: None,
+        }
+    }
+
+    /// A tool of tern's own server, by today's names.
+    fn own(tool: &str) -> Self {
+        Self {
+            server: SERVER.to_owned(),
+            tool: current_tool_name(tool).into_owned(),
             input: None,
         }
     }
@@ -37,9 +51,11 @@ fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("valid regex")
 }
 
-/// `/^t3[-_ ]?code$/i`.
-static T3_SERVER: LazyLock<Regex> =
-    LazyLock::new(|| regex(&format!("^{}[-_ ]?{}$", ci("t3"), ci("code"))));
+/// How agents write the name of tern's own server, today's or the former `t3-code`.
+static OWN_SERVER: LazyLock<String> =
+    LazyLock::new(|| format!("(?:{}|{}[-_ ]?{})", ci("tern"), ci("t3"), ci("code")));
+
+static T3_SERVER: LazyLock<Regex> = LazyLock::new(|| regex(&format!("^{}$", *OWN_SERVER)));
 
 fn is_t3_server(name: &str) -> bool {
     T3_SERVER.is_match(name)
@@ -54,22 +70,20 @@ static ACP_MCP_FALLBACK_CALL: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Known T3 inventory gates matches, so server-name separators can stay loose. Kiro titles
-/// `@t3-code/<tool>`.
+/// `@tern/<tool>`.
 static T3_MCP_TITLE_CALL: LazyLock<Regex> = LazyLock::new(|| {
     regex(&format!(
-        r"^(?:@|{mcp}[-_]{{1,2}})?{t3}[-_ ]?{code}[-_.:/ ]{{1,3}}(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*)(?::{dot}*)?$",
+        r"^(?:@|{mcp}[-_]{{1,2}})?{own}[-_.:/ ]{{1,3}}(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*)(?::{dot}*)?$",
         mcp = ci("mcp"),
-        t3 = ci("t3"),
-        code = ci("code"),
+        own = *OWN_SERVER,
         dot = JS_DOT,
     ))
 });
 
 static T3_MCP_TITLE_SUFFIX_CALL: LazyLock<Regex> = LazyLock::new(|| {
     regex(&format!(
-        r"^(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*?)(?: \({t3}[-_ ]?{code} {server}\)(?::|$)|[-_.]{t3}[-_ ]?{code}$)",
-        t3 = ci("t3"),
-        code = ci("code"),
+        r"^(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*?)(?: \({own} {server}\)(?::|$)|[-_.]{own}$)",
+        own = *OWN_SERVER,
         server = ci("MCP Server"),
     ))
 });
@@ -92,7 +106,8 @@ static QUALIFIED_MCP_NAME: LazyLock<Regex> =
     LazyLock::new(|| regex(&format!("^{}__({JS_DOT}+?)__({JS_DOT}+)$", ci("mcp"))));
 
 /// Hermes renames client MCP servers to `editor_<sanitized name>_<8 hex of a per-session hash>`.
-static HERMES_T3_SERVER: LazyLock<Regex> = LazyLock::new(|| regex("^editor_t3_?code_[0-9a-f]{8}$"));
+static HERMES_T3_SERVER: LazyLock<Regex> =
+    LazyLock::new(|| regex("^editor_(?:tern|t3_?code)_[0-9a-f]{8}$"));
 
 const T3_MCP_TOOL_CALL_PROXY: &str = "tool_call";
 
@@ -151,9 +166,8 @@ fn unwrap_t3_tool_call_proxy(
         .cloned()
         .unwrap_or_default();
     AcpMcpToolCallIdentity {
-        server: "t3-code".to_owned(),
-        tool: delegated.to_owned(),
         input: Some(input),
+        ..AcpMcpToolCallIdentity::own(delegated)
     }
 }
 
@@ -233,13 +247,14 @@ pub fn extract_mcp_tool_call_identity(
             || meta_tool_name.ends_with(&format!(".{T3_MCP_TOOL_CALL_PROXY}"))
         {
             return Some(unwrap_t3_tool_call_proxy(
-                AcpMcpToolCallIdentity::new("t3-code", T3_MCP_TOOL_CALL_PROXY),
+                AcpMcpToolCallIdentity::own(T3_MCP_TOOL_CALL_PROXY),
                 raw_input,
             ));
         }
+        let meta_tool_name = &*meta_tool_name.replace("t3_", "tern_");
         for known_tool in T3_MCP_TOOL_NAMES {
             if meta_tool_name == *known_tool || ends_with_tool_name(meta_tool_name, known_tool) {
-                return Some(AcpMcpToolCallIdentity::new("t3-code", known_tool));
+                return Some(AcpMcpToolCallIdentity::own(known_tool));
             }
         }
     }
@@ -279,7 +294,7 @@ pub fn extract_mcp_tool_call_identity(
     {
         return Some(AcpMcpToolCallIdentity {
             input: acp_mcp_fallback_input(Some(content)),
-            ..AcpMcpToolCallIdentity::new("t3-code", device_tool.as_str())
+            ..AcpMcpToolCallIdentity::own(device_tool.as_str())
         });
     }
     let candidates = [
@@ -293,7 +308,7 @@ pub fn extract_mcp_tool_call_identity(
         if let Some(qualified) = QUALIFIED_MCP_NAME.captures(trimmed) {
             let (server, tool) = (&qualified[1], &qualified[2]);
             if HERMES_T3_SERVER.is_match(server) && is_t3_mcp_tool(tool) {
-                return Some(AcpMcpToolCallIdentity::new("t3-code", tool));
+                return Some(AcpMcpToolCallIdentity::own(tool));
             }
             if !is_t3_server(server) {
                 return Some(AcpMcpToolCallIdentity::new(server, tool));
@@ -303,6 +318,16 @@ pub fn extract_mcp_tool_call_identity(
             .captures(trimmed)
             .and_then(|captures| captures.name("name"))
             .map_or(trimmed, |name| name.as_str());
+        // First, since `tern_thread_read` also reads as the tool `thread_read` of the server
+        // `tern`.
+        let bare_tool = T3_MCP_BARE_TITLE_CALL
+            .captures(name)
+            .and_then(|captures| captures.name("tool"))
+            .map(|tool| tool.as_str())
+            .filter(|tool| is_t3_mcp_tool(tool));
+        if let Some(bare_tool) = bare_tool {
+            return Some(AcpMcpToolCallIdentity::own(bare_tool));
+        }
         let qualified_match = T3_MCP_TITLE_CALL
             .captures(name)
             .or_else(|| T3_MCP_TITLE_SUFFIX_CALL.captures(name));
@@ -312,21 +337,14 @@ pub fn extract_mcp_tool_call_identity(
             .map(|tool| tool.as_str());
         if qualified_tool == Some(T3_MCP_TOOL_CALL_PROXY) {
             return Some(unwrap_t3_tool_call_proxy(
-                AcpMcpToolCallIdentity::new("t3-code", T3_MCP_TOOL_CALL_PROXY),
+                AcpMcpToolCallIdentity::own(T3_MCP_TOOL_CALL_PROXY),
                 raw_input,
             ));
         }
-        let candidate_tool = match qualified_match {
-            Some(_) => qualified_tool,
-            None => T3_MCP_BARE_TITLE_CALL
-                .captures(name)
-                .and_then(|captures| captures.name("tool"))
-                .map(|tool| tool.as_str()),
-        };
-        if let Some(candidate_tool) = candidate_tool
+        if let Some(candidate_tool) = qualified_tool
             && is_t3_mcp_tool(candidate_tool)
         {
-            return Some(AcpMcpToolCallIdentity::new("t3-code", candidate_tool));
+            return Some(AcpMcpToolCallIdentity::own(candidate_tool));
         }
     }
     let title = tool_call.data.get("title").and_then(Value::as_str);
@@ -344,7 +362,7 @@ pub fn extract_mcp_tool_call_identity(
         let input = acp_mcp_fallback_input(captures.get(2).map(|input| input.as_str()));
         let identity = AcpMcpToolCallIdentity {
             input: input.clone(),
-            ..AcpMcpToolCallIdentity::new("t3-code", &captures[1])
+            ..AcpMcpToolCallIdentity::own(&captures[1])
         };
         return Some(unwrap_t3_tool_call_proxy(identity, input.as_ref()));
     }

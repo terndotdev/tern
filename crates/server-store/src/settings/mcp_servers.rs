@@ -4,12 +4,18 @@
 //! `settings_secrets::persist_mcp`.
 
 use serde_json::{Map, Value, json};
+use tern_server_wire::own_tools;
 use tern_server_wire::schema::{js_trim, utf16_len};
 
 /// Upstream's `MCP_SERVER_NAME_MAX_CHARS`.
 const NAME_MAX: usize = 48;
 /// The servers every session already gets, which a user's server cannot replace.
-const RESERVED: &[&str] = &["t3-code", "t3-code-direct"];
+const RESERVED: &[&str] = &[
+    own_tools::SERVER,
+    own_tools::DIRECT_SERVER,
+    own_tools::FORMER_SERVERS[0],
+    own_tools::FORMER_SERVERS[1],
+];
 
 /// The environment's servers after `patch`.
 pub(super) fn servers(current: &Value, patch: &Value) -> Result<Value, String> {
@@ -19,6 +25,8 @@ pub(super) fn servers(current: &Value, patch: &Value) -> Result<Value, String> {
         let name = server_name(name)?;
         if entry.is_null() {
             servers.shift_remove(&name);
+        } else if RESERVED.contains(&name.as_str()) {
+            return Err(format!("\"{name}\" is reserved."));
         } else {
             let config = config(entry).map_err(|cause| format!("{name}: {cause}"))?;
             servers.insert(name, config);
@@ -37,9 +45,6 @@ fn server_name(name: &str) -> Result<String, String> {
         return Err(format!(
             "\"{name}\" is not a valid MCP server name: use up to {NAME_MAX} lowercase letters, digits, - and _, starting with a letter."
         ));
-    }
-    if RESERVED.contains(&name) {
-        return Err(format!("\"{name}\" is reserved."));
     }
     Ok(name.to_owned())
 }
@@ -186,13 +191,18 @@ mod tests {
     #[test]
     fn names_and_transports_upstream_refuses_are_refused() {
         let server = json!({"transport": {"type": "http", "url": "https://a"}});
-        for name in ["Linear", "1st", "t3-code", "a b", ""] {
+        for name in ["Linear", "1st", "t3-code", "tern", "a b", ""] {
             assert!(
                 servers(&json!({}), &json!({(name): server})).is_err(),
                 "{name}"
             );
         }
         assert!(servers(&json!({}), &json!({(("a".repeat(49))): server})).is_err());
+        // A server saved before its name was reserved can still be removed.
+        assert_eq!(
+            servers(&json!({"tern": server}), &json!({"tern": null})),
+            Ok(json!({}))
+        );
         for transport in [
             json!({"type": "http", "url": "  "}),
             json!({"type": "stdio"}),
