@@ -8,6 +8,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tern_server_provider::mcp_sessions::McpSessions;
 
+use crate::homes::Homes;
 use crate::model::ModelCatalog;
 use crate::pipe::ClaudeSdk;
 use crate::usage::limits::ScopedLimitNames;
@@ -24,6 +25,9 @@ pub trait ClaudeHost: Send + Sync {
 
     /// The Claude agent SDK, run by the Node program `bridge/src/claude`.
     fn sdk(&self) -> Arc<dyn ClaudeSdk>;
+
+    /// What runs in each Claude home, which the provider registry's probes share.
+    fn homes(&self) -> Arc<Homes>;
 
     /// The threads' MCP sessions.
     fn mcp(&self) -> Arc<dyn McpSessions>;

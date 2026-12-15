@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 
 use super::text::TextBuffers;
 use crate::adapter::attachments::{Budget, Digests, Used};
+use crate::homes::Hold;
 use crate::model::CompiledSelection;
 use crate::pipe::QueryControl;
 use crate::query::runner::EndClassifier;
@@ -37,6 +38,8 @@ pub(crate) struct State {
     pub live: Option<LiveQuery>,
     /// The turn running on it (`activeTurn`).
     pub active_turn: Option<ActiveTurn>,
+    /// Claude's home, held while Claude works in it ([`super::Session::hold_home`]).
+    pub home: Option<Hold>,
     /// What each query opened so far was numbered, so a query's late frames find their own.
     pub next_query: u64,
     /// The assistant's and the reasoning's streamed text, not yet sent.

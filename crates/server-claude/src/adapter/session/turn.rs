@@ -18,6 +18,7 @@ use super::state::{ActiveTurn, Assistant, LiveQuery};
 use super::{Session, now};
 use crate::adapter::attachments::{self, Budget, Used};
 use crate::adapter::instance::{DRIVER, Instance};
+use crate::homes::Hold;
 use crate::model;
 use crate::pipe::{Callbacks, Control};
 use crate::query::options::{self, McpSession, OptionsInput, SdkSettings};
@@ -228,8 +229,16 @@ impl Session {
                 .map_or(Used::default(), |built| built.reserved),
         );
         let query_policy = self.query_policy_for_turn(input).await;
+        // Held from before Claude Code starts in its home until the turn holds it itself.
+        let mut starting = None;
         let query = self
-            .open_query(input, &native_thread_id, &query_policy, selection.as_ref())
+            .open_query(
+                input,
+                &native_thread_id,
+                &query_policy,
+                selection.as_ref(),
+                &mut starting,
+            )
             .await?;
         let live_control = {
             let state = self.lock();
@@ -345,6 +354,8 @@ impl Session {
                 turn.provider_thread_id().to_owned(),
             );
             state.active_turn = Some(turn);
+            self.hold_home(&mut state);
+            drop(starting);
             state.wakes.route = Some(route);
             // A continuation shows what Claude did on its own, before any later frame.
             if continuation {
@@ -471,6 +482,7 @@ impl Session {
         native_thread_id: &str,
         query_policy: &QueryPolicy,
         selection: Option<&ModelSelection>,
+        starting: &mut Option<Hold>,
     ) -> Result<u64, StartFailure> {
         let runtime_policy = &input["runtimePolicy"];
         let cwd = runtime_policy["cwd"].as_str();
@@ -517,6 +529,12 @@ impl Session {
         // A new home, as switching Claude accounts writes, needs a query launched there. The
         // session resumes in it: the accounts' folders share their sessions.
         let moved = self.adopt_instance_home();
+        *starting = Some(
+            self.host
+                .homes()
+                .turn_after_probe(&self.instance().claude_home)
+                .await,
+        );
         // A selection the running query can switch to applies to it, unless a model change
         // would carry it into another permission mode than it opened with. A failed update
         // leaves the query to be replaced.

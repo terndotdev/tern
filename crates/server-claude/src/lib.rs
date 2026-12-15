@@ -4,6 +4,7 @@
 //!
 //! - [`adapter`]: the adapter the server's registry runs Claude's instances on.
 //! - [`pipe`]: the SDK as the adapter reaches it, and the Node program behind it.
+//! - [`homes`]: what runs in each Claude home, so an account's probe runs there alone.
 //! - [`model`]: the model catalog the adapter reads and a selection compiled into what Claude
 //!   Code runs.
 //! - [`query`]: the options a query starts with, read from the instance's settings, Claude's
@@ -14,6 +15,7 @@
 //! `tern-server` routes every Claude instance to it.
 
 pub mod adapter;
+pub mod homes;
 pub mod model;
 pub mod pipe;
 pub mod query;

@@ -220,6 +220,10 @@ async fn a_new_home_applies_from_the_next_turn() {
     // Switching Claude accounts moves the instance to another folder while
     // the turn runs, which finishes on the query it started on.
     let folder = harness.home.path().join("claude-profiles/account-1");
+    let (before, after) = (
+        harness.home.path().join(".claude").display().to_string(),
+        folder.display().to_string(),
+    );
     *harness.entry.lock().unwrap() =
         json!({ "driver": "claudeAgent", "config": { "homePath": folder.display().to_string() } });
     assert!(
@@ -230,6 +234,8 @@ async fn a_new_home_applies_from_the_next_turn() {
             .iter()
             .all(|sent| !matches!(sent, Sent::Close { .. }))
     );
+    // The folder it runs in is taken until it ends, though the settings name another.
+    assert!(harness.works_in(&before) && !harness.works_in(&after));
     // The limits it still reports are the account's it left.
     let limit = json!({
         "type": "rate_limit_event",
@@ -240,6 +246,7 @@ async fn a_new_home_applies_from_the_next_turn() {
     until_terminal(&mut harness.events).await;
     assert_eq!(harness.sdk.started(), 1);
     assert!(harness.reports.lock().unwrap().is_empty());
+    assert!(!harness.works_in(&before));
 
     // The next turn launches Claude Code in the new folder, resuming the
     // session there.
@@ -254,6 +261,7 @@ async fn a_new_home_applies_from_the_next_turn() {
             .sent()
             .contains(&Sent::Close { kill: false })
     );
+    assert!(harness.works_in(&after) && !harness.works_in(&before));
     let start = harness.sdk.query(1).start();
     assert_eq!(start.options["resume"], "native-1");
     assert_eq!(
