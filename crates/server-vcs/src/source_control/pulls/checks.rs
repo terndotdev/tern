@@ -79,7 +79,7 @@ pub(super) async fn read_core(
          mergeQueueRemovals:timelineItems(last:1 itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) @include(if:$mergeQueue){{nodes{{__typename ... on RemovedFromMergeQueueEvent{{id createdAt reason}}}}}} \
          author{{__typename login avatarUrl ... on User{{name}}}} mergedBy{{__typename login avatarUrl ... on User{{name}}}} mergeCommit{{oid}} \
          labels(first:100){{nodes{{name color description}}}} baseRef{{compare(headRef:$headRef){{behindBy}}}} \
-         reviewRequests(first:20){{nodes{{requestedReviewer{{__typename ... on User{{login}} ... on Bot{{login}} ... on Team{{combinedSlug teamName:name teamAvatarUrl:avatarUrl}}}}}}}} commits(last:1){{nodes{{commit{{statusCheckRollup{{contexts(first:100 after:$after){{\
+         reviewRequests(first:20){{nodes{{requestedReviewer{{__typename ... on User{{login name avatarUrl}} ... on Bot{{login avatarUrl}} ... on Team{{combinedSlug teamName:name teamAvatarUrl:avatarUrl}}}}}}}} commits(last:1){{nodes{{commit{{statusCheckRollup{{contexts(first:100 after:$after){{\
          nodes{{{CHECK_FIELDS}}} pageInfo{{hasNextPage endCursor}}\
          }}}}}}}}}}}}}}}}"
     );

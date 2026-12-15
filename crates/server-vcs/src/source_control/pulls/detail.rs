@@ -302,6 +302,9 @@ fn behind_by(row: &Value) -> Option<u64> {
     row["baseRef"]["compare"]["behindBy"].as_u64()
 }
 
+/// A person, bot or team asked to review. Upstream's detail leaves the
+/// picture out and fills it in from the activity read later; tern's detail
+/// panel reads the detail alone, so it comes with it.
 fn reviewer(value: &Value) -> Option<Value> {
     if value["__typename"] == "Team" {
         return Some(json!({
@@ -310,7 +313,7 @@ fn reviewer(value: &Value) -> Option<Value> {
             "avatarUrl": text(value, "teamAvatarUrl"),
         }));
     }
-    Some(json!({"login": text(value, "login")?, "name": null, "avatarUrl": null}))
+    Some(actor(value)).filter(|actor| !actor.is_null())
 }
 
 fn capabilities() -> Value {
@@ -413,4 +416,37 @@ fn read_failure(error: Error) -> ReadFailure {
         }
     }
     failure
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reviewer_comes_with_their_picture() {
+        let picture = "https://avatars.githubusercontent.com/u/583231?v=4";
+        let user = reviewer(&json!({
+            "__typename": "User", "login": "octocat", "name": "The Octocat", "avatarUrl": picture,
+        }))
+        .unwrap();
+        assert_eq!(
+            user,
+            json!({"login": "octocat", "name": "The Octocat", "avatarUrl": picture})
+        );
+        let team = reviewer(&json!({
+            "__typename": "Team", "combinedSlug": "acme/core", "teamName": "Core",
+            "teamAvatarUrl": picture,
+        }))
+        .unwrap();
+        assert_eq!(
+            team,
+            json!({"login": "acme/core", "name": "Core", "avatarUrl": picture})
+        );
+    }
+
+    #[test]
+    fn a_reviewer_github_does_not_name_is_left_out() {
+        assert_eq!(reviewer(&Value::Null), None);
+        assert_eq!(reviewer(&json!({"__typename": "Mannequin"})), None);
+    }
 }
