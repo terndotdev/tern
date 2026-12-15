@@ -31,16 +31,41 @@ const TRANSIENT_BACKOFF: Duration = Duration::from_secs(1);
 const NOTEBOOK_OUTPUT_HEADING: &str = "\nOutput:\n";
 const TRUNCATED: &str = "\n\n[Extracted text truncated at document extraction limits.]";
 
+// The patterns are fixed literals. Extracted text is only a haystack.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed blank-line pattern uses a newline, a space and tab class, and a group with a valid repetition bound"
+)]
 static MULTI_BLANK_LINES: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\n(?:[ \t]*\n){2,}").unwrap());
-static WS_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
-static DESC_BOUNDARY_EPUB: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[\p{L}\p{M}\p{N}_]$").unwrap());
-static DESC_BOUNDARY_OTHER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"[\p{L}\p{M}\p{N}_\p{Sentence_Terminal}\p{Pe}\p{Pf},;:…]['"]?$"#).unwrap()
+    LazyLock::new(|| Regex::new(r"\n(?:[ \t]*\n){2,}").expect("valid blank-line regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed whitespace pattern applies + to the supported Unicode whitespace class"
+)]
+static WS_RUN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\s+").expect("valid whitespace regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed EPUB pattern uses supported Unicode categories and a literal underscore before an end anchor"
+)]
+static DESC_BOUNDARY_EPUB: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[\p{L}\p{M}\p{N}_]$").expect("valid EPUB description boundary regex")
 });
-static DESC_START: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\u{00ad}*[\p{L}\p{M}\p{N}_]").unwrap());
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed non-EPUB pattern uses supported Unicode properties and literal punctuation, with an optional quote before the end anchor"
+)]
+static DESC_BOUNDARY_OTHER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"[\p{L}\p{M}\p{N}_\p{Sentence_Terminal}\p{Pe}\p{Pf},;:…]['"]?$"#)
+        .expect("valid non-EPUB description boundary regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed description start pattern uses a start anchor, a valid soft-hyphen escape, and supported Unicode categories"
+)]
+static DESC_START: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\u{00ad}*[\p{L}\p{M}\p{N}_]").expect("valid description start regex")
+});
 
 pub enum TextPart<'a> {
     Str(&'a str),
@@ -593,6 +618,66 @@ impl DocumentText {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn normalizes_blank_lines_and_unicode_cell_whitespace() {
+        let mut sink = Sink::new(".ods");
+        sink.push(TextPart::Str("Heading\n \t\n\nNext\n\nRow: "))
+            .unwrap();
+        sink.push(TextPart::CellStart).unwrap();
+        sink.push(TextPart::Str("한글\u{2003}\u{00a0}\t42"))
+            .unwrap();
+        sink.push(TextPart::CellEnd).unwrap();
+
+        assert_eq!(
+            sink.finish(false).unwrap(),
+            "Heading\n\nNext\n\nRow: 한글 42"
+        );
+    }
+
+    #[test]
+    fn separates_image_descriptions_at_format_specific_boundaries() {
+        for (extension, text, description, expected) in [
+            (
+                ".epub",
+                "Cafe\u{0301}\u{00ad}",
+                "\u{00ad}\u{00ad}図",
+                "Cafe\u{0301}\u{00ad} \u{00ad}\u{00ad}図",
+            ),
+            (".epub", "끝！\"", "図", "끝！\"図"),
+            (".odt", "끝！\"", "図", "끝！\" 図"),
+            (".odt", "끝", "\u{00ad}!", "끝\u{00ad}!"),
+        ] {
+            let mut sink = Sink::new(extension);
+            sink.push(TextPart::Str(text)).unwrap();
+            sink.push(TextPart::ImageDescription(description)).unwrap();
+
+            assert_eq!(sink.finish(false).unwrap(), expected, "{extension}");
+        }
+    }
+
+    #[test]
+    fn reports_empty_text_after_whitespace_normalization() {
+        let mut sink = Sink::new(".odt");
+        sink.push(TextPart::Str(" \n\t\n\n")).unwrap();
+
+        assert!(matches!(
+            sink.finish(false),
+            Err(ExtractError::Message(message)) if message == "No text extracted"
+        ));
+    }
+
+    #[test]
+    fn normalizes_the_truncated_text_prefix() {
+        let mut sink = Sink::new(".odt");
+        sink.remaining = 6;
+        assert!(matches!(
+            sink.push(TextPart::Str("한글\n\n\n끝계속")),
+            Err(ExtractError::Truncation("Output budget"))
+        ));
+
+        assert_eq!(sink.finish(true).unwrap(), format!("한글\n\n끝{TRUNCATED}"));
+    }
 
     #[tokio::test]
     async fn extracts_ipynb_and_writes_sidecar() {
