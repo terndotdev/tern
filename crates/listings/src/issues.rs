@@ -19,7 +19,7 @@ use crate::query::issue_search;
 use crate::read::ViewMode;
 
 /// What the page shows: its menus and its search.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssuesQuery {
     pub state: IssueListState,
     pub involvement: IssueInvolvement,
@@ -29,6 +29,20 @@ pub struct IssuesQuery {
     pub project: Option<ProjectId>,
     /// The search field as typed.
     pub search: String,
+}
+
+/// The page opens on the newest issues. Upstream opens on the last updated.
+impl Default for IssuesQuery {
+    fn default() -> Self {
+        Self {
+            state: IssueListState::default(),
+            involvement: IssueInvolvement::default(),
+            sort: IssueListSort::Created,
+            mode: ViewMode::default(),
+            project: None,
+            search: String::new(),
+        }
+    }
 }
 
 impl IssuesQuery {
@@ -126,6 +140,16 @@ pub fn milestone(entry: &IssueListEntry, today: Date) -> Option<MilestoneMark> {
     })
 }
 
+/// The date `entry` is listed by under `sort`, which its row also shows the
+/// age of, as GitHub does: when it was opened under newest created, its last
+/// update otherwise.
+pub fn listed_at(entry: &IssueListEntry, sort: IssueListSort) -> &str {
+    match sort {
+        IssueListSort::Updated => &entry.updated_at,
+        IssueListSort::Created => &entry.created_at,
+    }
+}
+
 /// The issues read so far.
 #[derive(Debug, Clone, Default)]
 pub struct Issues {
@@ -167,12 +191,8 @@ impl Issues {
     /// The rows as the page shows them: by project, the projects by title,
     /// or one list, each newest first by the sort asked for.
     pub fn groups(&self, query: &IssuesQuery) -> Vec<(Option<String>, Vec<IssueListEntry>)> {
-        let field = |entry: &IssueListEntry| match query.sort {
-            IssueListSort::Updated => entry.updated_at.clone(),
-            IssueListSort::Created => entry.created_at.clone(),
-        };
         let mut rows = self.entries().to_vec();
-        rows.sort_by_key(|row| std::cmp::Reverse(field(row)));
+        rows.sort_by(|a, b| listed_at(b, query.sort).cmp(listed_at(a, query.sort)));
         match query.mode {
             ViewMode::List => vec![(None, rows)],
             ViewMode::Grouped => {
@@ -235,6 +255,24 @@ mod tests {
             .map(|row| row.key.clone())
             .collect();
         assert_eq!(keys, ["7", "636", "620", "590"]);
+    }
+
+    #[test]
+    fn the_page_opens_on_the_newest_issues() {
+        let query = IssuesQuery::default();
+        assert_eq!(query.input(None).sort, Some(IssueListSort::Created));
+        assert!(!query.filtered());
+    }
+
+    #[test]
+    fn a_row_is_dated_by_what_the_list_is_sorted_on() {
+        let rows = testing::issues().entries;
+        let row = rows
+            .iter()
+            .find(|row| row.created_at != row.updated_at)
+            .unwrap();
+        assert_eq!(listed_at(row, IssueListSort::Created), row.created_at);
+        assert_eq!(listed_at(row, IssueListSort::Updated), row.updated_at);
     }
 
     #[test]
