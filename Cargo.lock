@@ -9266,6 +9266,7 @@ dependencies = [
  "objc2-core-foundation",
  "serde_json",
  "tern-l10n",
+ "ureq",
 ]
 
 [[package]]
