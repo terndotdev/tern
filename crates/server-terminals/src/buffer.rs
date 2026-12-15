@@ -8,7 +8,6 @@ const CHUNK_UNITS: usize = 16 * 1024;
 
 struct Chunk {
     text: String,
-    lines: usize,
     units: usize,
 }
 
@@ -98,31 +97,13 @@ impl History {
             && last.units + units <= CHUNK_UNITS
         {
             last.text.push_str(text);
-            last.lines += lines;
             last.units += units;
             return;
         }
         self.chunks.push_back(Chunk {
             text: text.to_owned(),
-            lines,
             units,
         });
-    }
-
-    fn drop_prefix(&mut self, bytes: usize) {
-        let first = self.chunks.front_mut().expect("history has a chunk");
-        let removed = &first.text[..bytes];
-        let lines = removed.bytes().filter(|b| *b == b'\n').count();
-        self.sequence_state = state_after(self.sequence_state, removed);
-        self.bytes -= bytes;
-        self.lines -= lines;
-        first.lines -= lines;
-        first.units -= removed.encode_utf16().count();
-        if bytes == first.text.len() {
-            self.chunks.pop_front();
-        } else {
-            first.text.drain(..bytes);
-        }
     }
 
     fn trim(&mut self) {
@@ -130,31 +111,38 @@ impl History {
             .chunks
             .back()
             .is_some_and(|chunk| chunk.text.ends_with('\n'));
-        let mut lines =
+        let mut lines_to_drop =
             (self.lines + usize::from(!trailing_newline)).saturating_sub(self.max_lines);
-        while lines > 0 {
-            let first = self.chunks.front().expect("history has a line");
-            if first.lines < lines {
-                lines -= first.lines;
-                self.drop_prefix(first.text.len());
+        while let Some(first) = self.chunks.front_mut() {
+            // Cut whole lines first, then enforce the byte limit, then finish any
+            // control sequence the cut entered. Each cut ends on a UTF-8 boundary.
+            let end = if lines_to_drop > 0 {
+                // The line may continue into the next chunk.
+                first
+                    .text
+                    .match_indices('\n')
+                    .nth(lines_to_drop - 1)
+                    .map_or(first.text.len(), |(offset, _)| offset + 1)
+            } else if self.bytes > self.max_bytes {
+                first.text.ceil_char_boundary(self.bytes - self.max_bytes)
+            } else if self.sequence_state != 0 {
+                sequence_end(self.sequence_state, &first.text)
             } else {
-                let end = first.text.match_indices('\n').nth(lines - 1).unwrap().0 + 1;
-                self.drop_prefix(end);
-                lines = 0;
-            }
-        }
-        while self.bytes > self.max_bytes {
-            let first = self.chunks.front().expect("history has bytes");
-            let excess = self.bytes - self.max_bytes;
-            if first.text.len() <= excess {
-                self.drop_prefix(first.text.len());
+                break;
+            };
+
+            let removed = &first.text[..end];
+            let lines = removed.bytes().filter(|b| *b == b'\n').count();
+            self.sequence_state = state_after(self.sequence_state, removed);
+            self.bytes -= end;
+            self.lines -= lines;
+            lines_to_drop = lines_to_drop.saturating_sub(lines);
+            if end == first.text.len() {
+                self.chunks.pop_front();
             } else {
-                self.drop_prefix(first.text.ceil_char_boundary(excess));
+                first.units -= removed.encode_utf16().count();
+                first.text.drain(..end);
             }
-        }
-        while self.sequence_state != 0 && !self.chunks.is_empty() {
-            let end = sequence_end(self.sequence_state, &self.chunks.front().unwrap().text);
-            self.drop_prefix(end);
         }
     }
 
@@ -166,52 +154,40 @@ impl History {
         value
     }
 
-    /// Append only the output since the last flush when it is still retained and the file stays
-    /// bounded. Otherwise replace it with the current history.
-    pub fn persistence_update(&self, previous: Option<PersistenceCursor>) -> PersistenceUpdate {
-        let mut tail = None;
-        if let Some(cursor) = previous
-            && cursor.generation == self.generation
-            && let Some(mut remaining) = self.appended_units.checked_sub(cursor.offset)
-        {
-            let mut pieces = Vec::new();
-            let mut split_character = false;
-            for chunk in self.chunks.iter().rev() {
+    /// A cursor counts UTF-16 units. A missing prefix or a cut inside a
+    /// surrogate pair requires replacing the log instead of appending a partial tail.
+    fn retained_tail(&self, mut remaining: usize) -> Option<String> {
+        let mut pieces = Vec::new();
+        for chunk in self.chunks.iter().rev() {
+            if remaining == 0 {
+                break;
+            }
+            let mut start = chunk.text.len();
+            for (offset, ch) in chunk.text.char_indices().rev() {
+                remaining = remaining.checked_sub(ch.len_utf16())?;
+                start = offset;
                 if remaining == 0 {
                     break;
                 }
-                let mut start = chunk.text.len();
-                for (offset, ch) in chunk.text.char_indices().rev() {
-                    if remaining < ch.len_utf16() {
-                        split_character = true;
-                        break;
-                    }
-                    remaining -= ch.len_utf16();
-                    start = offset;
-                    if remaining == 0 {
-                        break;
-                    }
-                }
-                pieces.push(&chunk.text[start..]);
-                if split_character {
-                    break;
-                }
             }
-            if remaining == 0 && !split_character {
-                tail = Some(pieces.into_iter().rev().collect::<String>());
-            }
+            pieces.push(&chunk.text[start..]);
         }
-        let append = tail.as_ref().zip(previous).is_some_and(|(data, cursor)| {
-            cursor
-                .file_bytes
-                .checked_add(data.len())
-                .is_some_and(|size| size <= self.max_bytes.saturating_mul(2))
-        });
-        let data = if append { tail.unwrap() } else { self.value() };
-        let file_bytes = if append {
-            previous.unwrap().file_bytes + data.len()
+        (remaining == 0).then(|| pieces.into_iter().rev().collect())
+    }
+
+    /// Append only the output since the last flush when it is still retained and the file stays
+    /// bounded. Otherwise replace it with the current history.
+    pub fn persistence_update(&self, previous: Option<PersistenceCursor>) -> PersistenceUpdate {
+        let (data, append, file_bytes) = if let Some(cursor) = previous
+            && cursor.generation == self.generation
+            && let Some(remaining) = self.appended_units.checked_sub(cursor.offset)
+            && let Some(tail) = self.retained_tail(remaining)
+            && let Some(size) = cursor.file_bytes.checked_add(tail.len())
+            && size <= self.max_bytes.saturating_mul(2)
+        {
+            (tail, true, size)
         } else {
-            data.len()
+            (self.value(), false, self.bytes)
         };
         PersistenceUpdate {
             data,
@@ -263,6 +239,74 @@ mod tests {
             history.append(text);
             assert_eq!(history.value(), expected);
         }
+    }
+
+    #[test]
+    fn trims_a_line_across_chunks_and_keeps_utf16_offsets() {
+        let mut history = History::new(2, CHUNK_UNITS * 2);
+        history.append("old\n");
+        let cursor = history.persistence_update(None).cursor;
+        let tail = format!("{}🙂\n한", "x".repeat(CHUNK_UNITS - 1));
+        history.append(&tail);
+        assert_eq!(history.value(), tail);
+        let update = history.persistence_update(Some(cursor));
+        assert!(update.append);
+        assert_eq!(update.data, tail);
+        assert_eq!(update.cursor.file_bytes, 4 + tail.len());
+
+        history.append("\nnext");
+        assert_eq!(history.value(), "한\nnext");
+        let update = history.persistence_update(Some(update.cursor));
+        assert!(update.append);
+        assert_eq!(update.data, "\nnext");
+    }
+
+    #[test]
+    fn resumes_after_a_trimmed_escape_sequence_spanning_appends() {
+        let mut history = History::new(2, 4);
+        history.append("\x1b]0;hidden");
+        assert_eq!(history.value(), "");
+        history.append("");
+        history.append("more\x1b");
+        assert_eq!(history.value(), "");
+        history.append("\\한");
+        assert_eq!(history.value(), "한");
+        history.append("🙂");
+        assert_eq!(history.value(), "🙂");
+    }
+
+    #[test]
+    fn incomplete_or_oversized_tails_replace_the_log_in_full() {
+        let mut history = History::new(2, 5);
+        let cursor = history.persistence_update(None).cursor;
+        history.append("old🙂x");
+        for (offset, file_bytes) in [
+            (0, 0), // The requested suffix was trimmed.
+            (4, 3), // Inside the emoji.
+            (7, 5), // Ahead of the stream.
+            (3, 6), // Appending would exceed the file limit.
+            (3, usize::MAX),
+        ] {
+            let update = history.persistence_update(Some(PersistenceCursor {
+                offset,
+                file_bytes,
+                ..cursor
+            }));
+            assert!(!update.append);
+            assert_eq!(update.data, "🙂x");
+            assert_eq!(update.cursor.file_bytes, 5);
+        }
+        let update = history.persistence_update(Some(PersistenceCursor {
+            offset: 3,
+            file_bytes: 5,
+            ..cursor
+        }));
+        assert!(update.append);
+        assert_eq!(update.data, "🙂x");
+        assert_eq!(update.cursor.file_bytes, 10);
+        let unchanged = history.persistence_update(Some(update.cursor));
+        assert!(unchanged.append);
+        assert_eq!(unchanged.data, "");
     }
 
     #[test]
