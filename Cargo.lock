@@ -8162,7 +8162,6 @@ dependencies = [
  "tern-work-board",
  "tern-work-board-view",
  "tokio",
- "ureq",
  "url",
 ]
 

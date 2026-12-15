@@ -74,7 +74,6 @@ tern-terminal.workspace = true
 tern-terminal-view.workspace = true
 tern-l10n.workspace = true
 tokio.workspace = true
-ureq.workspace = true
 url.workspace = true
 
 # Embeds the icon in tern.exe (build.rs). It does nothing for other targets.
