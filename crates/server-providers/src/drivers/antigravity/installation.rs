@@ -71,6 +71,10 @@ pub(crate) fn platform() -> (&'static str, &'static str) {
 
 /// `isAntigravityCli`: a name agy is installed under.
 fn is_agy(candidates: &[&Path]) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed pattern anchors two literal names and an optional escaped dot followed by one of three literal extensions"
+    )]
     static NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)^(?:agy|antigravity)(?:\.(?:exe|cmd|bat))?$")
             .expect("the pattern compiles")
@@ -508,6 +512,25 @@ fn candidates(command: &str, environment: &HashMap<String, String>) -> Vec<PathB
             resolve_command_path(command, &single).map(absolute)
         })
         .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_regex_recognizes_only_complete_cli_basenames() {
+    for name in ["agy", "Antigravity.EXE", "agy.cmd", "AGY.BAT"] {
+        assert!(is_agy(&[&Path::new("synthetic").join(name)]), "{name}");
+    }
+    for name in [
+        "my-agy",
+        "agy.exe.bak",
+        "agyXexe",
+        "antigravity.sh",
+        "agy\n",
+    ] {
+        assert!(!is_agy(&[&Path::new("synthetic").join(name)]), "{name}");
+    }
+    assert!(!is_agy(&[Path::new("agy/tool")]));
+    assert!(is_agy(&[Path::new("tool"), Path::new("agy")]));
 }
 
 #[cfg(test)]

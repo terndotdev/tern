@@ -247,6 +247,10 @@ fn acp_error(operation: Operation, managed: bool, error: &AcpError) -> TextGener
 
 /// `isUUID(4)`.
 fn is_native_session_id(id: &str) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed UUID pattern uses valid hexadecimal ranges, small exact counts, literal separators and version and variant fields between anchors"
+    )]
     static UUID: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
             .expect("a valid regex")
@@ -502,6 +506,26 @@ impl ClientHandler for TextState {
             }
         }
         Box::pin(async {})
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_regex_recognizes_only_complete_version_four_session_ids() {
+    for variant in ['8', '9', 'a', 'B'] {
+        let id = format!("Ab012345-cDEF-4aBc-{variant}123-0123456789Ab");
+        assert!(is_native_session_id(&id), "{id}");
+    }
+    for id in [
+        "ab012345-cdef-5abc-8123-0123456789ab",
+        "ab012345-cdef-4abc-c123-0123456789ab",
+        "ab012345-cdef-4abc-8123-0123456789ag",
+        "ab012345-cdef-4abc-8123-0123456789a",
+        "ab012345_cdef-4abc-8123-0123456789ab",
+        " ab012345-cdef-4abc-8123-0123456789ab",
+        "ab012345-cdef-4abc-8123-0123456789ab\n",
+    ] {
+        assert!(!is_native_session_id(id), "{id}");
     }
 }
 

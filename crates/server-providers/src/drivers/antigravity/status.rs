@@ -49,6 +49,10 @@ pub(crate) enum Probe {
 impl Probe {
     /// `isMissingInstallation`.
     fn missing_installation(&self) -> bool {
+        #[expect(
+            clippy::expect_used,
+            reason = "the fixed case-insensitive pattern alternates five plain literal phrases"
+        )]
         static MISSING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(
                 r"(?i)not installed|missing|incomplete|changed on disk|does not publish",
@@ -657,6 +661,39 @@ fn replace_workspace(entries: &Value, cwd: &str, entry: Value) -> Value {
     kept.push(entry);
     let skip = kept.len().saturating_sub(MAX_WORKSPACE_SNAPSHOTS);
     Value::Array(kept.split_off(skip))
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_regex_classifies_missing_installation_during_resolution() {
+    let missing = |operation: &str, detail: &str| {
+        Probe::Setup {
+            operation: operation.to_owned(),
+            detail: detail.to_owned(),
+        }
+        .missing_installation()
+    };
+    for phrase in [
+        "NOT INSTALLED",
+        "Missing",
+        "incomplete",
+        "changed on disk",
+        "does not publish",
+    ] {
+        assert!(
+            missing("resolve", &format!("runtime {phrase} here")),
+            "{phrase}"
+        );
+    }
+    for detail in [
+        "",
+        "runtime not yet installed",
+        "runtime changed",
+        "permission denied",
+    ] {
+        assert!(!missing("resolve", detail), "{detail}");
+    }
+    assert!(!missing("launch", "runtime missing"));
 }
 
 #[cfg(test)]
