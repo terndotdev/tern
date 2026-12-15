@@ -629,8 +629,8 @@ impl IssuesPage {
     }
 
     /// A row as upstream's `IssueRow`: the state glyph, then the number and
-    /// title, over the project, the milestone, the labels, the assignees,
-    /// the comments and the age.
+    /// title, over the author, the project, the milestone, the labels, the
+    /// assignees, the comments and the age.
     fn render_row(&self, entry: &IssueListEntry, cx: &mut Context<Self>) -> AnyElement {
         let text = t(cx);
         let theme = cx.theme();
@@ -642,13 +642,7 @@ impl IssuesPage {
         ));
         let page = cx.weak_entity();
         let clicked = entry.clone();
-        let assignees = entry
-            .assignees
-            .iter()
-            .map(|a| a.login.clone())
-            .collect::<Vec<_>>()
-            .join(", ");
-        common::row(id, selected, cx)
+        common::row(id.clone(), selected, cx)
             .child(div().pt(px(3.)).child(glyph::issue_state(
                 entry.state.category,
                 entry.state.close_reason.as_deref(),
@@ -679,16 +673,14 @@ impl IssuesPage {
                             .gap_1p5()
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
+                            .child(common::author(&id, entry.author.as_ref()))
                             .child(div().flex_none().child(entry.project_title.clone()))
                             .children(
                                 issues::milestone(entry, issue_detail::today())
                                     .map(|mark| issue_detail::milestone_tag(&mark, cx)),
                             )
                             .child(common::labels(&entry.labels, common::ROW_LABELS, cx))
-                            .children(
-                                (!assignees.is_empty())
-                                    .then(|| div().min_w_0().truncate().child(assignees)),
-                            )
+                            .children(common::assignees(&id, &entry.assignees))
                             .children((entry.comment_count > 0).then(|| {
                                 div()
                                     .flex_none()
