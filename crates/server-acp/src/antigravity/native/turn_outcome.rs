@@ -4,14 +4,16 @@
 //! check reads only steps the current prompt added, read only, from the session's own unlinked
 //! database. Without that evidence a typed `refusal` still fails the turn.
 //!
-//! The user's own agy keeps its log in `antigravity-cli`, which tern's bridge read with its own
-//! copy of the check (`bridge/src/antigravityTurnOutcome.ts`, until the switch in step 18k).
-//! That copy differs from upstream's, and [`AppDataDir::Local`] keeps its differences:
-//! - a missing `conversations` folder is a session yet to write its first step, when no part of
-//!   the way there is a link, where upstream proves nothing;
-//! - JSON quota bodies (`"reason": "QUOTA_EXHAUSTED"`) and `Individual quota reached` are usage
-//!   limits, with the reset in the body's `quotaResetTimeStamp`, `quotaResetDelay` or `retryDelay`;
-//! - a reset delay of zero gives way to the next one, where upstream stops at the first.
+//! The user's own agy keeps its log in `antigravity-cli` ([`AppDataDir::Local`]), where a missing
+//! `conversations` folder is a session yet to write its first step, when no part of the way there
+//! is a link. Upstream proves nothing then.
+//!
+//! A reached limit must never show as a failure (#821), so both read more limits than upstream:
+//! - JSON error bodies, `HTTP 429` and the sentences Google's quota errors use ([`LIMIT_SIGNS`]),
+//!   with the reset in the body's `quotaResetTimeStamp`, `quotaResetDelay` or `retryDelay`, or
+//!   in "reset after 4h32m10s";
+//! - a reset delay of zero gives way to the next one, where upstream stops at the first;
+//! - the agent's JSON-RPC error answers ([`usage_limit`]), which never reach the session's log.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -83,24 +85,32 @@ lazy_regex!(
     RETRY_DELAY,
     format!(r"(?-u:\b)retryDelay:({DURATION})[{JS_WS_CLASS}\]]")
 );
-// Antigravity 1.5 may state the reset only in the message: "... Resets in 4m42s.". The lookahead
-// `(?!\w|\.\d)` is matched as the end, or one character that is neither, or a dot without a digit.
+// Antigravity 1.5 may state the reset only in the message: "... Resets in 4m42s.", and Cloud Code
+// says "Your quota will reset after 4h32m10s.". The lookahead `(?!\w|\.\d)` is matched as the end,
+// or one character that is neither, or a dot without a digit.
 lazy_regex!(
     RESETS_IN,
-    format!(r"(?-u:\b)Resets in ({DURATION})(?:$|[^A-Za-z0-9_.]|\.(?:$|[^0-9]))")
+    format!(r"(?-u:\b)(?:Resets in|reset after) ({DURATION})(?:$|[^A-Za-z0-9_.]|\.(?:$|[^0-9]))")
 );
 lazy_regex!(
     GO_DURATION_PART,
     r"([0-9]+(?:\.[0-9]+)?)(ns|us|µs|μs|ms|h|m|s)"
 );
-// What tern's bridge reads besides, for the user's own agy.
+// A limit in an error that neither `API_ERROR` nor `STATUS_ERROR` reads: the fields of its JSON or
+// Go-printed body, its HTTP status line, or Google's own sentence.
 lazy_regex!(
-    JSON_QUOTA_EXHAUSTED,
-    format!(r#""reason"[{JS_WS_CLASS}]*:[{JS_WS_CLASS}]*"QUOTA_EXHAUSTED""#)
-);
-lazy_regex!(
-    INDIVIDUAL_QUOTA_REACHED,
-    r"(?-u:\b)Individual quota reached(?-u:\b)"
+    LIMIT_SIGNS,
+    [
+        format!(
+            r#""reason"[{JS_WS_CLASS}]*:[{JS_WS_CLASS}]*"(?:QUOTA_EXHAUSTED|RATE_LIMIT_EXCEEDED)""#
+        ),
+        format!(r#""code"[{JS_WS_CLASS}]*:[{JS_WS_CLASS}]*429(?-u:\b)"#),
+        r"(?-u:\b)(?:reason:RATE_LIMIT_EXCEEDED|RESOURCE_EXHAUSTED)(?-u:\b)".to_owned(),
+        r"(?-u:\b)(?:HTTP 429|429 Too Many Requests)(?-u:\b)".to_owned(),
+        r"(?-u:\b)(?:Individual quota reached|[Qq]uota exceeded)(?-u:\b)".to_owned(),
+        r"(?-u:\b)(?:exhausted|exceeded|reached) your (?:current |daily |Antigravity )?(?:quota|capacity)(?-u:\b)".to_owned(),
+    ]
+    .join("|")
 );
 lazy_regex!(
     JSON_RESET_TIMESTAMP,
@@ -392,45 +402,27 @@ fn first_capture<'a>(pattern: &Regex, text: &'a str) -> Option<&'a str> {
 
 /// `resetAtFrom`: when the quota resets. `makeProviderFailure` drops a timestamp that does not
 /// parse, so the delay stands in for it.
-fn reset_at_from(text: &str, now: Option<i64>, app_data: AppDataDir) -> Option<String> {
-    let parses = |timestamp: &&str| date_millis(timestamp).is_some();
-    match app_data {
-        AppDataDir::Managed => {
-            if let Some(timestamp) = first_capture(&RESET_TIMESTAMP, text).filter(parses) {
-                return Some(timestamp.to_owned());
-            }
-            let delay = first_capture(&RESET_DELAY, text)
-                .or_else(|| first_capture(&RETRY_DELAY, text))
-                .or_else(|| first_capture(&RESETS_IN, text))?;
-            let now = now?;
-            let delay_ms = duration_ms(delay);
-            if delay_ms > 0.0 {
-                after(now, delay_ms)
-            } else {
-                None
-            }
-        }
-        AppDataDir::Local => {
-            for pattern in [&RESET_TIMESTAMP, &JSON_RESET_TIMESTAMP] {
-                if let Some(timestamp) = first_capture(pattern, text).filter(parses) {
-                    return Some(timestamp.to_owned());
-                }
-            }
-            let now = now?;
-            [
-                &RESET_DELAY,
-                &JSON_RESET_DELAY,
-                &RETRY_DELAY,
-                &JSON_RETRY_DELAY,
-                &RESETS_IN,
-            ]
-            .into_iter()
-            .filter_map(|pattern| first_capture(pattern, text))
-            .map(duration_ms)
-            .find(|delay_ms| *delay_ms > 0.0)
-            .and_then(|delay_ms| after(now, delay_ms))
+fn reset_at_from(text: &str, now: Option<i64>) -> Option<String> {
+    for pattern in [&RESET_TIMESTAMP, &JSON_RESET_TIMESTAMP] {
+        if let Some(timestamp) =
+            first_capture(pattern, text).filter(|timestamp| date_millis(timestamp).is_some())
+        {
+            return Some(timestamp.to_owned());
         }
     }
+    let now = now?;
+    [
+        &RESET_DELAY,
+        &JSON_RESET_DELAY,
+        &RETRY_DELAY,
+        &JSON_RETRY_DELAY,
+        &RESETS_IN,
+    ]
+    .into_iter()
+    .filter_map(|pattern| first_capture(pattern, text))
+    .map(duration_ms)
+    .find(|delay_ms| *delay_ms > 0.0)
+    .and_then(|delay_ms| after(now, delay_ms))
 }
 
 fn failure(input: ProviderFailureInput<'_>) -> Value {
@@ -445,12 +437,41 @@ fn reusable(failure: Value) -> PromptOutcome {
     }
 }
 
+/// The failure of a reached quota, as `code` with the reset `text` states.
+fn quota_failure(code: &str, text: &str, now: Option<i64>) -> Value {
+    let reset_at = reset_at_from(text, now);
+    failure(ProviderFailureInput {
+        class: Some("usage_limit"),
+        message: Some(QUOTA_MESSAGE),
+        code: Some(code),
+        retryable: Some(true),
+        reset_at: reset_at.as_deref(),
+        ..ProviderFailureInput::default()
+    })
+}
+
+/// The usage limit an error agy answered a request with shows, if any: a quota can refuse a
+/// session or a prompt before agy writes a step of it.
+pub(crate) fn usage_limit(text: &str, now: i64) -> Option<Value> {
+    let step = LastStep {
+        step_type: ERROR_STEP_TYPE,
+        status: None,
+        payload: Some(text.as_bytes().to_vec()),
+        reached_model: false,
+    };
+    match turn_failure(None, Some(&step), Some(now)) {
+        Some(PromptOutcome::Failed { failure, .. }) if failure["class"] == "usage_limit" => {
+            Some(failure)
+        }
+        _ => None,
+    }
+}
+
 /// `turnFailure`: the failure the prompt's answer and its last step show, if any.
 fn turn_failure(
     stop_reason: Option<&str>,
     step: Option<&LastStep>,
     now: Option<i64>,
-    app_data: AppDataDir,
 ) -> Option<PromptOutcome> {
     // `new TextDecoder().decode`: lossy, without a leading byte order mark.
     let error_text = step
@@ -466,23 +487,11 @@ fn turn_failure(
     }
     let text = error_text.unwrap_or_default();
     let api_error = api_error(&text).or_else(|| status_error(&text));
-    let local = app_data == AppDataDir::Local;
-    let local_quota =
-        local && (JSON_QUOTA_EXHAUSTED.is_match(&text) || INDIVIDUAL_QUOTA_REACHED.is_match(&text));
     if refusal || QUOTA_EXHAUSTED.is_match(&text) {
-        let reset_at = reset_at_from(&text, now, app_data);
-        return Some(reusable(failure(ProviderFailureInput {
-            class: Some("usage_limit"),
-            message: Some(QUOTA_MESSAGE),
-            code: Some(
-                api_error
-                    .as_ref()
-                    .map_or("QUOTA_EXHAUSTED", |(_, _, status)| status),
-            ),
-            retryable: Some(true),
-            reset_at: reset_at.as_deref(),
-            ..ProviderFailureInput::default()
-        })));
+        let code = api_error
+            .as_ref()
+            .map_or("QUOTA_EXHAUSTED", |(_, _, status)| status);
+        return Some(reusable(quota_failure(code, &text, now)));
     }
     if INVALID_THINKING_SIGNATURE.is_match(&text) {
         return Some(PromptOutcome::Failed {
@@ -510,16 +519,8 @@ fn turn_failure(
         })));
     }
     let Some((http_status, message, status)) = api_error else {
-        if local_quota {
-            let reset_at = reset_at_from(&text, now, app_data);
-            return Some(reusable(failure(ProviderFailureInput {
-                class: Some("usage_limit"),
-                message: Some(QUOTA_MESSAGE),
-                code: Some("QUOTA_EXHAUSTED"),
-                retryable: Some(true),
-                reset_at: reset_at.as_deref(),
-                ..ProviderFailureInput::default()
-            })));
+        if LIMIT_SIGNS.is_match(&text) {
+            return Some(reusable(quota_failure("QUOTA_EXHAUSTED", &text, now)));
         }
         return Some(reusable(failure(ProviderFailureInput {
             class: Some("provider_error"),
@@ -527,11 +528,12 @@ fn turn_failure(
             ..ProviderFailureInput::default()
         })));
     };
-    let rate_limited = http_status == "429" || status == "RESOURCE_EXHAUSTED" || local_quota;
+    let rate_limited =
+        http_status == "429" || status == "RESOURCE_EXHAUSTED" || LIMIT_SIGNS.is_match(&text);
     // A 404 before the model answered is an unknown or unentitled model; after, a transient edge
     // error.
     let transient_not_found = http_status == "404" && step.is_some_and(|step| step.reached_model);
-    let reset_at = reset_at_from(&text, now, app_data);
+    let reset_at = reset_at_from(&text, now);
     let failure = failure(ProviderFailureInput {
         class: Some(if rate_limited {
             "usage_limit"
@@ -618,7 +620,7 @@ impl PromptOutcomeCheck for OutcomeCheck {
     fn check(&self, result: &Value, retired: bool) -> Option<PromptOutcome> {
         let stop_reason = result.get("stopReason").and_then(Value::as_str);
         let Some(before) = &self.before else {
-            return turn_failure(stop_reason, None, Some((self.clock)()), self.app_data);
+            return turn_failure(stop_reason, None, Some((self.clock)()));
         };
         // The same file as before the prompt, or one this prompt created, still unlinked.
         let segments = self.segments();
@@ -642,7 +644,7 @@ impl PromptOutcomeCheck for OutcomeCheck {
         };
         // A retired prompt's check runs long after the error, so a relative delay has no anchor.
         let now = (!retired).then(|| (self.clock)());
-        let failure = turn_failure(stop_reason, step.as_ref(), now, self.app_data);
+        let failure = turn_failure(stop_reason, step.as_ref(), now);
         // The reply finished but session/prompt never answered.
         let finished = retired
             && failure.is_none()

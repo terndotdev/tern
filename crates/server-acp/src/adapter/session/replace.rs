@@ -5,6 +5,7 @@
 use serde_json::{Map, Value, json};
 use tern_server_provider::{AdapterError, ids};
 
+use super::follow::with_usage_limit;
 use super::state::{Candidate, Snapshot, State};
 use super::turn::{native_session_id, use_provider_thread_identity};
 use super::{Session, now};
@@ -219,14 +220,15 @@ impl Session {
     pub(crate) async fn fork_thread(&self, input: Value) -> Result<Value, AdapterError> {
         let _permit = self.transition.lock().await;
         self.fork_unlocked(&input).await.map_err(|cause| {
-            errors::fork_thread(
+            let error = errors::fork_thread(
                 self.driver,
                 input["sourceProviderThread"]["id"]
                     .as_str()
                     .unwrap_or_default(),
                 &cause,
             )
-            .into_adapter_error()
+            .into_adapter_error();
+            with_usage_limit(&*self.flavor, &cause, error)
         })
     }
 

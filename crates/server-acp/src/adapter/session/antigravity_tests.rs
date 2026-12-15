@@ -17,7 +17,8 @@ use tern_server_provider::{AdapterError, EventSink};
 use tokio::sync::mpsc;
 
 use super::tests::{Harness, Opening, host, turn};
-use crate::adapter::errors::Failure;
+use super::with_usage_limit;
+use crate::adapter::errors::{self, Failure};
 use crate::adapter::flavor::Flavor;
 use crate::adapter::{AcpAdapter, AcpHost, SelfInvocation, resolve_instance};
 use crate::antigravity::auth::{
@@ -536,6 +537,93 @@ async fn the_users_agy_without_a_sign_in_fails_the_open_without_starting_a_googl
         Failure::Acp(AcpError::Request { code: -32000, .. })
     ));
     assert!(flavor.requires_sign_in(&failure));
+}
+
+#[tokio::test]
+async fn a_quota_that_refuses_the_session_is_the_turns_usage_limit() {
+    let dir = agy_folder();
+    let flavor = flavor(dir.path());
+    let mut opening = Opening::start(open_input(dir.path()), flavor.clone(), host());
+    let request = opening.agent.expect("initialize").await;
+    opening.agent.answer(&request, initialize("1.5.25")).await;
+    let request = opening.agent.expect("session/new").await;
+    opening
+        .agent
+        .send(json!({
+            "jsonrpc": "2.0",
+            "id": request["id"],
+            "error": {
+                "code": -32603,
+                "message": "Internal error",
+                "data": { "details": r#"{"error":{"code":429,"details":[{"quotaResetTimeStamp":"2099-01-01T00:00:00Z"}]}}"# },
+            },
+        }))
+        .await;
+    let cause = opening.failure().await;
+    let error = errors::open_session("antigravity", "ps1", false, &cause).into_adapter_error();
+    let data = failure_data(with_usage_limit(&*flavor, &cause, error));
+    assert_eq!(data["_tag"], "ProviderAdapterOpenSessionError");
+    assert_eq!(data["providerFailure"]["class"], "usage_limit");
+    assert_eq!(
+        data["providerFailure"]["resetAt"],
+        "2099-01-01T00:00:00.000Z"
+    );
+    // Another refusal keeps its own text.
+    let cause = Failure::from(AcpError::code(-32000, "Authentication required"));
+    let error = errors::open_session("antigravity", "ps1", true, &cause).into_adapter_error();
+    let data = failure_data(with_usage_limit(&*flavor, &cause, error));
+    assert_eq!(data.get("providerFailure"), None);
+}
+
+/// Starts a turn and returns the request of its prompt.
+async fn prompted(harness: &mut Harness, dir: &Path) -> Value {
+    let mut input = turn("go", "full-access");
+    input["modelSelection"] = open_input(dir)["modelSelection"].clone();
+    input["runtimePolicy"] = policy(dir);
+    harness
+        .runtime
+        .run(Operation::StartTurn, input)
+        .await
+        .expect("the turn starts");
+    harness.agent.expect("session/prompt").await
+}
+
+#[tokio::test]
+async fn a_prompt_agy_fails_on_its_quota_ends_the_turn_as_limited() {
+    let dir = agy_folder();
+    let mut harness = opened(dir.path()).await;
+    let request = prompted(&mut harness, dir.path()).await;
+    let message = "You have exhausted your capacity on this model. Your quota will reset after 1h.";
+    harness.agent.fail(&request, -32603, message).await;
+    let terminal = harness.next("turn.terminal").await;
+    assert_eq!(terminal["status"], "failed");
+    assert_eq!(terminal["failure"]["class"], "usage_limit");
+    assert!(terminal["failure"]["resetAt"].is_string(), "{terminal}");
+}
+
+#[tokio::test]
+async fn a_quota_only_the_session_log_tells_ends_a_failed_prompt_as_limited() {
+    let dir = agy_folder();
+    std::fs::create_dir(dir.path().join("gemini")).unwrap();
+    let mut harness = opened(dir.path()).await;
+    let request = prompted(&mut harness, dir.path()).await;
+    let conversations = dir.path().join("gemini/antigravity-cli/conversations");
+    std::fs::create_dir_all(&conversations).unwrap();
+    let log = rusqlite::Connection::open(conversations.join("s1.db")).unwrap();
+    log.execute_batch(
+        "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)",
+    )
+    .unwrap();
+    let error = "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 4m42s.";
+    log.execute(
+        "INSERT INTO steps VALUES (0, 17, ?)",
+        [error.as_bytes().to_vec()],
+    )
+    .unwrap();
+    harness.agent.fail(&request, -32603, "Internal error").await;
+    let terminal = harness.next("turn.terminal").await;
+    assert_eq!(terminal["failure"]["class"], "usage_limit");
+    assert!(terminal["failure"]["resetAt"].is_string(), "{terminal}");
 }
 
 #[tokio::test]

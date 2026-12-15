@@ -159,13 +159,14 @@ impl ProviderAdapter for AcpAdapter {
                 session.close().await;
                 // tern's client speaks only ACP v1, so a v2 agent fails to open with the
                 // handshake's refusal as its cause.
-                return Err(errors::open_session(
+                let error = errors::open_session(
                     session.driver,
                     &session.provider_session_id,
                     session.flavor.requires_sign_in(&cause),
                     &cause,
                 )
-                .into_adapter_error());
+                .into_adapter_error();
+                return Err(session::with_usage_limit(&*session.flavor, &cause, error));
             }
             let negotiated = session.negotiated.get();
             let opened = Opened {

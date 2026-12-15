@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 use tern_server_provider::AdapterError;
 
 use super::finalize::TurnEnd;
+use super::follow::with_usage_limit;
 use super::replace::NewThread;
 use super::state::{PendingAnswer, Snapshot};
 use super::turn::{native_session_id, use_provider_thread_identity};
@@ -71,7 +72,9 @@ impl Session {
                 crate::adapter::schema::PROVIDER_THREAD,
             ))),
             Err(cause) => {
-                Err(errors::ensure_thread(self.driver, &thread_id, &cause).into_adapter_error())
+                let error =
+                    errors::ensure_thread(self.driver, &thread_id, &cause).into_adapter_error();
+                Err(with_usage_limit(&*self.flavor, &cause, error))
             }
         }
     }
@@ -80,13 +83,14 @@ impl Session {
     pub(crate) async fn resume_thread(&self, input: Value) -> Result<Value, AdapterError> {
         let provider_thread = &input["providerThread"];
         let wrap = |cause: Failure| {
-            errors::resume_thread(
+            let error = errors::resume_thread(
                 self.driver,
                 &self.provider_session_id,
                 provider_thread["id"].as_str().unwrap_or_default(),
                 &cause,
             )
-            .into_adapter_error()
+            .into_adapter_error();
+            with_usage_limit(&*self.flavor, &cause, error)
         };
         if provider_thread["status"] == "error" {
             return Err(wrap(

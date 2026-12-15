@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
+use tern_server_provider::AdapterError;
 use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
 
 use super::Session;
@@ -13,7 +14,7 @@ use super::finalize::{FinalizeOptions, TurnEnd};
 use super::prompt::PromptParts;
 use super::state::{ActiveTurn, State};
 use crate::adapter::errors::Failure;
-use crate::adapter::flavor::PromptOutcome;
+use crate::adapter::flavor::{Flavor, PromptOutcome};
 use crate::adapter::tool_item::{ProjectedToolStatus, acp_unfinished_stop_message};
 use crate::adapter::usage::add_acp_usage;
 use crate::rpc::AcpError;
@@ -25,8 +26,11 @@ use tokio::sync::{oneshot, watch};
 const BUSY_PROMPT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 /// `acpRegistryPromptFailure` for the generic flavor: the agent's own message and code when it
-/// answered with an error.
-pub(crate) fn prompt_failure(cause: &Failure) -> Value {
+/// answered with an error, or the usage limit the flavor reads in it.
+pub(crate) fn prompt_failure(flavor: &dyn Flavor, cause: &Failure) -> Value {
+    if let Some(limit) = agent_usage_limit(flavor, cause) {
+        return limit;
+    }
     let encoded = cause.live();
     match cause.acp() {
         Some(AcpError::Request { code, message, .. }) => {
@@ -47,8 +51,29 @@ pub(crate) fn prompt_failure(cause: &Failure) -> Value {
     }
 }
 
+/// `error`, with the usage limit the flavor reads in its `cause` as the failure of the turn it
+/// kept from starting.
+pub(crate) fn with_usage_limit(
+    flavor: &dyn Flavor,
+    cause: &Failure,
+    mut error: AdapterError,
+) -> AdapterError {
+    if let AdapterError::Failed(failed) = &mut error
+        && let Some(Value::Object(data)) = &mut failed.data
+        && let Some(limit) = agent_usage_limit(flavor, cause)
+    {
+        data.insert("providerFailure".into(), limit);
+    }
+    error
+}
+
+/// The usage limit the flavor reads in what the agent answered.
+fn agent_usage_limit(flavor: &dyn Flavor, cause: &Failure) -> Option<Value> {
+    flavor.usage_limit(&cause.agent_text()?)
+}
+
 /// `stopReasonFailure`: an idle error, or a stop the agent did not finish.
-fn stop_reason_failure(result: &Value) -> Option<Value> {
+fn stop_reason_failure(flavor: &dyn Flavor, result: &Value) -> Option<Value> {
     let stop_reason = result["stopReason"].as_str();
     if stop_reason == Some("error") {
         let error = &result["error"];
@@ -64,7 +89,7 @@ fn stop_reason_failure(result: &Value) -> Option<Value> {
             data: data.map(Box::new),
             method: None,
         };
-        return Some(prompt_failure(&cause.into()));
+        return Some(prompt_failure(flavor, &cause.into()));
     }
     let message = acp_unfinished_stop_message(stop_reason)?;
     Some(make_provider_failure(&ProviderFailureInput {
@@ -203,8 +228,12 @@ impl Session {
             }
         };
         // `watchPromptOutcome`: a failure a clean stop hid. An ACP v2 agent reports a failed
-        // prompt through its stop reason instead.
+        // prompt through its stop reason instead. A prompt that failed outright can have left its
+        // usage limit only in the session's log, behind a general error or the agent's exit.
         let hidden = match (&outcome, &check) {
+            (Err(_), Some(check)) if !interrupted => {
+                Self::check_outcome(self.driver, check, Value::Null, false).await
+            }
             (Ok(result), Some(check))
                 if !interrupted
                     && !matches!(result["stopReason"].as_str(), Some("error" | "cancelled")) =>
@@ -285,7 +314,7 @@ impl Session {
                     let failure = if interrupted {
                         None
                     } else {
-                        hidden_failure.or_else(|| stop_reason_failure(&result))
+                        hidden_failure.or_else(|| stop_reason_failure(&*self.flavor, &result))
                     };
                     let status = if failure.is_some() {
                         TurnEnd::Failed
@@ -362,7 +391,15 @@ impl Session {
                     } else {
                         TurnEnd::Failed
                     };
-                    self.finalize_turn(&mut state, end, Some(prompt_failure(&cause)));
+                    let failure = match hidden {
+                        Some(PromptOutcome::Failed { failure, .. })
+                            if failure["class"] == "usage_limit" =>
+                        {
+                            failure
+                        }
+                        _ => prompt_failure(&*self.flavor, &cause),
+                    };
+                    self.finalize_turn(&mut state, end, Some(failure));
                     None
                 }
             }
