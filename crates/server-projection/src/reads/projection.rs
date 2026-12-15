@@ -401,15 +401,16 @@ fn bind(
     values: &[(&str, Sql)],
 ) -> rusqlite::Result<()> {
     for index in 1..=statement.parameter_count() {
-        let name = statement
-            .parameter_name(index)
-            .expect("every parameter is named")
-            .to_owned();
+        let name = statement.parameter_name(index).ok_or_else(|| {
+            rusqlite::Error::InvalidParameterName(format!("anonymous parameter at index {index}"))
+        })?;
         let value = values
             .iter()
             .find(|(key, _)| *key == name)
             .map(|(_, value)| value)
-            .unwrap_or_else(|| panic!("{name} is bound"));
+            .ok_or_else(|| {
+                rusqlite::Error::InvalidParameterName(format!("missing binding for {name}"))
+            })?;
         statement.raw_bind_parameter(index, value)?;
     }
     Ok(())
@@ -1546,4 +1547,49 @@ pub fn snapshot(transaction: &Transaction<'_>, thread_id: &str) -> Result<Snapsh
         sequence: snapshot_sequence(transaction, thread_id)?,
         projection,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ReadError, Sql, records, texts};
+    use rusqlite::{Connection, Error};
+
+    #[test]
+    fn missing_binding_fails_before_reading_and_cached_statement_can_be_reused() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let tx = db.transaction().unwrap();
+        let sql = "SELECT :first UNION ALL SELECT :second UNION ALL SELECT :first";
+        let partial = [(":first", Sql::Text("discarded".into()))];
+        assert!(matches!(
+            records(&tx, sql, &partial),
+            Err(ReadError::Sqlite(Error::InvalidParameterName(message)))
+                if message == "missing binding for :second"
+        ));
+
+        let values = [
+            (":second", Sql::Text("a".into())),
+            (":unused", Sql::Null),
+            (":first", Sql::Text("z".into())),
+        ];
+        assert_eq!(texts(&tx, sql, &values).unwrap(), ["z", "a", "z"]);
+        assert!(matches!(
+            texts(&tx, sql, &partial),
+            Err(Error::InvalidParameterName(_))
+        ));
+        assert!(
+            texts(&tx, "SELECT :first WHERE 0", &values)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn anonymous_parameter_reports_its_index() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let tx = db.transaction().unwrap();
+        assert!(matches!(
+            texts(&tx, "SELECT :first, ?", &[(":first", Sql::Null)]),
+            Err(Error::InvalidParameterName(message)) if message == "anonymous parameter at index 2"
+        ));
+    }
 }
