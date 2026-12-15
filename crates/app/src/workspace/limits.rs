@@ -362,11 +362,11 @@ impl Workspace {
         self.schedule_limits_refresh(from, cx);
     }
 
-    /// The Claude Code CLI on this Mac signed in or out, or to another
-    /// account: the servers on this Mac check their Claude providers again,
+    /// Claude on this Mac signed in or out, or moved to another account's
+    /// folder: the servers on this Mac check their Claude providers again,
     /// past the sign-in they cached, which reads the limits too, instead of
     /// waiting for their own next check.
-    fn claude_sign_in_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn claude_sign_in_changed(&mut self, cx: &mut Context<Self>) {
         for (key, server) in self.servers.iter() {
             if !local_server::is_loopback(key.origin())
                 || server.status != ConnectionStatus::Connected
@@ -826,35 +826,62 @@ const CLAUDE: &str = "claudeAgent";
 /// The driver of Google (Antigravity) providers.
 const ANTIGRAVITY: &str = "antigravity";
 
-/// Looks every couple of seconds at the Claude Code CLI's account on this
-/// Mac, off the UI thread, and tells the workspace when it changes.
+/// Looks every couple of seconds, off the UI thread, at the account the
+/// folder Claude runs with is signed in to, and at the default home's, and
+/// tells the workspace. Waits until the workspace knows which folder that
+/// is.
 pub(super) fn watch_claude_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
     use tern_providers::claude_sign_in::{self, SignInWatch};
     cx.spawn(async move |this, cx| {
-        let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
-            return;
-        };
-        let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR");
-        let path = claude_sign_in::config_path(&home, config_dir.as_deref());
+        let mut watched: Option<super::accounts::Watched> = None;
         let mut watch = SignInWatch::default();
+        // The default home's account, read again when its file changes, and
+        // `None` until it reads.
+        let mut default: (
+            Option<std::time::SystemTime>,
+            Option<Option<tern_providers::claude_accounts::Identity>>,
+        ) = (None, None);
         loop {
             cx.background_executor().timer(claude_sign_in::POLL).await;
+            let Ok(now) = this.update(cx, |this, _| this.claude_watched()) else {
+                break;
+            };
+            let Some(now) = now else {
+                continue;
+            };
+            if watched.as_ref() != Some(&now) {
+                // Another folder: its first look only remembers.
+                watch = SignInWatch::default();
+                default = (None, None);
+                watched = Some(now.clone());
+            }
             let checked_at = Timestamp::now();
-            let file = path.clone();
-            let (back, changed) = cx
+            let (back, changed, read) = cx
                 .background_spawn(async move {
-                    let modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
-                    let changed = watch.changed(modified, || {
-                        let text = std::fs::read_to_string(&file).ok()?;
+                    let modified = |file: &std::path::Path| {
+                        std::fs::metadata(file).and_then(|m| m.modified()).ok()
+                    };
+                    let changed = watch.changed(modified(&now.in_use), || {
+                        let text = std::fs::read_to_string(&now.in_use).ok()?;
                         claude_sign_in::account(&text)
                     });
-                    (watch, changed)
+                    let at = modified(&now.default);
+                    // A file being written may not read whole; the account
+                    // stays as last read and is read again next time.
+                    if (at != default.0 || default.1.is_none())
+                        && let Ok(identity) = crate::claude_profiles::identity_read(&now.default)
+                    {
+                        default = (at, Some(identity));
+                    }
+                    (watch, changed, default)
                 })
                 .await;
             watch = back;
+            default = read;
             let signed_in = watch.signed_in().map(str::to_owned);
+            let default_account = default.1.clone();
             let alive = this.update(cx, |this, cx| {
-                this.claude_signed_in(signed_in, checked_at, cx);
+                this.claude_signed_in(signed_in, default_account, checked_at, cx);
                 if changed {
                     this.claude_sign_in_changed(cx);
                 }

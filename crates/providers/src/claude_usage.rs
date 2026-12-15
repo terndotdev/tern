@@ -457,7 +457,7 @@ mod tests {
             label: None,
             email: None,
             organization: None,
-            oauth_account: json!({ "accountUuid": id }),
+            home: crate::claude_accounts::Home::Default,
             limits: checked_at.map(|checked_at| KnownLimits {
                 checked_at: checked_at.to_owned(),
                 windows: Vec::new(),

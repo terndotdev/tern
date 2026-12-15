@@ -22,13 +22,15 @@ use jiff::Timestamp;
 use serde_json::{Map, Value};
 use tern_protocol::usage_limits::UsageLimits;
 pub use tern_providers::claude_accounts::AccountError;
-use tern_providers::claude_accounts::{
-    self as logic, Account, Accounts, CredentialError, Identity,
-};
+use tern_providers::claude_accounts::{self as logic, Account, Accounts, Added, Identity};
 use tern_providers::claude_sign_in;
 use tern_providers::claude_usage::{self as usage, CheckFailure};
 
 use tern_connections::saved::{self, TokenStore};
+
+use crate::claude_profiles::{
+    discard_folder, identity_in, identity_read, profile_path, profiles_dir,
+};
 
 /// The Keychain's refusal, as an account error.
 fn store_failed(error: saved::StoreError) -> AccountError {
@@ -316,20 +318,6 @@ fn keep_sign_in(id: &str, part: &Map<String, Value>) -> Result<(), AccountError>
     secrets().set(id, &text).map_err(store_failed)
 }
 
-/// Keeps the account the CLI is signed in to now, or brings the one kept up
-/// to date. Returns it.
-pub fn add_current(cli: &Cli, accounts: &mut Accounts) -> Result<Identity, AccountError> {
-    let identity = cli.identity()?.ok_or(AccountError::SignedOut)?;
-    let _held = lock_accounts([identity.id.as_str()]);
-    let blob = cli.credential()?.ok_or(AccountError::SignedOut)?;
-    let part = logic::sign_in(&blob)?;
-    keep_sign_in(&identity.id, &part)?;
-    accounts.keep(&identity);
-    accounts.note_plan(&identity.id, logic::plan_of(&part));
-    save(accounts)?;
-    Ok(identity)
-}
-
 /// A lock for each account, held while its sign-in in tern's store is read
 /// to be refreshed or changed: by a check that refreshes its token and by
 /// every account step (keeping, switching, removing, renaming). So a switch
@@ -536,75 +524,90 @@ fn fetch_usage(url: &str, token: &str) -> Result<UsageLimits, CheckFailure> {
     usage::limits(&body, Timestamp::now()).ok_or(CheckFailure::Unavailable)
 }
 
-/// Signs the CLI in to `target`: keeps the credential of the account signed
-/// in now, then writes the target's credential and identity where the CLI
-/// reads them.
-pub fn switch(cli: &Cli, accounts: &mut Accounts, target: &str) -> Result<(), AccountError> {
-    let on_disk = cli.identity()?;
-    // Neither the account left nor the target is refreshed meanwhile.
-    let _held = lock_accounts(
-        [
-            Some(target),
-            on_disk.as_ref().map(|identity| identity.id.as_str()),
-        ]
-        .into_iter()
-        .flatten(),
-    );
-    let plan = logic::plan(accounts, on_disk.as_ref(), target)?;
-    let wanted: Map<String, Value> = match secrets().get(target).map_err(store_failed)? {
-        Some(text) => match serde_json::from_str(&text) {
-            Ok(Value::Object(part)) => part,
-            _ => return Err(AccountError::Missing),
-        },
-        None => return Err(AccountError::Missing),
-    };
-    let oauth_account = accounts
-        .get(target)
-        .ok_or(AccountError::Unknown)?
-        .oauth_account
-        .clone();
-    let current = cli.credential()?;
-    if let logic::Plan::CaptureThenWrite { capture, .. } = &plan {
-        // The CLI rotates the tokens while the account is in use, so the
-        // copy tern kept goes stale.
-        match current.as_deref().map(logic::sign_in) {
-            Some(Ok(part)) => {
-                keep_sign_in(&capture.id, &part)?;
-                accounts.keep(capture);
-                accounts.note_plan(&capture.id, logic::plan_of(&part));
-            }
-            None | Some(Err(CredentialError::SignedOut)) => {}
-            Some(Err(error)) => return Err(error.into()),
+/// Keeps the account folder `name` is signed in to, which a sign-in in it
+/// named. An account kept already keeps its own folder, and this one is
+/// signed out with Claude Code, with `binary`, and removed.
+pub fn keep_added(
+    accounts: &mut Accounts,
+    name: &str,
+    binary: &str,
+) -> Result<Identity, AccountError> {
+    let folder = profile_path(name)?;
+    let identity = identity_in(&folder.join(".claude.json"))?.ok_or(AccountError::NeedsSignIn)?;
+    match accounts.add_in_folder(&identity, name) {
+        Added::AlreadyKept => {
+            discard_folder(name, binary)?;
+            Err(AccountError::AlreadyKept)
+        }
+        Added::New | Added::SignedInAgain => {
+            save(accounts)?;
+            Ok(identity)
         }
     }
-    // The sign-in tern kept names the target's plan, which it may not have
-    // noted yet.
-    accounts.note_plan(target, logic::plan_of(&wanted));
-    let blob = logic::swap_sign_in(current.as_deref(), &wanted)?;
-    cli.write_credential(&blob)?;
-    if let Err(error) = cli.write_identity(&oauth_account) {
-        // Put the credential back, so the CLI's two halves agree.
-        if let Some(old) = &current {
-            let _ = cli.write_credential(old);
-        }
-        return Err(error);
-    }
-    save(accounts)
 }
 
-/// Forgets an account and its credential. The CLI stays signed in, and
-/// while it is signed in to this account tern does not keep it again.
-pub fn remove(cli: &Cli, accounts: &mut Accounts, id: &str) -> Result<(), AccountError> {
-    let signed_in = cli.identity().ok().flatten().map(|identity| identity.id);
-    let _held = lock_accounts([id]);
-    secrets().delete(id).map_err(store_failed)?;
-    accounts.remove(id, signed_in.as_deref());
+/// Settles the account folders no account has, which tern left when it quit
+/// while one was being added: an account signed in to one is kept, as it
+/// would have been, and a folder with none to keep goes. One that cannot be
+/// settled stays for the next start. Returns whether an account was kept.
+pub fn settle_leftovers(accounts: &mut Accounts) -> bool {
+    // Without a list that reads, every folder would look left over.
+    let reads = list_path().is_some_and(|path| read_accounts(&path).is_some());
+    let Some(entries) = profiles_dir().and_then(|dir| fs::read_dir(dir).ok()) else {
+        return false;
+    };
+    if !reads {
+        return false;
+    }
+    let mut kept = false;
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let known = accounts
+            .accounts
+            .iter()
+            .any(|account| account.folder() == Some(name.as_str()));
+        if known || profile_path(&name).is_err() {
+            continue;
+        }
+        let signed_in = profile_path(&name)
+            .and_then(|folder| identity_read(&folder.join(".claude.json")))
+            .map(|identity| identity.is_some());
+        kept |= match signed_in {
+            Ok(true) => keep_added(accounts, &name, "claude").is_ok(),
+            Ok(false) => {
+                let _ = discard_folder(&name, "claude");
+                false
+            }
+            Err(_) => false,
+        };
+    }
+    kept
+}
+
+/// Forgets account `id`: signs its folder out with Claude Code, then
+/// removes the folder. The account stays when the sign-out fails.
+pub fn remove(
+    accounts: &mut Accounts,
+    active: Option<&str>,
+    id: &str,
+    binary: &str,
+) -> Result<(), AccountError> {
+    logic::removable(accounts, active, id)?;
+    if let Some(name) = accounts
+        .get(id)
+        .and_then(Account::folder)
+        .map(str::to_owned)
+    {
+        discard_folder(&name, binary)?;
+    }
+    accounts.remove(id);
     save(accounts)
 }
 
 /// Names an account.
 pub fn rename(accounts: &mut Accounts, id: &str, label: &str) -> Result<(), AccountError> {
-    let _held = lock_accounts([id]);
     accounts.rename(id, label);
     save(accounts)
 }

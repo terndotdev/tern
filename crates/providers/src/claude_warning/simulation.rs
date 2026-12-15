@@ -8,7 +8,6 @@
 //! each scenario came to.
 
 use jiff::{SignedDuration, Timestamp};
-use serde_json::json;
 use tern_protocol::usage_limits::{UsageLimits, UsageWindow, WindowKind};
 
 use super::{Rule, SESSION, WEEKLY, past};
@@ -151,7 +150,7 @@ fn run(scenario: &Scenario, trials: u32, seed: u64) -> (Tally, Tally) {
                     label: None,
                     email: None,
                     organization: None,
-                    oauth_account: json!({}),
+                    home: crate::claude_accounts::Home::Default,
                     limits: None,
                     comparison_limits: None,
                     plan: None,

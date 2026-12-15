@@ -69,11 +69,15 @@ pub struct AddShown {
     pub phase: Phase,
     /// The terminal the sign-in runs in.
     pub terminal: Option<AnyView>,
-    /// The name of the account signed in before.
-    pub previous: Option<ShownName>,
-    /// The name of the account added, once tern keeps it.
+    /// The name of the account the user is signing in to again, when they
+    /// asked to.
+    pub again: Option<ShownName>,
+    /// The name of the account Claude runs with.
+    pub active: Option<ShownName>,
+    /// The name of the account added, once the folder names it.
     pub added: Option<ShownName>,
-    pub can_go_back: bool,
+    /// Whether the finish asks to switch to the account added.
+    pub can_switch: bool,
 }
 
 /// The accounts, where the settings, the thread panel and the thread read
@@ -83,7 +87,8 @@ pub struct AccountsShown {
     pub accounts: Vec<Account>,
     /// The local store has yet to return its first list.
     pub loading: bool,
-    /// The account the CLI is signed in to.
+    /// The account Claude runs with: the one the folder in use is signed
+    /// in to.
     pub signed_in: Option<String>,
     /// Whether the active server runs on this Mac.
     pub local: bool,
@@ -103,7 +108,8 @@ pub struct AccountsShown {
     /// end.
     pub running_notice: Option<ShownName>,
     /// Checking the limits of the accounts not in use, and why a check
-    /// failed.
+    /// failed. Nothing checks them until Claude Code reads them itself
+    /// (#765).
     pub checks: Checks,
 }
 
@@ -119,8 +125,8 @@ impl AccountsShown {
         logic::offer(self.local, &accounts, self.signed_in.as_deref())
     }
 
-    /// The accounts other than the one signed in, the one `mode` picks
-    /// first, then the user's order.
+    /// The accounts Claude can switch to other than the one in use, the one
+    /// `mode` picks first, then the user's order.
     pub fn others(&self, mode: Mode) -> Vec<&Account> {
         switching::others(
             &self.accounts,
@@ -128,6 +134,9 @@ impl AccountsShown {
             Timestamp::now(),
             mode,
         )
+        .into_iter()
+        .filter(|account| account.signed_in())
+        .collect()
     }
 }
 
@@ -149,7 +158,7 @@ pub struct Host {
     /// card's refresh asks, and notes it in [`ProvidersState::refreshing`]
     /// until the server answers.
     pub refresh_provider: fn(String, RefreshProvidersInput, &mut App),
-    /// Signs the Claude Code CLI in to an account.
+    /// Switches Claude to an account.
     pub switch_claude_account: fn(String, &mut App),
     /// Adds a Claude account from the app.
     pub add_claude_account: fn(&mut App),
@@ -166,8 +175,8 @@ pub struct Host {
     pub remove_claude_account: fn(String, &mut App),
     /// Shows the Claude accounts in the settings.
     pub open_claude_accounts: fn(&mut Window, &mut App),
-    /// Checks the limits of the Claude accounts the CLI is not signed in to.
-    pub check_claude_accounts: fn(&mut App),
+    /// Signs in again to an account kept as signed out, in a new folder.
+    pub sign_in_claude_again: fn(String, &mut App),
 }
 
 impl Global for Host {}
@@ -267,10 +276,10 @@ pub fn open_claude_accounts(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// Checks the limits of the Claude accounts the CLI is not signed in to.
-pub fn check_claude_accounts(cx: &mut App) {
+/// Signs in again to account `id`, kept as signed out, in a new folder.
+pub fn sign_in_claude_again(id: String, cx: &mut App) {
     if let Some(host) = host(cx) {
-        (host.check_claude_accounts)(cx);
+        (host.sign_in_claude_again)(id, cx);
     }
 }
 

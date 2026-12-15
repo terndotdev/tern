@@ -5,33 +5,41 @@
 
 use std::collections::{HashMap, HashSet};
 
+use std::path::PathBuf;
 use tern_protocol::ids::RunId;
 use tern_protocol::server::{AuthStatus, ServerProvider};
 use tern_protocol::usage_limits::UsageLimits;
+
 use tern_providers::claude_accounts::{
-    self as logic, Account, Accounts, AutoSwitch, LimitedRuns, ShownName,
+    self as logic, Account, Accounts, AutoSwitch, Home, Identity, LimitedRuns, ShownName,
 };
-use tern_providers::claude_add::{self as add, AddClaude, Choice, Kept, Phase};
+use tern_providers::claude_add::{self as add, AddClaude, Choice, Phase};
+use tern_providers::claude_folders as folders;
+use tern_providers::claude_sign_in;
 use tern_providers::claude_switch::{
     self as switching, Ahead, Mode, Next, Pending, Reason, ReturnToHigher, Situation,
 };
-use tern_providers::claude_usage::{CheckFailure, Checks};
+use tern_providers::claude_usage::Checks;
 use tern_providers::claude_warning as warning;
 use tern_providers::provider_settings::{self, Service};
 use tern_providers::usage_comparison::{self, Source};
 
 use super::*;
-use crate::claude_accounts::{self as store, AccountError, Cli};
+use crate::claude_accounts::{self as store, AccountError};
+use crate::claude_profiles as profiles;
 use crate::claude_switch_log as switch_log;
 use tern_providers_view::host::{AccountsShown, AddShown, ClaudeAddShown};
 use tern_terminal_view::{TerminalEvent, TerminalView};
 
-/// How long tern waits after the CLI names the new account before keeping
-/// it, so the CLI has written its credential as well as `.claude.json`.
+/// How long tern waits after a new folder names its account before keeping
+/// it, so Claude Code has finished writing its sign-in there.
 const KEEP_ADDED_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
-/// How long tern waits after ending the sign-in before reading which
-/// account the CLI is on, so a sign-in that was finishing has finished.
+/// How long tern waits after ending the sign-in before reading the folder,
+/// so a sign-in that was finishing has finished.
 const SETTLE_AFTER_CANCEL: std::time::Duration = std::time::Duration::from_millis(500);
+/// How long tern takes the home it wrote as the one in use before the
+/// server's settings show it, after which the server's settings win.
+const HOME_WRITTEN_FOR: jiff::SignedDuration = jiff::SignedDuration::from_secs(30);
 
 /// The driver of Claude Code providers.
 pub(super) const CLAUDE: &str = "claudeAgent";
@@ -50,13 +58,14 @@ struct LimitSwitch {
 pub(super) struct ClaudeAccounts {
     /// The accounts kept, once read.
     list: Option<Accounts>,
-    /// The account the CLI is signed in to, as the sign-in watch last saw.
+    /// The account Claude runs with: the one the folder in use is signed in
+    /// to, as the sign-in watch last saw.
     signed_in: Option<String>,
     /// Whether the watch looked yet.
     watched: bool,
-    /// The sign-in tern last tried to keep on its own, so a failure is told
-    /// once.
-    kept_tried: Option<String>,
+    /// The home tern wrote to the Claude instances on this Mac for a switch
+    /// ("" for the default home's), and when, until their settings show it.
+    home_written: Option<(String, Timestamp)>,
     /// A step on its way, which the controls wait for.
     busy: bool,
     error: Option<AccountError>,
@@ -74,6 +83,10 @@ pub(super) struct ClaudeAccounts {
     going_back_notice: Option<SharedString>,
     /// The switch that may still have turns stopping on the old credential.
     left_limit: Option<LimitSwitch>,
+    /// The runs that were under way when Claude left an account, with that
+    /// account: each finishes there, so a limit that stops one is not the
+    /// account's in use, and the account's folder stays until it ends.
+    left_running: HashMap<ClaudeRun, String>,
     /// The last line of each kind the switch log holds, written again only
     /// when it changes.
     logged: HashMap<&'static str, String>,
@@ -99,18 +112,17 @@ pub(super) struct ClaudeAccounts {
     _resume: Option<Task<()>>,
     /// Adding an account from the app, while it lasts.
     adding: Option<Adding>,
-    /// Keeping the account a sign-in added, which outlives the adding.
-    _keep_added: Option<Task<()>>,
-    /// Checking the limits of the accounts not in use, which the refresh on
-    /// Claude Code's card starts.
+    /// Checking the limits of the accounts not in use, which waits for
+    /// Claude Code to read them itself (#765).
     checks: Checks,
 }
 
-/// Adding a Claude account from the app: the decisions, and the terminal
-/// on the server that runs `claude auth login`.
+/// Adding a Claude account from the app: the decisions, the terminal on the
+/// server that runs `claude auth login`, and the look at the new folder.
 struct Adding {
     flow: AddClaude,
     terminal: Option<AddTerminal>,
+    _watch: Option<Task<()>>,
 }
 
 struct AddTerminal {
@@ -186,27 +198,39 @@ fn claude_provider<'a>(
         .filter(|provider| provider.driver.as_deref() == Some(CLAUDE))
 }
 
-/// Whether this Claude instance uses the shared CLI sign-in tern switches.
-fn shares_claude_sign_in(thread: &ThreadShell, config: Option<&ServerConfig>) -> bool {
-    let Some(config) = config else {
-        return false;
-    };
-    let Some(provider) = claude_provider(thread, config) else {
-        return false;
-    };
-    uses_shared_claude_sign_in(provider, config)
+/// Where the Claude homes are on this Mac: the user's home folder, the
+/// folder of tern's account folders, and the home the user set for the
+/// default account, `None` for Claude Code's own.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Homes {
+    home: PathBuf,
+    profiles: Option<PathBuf>,
+    default_home: Option<String>,
 }
 
-fn uses_shared_claude_sign_in(provider: &ServerProvider, config: &ServerConfig) -> bool {
-    let saved = config
-        .settings
-        .provider_instances
-        .get(&provider.instance_id);
-    let custom_home = saved.is_some_and(|saved| {
-        saved["config"]["homePath"]
-            .as_str()
-            .is_some_and(|path| !path.trim().is_empty())
-            || saved["environment"]
+impl Homes {
+    fn here(list: Option<&Accounts>) -> Self {
+        Self {
+            home: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+            profiles: profiles::profiles_dir(),
+            default_home: list.and_then(|list| list.default_home.clone()),
+        }
+    }
+
+    /// The account folder `home_path` names, when it names one tern made.
+    fn profile(&self, home_path: &str) -> Option<String> {
+        folders::profile_of(home_path, &self.home, self.profiles.as_deref()?)
+    }
+
+    /// Whether a Claude instance saved as `saved` runs in the accounts'
+    /// homes, so switching moves it: in the default home, as the user set
+    /// it, or in a folder tern made. An instance with a home of its own, or
+    /// one its environment sets, keeps it.
+    fn follows(&self, saved: Option<&serde_json::Value>) -> bool {
+        let environment = saved.is_some_and(|saved| {
+            saved["environment"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -216,8 +240,99 @@ fn uses_shared_claude_sign_in(provider: &ServerProvider, config: &ServerConfig) 
                         Some("HOME" | "CLAUDE_CONFIG_DIR" | "CLAUDE_SECURESTORAGE_CONFIG_DIR")
                     )
                 })
-    });
-    !custom_home
+        });
+        if environment {
+            return false;
+        }
+        match provider_settings::home_path(saved) {
+            None => self.default_home.is_none(),
+            Some(path) => {
+                self.profile(&path).is_some()
+                    || self.default_home.as_deref().map(str::trim) == Some(path.as_str())
+            }
+        }
+    }
+
+    /// The default home's folder, which account folders share from.
+    fn default_dir(&self) -> PathBuf {
+        let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR");
+        folders::default_home(
+            &self.home,
+            self.default_home.as_deref(),
+            config_dir.as_deref(),
+        )
+    }
+
+    /// The default home's `.claude.json`.
+    fn default_config(&self) -> PathBuf {
+        let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR");
+        folders::default_config(
+            &self.home,
+            self.default_home.as_deref(),
+            config_dir.as_deref(),
+        )
+    }
+
+    /// The `.claude.json` Claude runs with when the instance's home is
+    /// `home_path`.
+    fn config_for(&self, home_path: Option<&str>) -> PathBuf {
+        match home_path.map(str::trim).filter(|path| !path.is_empty()) {
+            None => {
+                let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR");
+                claude_sign_in::config_path(&self.home, config_dir.as_deref())
+            }
+            Some(path) => folders::expand(path, &self.home).join(".claude.json"),
+        }
+    }
+
+    /// The home to write for an account in `home`.
+    fn home_path(&self, home: &Home) -> Result<Option<String>, AccountError> {
+        match home {
+            Home::Default => Ok(self.default_home.clone()),
+            Home::Profile { folder } => Ok(Some(
+                profiles::profile_path(folder)?
+                    .to_string_lossy()
+                    .into_owned(),
+            )),
+            Home::SignedOut => Err(AccountError::NeedsSignIn),
+        }
+    }
+}
+
+/// The config files the sign-in watch reads: the folder Claude runs with,
+/// and the default home.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Watched {
+    pub in_use: PathBuf,
+    pub default: PathBuf,
+}
+
+/// Whether this Claude instance runs in the accounts' homes, so a switch
+/// moves it.
+fn shares_claude_sign_in(
+    thread: &ThreadShell,
+    config: Option<&ServerConfig>,
+    homes: &Homes,
+) -> bool {
+    let Some(config) = config else {
+        return false;
+    };
+    let Some(provider) = claude_provider(thread, config) else {
+        return false;
+    };
+    uses_shared_claude_sign_in(provider, config, homes)
+}
+
+fn uses_shared_claude_sign_in(
+    provider: &ServerProvider,
+    config: &ServerConfig,
+    homes: &Homes,
+) -> bool {
+    let saved = config
+        .settings
+        .provider_instances
+        .get(&provider.instance_id);
+    homes.follows(saved)
         && !matches!(
             provider.auth.as_ref().and_then(|auth| auth.kind.as_deref()),
             Some("apiKey" | "bedrock" | "customEndpoint")
@@ -269,7 +384,7 @@ impl Workspace {
                 .email
                 .as_deref()
                 .is_some_and(|reported| reported.eq_ignore_ascii_case(email))
-            && uses_shared_claude_sign_in(provider, config)
+            && uses_shared_claude_sign_in(provider, config, &Homes::here(Some(list)))
             && server
                 .usage_reports
                 .get(instance)
@@ -313,16 +428,24 @@ impl Workspace {
     /// Reads the accounts kept, off the UI thread.
     pub(super) fn load_claude_accounts(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let list = cx.background_spawn(async move { store::load() }).await;
+            let list = cx
+                .background_spawn(async move {
+                    let mut list = store::load();
+                    if store::settle_leftovers(&mut list) {
+                        switch_log::write("kept an account whose adding tern quit during");
+                    }
+                    list
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
-                this.claude.back = ReturnToHigher::loaded(&list.accounts);
+                let switchable = list.switchable();
+                this.claude.back = ReturnToHigher::loaded(&switchable);
                 // Read before limits come in over the saved ones.
-                this.claude.restored = switching::waiting_when_saved(&list.accounts);
+                this.claude.restored = switching::waiting_when_saved(&switchable);
                 this.claude.list = Some(list);
                 this.restore_claude_wait(cx);
                 this.record_shown_limits(cx);
                 this.show_accounts(cx);
-                this.keep_claude_sign_in(cx);
             });
         })
         .detach();
@@ -331,7 +454,7 @@ impl Workspace {
     /// Shows the accounts where the settings, the thread panel and the
     /// thread read them.
     pub(super) fn show_accounts(&mut self, cx: &mut Context<Self>) {
-        // With no server yet, the sign-in is still this Mac's.
+        // With no server yet, the accounts are still this Mac's.
         let local = self
             .servers
             .active_key()
@@ -353,11 +476,12 @@ impl Workspace {
             let phase = adding.flow.phase().clone();
             AddShown {
                 added: match &phase {
-                    Phase::Finished { added } => name(added),
-                    _ => None,
+                    Phase::Keeping { added } | Phase::Finished { added } => name(added),
+                    Phase::Preparing | Phase::SigningIn => None,
                 },
-                previous: adding.flow.previous().and_then(name),
-                can_go_back: adding.flow.can_go_back(),
+                again: adding.flow.again().and_then(name),
+                active: claude.signed_in.as_deref().and_then(name),
+                can_switch: adding.flow.can_switch(claude.signed_in.as_deref()),
                 terminal: adding
                     .terminal
                     .as_ref()
@@ -389,15 +513,72 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Takes in the account the sign-in watch found. A change after the
-    /// first look counts as a switch, made here or with the CLI, so limits
-    /// read before it are not taken as the new account's.
+    /// The home the default Claude instance is saved with on the first
+    /// server on this Mac that sent its settings, `None` inside for its own.
+    /// `None` when no server on this Mac has sent them.
+    fn claude_server_home(&self) -> Option<Option<String>> {
+        let config = self
+            .servers
+            .iter()
+            .filter(|(key, _)| local_server::is_loopback(key.origin()))
+            .find_map(|(_, server)| server.config.as_ref())?;
+        Some(provider_settings::home_path(
+            config
+                .settings
+                .provider_instances
+                .get(Service::Claude.default_instance()),
+        ))
+    }
+
+    /// The home Claude runs with on this Mac, `None` for the instance's
+    /// own: the one tern wrote for a switch, until the server's settings
+    /// show it, else the server's, else the one tern last saw.
+    fn claude_home_in_use(&mut self) -> Option<String> {
+        let server = self.claude_server_home();
+        if let Some((written, at)) = &self.claude.home_written {
+            let shown = server
+                .as_ref()
+                .is_some_and(|home| home.as_deref().unwrap_or("") == written);
+            if !shown && Timestamp::now().duration_since(*at) < HOME_WRITTEN_FOR {
+                return (!written.is_empty()).then(|| written.clone());
+            }
+            self.claude.home_written = None;
+        }
+        server.unwrap_or_else(|| {
+            self.claude
+                .list
+                .as_ref()
+                .and_then(|list| list.home_in_use.clone())
+        })
+    }
+
+    /// The config files the sign-in watch reads now, once the accounts are
+    /// read.
+    pub(super) fn claude_watched(&mut self) -> Option<Watched> {
+        self.claude.list.as_ref()?;
+        let home_path = self.claude_home_in_use();
+        let homes = Homes::here(self.claude.list.as_ref());
+        Some(Watched {
+            in_use: homes.config_for(home_path.as_deref()),
+            default: homes.default_config(),
+        })
+    }
+
+    /// Takes in what the sign-in watch found: the account the folder in use
+    /// is signed in to, and the one the default home is, once it read. A
+    /// change of the account in use after the first look counts as a
+    /// switch, made here or outside tern, so limits read before it are not
+    /// taken as the new account's.
     pub(super) fn claude_signed_in(
         &mut self,
         account: Option<String>,
+        default: Option<Option<Identity>>,
         checked_at: Timestamp,
         cx: &mut Context<Self>,
     ) {
+        if let Some(default) = default {
+            self.claude_default_signed_in(default.as_ref(), cx);
+        }
         let claude = &mut self.claude;
         // A read started before the switch can reach the UI after it completes.
         if claude
@@ -418,8 +599,8 @@ impl Workspace {
                         .map_or_else(|| id.to_owned(), |kept| kept.name().to_owned())
                 });
                 switch_log::write(&match name {
-                    Some(name) => format!("the CLI signed in to {name} outside tern"),
-                    None => "the CLI signed out outside tern".to_owned(),
+                    Some(name) => format!("Claude signed in to {name} outside tern"),
+                    None => "Claude signed out outside tern".to_owned(),
                 });
                 claude.auto.switched(Timestamp::now());
                 claude.hand_picked = Some(Timestamp::now());
@@ -432,40 +613,56 @@ impl Workspace {
             }
             claude.watched = true;
             claude.signed_in = account;
-            claude.kept_tried = None;
             self.record_shown_limits(cx);
             self.show_accounts(cx);
         }
-        self.claude_add_signed_in(cx);
-        self.keep_claude_sign_in(cx);
         // The watch looks every few seconds, which also catches the first
         // account's reset.
         self.run_auto_switch(cx);
     }
 
-    /// Keeps the account the CLI is signed in to when tern does not keep it
-    /// yet, so signing in with the CLI adds it. An account the user removed
-    /// waits for the CLI to sign in to it again
-    /// ([`Accounts::should_keep`]).
-    fn keep_claude_sign_in(&mut self, cx: &mut Context<Self>) {
-        let claude = &mut self.claude;
-        // Adding an account keeps both accounts itself, once the CLI has
-        // written the new one whole.
-        if claude.busy || !claude.watched || claude.adding.is_some() {
+    /// Takes in the account the default home is signed in to, which is the
+    /// default account, and the home the user set for the instance, which
+    /// tern goes back to for it. Saves the list when either changed it.
+    fn claude_default_signed_in(&mut self, default: Option<&Identity>, cx: &mut Context<Self>) {
+        // A step on its way puts its own list back when it ends.
+        if self.claude.busy {
             return;
         }
-        let Some(list) = claude.list.as_mut() else {
+        let server_home = match self.claude.home_written {
+            Some(_) => None,
+            None => self.claude_server_home(),
+        };
+        let homes = Homes::here(None);
+        let Some(list) = self.claude.list.as_mut() else {
             return;
         };
-        let declined = list.declined.clone();
-        if list.should_keep(claude.signed_in.as_deref()) {
-            if claude.kept_tried != claude.signed_in {
-                claude.kept_tried = claude.signed_in.clone();
-                self.add_claude_account(cx);
+        let mut changed = list.default_signed_in(default);
+        if let Some(home_path) = server_home {
+            // The instance's home is the user's own unless it is a folder
+            // tern made.
+            if home_path
+                .as_deref()
+                .is_none_or(|path| homes.profile(path).is_none())
+                && list.default_home != home_path
+            {
+                list.default_home.clone_from(&home_path);
+                changed = true;
             }
-        } else if list.declined != declined {
-            // The CLI left the account the user removed.
-            self.account_step(|_, list| store::save(list), |_, (), _| {}, cx);
+            if list.home_in_use != home_path {
+                list.home_in_use = home_path;
+                changed = true;
+            }
+        }
+        if changed {
+            let list = list.clone();
+            cx.background_spawn(async move {
+                if let Err(error) = store::save(&list) {
+                    switch_log::write(&format!("saving the accounts failed: {error:?}"));
+                }
+            })
+            .detach();
+            self.show_accounts(cx);
         }
     }
 
@@ -481,7 +678,7 @@ impl Workspace {
     /// Runs `step` on the accounts off the UI thread, then shows them.
     fn account_step<R: Send + 'static>(
         &mut self,
-        step: impl FnOnce(&Cli, &mut Accounts) -> Result<R, AccountError> + Send + 'static,
+        step: impl FnOnce(&mut Accounts) -> Result<R, AccountError> + Send + 'static,
         then: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -497,10 +694,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let (mut list, result) = cx
                 .background_spawn(async move {
-                    let result = match Cli::here() {
-                        Some(cli) => step(&cli, &mut list),
-                        None => Err(AccountError::Failed("HOME is not set".to_owned())),
-                    };
+                    let result = step(&mut list);
                     (list, result)
                 })
                 .await;
@@ -529,65 +723,99 @@ impl Workspace {
         .detach();
     }
 
-    fn add_claude_account(&mut self, cx: &mut Context<Self>) {
-        self.account_step(
-            store::add_current,
-            |this, identity, cx| {
-                // The watch may not have looked yet.
-                if this.claude.signed_in.is_none() {
-                    this.claude.signed_in = Some(identity.id);
+    /// Runs `step` as [`Self::account_step`] does, once no other step is on
+    /// its way, so it is never dropped.
+    fn account_step_when_free<R: Send + 'static>(
+        &mut self,
+        step: impl FnOnce(&mut Accounts) -> Result<R, AccountError> + Send + 'static,
+        then: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let mut waiting = Some((step, then));
+        cx.spawn(async move |this, cx| {
+            loop {
+                let started = this
+                    .update(cx, |this, cx| {
+                        if this.claude.busy || this.claude.list.is_none() {
+                            return false;
+                        }
+                        if let Some((step, then)) = waiting.take() {
+                            this.account_step(step, then, cx);
+                        }
+                        true
+                    })
+                    .unwrap_or(true);
+                if started {
+                    break;
                 }
-                this.record_shown_limits(cx);
-            },
-            cx,
-        );
+                cx.background_executor().timer(SETTLE_AFTER_CANCEL).await;
+            }
+        })
+        .detach();
     }
 
-    /// Adds a Claude account from the app: keeps the account signed in
-    /// now, then runs `claude auth login` in a terminal on the server.
-    fn add_claude_in_app(&mut self, cx: &mut Context<Self>) {
+    /// The Claude Code binary the user set for the default instance on the
+    /// first server on this Mac, or `claude` on their `PATH`.
+    fn claude_binary(&self) -> String {
+        self.servers
+            .iter()
+            .filter(|(key, _)| local_server::is_loopback(key.origin()))
+            .find_map(|(_, server)| server.config.as_ref())
+            .and_then(|config| {
+                provider_settings::binary_path(
+                    config
+                        .settings
+                        .provider_instances
+                        .get(Service::Claude.default_instance()),
+                )
+            })
+            .unwrap_or_else(|| "claude".to_owned())
+    }
+
+    /// Adds a Claude account from the app, or signs in again to `again`, an
+    /// account kept as signed out: makes a folder for it, then runs
+    /// `claude auth login` with it in a terminal on the server.
+    fn add_claude_in_app(&mut self, again: Option<String>, cx: &mut Context<Self>) {
         let claude = &mut self.claude;
         if claude.adding.is_some() || claude.busy || claude.list.is_none() {
             return;
         }
-        let flow = AddClaude::start(claude.signed_in.as_deref());
-        let keeping = *flow.phase() == Phase::Keeping;
         claude.adding = Some(Adding {
-            flow,
+            flow: AddClaude::start(again.as_deref()),
             terminal: None,
+            _watch: None,
         });
-        if !keeping {
-            self.open_add_terminal(cx);
-            return;
-        }
+        let default_dir = Homes::here(claude.list.as_ref()).default_dir();
         self.account_step(
-            |cli, list| {
-                Ok(match store::add_current(cli, list) {
-                    Ok(identity) => (Kept::Kept(identity.id), None),
-                    Err(AccountError::SignedOut) => (Kept::SignedOut, None),
-                    Err(error) => (Kept::Failed, Some(error)),
-                })
-            },
-            |this, (kept, error), cx| {
-                this.claude.error = error;
-                let go = this
-                    .claude
-                    .adding
-                    .as_mut()
-                    .is_some_and(|adding| adding.flow.kept(kept));
-                if go {
-                    this.open_add_terminal(cx);
-                } else {
+            move |_| Ok(profiles::make_folder(&default_dir)),
+            |this, made, cx| match made {
+                Ok(folder) => match this.claude.adding.as_mut() {
+                    Some(adding) => {
+                        adding.flow.prepared(folder.clone());
+                        this.open_add_terminal(&folder, cx);
+                    }
+                    // Cancelled while the folder was made.
+                    None => {
+                        cx.background_spawn(async move {
+                            let _ = profiles::remove_folder(&folder);
+                        })
+                        .detach();
+                    }
+                },
+                Err(error) => {
+                    switch_log::write(&format!("making an account folder failed: {error:?}"));
                     this.claude.adding = None;
+                    this.claude.error = Some(error);
                 }
             },
             cx,
         );
     }
 
-    /// Opens the terminal that signs the CLI in, on the active server, with
-    /// Claude Code's environment and the binary the user set.
-    fn open_add_terminal(&mut self, cx: &mut Context<Self>) {
+    /// Opens the terminal that signs folder `folder` in, on the active
+    /// server, with Claude Code's environment and the binary the user set,
+    /// and looks at the folder until it names an account.
+    fn open_add_terminal(&mut self, folder: &str, cx: &mut Context<Self>) {
         let opened = (|| {
             let key = self.servers.active_key()?.clone();
             let server = self.servers.active()?;
@@ -595,7 +823,9 @@ impl Workspace {
             let instance = Service::Claude.default_instance();
             let saved = config.and_then(|config| config.settings.provider_instances.get(instance));
             let binary = provider_settings::binary_path(saved);
-            let command = provider_settings::login_command(Service::Claude, binary.as_deref())?;
+            let login = provider_settings::login_command(Service::Claude, binary.as_deref())?;
+            let path = profiles::profile_path(folder).ok()?;
+            let command = folders::in_folder(&path, &login);
             let cwd = config
                 .and_then(|config| config.cwd.clone())
                 .or_else(|| std::env::var("HOME").ok())
@@ -611,16 +841,48 @@ impl Workspace {
             let events = cx.subscribe(&view, |this, _, event, cx| match event {
                 TerminalEvent::Exited => this.add_terminal_exited(cx),
             });
-            Some(AddTerminal {
-                server: key,
-                id,
-                view,
-                _events: events,
-            })
+            Some((
+                AddTerminal {
+                    server: key,
+                    id,
+                    view,
+                    _events: events,
+                },
+                path.join(".claude.json"),
+            ))
         })();
         match (opened, self.claude.adding.as_mut()) {
-            (Some(terminal), Some(adding)) => adding.terminal = Some(terminal),
-            _ => self.claude.adding = None,
+            (Some((terminal, config)), Some(adding)) => {
+                adding.terminal = Some(terminal);
+                adding._watch = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(claude_sign_in::POLL).await;
+                        let file = config.clone();
+                        let named = cx
+                            .background_spawn(async move { profiles::identity_in(&file) })
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|identity| identity.id);
+                        let done = this
+                            .update(cx, |this, cx| this.claude_add_signed_in(named, cx))
+                            .unwrap_or(true);
+                        if done {
+                            break;
+                        }
+                    }
+                }));
+            }
+            _ => {
+                if let Some(adding) = self.claude.adding.take()
+                    && let Some(folder) = adding.flow.folder().map(str::to_owned)
+                {
+                    cx.background_spawn(async move {
+                        let _ = profiles::remove_folder(&folder);
+                    })
+                    .detach();
+                }
+            }
         }
         self.show_accounts(cx);
     }
@@ -665,57 +927,58 @@ impl Workspace {
         }
     }
 
-    /// Takes in the account the sign-in watch sees, for the adding: once
-    /// the CLI is on another account, the terminal goes and tern keeps
-    /// the account, after the CLI has written it whole.
-    fn claude_add_signed_in(&mut self, cx: &mut Context<Self>) {
-        let now = self.claude.signed_in.clone();
+    /// Takes in the account the new folder names, `named`: once it names
+    /// one, the terminal goes and tern keeps the account, after Claude Code
+    /// has written its sign-in whole. Returns whether the look is over.
+    fn claude_add_signed_in(&mut self, named: Option<String>, cx: &mut Context<Self>) -> bool {
         let Some(adding) = self.claude.adding.as_mut() else {
-            return;
+            return true;
         };
-        let Some(added) = adding.flow.signed_in(now.as_deref()) else {
-            return;
+        if adding.flow.signed_in(named.as_deref()).is_none() {
+            return *adding.flow.phase() != Phase::SigningIn;
+        }
+        let Some(folder) = adding.flow.folder().map(str::to_owned) else {
+            return true;
         };
         let terminal = adding.terminal.take();
         self.close_add_terminal(terminal);
-        self.claude._keep_added = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(KEEP_ADDED_AFTER).await;
-            loop {
-                let started = this
-                    .update(cx, |this, cx| this.keep_added(added.clone(), cx))
-                    .unwrap_or(true);
-                if started {
-                    break;
-                }
-                // Another step is on its way; try again after it.
-                cx.background_executor().timer(SETTLE_AFTER_CANCEL).await;
-            }
-        }));
         self.show_accounts(cx);
-    }
-
-    /// Keeps the account the sign-in added, even one the user removed
-    /// before, since adding it again asks for it. Returns false when
-    /// another step is on its way.
-    fn keep_added(&mut self, added: String, cx: &mut Context<Self>) -> bool {
-        if self.claude.busy {
-            return false;
-        }
-        self.account_step(
-            move |cli, list| {
-                if list.declined.as_deref() == Some(added.as_str()) {
-                    list.declined = None;
-                }
-                store::add_current(cli, list)
-            },
-            |this, _, cx| this.record_shown_limits(cx),
-            cx,
-        );
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(KEEP_ADDED_AFTER).await;
+            let _ = this.update(cx, |this, cx| this.keep_added(folder, cx));
+        })
+        .detach();
         true
     }
 
-    /// Stops adding: the sign-in's shell ends, and the CLI goes back to the
-    /// account it had when it left it.
+    /// Keeps the account folder `folder` is signed in to. An account kept
+    /// already keeps its own folder, and this one is signed out and goes.
+    fn keep_added(&mut self, folder: String, cx: &mut Context<Self>) {
+        let binary = self.claude_binary();
+        self.account_step_when_free(
+            move |list| Ok(store::keep_added(list, &folder, &binary)),
+            |this, kept, cx| {
+                match kept {
+                    Ok(identity) => {
+                        switch_log::write(&format!("added {}", this.claude_name(&identity.id)));
+                        if let Some(adding) = this.claude.adding.as_mut() {
+                            adding.flow.kept();
+                        }
+                    }
+                    Err(error) => {
+                        switch_log::write(&format!("keeping an added account failed: {error:?}"));
+                        this.claude.adding = None;
+                        this.claude.error = Some(error);
+                    }
+                }
+                this.record_shown_limits(cx);
+            },
+            cx,
+        );
+    }
+
+    /// Stops adding: the sign-in's shell ends. A folder that has named an
+    /// account by then is kept as added; else it goes.
     fn cancel_adding_claude(&mut self, cx: &mut Context<Self>) {
         let Some(mut adding) = self.claude.adding.take() else {
             return;
@@ -723,25 +986,33 @@ impl Workspace {
         let terminal = adding.terminal.take();
         self.close_add_terminal(terminal);
         self.show_accounts(cx);
-        let flow = adding.flow;
-        if flow.previous().is_none() {
+        // Still making it, the folder goes once made; named already, the
+        // account is being kept.
+        if *adding.flow.phase() != Phase::SigningIn {
             return;
         }
-        // Read the CLI's account itself: the watch looks only every few
-        // seconds, and the sign-in may have finished just now.
+        let Some(folder) = adding.flow.folder().map(str::to_owned) else {
+            return;
+        };
+        let binary = self.claude_binary();
         cx.spawn(async move |this, cx| {
+            // A sign-in that was finishing has finished.
             cx.background_executor().timer(SETTLE_AFTER_CANCEL).await;
-            let now = cx
-                .background_spawn(async move {
-                    Cli::here()
-                        .and_then(|cli| cli.identity().ok().flatten())
-                        .map(|identity| identity.id)
-                })
-                .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(previous) = flow.cancel(now.as_deref()) {
-                    this.switch_claude_account(previous, Vec::new(), Why::AfterAdding, cx);
-                }
+                this.account_step_when_free(
+                    move |list| {
+                        let config = profiles::profile_path(&folder)?.join(".claude.json");
+                        Ok(match profiles::identity_in(&config) {
+                            Ok(Some(_)) => store::keep_added(list, &folder, &binary).map(Some),
+                            _ => profiles::discard_folder(&folder, &binary).map(|()| None),
+                        })
+                    },
+                    |this, kept, cx| match kept {
+                        Ok(_) => this.record_shown_limits(cx),
+                        Err(error) => this.claude.error = Some(error),
+                    },
+                    cx,
+                );
             });
         })
         .detach();
@@ -760,9 +1031,58 @@ impl Workspace {
         self.show_accounts(cx);
     }
 
-    /// Signs the CLI in to account `id`, and resumes `resume` once the
-    /// sessions use it. The servers on this Mac check Claude again when the
-    /// sign-in watch sees the change.
+    /// Writes `home` as the home of every Claude instance on the servers on
+    /// this Mac that runs in the accounts' homes, so each session's next
+    /// turn runs there, and notes it as the home in use until their
+    /// settings show it.
+    fn write_claude_home(&mut self, home: &Home) -> Result<(), AccountError> {
+        let homes = Homes::here(self.claude.list.as_ref());
+        let path = homes.home_path(home)?;
+        let mut wrote = false;
+        for (key, server) in self.servers.iter() {
+            if !local_server::is_loopback(key.origin())
+                || server.status != ConnectionStatus::Connected
+            {
+                continue;
+            }
+            let Some(config) = server.config.as_ref() else {
+                continue;
+            };
+            for provider in config
+                .providers
+                .iter()
+                .filter(|provider| provider.driver.as_deref() == Some(CLAUDE))
+            {
+                if !uses_shared_claude_sign_in(provider, config, &homes) {
+                    continue;
+                }
+                let saved = config
+                    .settings
+                    .provider_instances
+                    .get(&provider.instance_id);
+                server.backend.save_provider_instance(
+                    &provider.instance_id,
+                    provider_settings::with_home_path(saved, CLAUDE, path.as_deref()),
+                );
+                wrote = true;
+            }
+        }
+        if !wrote {
+            return Err(AccountError::NoServer);
+        }
+        // Kept, so the folder in use is known at the next launch before a
+        // server sends its settings.
+        if let Some(list) = self.claude.list.as_mut() {
+            list.home_in_use.clone_from(&path);
+        }
+        self.claude.home_written = Some((path.unwrap_or_default(), Timestamp::now()));
+        Ok(())
+    }
+
+    /// Switches Claude to account `id`, and resumes `resume` once the
+    /// servers run it there. Claude moves to the account's folder through
+    /// the instances' home; each turn running finishes where it started, and
+    /// the next one runs in the new folder.
     fn switch_claude_account(
         &mut self,
         id: String,
@@ -771,11 +1091,50 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let target = id.clone();
+        let active = self.claude.signed_in.clone();
+        let default_dir = Homes::here(self.claude.list.as_ref()).default_dir();
         self.account_step(
-            move |cli, list| store::switch(cli, list, &target),
-            move |this, (), cx| {
+            move |list| {
+                let home = logic::switch_home(list, active.as_deref(), &target)?;
+                if let Home::Profile { folder } = &home {
+                    let path = profiles::profile_path(folder)?;
+                    // A folder signed out outside tern needs a sign-in again.
+                    let named = profiles::identity_in(&path.join(".claude.json"))?;
+                    if named.is_none_or(|named| named.id != target) {
+                        list.signed_out(&target);
+                        store::save(list)?;
+                        return Err(AccountError::NeedsSignIn);
+                    }
+                    profiles::share(&path, &default_dir)?;
+                }
+                Ok(home)
+            },
+            move |this, home, cx| {
+                if let Err(error) = this.write_claude_home(&home) {
+                    switch_log::write(&format!("switching failed: {error:?}"));
+                    this.claude.error = Some(error);
+                    return;
+                }
+                if let Some(list) = this.claude.list.clone() {
+                    cx.background_spawn(async move {
+                        if let Err(error) = store::save(&list) {
+                            switch_log::write(&format!("saving the accounts failed: {error:?}"));
+                        }
+                    })
+                    .detach();
+                }
                 let now = Timestamp::now();
                 this.claude.auto.switched(now);
+                if let Some(left) = this.claude.signed_in.clone() {
+                    let running = this.manual_switch_runs(&mut Vec::new());
+                    for run in running {
+                        // One running since an earlier switch is still there.
+                        this.claude
+                            .left_running
+                            .entry(run)
+                            .or_insert_with(|| left.clone());
+                    }
+                }
                 let manual = why == Why::Hand;
                 let manual_running = manual.then(|| this.manual_switch_runs(&mut resume));
                 this.claude.left_limit = (manual || why == Why::Limit).then_some(LimitSwitch {
@@ -808,8 +1167,8 @@ impl Workspace {
                         Why::Limit => Some((at.switched)(&name.text)),
                         Why::Back => Some((at.went_back)(&name.text)),
                         Why::Ahead => Some((at.switched_ahead)(&name.text)),
-                        // A turn under way keeps the credential it read
-                        // for up to 30 seconds.
+                        // A turn under way finishes on the account it
+                        // started with.
                         Why::Hand | Why::AfterAdding if this.claude_turn_running() => {
                             this.claude.running_notice = Some(name.clone());
                             Some((at.switched_while_running)(&name.text))
@@ -822,6 +1181,7 @@ impl Workspace {
                     // Masked in the notice until the cursor is over it.
                     this.notice_email = name.email().map(|email| email.to_owned().into());
                 }
+                this.claude_sign_in_changed(cx);
                 this.resume_after_switch(resume, manual, cx);
             },
             cx,
@@ -831,6 +1191,7 @@ impl Workspace {
     /// Collects held runs also when auto-switch is off or the shell arrived
     /// before the provider config. Records live run IDs for the late-stop window.
     fn manual_switch_runs(&self, stopped: &mut Vec<ClaudeRun>) -> HashSet<ClaudeRun> {
+        let homes = Homes::here(self.claude.list.as_ref());
         let mut running = HashSet::new();
         for (key, server) in self.servers.iter() {
             if !local_server::is_loopback(key.origin())
@@ -839,7 +1200,7 @@ impl Workspace {
                 continue;
             }
             for thread in &server.shell.threads {
-                if !shares_claude_sign_in(thread, server.config.as_ref()) {
+                if !shares_claude_sign_in(thread, server.config.as_ref(), &homes) {
                     continue;
                 }
                 if let Some(run) = LimitedRuns::stopped_run(thread) {
@@ -896,6 +1257,7 @@ impl Workspace {
 
     /// Resumes each run of `resume` still stopped by its limit.
     fn resume_claude_runs(&self, resume: Vec<ClaudeRun>, manual: bool) {
+        let homes = Homes::here(self.claude.list.as_ref());
         for (key, thread, run) in resume {
             let Some(server) = self.servers.get(&key) else {
                 continue;
@@ -907,7 +1269,7 @@ impl Workspace {
                 server.shell.threads.iter().any(|row| {
                     row.id == thread
                         && LimitedRuns::stopped_run(row) == Some(&run)
-                        && shares_claude_sign_in(row, server.config.as_ref())
+                        && shares_claude_sign_in(row, server.config.as_ref(), &homes)
                 })
             } else {
                 server.limited_runs.still_limited(&thread, &run)
@@ -947,109 +1309,56 @@ impl Workspace {
 
     fn rename_claude_account(&mut self, id: String, label: String, cx: &mut Context<Self>) {
         self.account_step(
-            move |_, list| store::rename(list, &id, &label),
+            move |list| store::rename(list, &id, &label),
             |_, (), _| {},
             cx,
         );
     }
 
+    /// Whether a turn that was under way when Claude left account `id` still
+    /// runs in its folder.
+    fn claude_run_left_on(&self, id: &str) -> bool {
+        self.claude
+            .left_running
+            .iter()
+            .filter(|(_, account)| *account == id)
+            .any(|((key, thread, run), _)| {
+                self.servers.get(key).is_some_and(|server| {
+                    server.shell.threads.iter().any(|row| {
+                        row.id == *thread
+                            && row.latest_run_id.as_ref() == Some(run)
+                            && switching::turn_running([row], |_| true)
+                    })
+                })
+            })
+    }
+
+    /// Forgets account `id`: signs its folder out with Claude Code, then
+    /// removes the folder. Neither the account in use nor the default one
+    /// can be removed.
     fn remove_claude_account(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.claude_run_left_on(&id) {
+            self.claude.error = Some(AccountError::StillRunning);
+            self.show_accounts(cx);
+            return;
+        }
+        let active = self.claude.signed_in.clone();
+        let binary = self.claude_binary();
         self.account_step(
-            move |cli, list| store::remove(cli, list, &id).map(|()| id),
-            |this, id, _| this.claude.checks.forget(&id),
+            move |list| store::remove(list, active.as_deref(), &id, &binary).map(|()| id),
+            |this, id, _| {
+                switch_log::write(&format!("removed {id}"));
+                this.claude.checks.forget(&id);
+            },
             cx,
         );
-    }
-
-    /// Checks the limits of every account the CLI is not signed in to, once
-    /// each, as the refresh on Claude Code's card asks. The account in use
-    /// comes from the server's probe. A press while a check runs does
-    /// nothing, and nothing checks these accounts on its own.
-    pub(super) fn check_claude_accounts(&mut self, cx: &mut Context<Self>) {
-        let claude = &mut self.claude;
-        // Until the sign-in watch looks, the account in use is not known,
-        // and it must not be checked with tern's copy of its token.
-        if !claude.watched {
-            return;
-        }
-        let Some(list) = claude.list.as_ref() else {
-            return;
-        };
-        let Some(targets) = claude.checks.start(list, claude.signed_in.as_deref()) else {
-            return;
-        };
-        if targets.is_empty() {
-            return;
-        }
-        self.show_accounts(cx);
-        for id in targets {
-            cx.spawn(async move |this, cx| {
-                let checked = id.clone();
-                let result = cx
-                    .background_spawn(async move { store::check_usage(&checked) })
-                    .await;
-                let _ = this.update(cx, |this, cx| this.claude_account_checked(&id, result, cx));
-            })
-            .detach();
-        }
-    }
-
-    /// Takes in one account's check: records its limits, or notes why it
-    /// failed, which leaves its last reading showing as old.
-    fn claude_account_checked(
-        &mut self,
-        id: &str,
-        result: Result<store::Checked, CheckFailure>,
-        cx: &mut Context<Self>,
-    ) {
-        let claude = &mut self.claude;
-        let Some(list) = claude.list.as_mut() else {
-            claude.checks.finished(id, None, result.err());
-            return;
-        };
-        let read = result.is_ok();
-        match result {
-            Ok(checked) => {
-                // `record` leaves out a reading older than the one kept.
-                let mut changed = list.record(id, &checked.limits);
-                changed |= list.record_comparison(id, &checked.limits);
-                let unsaved = checked.unsaved.then_some(CheckFailure::NotSaved);
-                if unsaved.is_some() {
-                    let name = list.get(id).map_or(id, Account::name);
-                    switch_log::write(&format!(
-                        "refreshed the sign-in of {name} but could not save it"
-                    ));
-                }
-                claude.checks.finished(id, list.get(id), unsaved);
-                if changed && let Some(reading) = list.get(id).cloned() {
-                    cx.background_spawn(async move {
-                        let _ = store::save_usage(&reading);
-                    })
-                    .detach();
-                }
-            }
-            // It became the one in use, which the server reads.
-            Err(CheckFailure::InUse) => claude.checks.finished(id, list.get(id), None),
-            Err(failure) => {
-                let name = list.get(id).map_or(id, Account::name).to_owned();
-                claude.checks.finished(id, list.get(id), Some(failure));
-                switch_log::write(&format!(
-                    "checking the limits of {name} failed: {failure:?}"
-                ));
-            }
-        }
-        self.show_accounts(cx);
-        // Another account's room may settle a switch owed.
-        if read {
-            self.run_auto_switch(cx);
-        }
     }
 
     /// Moves account `id` to `slot` in the user's order. The order applies
     /// from the next switch; moving never switches.
     fn move_claude_account(&mut self, id: String, slot: usize, cx: &mut Context<Self>) {
         self.account_step(
-            move |_, list| {
+            move |list| {
                 if switching::move_account(&mut list.accounts, &id, slot) {
                     store::save(list)
                 } else {
@@ -1058,7 +1367,9 @@ impl Workspace {
             },
             |this, (), _| {
                 if let Some(list) = &this.claude.list {
-                    this.claude.back.reordered(&list.accounts, Timestamp::now());
+                    this.claude
+                        .back
+                        .reordered(&list.switchable(), Timestamp::now());
                 }
             },
             cx,
@@ -1177,6 +1488,25 @@ impl Workspace {
             .filter_map(|provider| provider.usage_limits.clone())
             .filter(|limits| self.claude.auto.fresh(&limits.checked_at))
             .collect();
+        // The plan the server reads for the account in use, which tern can
+        // no longer read from a sign-in.
+        let homes = Homes::here(self.claude.list.as_ref());
+        let plan =
+            provider_settings::provider(&config.providers, Service::Claude.default_instance())
+                .filter(|provider| uses_shared_claude_sign_in(provider, config, &homes))
+                .and_then(|provider| provider.auth.as_ref())
+                .filter(|auth| auth.status == AuthStatus::Authenticated)
+                .and_then(|auth| auth.kind.clone());
+        if !self.claude.busy
+            && let (Some(id), Some(list)) = (&self.claude.signed_in, self.claude.list.as_mut())
+            && list.note_plan(id, plan.as_deref())
+        {
+            let list = list.clone();
+            cx.background_spawn(async move {
+                let _ = store::save(&list);
+            })
+            .detach();
+        }
         if fresh.is_empty() {
             return;
         }
@@ -1245,6 +1575,24 @@ impl Workspace {
                 }
                 Some((switch.at, at))
             });
+            // A run that outlived a switch by more than the minute above
+            // stopped on the account it started on: it carries on with the
+            // one in use, and owes no switch.
+            let (left, mut resume): (Vec<_>, Vec<_>) = resume
+                .into_iter()
+                .partition(|run| self.claude.left_running.contains_key(run));
+            for run in &left {
+                self.claude.left_running.remove(run);
+            }
+            if late.is_some() {
+                resume.extend(left);
+            } else if !left.is_empty() {
+                switch_log::write(&format!(
+                    "{} Claude runs stopped on the limit of the account left; resuming them",
+                    left.len()
+                ));
+                self.resume_claude_runs(left, true);
+            }
             if !resume.is_empty() {
                 match (self.not_alone(from, cx), late) {
                     (None, _) => self.claude.pending.limit_hit(resume),
@@ -1306,8 +1654,10 @@ impl Workspace {
         let mut ahead_state = None;
         let mut past = None;
         let mut window = None;
-        let decided = match claude.list.as_ref() {
-            Some(list) => {
+        // Only an account signed in to a folder can be switched to.
+        let switchable = claude.list.as_ref().map(Accounts::switchable);
+        let decided = match switchable.as_deref() {
+            Some(accounts) => {
                 let active = claude.signed_in.as_deref();
                 // Before the warning, going back to an account past its
                 // threshold would only move on from it again.
@@ -1315,7 +1665,7 @@ impl Workspace {
                     |account: &Account| !before_warning || warning::past(account, now).is_none();
                 // Followed whether or not the setting is on, so turning it
                 // on knows which account to go back to.
-                let higher = claude.back.observe(&list.accounts, active, now, eligible);
+                let higher = claude.back.observe(accounts, active, now, eligible);
                 let due = claude.auto.due(now);
                 let back_to = higher.filter(|_| return_to_higher && due);
                 passed = match higher {
@@ -1331,7 +1681,7 @@ impl Workspace {
                     Some(_) => None,
                     None if return_to_higher => claude
                         .back
-                        .held_back(&list.accounts, active, now, eligible)
+                        .held_back(accounts, active, now, eligible)
                         .map(|above| {
                             format!(
                                 "not going back to {}: it is past its threshold before the warning",
@@ -1339,21 +1689,23 @@ impl Workspace {
                             )
                         })
                         .or_else(|| {
-                            claude
-                                .back
-                                .passed_over(&list.accounts, active, now)
-                                .map(|above| {
-                                    format!(
-                                        "not going back to {}: tern did not see it at its limit",
-                                        above.name()
-                                    )
-                                })
+                            claude.back.passed_over(accounts, active, now).map(|above| {
+                                format!(
+                                    "not going back to {}: tern did not see it at its limit",
+                                    above.name()
+                                )
+                            })
                         }),
                     None => None,
                 };
-                let from = active.map_or("no account", |id| list.get(id).map_or(id, Account::name));
+                let from = active.map_or("no account", |id| {
+                    accounts
+                        .iter()
+                        .find(|account| account.id == id)
+                        .map_or(id, Account::name)
+                });
                 let moving_on = if before_warning {
-                    switching::ahead(&list.accounts, active, now)
+                    switching::ahead(accounts, active, now)
                 } else {
                     Ahead::Below
                 };
@@ -1391,7 +1743,7 @@ impl Workspace {
                     None
                 } else {
                     let next = claude.pending.next(Situation {
-                        accounts: &list.accounts,
+                        accounts,
                         active,
                         now,
                         mode,
@@ -1612,7 +1964,7 @@ fn workspace(cx: &App) -> Option<Entity<Workspace>> {
         .and_then(|Links(workspace)| workspace.upgrade())
 }
 
-/// Signs the Claude Code CLI in to account `id`.
+/// Switches Claude to account `id`.
 pub fn switch_claude_account(id: String, cx: &mut App) {
     if let Some(workspace) = workspace(cx) {
         workspace.update(cx, |this, cx| {
@@ -1624,7 +1976,14 @@ pub fn switch_claude_account(id: String, cx: &mut App) {
 /// Adds a Claude account from the app.
 pub fn add_claude_account(cx: &mut App) {
     if let Some(workspace) = workspace(cx) {
-        workspace.update(cx, |this, cx| this.add_claude_in_app(cx));
+        workspace.update(cx, |this, cx| this.add_claude_in_app(None, cx));
+    }
+}
+
+/// Signs in again to account `id`, kept as signed out, in a new folder.
+pub fn sign_in_claude_again(id: String, cx: &mut App) {
+    if let Some(workspace) = workspace(cx) {
+        workspace.update(cx, |this, cx| this.add_claude_in_app(Some(id), cx));
     }
 }
 
@@ -1660,13 +2019,6 @@ pub fn rename_claude_account(id: String, label: String, cx: &mut App) {
 pub fn remove_claude_account(id: String, cx: &mut App) {
     if let Some(workspace) = workspace(cx) {
         workspace.update(cx, |this, cx| this.remove_claude_account(id, cx));
-    }
-}
-
-/// Checks the limits of the Claude accounts not in use.
-pub fn check_claude_accounts(cx: &mut App) {
-    if let Some(workspace) = workspace(cx) {
-        workspace.update(cx, |this, cx| this.check_claude_accounts(cx));
     }
 }
 

@@ -1,11 +1,12 @@
-//! Adding a Claude account from the app: what tern keeps first, when the
-//! sign-in counts as done, and which account the CLI ends on.
+//! Adding a Claude account from the app: when the sign-in counts as done,
+//! and what tern asks then.
 //!
-//! tern keeps the account the CLI is signed in to, signs the CLI in to
-//! another with `claude auth login` in a terminal on the server, as
-//! upstream's onboarding runs it, and keeps that one too. The user then
-//! keeps using it or goes back. Cancelling leaves the CLI on the account it
-//! had, switching back when the CLI has already left it. The design is in
+//! tern makes a new Claude Code config folder for the account
+//! ([`crate::claude_folders`]) and runs Claude Code's own `claude auth login`
+//! with it, in a terminal on the server, as upstream's onboarding runs it.
+//! The sign-in is done when the folder's `.claude.json` names an account.
+//! Claude keeps running in the folder it had meanwhile, so tern then asks
+//! whether to switch to the new account. The design is in
 //! `docs/accounts.md`.
 
 /// The thread the sign-in terminal belongs to on the server, the one
@@ -15,53 +16,42 @@ pub const TERMINAL_THREAD: &str = "onboarding-agent-setup";
 /// Where adding an account is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
-    /// Keeping the account the CLI is signed in to now.
-    Keeping,
+    /// Making the account's folder.
+    Preparing,
     /// `claude auth login` runs in the terminal, waiting for the browser.
     SigningIn,
-    /// The CLI signed in to `added`; tern asks whether to keep using it.
+    /// The folder names `added`, which tern is keeping.
+    Keeping { added: String },
+    /// tern keeps `added`; it asks whether to switch to it.
     Finished { added: String },
-}
-
-/// What came of keeping the account signed in now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Kept {
-    /// It is kept, with this id.
-    Kept(String),
-    /// Nobody was signed in, so there is nothing to keep.
-    SignedOut,
-    /// It could not be kept. Signing in to another would lose it.
-    Failed,
 }
 
 /// What the user answers when the sign-in is done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
-    /// Keep using the account just added.
-    KeepNew,
-    /// Switch back to the account signed in before.
-    GoBack,
+    /// Switch Claude to the account just added.
+    Switch,
+    /// Keep Claude on the account it runs with.
+    Stay,
 }
 
 /// Adding a Claude account, from the click to the user's answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddClaude {
-    /// The account the CLI was signed in to when the user asked.
-    previous: Option<String>,
+    /// The account the user asked to sign in to again, when they did.
+    again: Option<String>,
+    /// The folder the sign-in runs in, once made.
+    folder: Option<String>,
     phase: Phase,
 }
 
 impl AddClaude {
-    /// Starts with the CLI signed in to `signed_in`, as the sign-in watch
-    /// last saw. Nothing to keep when nobody is signed in.
-    pub fn start(signed_in: Option<&str>) -> Self {
+    /// Starts adding, or signing in again to account `again`.
+    pub fn start(again: Option<&str>) -> Self {
         Self {
-            previous: signed_in.map(str::to_owned),
-            phase: if signed_in.is_some() {
-                Phase::Keeping
-            } else {
-                Phase::SigningIn
-            },
+            again: again.map(str::to_owned),
+            folder: None,
+            phase: Phase::Preparing,
         }
     }
 
@@ -69,72 +59,64 @@ impl AddClaude {
         &self.phase
     }
 
-    /// The account signed in before, which cancelling goes back to.
-    pub fn previous(&self) -> Option<&str> {
-        self.previous.as_deref()
+    /// The account the user asked to sign in to again.
+    pub fn again(&self) -> Option<&str> {
+        self.again.as_deref()
     }
 
-    /// Takes in what keeping the account signed in now came to, and says
-    /// whether the sign-in may start. It may not when the account could not
-    /// be kept, since the sign-in would replace it.
-    pub fn kept(&mut self, kept: Kept) -> bool {
-        if self.phase != Phase::Keeping {
-            return false;
-        }
-        match kept {
-            Kept::Kept(id) => {
-                self.previous = Some(id);
-                self.phase = Phase::SigningIn;
-                true
-            }
-            Kept::SignedOut => {
-                self.previous = None;
-                self.phase = Phase::SigningIn;
-                true
-            }
-            Kept::Failed => false,
+    /// The folder the sign-in runs in.
+    pub fn folder(&self) -> Option<&str> {
+        self.folder.as_deref()
+    }
+
+    /// The folder is made: the sign-in starts in it.
+    pub fn prepared(&mut self, folder: String) {
+        if self.phase == Phase::Preparing {
+            self.folder = Some(folder);
+            self.phase = Phase::SigningIn;
         }
     }
 
-    /// Takes in the account the sign-in watch sees now, and returns the
-    /// account the sign-in added, once the CLI is on one other than before.
-    /// Signing out on the way, as the CLI may, is not an end.
+    /// Takes in the account the folder's `.claude.json` names now, and
+    /// returns it once it names one, which tern then keeps.
     pub fn signed_in(&mut self, now: Option<&str>) -> Option<String> {
         if self.phase != Phase::SigningIn {
             return None;
         }
-        let added = now.filter(|now| Some(*now) != self.previous.as_deref())?;
-        self.phase = Phase::Finished {
-            added: added.to_owned(),
+        let added = now?.to_owned();
+        self.phase = Phase::Keeping {
+            added: added.clone(),
         };
-        Some(added.to_owned())
+        Some(added)
     }
 
-    /// Stops adding, with the CLI on `now`. Returns the account to switch
-    /// back to: the one before, when the CLI has left it.
-    pub fn cancel(self, now: Option<&str>) -> Option<String> {
-        let previous = self.previous?;
-        (now != Some(previous.as_str())).then_some(previous)
-    }
-
-    /// Ends with the user's answer, with the CLI on `now`. Returns the
-    /// account to switch to, if the CLI is not on it already.
-    pub fn choose(self, choice: Choice, now: Option<&str>) -> Option<String> {
-        match choice {
-            Choice::KeepNew => None,
-            Choice::GoBack => self.cancel(now),
+    /// tern kept the account the sign-in added.
+    pub fn kept(&mut self) {
+        if let Phase::Keeping { added } = &self.phase {
+            self.phase = Phase::Finished {
+                added: added.clone(),
+            };
         }
     }
 
-    /// Whether the finish prompt offers to go back: there was an account
-    /// before, other than the one added.
-    pub fn can_go_back(&self) -> bool {
+    /// Whether the finish asks to switch: Claude runs with another account
+    /// than the one added, `active`.
+    pub fn can_switch(&self, active: Option<&str>) -> bool {
         match &self.phase {
-            Phase::Finished { added } => self
-                .previous
-                .as_deref()
-                .is_some_and(|previous| previous != added),
+            Phase::Finished { added } => active != Some(added.as_str()),
             _ => false,
+        }
+    }
+
+    /// Ends with the user's answer, with `active` in use. Returns the
+    /// account to switch to, if Claude is not on it already.
+    pub fn choose(self, choice: Choice, active: Option<&str>) -> Option<String> {
+        if choice == Choice::Stay || !self.can_switch(active) {
+            return None;
+        }
+        match self.phase {
+            Phase::Finished { added } => Some(added),
+            _ => None,
         }
     }
 }
@@ -144,84 +126,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keeps_the_account_signed_in_before_signing_in() {
-        let mut add = AddClaude::start(Some("a"));
-        assert_eq!(add.phase(), &Phase::Keeping);
-        // The watch saw nothing new while keeping.
-        assert_eq!(add.signed_in(Some("b")), None);
-        assert!(add.kept(Kept::Kept("a".into())));
-        assert_eq!(add.phase(), &Phase::SigningIn);
-        assert_eq!(add.previous(), Some("a"));
-    }
-
-    #[test]
-    fn does_not_sign_in_when_the_account_could_not_be_kept() {
-        let mut add = AddClaude::start(Some("a"));
-        assert!(!add.kept(Kept::Failed));
-        assert_eq!(add.phase(), &Phase::Keeping);
-    }
-
-    #[test]
-    fn signs_in_at_once_when_nobody_is_signed_in() {
+    fn signs_in_once_the_folder_is_made_and_ends_when_it_names_an_account() {
         let mut add = AddClaude::start(None);
+        assert_eq!(add.phase(), &Phase::Preparing);
+        // Nothing to watch before the folder.
+        assert_eq!(add.signed_in(Some("b")), None);
+        add.prepared("account-1".into());
+        assert_eq!(add.folder(), Some("account-1"));
         assert_eq!(add.phase(), &Phase::SigningIn);
-        assert_eq!(add.signed_in(Some("b")), Some("b".into()));
-        assert!(!add.can_go_back());
-    }
-
-    #[test]
-    fn the_keep_names_the_account_kept() {
-        // The CLI moved on between the watch's look and the keep.
-        let mut add = AddClaude::start(Some("a"));
-        add.kept(Kept::Kept("c".into()));
-        assert_eq!(add.previous(), Some("c"));
-        let mut add = AddClaude::start(Some("a"));
-        add.kept(Kept::SignedOut);
-        assert_eq!(add.previous(), None);
-    }
-
-    #[test]
-    fn finishes_on_another_account_only() {
-        let mut add = AddClaude::start(Some("a"));
-        add.kept(Kept::Kept("a".into()));
-        assert_eq!(add.signed_in(Some("a")), None);
         assert_eq!(add.signed_in(None), None);
-        assert_eq!(add.phase(), &Phase::SigningIn);
         assert_eq!(add.signed_in(Some("b")), Some("b".into()));
-        assert_eq!(add.phase(), &Phase::Finished { added: "b".into() });
-        assert!(add.can_go_back());
-        // Once finished, later changes are the user's own.
+        assert_eq!(add.phase(), &Phase::Keeping { added: "b".into() });
+        // Once named, later changes are not the sign-in's.
         assert_eq!(add.signed_in(Some("c")), None);
+        assert!(!add.can_switch(Some("a")), "not kept yet");
+        add.kept();
+        assert_eq!(add.phase(), &Phase::Finished { added: "b".into() });
     }
 
     #[test]
-    fn cancelling_goes_back_only_when_the_cli_left() {
-        let start = || {
-            let mut add = AddClaude::start(Some("a"));
-            add.kept(Kept::Kept("a".into()));
-            add
-        };
-        assert_eq!(start().cancel(Some("a")), None);
-        assert_eq!(start().cancel(Some("b")), Some("a".into()));
-        // The CLI signed out on the way.
-        assert_eq!(start().cancel(None), Some("a".into()));
-        assert_eq!(AddClaude::start(None).cancel(Some("b")), None);
-    }
-
-    #[test]
-    fn the_answer_says_where_the_cli_ends() {
+    fn the_answer_says_whether_claude_switches() {
         let finished = || {
-            let mut add = AddClaude::start(Some("a"));
-            add.kept(Kept::Kept("a".into()));
+            let mut add = AddClaude::start(Some("b"));
+            add.prepared("account-1".into());
             add.signed_in(Some("b"));
+            add.kept();
             add
         };
-        assert_eq!(finished().choose(Choice::KeepNew, Some("b")), None);
+        assert_eq!(finished().again(), Some("b"));
+        assert!(finished().can_switch(Some("a")));
         assert_eq!(
-            finished().choose(Choice::GoBack, Some("b")),
-            Some("a".into())
+            finished().choose(Choice::Switch, Some("a")),
+            Some("b".into())
         );
-        // Already back, by the CLI or a switch.
-        assert_eq!(finished().choose(Choice::GoBack, Some("a")), None);
+        assert_eq!(finished().choose(Choice::Stay, Some("a")), None);
+        // Already on it, as with no other account in use.
+        assert!(!finished().can_switch(Some("b")));
+        assert_eq!(finished().choose(Choice::Switch, Some("b")), None);
+        assert_eq!(finished().choose(Choice::Switch, None), Some("b".into()));
     }
 }

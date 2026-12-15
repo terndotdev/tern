@@ -239,6 +239,15 @@ pub enum Event {
     ScheduledTasksUnavailable,
 }
 
+/// What a backend made with [`Backend::record_requests`] was asked.
+#[cfg(feature = "testing")]
+#[derive(Debug)]
+pub enum Recorded {
+    Dispatch(Command),
+    Settings(UpdateSettingsInput),
+    RecheckSignIn(String),
+}
+
 enum Request {
     /// Follow this thread instead of the one followed so far, if any.
     Open(Option<ThreadId>),
@@ -460,6 +469,28 @@ impl Backend {
             requests,
             sessions: watch::channel(None).1,
         }
+    }
+
+    /// A backend that records dispatched commands, settings it is asked to
+    /// save and sign-ins it is asked to check again, without opening a
+    /// connection.
+    #[cfg(feature = "testing")]
+    pub fn record_requests() -> (Self, impl FnMut() -> Vec<Recorded>) {
+        let (requests, mut received) = mpsc::unbounded_channel();
+        let backend = Self {
+            requests,
+            sessions: watch::channel(None).1,
+        };
+        (backend, move || {
+            std::iter::from_fn(|| received.try_recv().ok())
+                .filter_map(|request| match request {
+                    Request::Dispatch(command, _, _) => Some(Recorded::Dispatch(command)),
+                    Request::UpdateSettings(input) => Some(Recorded::Settings(input)),
+                    Request::RecheckSignIn(instance) => Some(Recorded::RecheckSignIn(instance)),
+                    _ => None,
+                })
+                .collect()
+        })
     }
 
     /// A backend that records dispatched commands without opening a connection.

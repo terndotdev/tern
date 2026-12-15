@@ -700,19 +700,10 @@ impl ProvidersView {
         let switch_saved = saved.cloned();
         let switch_id = id.clone();
         let switch_driver = driver.clone();
-        // The accounts' limits are read on this Mac, so only for a server
-        // here.
-        let shown_accounts = (service == Service::Claude).then(|| host::accounts_shown(cx));
-        let checks_accounts = shown_accounts
-            .as_ref()
-            .is_some_and(|shown| shown.local && !shown.accounts.is_empty());
-        let accounts_checking = shown_accounts
-            .as_ref()
-            .is_some_and(|shown| shown.checks.running());
-        // One check at a time: the server's answer and, on Claude Code's
-        // card, the other accounts' checks, so every row turns fresh
-        // together.
-        let refreshing = state.refreshing.contains(&id) || (checks_accounts && accounts_checking);
+        // One check at a time, until the server answers. On Claude Code's
+        // card it reads the account in use; the others wait for Claude Code
+        // to read them itself (#765).
+        let refreshing = state.refreshing.contains(&id);
         let header = h_flex()
             .w_full()
             .gap_3()
@@ -789,8 +780,6 @@ impl ProvidersView {
                             Lucide::RefreshCw,
                             pt.refresh,
                         )
-                        // On Claude Code's card it checks the accounts not
-                        // in use too, and turns while they are checked.
                         .loading(refreshing)
                         .disabled(!state.connected || refreshing)
                         .on_click({
@@ -798,9 +787,6 @@ impl ProvidersView {
                             move |_, _, cx| {
                                 let input = settings::card_refresh(service, id.clone());
                                 host::refresh_provider(id.clone(), input, cx);
-                                if checks_accounts {
-                                    host::check_claude_accounts(cx);
-                                }
                             }
                         }),
                     )

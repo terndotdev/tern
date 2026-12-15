@@ -267,8 +267,6 @@ mod simulation;
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::claude_accounts::{Burn, KnownLimits};
 
@@ -298,7 +296,7 @@ mod tests {
             label: None,
             email: None,
             organization: None,
-            oauth_account: json!({}),
+            home: crate::claude_accounts::Home::Default,
             comparison_limits: None,
             limits: Some(KnownLimits {
                 checked_at: NOW.to_owned(),

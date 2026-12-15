@@ -114,7 +114,7 @@ fn main() {
                 rename_claude_account: |_, _, _| {},
                 remove_claude_account: |_, _| {},
                 open_claude_accounts: |_, _| {},
-                check_claude_accounts: |_| {},
+                sign_in_claude_again: |_, _| {},
             });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

@@ -367,18 +367,19 @@ pub fn turn_running<'a>(
 pub const AFTER_RESET: SignedDuration = SignedDuration::from_secs(30);
 
 /// How long going back up the order waits for the Claude turns running to
-/// end before it switches anyway. The turns survive the switch: each picks
-/// up the new account from a request about 30 seconds later, and only its
-/// first request there misses the prompt cache. Ten minutes lets most turns
+/// end before it switches anyway. The turns survive the switch: each
+/// finishes on the account it started with, its next turn runs on the new
+/// one, and only that turn's first request misses the prompt cache. Ten
+/// minutes lets most turns
 /// end, while agents that always have one running still get the account
 /// back soon after it resets.
 pub const WAIT_FOR_TURNS: SignedDuration = SignedDuration::from_secs(10 * 60);
 
 /// When to resume a run a usage limit stopped at `now`, after tern switched
 /// away from a limit at `switched`: a turn that ran on through the switch
-/// fails on the old account until its session drops the credential, so it
-/// carries on with the runs the switch resumes, once the sessions use the
-/// new account. `None` once the switch's [`COOLDOWN`] has passed, when a
+/// finishes on the old account, so it may still stop on its limit, and it
+/// carries on with the runs the switch resumes, its next turn on the new
+/// account. `None` once the switch's [`COOLDOWN`] has passed, when a
 /// stop is the new account's own limit and owes a switch of its own.
 pub fn late_stop_resume(switched: Option<Timestamp>, now: Timestamp) -> Option<Timestamp> {
     let switched = switched?;
@@ -447,7 +448,7 @@ pub enum Next<'a, R> {
         gave_up: bool,
     },
     /// The account in use has room again before any other: resume `resume`
-    /// on it, at once, since the credential stays the same.
+    /// on it, at once, since Claude stays in the same folder.
     Resume(Vec<R>),
     /// Every account is at its limit, the one in use included. The runs to
     /// resume wait, with when tern looks again: the soonest reset, plus
@@ -645,7 +646,7 @@ mod tests {
             label: None,
             email: Some(format!("{id}@example.com")),
             organization: None,
-            oauth_account: json!({ "accountUuid": id }),
+            home: crate::claude_accounts::Home::Default,
             comparison_limits: None,
             limits: (!windows.is_empty()).then(|| KnownLimits {
                 checked_at: BEFORE.to_owned(),
@@ -1060,12 +1061,12 @@ mod tests {
     #[test]
     fn a_turn_stopped_just_after_a_limit_switch_resumes_with_the_others() {
         let switched = at(NOW);
-        // Stopped 10 seconds after: resumed with the others, 35 seconds in.
+        // Stopped 2 seconds after: resumed with the others, 5 seconds in.
         assert_eq!(
-            late_stop_resume(Some(switched), at("2026-12-01T12:00:10Z")),
-            Some(at("2026-12-01T12:00:35Z"))
+            late_stop_resume(Some(switched), at("2026-12-01T12:00:02Z")),
+            Some(at("2026-12-01T12:00:05Z"))
         );
-        // Stopped 50 seconds after: at once, the sessions use the new one.
+        // Stopped 50 seconds after: at once, the next turn uses the new one.
         assert_eq!(
             late_stop_resume(Some(switched), at("2026-12-01T12:00:50Z")),
             Some(at("2026-12-01T12:00:50Z"))
