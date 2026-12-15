@@ -12,8 +12,23 @@ use gpui_kit::*;
 
 /// The themes, as gpui-component theme JSON.
 const THEMES: &str = include_str!("../themes/tern.json");
-const LIGHT: &str = "tern Light";
-const DARK: &str = "tern Dark";
+const LIGHT: BundledTheme = BundledTheme::Light;
+const DARK: BundledTheme = BundledTheme::Dark;
+
+#[derive(Clone, Copy)]
+enum BundledTheme {
+    Light,
+    Dark,
+}
+
+impl BundledTheme {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Light => "tern Light",
+            Self::Dark => "tern Dark",
+        }
+    }
+}
 
 /// Makes tern's themes the ones gpui-component applies for light and dark.
 /// Call before changing the theme mode, which loads them.
@@ -23,7 +38,9 @@ const DARK: &str = "tern Dark";
 /// later, which would put back the file's colors over what tern set after
 /// it, such as the dialog backdrop.
 pub fn install(cx: &mut App) {
-    if !ThemeRegistry::global(cx).themes().contains_key(LIGHT)
+    if !ThemeRegistry::global(cx)
+        .themes()
+        .contains_key(LIGHT.name())
         && let Err(error) = ThemeRegistry::global_mut(cx).load_themes_from_str(THEMES)
     {
         // The JSON is part of the binary, so this only fails while it is edited.
@@ -31,7 +48,10 @@ pub fn install(cx: &mut App) {
         return;
     }
     let themes = ThemeRegistry::global(cx).themes();
-    let (Some(light), Some(dark)) = (themes.get(LIGHT).cloned(), themes.get(DARK).cloned()) else {
+    let (Some(light), Some(dark)) = (
+        themes.get(LIGHT.name()).cloned(),
+        themes.get(DARK.name()).cloned(),
+    ) else {
         return;
     };
     let theme = Theme::global_mut(cx);
@@ -157,24 +177,35 @@ pub fn find_match(cx: &App) -> FindMatch {
     }
 }
 
-fn read_surface(theme: &str, name: &str) -> Hsla {
+fn read_surface(theme: BundledTheme, name: &str) -> Hsla {
     let parsed = theme_entry(theme)["surfaces"][name]
         .as_str()
         .and_then(parse_hex);
     // The JSON is part of the binary, so this only fails while it is edited.
-    debug_assert!(parsed.is_some(), "{theme} has no surface {name}");
+    debug_assert!(parsed.is_some(), "{} has no surface {name}", theme.name());
     let [r, g, b] = parsed.unwrap_or_default();
     rgb(u32::from_be_bytes([0, r, g, b])).into()
 }
 
-/// The object of `theme` in `tern.json`, or null.
-fn theme_entry(theme: &str) -> &'static serde_json::Value {
-    static THEMES_JSON: std::sync::LazyLock<serde_json::Value> =
-        std::sync::LazyLock::new(|| serde_json::from_str(THEMES).expect("built-in themes parse"));
-    THEMES_JSON["themes"]
+/// The named light or dark entry in the bundled theme asset.
+fn theme_entry(theme: BundledTheme) -> &'static serde_json::Value {
+    static THEMES_JSON: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+        #[expect(
+            clippy::expect_used,
+            reason = "THEMES is the checked-in tern.json, whose JSON syntax is verified by bundled_theme_entries"
+        )]
+        let json = serde_json::from_str(THEMES).expect("built-in themes parse");
+        json
+    });
+    #[expect(
+        clippy::expect_used,
+        reason = "BundledTheme::name only returns the two names verified in the embedded themes array by bundled_theme_entries"
+    )]
+    let entry = THEMES_JSON["themes"]
         .as_array()
-        .and_then(|themes| themes.iter().find(|entry| entry["name"] == theme))
-        .expect("built-in appearance is present")
+        .and_then(|themes| themes.iter().find(|entry| entry["name"] == theme.name()))
+        .expect("built-in appearance is present");
+    entry
 }
 
 /// The 16 standard terminal colors of the light or dark theme, from the
@@ -214,12 +245,16 @@ const ANSI_NAMES: [&str; 16] = [
     "bright_white",
 ];
 
-fn read_ansi(theme: &str) -> Ansi {
+fn read_ansi(theme: BundledTheme) -> Ansi {
     let colors = theme_entry(theme)["terminal"].clone();
     ANSI_NAMES.map(|name| {
         let parsed = colors[name].as_str().and_then(parse_hex);
         // The JSON is part of the binary, so this only fails while it is edited.
-        debug_assert!(parsed.is_some(), "{theme} has no terminal color {name}");
+        debug_assert!(
+            parsed.is_some(),
+            "{} has no terminal color {name}",
+            theme.name()
+        );
         parsed.unwrap_or_default()
     })
 }
@@ -231,4 +266,60 @@ fn parse_hex(value: &str) -> Option<[u8; 3]> {
     }
     let channel = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
     Some([channel(0)?, channel(2)?, channel(4)?])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ANSI_NAMES, DARK, LIGHT, THEMES, parse_hex, read_ansi, read_surface, theme_entry};
+    use gpui_kit::component::{ThemeMode, ThemeSet, try_parse_color};
+
+    #[test]
+    fn bundled_theme_entries() {
+        let json: serde_json::Value = serde_json::from_str(THEMES).unwrap();
+        let entries = json["themes"].as_array().unwrap();
+        let registry: ThemeSet = serde_json::from_str(THEMES).unwrap();
+        for (theme, name, mode) in [
+            (LIGHT, "tern Light", ThemeMode::Light),
+            (DARK, "tern Dark", ThemeMode::Dark),
+        ] {
+            assert_eq!(theme.name(), name);
+            let mut matching = entries.iter().filter(|entry| entry["name"] == name);
+            assert_eq!(theme_entry(theme), matching.next().unwrap());
+            assert!(matching.next().is_none(), "duplicate theme {name}");
+            assert!(
+                registry
+                    .themes
+                    .iter()
+                    .any(|entry| { entry.name.as_ref() == name && entry.mode == mode })
+            );
+        }
+    }
+
+    #[test]
+    fn bundled_theme_colors() {
+        for theme in [LIGHT, DARK] {
+            let entry = theme_entry(theme);
+            let hex = |group: &str, key: &str| {
+                entry[group][key]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{} is missing {group}.{key}", theme.name()))
+            };
+            for key in [
+                "message",
+                "find_match",
+                "find_match_text",
+                "find_match_active",
+                "find_match_active_text",
+            ] {
+                let value = hex("surfaces", key);
+                assert!(parse_hex(value).is_some(), "invalid surface {key}: {value}");
+                assert_eq!(read_surface(theme, key), try_parse_color(value).unwrap());
+            }
+            let ansi = ANSI_NAMES.map(|key| {
+                let value = hex("terminal", key);
+                parse_hex(value).unwrap_or_else(|| panic!("invalid terminal color {key}: {value}"))
+            });
+            assert_eq!(read_ansi(theme), ansi);
+        }
+    }
 }
