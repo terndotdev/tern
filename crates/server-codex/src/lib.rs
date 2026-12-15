@@ -8,6 +8,7 @@ pub use adapter::{
     PrepareManaged, ReleaseManaged,
 };
 mod client;
+mod failure;
 pub mod installation;
 #[cfg(unix)]
 pub mod managed_home;

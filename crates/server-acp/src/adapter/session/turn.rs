@@ -10,7 +10,7 @@ use tern_server_provider::event::ProviderEvent;
 use tokio::sync::watch;
 
 use super::finalize::{is_compaction_message, provider_turn_payload};
-use super::follow::{AppContextOffer, PromptRun};
+use super::follow::{AppContextOffer, PromptRun, with_usage_limit};
 use super::prompt::PromptParts;
 use super::state::{ActiveTurn, State};
 use super::text::remember_snapshot_message;
@@ -73,14 +73,17 @@ impl Session {
         let _permit = self.transition.lock().await;
         match self.start_turn_unlocked(&input).await {
             Ok(()) => Ok(Value::Null),
-            Err(cause) => Err(errors::turn_start(
-                self.driver,
-                input["threadId"].as_str().unwrap_or_default(),
-                input["providerThread"]["id"].as_str().unwrap_or_default(),
-                input["runId"].as_str().unwrap_or_default(),
-                &cause,
-            )
-            .into_turn_start_error()),
+            Err(cause) => {
+                let error = errors::turn_start(
+                    self.driver,
+                    input["threadId"].as_str().unwrap_or_default(),
+                    input["providerThread"]["id"].as_str().unwrap_or_default(),
+                    input["runId"].as_str().unwrap_or_default(),
+                    &cause,
+                )
+                .into_turn_start_error();
+                Err(with_usage_limit(&*self.flavor, &cause, error))
+            }
         }
     }
 

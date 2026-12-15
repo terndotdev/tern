@@ -25,6 +25,8 @@ mod runtime;
 mod thread_config;
 
 const NAME: &str = "codex";
+/// How long a read of the account or its limits may take.
+const ACCOUNT_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 type Instance = Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;
 type Environment = HashMap<String, String>;
@@ -102,6 +104,10 @@ struct Process {
     events: broadcast::Receiver<Arc<Event>>,
     live: Arc<std::sync::atomic::AtomicBool>,
     managed: bool,
+    instance: String,
+    publish_account: PublishAccount,
+    /// The zone Codex prints times in.
+    zone: jiff::tz::TimeZone,
     usage: std::sync::Mutex<AccountLimits>,
     mcp_sign_ins: mcp_sign_in::SignIns,
     owners: std::sync::Mutex<HashMap<String, String>>,
@@ -180,7 +186,6 @@ impl CodexAdapter {
             return false;
         };
         let client = process.session.client();
-        let checked_generation = process.account_limits().generation;
         let status = async {
             if limits_only {
                 return None;
@@ -191,9 +196,8 @@ impl CodexAdapter {
                 .ok()?;
             crate::account::status(&response)
         };
-        let limits = client.request("account/rateLimits/read", Value::Null);
-        let Ok((status, limits)) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(status, limits)
+        let Ok((status, limits_read)) = tokio::time::timeout(ACCOUNT_READ_TIMEOUT, async {
+            tokio::join!(status, process.read_usage())
         })
         .await
         else {
@@ -202,14 +206,7 @@ impl CodexAdapter {
         if let Some(auth) = status {
             (self.inner.host.publish_account)(instance, json!({"auth": auth}));
         }
-        limits.ok().is_some_and(|snapshot| {
-            process.publish_usage(
-                instance,
-                &self.inner.host.publish_account,
-                &snapshot,
-                Some(checked_generation),
-            )
-        })
+        limits_read
     }
 }
 
@@ -308,6 +305,7 @@ impl Adapter {
             (launch.command, launch.args, launch.home, environment)
         };
         let command = spawn_command(&binary, &args, home.as_deref(), &environment, cwd, managed)?;
+        let zone = crate::failure::time_zone(&environment);
         let (session, initialized, mut incoming) = Session::open_with_guard(
             command,
             lease.map(|lease| Box::new(lease) as Box<dyn Send>),
@@ -342,21 +340,21 @@ impl Adapter {
             events,
             live: live.clone(),
             managed,
+            instance: id.to_owned(),
+            publish_account: self.host.publish_account.clone(),
+            zone,
             usage: Default::default(),
             mcp_sign_ins: Default::default(),
             owners: std::sync::Mutex::default(),
         });
         let weak = Arc::downgrade(&process);
-        let name = id.to_owned();
-        let publish = self.host.publish_account.clone();
         tokio::spawn(async move {
             while let Some(event) = incoming.recv().await {
-                if !managed
-                    && let Event::Notification { method, params } = &event
+                if let Event::Notification { method, params } = &event
                     && method == "account/rateLimits/updated"
                     && let Some(owner) = weak.upgrade()
                 {
-                    owner.publish_usage(&name, &publish, params, None);
+                    owner.update_usage(params, None);
                 }
                 if let Event::Notification { method, params } = &event
                     && method == "mcpServer/oauthLogin/completed"
@@ -400,13 +398,35 @@ impl Process {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn publish_usage(
-        &self,
-        instance: &str,
-        publish: &PublishAccount,
-        response: &Value,
-        checked_generation: Option<u64>,
-    ) -> bool {
+    /// The account's merged rate limit snapshot, as Codex last reported it.
+    fn rate_limits(&self) -> Option<Value> {
+        let stored = self.account_limits();
+        stored.latest.as_ref().map(|(snapshot, _)| snapshot.clone())
+    }
+
+    /// Asks Codex for the account's limits. Whether it told them.
+    async fn read_usage(&self) -> bool {
+        let checked_generation = self.account_limits().generation;
+        self.session
+            .client()
+            .request("account/rateLimits/read", Value::Null)
+            .await
+            .is_ok_and(|response| self.update_usage(&response, Some(checked_generation)))
+    }
+
+    /// [`Self::read_usage`] for a turn that waits on it, so it gives up soon.
+    async fn read_usage_soon(&self) {
+        if !matches!(
+            tokio::time::timeout(ACCOUNT_READ_TIMEOUT, self.read_usage()).await,
+            Ok(true)
+        ) {
+            tracing::warn!("Codex did not say when its usage limit resets");
+        }
+    }
+
+    /// Keeps the limits Codex reported, and shows them as the instance's. A managed instance's
+    /// usage is on an external page, so its limits only tell when a turn's limit resets.
+    fn update_usage(&self, response: &Value, checked_generation: Option<u64>) -> bool {
         let mut stored = self.account_limits();
         if checked_generation.is_some_and(|generation| generation != stored.generation) {
             // The reader already received a newer account notification.
@@ -434,7 +454,9 @@ impl Process {
             }
         }
         stored.latest = Some((snapshot, limits.clone()));
-        publish(instance, json!({"usageLimits": limits}));
+        if !self.managed {
+            (self.publish_account)(&self.instance, json!({"usageLimits": limits}));
+        }
         true
     }
 

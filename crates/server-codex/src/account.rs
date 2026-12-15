@@ -89,7 +89,8 @@ pub(crate) fn usage(response: &Value, previous: Option<&Value>) -> Option<(Value
     Some((Value::Object(merged), usage))
 }
 
-fn windows(snapshot: &Map<String, Value>) -> Vec<Value> {
+/// The allowance windows of a merged snapshot (`codexRateLimitsToWindows`).
+pub(crate) fn windows(snapshot: &Map<String, Value>) -> Vec<Value> {
     const MONTH: u64 = 30 * 24 * 60;
     const WEEK: u64 = 7 * 24 * 60;
     let primary = if matches!(

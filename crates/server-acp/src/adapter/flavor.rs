@@ -320,6 +320,12 @@ pub(crate) trait Flavor: Send + Sync + 'static {
         None
     }
 
+    /// The usage limit an error the agent answered with shows, by its text, as the turn's
+    /// failure.
+    fn usage_limit(&self, _text: &str) -> Option<Value> {
+        None
+    }
+
     /// Whether the flavor has `watchPromptOutcome` at all.
     fn watch_prompt_outcome_armed(&self) -> bool {
         false

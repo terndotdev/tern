@@ -198,14 +198,14 @@ impl Session {
             TranscriptKind::Error { message } => {
                 let mut item = base("failed", Value::Null, json!(now));
                 item.insert("type".into(), json!("error"));
-                item.insert(
-                    "failure".into(),
+                let failure = self.flavor.usage_limit(message).unwrap_or_else(|| {
                     make_provider_failure(&ProviderFailureInput {
                         class: Some("provider_error"),
                         message: Some(message),
                         ..ProviderFailureInput::default()
-                    }),
-                );
+                    })
+                });
+                item.insert("failure".into(), failure);
                 item
             }
             TranscriptKind::Tool {

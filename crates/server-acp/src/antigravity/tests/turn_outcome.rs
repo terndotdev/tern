@@ -1,5 +1,5 @@
-//! Ported from upstream's `AntigravityTurnOutcome.test.ts`, with the differences tern's bridge
-//! reads in the user's own agy's log.
+//! Ported from upstream's `AntigravityTurnOutcome.test.ts`, with the usage limits tern reads
+//! besides, and a user's own agy that has no log yet.
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::adapter::flavor::PromptOutcome;
 use crate::antigravity::native::AppDataDir;
-use crate::antigravity::native::turn_outcome::{Clock, watch_prompt_outcome};
+use crate::antigravity::native::turn_outcome::{Clock, usage_limit, watch_prompt_outcome};
 
 const USER_INPUT: i64 = 14;
 const PLANNER_RESPONSE: i64 = 15;
@@ -473,7 +473,7 @@ fn reads_only_this_sessions_own_unlinked_log_and_keeps_a_typed_refusal() {
 }
 
 #[test]
-fn reads_the_users_own_agy_log_as_terns_bridge_does() {
+fn a_json_quota_body_is_a_usage_limit_in_either_agys_log() {
     // The user's own agy may not have written its first conversation yet.
     let profile = tempfile::tempdir().unwrap();
     let check = watch_prompt_outcome(profile.path(), AppDataDir::Local, SESSION, epoch());
@@ -487,18 +487,16 @@ fn reads_the_users_own_agy_log_as_terns_bridge_does() {
         &[(USER_INPUT, input()), (ERROR_MESSAGE, json_quota.clone())],
         None,
     );
-    // A JSON quota body is a usage limit, and a zero delay gives way to the next one.
-    assert_eq!(
-        check.check(&end_turn(), false),
-        reusable(json!({
-            "class": "usage_limit",
-            "message": QUOTA_MESSAGE,
-            "code": "QUOTA_EXHAUSTED",
-            "retryable": true,
-            "resetAt": "1970-01-01T00:01:30.000Z",
-        }))
-    );
-    // Upstream proves nothing without the folder, and reads the same body as a plain error.
+    // A zero delay gives way to the next one.
+    let limited = reusable(json!({
+        "class": "usage_limit",
+        "message": QUOTA_MESSAGE,
+        "code": "QUOTA_EXHAUSTED",
+        "retryable": true,
+        "resetAt": "1970-01-01T00:01:30.000Z",
+    }));
+    assert_eq!(check.check(&end_turn(), false), limited);
+    // A managed agy without the folder proves nothing.
     let managed = tempfile::tempdir().unwrap();
     let check = watch_prompt_outcome(managed.path(), AppDataDir::Managed, SESSION, epoch());
     let conversations = managed.path().join("antigravity-acp").join("conversations");
@@ -516,12 +514,7 @@ fn reads_the_users_own_agy_log_as_terns_bridge_does() {
             end_turn(),
             false
         ),
-        reusable(json!({
-            "class": "provider_error",
-            "message": "Antigravity stopped this turn because of an error.",
-            "code": null,
-            "retryable": null,
-        }))
+        limited
     );
 
     // A linked folder on the way refuses the log either way.
@@ -539,6 +532,61 @@ fn reads_the_users_own_agy_log_as_terns_bridge_does() {
         None,
     );
     assert_eq!(check.check(&end_turn(), false), None);
+}
+
+#[test]
+fn every_form_of_a_reached_quota_is_a_usage_limit() {
+    for (text, reset_at) in [
+        (
+            "You have exhausted your capacity on this model. Your quota will reset after 4h32m10s.",
+            Some("1970-01-01T04:32:10.000Z"),
+        ),
+        (
+            "Individual quota reached. Resets in 4m42s.",
+            Some("1970-01-01T00:04:42.000Z"),
+        ),
+        (
+            "Quota exceeded for quota metric 'Requests' of service 'cloudcode-pa.googleapis.com'.",
+            None,
+        ),
+        (
+            "You have exceeded your current quota, please check your plan.",
+            None,
+        ),
+        ("HTTP 429 Too Many Requests", None),
+        (
+            "rpc error: code = ResourceExhausted, RESOURCE_EXHAUSTED",
+            None,
+        ),
+        (
+            r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"retryDelay":"42s"}]}}"#,
+            Some("1970-01-01T00:00:42.000Z"),
+        ),
+        (
+            r#"{"reason": "RATE_LIMIT_EXCEEDED", "metadata": {"quotaResetTimeStamp": "2026-11-09T01:05:00Z"}}"#,
+            Some("2026-11-09T01:05:00.000Z"),
+        ),
+    ] {
+        let failure = usage_limit(text, 0).unwrap_or_else(|| panic!("a usage limit: {text}"));
+        assert_eq!(failure["class"], "usage_limit", "{text}");
+        assert_eq!(
+            failure.get("resetAt").and_then(Value::as_str),
+            reset_at,
+            "{text}"
+        );
+        // agy's log says it the same way.
+        let mut log = Log::new(AppDataDir::Managed);
+        let logged = log.turn(&[(ERROR_MESSAGE, error_payload(text))], end_turn(), false);
+        assert_eq!(failure_of(logged)["class"], "usage_limit", "{text}");
+    }
+    for text in [
+        "Authentication required",
+        "Error 503, Message: The service is overloaded., Status: UNAVAILABLE, Details: []",
+        "The request took 429 ms.",
+        "Resets in 5m.",
+    ] {
+        assert_eq!(usage_limit(text, 0), None, "{text}");
+    }
 }
 
 #[test]

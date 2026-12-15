@@ -1,14 +1,17 @@
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tern_server_bridge::codec::RpcError;
 use tern_server_provider::adapter::{Answer, Opened, Operation, SessionRuntime};
-use tern_server_provider::event::SessionEvent;
-use tern_server_provider::{AdapterError, EventSink, ids};
+use tern_server_provider::event::{SessionEvent, TurnTerminal};
+use tern_server_provider::{AdapterError, EventSink, ProviderEvent, ids};
 use tokio::sync::{Mutex, broadcast, oneshot};
 use tokio::task::AbortHandle;
 
 use crate::Event;
+use crate::failure::{awaits_reset, refused_by_limit, set_reset_at};
 use crate::methods::{
     CollaborationMode, CollaborationSettings, CompactStart, InteractionMode, NativeTurn,
     ThreadResume, ThreadStart, TurnStart,
@@ -46,6 +49,15 @@ pub(super) struct Inputs {
     pub resolve_attachment: ResolveAttachment,
 }
 
+/// A failed turn's terminal while Codex is asked when its usage limit resets.
+type HeldTerminal = Pin<Box<dyn Future<Output = ProviderEvent> + Send>>;
+
+/// An event whose usage limit, if it ends a turn with one, has its reset or waits for it.
+enum Reset {
+    Known(ProviderEvent),
+    Unknown(HeldTerminal),
+}
+
 pub(super) struct Runtime {
     shared: Arc<RuntimeState>,
     opened: Opened,
@@ -81,32 +93,84 @@ impl Runtime {
         let state = Arc::downgrade(&shared);
         let session_id = shared.id.clone();
         let reader = tokio::spawn(async move {
+            let send = async |event: ProviderEvent| {
+                let event = SessionEvent::Event {
+                    session_id: session_id.clone(),
+                    event: event.encode(),
+                };
+                sink.send(event).await.is_ok()
+            };
+            // A terminal waiting for its limit's reset. Codex's other events are read meanwhile,
+            // since the channel they come on is bounded.
+            let mut held: Option<HeldTerminal> = None;
             let error = loop {
-                match events.recv().await {
+                let received = tokio::select! {
+                    terminal = async { held.as_mut().expect("a held terminal").await }, if held.is_some() => {
+                        held = None;
+                        if !send(terminal).await {
+                            return;
+                        }
+                        continue;
+                    }
+                    received = events.recv() => received,
+                };
+                match received {
                     Ok(event) => {
-                        let Some(runtime) = state.upgrade() else { return };
-                        let projected = runtime.project(event.as_ref()).await;
-                        for item in projected {
-                            if sink.send(SessionEvent::Event { session_id: session_id.clone(), event: item.encode() }).await.is_err() {
-                                return;
+                        let Some(runtime) = state.upgrade() else {
+                            return;
+                        };
+                        for event in runtime.project(event.as_ref()).await {
+                            match runtime.with_reset(event) {
+                                Reset::Known(event) => {
+                                    if !send(event).await {
+                                        return;
+                                    }
+                                }
+                                Reset::Unknown(terminal) => {
+                                    if let Some(earlier) = held.replace(terminal)
+                                        && !send(earlier.await).await
+                                    {
+                                        return;
+                                    }
+                                }
                             }
                         }
                     }
                     Err(broadcast::error::RecvError::Closed) => break None,
-                    Err(broadcast::error::RecvError::Lagged(_)) => break Some(json!({
-                        "class": "provider_error", "message": "The Codex event stream exceeded its buffer.",
-                        "code": null, "retryable": null,
-                    })),
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        break Some(json!({
+                            "class": "provider_error",
+                            "message": "The Codex event stream exceeded its buffer.",
+                            "code": null, "retryable": null,
+                        }));
+                    }
                 }
             };
+            // The turn ended before the stream did, and says why better than the stream can.
+            if let Some(terminal) = held
+                && !send(terminal.await).await
+            {
+                return;
+            }
             if let Some(runtime) = state.upgrade() {
                 runtime.process.release(&runtime.id);
                 let mut state = runtime.state.lock().await;
                 state.compacting = None;
                 state.requests.cancel(&runtime.process.session).await;
+                let retried = state.turn.as_mut().and_then(|turn| {
+                    turn.retry_stopped("interrupted", &format!("{:.3}", jiff::Timestamp::now()))
+                });
+                drop(state);
+                // No notice will end the row of a request Codex was retrying.
+                if let Some(row) = retried
+                    && !send(row).await
+                {
+                    return;
+                }
             }
             let _ = sink.send(SessionEvent::Ended { session_id, error }).await;
-        }).abort_handle();
+        })
+        .abort_handle();
         Arc::new(Self {
             shared,
             opened,
@@ -265,8 +329,60 @@ impl SessionRuntime for Runtime {
     }
 }
 
+/// When the turn's usage limit resets, from what Codex said of the account's limits so far.
+fn set_terminal_reset(process: &Process, terminal: &mut TurnTerminal, failed_at: jiff::Timestamp) {
+    if let Some(failure) = &mut terminal.failure {
+        let snapshot = process.rate_limits();
+        set_reset_at(failure, snapshot.as_ref(), failed_at, &process.zone);
+    }
+}
+
 impl RuntimeState {
-    async fn project(&self, event: &Event) -> Vec<tern_server_provider::ProviderEvent> {
+    /// Puts the reset on a turn its usage limit ended. A run's first request can be refused
+    /// before Codex reports the account's limits, so a reset still unknown is asked for.
+    fn with_reset(&self, event: ProviderEvent) -> Reset {
+        let ProviderEvent::TurnTerminal(mut terminal) = event else {
+            return Reset::Known(event);
+        };
+        let failed_at = jiff::Timestamp::now();
+        set_terminal_reset(&self.process, &mut terminal, failed_at);
+        if !terminal.failure.as_ref().is_some_and(awaits_reset) {
+            return Reset::Known(ProviderEvent::TurnTerminal(terminal));
+        }
+        let process = self.process.clone();
+        Reset::Unknown(Box::pin(async move {
+            process.read_usage_soon().await;
+            set_terminal_reset(&process, &mut terminal, failed_at);
+            ProviderEvent::TurnTerminal(terminal)
+        }))
+    }
+
+    /// The error of a turn the app-server refused to start, which says so when the usage limit
+    /// is why.
+    async fn refused(&self, error: crate::Error) -> AdapterError {
+        let crate::Error::Rpc(reply) = &error else {
+            return native_error(error);
+        };
+        let Some(Value::Object(mut failure)) = refused_by_limit(reply) else {
+            return native_error(error);
+        };
+        let failed_at = jiff::Timestamp::now();
+        let reset = |failure: &mut _| {
+            let snapshot = self.process.rate_limits();
+            set_reset_at(failure, snapshot.as_ref(), failed_at, &self.process.zone);
+        };
+        reset(&mut failure);
+        if awaits_reset(&failure) {
+            self.process.read_usage_soon().await;
+            reset(&mut failure);
+        }
+        let message = failure["message"].as_str().unwrap_or_default();
+        let mut refused = RpcError::new(RpcError::FAILED, message);
+        refused.data = Some(json!({ "providerFailure": failure }));
+        AdapterError::Failed(refused)
+    }
+
+    async fn project(&self, event: &Event) -> Vec<ProviderEvent> {
         let mut state = self.state.lock().await;
         let State {
             native_thread,
@@ -525,14 +641,17 @@ impl RuntimeState {
             return Err(failure("The Codex thread is already running."));
         }
         let context = turn_context(native, input)?;
-        self.process
+        let started = self
+            .process
             .session
             .client()
             .call(CompactStart {
                 thread_id: native.to_owned(),
             })
-            .await
-            .map_err(native_error)?;
+            .await;
+        if let Err(error) = started {
+            return Err(self.refused(error).await);
+        }
         let (started, confirmation) = oneshot::channel();
         state.compacting = Some((context, started));
         Ok(confirmation)
@@ -605,8 +724,11 @@ impl RuntimeState {
                 }),
                 effort,
             })
-            .await
-            .map_err(native_error)?;
+            .await;
+        let started = match started {
+            Ok(started) => started,
+            Err(error) => return Err(self.refused(error).await),
+        };
         state.turn = Some(Turn::new(context, &started.turn));
         Ok(Value::Null)
     }

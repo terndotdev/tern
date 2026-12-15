@@ -545,6 +545,10 @@ impl Flavor for Antigravity {
         ))
     }
 
+    fn usage_limit(&self, text: &str) -> Option<Value> {
+        turn_outcome::usage_limit(text, (self.clock)())
+    }
+
     fn watch_prompt_outcome_armed(&self) -> bool {
         true
     }

@@ -53,6 +53,39 @@ impl Failure {
         }
     }
 
+    /// What the agent said in the error answers down the failure's causes, with their data, for
+    /// a flavor to read. An error of this client's own, such as a closed transport, says nothing.
+    pub(crate) fn agent_text(&self) -> Option<String> {
+        fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+            match value {
+                Value::String(text) => out.push(text),
+                Value::Array(items) => items.iter().for_each(|item| strings(item, out)),
+                Value::Object(fields) => fields.values().for_each(|field| strings(field, out)),
+                _ => {}
+            }
+        }
+        let encoded = self.encode();
+        let mut text = Vec::new();
+        let mut next = Some(&encoded);
+        while let Some(error) = next {
+            if error["_tag"] == "AcpRequestError" {
+                if error["code"] == 429 {
+                    text.push("HTTP 429".to_owned());
+                }
+                text.extend(error["errorMessage"].as_str().map(str::to_owned));
+                if let Some(data) = error.get("data") {
+                    text.push(data.to_string());
+                    // A body the agent quotes in a string reads as it is, not escaped.
+                    let mut quoted = Vec::new();
+                    strings(data, &mut quoted);
+                    text.extend(quoted.into_iter().map(str::to_owned));
+                }
+            }
+            next = error.get("cause");
+        }
+        (!text.is_empty()).then(|| text.join("\n"))
+    }
+
     pub(crate) fn tag(&self) -> &str {
         match self {
             Self::Acp(error) => error.tag(),

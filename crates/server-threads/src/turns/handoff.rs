@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use super::batch::Batch;
 use super::handoff_budget::{self, PrepareInput};
 use super::schemas::ordered;
-use super::start::{run_current, write_events};
+use super::start::{NotStarted, run_current, write_events};
 use super::write::{self, Domain, Writer};
 use super::{Session, Turns};
 use crate::threads::thread::iso;
@@ -128,7 +128,7 @@ impl Turns {
         model_selection: &Value,
         runtime_policy: &Value,
         reason: RecoveryReason,
-    ) -> Result<Option<(Record, Recovery)>, String> {
+    ) -> Result<Option<(Record, Recovery)>, NotStarted> {
         let thread_id = text(&context.thread, "id").unwrap_or_default().to_owned();
         let run_id = text(&context.run, "id").unwrap_or_default().to_owned();
         let attempt_id = text(&context.attempt, "id").unwrap_or_default().to_owned();
@@ -199,7 +199,7 @@ impl Turns {
             .runtime
             .run(tern_server_provider::Operation::EnsureThread, input)
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(|error| NotStarted::of("start a fresh provider thread", &error))?
             .as_object()
             .cloned()
             .unwrap_or_default();
@@ -213,7 +213,7 @@ impl Turns {
             Some((driver.to_owned(), native_id.to_owned()))
         };
         if native(&replacement).is_some() && native(&replacement) == native(provider_thread) {
-            return Err("the provider returned its existing session when asked for a fresh one, so the conversation context could not be moved to a new session".into());
+            return Err("the provider returned its existing session when asked for a fresh one, so the conversation context could not be moved to a new session".to_owned().into());
         }
 
         // `prepareRecoveryHandoff`.
