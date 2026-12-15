@@ -91,7 +91,7 @@ fn warns(rule: &Rule, used: f64, passed: f64) -> bool {
             .any(|tier| passed <= tier.passed && used >= tier.used)
 }
 
-fn limits(rule: &Rule, used: f64, checked: Timestamp, resets: Timestamp) -> UsageLimits {
+pub(super) fn limits(rule: &Rule, used: f64, checked: Timestamp, resets: Timestamp) -> UsageLimits {
     UsageLimits {
         checked_at: checked.to_string(),
         windows: vec![UsageWindow {
