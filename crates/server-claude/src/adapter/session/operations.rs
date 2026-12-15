@@ -129,7 +129,7 @@ impl Session {
         else {
             return Ok(Value::Null);
         };
-        let catalog = self.host.model_catalog(&self.instance.instance_id);
+        let catalog = self.host.model_catalog(&self.instance().instance_id);
         let next = model::compile(&selection, &catalog);
         let live = {
             let state = self.lock();
@@ -424,7 +424,7 @@ impl Session {
             session_id: native,
             dir: None,
             config_dir: self
-                .instance
+                .instance()
                 .environment
                 .get("CLAUDE_CONFIG_DIR")
                 .and_then(Value::as_str)

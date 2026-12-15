@@ -114,9 +114,9 @@ impl Session {
         };
         let protocol = |detail: String| fail(adapter_error::protocol(DRIVER, detail));
         self.host
-            .reload_model_catalog(&self.instance.instance_id)
+            .reload_model_catalog(&self.instance().instance_id)
             .await;
-        let catalog = self.host.model_catalog(&self.instance.instance_id);
+        let catalog = self.host.model_catalog(&self.instance().instance_id);
         let steer_selection =
             serde_json::from_value::<ModelSelection>(input["modelSelection"].clone())
                 .ok()

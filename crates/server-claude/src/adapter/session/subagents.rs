@@ -139,7 +139,7 @@ impl Session {
         let Some(turn) = state.active_turn.as_ref() else {
             return;
         };
-        let catalog = self.host.model_catalog(&self.instance.instance_id);
+        let catalog = self.host.model_catalog(&self.instance().instance_id);
         let requested = first_string_field(input, &["model"]);
         let model = match requested {
             Some("inherit") => owner_tool_use_id
@@ -175,7 +175,7 @@ impl Session {
                 .unwrap_or_default();
             // "<synthetic>" marks the CLI's notices, not the subagent's model.
             if !reported.is_empty() && reported != "<synthetic>" {
-                let catalog = self.host.model_catalog(&self.instance.instance_id);
+                let catalog = self.host.model_catalog(&self.instance().instance_id);
                 let model = catalog.slug(reported).to_owned();
                 match self.subagent_task_of(state, &parent) {
                     None => remember_pending_launch(
@@ -855,7 +855,7 @@ impl Session {
         model: &str,
         effort: Option<&str>,
     ) -> Value {
-        let catalog = self.host.model_catalog(&self.instance.instance_id);
+        let catalog = self.host.model_catalog(&self.instance().instance_id);
         let offered = effort.filter(|effort| {
             catalog
                 .capabilities(Some(model))

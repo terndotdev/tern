@@ -19,14 +19,19 @@ struct Host {
     home: PathBuf,
     sdk: FakeSdk,
     reports: Reports,
+    entry: Entry,
 }
+
+/// The instance's settings as the server holds them now, which a test may
+/// change, as a Claude account switch does.
+pub(super) type Entry = Arc<std::sync::Mutex<Value>>;
 
 /// The usage reports a session sent its host.
 pub(super) type Reports = Arc<std::sync::Mutex<Vec<Value>>>;
 
 impl ClaudeHost for Host {
     fn instance(&self, _instance_id: &str) -> Option<Value> {
-        None
+        Some(self.entry.lock().unwrap().clone())
     }
 
     fn environment(&self) -> HashMap<String, String> {
@@ -80,24 +85,32 @@ pub(super) struct Harness {
     pub events: tokio::sync::mpsc::Receiver<tern_server_provider::event::SessionEvent>,
     pub home: tempfile::TempDir,
     pub reports: Reports,
+    pub entry: Entry,
 }
 
 pub(super) fn harness() -> Harness {
     let home = tempfile::tempdir().unwrap();
     let sdk = FakeSdk::default();
     let reports = Reports::default();
-    let (session, events) = open(home.path(), sdk.clone(), reports.clone());
+    let entry = Entry::default();
+    let (session, events) = open(home.path(), sdk.clone(), reports.clone(), entry.clone());
     Harness {
         session,
         sdk,
         events,
         home,
         reports,
+        entry,
     }
 }
 
 fn session(home: &Path) -> Arc<Session> {
-    let (session, events) = open(home, FakeSdk::default(), Reports::default());
+    let (session, events) = open(
+        home,
+        FakeSdk::default(),
+        Reports::default(),
+        Entry::default(),
+    );
     std::mem::forget(events);
     session
 }
@@ -106,17 +119,20 @@ fn open(
     home: &Path,
     sdk: FakeSdk,
     reports: Reports,
+    entry: Entry,
 ) -> (
     Arc<Session>,
     tokio::sync::mpsc::Receiver<tern_server_provider::event::SessionEvent>,
 ) {
+    *entry.lock().unwrap() = json!({ "driver": "claudeAgent", "config": {} });
     let host = Host {
         home: home.to_owned(),
         sdk,
         reports,
+        entry: entry.clone(),
     };
-    let entry = json!({ "driver": "claudeAgent", "config": {} });
-    let instance = instance::resolve("claudeAgent", &entry, &host.environment()).unwrap();
+    let instance =
+        instance::resolve("claudeAgent", &entry.lock().unwrap(), &host.environment()).unwrap();
     let (sink, events) = tokio::sync::mpsc::channel(256);
     let session = Session::new(
         Arc::new(instance),

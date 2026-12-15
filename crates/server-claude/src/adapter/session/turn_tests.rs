@@ -209,6 +209,71 @@ async fn the_next_turn_reuses_the_query_and_switches_its_model_live() {
 }
 
 #[tokio::test]
+async fn a_new_home_applies_from_the_next_turn() {
+    let mut harness = harness();
+    harness
+        .session
+        .start_turn(turn_input("a1", "one"))
+        .await
+        .unwrap();
+    prompt(&harness, 0).await;
+    // Switching Claude accounts moves the instance to another folder while
+    // the turn runs, which finishes on the query it started on.
+    let folder = harness.home.path().join("claude-profiles/account-1");
+    *harness.entry.lock().unwrap() =
+        json!({ "driver": "claudeAgent", "config": { "homePath": folder.display().to_string() } });
+    assert!(
+        harness
+            .sdk
+            .query(0)
+            .sent()
+            .iter()
+            .all(|sent| !matches!(sent, Sent::Close { .. }))
+    );
+    // The limits it still reports are the account's it left.
+    let limit = json!({
+        "type": "rate_limit_event",
+        "rate_limit_info": { "status": "rejected", "rateLimitType": "five_hour", "utilization": 1.0, "resetsAt": 1_796_000_000 },
+    });
+    harness.sdk.query(0).emit(limit.clone());
+    harness.sdk.query(0).emit(success("1"));
+    until_terminal(&mut harness.events).await;
+    assert_eq!(harness.sdk.started(), 1);
+    assert!(harness.reports.lock().unwrap().is_empty());
+
+    // The next turn launches Claude Code in the new folder, resuming the
+    // session there.
+    let mut second = turn_input("a2", "two");
+    second["providerTurnOrdinal"] = json!(2);
+    harness.session.start_turn(second).await.unwrap();
+    assert_eq!(harness.sdk.started(), 2);
+    assert!(
+        harness
+            .sdk
+            .query(0)
+            .sent()
+            .contains(&Sent::Close { kill: false })
+    );
+    let start = harness.sdk.query(1).start();
+    assert_eq!(start.options["resume"], "native-1");
+    assert_eq!(
+        start.options["env"]["CLAUDE_CONFIG_DIR"],
+        folder.display().to_string()
+    );
+    prompt(&harness, 1).await;
+    harness.sdk.query(1).emit(limit);
+    harness.sdk.query(1).emit(success("2"));
+    until_terminal(&mut harness.events).await;
+    assert_eq!(harness.reports.lock().unwrap().len(), 1);
+
+    // The same home again keeps the query.
+    let mut third = turn_input("a3", "three");
+    third["providerTurnOrdinal"] = json!(3);
+    harness.session.start_turn(third).await.unwrap();
+    assert_eq!(harness.sdk.started(), 2);
+}
+
+#[tokio::test]
 async fn a_second_turn_waits_for_the_first() {
     let harness = harness();
     harness

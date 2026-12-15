@@ -17,7 +17,7 @@ use super::prompt;
 use super::state::{ActiveTurn, Assistant, LiveQuery};
 use super::{Session, now};
 use crate::adapter::attachments::{self, Budget, Used};
-use crate::adapter::instance::DRIVER;
+use crate::adapter::instance::{DRIVER, Instance};
 use crate::model;
 use crate::pipe::{Callbacks, Control};
 use crate::query::options::{self, McpSession, OptionsInput, SdkSettings};
@@ -118,7 +118,7 @@ impl Session {
     async fn start_turn_unlocked(&self, input: &Value) -> Result<(), StartFailure> {
         // Reloaded at each turn and steer, so a downloaded manifest applies without a release.
         self.host
-            .reload_model_catalog(&self.instance.instance_id)
+            .reload_model_catalog(&self.instance().instance_id)
             .await;
         let provider_thread = &input["providerThread"];
         let native_thread_id = native_thread_id(provider_thread)?;
@@ -176,7 +176,7 @@ impl Session {
         }
         let selection: Option<ModelSelection> =
             serde_json::from_value(input["modelSelection"].clone()).ok();
-        let catalog = self.host.model_catalog(&self.instance.instance_id);
+        let catalog = self.host.model_catalog(&self.instance().instance_id);
         let prompt_effort = selection
             .as_ref()
             .and_then(|selection| model::compile(selection, &catalog).prompt_effort);
@@ -255,11 +255,12 @@ impl Session {
                 None => (String::new(), None),
             }
         };
-        let auto_compact_window = self.settings_reader().auto_compact_window(
+        let instance = self.instance();
+        let auto_compact_window = Self::settings_reader(&instance).auto_compact_window(
             input["runtimePolicy"]["cwd"].as_str(),
             &api_model_id,
             launch_settings.as_ref(),
-            &self.instance.settings.auto_compact_window,
+            &self.instance().settings.auto_compact_window,
         );
         let control = {
             let mut state = self.lock();
@@ -402,19 +403,20 @@ impl Session {
         policy::query_policy(runtime_policy, &availability)
     }
 
-    fn settings_reader(&self) -> SettingsReader<'_> {
+    fn settings_reader(instance: &Instance) -> SettingsReader<'_> {
         SettingsReader {
-            home: &self.instance.home,
-            claude_home: &self.instance.claude_home,
-            environment: &self.instance.environment,
+            home: &instance.home,
+            claude_home: &instance.claude_home,
+            environment: &instance.environment,
         }
     }
 
     /// `resolveClaudeModeAvailability`; `None` when a source could not be read.
     async fn mode_availability(&self, cwd: Option<&str>) -> Option<ModeAvailability> {
-        let reader = self.settings_reader();
-        let files = reader.mode_files(self.instance.custom_home).ok()?;
-        let sources = if self.instance.custom_home {
+        let instance = self.instance();
+        let reader = Self::settings_reader(&instance);
+        let files = reader.mode_files(self.instance().custom_home).ok()?;
+        let sources = if self.instance().custom_home {
             vec!["project".to_owned(), "local".to_owned()]
         } else {
             vec!["user".to_owned(), "project".to_owned(), "local".to_owned()]
@@ -426,7 +428,7 @@ impl Session {
             .await
             .ok()?;
         let launch = reader
-            .launch_arg_settings(&self.instance.settings.launch_args, cwd)
+            .launch_arg_settings(&self.instance().settings.launch_args, cwd)
             .ok()?
             .map(Value::Object)
             .unwrap_or_else(|| json!({}));
@@ -488,7 +490,7 @@ impl Session {
         );
         let resume_session_at = conversation_head(&input["providerThread"])?;
         let resume = input["resume"] == true;
-        let catalog = self.host.model_catalog(&self.instance.instance_id);
+        let catalog = self.host.model_catalog(&self.instance().instance_id);
         let compiled = selection.map(|selection| model::compile(selection, &catalog));
         let query_identity = compiled
             .as_ref()
@@ -512,6 +514,9 @@ impl Session {
         {
             return Ok(number);
         }
+        // A new home, as switching Claude accounts writes, needs a query launched there. The
+        // session resumes in it: the accounts' folders share their sessions.
+        let moved = self.adopt_instance_home();
         // A selection the running query can switch to applies to it, unless a model change
         // would carry it into another permission mode than it opened with. A failed update
         // leaves the query to be replaced.
@@ -521,6 +526,7 @@ impl Session {
                 let next = compiled.as_ref()?;
                 let current = live.selection.as_ref()?;
                 (!resume
+                    && !moved
                     && live.native_thread_id == native_thread_id
                     && !live.stopping
                     && live.policy_key == policy_key
@@ -540,14 +546,16 @@ impl Session {
         let existing = existing(&self.lock());
         if let Some((number, same_policy, same_selection)) = existing
             && !resume
+            && !moved
             && same_policy
             && same_selection
         {
             return Ok(number);
         }
 
-        let reader = self.settings_reader();
-        let launch_args = &self.instance.settings.launch_args;
+        let instance = self.instance();
+        let reader = Self::settings_reader(&instance);
+        let launch_args = &self.instance().settings.launch_args;
         let launch_settings = reader
             .launch_arg_settings(launch_args, cwd)
             .map_err(|error| protocol(error.to_string()))?;
@@ -586,13 +594,13 @@ impl Session {
                 .ok();
             reader.subagent_prompt_cache_ttl(
                 resolved.as_ref().map(|resolved| &resolved["effective"]),
-                self.instance.custom_home,
+                self.instance().custom_home,
             )
         } else {
             None
         };
         let environment = options::query_environment(
-            &self.instance.environment,
+            &self.instance().environment,
             is_subagent,
             subagent_ttl.as_deref(),
             should_resume,
@@ -602,14 +610,14 @@ impl Session {
             overrides.sdk_settings.clone(),
         )
         .map(SdkSettings::Object);
-        let instance_settings = self.instance.settings.query();
+        let instance_settings = self.instance().settings.query();
         let attachments_dir = self.host.attachments_dir().display().to_string();
         let default_selection;
         let model_selection = match selection {
             Some(selection) => selection,
             None => {
                 default_selection = ModelSelection {
-                    instance_id: self.instance.instance_id.clone(),
+                    instance_id: self.instance().instance_id.clone(),
                     model: String::new(),
                     options: None,
                 };
@@ -742,7 +750,7 @@ impl Session {
 
     /// The SDK's setting sources: a custom Claude home is not the host's `user` source.
     fn setting_sources(&self) -> Vec<String> {
-        let sources: &[&str] = if self.instance.custom_home {
+        let sources: &[&str] = if self.instance().custom_home {
             &["project", "local"]
         } else {
             &["user", "project", "local"]
