@@ -409,6 +409,9 @@ impl Session {
             "requestId": request_id,
             "requestKind": request_kind,
         }));
+        if let Some(tool) = self.flavor.own_approval_tool(params) {
+            turn_item.insert("toolName".into(), json!(tool));
+        }
         if let Some(detail) = parsed.detail {
             turn_item.insert("prompt".into(), json!(detail));
         }

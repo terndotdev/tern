@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use tern_server_provider::adapter_error::{self};
 use tern_server_provider::event::ProviderEvent;
 use tern_server_provider::runtime_requests::{Pending, Response};
+use tern_server_provider::t3_mcp_tools::own_approval_tool_named;
 use tern_server_provider::{AdapterError, ids, schema};
 
 use super::plans::held_tool_use_ids;
@@ -40,6 +41,8 @@ struct CardSpec<'a> {
     /// The node it hangs under; the call's own when `None`.
     parent_node_id: Option<Value>,
     request_kind: &'a str,
+    /// The tool of tern's own server it asks to call.
+    own_tool: Option<String>,
     prompt: Option<&'a str>,
     app_name: Option<&'a str>,
     options: Option<Value>,
@@ -198,6 +201,9 @@ impl Session {
             }
             None => {
                 turn_item.insert("requestKind".into(), json!(spec.request_kind));
+                if let Some(tool) = spec.own_tool {
+                    turn_item.insert("toolName".into(), json!(tool));
+                }
                 if let Some(prompt) = spec.prompt {
                     turn_item.insert("prompt".into(), json!(prompt));
                 }
@@ -424,6 +430,7 @@ impl Session {
                     native_request_id,
                     parent_node_id: root,
                     request_kind: "user_input",
+                    own_tool: None,
                     prompt: None,
                     app_name: None,
                     options: None,
@@ -502,6 +509,7 @@ impl Session {
                 native_request_id,
                 parent_node_id: None,
                 request_kind: kind,
+                own_tool: own_approval_tool_named(tool_name, Some(tool_input)),
                 prompt: Some(&prompt),
                 app_name: None,
                 options: None,
@@ -556,6 +564,7 @@ impl Session {
                                 native_request_id: &native_request_id,
                                 parent_node_id: None,
                                 request_kind: "mcp-elicitation",
+                                own_tool: None,
                                 prompt: Some(message),
                                 app_name: Some(&app_name),
                                 options: Some(approval::mcp_elicitation_options()),

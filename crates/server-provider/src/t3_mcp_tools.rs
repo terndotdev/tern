@@ -401,6 +401,33 @@ pub fn resolve_t3_mcp_tool_definition(
     )
 }
 
+/// The tool of tern's own server an approval is for, as the approval's item names it:
+/// `t3-code.<tool>`, with the tool an action or the `tool_call` proxy picks. `None` for another
+/// server's tool, one tern does not know, or a name without its server, which any server's tool
+/// may have.
+pub fn own_approval_tool(server: &str, tool: &str, input: Option<&Value>) -> Option<String> {
+    let server = server.to_lowercase();
+    if !T3_MCP_SERVER_ALIASES.contains(&server.as_str()) {
+        return None;
+    }
+    let field = |key: &str| input.and_then(|input| input.get(key));
+    let (tool, input) = if tool == "tool_call" {
+        (field("name")?.as_str().map(js_trim)?, field("arguments"))
+    } else {
+        (tool, input)
+    };
+    let known = is_t3_mcp_tool(tool)
+        .then(|| resolve_t3_mcp_tool_definition(Some(tool), input))
+        .flatten()?;
+    Some(format!("t3-code.{}", known.name))
+}
+
+/// The same for a name Claude gives a tool, `mcp__<server>__<tool>`.
+pub fn own_approval_tool_named(name: &str, input: Option<&Value>) -> Option<String> {
+    let captures = MCP_NAME.captures(name)?;
+    own_approval_tool(&captures["server"], &captures["tool"], input)
+}
+
 /// `resolveT3McpSummaryAction`: the summary a call reads as. Some tools' summaries depend on which
 /// fields a call sets (`ACTION_SUMMARIES`).
 pub fn resolve_t3_mcp_summary_action(

@@ -480,6 +480,12 @@ pub(crate) trait Flavor: Send + Sync + 'static {
         None
     }
 
+    /// The tool of tern's own server an approval is for, as `t3-code.<tool>`, when the request
+    /// names the server.
+    fn own_approval_tool(&self, _request: &Value) -> Option<String> {
+        None
+    }
+
     /// `extractPermissionQuestion`: a permission request that is a question for the user.
     fn extract_permission_question(&self, _request: &Value) -> Option<PermissionQuestion> {
         None

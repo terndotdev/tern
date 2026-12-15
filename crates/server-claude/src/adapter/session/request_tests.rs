@@ -140,6 +140,41 @@ async fn an_approved_command_runs_and_a_declined_one_carries_the_reason() {
 }
 
 #[tokio::test]
+async fn an_approval_names_only_a_tool_of_terns_own() {
+    let mut harness = harness();
+    asking_turn(&harness).await;
+    let callbacks = harness.sdk.query(0).callbacks();
+    for (index, (name, own)) in [
+        (
+            "mcp__t3-code__t3_thread_send",
+            Some("t3-code.t3_thread_send"),
+        ),
+        ("mcp__notion__t3_thread_send", None),
+        ("mcp__t3-code__t3_thread_frobnicate", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let asked = tokio::spawn(callbacks.can_use_tool(json!({
+            "toolName": name,
+            "input": { "message": "hi" },
+            "options": { "toolUseID": format!("tool-{index}"), "title": "Claude's own words" },
+        })));
+        let events = until(&mut harness.events, "runtime_request.updated", "pending").await;
+        let request = request_id(&events);
+        let events = until(&mut harness.events, "turn_item.updated", "waiting").await;
+        let shown = card(&events);
+        assert_eq!(shown["prompt"], "Claude's own words");
+        assert_eq!(shown["toolName"].as_str(), own, "{name}");
+        harness
+            .session
+            .respond(json!({ "requestId": request, "decision": "accept" }))
+            .unwrap();
+        asked.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
 async fn a_request_claude_withdraws_closes_its_card() {
     let mut harness = harness();
     asking_turn(&harness).await;
