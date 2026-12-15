@@ -942,6 +942,10 @@ fn validation_failure(error: &AcpError) -> InstallError {
         AcpError::ProcessExited { stderr, .. } => stderr.as_deref().unwrap_or_default(),
         _ => "",
     };
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed pattern has two literal alternatives in a balanced group between two supported word boundaries"
+    )]
     static IPV6: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\b(?:AF_INET6|enforce_kernel_ipv6_support)\b")
             .expect("the pattern compiles")
@@ -956,6 +960,37 @@ fn validation_failure(error: &AcpError) -> InstallError {
         "The downloaded Antigravity runtime could not start in this environment."
     };
     InstallError::new("verify", detail)
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_regex_classifies_only_standalone_ipv6_diagnostics() {
+    let detail = |stderr: &str| {
+        validation_failure(&AcpError::ProcessExited {
+            code: Some(1),
+            signal: None,
+            stderr: Some(stderr.to_owned()),
+        })
+        .detail
+    };
+    for stderr in ["socket(AF_INET6): failed", "(enforce_kernel_ipv6_support)"] {
+        assert!(
+            detail(stderr).starts_with("Antigravity requires IPv6 socket support."),
+            "{stderr}"
+        );
+    }
+    for stderr in [
+        "XAF_INET6",
+        "AF_INET6_OLD",
+        "enforce_kernel_ipv6_supporting",
+        "af_inet6",
+    ] {
+        assert_eq!(
+            detail(stderr),
+            "The downloaded Antigravity runtime could not start in this environment.",
+            "{stderr}"
+        );
+    }
 }
 
 #[cfg(test)]
