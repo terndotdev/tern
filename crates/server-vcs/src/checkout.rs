@@ -168,15 +168,43 @@ fn tracking_branch(stdout: &str, upstream_ref: &str) -> Option<String> {
     })
 }
 
+const REMOTE_EXISTS: &str = "GitVcsDriver.switchRef.remoteExists";
+
+fn remote_worker_error(cwd: &str) -> Fail {
+    Fail::Git(git::error(
+        REMOTE_EXISTS,
+        "git",
+        cwd,
+        &[(
+            "detail",
+            "Could not check the remote branch. Try switching branches again.".into(),
+        )],
+    ))
+}
+
 /// `switchRef`: checks out a local branch, or a remote one as a local branch that tracks it.
 pub fn switch_ref(cwd: &str, ref_name: &str) -> Result<Value> {
+    switch_ref_with_remote(cwd, ref_name, |reference| {
+        exists(REMOTE_EXISTS, cwd, reference)
+    })
+}
+
+fn switch_ref_with_remote(
+    cwd: &str,
+    ref_name: &str,
+    lookup: impl FnOnce(&str) -> Result<bool> + Send,
+) -> Result<Value> {
     let local_ref = format!("refs/heads/{ref_name}");
     let remote_ref = format!("refs/remotes/{ref_name}");
     let (local_exists, remote_exists) = std::thread::scope(|scope| {
-        let remote =
-            scope.spawn(|| exists("GitVcsDriver.switchRef.remoteExists", cwd, &remote_ref));
+        let remote = std::thread::Builder::new()
+            .spawn_scoped(scope, || lookup(&remote_ref))
+            .map_err(|_| remote_worker_error(cwd));
         let local = exists("GitVcsDriver.switchRef.localInputExists", cwd, &local_ref);
-        (local, remote.join().expect("remote lookup"))
+        // Join even on local failure so the scope cannot rethrow a worker panic.
+        let remote =
+            remote.and_then(|worker| worker.join().map_err(|_| remote_worker_error(cwd))?);
+        (local, remote)
     });
     let (local_exists, remote_exists) = (local_exists?, remote_exists?);
     let tracking = if remote_exists && !local_exists {
@@ -337,6 +365,85 @@ pub fn create_ref(cwd: &str, ref_name: &str, switch: bool) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn git(cwd: &str, args: &[&str]) -> String {
+        Call::new("test", cwd, args).stdout().unwrap()
+    }
+
+    #[test]
+    fn failed_remote_worker_stops_before_checkout_and_allows_retry() {
+        let repo = tempfile::tempdir().unwrap();
+        let cwd = repo.path().to_str().unwrap();
+        git(cwd, &["init", "-b", "main"]);
+        git(cwd, &["config", "user.name", "Test"]);
+        git(cwd, &["config", "user.email", "test@example.invalid"]);
+        git(cwd, &["commit", "--allow-empty", "-m", "initial"]);
+        git(cwd, &["branch", "topic"]);
+        let file = repo.path().join("note");
+        std::fs::write(&file, "local edit").unwrap();
+
+        let error =
+            switch_ref_with_remote(cwd, "topic", |_| panic!("private payload")).unwrap_err();
+        assert_eq!(error, remote_worker_error(cwd));
+        assert_eq!(git(cwd, &["branch", "--show-current"]).trim(), "main");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "local edit");
+        assert_eq!(
+            switch_ref(cwd, "topic").unwrap(),
+            json!({"refName":"topic"})
+        );
+
+        git(cwd, &["remote", "add", "origin", "."]);
+        git(cwd, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+        assert_eq!(
+            switch_ref(cwd, "origin/feature").unwrap(),
+            json!({"refName":"feature"})
+        );
+        assert_eq!(
+            git(cwd, &["rev-parse", "--symbolic-full-name", "@{upstream}"]).trim(),
+            "refs/remotes/origin/feature"
+        );
+
+        let Err(Fail::Git(error)) = switch_ref(cwd, "missing") else {
+            panic!("expected checkout failure");
+        };
+        assert_eq!(error["operation"], "GitVcsDriver.switchRef.checkout");
+        let checkout = Call::new("test", cwd, &["checkout", "missing", "--"])
+            .run()
+            .unwrap();
+        assert_ne!(checkout.exit_code, 0);
+        assert_eq!(error["exitCode"], checkout.exit_code);
+        assert_eq!(git(cwd, &["branch", "--show-current"]).trim(), "feature");
+    }
+
+    #[test]
+    fn lookup_errors_keep_git_details_and_local_failure_takes_priority() {
+        let repo = tempfile::tempdir().unwrap();
+        let cwd = repo.path().to_str().unwrap();
+        git(cwd, &["init", "-b", "main"]);
+        let failure = || {
+            Call::new(REMOTE_EXISTS, cwd, &["rev-parse", "--verify", "missing"])
+                .checked()
+                .run()
+                .map(|_| true)
+        };
+        let expected = failure().unwrap_err();
+        assert_eq!(
+            switch_ref_with_remote(cwd, "topic", |_| failure()),
+            Err(expected)
+        );
+
+        let missing = repo.path().join("missing");
+        let cwd = missing.to_str().unwrap();
+        let Err(Fail::Git(error)) =
+            switch_ref_with_remote(cwd, "topic", |_| panic!("worker stopped"))
+        else {
+            panic!("expected local lookup failure");
+        };
+        assert_eq!(
+            error["operation"],
+            "GitVcsDriver.switchRef.localInputExists"
+        );
+    }
 
     #[test]
     fn describes_busy_checkouts_as_upstream_does() {
