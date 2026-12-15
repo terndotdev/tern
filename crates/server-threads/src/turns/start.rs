@@ -334,9 +334,11 @@ impl Turns {
                 self.idle_without_turn(thread_id).await;
                 Ok(())
             }
-            Err(Failure::BeforeRunning(message)) => {
+            Err(Failure::BeforeRunning(not_started)) => {
                 self.idle_without_turn(thread_id).await;
-                self.settle_start_failure(thread_id, run_id, &message).await;
+                let message = not_started.message.clone();
+                self.settle_start_failure(thread_id, run_id, not_started)
+                    .await;
                 self.retry_continuation_start(thread_id, run_id);
                 let options = super::queue::Options {
                     failed_run_id: Some(run_id.to_owned()),
@@ -386,7 +388,7 @@ impl Turns {
     /// Starts the run's turn; whether its events are ingested, which settles it.
     async fn start_run(self: &Arc<Self>, context: Context) -> Result<bool, Failure> {
         if !self.adapters_attached() {
-            return Err(Failure::BeforeRunning(super::NOT_ATTACHED.into()));
+            return Err(Failure::from(super::NOT_ATTACHED.to_owned()));
         }
         // A turn sent while the server starts waits for the instances its adapter launches from.
         if let Some(providers) = self.providers() {
@@ -425,9 +427,7 @@ impl Turns {
         }
         let compact = super::commands::is_compaction(&user_text, &attachments);
         let slash_command = super::commands::is_slash_command_message(&user_text);
-        let stores = self
-            .thread_stores(&context.thread)
-            .map_err(Failure::BeforeRunning)?;
+        let stores = self.thread_stores(&context.thread).map_err(Failure::from)?;
         let mut runtime_policy = json!({
             "runtimeMode": context.thread["runtimeMode"],
             "interactionMode": context.thread["interactionMode"],
@@ -473,7 +473,7 @@ impl Turns {
                 &runtime_policy,
             )
             .await
-            .map_err(Failure::BeforeRunning)?;
+            .map_err(Failure::from)?;
         let broken_native_thread = context.provider_thread["status"] == "error";
         // Opened without the broken native id, a session that was not live starts fresh.
         let opens_fresh_session = broken_native_thread
@@ -489,7 +489,7 @@ impl Turns {
                     &context.provider_thread,
                 )
             })
-            .map_err(|error| Failure::BeforeRunning(error.to_string()))?;
+            .map_err(|error| Failure::from(error.to_string()))?;
         // A compaction carries no inline history, so with a full summary still pending the native
         // session holds none of the conversation: compacting it would summarize nothing.
         let native_id = context.provider_thread["nativeThreadRef"]["nativeId"].as_str();
@@ -544,7 +544,7 @@ impl Turns {
                         run_ordinal,
                     )
                 })
-                .map_err(|error| Failure::BeforeRunning(error.to_string()))?
+                .map_err(|error| Failure::from(error.to_string()))?
         };
         let mut recovery = if recovering {
             match self
@@ -556,7 +556,7 @@ impl Turns {
                     super::handoff::RecoveryReason::NativeSessionLacksKeptTurns,
                 )
                 .await
-                .map_err(Failure::BeforeRunning)?
+                .map_err(Failure::from)?
             {
                 Some(recovered) => Some(recovered),
                 None => return Ok(false),
@@ -570,8 +570,8 @@ impl Turns {
             .read(|transaction| {
                 super::fork::native_fork(transaction, &thread_id, text(&context.run, "id"))
             })
-            .map_err(|error| Failure::BeforeRunning(error.to_string()))?
-            .map_err(Failure::BeforeRunning)?;
+            .map_err(|error| Failure::from(error.to_string()))?
+            .map_err(Failure::from)?;
 
         // Load the provider thread into the session.
         let provider_thread_id = text(&context.provider_thread, "id").to_owned();
@@ -595,15 +595,13 @@ impl Turns {
                     fork.input(&thread_id, &model_selection, &runtime_policy),
                 )
                 .await
-                .map_err(|error| {
-                    Failure::BeforeRunning(explain_failure("fork the provider thread", &error))
-                })?;
+                .map_err(|error| NotStarted::of("fork the provider thread", &error))?;
             forked
                 .as_object()
                 .cloned()
                 .filter(|thread| thread["nativeThreadRef"]["nativeId"].is_string())
                 .ok_or_else(|| {
-                    Failure::BeforeRunning("Codex returned an invalid forked thread.".into())
+                    Failure::from("Codex returned an invalid forked thread.".to_owned())
                 })?
         } else if context.provider_thread["nativeThreadRef"].is_null() {
             let mut input = json!({
@@ -624,9 +622,7 @@ impl Turns {
                 .runtime
                 .run(Operation::EnsureThread, input)
                 .await
-                .map_err(|error| {
-                    Failure::BeforeRunning(explain_failure("ensure a provider thread", &error))
-                })?
+                .map_err(|error| NotStarted::of("ensure a provider thread", &error))?
                 .as_object()
                 .cloned()
                 .unwrap_or_default()
@@ -657,7 +653,7 @@ impl Turns {
                             },
                         )
                         .await
-                        .map_err(Failure::BeforeRunning)?
+                        .map_err(Failure::from)?
                     {
                         Some((replacement, recovered)) => {
                             recovery = Some((replacement.clone(), recovered));
@@ -667,10 +663,7 @@ impl Turns {
                     }
                 }
                 Err(error) => {
-                    return Err(Failure::BeforeRunning(explain_failure(
-                        "resume a provider thread",
-                        &error,
-                    )));
+                    return Err(NotStarted::of("resume a provider thread", &error).into());
                 }
             }
         };
@@ -700,7 +693,7 @@ impl Turns {
                         native.as_deref(),
                     )
                 })
-                .map_err(|error| Failure::BeforeRunning(error.to_string()))?
+                .map_err(|error| Failure::from(error.to_string()))?
         } else {
             None
         };
@@ -741,7 +734,7 @@ impl Turns {
         let context_usage = self
             .handoff_usage(&session, &context, &loaded)
             .await
-            .map_err(Failure::BeforeRunning)?;
+            .map_err(Failure::from)?;
         let now = iso(Timestamp::now().as_millisecond());
         let running_thread = running_provider_thread(
             &loaded,
@@ -883,7 +876,7 @@ impl Turns {
                 let related = routable_subagents(transaction, &guard_thread)?;
                 Ok(Some((has_turns, app_thread, related)))
             })
-            .map_err(|error| Failure::BeforeRunning(error.to_string()))?;
+            .map_err(|error| Failure::from(error.to_string()))?;
         let Some((
             native_thread_has_turns,
             app_thread,
@@ -1139,7 +1132,7 @@ impl Turns {
             .read(|transaction| {
                 super::handoff::side_chat_pending(transaction, thread_id, &context.run)
             })
-            .map_err(|error| Failure::BeforeRunning(error.to_string()))?;
+            .map_err(|error| Failure::from(error.to_string()))?;
         if context.run.get("freshContext") != Some(&Value::Bool(true)) {
             return Ok(Some(carried.into_iter().next()));
         }
@@ -1149,7 +1142,7 @@ impl Turns {
                 .read(|transaction| {
                     super::boundary::is_scheduled_fresh_run(transaction, thread_id, &context.run)
                 })
-                .map_err(|error| Failure::BeforeRunning(error.to_string()))?
+                .map_err(|error| Failure::from(error.to_string()))?
         {
             return Ok(Some(None));
         }
@@ -1177,7 +1170,7 @@ impl Turns {
                 text(&context.attempt, "id"),
                 &mut events,
             )
-            .map_err(Failure::BeforeRunning)?;
+            .map_err(Failure::from)?;
         Ok(retired.then_some(None))
     }
 
@@ -1199,6 +1192,7 @@ impl Turns {
         )
         .await
         .map(|(session, _)| session)
+        .map_err(|not_started| not_started.message)
     }
 
     /// Like [`Self::session`], also reporting whether a new session was opened (`true`) or a live
@@ -1210,7 +1204,7 @@ impl Turns {
         instance_id: &str,
         model_selection: &Value,
         runtime_policy: &Value,
-    ) -> Result<(Arc<Session>, bool), String> {
+    ) -> Result<(Arc<Session>, bool), NotStarted> {
         let thread_id = thread_id.to_owned();
         let held_id = provider_thread["providerSessionId"].as_str();
         let mut sessions = loop {
@@ -1250,7 +1244,7 @@ impl Turns {
         );
         let adapter = self
             .adapter(instance_id)
-            .ok_or_else(|| super::NOT_ATTACHED.to_owned())?;
+            .ok_or_else(|| NotStarted::from(super::NOT_ATTACHED.to_owned()))?;
         // The adapter receives the thread's MCP tools with the open, and reads the native
         // session from the same registry that issued its token.
         let facts = self.mcp_facts(&thread_id).await;
@@ -1321,7 +1315,7 @@ impl Turns {
                 if let Some(credential) = &credential {
                     self.mcp.release(&thread_id, credential);
                 }
-                return Err(explain_failure("open a provider session", &error));
+                return Err(NotStarted::of("open a provider session", &error));
             }
         };
         let provider_session = runtime.opened().provider_session.clone();
@@ -1409,7 +1403,17 @@ impl Turns {
 
     /// `settleRunBeforeStart` for a turn that could not start: an error item, then the run, its
     /// attempt and its root node failed, if the run is still starting.
-    async fn settle_start_failure(&self, thread_id: &str, run_id: &str, message: &str) {
+    async fn settle_start_failure(&self, thread_id: &str, run_id: &str, not_started: NotStarted) {
+        let failure = not_started.failure.unwrap_or_else(|| {
+            json!({
+                "class": "unknown", "message": not_started.message, "code": null, "retryable": null,
+            })
+        });
+        let title = if failure["class"] == "usage_limit" {
+            "Usage limit reached"
+        } else {
+            "Turn failed to start"
+        };
         self.settle_before_start(
             thread_id,
             run_id,
@@ -1420,12 +1424,9 @@ impl Turns {
                 provider_instance_id: None,
                 item_provider_thread_id: None,
                 item: vec![
-                    ("title", json!("Turn failed to start")),
+                    ("title", json!(title)),
                     ("type", json!("error")),
-                    (
-                        "failure",
-                        json!({ "class": "unknown", "message": message, "code": null, "retryable": null }),
-                    ),
+                    ("failure", failure),
                 ],
                 provider_thread_update: false,
             },
@@ -1578,7 +1579,7 @@ fn described(error: &AdapterError) -> Option<Value> {
 }
 
 /// Whether a failed `ResumeThread` should recover in a fresh native session instead of failing the
-/// turn. Another process owning the native thread (`ProviderAdapterThreadInUseError`), an
+/// turn. A reached usage limit (`providerFailure`), another process owning the native thread (`ProviderAdapterThreadInUseError`), an
 /// unresponsive provider whose outcome is unknown (`outcomeUnknown`), a cancelled call, or a lost
 /// adapter must not replace the session or mark the native thread broken.
 fn should_recover_resume_failure(error: &AdapterError) -> bool {
@@ -1589,6 +1590,10 @@ fn should_recover_resume_failure(error: &AdapterError) -> bool {
         return false;
     }
     if error.tag() == Some(tern_server_provider::error::THREAD_IN_USE) {
+        return false;
+    }
+    // A fresh session would meet the same limit, and leave the conversation's own behind.
+    if described(error).is_some_and(|failure| failure["class"] == "usage_limit") {
         return false;
     }
     !error.data().is_some_and(outcome_unknown)
@@ -1785,7 +1790,7 @@ impl Turns {
                     has_conversation(transaction, thread_id)?,
                 ))
             })
-            .map_err(|error| Failure::BeforeRunning(error.to_string()))?;
+            .map_err(|error| Failure::from(error.to_string()))?;
         let instance =
             native_instance.unwrap_or_else(|| text(&context.run, "providerInstanceId").to_owned());
         let settle = |signal, status, item| Settle {
@@ -1827,7 +1832,7 @@ impl Turns {
             .as_ref()
             .unwrap_or(&context.message);
         if self.adapter(&instance).is_none() {
-            return Err(Failure::BeforeRunning(super::NOT_ATTACHED.into()));
+            return Err(Failure::from(super::NOT_ATTACHED.to_owned()));
         }
         let handled = match self.providers() {
             Some(providers) => {
@@ -1882,13 +1887,45 @@ struct Settle {
 
 /// How a start failed: before the running transition, which settles the run here, or after,
 /// which its stream settles.
-enum Failure {
-    BeforeRunning(String),
+pub(super) enum Failure {
+    BeforeRunning(NotStarted),
     Running(String),
     /// Settled before it started, by the server: with whether it failed.
     Settled {
         failed: bool,
     },
+}
+
+/// Why a turn did not start.
+pub(super) struct NotStarted {
+    pub message: String,
+    /// The failure the adapter described, such as a usage limit, which stands for the message.
+    pub failure: Option<Value>,
+}
+
+impl NotStarted {
+    /// The adapter could not do `operation`.
+    pub(super) fn of(operation: &str, error: &AdapterError) -> Self {
+        Self {
+            message: explain_failure(operation, error),
+            failure: described(error),
+        }
+    }
+}
+
+impl From<String> for NotStarted {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            failure: None,
+        }
+    }
+}
+
+impl<T: Into<NotStarted>> From<T> for Failure {
+    fn from(error: T) -> Self {
+        Self::BeforeRunning(error.into())
+    }
 }
 
 /// `LEADING_COMMAND`: a slash command or a skill mention such as `$deploy`, which providers read
@@ -2655,6 +2692,49 @@ mod tests {
         assert_eq!(pt["status"], "idle");
         assert_eq!(pt["nativeThreadRef"]["nativeId"], "old-native");
         assert_eq!(stored_run_status(&harness.db), "failed");
+    }
+
+    #[tokio::test]
+    async fn a_usage_limit_before_the_turn_settles_the_run_as_limited() {
+        let failure = json!({
+            "class": "usage_limit", "message": "The fake quota ran out.", "code": "QUOTA_EXHAUSTED",
+            "retryable": true, "resetAt": "2099-01-01T00:00:00.000Z",
+        });
+        let harness = setup(
+            "idle",
+            rpc_failed(
+                "Failed to resume antigravity provider thread pt-1.",
+                Some(json!({
+                    "_tag": "ProviderAdapterResumeThreadError", "providerFailure": failure,
+                })),
+            ),
+        );
+
+        assert!(harness.turns.start("t-1", "run-2").await.is_err());
+
+        // The conversation's own session stays, to go on once the limit resets.
+        let calls = harness.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        let thread = stored_provider_thread(&harness.db);
+        assert_eq!(thread["nativeThreadRef"]["nativeId"], "old-native");
+        assert_eq!(stored_run_status(&harness.db), "failed");
+        let stored = |sql: &str| -> Value {
+            let raw: String = harness
+                .db
+                .read(|tx| tx.query_row(sql, [], |row| row.get(0)))
+                .unwrap();
+            serde_json::from_str(&raw).unwrap()
+        };
+        let run = stored(
+            "SELECT payload_json FROM orchestration_v2_projection_runs WHERE run_id = 'run-2'",
+        );
+        assert_eq!(run["failure"], failure);
+        let item = stored(
+            "SELECT payload_json FROM orchestration_v2_projection_turn_items \
+             WHERE run_id = 'run-2' AND type = 'error'",
+        );
+        assert_eq!(item["title"], "Usage limit reached");
+        assert_eq!(item["failure"], failure);
     }
 
     #[tokio::test]
