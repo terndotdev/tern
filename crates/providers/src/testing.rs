@@ -3,41 +3,97 @@
 //! feature.
 
 use jiff::{Timestamp, ToSpan as _};
-use serde_json::json;
-use tern_protocol::server::ServerProvider;
+use serde_json::{Map, Value};
+use tern_protocol::server::{
+    AuthStatus, ProviderAuth, ProviderModel, ProviderStatus, ServerProvider,
+};
 
-use crate::claude_accounts::Account;
+use crate::claude_accounts::{Account, KnownLimits, KnownWindow};
 
 /// A server's providers: Codex and Claude Code signed in and ready, each
 /// with a few models, and the Antigravity runtime not installed.
 pub fn providers() -> Vec<ServerProvider> {
-    [
-        json!({
-            "instanceId": "codex", "driver": "codex", "displayName": "Codex",
-            "enabled": true, "installed": true, "version": "0.98.0", "status": "ready",
-            "auth": { "status": "authenticated", "type": "chatgpt", "email": "dev@example.com" },
-            "models": [
-                { "slug": "gpt-5.5", "name": "GPT-5.5", "isDefault": true },
-                { "slug": "gpt-5.5-mini", "name": "GPT-5.5 Mini" },
+    let provider = |id: &str, display_name: &str| ServerProvider {
+        instance_id: id.into(),
+        driver: Some(id.into()),
+        display_name: Some(display_name.into()),
+        enabled: false,
+        installed: false,
+        version: None,
+        status: ProviderStatus::Disabled,
+        auth: None,
+        message: None,
+        availability: None,
+        supports_text_generation: None,
+        usage_limits: None,
+        models: Vec::new(),
+        setup: None,
+        setup_mode: None,
+        supported_runtime_modes: None,
+        show_interaction_mode_toggle: None,
+        supports_conversation_rollback: None,
+        slash_commands: Vec::new(),
+        skills: Vec::new(),
+        workspace_snapshots: None,
+    };
+    let model = |slug: &str, name: &str, short_name: Option<&str>, is_default| ProviderModel {
+        slug: slug.into(),
+        name: name.into(),
+        short_name: short_name.map(str::to_owned),
+        is_default,
+        is_legacy: None,
+        capabilities: None,
+    };
+
+    vec![
+        ServerProvider {
+            enabled: true,
+            installed: true,
+            version: Some("0.98.0".into()),
+            status: ProviderStatus::Ready,
+            auth: Some(ProviderAuth {
+                status: AuthStatus::Authenticated,
+                kind: Some("chatgpt".into()),
+                label: None,
+                email: Some("dev@example.com".into()),
+                can_logout: None,
+            }),
+            models: vec![
+                model("gpt-5.5", "GPT-5.5", None, Some(true)),
+                model("gpt-5.5-mini", "GPT-5.5 Mini", None, None),
             ],
-        }),
-        json!({
-            "instanceId": "claudeAgent", "driver": "claudeAgent", "displayName": "Claude Code",
-            "enabled": true, "installed": true, "version": "2.4.1", "status": "ready",
-            "auth": { "status": "authenticated", "label": "Claude Max Subscription" },
-            "models": [
-                { "slug": "claude-opus-5-5", "name": "Claude Opus 5.5", "shortName": "Opus 5.5", "isDefault": true },
-                { "slug": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "shortName": "Sonnet 5.5" },
+            ..provider("codex", "Codex")
+        },
+        ServerProvider {
+            enabled: true,
+            installed: true,
+            version: Some("2.4.1".into()),
+            status: ProviderStatus::Ready,
+            auth: Some(ProviderAuth {
+                status: AuthStatus::Authenticated,
+                kind: None,
+                label: Some("Claude Max Subscription".into()),
+                email: None,
+                can_logout: None,
+            }),
+            models: vec![
+                model(
+                    "claude-opus-5-5",
+                    "Claude Opus 5.5",
+                    Some("Opus 5.5"),
+                    Some(true),
+                ),
+                model(
+                    "claude-sonnet-5-5",
+                    "Claude Sonnet 5.5",
+                    Some("Sonnet 5.5"),
+                    None,
+                ),
             ],
-        }),
-        json!({
-            "instanceId": "antigravity", "driver": "antigravity", "displayName": "Antigravity",
-            "enabled": false, "installed": false, "status": "disabled", "models": [],
-        }),
+            ..provider("claudeAgent", "Claude Code")
+        },
+        provider("antigravity", "Antigravity"),
     ]
-    .into_iter()
-    .map(|value| serde_json::from_value(value).expect("a fake provider"))
-    .collect()
 }
 
 /// The id of the fake account the CLI is signed in to.
@@ -48,34 +104,49 @@ pub const SIGNED_IN: &str = "account-1";
 /// one at its limit for another hour; and one whose limits tern has not
 /// seen.
 pub fn claude_accounts(now: Timestamp) -> Vec<Account> {
-    let checked = now.to_string();
-    let resets = |hours: i64| (now + hours.hours()).to_string();
-    [
-        json!({
-            "id": SIGNED_IN, "email": "work@example.com", "oauthAccount": {},
-            "limits": { "checkedAt": checked, "windows": [
-                { "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 48.0, "resetsAt": resets(3) },
-                { "id": "seven_day", "kind": "weekly", "label": "Weekly", "usedPercent": 31.0, "resetsAt": resets(100) },
-            ] },
-        }),
-        json!({
-            "id": "account-2", "label": "Personal", "email": "me@example.com", "oauthAccount": {},
-            "limits": { "checkedAt": checked, "windows": [
-                { "id": "seven_day", "kind": "weekly", "label": "Weekly", "usedPercent": 92.0, "resetsAt": resets(48) },
-            ] },
-        }),
-        json!({
-            "id": "account-3", "email": "jiwoo.lee@example.com", "oauthAccount": {},
-            "limits": { "checkedAt": checked, "windows": [
-                { "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 100.0, "resetsAt": resets(1) },
-            ] },
-        }),
-        json!({
-            "id": "account-4", "email": "studio@example.org", "organization": "Example Studio",
-            "oauthAccount": {},
-        }),
+    let account = |id: &str, email: &str| Account {
+        id: id.into(),
+        label: None,
+        email: Some(email.into()),
+        organization: None,
+        oauth_account: Value::Object(Map::new()),
+        limits: None,
+        comparison_limits: None,
+        plan: None,
+    };
+    let checked_at = now.to_string();
+    let limits = |windows| KnownLimits {
+        checked_at: checked_at.clone(),
+        windows,
+    };
+    let window = |id: &str, kind: &str, label: &str, used_percent, hours: i64| KnownWindow {
+        id: id.into(),
+        kind: kind.into(),
+        label: label.into(),
+        used_percent,
+        resets_at: Some((now + hours.hours()).to_string()),
+        burn: None,
+    };
+    let session = |used, hours| window("five_hour", "session", "Session", used, hours);
+    let weekly = |used, hours| window("seven_day", "weekly", "Weekly", used, hours);
+
+    vec![
+        Account {
+            limits: Some(limits(vec![session(48., 3), weekly(31., 100)])),
+            ..account(SIGNED_IN, "work@example.com")
+        },
+        Account {
+            label: Some("Personal".into()),
+            limits: Some(limits(vec![weekly(92., 48)])),
+            ..account("account-2", "me@example.com")
+        },
+        Account {
+            limits: Some(limits(vec![session(100., 1)])),
+            ..account("account-3", "jiwoo.lee@example.com")
+        },
+        Account {
+            organization: Some("Example Studio".into()),
+            ..account("account-4", "studio@example.org")
+        },
     ]
-    .into_iter()
-    .map(|value| serde_json::from_value(value).expect("a fake account"))
-    .collect()
 }
