@@ -10,6 +10,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// the config stream.
 pub const REFRESH_PROVIDERS: &str = "server.refreshProviders";
 
+/// Takes a [`CheckClaudeAccountInput`] and returns a [`CheckedClaudeAccount`].
+/// tern's own: upstream reads only the account in use.
+pub const CHECK_CLAUDE_ACCOUNT: &str = "server.checkClaudeAccount";
+
 /// Takes a [`ConsumeResetCreditInput`] and returns a [`ConsumeResetCreditResult`].
 pub const CONSUME_RESET_CREDIT: &str = "provider.consumeResetCredit";
 
@@ -121,6 +125,43 @@ pub(crate) fn lenient<'de, D: Deserializer<'de>>(
 ) -> Result<Option<UsageLimits>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
+/// Which Claude account to read the limits of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckClaudeAccountInput {
+    /// The Claude instance whose settings Claude Code runs with.
+    pub instance_id: String,
+    /// The Claude Code config folder the account is signed in to, as the
+    /// instance's `homePath` takes it. Claude Code's own when `None`.
+    pub home_path: Option<String>,
+}
+
+/// What a check of a Claude account found: its limits, or why not.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckedClaudeAccount {
+    #[serde(default)]
+    pub limits: Option<UsageLimits>,
+    /// The account Claude Code said it was signed in to.
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub failure: Option<ClaudeCheckFailure>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClaudeCheckFailure {
+    SignedOut,
+    Offline,
+    RateLimited,
+    /// A turn runs in the folder.
+    TurnRunning,
+    /// Claude Code gave no limits.
+    #[serde(other)]
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]

@@ -76,8 +76,8 @@ use tern_protocol::thread::{
     ThreadStreamItem, TurnItem,
 };
 use tern_protocol::usage_limits::{
-    CONSUME_RESET_CREDIT, ConsumeResetCreditInput, ConsumeResetCreditResult, REFRESH_PROVIDERS,
-    RefreshProvidersInput,
+    CHECK_CLAUDE_ACCOUNT, CONSUME_RESET_CREDIT, CheckClaudeAccountInput, CheckedClaudeAccount,
+    ConsumeResetCreditInput, ConsumeResetCreditResult, REFRESH_PROVIDERS, RefreshProvidersInput,
 };
 use tern_protocol::vcs::{
     CreateRefInput, CreateRefResult, LIST_REFS_MAX_LIMIT, ListRefsInput, ListRefsResult,
@@ -246,6 +246,11 @@ pub enum Recorded {
     Dispatch(Command),
     Settings(UpdateSettingsInput),
     RecheckSignIn(String),
+    /// A Claude account to check, with where its answer goes.
+    CheckClaudeAccount(
+        CheckClaudeAccountInput,
+        oneshot::Sender<Result<CheckedClaudeAccount, String>>,
+    ),
 }
 
 enum Request {
@@ -286,6 +291,10 @@ enum Request {
     RefreshProviders(Option<String>),
     RefreshProvider(RefreshProvidersInput, oneshot::Sender<Result<(), String>>),
     RecheckSignIn(String),
+    CheckClaudeAccount(
+        CheckClaudeAccountInput,
+        oneshot::Sender<Result<CheckedClaudeAccount, String>>,
+    ),
     ConsumeResetCredit(ConsumeResetCreditInput),
     ReadFile {
         cwd: String,
@@ -472,8 +481,8 @@ impl Backend {
     }
 
     /// A backend that records dispatched commands, settings it is asked to
-    /// save and sign-ins it is asked to check again, without opening a
-    /// connection.
+    /// save, sign-ins it is asked to check again and Claude accounts it is
+    /// asked to check, without opening a connection.
     #[cfg(feature = "testing")]
     pub fn record_requests() -> (Self, impl FnMut() -> Vec<Recorded>) {
         let (requests, mut received) = mpsc::unbounded_channel();
@@ -487,6 +496,9 @@ impl Backend {
                     Request::Dispatch(command, _, _) => Some(Recorded::Dispatch(command)),
                     Request::UpdateSettings(input) => Some(Recorded::Settings(input)),
                     Request::RecheckSignIn(instance) => Some(Recorded::RecheckSignIn(instance)),
+                    Request::CheckClaudeAccount(input, reply) => {
+                        Some(Recorded::CheckClaudeAccount(input, reply))
+                    }
                     _ => None,
                 })
                 .collect()
@@ -673,6 +685,19 @@ impl Backend {
     /// [`Event::ProvidersRefreshed`].
     pub fn recheck_sign_in(&self, instance: String) {
         let _ = self.requests.send(Request::RecheckSignIn(instance));
+    }
+
+    /// Asks the server to read the limits of a Claude account not in use,
+    /// with Claude Code in its folder.
+    pub fn check_claude_account(
+        &self,
+        input: CheckClaudeAccountInput,
+    ) -> oneshot::Receiver<Result<CheckedClaudeAccount, String>> {
+        let (reply, answer) = oneshot::channel();
+        let _ = self
+            .requests
+            .send(Request::CheckClaudeAccount(input, reply));
+        answer
     }
 
     /// Redeems a banked reset of a provider's limits. What it did arrives as
@@ -1321,6 +1346,16 @@ async fn session(
                             .call::<serde_json::Value>(REFRESH_PROVIDERS, input)
                             .await
                             .map(drop)
+                            .map_err(|error| error.to_string());
+                        let _ = reply.send(result);
+                    });
+                }
+                Request::CheckClaudeAccount(input, reply) => {
+                    let connection = connection.clone();
+                    tokio::spawn(async move {
+                        let result = connection
+                            .call::<CheckedClaudeAccount>(CHECK_CLAUDE_ACCOUNT, input)
+                            .await
                             .map_err(|error| error.to_string());
                         let _ = reply.send(result);
                     });
