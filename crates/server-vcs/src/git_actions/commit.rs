@@ -247,6 +247,10 @@ fn available_feature_branch(refs: &str, preferred: &str) -> String {
 }
 
 fn conventional_subject(subject: &str) -> String {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed pattern uses balanced groups, escaped scope delimiters, and valid character ranges and anchors"
+    )]
     static CAPITALIZED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^([a-z]+(?:\([^)\n]*\))?!?: )([A-Z][a-z]*)([A-Z0-9a-z]|$|[^A-Za-z0-9])")
             .expect("a valid Conventional Commits pattern")
@@ -254,10 +258,15 @@ fn conventional_subject(subject: &str) -> String {
     let Some(found) = CAPITALIZED.captures(subject) else {
         return subject.to_owned();
     };
+    // Group 3 participates in every match, capturing an empty string at the end.
     if found[3].bytes().any(|byte| byte.is_ascii_alphanumeric()) {
         return subject.to_owned();
     }
-    let word = found.get(2).expect("there is a description");
+    #[expect(
+        clippy::expect_used,
+        reason = "group 2 is the required description word and always starts with an ASCII capital"
+    )]
+    let word = found.get(2).expect("the required description word");
     let mut rewritten = subject.to_owned();
     rewritten.replace_range(word.range(), &word.as_str().to_ascii_lowercase());
     rewritten
@@ -303,4 +312,53 @@ pub(super) fn result(commit: Option<(&str, &str)>, branch: Option<&str>) -> Valu
         "pr": {"status": "skipped_not_requested"},
         "toast": toast,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::conventional_subject;
+
+    #[test]
+    fn conventional_subject_lowercases_at_description_boundaries() {
+        for (subject, expected) in [
+            ("feat: Add files", "feat: add files"),
+            ("fix(core): Add", "fix(core): add"),
+            ("fix!: Add", "fix!: add"),
+            ("fix(core)!: Add", "fix(core)!: add"),
+            ("fix(): Add", "fix(): add"),
+            ("fix(한글): Add", "fix(한글): add"),
+            ("feat: A", "feat: a"),
+            ("feat: Add.", "feat: add."),
+            ("feat: Add_more", "feat: add_more"),
+            ("feat: Café", "feat: café"),
+            ("feat: A🌱", "feat: a🌱"),
+            ("feat: Add\n", "feat: add\n"),
+        ] {
+            assert_eq!(conventional_subject(subject), expected, "{subject:?}");
+        }
+    }
+
+    #[test]
+    fn conventional_subject_preserves_other_inputs() {
+        for subject in [
+            "",
+            "Add files",
+            "Feat: Add files",
+            "feat:Add files",
+            "feat:  Add files",
+            "feat: ",
+            "fix(core: Add",
+            "fix(co\nre): Add",
+            "fix(core)!!: Add",
+            "feat: add files",
+            "feat: API",
+            "feat: GitHub",
+            "feat: Add2",
+            "feat: 2FA",
+            "feat: Éclair",
+            "feat: 한글",
+        ] {
+            assert_eq!(conventional_subject(subject), subject, "{subject:?}");
+        }
+    }
 }
