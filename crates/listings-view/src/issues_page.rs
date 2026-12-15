@@ -696,7 +696,7 @@ impl IssuesPage {
                             }))
                             .child(div().flex_1())
                             .children(
-                                common::ago(&entry.updated_at, text)
+                                common::ago(issues::listed_at(entry, self.query.sort), text)
                                     .map(|ago| div().flex_none().child(ago)),
                             ),
                     ),
