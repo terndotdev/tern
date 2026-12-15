@@ -185,11 +185,13 @@ impl Workspace {
                 // replaces is left out: it closes.
                 let into = self.tab_for_file(&path);
                 let tabs = self
+                    .panel
                     .files
                     .iter_mut()
                     .filter(|(open, _)| into != PanelTab::File((*open).clone()))
                     .map(|(_, open)| open);
                 let previews = self
+                    .panel
                     .files_tabs
                     .iter_mut()
                     .filter(|tab| into != PanelTab::Files(tab.id))
@@ -198,6 +200,16 @@ impl Workspace {
                     if open.save_target() == Some(&target) {
                         file.share_editor(open);
                     }
+                }
+                // A thread that left it open shows what was read now, edits
+                // not written yet included.
+                for open in self
+                    .panels
+                    .away_mut()
+                    .flat_map(own_panel::ThreadPanel::open_files_mut)
+                    .filter(|open| open.save_target() == Some(&target))
+                {
+                    open.take_editor(&file);
                 }
                 file
             }
@@ -254,6 +266,13 @@ impl Workspace {
     /// without losing an edit it could still save.
     fn files_saved(&self) -> bool {
         self.file_saves.values().all(|save| save.queue.settled())
+    }
+
+    /// Whether an edit is on its way to the server, not waiting for the
+    /// user to pause.
+    #[cfg(test)]
+    pub(super) fn writing_files(&self) -> bool {
+        self.file_saves.values().any(|save| save.timer.is_none())
     }
 
     /// Sends what is left of every file not being written now, for a quit
@@ -331,14 +350,9 @@ impl Workspace {
         };
         save.queue.finished(revision, result);
         let failure = save.queue.failure().map(str::to_owned);
-        let open = self
-            .files
-            .values_mut()
-            .chain(
-                self.files_tabs
-                    .iter_mut()
-                    .filter_map(|tab| tab.preview.as_mut()),
-            )
+        let open = std::iter::once(&mut self.panel)
+            .chain(self.panels.away_mut())
+            .flat_map(own_panel::ThreadPanel::open_files_mut)
             .filter(|file| file.save_target() == Some(&target));
         for file in open {
             file.set_save_failure(failure.clone());

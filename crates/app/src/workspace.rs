@@ -112,6 +112,7 @@ mod mini_player;
 pub mod model_picker;
 mod open_files;
 mod open_in_editor;
+mod own_panel;
 mod palette;
 mod previews;
 mod project_search;
@@ -266,8 +267,9 @@ pub struct Workspace {
     /// A file that could not open, with the timer that puts the notice away.
     file_notice: Option<(tern_conversation_view::notice::FileNotice, Task<()>)>,
     /// The files messages carry being fetched to open, by attachment id,
-    /// with their names.
-    opening_attachments: std::collections::HashMap<String, String>,
+    /// with their names and whose panel asked.
+    opening_attachments:
+        std::collections::HashMap<String, (String, tern_core::panel::owners::Owner)>,
     /// The title generations asked for and not yet ended.
     regenerating: Vec<(ThreadId, CommandId)>,
     /// The thread actions that can still be undone.
@@ -309,18 +311,24 @@ pub struct Workspace {
     sidebar_epoch: u64,
     /// The sidebar's width while its edge is dragged, until the drag ends.
     dragged_sidebar_width: Option<f32>,
-    /// The tabs of the panel beside the conversation.
-    panel_tabs: tern_core::panel::Tabs,
-    /// Where their strip is scrolled to.
-    panel_tab_scroll: right_panel::TabScroll,
+    /// The panel beside the conversation, of what is on screen.
+    panel: own_panel::ThreadPanel,
+    /// The panels of the active server's other threads.
+    panels: tern_core::panel::owners::Panels<own_panel::ThreadPanel>,
+    /// How the panel was at the last quit, if it was open, until the first
+    /// thread shows.
+    panel_on_launch: Option<prefs::panels::PanelMode>,
+    /// The files asked of the server for a panel.
+    panel_reads: Vec<own_panel::PanelRead>,
+    /// Set as another panel comes on screen, so focus the old one held goes
+    /// to the workspace.
+    panel_changed: bool,
     /// What the panel shows with no tab open, to pick what to open.
     panel_launcher: Entity<launcher::Launcher>,
     /// The menu of the "+" after the panel's tabs, and whether it is open.
     add_menu: Entity<launcher::Launcher>,
     add_menu_open: bool,
     _launcher_events: [Subscription; 2],
-    /// The files open in the panel, by the path the server read them at.
-    files: std::collections::HashMap<String, FilePanel>,
     /// The edits of files on their way to the server, by file.
     file_saves:
         std::collections::HashMap<tern_conversation::file_save::SaveTarget, file_saves::FileSave>,
@@ -329,27 +337,13 @@ pub struct Workspace {
     /// Set when the terminal on screen ended, so the next frame gives focus
     /// to the tab beside it or the conversation.
     refocus_after_terminal: Option<terminals::Refocus>,
-    /// What the thread's runs changed, while its tab is open.
-    changes: Option<(Entity<ChangesPanel>, Subscription)>,
-    /// The thread's pull request, while its tab is open.
-    pull_request: Option<(
-        Entity<tern_git_view::pull_request_panel::PullRequestPanel>,
-        Subscription,
-    )>,
     /// The Docker engine's containers, while their tab is open.
     docker: Option<Entity<tern_docker_view::docker_panel::DockerPanel>>,
-    /// The browser tabs, by the number each took as it opened.
-    previews: Vec<(
-        u64,
-        Entity<tern_preview_view::panel::PreviewPanel>,
-        Subscription,
-    )>,
     /// The number the last browser tab took.
     next_preview: u64,
-    /// The search of the thread's files, while its tab is open.
-    project_search: Option<(Entity<SearchPanel>, Subscription)>,
-    /// The Files tabs, in the order they opened.
-    files_tabs: Vec<files::FilesTab>,
+    /// The text search the server runs now, and the number the last one took.
+    content_search: Option<project_search::Sent>,
+    content_searches: u64,
     /// The number the last Files tab took.
     next_files: u64,
     /// Whether the edge of the Files tab's tree is being dragged.
@@ -361,18 +355,11 @@ pub struct Workspace {
     no_rewind: std::collections::HashSet<String>,
     /// The device the selected thread has open, in the panel.
     device: Option<(String, Entity<DevicePanel>, [Subscription; 6])>,
-    /// The server's devices, while the device tab shows them.
-    devices: Option<(
-        Entity<tern_devices_view::device_list::DeviceList>,
-        Subscription,
-    )>,
     /// The setup of the server's devices, while it is open.
     device_setup: WeakEntity<tern_devices_view::device_setup::DeviceSetup>,
     /// The devices the user opened, by thread, the latest last. Closing one
     /// closes it on the server.
     user_devices: Vec<(ThreadId, tern_devices::DeviceKey)>,
-    /// A device whose tab the user closed while the thread keeps it open.
-    closed_device: Option<String>,
     /// The screens the threads float over the conversation.
     floating: mini_player::Floating,
     /// The mirror of another Mac app's window, while its tab is open.
@@ -442,6 +429,7 @@ pub struct Workspace {
     /// for themselves what notifications would say.
     window_active: bool,
     _window_activation: Subscription,
+    _focus_lost: Subscription,
     /// How the window is, which each backend reports to its server.
     presence: Watcher,
 }
@@ -477,9 +465,11 @@ impl Workspace {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let saved_panels = prefs::get(cx).panels;
-        let mut panel_tabs = tern_core::panel::Tabs::default();
-        if saved_panels.tools.mode != prefs::panels::PanelMode::Collapsed {
-            panel_tabs.toggle_collapsed();
+        let mut panel = own_panel::ThreadPanel::default();
+        let panel_on_launch = Some(saved_panels.tools.mode)
+            .filter(|mode| *mode != prefs::panels::PanelMode::Collapsed);
+        if panel_on_launch.is_some() {
+            panel.tabs.toggle_collapsed();
         }
         let panel_launcher = cx.new(|cx| launcher::Launcher::new(launcher::Style::Empty, cx));
         let add_menu = cx.new(|cx| launcher::Launcher::new(launcher::Style::Menu, cx));
@@ -567,6 +557,13 @@ impl Workspace {
                 cx.notify();
             }
         });
+        // Focus in a panel that went with its thread would leave the
+        // shortcuts nowhere to go.
+        let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
+            if std::mem::take(&mut this.panel_changed) {
+                window.focus(&this.focus_handle, cx);
+            }
+        });
         let mut this = Self {
             connect_form,
             servers: Servers::default(),
@@ -622,36 +619,33 @@ impl Workspace {
             sidebar_epoch: 0,
             dragged_sidebar_width: None,
             message_search: None,
-            panel_tabs,
-            panel_tab_scroll: Default::default(),
+            panel,
+            panels: Default::default(),
+            panel_on_launch,
+            panel_reads: Vec::new(),
+            panel_changed: false,
             panel_launcher,
             add_menu,
             add_menu_open: false,
             _launcher_events: launcher_events,
-            files: Default::default(),
             file_saves: Default::default(),
             restore_drawer_on_launch: saved_panels.terminal.mode
                 != prefs::panels::PanelMode::Collapsed,
             refocus_after_terminal: None,
-            changes: None,
-            pull_request: None,
             #[cfg(target_os = "macos")]
             mac_app: None,
             docker: None,
-            previews: Vec::new(),
             next_preview: 0,
-            project_search: None,
-            files_tabs: Vec::new(),
+            content_search: None,
+            content_searches: 0,
             next_files: 0,
             files_pane_dragged: false,
             docks: None,
             dragged_dock: None,
             no_rewind: Default::default(),
             device: None,
-            devices: None,
             device_setup: WeakEntity::new_invalid(),
             user_devices: Vec::new(),
-            closed_device: None,
             floating: Default::default(),
             moving_from: None,
             _search_wait: None,
@@ -712,6 +706,7 @@ impl Workspace {
             _language_changes: language_changes,
             window_active: window.is_window_active(),
             _window_activation: window_activation,
+            _focus_lost: focus_lost,
             presence: Watcher::new(window, cx, |this: &Self| &this.presence),
         };
         for endpoint in saved.endpoints {
@@ -816,6 +811,11 @@ impl Workspace {
     ) {
         let this = self;
         let side_pane = view == &this.side_view;
+        if let (ThreadViewEvent::StartThread(_, _, thread, _), Some(project)) = (event, &this.draft)
+        {
+            // What the new thread's panel holds goes with the thread.
+            this.panels.start(project.clone(), thread.clone());
+        }
         match event {
             ThreadViewEvent::Dispatch(command) => this.send(command.clone(), cx),
             ThreadViewEvent::Send(..) | ThreadViewEvent::StartThread(..)
@@ -841,7 +841,9 @@ impl Workspace {
             ThreadViewEvent::OpenAttachment(id, name) => {
                 if let Some(backend) = this.backend() {
                     backend.load_attachment(id.clone());
-                    this.opening_attachments.insert(id.clone(), name.clone());
+                    let owner = this.panels.on_screen().clone();
+                    this.opening_attachments
+                        .insert(id.clone(), (name.clone(), owner));
                 }
             }
             ThreadViewEvent::FollowOutput(thread, item) => {
@@ -1020,7 +1022,7 @@ impl Workspace {
         self.error = None;
         self.message_search = None;
         self._search_wait = None;
-        self.close_files(cx);
+        self.close_panels(cx);
         self.providers_refreshing = false;
         self.thread_view.update(cx, ThreadView::reset);
         self.side_view.update(cx, ThreadView::reset);
@@ -1158,6 +1160,7 @@ impl Workspace {
         self.draft = None;
         self.issue_draft = None;
         self.selected = thread.clone();
+        self.show_own_panel(cx);
         self.opened_subagent_title = None;
         self.previous_agents = Default::default();
         self.visits = VisitTracker::default();
@@ -1547,6 +1550,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The wide work board follows the thread list and the issues, and
         // goes once it shows nowhere.
+        self.make_shown_work_board(window, cx);
         self.sync_work_board(cx);
         let show_workspace = self.settings.is_none() && !self.page_shows();
         self.remember_panel_visibility(cx);

@@ -2,9 +2,16 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use gpui_kit::Context;
 use jiff::Timestamp;
+use tern_backend::{Backend, ConnectionStatus};
+use tern_core::Shell;
+use tern_scheduled_view::host::ScheduledState;
+
+use super::{Server, Workspace};
 
 struct Scratch(PathBuf);
 
@@ -15,9 +22,12 @@ impl Drop for Scratch {
 }
 
 pub(super) fn run_in_scratch(test: &str) {
+    // Tests that start at the same moment still get a folder each.
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
     let directory = std::env::temp_dir().join(format!(
-        "tern-workspace-{}-{}",
+        "tern-workspace-{}-{}-{}",
         std::process::id(),
+        STARTED.fetch_add(1, Ordering::Relaxed),
         Timestamp::now().as_nanosecond()
     ));
     fs::create_dir(&directory).unwrap();
@@ -67,4 +77,30 @@ pub(super) fn run_in_scratch(test: &str) {
         "{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// A connected server that holds `shell` and whose requests go to `backend`.
+pub(super) fn fake_server(backend: Backend, shell: Shell, cx: &mut Context<Workspace>) -> Server {
+    Server {
+        token: "fake-session".into(),
+        backend,
+        status: ConnectionStatus::Connected,
+        shell,
+        notifier: Default::default(),
+        limited_runs: Default::default(),
+        config: None,
+        usage_reports: Default::default(),
+        device_state: Default::default(),
+        device_state_loaded: false,
+        terminals: Default::default(),
+        scheduled: ScheduledState::Loading,
+        provider_setup: Default::default(),
+        setup_watched: Vec::new(),
+        card_refreshing: Default::default(),
+        limits_refresh: Default::default(),
+        limits_timer: None,
+        reset_at: None,
+        _reset_timer: None,
+        _follow: cx.spawn(async |_, _| {}),
+    }
 }

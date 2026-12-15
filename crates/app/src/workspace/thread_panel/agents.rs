@@ -422,7 +422,11 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.close_thread_popover(cx);
                 this.focus_handle.focus(window, cx);
+                let parent = this.listed_parent();
                 this.select(Some(child.clone()), cx);
+                if this.selected_thread().is_none() {
+                    this.panel.opened_from = parent;
+                }
                 this.opened_subagent_title = Some(open_title.clone());
             }));
         hover_card_on_left(

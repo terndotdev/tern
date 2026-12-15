@@ -156,6 +156,9 @@ impl Workspace {
                     {
                         self.select(None, cx);
                     }
+                    if changed {
+                        self.drop_gone_panels(cx);
+                    }
                 }
                 cx.notify();
                 return;
@@ -328,9 +331,7 @@ impl Workspace {
                     .update(cx, |view, cx| view.set_suggestion(&thread, suggestion, cx));
             }
             Event::ContentsFound { ticket, result } => {
-                if let Some((panel, _)) = &self.project_search {
-                    panel.update(cx, |panel, cx| panel.receive(ticket, result, cx));
-                }
+                self.contents_found(ticket, result, cx);
                 return;
             }
             Event::FileRead {
@@ -338,13 +339,16 @@ impl Workspace {
                 path,
                 line,
                 result,
-            } => match result {
-                Ok(file) => {
-                    let panel = self.read_file_panel(from, &cwd, path.clone(), line, &file, cx);
-                    self.open_file(path, panel, cx);
+            } => {
+                let owner = self.take_reader(&cwd, &path, line);
+                match result {
+                    Ok(file) => self.on_panel_of(owner, cx, |this, cx| {
+                        let panel = this.read_file_panel(from, &cwd, path.clone(), line, &file, cx);
+                        this.open_file(path, panel, cx);
+                    }),
+                    Err(error) => self.file_read_failed(path, line, error, owner, cx),
                 }
-                Err(error) => self.file_read_failed(path, line, error, cx),
-            },
+            }
             Event::MediaBytes(path, result) => {
                 self.media_bytes(path, result, cx);
                 return;
@@ -369,8 +373,11 @@ impl Workspace {
                 range,
                 result,
             } => {
-                if let Some((panel, _)) = &self.changes {
-                    panel.update(cx, |panel, cx| panel.receive(&thread, range, result, cx));
+                // Each takes only what it asked for, on screen or not.
+                for (panel, _) in self.all_panels().filter_map(|own| own.changes.as_ref()) {
+                    panel.update(cx, |panel, cx| {
+                        panel.receive(&thread, range, result.clone(), cx)
+                    });
                 }
                 return;
             }
@@ -384,8 +391,8 @@ impl Workspace {
                 return;
             }
             Event::AttachmentBytes(id, result) => {
-                if let Some(name) = self.opening_attachments.remove(&id) {
-                    self.attachment_opened(name, result, cx);
+                if let Some((name, owner)) = self.opening_attachments.remove(&id) {
+                    self.attachment_opened(name, result, owner, cx);
                 } else {
                     // Either conversation may show the image.
                     if self.side_view.read(cx).open_thread().is_some() {

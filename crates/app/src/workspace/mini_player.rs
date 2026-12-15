@@ -48,7 +48,7 @@ const BOARD_WINDOW: (f32, f32) = (440., 640.);
 /// The players of the threads and what draws them.
 #[derive(Default)]
 pub(super) struct Floating {
-    players: Players<ServerThread>,
+    pub(super) players: Players<ServerThread>,
     /// The work board's card, the same for every thread.
     pub(super) board: Players<()>,
     /// What draws the player's screen, its own view so that the screen's
@@ -213,7 +213,7 @@ impl Workspace {
 
     /// The source the panel shows now, if it shows one the player can.
     fn panel_source(&self) -> Option<Source> {
-        match self.panel_tabs.active()? {
+        match self.panel.tabs.active()? {
             PanelTab::Tool(ToolTab::Device) => self
                 .device
                 .as_ref()
@@ -371,7 +371,7 @@ impl Workspace {
         if self.screen_of(&source).is_none() {
             return;
         }
-        self.panel_tabs.close(&Self::tab_of(&source));
+        self.panel.tabs.close(&Self::tab_of(&source));
         self.floating.players.open(thread, source);
         cx.notify();
     }
@@ -425,7 +425,7 @@ impl Workspace {
         };
         let tab = PanelTab::Tool(ToolTab::Device);
         if mini_player::floats_on_close(prefs::get(cx).auto_float, true)
-            && self.panel_tabs.contains(&tab)
+            && self.panel.tabs.contains(&tab)
         {
             self.floating
                 .players
@@ -444,7 +444,8 @@ impl Workspace {
             return;
         };
         if let Some(source) = self.floating.players.close(&thread) {
-            self.panel_tabs
+            self.panel
+                .tabs
                 .open(Self::tab_of(&source), &prefs::get(cx).panel_tools);
         }
         cx.notify();

@@ -29,7 +29,8 @@ impl Workspace {
     pub(super) fn work_board_spot(&self) -> Option<Spot> {
         self.work_board.as_ref()?;
         Spot::of(
-            self.panel_tabs
+            self.panel
+                .tabs
                 .contains(&PanelTab::Tool(ToolTab::WorkBoard)),
             self.floating.board.get(&()).is_some(),
             self.in_window(&Source::WorkBoard),
@@ -39,19 +40,12 @@ impl Workspace {
     /// Shows the wide board in the panel, making it when it is not open
     /// anywhere, or brings its tab forward.
     pub(super) fn open_work_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.work_board.is_none() {
-            let snapshot = self.work_snapshot(cx);
-            let panel = cx.new(|_| WorkBoardPanel::new(snapshot, Spot::Panel));
-            let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
-                this.work_board_event(event, window, cx)
-            });
-            self.work_board = Some((panel, events));
-        }
+        self.make_work_board(window, cx);
         match self.work_board_spot() {
             // Open elsewhere: the panel brings it back, as its menu would.
             Some(Spot::Floating | Spot::Window) => self.move_work_board(Some(Spot::Panel), cx),
             _ => {
-                self.panel_tabs.open(
+                self.panel.tabs.open(
                     PanelTab::Tool(ToolTab::WorkBoard),
                     &prefs::get(cx).panel_tools,
                 );
@@ -63,6 +57,28 @@ impl Workspace {
         cx.notify();
     }
 
+    fn make_work_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.work_board.is_some() {
+            return;
+        }
+        let snapshot = self.work_snapshot(cx);
+        let panel = cx.new(|_| WorkBoardPanel::new(snapshot, Spot::Panel));
+        let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+            this.work_board_event(event, window, cx)
+        });
+        self.work_board = Some((panel, events));
+    }
+
+    /// Makes the wide board again for a thread whose panel has its tab, as
+    /// it goes while a thread without one shows.
+    pub(super) fn make_shown_work_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = PanelTab::Tool(ToolTab::WorkBoard);
+        if self.work_board.is_none() && self.panel.tabs.contains(&tab) {
+            self.make_work_board(window, cx);
+            self.read_issues_when_due(cx);
+        }
+    }
+
     /// Moves the wide board `to` a place, or closes it with `None`. It
     /// leaves every other place first, so it shows in one at a time.
     pub(super) fn move_work_board(&mut self, to: Option<Spot>, cx: &mut Context<Self>) {
@@ -72,7 +88,9 @@ impl Workspace {
         for spot in spot::closes(to) {
             match spot {
                 Spot::Panel => {
-                    self.panel_tabs.close(&PanelTab::Tool(ToolTab::WorkBoard));
+                    let tab = PanelTab::Tool(ToolTab::WorkBoard);
+                    self.panel.tabs.close(&tab);
+                    self.close_tab_put_away(&tab);
                 }
                 Spot::Floating => {
                     self.floating.board.close(&());
@@ -86,7 +104,7 @@ impl Workspace {
         }
         match to {
             Some(Spot::Panel) => {
-                self.panel_tabs.open(
+                self.panel.tabs.open(
                     PanelTab::Tool(ToolTab::WorkBoard),
                     &prefs::get(cx).panel_tools,
                 );

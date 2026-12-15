@@ -2,9 +2,20 @@
 //! screen, searched by its server, so a server on another machine searches
 //! its own files.
 
+use tern_core::RpcError;
 use tern_core::panel::{PanelTab, ToolTab};
+use tern_protocol::project::SearchContentsResult;
 
 use super::*;
+
+/// The text search the server runs, one at a time.
+pub(super) struct Sent {
+    /// Its number, over the searches of every thread's panel.
+    number: u64,
+    /// The Search tab that asked, and its own number for the search.
+    pub(super) panel: EntityId,
+    ticket: u64,
+}
 use tern_search_view::search_panel::{SearchEvent, SearchPanel};
 
 impl Workspace {
@@ -13,29 +24,32 @@ impl Workspace {
     /// hides the tab.
     pub(super) fn toggle_project_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = PanelTab::Tool(ToolTab::Search);
-        if let Some((panel, _)) = &self.project_search
-            && self.panel_tabs.is_active(&tab)
-            && !self.panel_tabs.is_collapsed()
+        if let Some((panel, _)) = &self.panel.project_search
+            && self.panel.tabs.is_active(&tab)
+            && !self.panel.tabs.is_collapsed()
             && panel.read(cx).is_focused(window, cx)
         {
             self.close_panel_tab(&tab, cx);
             window.focus(&self.focus_handle, cx);
             return;
         }
-        if self.project_search.is_none() {
+        if self.panel.project_search.is_none() {
             let panel = cx.new(|cx| SearchPanel::new(window, cx));
-            let events = cx.subscribe(&panel, |this, _, event, cx| this.search_event(event, cx));
-            self.project_search = Some((panel, events));
+            let events = cx.subscribe(&panel, |this, panel, event, cx| {
+                this.search_event(&panel, event, cx)
+            });
+            self.panel.project_search = Some((panel, events));
         }
-        self.panel_tabs
+        self.panel
+            .tabs
             .open(tab.clone(), &prefs::get(cx).panel_tools);
-        if !self.panel_tabs.contains(&tab) {
+        if !self.panel.tabs.contains(&tab) {
             // The user hid the tool.
             self.drop_project_search();
             return;
         }
         self.sync_project_search(cx);
-        if let Some((panel, _)) = &self.project_search {
+        if let Some((panel, _)) = &self.panel.project_search {
             panel.update(cx, |panel, cx| panel.focus(window, cx));
         }
         cx.notify();
@@ -44,7 +58,7 @@ impl Workspace {
     /// Tells the Search tab, if open, which folder to search: the thread's
     /// worktree or project folder, or the project a new thread starts in.
     pub(super) fn sync_project_search(&mut self, cx: &mut Context<Self>) {
-        let Some((panel, _)) = &self.project_search else {
+        let Some((panel, _)) = &self.panel.project_search else {
             return;
         };
         let folder = self.thread_folder().or_else(|| self.draft_root());
@@ -53,33 +67,79 @@ impl Workspace {
 
     /// Lets go of the Search tab, stopping any search still out.
     pub(super) fn drop_project_search(&mut self) {
-        if self.project_search.take().is_some()
+        if let Some((panel, _)) = self.panel.project_search.take()
+            && self.searches_for(&panel)
+        {
+            self.cancel_content_search();
+        }
+    }
+
+    /// Whether the search the server runs is `panel`'s.
+    fn searches_for(&self, panel: &Entity<SearchPanel>) -> bool {
+        self.content_search
+            .as_ref()
+            .is_some_and(|sent| sent.panel == panel.entity_id())
+    }
+
+    /// Stops the text search the server runs, if any.
+    pub(super) fn cancel_content_search(&mut self) {
+        if self.content_search.take().is_some()
             && let Some(backend) = self.backend()
         {
             backend.cancel_content_search();
         }
     }
 
-    fn search_event(&mut self, event: &SearchEvent, cx: &mut Context<Self>) {
+    /// Hands the answer to the search with `number` to the tab that asked,
+    /// on screen or not.
+    pub(super) fn contents_found(
+        &mut self,
+        number: u64,
+        result: Result<SearchContentsResult, RpcError>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sent) = self.content_search.take_if(|sent| sent.number == number) else {
+            return;
+        };
+        let asked = self
+            .all_panels()
+            .filter_map(|own| own.project_search.as_ref())
+            .find(|(panel, _)| panel.entity_id() == sent.panel)
+            .map(|(panel, _)| panel.clone());
+        if let Some(panel) = asked {
+            panel.update(cx, |panel, cx| panel.receive(sent.ticket, result, cx));
+        }
+    }
+
+    fn search_event(
+        &mut self,
+        panel: &Entity<SearchPanel>,
+        event: &SearchEvent,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             SearchEvent::Search(ticket, input) => {
+                self.content_searches += 1;
+                let number = self.content_searches;
                 if let Some(backend) = self.backend() {
-                    backend.search_contents(ticket.0, input.clone());
+                    backend.search_contents(number, input.clone());
+                    self.content_search = Some(Sent {
+                        number,
+                        panel: panel.entity_id(),
+                        ticket: ticket.0,
+                    });
                 }
             }
             SearchEvent::Cancel => {
-                if let Some(backend) = self.backend() {
-                    backend.cancel_content_search();
+                if self.searches_for(panel) {
+                    self.cancel_content_search();
                 }
             }
             SearchEvent::Open(path, line) => {
-                let folder = self
-                    .project_search
-                    .as_ref()
-                    .and_then(|(panel, _)| panel.read(cx).folder().map(str::to_owned));
-                if let (Some(backend), Some(folder)) = (self.backend(), folder) {
+                let folder = panel.read(cx).folder().map(str::to_owned);
+                if let Some(folder) = folder {
                     let absolute = tern_search::project_search::absolute_path(&folder, path);
-                    backend.read_file(folder, absolute, Some(*line));
+                    self.read_for_panel(folder, absolute, Some(*line));
                 }
             }
             SearchEvent::Copy(text) => menus::copy_text(text, cx),

@@ -80,8 +80,8 @@ impl Render for NoDragImage {
 impl Workspace {
     /// The file in the tab that shows, if a file shows.
     pub(super) fn active_file(&self) -> Option<&FilePanel> {
-        match self.panel_tabs.active()? {
-            PanelTab::File(path) => self.files.get(path),
+        match self.panel.tabs.active()? {
+            PanelTab::File(path) => self.panel.files.get(path),
             PanelTab::Files(id) => self.files_tab(*id)?.preview.as_ref(),
             PanelTab::Tool(_)
             | PanelTab::MacApp
@@ -92,9 +92,10 @@ impl Workspace {
     }
 
     fn active_file_mut(&mut self) -> Option<&mut FilePanel> {
-        match self.panel_tabs.active()? {
-            PanelTab::File(path) => self.files.get_mut(path),
+        match self.panel.tabs.active()? {
+            PanelTab::File(path) => self.panel.files.get_mut(path),
             PanelTab::Files(id) => self
+                .panel
                 .files_tabs
                 .iter_mut()
                 .find(|tab| tab.id == *id)?
@@ -133,11 +134,19 @@ impl Workspace {
             .device
             .as_ref()
             .is_some_and(|(device, _, _)| self.device_elsewhere(device));
-        if (self.device.is_some() && !floated) || (self.device.is_none() && self.devices.is_some())
+        if (self.device.is_some() && !floated)
+            || (self.device.is_none() && self.panel.devices.is_some())
         {
-            self.panel_tabs.open(tab, &prefs::get(cx).panel_tools);
+            let shows = self.device.as_ref().map(|(device, _, _)| device.clone());
+            // The tab comes forward as another device opens, and else stays
+            // as the user left it.
+            if self.panel.tabs.contains(&tab) && self.panel.device_shown == shows {
+                return;
+            }
+            self.panel.device_shown = shows;
+            self.panel.tabs.open(tab, &prefs::get(cx).panel_tools);
         } else {
-            self.panel_tabs.close(&tab);
+            self.panel.tabs.close(&tab);
         }
     }
 
@@ -167,7 +176,7 @@ impl Workspace {
             }
             PanelTab::File(path) => {
                 // Its last edits are written as it closes.
-                if let Some(file) = self.files.remove(path) {
+                if let Some(file) = self.panel.files.remove(path) {
                     self.flush_file(file.save_target(), cx);
                 }
             }
@@ -178,16 +187,19 @@ impl Workspace {
             PanelTab::Tool(ToolTab::Device) => self.let_go_of_devices(),
             #[cfg(target_os = "macos")]
             PanelTab::MacApp => {
+                // One window is mirrored for every thread, so its tab
+                // closes in the others too.
+                self.close_tab_put_away(tab);
                 self.mac_app = None;
                 // Agents lose the window with the tab.
                 self.share_mac_app(None, cx);
             }
             #[cfg(not(target_os = "macos"))]
             PanelTab::MacApp => {}
-            PanelTab::Tool(ToolTab::Changes) => self.changes = None,
-            PanelTab::Tool(ToolTab::PullRequest) => self.pull_request = None,
-            // Dropping the tab stops the CLI it runs.
-            PanelTab::Tool(ToolTab::Docker) => self.docker = None,
+            PanelTab::Tool(ToolTab::Changes) => self.panel.changes = None,
+            PanelTab::Tool(ToolTab::PullRequest) => self.panel.pull_request = None,
+            // The CLI it runs stops once no thread's panel has the tab.
+            PanelTab::Tool(ToolTab::Docker) => {}
             PanelTab::Tool(ToolTab::Search) => self.drop_project_search(),
             PanelTab::Files(id) => self.drop_files_tab(*id, cx),
             // Files opens as [`PanelTab::Files`].
@@ -198,7 +210,8 @@ impl Workspace {
             // elsewhere.
             PanelTab::Tool(ToolTab::WorkBoard) => {}
         }
-        self.panel_tabs.close(tab);
+        self.panel.tabs.close(tab);
+        self.let_go_of_unused(cx);
         self.sync_work_board(cx);
         cx.notify();
     }
@@ -207,7 +220,7 @@ impl Workspace {
     #[cfg(target_os = "macos")]
     pub(super) fn toggle_mac_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = PanelTab::MacApp;
-        if self.panel_tabs.is_active(&tab) {
+        if self.panel.tabs.is_active(&tab) {
             self.close_panel_tab(&tab, cx);
             return;
         }
@@ -242,7 +255,8 @@ impl Workspace {
             }
         };
         self.sync_mac_app_folder(cx);
-        self.panel_tabs
+        self.panel
+            .tabs
             .open(PanelTab::MacApp, &prefs::get(cx).panel_tools);
         window.focus(&panel.focus_handle(cx), cx);
         cx.notify();
@@ -263,7 +277,7 @@ impl Workspace {
     /// upstream's diff panel.
     pub(super) fn toggle_changes(&mut self, cx: &mut Context<Self>) {
         let tab = PanelTab::Tool(ToolTab::Changes);
-        if self.panel_tabs.is_active(&tab) {
+        if self.panel.tabs.is_active(&tab) {
             self.close_panel_tab(&tab, cx);
         } else {
             self.open_changes(None, cx);
@@ -272,17 +286,17 @@ impl Workspace {
 
     /// Shows the Changes tab, at `scope` when one is given.
     pub(super) fn open_changes(&mut self, scope: Option<Scope>, cx: &mut Context<Self>) {
-        if self.changes.is_none() {
+        if self.panel.changes.is_none() {
             let panel = cx.new(ChangesPanel::new);
             let events = cx.subscribe(&panel, |this, _, event, cx| this.changes_event(event, cx));
-            self.changes = Some((panel, events));
+            self.panel.changes = Some((panel, events));
         }
-        self.panel_tabs.open(
+        self.panel.tabs.open(
             PanelTab::Tool(ToolTab::Changes),
             &prefs::get(cx).panel_tools,
         );
         self.sync_changes(cx);
-        if let (Some(scope), Some((panel, _))) = (scope, &self.changes) {
+        if let (Some(scope), Some((panel, _))) = (scope, &self.panel.changes) {
             panel.update(cx, |panel, cx| panel.show(scope, cx));
         }
         cx.notify();
@@ -290,7 +304,7 @@ impl Workspace {
 
     /// Tells the Changes tab, if open, which thread shows and its turns.
     pub(super) fn sync_changes(&mut self, cx: &mut Context<Self>) {
-        let Some((panel, _)) = &self.changes else {
+        let Some((panel, _)) = &self.panel.changes else {
             return;
         };
         let turns = self.thread_view.read(cx).turn_changes();
@@ -307,8 +321,8 @@ impl Workspace {
                 }
             }
             ChangesEvent::OpenFile(path) => {
-                if let (Some(backend), Some(folder)) = (self.backend(), folder) {
-                    backend.read_file(folder, path.clone(), None);
+                if let Some(folder) = folder {
+                    self.read_for_panel(folder, path.clone(), None);
                 }
             }
             // The Source Control tab marks the stash that shows.
@@ -326,24 +340,15 @@ impl Workspace {
         }
     }
 
-    /// Lets go of the files open in the panel.
-    pub(super) fn close_files(&mut self, cx: &mut Context<Self>) {
-        // Their last edits still go to the server that read them.
-        self.flush_files(cx);
-        self.files.clear();
-        self.panel_tabs
-            .close_where(|tab| matches!(tab, PanelTab::File(_)));
-    }
-
     pub(super) fn render_tool_panel(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.panel_tabs.is_shown() {
+        if !self.panel.tabs.is_shown() {
             return None;
         }
-        let Some(active) = self.panel_tabs.active().cloned() else {
+        let Some(active) = self.panel.tabs.active().cloned() else {
             // No tab open: pick what to open.
             let offers = self.launcher_offers(cx);
             self.panel_launcher
@@ -353,7 +358,7 @@ impl Workspace {
         let content = match &active {
             PanelTab::File(path) => {
                 let menu = self.file_menu(cx);
-                let file = self.files.get_mut(path)?.render(menu, window, cx);
+                let file = self.panel.files.get_mut(path)?.render(menu, window, cx);
                 div()
                     .key_context(file_panel::CONTEXT)
                     .track_focus(&self.file_focus)
@@ -364,12 +369,18 @@ impl Workspace {
             // The device draws itself, so its frames redraw it alone.
             PanelTab::Tool(ToolTab::Device) => match &self.device {
                 Some((_, panel, _)) => panel.clone().into_any_element(),
-                None => self.devices.as_ref()?.0.clone().into_any_element(),
+                None => self.panel.devices.as_ref()?.0.clone().into_any_element(),
             },
-            PanelTab::Tool(ToolTab::Changes) => self.changes.as_ref()?.0.clone().into_any_element(),
-            PanelTab::Tool(ToolTab::PullRequest) => {
-                self.pull_request.as_ref()?.0.clone().into_any_element()
+            PanelTab::Tool(ToolTab::Changes) => {
+                self.panel.changes.as_ref()?.0.clone().into_any_element()
             }
+            PanelTab::Tool(ToolTab::PullRequest) => self
+                .panel
+                .pull_request
+                .as_ref()?
+                .0
+                .clone()
+                .into_any_element(),
             #[cfg(target_os = "macos")]
             PanelTab::MacApp => {
                 self.sync_mac_app_folder(cx);
@@ -381,9 +392,13 @@ impl Workspace {
             }
             PanelTab::Preview(_) => self.preview(&active)?.into_any_element(),
             PanelTab::SideChat(side) => self.render_side_chat(side, cx),
-            PanelTab::Tool(ToolTab::Search) => {
-                self.project_search.as_ref()?.0.clone().into_any_element()
-            }
+            PanelTab::Tool(ToolTab::Search) => self
+                .panel
+                .project_search
+                .as_ref()?
+                .0
+                .clone()
+                .into_any_element(),
             PanelTab::Tool(ToolTab::SourceControl) => self.render_source_control(cx),
             PanelTab::Files(id) => self.render_files_tab(*id, window, cx)?,
             // Files opens as [`PanelTab::Files`].
@@ -424,7 +439,7 @@ impl Workspace {
     /// launches, including when the last tab closes on its own.
     pub(super) fn remember_panel_visibility(&self, cx: &mut App) {
         let mode = prefs::get(cx).panels.tools.mode;
-        let shown = self.panel_tabs.is_shown();
+        let shown = self.panel.tabs.is_shown();
         if shown == (mode == PanelMode::Collapsed) {
             let mode = if shown {
                 PanelMode::Expanded
@@ -444,19 +459,19 @@ impl Workspace {
             self.focused_terminal(window, cx),
             Some((_, terminals::Refocus::Panel))
         );
-        self.panel_tabs.toggle_collapsed();
+        self.panel.tabs.toggle_collapsed();
         self.remember_panel_visibility(cx);
         // Putting the panel away keeps a live device in view.
-        if self.panel_tabs.is_collapsed() {
+        if self.panel.tabs.is_collapsed() {
             self.float_on_put_away(cx);
         }
-        if self.panel_tabs.is_shown() && self.panel_tabs.is_empty() {
+        if self.panel.tabs.is_shown() && self.panel.tabs.is_empty() {
             self.panel_launcher
                 .update(cx, |launcher, _| launcher.reset());
             window.focus(&launcher, cx);
         } else if had_focus {
             window.focus(&self.focus_handle, cx);
-        } else if terminal_had_focus && self.panel_tabs.is_collapsed() {
+        } else if terminal_had_focus && self.panel.tabs.is_collapsed() {
             // Keys typed next go to the conversation, not a terminal put away.
             self.focus_after_collapse(window, cx);
         }
@@ -486,18 +501,21 @@ impl Workspace {
     /// add, for the top bar over the panel, as upstream's right panel tab
     /// bar sits in the top bar's row.
     pub(super) fn render_panel_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let active = self.panel_tabs.active().cloned();
-        self.panel_tab_scroll
-            .follow(self.panel_tabs.tabs(), active.as_ref());
+        let active = self.panel.tabs.active().cloned();
+        self.panel
+            .scroll
+            .follow(self.panel.tabs.tabs(), active.as_ref());
         let tabs: Vec<AnyElement> = self
-            .panel_tabs
+            .panel
+            .tabs
             .tabs()
             .iter()
             .enumerate()
             .map(|(index, tab)| self.render_panel_tab(index, tab, Some(tab) == active.as_ref(), cx))
             .collect();
         let shown = self
-            .panel_tabs
+            .panel
+            .tabs
             .tabs()
             .iter()
             .position(|tab| Some(tab) == active.as_ref());
@@ -512,11 +530,11 @@ impl Workspace {
                     .size_full()
                     .gap_1()
                     .overflow_x_scroll()
-                    .track_scroll(&self.panel_tab_scroll.handle)
+                    .track_scroll(&self.panel.scroll.handle)
                     .children(tabs)
                     .children(self.render_add_tool(cx)),
             )
-            .child(self.panel_tab_scroll.watch(shown, cx.entity_id()))
+            .child(self.panel.scroll.watch(shown, cx.entity_id()))
             .into_any_element()
     }
 
@@ -592,8 +610,8 @@ impl Workspace {
             }
         };
         let tab = PanelTab::Tool(tool);
-        if self.panel_tabs.contains(&tab) {
-            self.panel_tabs.activate(&tab);
+        if self.panel.tabs.contains(&tab) {
+            self.panel.tabs.activate(&tab);
             cx.notify();
             return;
         }
@@ -620,7 +638,8 @@ impl Workspace {
         let (icon, label): (Icon, SharedString) = match tab {
             PanelTab::File(path) => (
                 IconName::File.into(),
-                self.files
+                self.panel
+                    .files
                     .get(path)
                     .map_or_else(|| path.clone().into(), FilePanel::name),
             ),
@@ -704,7 +723,7 @@ impl Workspace {
             }));
         let pending = match tab {
             PanelTab::File(path) => {
-                self.file_pending(self.files.get(path).and_then(FilePanel::save_target))
+                self.file_pending(self.panel.files.get(path).and_then(FilePanel::save_target))
             }
             PanelTab::Files(id) => self.file_pending(
                 self.files_tab(*id)
@@ -735,7 +754,7 @@ impl Workspace {
             this.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
         })
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.panel_tabs.activate(&shown);
+            this.panel.tabs.activate(&shown);
             cx.notify();
         }))
         .into_any_element()

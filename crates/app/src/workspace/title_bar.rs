@@ -222,7 +222,7 @@ impl Workspace {
     fn render_panel_toggles(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = t(cx);
         let changes = PanelTab::Tool(ToolTab::Changes);
-        let panel_open = self.panel_tabs.is_shown();
+        let panel_open = self.panel.tabs.is_shown();
         let icon = match (prefs::get(cx).panels.tools.dock, panel_open) {
             (Dock::Right, false) => Lucide::PanelRightOpen,
             (Dock::Right, true) => Lucide::PanelRightClose,
@@ -259,7 +259,7 @@ impl Workspace {
                     .small()
                     .size(px(BAR_BUTTON))
                     .icon(Lucide::FileDiff)
-                    .selected(self.panel_tabs.is_active(&changes))
+                    .selected(self.panel.tabs.is_active(&changes))
                     .tooltip_with_action(git_text(cx).changes, &ToggleChanges, None)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx))),
             )

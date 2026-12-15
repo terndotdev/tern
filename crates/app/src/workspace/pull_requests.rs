@@ -28,7 +28,7 @@ impl Workspace {
     /// Shows the Pull Request tab, or hides it when it shows.
     pub(super) fn toggle_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = PanelTab::Tool(ToolTab::PullRequest);
-        if self.panel_tabs.is_active(&tab) {
+        if self.panel.tabs.is_active(&tab) {
             self.close_panel_tab(&tab, cx);
         } else {
             self.open_pull_request(window, cx);
@@ -37,14 +37,14 @@ impl Workspace {
 
     /// Shows the Pull Request tab.
     pub(super) fn open_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pull_request.is_none() {
+        if self.panel.pull_request.is_none() {
             let panel = cx.new(PullRequestPanel::new);
             let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
                 this.pull_request_event(event, window, cx)
             });
-            self.pull_request = Some((panel, events));
+            self.panel.pull_request = Some((panel, events));
         }
-        self.panel_tabs.open(
+        self.panel.tabs.open(
             PanelTab::Tool(ToolTab::PullRequest),
             &prefs::get(cx).panel_tools,
         );
@@ -55,7 +55,7 @@ impl Workspace {
     /// Tells the Pull Request tab, if open, which pull request the thread
     /// on screen is about.
     pub(super) fn sync_pull_request(&mut self, cx: &mut Context<Self>) {
-        let Some((panel, _)) = &self.pull_request else {
+        let Some((panel, _)) = &self.panel.pull_request else {
             return;
         };
         let link = self.thread_pull_request();

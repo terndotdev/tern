@@ -1,6 +1,7 @@
 //! The device tab and its setup: listing the server's devices, opening one
 //! for the thread on screen, and closing what the user opened.
 
+use tern_core::panel::owners::Owner;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::server::{self as device_server, DeviceCall, DeviceEvent, Watch};
 use tern_devices::{self as devices, DeviceKey};
@@ -67,7 +68,7 @@ impl Workspace {
     /// devices are not set up opens the setup first.
     pub(super) fn toggle_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = PanelTab::Tool(ToolTab::Device);
-        if self.panel_tabs.is_active(&tab) {
+        if self.panel.tabs.is_active(&tab) {
             self.close_panel_tab(&tab, cx);
             return;
         }
@@ -86,7 +87,7 @@ impl Workspace {
 
     /// Opens the device tab on the list, or on the device the thread shows.
     pub(super) fn show_devices(&mut self, cx: &mut Context<Self>) {
-        if self.devices.is_none() {
+        if self.panel.devices.is_none() {
             let list = cx.new(|_| DeviceList::new());
             let events = cx.subscribe(&list, |this, _, event, cx| match event {
                 DeviceListEvent::Opened(thread, device) => {
@@ -95,16 +96,18 @@ impl Workspace {
                     this.user_devices.push((thread.clone(), device.clone()));
                     // The state with its session can come first, and float it.
                     this.unfloat_device(thread, &device.device_id);
-                    if this.closed_device.as_ref() == Some(&device.device_id) {
-                        this.closed_device = None;
-                    }
+                    // It may open after the user left the thread.
+                    let device = device.device_id.clone();
+                    this.on_panel_of(Owner::Thread(thread.clone()), cx, |this, _| {
+                        this.panel.closed_device.take_if(|closed| *closed == device);
+                    });
                     this.follow_device(cx);
                 }
             });
-            self.devices = Some((list, events));
+            self.panel.devices = Some((list, events));
             self.sync_devices(cx);
         }
-        if let Some((list, _)) = &self.devices {
+        if let Some((list, _)) = &self.panel.devices {
             list.update(cx, |list, cx| list.probe(cx));
         }
         // A device floating over the conversation comes into the tab.
@@ -113,7 +116,8 @@ impl Workspace {
             self.unfloat_device(&thread, &device);
             self.sync_player(cx);
         }
-        self.panel_tabs
+        self.panel
+            .tabs
             .open(PanelTab::Tool(ToolTab::Device), &prefs::get(cx).panel_tools);
         cx.notify();
     }
@@ -123,7 +127,7 @@ impl Workspace {
         let backend = self.backend().cloned();
         let state = self.loaded_device_state().cloned();
         let thread = self.selected.clone();
-        if let Some((list, _)) = &self.devices {
+        if let Some((list, _)) = &self.panel.devices {
             list.update(cx, |list, cx| list.set(backend, state.as_ref(), thread, cx));
         }
         if let (Some(setup), Some(state)) = (self.device_setup.upgrade(), state) {
@@ -184,10 +188,11 @@ impl Workspace {
         // A device whose tab the user closed stays closed until the thread
         // opens another, or none.
         let wanted_id = wanted.as_ref().map(|watch| watch.device.clone());
-        if self.closed_device.is_some() && self.closed_device != wanted_id {
-            self.closed_device = None;
+        if self.panel.closed_device.is_some() && self.panel.closed_device != wanted_id {
+            self.panel.closed_device = None;
         }
-        let wanted = wanted.filter(|watch| self.closed_device.as_ref() != Some(&watch.device));
+        let wanted =
+            wanted.filter(|watch| self.panel.closed_device.as_ref() != Some(&watch.device));
         let shown = self.device.as_ref().map(|(device, _, _)| device.clone());
         if wanted.as_ref().map(|watch| &watch.device) == shown.as_ref() {
             self.show_device_tab(cx);
@@ -242,7 +247,7 @@ impl Workspace {
             let list = cx.subscribe(&panel, |this, _, _: &ShowDevices, cx| {
                 // The device stays open on the server, and the list offers
                 // to open it again.
-                this.closed_device = this.device.take().map(|(device, _, _)| device);
+                this.panel.closed_device = this.device.take().map(|(device, _, _)| device);
                 if let Some(backend) = this.backend() {
                     device_server::watch(backend, None);
                 }
@@ -293,7 +298,15 @@ impl Workspace {
                     // The device is off; closing the tab closes nothing more.
                     this.user_devices
                         .retain(|(opened, key)| !(opened == &thread && key.device_id == device));
-                    this.let_go(&PanelTab::Tool(ToolTab::Device), cx);
+                    let tab = PanelTab::Tool(ToolTab::Device);
+                    if this.selected.as_ref() == Some(&thread) {
+                        this.let_go(&tab, cx);
+                    } else {
+                        this.on_panel_of(Owner::Thread(thread), cx, |this, _| {
+                            this.panel.devices = None;
+                            this.panel.tabs.close(&tab);
+                        });
+                    }
                 }
                 Err(error) => panel.update(cx, |panel, cx| panel.set_error(&error, cx)),
             });
@@ -305,7 +318,7 @@ impl Workspace {
     /// closes on the server, as closing it means; one the agent opened
     /// stays open there and closed here until the thread opens another.
     pub(super) fn let_go_of_devices(&mut self) {
-        self.devices = None;
+        self.panel.devices = None;
         let Some((device, _, _)) = self.device.take() else {
             return;
         };
@@ -332,7 +345,7 @@ impl Workspace {
                     drop(device_server::call(backend, DeviceCall::Close(input)));
                 }
             }
-            None => self.closed_device = Some(device),
+            None => self.panel.closed_device = Some(device),
         }
     }
 }
