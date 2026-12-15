@@ -57,7 +57,16 @@ A pull request that changes what the UI shows is checked from screenshots of it 
 
 - Show them to the user in the chat at full resolution (2x on a Retina display), not scaled down, with a 1:1 crop of the part that changed beside each.
 - Take them from the app built from the pull request's head, on a scratch `HOME` with `TERN_KEYCHAIN=off`, never on your own data.
-- Do not attach them to the pull request or push them to a branch: a branch kept for each pull request's images piles up. The body says what was captured and that the user reviewed it in the chat.
+- Nothing personal goes into a picture, since the repository is public. Use fake data. If something personal still shows, such as a name, an email address, a home folder path or an account, blur it until no letter shape is left. Cover a token, pairing code or other credential with a solid box, since blurred text can be recovered.
+- Also put them in the pull request. Store them with `scripts/pr-images.sh <pull request number> <image>...`, which adds them to `refs/screenshots/pr-<number>` and prints an address for each. Never push them to a branch: branches pile up, while a ref outside `refs/heads` shows in no branch list and no clone fetches it. Keep the ref after the merge, so the body's images keep loading.
+- Lay them out in tables in the body, light and dark as columns and a view or state per row, with the 1:1 crops in the same shape. Make every image column the same width: give each image in them the same `width`, and capture light and dark at the same size. Use a table wherever else the body compares things, such as before and after or measurements:
+
+  ```html
+  | | Light | Dark |
+  | --- | --- | --- |
+  | Grouped | <img src="<address>" width="360" alt="light, grouped"> | <img src="<address>" width="360" alt="dark, grouped"> |
+  | Crop | <img src="<address>" width="360" alt="light, crop"> | <img src="<address>" width="360" alt="dark, crop"> |
+  ```
 - Once the user answers in the chat with their review, go on to the next step, such as marking the pull request ready or merging it, without asking again. A change they ask for is made, captured and shown again first.
 - A change you can only judge by using it, such as scrolling or an animation, is tried in the app before the pull request is marked ready.
 - A patch made only to take screenshots, such as one that renders a window to an image, stays out of the pull request.
