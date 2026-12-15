@@ -14,7 +14,7 @@ use jiff::Timestamp;
 pub use tern_providers::claude_accounts::AccountError;
 use tern_providers::claude_accounts::{self as logic, Account, Accounts, Added, Identity};
 
-use tern_connections::saved;
+use tern_connections::saved::{self, TokenStore};
 
 use crate::claude_profiles::{
     discard_folder, identity_in, identity_read, profile_path, profiles_dir,
@@ -51,6 +51,59 @@ pub fn save(accounts: &Accounts) -> Result<(), AccountError> {
         }
     }
     write_accounts(&path, &accounts)
+}
+
+/// Deletes the sign-ins tern kept before accounts had folders, once: its
+/// Keychain items, or `claude-credentials.json` with `TERN_KEYCHAIN=off`.
+/// None is read or used again. The accounts keep their names, order and
+/// limits. When one cannot be deleted the list stays marked, so the next
+/// start tries again.
+pub fn drop_old_sign_ins(accounts: &mut Accounts) -> Result<(), AccountError> {
+    if accounts.old_sign_ins_removed {
+        return Ok(());
+    }
+    let dir = saved::dir().ok_or_else(|| AccountError::Failed("HOME is not set".to_owned()))?;
+    let list = dir.join("claude-accounts.json");
+    if !list.exists() {
+        // tern never kept an account here, so there is nothing to delete.
+        accounts.old_sign_ins_removed = true;
+        return Ok(());
+    }
+    if read_accounts(&list).is_none() {
+        // Without the list, tern does not know which sign-ins it kept.
+        return Err(AccountError::Failed(
+            "the list of accounts does not read".to_owned(),
+        ));
+    }
+    drop_from(
+        saved::secrets("-claude-accounts", OLD_SIGN_INS).as_ref(),
+        &dir.join(OLD_SIGN_INS),
+        accounts,
+    )?;
+    save(accounts)
+}
+
+/// Where tern kept the old sign-ins with `TERN_KEYCHAIN=off`.
+const OLD_SIGN_INS: &str = "claude-credentials.json";
+
+fn drop_from(
+    store: &dyn TokenStore,
+    file: &Path,
+    accounts: &mut Accounts,
+) -> Result<(), AccountError> {
+    // The file goes whole, so it does not matter whether it still reads.
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    for account in &accounts.accounts {
+        store
+            .delete(&account.id)
+            .map_err(|error| AccountError::Failed(error.0))?;
+    }
+    accounts.tell_sign_in_again = !accounts.accounts.is_empty();
+    accounts.old_sign_ins_removed = true;
+    Ok(())
 }
 
 /// Merges a background reading into the saved account as it is now.
@@ -179,4 +232,116 @@ pub fn remove(
 pub fn rename(accounts: &mut Accounts, id: &str, label: &str) -> Result<(), AccountError> {
     accounts.rename(id, label);
     save(accounts)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+
+    use tern_providers::claude_accounts::Home;
+
+    use super::*;
+
+    /// A store of old sign-ins by account, which can refuse a deletion.
+    struct Store {
+        kept: RefCell<HashSet<String>>,
+        refuses: Option<&'static str>,
+    }
+
+    impl TokenStore for Store {
+        fn get(&self, _: &str) -> Result<Option<String>, saved::StoreError> {
+            panic!("an old sign-in is never read")
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), saved::StoreError> {
+            panic!("an old sign-in is never written")
+        }
+        fn delete(&self, id: &str) -> Result<(), saved::StoreError> {
+            if self.refuses == Some(id) {
+                return Err(saved::StoreError("the Keychain is locked".to_owned()));
+            }
+            self.kept.borrow_mut().remove(id);
+            Ok(())
+        }
+    }
+
+    fn store(refuses: Option<&'static str>) -> Store {
+        Store {
+            kept: RefCell::new(["one", "two", "three"].map(str::to_owned).into()),
+            refuses,
+        }
+    }
+
+    /// A list as tern wrote it before accounts had folders.
+    fn old_list() -> Accounts {
+        serde_json::from_value(serde_json::json!({
+            "accounts": [
+                { "id": "two", "label": "Work", "email": "two@example.com",
+                  "organization": null, "oauthAccount": { "accountUuid": "two" },
+                  "plan": "default_claude_max_20x" },
+                { "id": "one", "label": null, "email": "one@example.com",
+                  "organization": null, "oauthAccount": { "accountUuid": "one" } },
+                { "id": "three", "label": null, "email": "three@example.com",
+                  "organization": null, "oauthAccount": { "accountUuid": "three" } },
+            ],
+            "declined": "four",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_old_sign_ins_go_and_the_accounts_keep_their_names_and_order() {
+        let scratch = tempfile::tempdir().unwrap();
+        let file = scratch.path().join(OLD_SIGN_INS);
+        // It goes even when it does not read.
+        fs::write(&file, "{ half").unwrap();
+        let store = store(None);
+        let mut accounts = old_list();
+
+        drop_from(&store, &file, &mut accounts).unwrap();
+
+        assert!(store.kept.borrow().is_empty());
+        assert!(!file.exists());
+        assert!(accounts.old_sign_ins_removed);
+        let names: Vec<&str> = accounts.accounts.iter().map(Account::name).collect();
+        assert_eq!(names, ["Work", "one@example.com", "three@example.com"]);
+
+        // The one the default home is signed in to goes on; the rest wait.
+        let identity = identity_of("one");
+        accounts.default_signed_in(Some(&identity));
+        let homes: Vec<&Home> = accounts.accounts.iter().map(|a| &a.home).collect();
+        assert_eq!(homes, [&Home::SignedOut, &Home::Default, &Home::SignedOut]);
+        assert!(accounts.take_sign_in_again(), "told");
+        assert!(!accounts.take_sign_in_again(), "only once");
+    }
+
+    #[test]
+    fn a_sign_in_that_cannot_be_deleted_is_tried_again_next_time() {
+        let scratch = tempfile::tempdir().unwrap();
+        let file = scratch.path().join(OLD_SIGN_INS);
+        let mut accounts = old_list();
+        assert!(drop_from(&store(Some("one")), &file, &mut accounts).is_err());
+        assert!(!accounts.old_sign_ins_removed);
+        assert!(!accounts.tell_sign_in_again);
+    }
+
+    #[test]
+    fn someone_with_the_default_account_only_is_told_nothing() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut accounts = old_list();
+        accounts.accounts.retain(|account| account.id == "one");
+        drop_from(
+            &store(None),
+            &scratch.path().join(OLD_SIGN_INS),
+            &mut accounts,
+        )
+        .unwrap();
+        accounts.default_signed_in(Some(&identity_of("one")));
+        assert!(!accounts.take_sign_in_again());
+    }
+
+    fn identity_of(id: &str) -> Identity {
+        logic::identity(&serde_json::json!({ "oauthAccount": { "accountUuid": id } }).to_string())
+            .unwrap()
+    }
 }

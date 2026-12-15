@@ -426,6 +426,14 @@ pub struct Accounts {
     /// until a server on this Mac sends its settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_in_use: Option<String>,
+    /// The sign-ins tern kept before accounts had folders are gone. A list
+    /// from then does not say so.
+    #[serde(default)]
+    pub old_sign_ins_removed: bool,
+    /// The user has not been told yet why their accounts need signing in
+    /// to again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tell_sign_in_again: bool,
 }
 
 /// What came of keeping the account a sign-in in a new folder named.
@@ -453,6 +461,15 @@ impl Accounts {
             .filter(|account| account.signed_in())
             .cloned()
             .collect()
+    }
+
+    /// Whether the user is to be told now why their accounts need signing in
+    /// to again, once: after the old sign-ins went, when any account other
+    /// than the default one has no folder yet. Call it once the default
+    /// account is known, since until then it reads as signed out too.
+    pub fn take_sign_in_again(&mut self) -> bool {
+        std::mem::take(&mut self.tell_sign_in_again)
+            && self.accounts.iter().any(|account| !account.signed_in())
     }
 
     /// Takes in the account the default home is signed in to now,
