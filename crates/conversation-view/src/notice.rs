@@ -5,6 +5,7 @@
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_core::label_text::composed;
 use tern_ui::look::{self, Lucide};
 
 use crate::text::t;
@@ -46,7 +47,7 @@ pub fn render(
             || notice.path.to_string(),
             |name| name.to_string_lossy().into_owned(),
         );
-    let title = (t.could_not_open_file)(&name);
+    let title = (t.could_not_open_file)(&composed(&name));
     let details: SharedString = format!("{}\n{}", notice.reason, notice.path).into();
     div()
         .absolute()

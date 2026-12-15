@@ -8263,6 +8263,7 @@ dependencies = [
  "tern-core",
  "tern-l10n",
  "tern-protocol",
+ "unicode-segmentation",
  "uuid",
 ]
 

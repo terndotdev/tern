@@ -20,6 +20,7 @@ tern-conversation-interface.workspace = true
 tern-core.workspace = true
 tern-protocol.workspace = true
 tern-l10n.workspace = true
+unicode-segmentation.workspace = true
 uuid.workspace = true
 
 [lints]

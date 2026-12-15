@@ -22,6 +22,7 @@ use tern_conversation::image_viewer::{
 };
 
 use crate::text::t;
+use tern_core::label_text::composed;
 use tern_ui::look::{Lucide, Spinner};
 
 use crate::images::{self, FrameBounds, ImageHost, Items, Loaded, SentImages};
@@ -419,7 +420,7 @@ impl<V: ImageHost> ImageViewer<V> {
         let item = &self.items[self.gallery.index()];
         let text = format!(
             "{}{}",
-            item.name,
+            composed(&item.name),
             self.gallery.counter().unwrap_or_default()
         );
         div()

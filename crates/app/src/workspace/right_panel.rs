@@ -641,7 +641,7 @@ impl Workspace {
                 self.panel
                     .files
                     .get(path)
-                    .map_or_else(|| path.clone().into(), FilePanel::name),
+                    .map_or_else(|| path.clone().into(), FilePanel::label),
             ),
             #[cfg(target_os = "macos")]
             PanelTab::MacApp => (
@@ -694,7 +694,7 @@ impl Workspace {
             PanelTab::Files(id)
                 if let Some(file) = self.files_tab(*id).and_then(|tab| tab.preview.as_ref()) =>
             {
-                (IconName::File.into(), file.name())
+                (IconName::File.into(), file.label())
             }
             PanelTab::Files(_) | PanelTab::Tool(ToolTab::Explorer) => (
                 Icon::new(tern_ui::look::Lucide::Files),

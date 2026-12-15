@@ -15,6 +15,7 @@ use std::ops::Range;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::text::TextViewState;
 use tern_conversation::find::{self, Finder, Hit, Occurrence, Place, Segment};
+use tern_conversation::markdown::composed_link_labels;
 use tern_conversation::timeline::Entry;
 use tern_conversation_view::code_block::CodeFind;
 use tern_conversation_view::find_marks::{self, Marks};
@@ -553,9 +554,11 @@ impl Find {
                         }
                     }
                     Entry::Message(message) => {
-                        find::markdown_segments(&relocate::display_text(message.text), true)
+                        find::markdown_segments(&rows::answer_text(message.text), true)
                     }
-                    Entry::Plan { markdown, .. } => find::markdown_segments(markdown, true),
+                    Entry::Plan { markdown, .. } => {
+                        find::markdown_segments(&composed_link_labels(markdown), true)
+                    }
                     Entry::Work(_) => return None,
                 };
                 Some(Searched {

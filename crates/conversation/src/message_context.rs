@@ -12,8 +12,10 @@
 
 use std::ops::Range;
 
+use tern_core::label_text::composed;
 use tern_protocol::command::ContextRecord;
 use tern_protocol::ids::ThreadId;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::thread::SentAttachment;
 
@@ -117,7 +119,8 @@ fn parse_href(path: &str) -> Option<(&str, &str)> {
 }
 
 /// A label with no brackets, backslashes or line breaks, its spaces
-/// collapsed, at most 200 characters, or the kind for an empty one.
+/// collapsed, composed, at most 200 characters as people count them, or the
+/// kind for an empty one.
 fn clean_label(label: &str, kind: &str) -> String {
     let spaced: String = label
         .chars()
@@ -126,11 +129,9 @@ fn clean_label(label: &str, kind: &str) -> String {
             c => c,
         })
         .collect();
-    let cleaned: String = spaced
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
+    let collapsed = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cleaned: String = composed(&collapsed)
+        .graphemes(true)
         .take(MAX_LABEL)
         .collect();
     if cleaned.is_empty() {
@@ -201,6 +202,8 @@ pub enum Chip<'a> {
     /// A file the message carries: a click opens it.
     File {
         attachment: &'a str,
+        /// Its name as the message holds it, whole, which it opens under.
+        file_name: &'a str,
         name: String,
         size_bytes: u64,
     },
@@ -301,7 +304,7 @@ fn chip<'a>(
             },
         ) => Some(Chip::Image {
             attachment: carried(attachment_id, true)?,
-            name: middle_truncate(name, MAX_CHIP_NAME),
+            name: middle_truncate(&composed(name), MAX_CHIP_NAME),
             size_bytes: *size_bytes,
         }),
         (
@@ -314,7 +317,8 @@ fn chip<'a>(
             },
         ) => Some(Chip::File {
             attachment: carried(attachment_id, false)?,
-            name: middle_truncate(name, MAX_CHIP_NAME),
+            file_name: name,
+            name: middle_truncate(&composed(name), MAX_CHIP_NAME),
             size_bytes: *size_bytes,
         }),
         (
@@ -390,9 +394,10 @@ pub fn escape(text: &str, line_start: bool) -> String {
 }
 
 /// `name` cut to `max` characters in its middle, keeping its end, which
-/// names its type, as upstream's `middleTruncateAttachmentName`.
+/// names its type, as upstream's `middleTruncateAttachmentName`. Characters
+/// are counted as people see them, so a cut never falls inside one.
 fn middle_truncate(name: &str, max: usize) -> String {
-    let chars: Vec<char> = name.chars().collect();
+    let chars: Vec<&str> = name.graphemes(true).collect();
     if chars.len() <= max {
         return name.to_owned();
     }
@@ -403,9 +408,9 @@ fn middle_truncate(name: &str, max: usize) -> String {
         available.div_ceil(2)
     });
     let prefix = available - suffix;
-    let mut cut: String = chars[..prefix].iter().collect();
+    let mut cut = chars[..prefix].concat();
     cut.push('…');
-    cut.extend(&chars[chars.len() - suffix..]);
+    cut.push_str(&chars[chars.len() - suffix..].concat());
     cut
 }
 
@@ -509,6 +514,7 @@ mod tests {
                 Part::Text(" and ".into()),
                 Part::Chip(Chip::File {
                     attachment: "a2",
+                    file_name: "notes.md",
                     name: "notes.md".into(),
                     size_bytes: 300,
                 }),
@@ -636,5 +642,63 @@ mod tests {
         };
         assert_eq!(name, "a-very-long-screensho…-simulator.png");
         assert_eq!(name.chars().count(), MAX_CHIP_NAME);
+    }
+
+    /// 한글 and 첨부, decomposed as macOS can name a file.
+    const HANGUL: &str = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}";
+    const ATTACHED: &str = "\u{110e}\u{1165}\u{11b7}\u{1107}\u{116e}";
+
+    fn file_chip(name: &str) -> (String, String) {
+        let records = [file("file_1", "a1", name)];
+        match parts(
+            "[x](t3-context://v1/file/file_1)",
+            &records,
+            &[sent("a1", false)],
+        )
+        .as_slice()
+        {
+            [
+                Part::Chip(Chip::File {
+                    name, file_name, ..
+                }),
+            ] => (name.clone(), (*file_name).to_owned()),
+            other => panic!("no chip: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_korean_name_shows_composed_and_opens_as_it_was_given() {
+        let decomposed = format!("{HANGUL} {ATTACHED}.pdf");
+        assert_eq!(
+            file_chip(&decomposed),
+            ("한글 첨부.pdf".into(), decomposed.clone())
+        );
+        assert_eq!(
+            file_chip("한글 첨부.pdf"),
+            ("한글 첨부.pdf".into(), "한글 첨부.pdf".into())
+        );
+        // The label of a link that makes no chip, too.
+        let text = format!("see [{decomposed}](t3-context://v1/file/gone)");
+        assert_eq!(
+            parts(&text, &[], &[]),
+            [Part::Text("see 한글 첨부.pdf".into())]
+        );
+    }
+
+    #[test]
+    fn a_long_korean_name_is_cut_between_syllables() {
+        let decomposed = format!("{}.pdf", HANGUL.repeat(30));
+        let composed = format!("{}.pdf", "한글".repeat(30));
+        let cut = "한글한글한글한글한글한글한글한글한글한글한…한글한글한글한글한글.pdf";
+        assert_eq!(cut.chars().count(), MAX_CHIP_NAME);
+        assert_eq!(file_chip(&decomposed), (cut.into(), decomposed.clone()));
+        assert_eq!(file_chip(&composed), (cut.into(), composed.clone()));
+        // Short enough once composed, so it is not cut.
+        let short = format!("{}.pdf", HANGUL.repeat(16));
+        assert_eq!(file_chip(&short).0, format!("{}.pdf", "한글".repeat(16)));
+        // What has no composed form is still one character to cut around.
+        let family = "👨‍👩‍👧".repeat(40);
+        let (shown, _) = file_chip(&family);
+        assert_eq!(shown, format!("{}…{}", "👨‍👩‍👧".repeat(21), "👨‍👩‍👧".repeat(14)));
     }
 }
