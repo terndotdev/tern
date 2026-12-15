@@ -85,14 +85,28 @@ pub(crate) struct State {
     pub revision: u64,
 }
 
+enum SnapshotAudience {
+    Client,
+    Agent,
+}
+
 impl State {
-    fn wire(&self) -> Value {
-        let hosts = |kinds: &[HostKind]| {
-            self.hosts
-                .iter()
-                .filter(|host| kinds.contains(&host.kind))
-                .collect::<Vec<_>>()
-        };
+    fn wire(&self, audience: SnapshotAudience) -> Value {
+        let mut hosts = Vec::new();
+        let mut eas_hosts = Vec::new();
+        let mut simlock_hosts = Vec::new();
+        for host in &self.hosts {
+            match host.kind {
+                HostKind::Local | HostKind::Ssh => hosts.push(host),
+                HostKind::Eas => eas_hosts.push(host),
+                HostKind::Simlock => simlock_hosts.push(host),
+            }
+        }
+        // Agents use a single host lookup list. Client snapshots keep the groups separate.
+        if matches!(audience, SnapshotAudience::Agent) {
+            hosts.extend_from_slice(&eas_hosts);
+            hosts.extend_from_slice(&simlock_hosts);
+        }
         let mut value = json!({
             "supportsHostRetry": true,
             "supportsToolUpdate": true,
@@ -101,9 +115,9 @@ impl State {
             "supportsSimlockHosts": true,
             "hostStatus": self.host_status,
             "hostStatuses": self.host_statuses,
-            "hosts": hosts(&[HostKind::Local, HostKind::Ssh]),
-            "easHosts": hosts(&[HostKind::Eas]),
-            "simlockHosts": hosts(&[HostKind::Simlock]),
+            "hosts": hosts,
+            "easHosts": eas_hosts,
+            "simlockHosts": simlock_hosts,
             "devices": self.devices,
             "sessions": self.sessions,
             "onboardingCompleted": self.onboarding_completed,
@@ -141,7 +155,11 @@ impl StateFeed {
     }
 
     pub fn wire(&self) -> Value {
-        self.snapshot.borrow().wire()
+        self.snapshot.borrow().wire(SnapshotAudience::Client)
+    }
+
+    pub fn agent_wire(&self) -> Value {
+        self.snapshot.borrow().wire(SnapshotAudience::Agent)
     }
 
     pub fn publish(&self, update: impl FnOnce(&mut State)) {
@@ -158,7 +176,9 @@ impl StateFeed {
             }
             state.revision += 1;
             if self.changes.receiver_count() > 0 {
-                let _ = self.changes.send(Arc::new(state.wire()));
+                let _ = self
+                    .changes
+                    .send(Arc::new(state.wire(SnapshotAudience::Client)));
             }
             true
         });
@@ -167,7 +187,7 @@ impl StateFeed {
     pub fn subscribe(&self) -> (Value, Subscription) {
         let state = self.snapshot.borrow();
         let changes = self.changes.subscribe();
-        let initial = state.wire();
+        let initial = state.wire(SnapshotAudience::Client);
         let subscription = Subscription {
             changes,
             snapshot: self.snapshot.subscribe(),
@@ -189,7 +209,7 @@ impl Subscription {
             let item = match self.changes.recv().await {
                 Ok(item) => item,
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    Arc::new(self.snapshot.borrow().wire())
+                    Arc::new(self.snapshot.borrow().wire(SnapshotAudience::Client))
                 }
                 Err(broadcast::error::RecvError::Closed) => return None,
             };
@@ -201,5 +221,90 @@ impl Subscription {
                 return Some(item);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_snapshots_have_the_same_wire_fields() {
+        let feed = StateFeed::new(State::default());
+        let expected = json!({
+            "supportsHostRetry": true,
+            "supportsToolUpdate": true,
+            "supportsToolInspection": true,
+            "supportsEasHosts": true,
+            "supportsSimlockHosts": true,
+            "hostStatus": "disabled",
+            "hostStatuses": {},
+            "hosts": [],
+            "easHosts": [],
+            "simlockHosts": [],
+            "devices": [],
+            "sessions": [],
+            "onboardingCompleted": false,
+            "agentAccessEnabled": false,
+            "hubBasePath": "/api/device-hub",
+            "revision": 0,
+        });
+        assert_eq!(feed.wire(), expected);
+        assert_eq!(feed.agent_wire(), expected);
+    }
+
+    #[test]
+    fn mixed_agent_snapshot_keeps_group_order_and_separate_groups() {
+        let host = |id: &str, kind| HostSummary {
+            id: id.into(),
+            kind,
+            label: id.into(),
+            platforms: Vec::new(),
+            hub_installed: true,
+            agent_device_installed: false,
+            tools: None,
+            tool_inspection_error: None,
+        };
+        let ssh = host("ssh-2", HostKind::Ssh);
+        let local = host("local", HostKind::Local);
+        let eas_first = host("eas-2", HostKind::Eas);
+        let eas_second = host("eas-1", HostKind::Eas);
+        let simlock_first = host("simlock-2", HostKind::Simlock);
+        let simlock_second = host("simlock-1", HostKind::Simlock);
+        let feed = StateFeed::new(State {
+            hosts: vec![
+                simlock_first.clone(),
+                ssh.clone(),
+                eas_first.clone(),
+                local.clone(),
+                simlock_second.clone(),
+                eas_second.clone(),
+            ],
+            host_status_detail: Some(None),
+            booting_devices: Some(Vec::new()),
+            revision: 7,
+            ..State::default()
+        });
+
+        let mut expected = feed.wire();
+        assert_eq!(expected["hosts"], json!([ssh, local]));
+        assert_eq!(expected["easHosts"], json!([eas_first, eas_second]));
+        assert_eq!(
+            expected["simlockHosts"],
+            json!([simlock_first, simlock_second])
+        );
+        assert_eq!(expected.get("hostStatusDetail"), Some(&Value::Null));
+        assert_eq!(expected["bootingDevices"], json!([]));
+        assert_eq!(expected["revision"], 7);
+
+        expected["hosts"] = json!([
+            ssh,
+            local,
+            eas_first,
+            eas_second,
+            simlock_first,
+            simlock_second
+        ]);
+        assert_eq!(feed.agent_wire(), expected);
     }
 }

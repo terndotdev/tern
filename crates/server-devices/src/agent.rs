@@ -275,15 +275,7 @@ impl DeviceService {
     }
 
     pub fn agent_snapshot(&self) -> Value {
-        let mut state = self.state.wire();
-        for group in ["easHosts", "simlockHosts"] {
-            let mut hosts = state[group].as_array().cloned().unwrap_or_default();
-            state["hosts"]
-                .as_array_mut()
-                .expect("the hosts array")
-                .append(&mut hosts);
-        }
-        state
+        self.state.agent_wire()
     }
 
     pub async fn agent_ready(&self, host_id: &str) -> HostResult<bool> {
