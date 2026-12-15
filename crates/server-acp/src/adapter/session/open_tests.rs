@@ -77,7 +77,10 @@ async fn an_open_session_reports_itself_ready_on_the_agents_session() {
         async move { session.open().await }
     });
     let request = agent.expect("initialize").await;
-    assert_eq!(request["params"]["clientInfo"]["name"], "t3-code");
+    assert_eq!(
+        request["params"]["clientInfo"],
+        json!({ "name": "tern", "title": "tern", "version": "0.0.0" })
+    );
     agent
         .answer(
             &request,

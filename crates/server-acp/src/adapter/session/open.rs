@@ -135,7 +135,7 @@ impl Session {
                 "terminal": false,
                 "elicitation": { "form": {} },
             }),
-            client_info: json!({ "name": "t3-code", "version": "0.0.0" }),
+            client_info: json!({ "name": "tern", "title": "tern", "version": "0.0.0" }),
             auth_method_id: self.instance.auth_method_id.clone(),
             mcp_servers: context.servers.clone(),
             acp_mcp_servers: context.acp_servers.clone(),
