@@ -811,11 +811,6 @@ pub struct AccountStrings {
     pub switched_ahead: fn(&str) -> String,
     pub all_limited: fn(Option<&str>) -> String,
     pub limit_reset: fn(bool) -> String,
-    pub error_signed_out: &'static str,
-    pub error_sealed: &'static str,
-    pub error_broken: &'static str,
-    pub error_missing: &'static str,
-    pub error_in_tests: &'static str,
     pub error_needs_sign_in: &'static str,
     pub error_already: &'static str,
     pub error_unknown: &'static str,
@@ -920,11 +915,6 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
             "Claude's limit reset.".to_owned()
         }
     },
-    error_signed_out: "The Claude Code CLI is not signed in.",
-    error_sealed: "Claude Code keeps this sign-in sealed. Sign in again with `claude auth login`.",
-    error_broken: "Claude Code's sign-in could not be read.",
-    error_missing: "tern has no sign-in for this account. Sign in to it with `claude auth login` and add it again.",
-    error_in_tests: "A test run does not touch the real Claude sign-in.",
     error_needs_sign_in: "No folder is signed in to this account. Sign in to it again.",
     error_already: "That account is already in use.",
     error_unknown: "tern does not keep that account.",
@@ -1031,11 +1021,6 @@ static KO_ACCOUNTS: AccountStrings = AccountStrings {
             "Claude 한도가 풀렸어요.".to_owned()
         }
     },
-    error_signed_out: "Claude Code CLI에 로그인되어 있지 않아요.",
-    error_sealed: "Claude Code가 이 로그인 정보를 암호화해 두었어요. `claude auth login`으로 다시 로그인하세요.",
-    error_broken: "Claude Code 로그인 정보를 읽지 못했어요.",
-    error_missing: "이 계정의 로그인 정보가 없어요. `claude auth login`으로 로그인한 뒤 다시 추가하세요.",
-    error_in_tests: "테스트 실행에서는 실제 Claude 로그인 정보를 건드리지 않아요.",
     error_needs_sign_in: "이 계정으로 로그인된 폴더가 없어요. 다시 로그인하세요.",
     error_already: "이미 사용 중인 계정이에요.",
     error_unknown: "저장되지 않은 계정이에요.",

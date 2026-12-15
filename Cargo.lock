@@ -8540,7 +8540,6 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "tern-core",
  "tern-l10n",
  "tern-protocol",

@@ -11,41 +11,17 @@
 //! always does. The design is in `docs/accounts.md`.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
 use std::time::Duration;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
+use serde_json::Value;
 use tern_protocol::ids::{RunId, ThreadId};
 use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
 use tern_protocol::usage_limits::{UsageLimits, UsageWindow, WindowKind};
 
 use crate::claude_sign_in;
 use crate::usage_limits;
-
-/// The Keychain service the CLI keeps its credential under, with no config
-/// folder of its own.
-const SERVICE: &str = "Claude Code-credentials";
-
-/// The parts of the CLI's credential that belong to the account signed in:
-/// what `claude auth logout` removes. Everything else in it, such as MCP
-/// sign-ins and plugin secrets, stays with the config folder.
-pub const ACCOUNT_KEYS: [&str; 12] = [
-    "claudeAiOauth",
-    "organizationUuid",
-    "trustedDeviceToken",
-    "trustedDeviceEnrolledAfterRefusalAtMs",
-    "enterpriseGateway",
-    "designOauth",
-    "chatHistoryOauth",
-    "cloudSessionsOauth",
-    "cloudSessionsSignInEnded",
-    "hybridOauth",
-    "hybridGatewayAuth",
-    "hybridGatewayIdp",
-];
 
 /// How long a turn stopped by a limit waits after a switch before it is
 /// resumed, so the server has taken the new folder from its settings by the
@@ -55,102 +31,6 @@ pub const RESUME_AFTER: Duration = Duration::from_secs(5);
 /// How long after a switch tern waits before it switches again on its own,
 /// so a limit the old account still reports cannot set off another.
 pub const COOLDOWN: Duration = Duration::from_secs(60);
-
-/// The Keychain service the CLI reads its credential from: its own name,
-/// with the first 8 hex digits of the SHA-256 of the config folder when
-/// `CLAUDE_CONFIG_DIR` names one. `CLAUDE_SECURESTORAGE_CONFIG_DIR`, when
-/// set, takes the place of the folder, and empty means none.
-pub fn keychain_service(config_dir: Option<&OsStr>, secure_storage: Option<&OsStr>) -> String {
-    let folder = match secure_storage {
-        Some(dir) => Some(dir),
-        None => config_dir.filter(|dir| !dir.is_empty()),
-    };
-    match folder.filter(|dir| !dir.is_empty()) {
-        None => SERVICE.to_owned(),
-        Some(dir) => {
-            let hash = Sha256::digest(dir.to_string_lossy().as_bytes());
-            let hex: String = hash[..4].iter().map(|byte| format!("{byte:02x}")).collect();
-            format!("{SERVICE}-{hex}")
-        }
-    }
-}
-
-/// The Keychain account the CLI files its credential under: the user name,
-/// or `claude-code-user` when it has characters the CLI does not take.
-pub fn keychain_account(user: Option<&str>) -> String {
-    match user {
-        Some(user)
-            if !user.is_empty()
-                && user
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)) =>
-        {
-            user.to_owned()
-        }
-        _ => "claude-code-user".to_owned(),
-    }
-}
-
-/// Why a credential could not be read or written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum CredentialError {
-    #[error("the credential is not JSON")]
-    NotJson,
-    #[error("Claude Code is not signed in")]
-    SignedOut,
-    /// The CLI moved the sign-in into an encrypted overflow item, which
-    /// tern does not read.
-    #[error("Claude Code keeps this sign-in sealed")]
-    Sealed,
-}
-
-/// The account's part of the CLI's credential, as `blob` holds it.
-pub fn sign_in(blob: &str) -> Result<Map<String, Value>, CredentialError> {
-    let Ok(Value::Object(credential)) = serde_json::from_str::<Value>(blob) else {
-        return Err(CredentialError::NotJson);
-    };
-    if !credential.contains_key("claudeAiOauth") {
-        // An empty organization marks a sign-in moved into the overflow item.
-        let sealed = credential.get("organizationUuid") == Some(&Value::from(""))
-            || credential.contains_key("keychainOverflow");
-        return Err(if sealed {
-            CredentialError::Sealed
-        } else {
-            CredentialError::SignedOut
-        });
-    }
-    Ok(credential
-        .into_iter()
-        .filter(|(key, value)| {
-            ACCOUNT_KEYS.contains(&key.as_str())
-                // The overflow marker belongs to the item it came from.
-                && !(key == "organizationUuid" && value == "")
-        })
-        .collect())
-}
-
-/// `current` with its account's part replaced by `sign_in`, as signing out
-/// and in again leaves it: the rest of it stays. No credential yet is an
-/// empty one, but one that is not JSON is left alone.
-pub fn swap_sign_in(
-    current: Option<&str>,
-    sign_in: &Map<String, Value>,
-) -> Result<String, CredentialError> {
-    let mut credential = match current.map(str::trim).filter(|text| !text.is_empty()) {
-        None => Map::new(),
-        Some(text) => match serde_json::from_str::<Value>(text) {
-            Ok(Value::Object(credential)) => credential,
-            _ => return Err(CredentialError::NotJson),
-        },
-    };
-    credential.retain(|key, _| !ACCOUNT_KEYS.contains(&key.as_str()));
-    for (key, value) in sign_in {
-        if ACCOUNT_KEYS.contains(&key.as_str()) {
-            credential.insert(key.clone(), value.clone());
-        }
-    }
-    Ok(Value::Object(credential).to_string())
-}
 
 /// The account a Claude Code config folder is signed in to, as its
 /// `.claude.json` names it under `oauthAccount`. It names the account, not a
@@ -181,20 +61,6 @@ pub fn identity(config: &str) -> Option<Identity> {
         email: text("emailAddress"),
         organization: text("organizationName"),
     })
-}
-
-/// `.claude.json`'s text with `oauth_account` as its account, the rest as
-/// it was, written as the CLI writes it.
-pub fn with_identity(config: &str, oauth_account: &Value) -> Result<String, CredentialError> {
-    let mut value = match config.trim() {
-        "" => Value::Object(Map::new()),
-        text => serde_json::from_str::<Value>(text).map_err(|_| CredentialError::NotJson)?,
-    };
-    let Value::Object(object) = &mut value else {
-        return Err(CredentialError::NotJson);
-    };
-    object.insert("oauthAccount".to_owned(), oauth_account.clone());
-    serde_json::to_string_pretty(&value).map_err(|_| CredentialError::NotJson)
 }
 
 /// Where an account's Claude Code sign-in is.
@@ -848,16 +714,6 @@ pub fn offer(local: bool, accounts: &Accounts, active: Option<&str>) -> Offer {
 /// Why a step with the accounts failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountError {
-    /// Nobody is signed in to the CLI.
-    SignedOut,
-    /// The CLI keeps the sign-in sealed in its overflow item.
-    Sealed,
-    /// The CLI's credential or `.claude.json` is not what tern can read.
-    Broken,
-    /// tern has no credential kept for the account.
-    Missing,
-    /// A test run would reach the real sign-in.
-    NotInTests,
     /// No folder is signed in to the account: sign in to it again.
     NeedsSignIn,
     AlreadyActive,
@@ -879,16 +735,6 @@ pub enum AccountError {
     LogoutFailed(String),
     /// A file or folder refused, as it explains it.
     Failed(String),
-}
-
-impl From<CredentialError> for AccountError {
-    fn from(error: CredentialError) -> Self {
-        match error {
-            CredentialError::NotJson => AccountError::Broken,
-            CredentialError::SignedOut => AccountError::SignedOut,
-            CredentialError::Sealed => AccountError::Sealed,
-        }
-    }
 }
 
 impl From<std::io::Error> for AccountError {
@@ -1104,120 +950,6 @@ mod tests {
         Home::Profile {
             folder: folder.to_owned(),
         }
-    }
-
-    #[test]
-    fn the_keychain_service_follows_the_config_folder() {
-        assert_eq!(keychain_service(None, None), "Claude Code-credentials");
-        assert_eq!(
-            keychain_service(Some(OsStr::new("")), None),
-            "Claude Code-credentials"
-        );
-        // The first 8 hex digits of SHA-256("/tmp/claude").
-        let folder = keychain_service(Some(OsStr::new("/tmp/claude")), None);
-        let hash = Sha256::digest(b"/tmp/claude");
-        assert_eq!(
-            folder,
-            format!(
-                "Claude Code-credentials-{:02x}{:02x}{:02x}{:02x}",
-                hash[0], hash[1], hash[2], hash[3]
-            )
-        );
-        assert_ne!(folder, "Claude Code-credentials");
-        // The secure storage folder wins, and empty means the plain name.
-        assert_eq!(
-            keychain_service(Some(OsStr::new("/a")), Some(OsStr::new("/tmp/claude"))),
-            folder
-        );
-        assert_eq!(
-            keychain_service(Some(OsStr::new("/a")), Some(OsStr::new(""))),
-            "Claude Code-credentials"
-        );
-    }
-
-    #[test]
-    fn the_keychain_account_is_the_user_when_the_cli_takes_it() {
-        assert_eq!(keychain_account(Some("me.dev_1-x")), "me.dev_1-x");
-        assert_eq!(keychain_account(Some("my name")), "claude-code-user");
-        assert_eq!(keychain_account(Some("")), "claude-code-user");
-        assert_eq!(keychain_account(None), "claude-code-user");
-    }
-
-    #[test]
-    fn a_sign_in_is_the_account_part_of_the_credential() {
-        let blob = json!({
-            "claudeAiOauth": { "accessToken": "a", "refreshToken": "r" },
-            "organizationUuid": "o-1",
-            "designOauth": { "accessToken": "d" },
-            "mcpOAuth": { "server": { "accessToken": "m" } },
-            "pluginSecrets": { "p": 1 },
-        })
-        .to_string();
-        let part = sign_in(&blob).unwrap();
-        let keys: HashSet<&str> = part.keys().map(String::as_str).collect();
-        assert_eq!(
-            keys,
-            HashSet::from(["claudeAiOauth", "organizationUuid", "designOauth"])
-        );
-        assert_eq!(sign_in("{}"), Err(CredentialError::SignedOut));
-        assert_eq!(sign_in("nope"), Err(CredentialError::NotJson));
-        let sealed = json!({ "organizationUuid": "", "keychainOverflow": { "slot": "a" } });
-        assert_eq!(sign_in(&sealed.to_string()), Err(CredentialError::Sealed));
-    }
-
-    #[test]
-    fn swapping_keeps_what_belongs_to_the_config_folder() {
-        let current = json!({
-            "claudeAiOauth": { "accessToken": "old" },
-            "chatHistoryOauth": { "accessToken": "old-chat" },
-            "organizationUuid": "o-old",
-            "mcpOAuth": { "server": { "accessToken": "m" } },
-        })
-        .to_string();
-        let target = sign_in(
-            &json!({
-                "claudeAiOauth": { "accessToken": "new" },
-                "organizationUuid": "o-new",
-                "mcpOAuth": { "other": { "accessToken": "n" } },
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let swapped: Value =
-            serde_json::from_str(&swap_sign_in(Some(&current), &target).unwrap()).unwrap();
-        assert_eq!(
-            swapped,
-            json!({
-                "claudeAiOauth": { "accessToken": "new" },
-                "organizationUuid": "o-new",
-                // The old account's other grants go, the folder's MCP
-                // sign-ins stay, and the target's do not come along.
-                "mcpOAuth": { "server": { "accessToken": "m" } },
-            })
-        );
-        // Nothing yet is an empty credential; a broken one is not touched.
-        assert!(swap_sign_in(None, &target).is_ok());
-        assert_eq!(
-            swap_sign_in(Some("garbage"), &target),
-            Err(CredentialError::NotJson)
-        );
-    }
-
-    #[test]
-    fn the_identity_is_written_back_whole_beside_the_rest() {
-        let config = r#"{"numStartups": 3, "oauthAccount": {"accountUuid": "a-1", "emailAddress": "me@example.com", "organizationUuid": "o-1", "organizationName": "Me"}}"#;
-        let me = identity(config).unwrap();
-        assert_eq!(me.id, "a-1/o-1");
-        assert_eq!(me.email.as_deref(), Some("me@example.com"));
-        assert_eq!(me.organization.as_deref(), Some("Me"));
-        assert_eq!(identity(r#"{"numStartups": 3}"#), None);
-
-        let other = json!({ "accountUuid": "b-2", "emailAddress": "you@example.com" });
-        let written: Value = serde_json::from_str(&with_identity(config, &other).unwrap()).unwrap();
-        assert_eq!(written["numStartups"], 3);
-        assert_eq!(written["oauthAccount"], other);
-        assert!(with_identity("[1]", &other).is_err());
-        assert!(with_identity("", &other).is_ok());
     }
 
     #[test]

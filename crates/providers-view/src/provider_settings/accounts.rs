@@ -39,11 +39,6 @@ fn at(cx: &App) -> &'static AccountStrings {
 pub fn describe(error: &AccountError, cx: &App) -> String {
     let at = at(cx);
     match error {
-        AccountError::SignedOut => at.error_signed_out.to_owned(),
-        AccountError::Sealed => at.error_sealed.to_owned(),
-        AccountError::Broken => at.error_broken.to_owned(),
-        AccountError::Missing => at.error_missing.to_owned(),
-        AccountError::NotInTests => at.error_in_tests.to_owned(),
         AccountError::NeedsSignIn => at.error_needs_sign_in.to_owned(),
         AccountError::AlreadyActive => at.error_already.to_owned(),
         AccountError::Unknown => at.error_unknown.to_owned(),

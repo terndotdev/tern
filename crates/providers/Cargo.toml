@@ -21,7 +21,6 @@ base64.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.11"
 tern-core.workspace = true
 tern-protocol.workspace = true
 tern-providers-interface.workspace = true
