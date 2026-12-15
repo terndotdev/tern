@@ -27,10 +27,19 @@ pub const SERVER_VERSION: &str = "0.1.13";
 /// them.
 pub fn ledger() -> impl Iterator<Item = (i64, &'static str)> {
     LEDGER.lines().map(|line| {
+        #[expect(
+            clippy::expect_used,
+            reason = "the bundled ledger test verifies every line has a space and a name"
+        )]
         let (id, name) = line
             .split_once(' ')
             .expect("ledger.txt has `<id> <name>` lines");
-        (id.parse().expect("ledger.txt ids are numbers"), name)
+        #[expect(
+            clippy::expect_used,
+            reason = "the bundled ledger test verifies every ID parses as i64"
+        )]
+        let id = id.parse().expect("ledger.txt ids are numbers");
+        (id, name)
     })
 }
 
@@ -49,6 +58,10 @@ impl fmt::Display for Mismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ledger { head } => {
+                #[expect(
+                    clippy::expect_used,
+                    reason = "the bundled ledger test verifies there is at least one valid entry"
+                )]
                 let (id, name) = ledger().last().expect("the ledger is not empty");
                 match head {
                     Some((head, head_name)) => write!(
@@ -118,4 +131,117 @@ pub fn check(connection: &Connection) -> rusqlite::Result<Result<(), Mismatch>> 
         Some(version) if (1..=PROJECTION_SCHEMA_VERSION).contains(&version) => Ok(()),
         other => Err(Mismatch::ProjectionVersion(other)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_ledger_has_valid_ordered_entries() {
+        let expected: Vec<_> = include_str!("ledger.txt")
+            .lines()
+            .enumerate()
+            .map(|(index, line)| {
+                let mut fields = line.splitn(2, ' ');
+                let id = fields.next().unwrap().parse::<i64>();
+                assert!(id.is_ok(), "invalid migration ID on line {}", index + 1);
+                let name = fields.next().expect("bundled entry has a name field");
+                assert!(
+                    !name.trim().is_empty(),
+                    "missing name on line {}",
+                    index + 1
+                );
+                (id.unwrap(), name)
+            })
+            .collect();
+
+        assert!(!expected.is_empty());
+        assert!(expected.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert_eq!(ledger().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn check_accepts_the_recorded_baseline_at_both_projection_versions() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("baseline/statev2-baseline.sql"))
+            .unwrap();
+
+        assert_eq!(check(&db).unwrap(), Ok(()));
+
+        db.execute(
+            "UPDATE orchestration_v2_projection_metadata SET schema_version = 2",
+            [],
+        )
+        .unwrap();
+        assert_eq!(check(&db).unwrap(), Ok(()));
+    }
+
+    #[test]
+    fn check_rejects_missing_and_mismatched_migrations() {
+        let db = Connection::open_in_memory().unwrap();
+        let missing = check(&db).unwrap().unwrap_err();
+        assert_eq!(missing, Mismatch::Ledger { head: None });
+        assert_eq!(
+            missing.to_string(),
+            "it has no migrations, tern's baseline ends at 120 PeerLinkReachabilityErrors"
+        );
+
+        db.execute_batch(include_str!("baseline/statev2-baseline.sql"))
+            .unwrap();
+        db.execute(
+            "UPDATE effect_sql_migrations SET name = 'DifferentMigration' WHERE migration_id = 1",
+            [],
+        )
+        .unwrap();
+        let different = check(&db).unwrap().unwrap_err();
+        assert_eq!(
+            different,
+            Mismatch::Ledger {
+                head: Some((120, "PeerLinkReachabilityErrors".into()))
+            }
+        );
+        assert_eq!(
+            different.to_string(),
+            "its migrations end at 120 PeerLinkReachabilityErrors, tern's baseline at 120 PeerLinkReachabilityErrors"
+        );
+
+        db.execute(
+            "UPDATE effect_sql_migrations SET name = X'FF' WHERE migration_id = 1",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            check(&db),
+            Err(rusqlite::Error::InvalidColumnType(
+                1,
+                _,
+                rusqlite::types::Type::Blob
+            ))
+        ));
+    }
+
+    #[test]
+    fn check_reports_missing_and_unsupported_projection_versions() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("baseline/statev2-baseline.sql"))
+            .unwrap();
+        db.execute(
+            "UPDATE orchestration_v2_projection_metadata SET schema_version = 3",
+            [],
+        )
+        .unwrap();
+        let unsupported = check(&db).unwrap().unwrap_err();
+        assert_eq!(unsupported, Mismatch::ProjectionVersion(Some(3)));
+        assert_eq!(
+            unsupported.to_string(),
+            "its projections are version 3, tern knows up to 2"
+        );
+
+        db.execute("DELETE FROM orchestration_v2_projection_metadata", [])
+            .unwrap();
+        let missing = check(&db).unwrap().unwrap_err();
+        assert_eq!(missing, Mismatch::ProjectionVersion(None));
+        assert_eq!(missing.to_string(), "its projections carry no version");
+    }
 }
