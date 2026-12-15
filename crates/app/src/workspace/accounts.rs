@@ -431,6 +431,11 @@ impl Workspace {
             let list = cx
                 .background_spawn(async move {
                     let mut list = store::load();
+                    if let Err(error) = store::drop_old_sign_ins(&mut list) {
+                        switch_log::write(&format!(
+                            "could not remove the old sign-ins, will try again: {error:?}"
+                        ));
+                    }
                     if store::settle_leftovers(&mut list) {
                         switch_log::write("kept an account whose adding tern quit during");
                     }
@@ -654,7 +659,15 @@ impl Workspace {
                 changed = true;
             }
         }
-        if changed {
+        // The default account is known now, so those left need signing in to.
+        let told = list.tell_sign_in_again;
+        if list.take_sign_in_again() {
+            let at = &tern_providers_view::text::t(cx).accounts;
+            self.notice = Some(at.sign_in_again_notice.into());
+            self.notice_email = None;
+            cx.notify();
+        }
+        if changed || told {
             let list = list.clone();
             cx.background_spawn(async move {
                 if let Err(error) = store::save(&list) {

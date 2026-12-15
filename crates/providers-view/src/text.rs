@@ -804,6 +804,8 @@ pub struct AccountStrings {
     pub check_unavailable: &'static str,
     pub check_not_saved: &'static str,
     pub remote: &'static str,
+    /// Once, after tern stopped keeping sign-ins of its own.
+    pub sign_in_again_notice: &'static str,
     pub switched: fn(&str) -> String,
     pub switched_resuming: fn(&str) -> String,
     pub switched_while_running: fn(&str) -> String,
@@ -811,11 +813,6 @@ pub struct AccountStrings {
     pub switched_ahead: fn(&str) -> String,
     pub all_limited: fn(Option<&str>) -> String,
     pub limit_reset: fn(bool) -> String,
-    pub error_signed_out: &'static str,
-    pub error_sealed: &'static str,
-    pub error_broken: &'static str,
-    pub error_missing: &'static str,
-    pub error_in_tests: &'static str,
     pub error_needs_sign_in: &'static str,
     pub error_already: &'static str,
     pub error_unknown: &'static str,
@@ -898,6 +895,7 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
     check_unavailable: "Anthropic didn’t return limits for it. These limits are old.",
     check_not_saved: "Renewed its sign-in but couldn’t save it. If it stops working, sign in to it again with Claude Code.",
     remote: "Accounts switch only for a server on this Mac. The accounts' folders are on the computer the server runs on.",
+    sign_in_again_notice: "tern now keeps each Claude account in a folder of its own and no longer keeps copies of sign-ins, so it deleted the old copies. Sign in once more to the accounts marked 'Needs sign-in' under Claude Code in Settings.",
     switched: |name| format!("Switched Claude to {name}."),
     switched_resuming: |name| {
         format!("Switched Claude to {name}. The stopped turn resumes in a few seconds.")
@@ -920,11 +918,6 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
             "Claude's limit reset.".to_owned()
         }
     },
-    error_signed_out: "The Claude Code CLI is not signed in.",
-    error_sealed: "Claude Code keeps this sign-in sealed. Sign in again with `claude auth login`.",
-    error_broken: "Claude Code's sign-in could not be read.",
-    error_missing: "tern has no sign-in for this account. Sign in to it with `claude auth login` and add it again.",
-    error_in_tests: "A test run does not touch the real Claude sign-in.",
     error_needs_sign_in: "No folder is signed in to this account. Sign in to it again.",
     error_already: "That account is already in use.",
     error_unknown: "tern does not keep that account.",
@@ -1009,6 +1002,7 @@ static KO_ACCOUNTS: AccountStrings = AccountStrings {
     check_unavailable: "Anthropic이 한도를 알려 주지 않았어요. 지난 기록이에요.",
     check_not_saved: "로그인을 갱신했지만 저장하지 못했어요. 이 계정이 동작하지 않으면 Claude Code로 다시 로그인하세요.",
     remote: "계정 전환은 이 Mac에서 실행 중인 서버에서만 할 수 있어요. 계정 폴더는 서버가 실행되는 컴퓨터에 있어요.",
+    sign_in_again_notice: "이제 Claude 계정마다 폴더를 따로 쓰고 로그인 정보를 tern에 저장하지 않아요. 그래서 저장해 둔 로그인 정보를 지웠어요. 설정의 Claude Code에서 '로그인 필요'로 표시된 계정에 한 번만 다시 로그인하세요.",
     switched: |name| format!("{name} 계정으로 바꿨어요."),
     switched_resuming: |name| {
         format!("{name} 계정으로 바꿨어요. 멈춘 실행은 몇 초 뒤에 이어서 해요.")
@@ -1031,11 +1025,6 @@ static KO_ACCOUNTS: AccountStrings = AccountStrings {
             "Claude 한도가 풀렸어요.".to_owned()
         }
     },
-    error_signed_out: "Claude Code CLI에 로그인되어 있지 않아요.",
-    error_sealed: "Claude Code가 이 로그인 정보를 암호화해 두었어요. `claude auth login`으로 다시 로그인하세요.",
-    error_broken: "Claude Code 로그인 정보를 읽지 못했어요.",
-    error_missing: "이 계정의 로그인 정보가 없어요. `claude auth login`으로 로그인한 뒤 다시 추가하세요.",
-    error_in_tests: "테스트 실행에서는 실제 Claude 로그인 정보를 건드리지 않아요.",
     error_needs_sign_in: "이 계정으로 로그인된 폴더가 없어요. 다시 로그인하세요.",
     error_already: "이미 사용 중인 계정이에요.",
     error_unknown: "저장되지 않은 계정이에요.",

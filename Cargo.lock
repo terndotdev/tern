@@ -8162,7 +8162,6 @@ dependencies = [
  "tern-work-board",
  "tern-work-board-view",
  "tokio",
- "ureq",
  "url",
 ]
 
@@ -8540,7 +8539,6 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "tern-core",
  "tern-l10n",
  "tern-protocol",

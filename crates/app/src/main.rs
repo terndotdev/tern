@@ -1,8 +1,4 @@
 mod app_nap;
-#[expect(
-    dead_code,
-    reason = "the next step of #764 removes the credential code nothing calls now"
-)]
 mod claude_accounts;
 mod claude_profiles;
 mod claude_switch_log;
