@@ -1,6 +1,7 @@
 //! What the provider waits on the user for: approvals and questions.
 
 use super::*;
+use crate::own_tools;
 
 impl Thread {
     /// The approvals the provider waits on, oldest first. A request that
@@ -37,19 +38,25 @@ impl Thread {
                         .find_map(|item| match &item.content {
                             TurnItemContent::ApprovalRequest {
                                 request_id,
+                                tool_name,
                                 prompt,
                                 reason,
                                 options,
                                 ..
                             } if request_id == &request.id => {
-                                Some((&item.id, prompt, reason, options))
+                                Some((&item.id, tool_name, prompt, reason, options))
                             }
                             _ => None,
                         });
-                let (item, prompt, reason, options) = match item {
-                    Some((id, prompt, reason, options)) => (Some(id), prompt, reason, options),
-                    None => (None, &None, &None, &None),
+                let (item, tool, prompt, reason, options) = match item {
+                    Some((id, tool, prompt, reason, options)) => {
+                        (Some(id), tool, prompt, reason, options)
+                    }
+                    None => (None, &None, &None, &None, &None),
                 };
+                let own = tool
+                    .as_deref()
+                    .and_then(|tool| own_tools::approval(tool, locale == Locale::Korean));
                 let options = match options {
                     // A decision this client does not know cannot be sent.
                     Some(options) => options
@@ -63,8 +70,14 @@ impl Thread {
                     request_id: &request.id,
                     item,
                     kind: request.kind,
-                    prompt: prompt.as_deref().filter(|prompt| !prompt.is_empty()),
-                    reason: reason.as_deref().filter(|reason| !reason.is_empty()),
+                    prompt: own.or(prompt.as_deref().filter(|prompt| !prompt.is_empty())),
+                    server: own.map(|_| own_tools::SERVER),
+                    // The agent's reason to ask about tern's own tool may
+                    // name it as the wire does, which says nothing more.
+                    reason: reason.as_deref().filter(|reason| {
+                        !reason.is_empty()
+                            && (own.is_none() || !own_tools::names_wire_server(reason))
+                    }),
                     options,
                     can_respond: request.response_capability.kind == ResponseCapabilityKind::Live,
                 }

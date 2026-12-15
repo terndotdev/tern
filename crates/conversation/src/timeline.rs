@@ -704,11 +704,19 @@ fn work<'a>(
             None,
             Tone::Tool,
         ),
-        TurnItemContent::ApprovalRequest { prompt, .. } => (
-            named(say("Approval requested", "승인 요청")),
-            prompt.as_deref().map(Detail::Code),
-            Tone::Tool,
-        ),
+        TurnItemContent::ApprovalRequest {
+            tool_name, prompt, ..
+        } => {
+            let own = tool_name
+                .as_deref()
+                .and_then(|tool| own_tools::approval(tool, korean));
+            (
+                named(say("Approval requested", "승인 요청")),
+                own.map(Detail::Text)
+                    .or_else(|| prompt.as_deref().map(Detail::Code)),
+                Tone::Tool,
+            )
+        }
         TurnItemContent::UserInputRequest { .. } => {
             (named(say("Input requested", "입력 요청")), None, Tone::Tool)
         }
@@ -719,6 +727,10 @@ fn work<'a>(
             tool_name: Some(name),
             ..
         } if own_tools::tool(name).is_some() => Some(own_tools::SERVER),
+        TurnItemContent::ApprovalRequest {
+            tool_name: Some(name),
+            ..
+        } if own_tools::approval(name, korean).is_some() => Some(own_tools::SERVER),
         TurnItemContent::DynamicTool {
             tool_name: Some(name),
             input,
@@ -1603,6 +1615,31 @@ mod tests {
                 panic!("expected work");
             };
             assert_eq!(work[0].label, "프로젝트 스레드 시작함");
+        }
+    }
+
+    #[test]
+    fn an_approval_of_terns_own_tool_hides_its_wire_name() {
+        let sent = "Allow the MCP server to run the tool?";
+        for (tool, detail, server) in [
+            (
+                Some("t3-code.t3_thread_send"),
+                Detail::Text("Send to a thread?"),
+                Some("tern"),
+            ),
+            (Some("notion.search"), Detail::Code(sent), None),
+            (None, Detail::Code(sent), None),
+        ] {
+            let mut row = tool_call("Bash", serde_json::json!({}), None);
+            row.item.content = serde_json::from_value(serde_json::json!({
+                "type": "approval_request", "requestId": "request-1",
+                "requestKind": "mcp-elicitation", "toolName": tool, "prompt": sent,
+            }))
+            .unwrap();
+            let rows = [row];
+            let work = only_work(&rows);
+            assert_eq!(work.detail, Some(detail), "{tool:?}");
+            assert_eq!(work.server, server, "{tool:?}");
         }
     }
 

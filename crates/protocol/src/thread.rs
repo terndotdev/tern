@@ -916,6 +916,10 @@ pub enum TurnItemContent {
     ApprovalRequest {
         request_id: RuntimeRequestId,
         request_kind: RuntimeRequestKind,
+        /// The tool of tern's own server it asks to call, as
+        /// `<server>.<tool>`. Other approvals name none.
+        #[serde(default)]
+        tool_name: Option<String>,
         /// What it asks to do, such as the command to run.
         #[serde(default)]
         prompt: Option<String>,

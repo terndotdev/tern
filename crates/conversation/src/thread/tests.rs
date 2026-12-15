@@ -280,6 +280,48 @@ fn offers_the_providers_own_choices_it_knows() {
 }
 
 #[test]
+fn only_a_known_tool_of_terns_own_is_asked_about_in_terns_words() {
+    let sent = "Allow the MCP server to run the tool?";
+    let reason = "mcp__t3-code__t3_thread_send needs permission";
+    for (tool, english, korean) in [
+        (
+            Some("t3-code.t3_thread_send"),
+            Some("Send to a thread?"),
+            Some("스레드에 보낼까요?"),
+        ),
+        (Some("notion.t3_thread_send"), None, None),
+        (Some("t3-code.t3_thread_frobnicate"), None, None),
+        (None, None, None),
+    ] {
+        let mut thread = waiting_thread();
+        for item in &mut thread.projection.as_mut().unwrap().turn_items {
+            if let TurnItemContent::ApprovalRequest {
+                tool_name,
+                prompt,
+                reason: why,
+                ..
+            } = &mut item.content
+            {
+                *tool_name = tool.map(str::to_owned);
+                *prompt = Some(sent.into());
+                *why = Some(reason.into());
+            }
+        }
+        for (locale, own) in [(Locale::English, english), (Locale::Korean, korean)] {
+            let approvals = thread.pending_approvals(locale);
+            assert_eq!(approvals[0].prompt, Some(own.unwrap_or(sent)), "{tool:?}");
+            assert_eq!(approvals[0].server, own.map(|_| "tern"), "{tool:?}");
+            // A reason that names the tool as the wire does is not shown.
+            assert_eq!(
+                approvals[0].reason,
+                own.is_none().then_some(reason),
+                "{tool:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_request_without_its_item_is_still_offered() {
     let mut thread = waiting_thread();
     let projection = thread.projection.as_mut().unwrap();

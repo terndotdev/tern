@@ -91,6 +91,9 @@ pub struct PendingApproval<'a> {
     pub kind: RuntimeRequestKind,
     /// What it asks to do, such as the command to run.
     pub prompt: Option<&'a str>,
+    /// For one of tern's own tools, the name to show beside `prompt`, which
+    /// then says in the reader's language what the call would do.
+    pub server: Option<&'static str>,
     pub reason: Option<&'a str>,
     /// The choices to offer, in the order to show them.
     pub options: Vec<ApprovalOption>,
