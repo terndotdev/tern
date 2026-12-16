@@ -161,10 +161,15 @@ impl GitActions {
                 "The fetched ref does not match the pull request head.",
             ));
         }
-        let exists = self
-            .read(cwd, &["show-ref", "--verify", &branch_ref])
-            .await
-            .is_some();
+        let args = ["show-ref", "--verify", "--quiet", &branch_ref];
+        let mut input = super::command(OP, cwd, &args);
+        input.allow_non_zero_exit = true;
+        let out = self.run_git(input).await?;
+        let exists = match out.exit_code {
+            0 => true,
+            1 => false,
+            _ => return Err(Failure::command(OP, cwd, args.len(), &out)),
+        };
         if !exists {
             self.git(OP, cwd, &["branch", "--no-track", "--", &branch, &head.oid])
                 .await?;

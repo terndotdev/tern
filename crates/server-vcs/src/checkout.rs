@@ -119,22 +119,7 @@ fn busy_checkout(titles: &[String]) -> String {
 }
 
 fn exists(operation: &str, cwd: &str, reference: &str) -> Result<bool> {
-    let args = ["show-ref", "--verify", "--quiet", reference];
-    let out = Call::new(operation, cwd, &args)
-        .timeout(SHORT_TIMEOUT)
-        .run()?;
-    match out.exit_code {
-        0 => Ok(true),
-        1 => Ok(false),
-        _ => Err(Fail::Git(git::exit_error(
-            operation,
-            cwd,
-            args.len(),
-            git::classify_failure(&out.stderr),
-            "Could not verify the Git ref. Check the repository and retry.",
-            &out,
-        ))),
-    }
+    git::ref_exists(operation, cwd, reference, SHORT_TIMEOUT)
 }
 
 /// `parseRemoteNames`: longest first, so a remote whose name holds a slash matches before a

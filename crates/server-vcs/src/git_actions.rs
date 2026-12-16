@@ -220,13 +220,14 @@ impl GitActions {
                 cwd,
             )));
         };
-        let result = async {
-            let _checkout = self.checkout(&top).await?;
-            self.run_stacked(&request, &writer, source_control, &mut progress)
-                .await
-        }
-        .await;
-        match result {
+        let _checkout = match self.checkout(&top).await {
+            Ok(guard) => guard,
+            Err(error) => return Answer::Exit(Err(error.data)),
+        };
+        match self
+            .run_stacked(&request, &writer, source_control, &mut progress)
+            .await
+        {
             Ok(result) => {
                 progress.event(json!({"kind": "action_finished", "result": result}));
                 Answer::Exit(Ok(Value::Null))

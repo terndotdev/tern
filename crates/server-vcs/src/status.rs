@@ -771,13 +771,13 @@ fn comparison_base(cwd: &str, base_ref: &str) -> Result<Option<Base>> {
         } else {
             return Ok(None);
         };
-    let out = Call::new(
+    let exists = git::ref_exists(
         "GitVcsDriver.resolveComparisonBaseRef",
         cwd,
-        &["show-ref", "--verify", "--quiet", &comparison_ref],
-    )
-    .run()?;
-    Ok((out.exit_code == 0).then_some(Base { comparison_ref }))
+        &comparison_ref,
+        git::DEFAULT_TIMEOUT,
+    )?;
+    Ok(exists.then_some(Base { comparison_ref }))
 }
 
 /// `resolveTrackedRemoteBaseRef`.
@@ -800,13 +800,12 @@ fn tracked_remote_base(cwd: &str, branch: &str) -> Result<Option<Base>> {
 
 fn remote_branch_exists(cwd: &str, remote: &str, branch: &str) -> Result<bool> {
     let reference = format!("refs/remotes/{remote}/{branch}");
-    Call::new(
+    git::ref_exists(
         "GitVcsDriver.remoteBranchExists",
         cwd,
-        &["show-ref", "--verify", "--quiet", &reference],
+        &reference,
+        git::DEFAULT_TIMEOUT,
     )
-    .run()
-    .map(|out| out.exit_code == 0)
 }
 
 /// `readBranchBase`.
@@ -896,6 +895,25 @@ fn base_for_no_upstream(cwd: &str, branch: &str) -> Result<Option<Base>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_repository_paths_stop_status_before_readers_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("two\nlines");
+        std::fs::create_dir(&repo).unwrap();
+        let cwd = repo.to_str().unwrap();
+        Call::new("test", cwd, &["init", "-b", "main"])
+            .stdout()
+            .unwrap();
+        let note = repo.join("note");
+        std::fs::write(&note, "local edit").unwrap();
+        let result = local_with_numstat(cwd, |_| panic!("unexpected status worker"));
+        assert!(matches!(result, Err(Fail::Unported(_))));
+        assert_eq!(std::fs::read_to_string(note).unwrap(), "local edit");
+        let moved = dir.path().join("repo");
+        std::fs::rename(repo, &moved).unwrap();
+        assert!(local(moved.to_str().unwrap()).is_ok());
+    }
 
     #[test]
     fn stopped_reader_fails_status_without_changing_the_worktree() {

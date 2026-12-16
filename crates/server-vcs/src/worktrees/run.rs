@@ -180,6 +180,25 @@ impl<'a> Call<'a> {
 }
 
 impl Worktrees {
+    /// `show-ref --verify --quiet` distinguishes absence from a failed lookup.
+    pub(super) async fn verify_ref(&self, call: Call<'_>) -> Result<bool> {
+        let operation = call.operation;
+        let cwd = call.cwd;
+        let count = call.args.len();
+        let out = self.git(call.lenient()).await?;
+        match out.exit_code {
+            0 => Ok(true),
+            1 => Ok(false),
+            code => Err(Error::git(
+                operation,
+                "git",
+                cwd,
+                "Could not verify the Git ref. Check the repository and retry.",
+                &[("argumentCount", json!(count)), ("exitCode", json!(code))],
+            )),
+        }
+    }
+
     /// Runs `call` (`executeGit`).
     pub(super) async fn git(&self, call: Call<'_>) -> Result<Out> {
         let argument_count = call.args.len();

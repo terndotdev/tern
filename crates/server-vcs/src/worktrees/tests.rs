@@ -399,3 +399,26 @@ async fn poisoned_config_table_stops_before_branch_deletion() {
         git(Path::new(&root), &["rev-parse", "HEAD"])
     );
 }
+
+#[tokio::test]
+async fn broken_remote_ref_is_not_a_missing_base() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = repository(scratch.path(), "repo");
+    let trees = worktrees(scratch.path());
+    let remote = Path::new(&root).join(".git/refs/remotes/origin");
+    std::fs::create_dir_all(&remote).unwrap();
+    let reference = remote.join("topic");
+    std::fs::write(&reference, format!("{}\n", "a".repeat(40))).unwrap();
+    let error = trees
+        .remote_branch_exists(&root, "origin", "topic")
+        .await
+        .unwrap_err();
+    assert_eq!(error.tagged()["exitCode"], 128);
+    std::fs::remove_file(reference).unwrap();
+    assert!(
+        !trees
+            .remote_branch_exists(&root, "origin", "topic")
+            .await
+            .unwrap()
+    );
+}

@@ -191,17 +191,12 @@ impl Worktrees {
         ref_name: &str,
     ) -> Result<bool> {
         let reference = format!("refs/remotes/{remote_name}/{ref_name}");
-        let out = self
-            .git(
-                Call::new(
-                    "GitVcsDriver.remoteBranchExists",
-                    cwd,
-                    &["show-ref", "--verify", "--quiet", &reference],
-                )
-                .lenient(),
-            )
-            .await?;
-        Ok(out.exit_code == 0)
+        self.verify_ref(Call::new(
+            "GitVcsDriver.remoteBranchExists",
+            cwd,
+            &["show-ref", "--verify", "--quiet", &reference],
+        ))
+        .await
     }
 
     /// `resolveDefaultBranchName`: the branch `refs/remotes/<remote>/HEAD` points at, unless

@@ -327,17 +327,38 @@ pub fn branch_value(cwd: &str, branch: &str, name: &str) -> Result<Option<String
     Ok(None)
 }
 
+/// Only exit 1 from `show-ref --verify --quiet` means a missing ref.
+/// A broken ref or unreadable repository must not authorize a write.
+pub(crate) fn ref_exists(
+    operation: &str,
+    cwd: &str,
+    reference: &str,
+    timeout: Duration,
+) -> Result<bool> {
+    let args = ["show-ref", "--verify", "--quiet", reference];
+    let out = Call::new(operation, cwd, &args).timeout(timeout).run()?;
+    match out.exit_code {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => Err(Fail::Git(exit_error(
+            operation,
+            cwd,
+            args.len(),
+            classify_failure(&out.stderr),
+            "Could not verify the Git ref. Check the repository and retry.",
+            &out,
+        ))),
+    }
+}
+
 /// `branchExists`.
 pub fn branch_exists(cwd: &str, name: &str) -> Result<bool> {
-    let reference = format!("refs/heads/{name}");
-    Call::new(
+    ref_exists(
         "GitVcsDriver.branchExists",
         cwd,
-        &["show-ref", "--verify", "--quiet", &reference],
+        &format!("refs/heads/{name}"),
+        Duration::from_secs(5),
     )
-    .timeout(Duration::from_secs(5))
-    .run()
-    .map(|out| out.exit_code == 0)
 }
 
 /// `parseRemoteNamesInGitOrder`.
