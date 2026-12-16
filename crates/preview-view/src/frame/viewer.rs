@@ -148,6 +148,7 @@ impl Render for PageViewer {
             .shadow_lg()
             .child(self.frame.clone());
         let close = button("page-viewer-close", Lucide::X, t.close)
+            .large()
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ViewerEvent::Close)));
         let shown = v_flex()
             .w(width)
