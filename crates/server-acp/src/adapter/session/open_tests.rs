@@ -20,7 +20,7 @@ use crate::testing::FakeAgent;
 pub(super) fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeAgent>) {
     let host = Arc::new(AcpHost {
         instance: Arc::new(|_| None),
-        environment: HashMap::new(),
+        environment: Arc::new(HashMap::new),
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),

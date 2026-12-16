@@ -2,13 +2,13 @@
 //! `provider-core/src/server/driver.rs`), and what it gives one (`ProviderHost`).
 
 use std::any::Any;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;
+use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_store::settings::Settings;
 
 use crate::auth::AuthFlow;
@@ -109,7 +109,9 @@ pub struct Host {
     pub settings: Arc<Settings>,
     pub background: Arc<Background>,
     /// The environment provider CLIs start with: the server's, with what the login shell sets.
-    pub environment: Arc<dyn Fn() -> HashMap<String, String> + Send + Sync>,
+    pub environment: HostEnvironment,
+    /// Reads the login shell again, so `environment` has what the user installed since.
+    pub reread_environment: Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>,
     /// The version tern-server reports as upstream's, for compatibility ranges.
     pub server_version: String,
     /// The models each driver offers and the provider versions that work.

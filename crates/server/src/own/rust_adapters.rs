@@ -16,6 +16,7 @@ use tern_server_claude::model::catalog::{CatalogModel, CatalogModelInfo};
 use tern_server_claude::pipe::ClaudeSdk;
 use tern_server_claude::usage::limits::ScopedLimitNames;
 use tern_server_codex::{CodexAdapter, CodexHost};
+use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_provider::mcp_sessions::{McpSessionConfig, McpSessions};
 use tern_server_provider::{EventSink, ProviderAdapter, Registry};
 use tern_server_providers::drivers::claude::ClaudeInstance;
@@ -27,7 +28,7 @@ use super::{Own, bridge};
 /// The adapters, on the provider registry `started`, whose agents start in `environment`.
 pub(super) fn registry(
     own: &Arc<Own>,
-    environment: &HashMap<String, String>,
+    environment: &HostEnvironment,
     started: &Started,
     sink: EventSink,
 ) -> Registry {
@@ -112,7 +113,7 @@ fn instance_entry(settings: &Value, defaults: &[&str], instance_id: &str) -> Opt
         })
 }
 
-fn acp_host(own: &Arc<Own>, environment: &HashMap<String, String>, started: &Started) -> AcpHost {
+fn acp_host(own: &Arc<Own>, environment: &HostEnvironment, started: &Started) -> AcpHost {
     let settings = Arc::downgrade(&own.settings);
     let attachments_dir = own.assets.attachments_dir().to_owned();
     let defaults = started.registry.default_instances();
@@ -146,7 +147,7 @@ fn acp_host(own: &Arc<Own>, environment: &HashMap<String, String>, started: &Sta
 /// process, which the registry's Claude checks share.
 fn claude_host(
     own: &Arc<Own>,
-    environment: &HashMap<String, String>,
+    environment: &HostEnvironment,
     started: &Started,
 ) -> Arc<dyn ClaudeHost> {
     Arc::new(OwnClaude {
@@ -170,7 +171,7 @@ struct OwnClaude {
     /// The drivers whose default instance the registry runs though the settings leave it out.
     defaults: Vec<&'static str>,
     mcp: Arc<ThreadMcp>,
-    environment: HashMap<String, String>,
+    environment: HostEnvironment,
     sdk: Arc<dyn ClaudeSdk>,
     homes: Arc<Homes>,
     attachments_dir: PathBuf,
@@ -202,7 +203,7 @@ impl ClaudeHost for OwnClaude {
     }
 
     fn environment(&self) -> HashMap<String, String> {
-        self.environment.clone()
+        (self.environment)()
     }
 
     fn sdk(&self) -> Arc<dyn ClaudeSdk> {
@@ -319,19 +320,21 @@ fn snapshot_catalog(providers: &Value, instance_id: &str) -> ModelCatalog {
 /// The environment agents start in: tern-server's with what the login shell sets (`fixPath`),
 /// so the user's own agy in `/opt/homebrew/bin` is found when tern starts from Finder, and with
 /// what the Node program's `command` sets over it, as a test's scratch `HOME`.
-pub(super) fn agent_environment(command: &bridge::Command) -> HashMap<String, String> {
-    let mut environment: HashMap<String, String> = if command.clear_env {
-        HashMap::new()
-    } else {
-        super::login_shell::process_environment()
-    };
-    for (key, value) in &command.env {
-        environment.insert(
-            key.to_string_lossy().into_owned(),
-            value.to_string_lossy().into_owned(),
-        );
-    }
-    environment
+pub(super) fn agent_environment(command: bridge::Command) -> HostEnvironment {
+    Arc::new(move || {
+        let mut environment = if command.clear_env {
+            HashMap::new()
+        } else {
+            super::login_shell::process_environment()
+        };
+        for (key, value) in &command.env {
+            environment.insert(
+                key.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            );
+        }
+        environment
+    })
 }
 
 /// The threads' MCP sessions, as `Mcp::prepare` left them.

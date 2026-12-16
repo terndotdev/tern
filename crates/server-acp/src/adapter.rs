@@ -88,15 +88,15 @@ fn resolve_instance(
     host: &AcpHost,
 ) -> Result<(instance::LocalInstance, Arc<dyn Flavor>), AdapterError> {
     if entry["driver"] == instance::DRIVER {
-        return match instance::generic_local_instance(entry, &host.environment) {
+        return match instance::generic_local_instance(entry, &(host.environment)()) {
             Some(local) => Ok((local, Arc::new(flavor::Generic))),
             None => Err(AdapterError::Unavailable(
                 instance::refusal_advice(entry).to_owned(),
             )),
         };
     }
-    let antigravity =
-        antigravity_instance(entry, &host.environment).ok_or_else(|| not_listed(instance_id))?;
+    let antigravity = antigravity_instance(entry, &(host.environment)())
+        .ok_or_else(|| not_listed(instance_id))?;
     // The flavor makes each runtime's spawn, as upstream's `makeRuntime` does: the user's own
     // agy, or what the registry prepares for a managed instance.
     let local = instance::LocalInstance {

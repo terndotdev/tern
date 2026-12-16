@@ -35,6 +35,7 @@ pub mod environment;
 pub use tern_server_projects::folders;
 mod http;
 pub use tern_server_projection::legacy;
+use tern_server_provider::instance_environment::HostEnvironment;
 pub use tern_server_store::lock;
 use tern_server_store::maintenance;
 pub mod mcp;
@@ -416,7 +417,7 @@ impl Own {
     /// shows that Node is missing. [`Own::attach_bridge`] starts them with Node.
     pub fn start_providers(self: &Arc<Self>) {
         self.run_providers(
-            login_shell::process_environment(),
+            Arc::new(login_shell::process_environment),
             providers::claude_sdk_without_node(),
         );
     }
@@ -437,14 +438,14 @@ impl Own {
             .arg("claude-adapter");
         let claude: Arc<dyn tern_server_claude::pipe::ClaudeSdk> =
             Arc::new(tern_server_claude::pipe::node::NodePipe::spawn(adapter));
-        self.run_providers(rust_adapters::agent_environment(&command), claude);
+        self.run_providers(rust_adapters::agent_environment(command), claude);
     }
 
     /// Starts the provider registry, then runs turns on the adapters that take each driver's
     /// instances (`rust_adapters`).
     fn run_providers(
         self: &Arc<Self>,
-        environment: std::collections::HashMap<String, String>,
+        environment: HostEnvironment,
         claude: Arc<dyn tern_server_claude::pipe::ClaudeSdk>,
     ) {
         self.providers.start(self, environment.clone(), claude);

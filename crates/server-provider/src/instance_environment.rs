@@ -3,8 +3,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::Value;
+
+/// The environment agents start from, read each time one starts: the login shell's part of it
+/// changes when the user installs a CLI while the server runs.
+pub type HostEnvironment = Arc<dyn Fn() -> HashMap<String, String> + Send + Sync>;
 
 /// The variables whose `~` a spawn would not expand (`HOME_PATH_VARIABLES`).
 const HOME_PATH_VARIABLES: [&str; 3] = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME"];

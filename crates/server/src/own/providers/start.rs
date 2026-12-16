@@ -1,7 +1,6 @@
 //! Starting the provider registry: its host, its four drivers, sign-in and installation, and what
 //! it lends the rest of own mode.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use futures_util::StreamExt;
@@ -15,6 +14,7 @@ use tern_server_claude::pipe::{
 };
 use tern_server_codex::provider::chatgpt::MODELS_URL;
 use tern_server_codex::provider::oauth::Endpoints;
+use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_providers::auth::{AuthService, Sessions, SessionsError};
 use tern_server_providers::background::Background;
 use tern_server_providers::drivers::acp_registry::AcpRegistryDriver;
@@ -28,7 +28,7 @@ use tern_server_providers::text_generation::TextRouter;
 use tern_server_providers::{Driver, Host, Registry};
 
 use super::{ForTurns, Providers};
-use crate::own::{Own, environment, spawn_boxed, turns};
+use crate::own::{Own, environment, login_shell, spawn_boxed, turns};
 
 /// What runs once the registry started.
 pub(crate) struct Started {
@@ -53,16 +53,11 @@ impl Providers {
     pub(crate) fn start(
         self: &Arc<Self>,
         own: &Arc<Own>,
-        mut environment: HashMap<String, String>,
+        environment: HostEnvironment,
         claude: Arc<dyn ClaudeSdk>,
     ) {
         if self.started.get().is_some() {
             return;
-        }
-        for name in KEPT_VARIABLES {
-            if let Ok(value) = std::env::var(name) {
-                environment.entry(name.to_owned()).or_insert(value);
-            }
         }
         let state_dir = own.state_dir();
         let settings = own.settings.clone();
@@ -76,7 +71,16 @@ impl Providers {
             state_dir: state_dir.clone(),
             settings: own.settings.clone(),
             background: Arc::new(Background::default()),
-            environment: Arc::new(move || environment.clone()),
+            environment: Arc::new(move || {
+                let mut environment = environment();
+                for name in KEPT_VARIABLES {
+                    if let Ok(value) = std::env::var(name) {
+                        environment.entry(name.to_owned()).or_insert(value);
+                    }
+                }
+                environment
+            }),
+            reread_environment: Arc::new(|| Box::pin(login_shell::reread())),
             server_version: SERVER_VERSION.to_owned(),
             manifest,
         });

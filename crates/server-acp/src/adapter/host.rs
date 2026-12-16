@@ -1,11 +1,11 @@
 //! What the server lends the adapter: instance settings, the environment, the MCP sessions and
 //! attachment paths.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
+use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_provider::mcp_sessions::McpSessions;
 
 use super::mcp::SelfInvocation;
@@ -22,8 +22,8 @@ pub struct AcpHost {
     /// A provider instance's settings entry (`providerInstances[id]`, secrets materialized),
     /// read when a session opens.
     pub instance: InstanceSettings,
-    /// The environment the bridge runs with, which an agent's starts from.
-    pub environment: HashMap<String, String>,
+    /// The environment an agent's starts from.
+    pub environment: HostEnvironment,
     /// How the bridge runs itself, for the MCP stdio entry.
     pub invocation: SelfInvocation,
     /// The threads' MCP sessions.
