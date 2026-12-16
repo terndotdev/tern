@@ -53,12 +53,8 @@ impl AvccDemuxer {
         self.buffer.extend_from_slice(bytes);
         let mut chunks = Vec::new();
         let mut offset = 0;
-        while self.buffer.len() - offset >= 4 {
-            let length = u32::from_be_bytes(
-                self.buffer[offset..offset + 4]
-                    .try_into()
-                    .expect("four bytes"),
-            ) as usize;
+        while let Some(header) = self.buffer[offset..].first_chunk::<4>() {
+            let length = u32::from_be_bytes(*header) as usize;
             if self.buffer.len() - offset - 4 < length {
                 break;
             }
@@ -712,10 +708,7 @@ const SEMU_HEADER_BYTES: usize = 16;
 /// A frame from the Android socket: Annex B H.264, and whether it is a
 /// keyframe when its header says.
 fn semu_packet(raw: &[u8]) -> (&[u8], Option<bool>) {
-    if raw.len() > SEMU_HEADER_BYTES
-        && u32::from_be_bytes(raw[..4].try_into().expect("four bytes")) == SEMU_MAGIC
-        && raw[4] == 1
-    {
+    if raw.len() > SEMU_HEADER_BYTES && raw.starts_with(&SEMU_MAGIC.to_be_bytes()) && raw[4] == 1 {
         return (&raw[SEMU_HEADER_BYTES..], Some(raw[5] & 1 != 0));
     }
     (raw, None)

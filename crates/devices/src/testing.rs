@@ -6,46 +6,65 @@ use tern_protocol::device::DeviceServiceState;
 /// A server whose hub is ready on this machine, with iOS simulators and
 /// Android emulators to start, one of each running and one phone.
 pub fn device_state() -> DeviceServiceState {
-    let device = |id: &str, platform: &str, name: &str, version: &str, booted: bool| {
-        serde_json::json!({
-            "hostId": "local",
-            "id": id,
-            "platform": platform,
-            "name": name,
-            "version": version,
-            "booted": booted,
-        })
+    use tern_protocol::device::{
+        DeviceHostSummary,
+        DevicePlatform::{Android, Ios},
+        DeviceSummary, HostKind, HostStatus, PlatformAvailability,
     };
-    let mut phone = device("pixel-8", "android", "Pixel 8", "15", true);
-    phone["physical"] = true.into();
-    serde_json::from_value(serde_json::json!({
-        "hostStatus": "ready",
-        "hosts": [{
-            "id": "local",
-            "label": "This machine",
-            "kind": "local",
-            "platforms": [
-                { "platform": "ios", "available": true },
-                { "platform": "android", "available": true },
-            ],
-            "hubInstalled": true,
-            "agentDeviceInstalled": true,
+    let device = |id: &str, platform, name: &str, version: &str, booted| DeviceSummary {
+        host_id: "local".into(),
+        id: id.into(),
+        platform,
+        name: name.into(),
+        version: version.into(),
+        booted,
+        physical: false,
+    };
+    DeviceServiceState {
+        host_status: HostStatus::Ready,
+        host_status_detail: None,
+        host_statuses: Default::default(),
+        hosts: vec![DeviceHostSummary {
+            id: "local".into(),
+            label: "This machine".into(),
+            kind: HostKind::Local,
+            platforms: [Ios, Android]
+                .map(|platform| PlatformAvailability {
+                    platform,
+                    available: true,
+                    reason: None,
+                })
+                .into(),
+            tool_inspection_error: None,
+            hub_installed: true,
+            agent_device_installed: true,
         }],
-        "devices": [
-            device("iphone-17-pro", "ios", "iPhone 17 Pro", "26.1", true),
-            device("iphone-air", "ios", "iPhone Air", "26.1", false),
-            device("ipad-pro-13", "ios", "iPad Pro 13-inch (M5)", "26.1", false),
-            device("pixel-9-api-36", "android", "Pixel 9 API 36", "16", false),
-            device("medium-phone-api-35", "android", "Medium Phone API 35", "15", true),
-            phone,
+        devices: vec![
+            device("iphone-17-pro", Ios, "iPhone 17 Pro", "26.1", true),
+            device("iphone-air", Ios, "iPhone Air", "26.1", false),
+            device("ipad-pro-13", Ios, "iPad Pro 13-inch (M5)", "26.1", false),
+            device("pixel-9-api-36", Android, "Pixel 9 API 36", "16", false),
+            device(
+                "medium-phone-api-35",
+                Android,
+                "Medium Phone API 35",
+                "15",
+                true,
+            ),
+            DeviceSummary {
+                physical: true,
+                ..device("pixel-8", Android, "Pixel 8", "15", true)
+            },
         ],
-        "onboardingCompleted": true,
-        "agentAccessEnabled": true,
-        "hubBasePath": "/api/device-hub",
-    }))
-    .expect("the fake device state matches the protocol")
+        eas_hosts: vec![],
+        simlock_hosts: vec![],
+        sessions: vec![],
+        booting_devices: vec![],
+        onboarding_completed: true,
+        agent_access_enabled: true,
+        hub_base_path: Some("/api/device-hub".into()),
+    }
 }
-
 #[cfg(test)]
 mod tests {
     #[test]
