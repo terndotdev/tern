@@ -59,7 +59,7 @@ mod tests {
     use gpui_kit::KeyBinding;
 
     fn label(binding: KeyBinding) -> Option<String> {
-        Shortcut::from_binding(binding).unwrap().linux_label()
+        Shortcut::from_binding(binding)?.linux_label()
     }
 
     #[test]

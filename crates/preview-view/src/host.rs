@@ -32,7 +32,7 @@ pub struct Host {
     /// Painted where the page goes; none for a web view that places itself.
     pub page: Option<NativeView>,
     #[cfg(target_os = "linux")]
-    pub(crate) raster: Option<linux::Page>,
+    pub(crate) raster: Option<linux::PendingPage>,
 }
 
 /// A web view for a tab in `window`, reporting to `events`. It reports

@@ -5,10 +5,12 @@
 //! computer's server), `installing`, `failed`, `installed`, `local` or
 //! `dialog`. The buttons do nothing.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use gpui_kit::component::{ActiveTheme as _, Theme, WindowExt as _};
 use gpui_kit::*;
-use serde_json::{Value, json};
-use tern_protocol::provider_setup::InstallState;
+use serde_json::json;
+use tern_protocol::provider_setup::{InstallPhase, InstallState};
 use tern_providers::testing;
 use tern_providers_view::host::{Host, ProvidersShown, ProvidersState, SetupState};
 use tern_providers_view::prefs::Prefs;
@@ -39,32 +41,47 @@ impl Render for Example {
 }
 
 /// What the server says of the SDK in `state`.
-fn install(state: &str) -> Value {
+fn install(state: &str) -> InstallState {
+    let mut install = InstallState {
+        operation_id: None,
+        phase: InstallPhase::Idle,
+        downloaded_bytes: 0,
+        total_bytes: None,
+        version: Some(VERSION.into()),
+        installed_version: None,
+        source: None,
+        can_remove: false,
+        message: None,
+    };
     match state {
-        "installing" => json!({
-            "phase": "downloading", "operationId": "install-1", "version": VERSION,
-            "downloadedBytes": 1_400_000, "totalBytes": 3_200_000,
-        }),
-        "failed" => json!({
-            "phase": "failed", "version": VERSION,
-            "message": "Could not download the Claude Agent SDK from the npm registry. Check the network connection and any proxy settings, then try again.",
-        }),
-        "installed" => json!({
-            "phase": "succeeded", "version": VERSION, "installedVersion": VERSION, "canRemove": true,
-        }),
-        "local" => json!({
-            "phase": "idle", "version": VERSION, "installedVersion": VERSION, "source": "local",
-        }),
-        _ => json!({ "phase": "idle", "version": VERSION }),
+        "installing" => {
+            install.phase = InstallPhase::Downloading;
+            install.operation_id = Some("install-1".into());
+            install.downloaded_bytes = 1_400_000;
+            install.total_bytes = Some(3_200_000);
+        }
+        "failed" => {
+            install.phase = InstallPhase::Failed;
+            install.message = Some("Could not download the Claude Agent SDK from the npm registry. Check the network connection and any proxy settings, then try again.".into());
+        }
+        "installed" => {
+            install.phase = InstallPhase::Succeeded;
+            install.installed_version = Some(VERSION.into());
+            install.can_remove = true;
+        }
+        "local" => {
+            install.installed_version = Some(VERSION.into());
+            install.source = Some("local".into());
+        }
+        _ => {}
     }
+    install
 }
 
 fn main() {
     let state = std::env::args().nth(1).unwrap_or_else(|| "missing".into());
     let remote = state == "remote";
-    let mut install = install(&state);
-    install["driver"] = json!("claudeAgent");
-    let install: InstallState = serde_json::from_value(install).expect("an install state");
+    let install = install(&state);
     gpui_kit::application()
         .with_assets(tern_ui::assets::AppAssets)
         .run(move |cx| {
@@ -139,7 +156,12 @@ fn main() {
                     scroll: ScrollHandle::new(),
                 })
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             // The dialog opens over the window's root, once there is one.
             if state == "dialog" {
                 let version = format!("v{VERSION}");

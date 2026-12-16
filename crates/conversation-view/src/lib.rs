@@ -4,6 +4,8 @@
 //! text. The thread view itself, with its rows, approvals and questions,
 //! stays in the app, where it meets the composer (see `docs/crates.md`).
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 pub mod code_block;
 pub mod file_panel;
 pub mod find_marks;

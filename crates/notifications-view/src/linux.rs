@@ -276,9 +276,7 @@ impl Service {
         // remains alive. A click from that owner must no longer open tern.
         let still_owns_service = async {
             let bus = DBusProxy::new(self.proxy.connection()).await?;
-            let owner = bus
-                .get_name_owner(SERVICE.try_into().expect("valid notification bus name"))
-                .await?;
+            let owner = bus.get_name_owner(SERVICE.try_into()?).await?;
             Ok::<_, zbus::Error>(owner.as_str() == self.proxy.destination().as_str())
         };
         if matches!(

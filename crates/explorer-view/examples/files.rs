@@ -4,6 +4,8 @@
 //! project's paths. A file opened shows its crumbs over a stand-in for its
 //! text, with the tree beside it, as the app lays the tab out.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -159,7 +161,12 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 cx.new(|cx| Example::new(window, cx))
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             let _ = handle.update(cx, |_, window, cx| {
                 example.update(cx, |example, cx| {
                     let focus = example.files.focus_handle(cx);

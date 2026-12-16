@@ -160,8 +160,8 @@ impl PreviewPanel {
         #[cfg(target_os = "linux")]
         let panel = {
             let mut panel = panel;
-            if let Some(mut raster) = host.raster {
-                let (damage, subscriptions) = raster.attach(window, cx);
+            if let Some(pending) = host.raster {
+                let (raster, damage, subscriptions) = pending.attach(window, cx);
                 let focus = cx.focus_handle();
                 panel._subscriptions.extend(subscriptions);
                 panel

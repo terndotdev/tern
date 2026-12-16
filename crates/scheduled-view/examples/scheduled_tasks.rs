@@ -2,6 +2,8 @@
 //! `cargo run -p tern-scheduled-view --example scheduled_tasks`. The form
 //! opens, but saving, running or changing a task does nothing.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use serde_json::json;
@@ -93,7 +95,12 @@ fn main() {
                     section: cx.new(ScheduledTasksView::new),
                 })
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             cx.activate(true);
         });
 }

@@ -172,6 +172,10 @@ fn resolve_web(input: &str) -> Result<String, AddressError> {
             return Ok(url);
         }
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "SEARCH_URL is a fixed absolute HTTPS URL with a valid ASCII host"
+    )]
     let mut search = Url::parse(SEARCH_URL).expect("the search URL is valid");
     search.query_pairs_mut().clear().append_pair("q", input);
     Ok(search.into())

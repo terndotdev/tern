@@ -12,6 +12,8 @@
 //! Ported from `upstream/apps/web/src/components/device/DevicePanel.tsx` and
 //! `DeviceSetup.tsx`.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 pub mod controls;
 pub mod device;
 pub mod device_frame;

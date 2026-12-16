@@ -14,7 +14,7 @@ part = "logic"
 
 [features]
 # Fake threads and issues for the board's example.
-testing = []
+testing = ["tern-core/testing"]
 
 [dependencies]
 jiff.workspace = true
@@ -22,6 +22,9 @@ serde.workspace = true
 serde_json.workspace = true
 tern-core.workspace = true
 tern-protocol.workspace = true
+
+[dev-dependencies]
+tern-core = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

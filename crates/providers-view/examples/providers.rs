@@ -3,6 +3,8 @@
 //! providers`. Dragging an account reorders the list; signing in,
 //! switching accounts or changing a setting does nothing.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use jiff::{Timestamp, ToSpan as _};
@@ -108,7 +110,12 @@ fn main() {
                     scroll,
                 })
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             cx.activate(true);
         });
 }

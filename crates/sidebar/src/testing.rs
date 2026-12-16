@@ -2,8 +2,10 @@
 //! server. Behind the `testing` feature.
 
 use jiff::{Timestamp, ToSpan as _};
-use serde_json::{Value, json};
 use tern_core::Shell;
+use tern_protocol::ids::{ProjectId, RuntimeRequestId};
+use tern_protocol::pull_request::ThreadPullRequestLink;
+use tern_protocol::shell::{PendingRuntimeRequestSummary, SettledOverride, ShellThreadStatus};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 
 /// Two projects and their threads around `now`, one in each state a card
@@ -16,99 +18,125 @@ pub fn shell(now: Timestamp) -> Shell {
         project("prism", "prism", "/work/prism"),
     ];
     let threads = vec![
-        thread(
-            "working",
-            "tern",
-            "Port the sidebar to its own crate",
-            json!({
-                "status": "running",
-                "branch": "chore/crates-stage-11",
-                "latestRunRequestedAt": iso(-4),
-                "latestRunStartedAt": iso(-3),
-                "latestUserAuthoredMessageAt": iso(-4),
+        ThreadShell {
+            status: ShellThreadStatus::Running,
+            branch: Some("chore/crates-stage-11".into()),
+            latest_run_requested_at: Some(iso(-4)),
+            latest_run_started_at: Some(iso(-3)),
+            latest_user_authored_message_at: Some(iso(-4)),
+            ..tern_core::testing::thread(
+                "working",
+                "tern",
+                "Port the sidebar to its own crate",
+                "2026-11-29T00:00:00.000Z",
+            )
+        },
+        ThreadShell {
+            status: ShellThreadStatus::Running,
+            branch: Some("fix/scroll-jump".into()),
+            pending_runtime_request: Some(PendingRuntimeRequestSummary {
+                id: RuntimeRequestId("request-1".into()),
+                kind: "command".into(),
+                created_at: iso(-1),
             }),
-        ),
-        thread(
-            "approval",
-            "tern",
-            "Fix the list's scroll jump",
-            json!({
-                "status": "running",
-                "branch": "fix/scroll-jump",
-                "pendingRuntimeRequest": {"id": "request-1", "kind": "command", "createdAt": iso(-1)},
-                "latestUserAuthoredMessageAt": iso(-20),
+            latest_user_authored_message_at: Some(iso(-20)),
+            ..tern_core::testing::thread(
+                "approval",
+                "tern",
+                "Fix the list's scroll jump",
+                "2026-11-29T00:00:00.000Z",
+            )
+        },
+        ThreadShell {
+            status: ShellThreadStatus::Completed,
+            branch: Some("feat/usage-limits".into()),
+            pull_requests: vec![ThreadPullRequestLink {
+                host: "github.com".into(),
+                repository: "example/tern".into(),
+                number: 171,
+                url: "https://github.com/example/tern/pull/171".into(),
+                source: "agent".into(),
+                linked_at: iso(-30),
+                snapshot: None,
+            }],
+            latest_run_completed_at: Some(iso(-6)),
+            last_visited_at: Some(Some(iso(-40))),
+            latest_user_authored_message_at: Some(iso(-45)),
+            ..tern_core::testing::thread(
+                "done",
+                "tern",
+                "Review the pull request",
+                "2026-11-29T00:00:00.000Z",
+            )
+        },
+        ThreadShell {
+            pinned_at: Some(iso(-600)),
+            pin_order_key: Some("a0".into()),
+            latest_run_completed_at: Some(iso(-150)),
+            last_visited_at: Some(Some(iso(-120))),
+            ..tern_core::testing::thread(
+                "pinned",
+                "prism",
+                "Write the release notes",
+                "2026-11-29T00:00:00.000Z",
+            )
+        },
+        ThreadShell {
+            status: ShellThreadStatus::Failed,
+            latest_user_authored_message_at: Some(iso(-90)),
+            ..tern_core::testing::thread(
+                "failed",
+                "prism",
+                "Try the new model",
+                "2026-11-29T00:00:00.000Z",
+            )
+        },
+        ThreadShell {
+            status: ShellThreadStatus::Running,
+            pending_runtime_request: Some(PendingRuntimeRequestSummary {
+                id: RuntimeRequestId("request-2".into()),
+                kind: "user_input".into(),
+                created_at: iso(-2),
             }),
-        ),
-        thread(
-            "done",
-            "tern",
-            "Review the pull request",
-            json!({
-                "status": "completed",
-                "branch": "feat/usage-limits",
-                "pullRequests": [{
-                    "host": "github.com",
-                    "repository": "example/tern",
-                    "number": 171,
-                    "url": "https://github.com/example/tern/pull/171",
-                    "source": "agent",
-                    "linkedAt": iso(-30),
-                    "snapshot": null,
-                }],
-                "latestRunCompletedAt": iso(-6),
-                "lastVisitedAt": iso(-40),
-                "latestUserAuthoredMessageAt": iso(-45),
-            }),
-        ),
-        thread(
-            "pinned",
-            "prism",
-            "Write the release notes",
-            json!({
-                "pinnedAt": iso(-600),
-                "pinOrderKey": "a0",
-                "latestRunCompletedAt": iso(-150),
-                "lastVisitedAt": iso(-120),
-            }),
-        ),
-        thread(
-            "failed",
-            "prism",
-            "Try the new model",
-            json!({"status": "failed", "latestUserAuthoredMessageAt": iso(-90)}),
-        ),
-        thread(
-            "question",
-            "prism",
-            "Ask which schedule to keep",
-            json!({
-                "status": "running",
-                "pendingRuntimeRequest": {"id": "request-2", "kind": "user_input", "createdAt": iso(-2)},
-                "latestUserAuthoredMessageAt": iso(-12),
-            }),
-        ),
-        thread(
-            "quiet",
-            "prism",
-            "Sketch the settings page",
-            json!({
-                "latestRunCompletedAt": iso(-3 * 24 * 60),
-                "lastVisitedAt": iso(-3 * 24 * 60 + 5),
-                "latestUserAuthoredMessageAt": iso(-3 * 24 * 60 - 10),
-            }),
-        ),
-        thread(
-            "snoozed",
-            "tern",
-            "Look at the flaky test",
-            json!({"snoozedUntil": iso(18 * 60), "snoozedAt": iso(-30)}),
-        ),
-        thread(
-            "settled",
-            "tern",
-            "Bump the baseline",
-            json!({"settledOverride": "settled", "settledAt": iso(-24 * 60)}),
-        ),
+            latest_user_authored_message_at: Some(iso(-12)),
+            ..tern_core::testing::thread(
+                "question",
+                "prism",
+                "Ask which schedule to keep",
+                "2026-11-29T00:00:00.000Z",
+            )
+        },
+        ThreadShell {
+            latest_run_completed_at: Some(iso(-3 * 24 * 60)),
+            last_visited_at: Some(Some(iso(-3 * 24 * 60 + 5))),
+            latest_user_authored_message_at: Some(iso(-3 * 24 * 60 - 10)),
+            ..tern_core::testing::thread(
+                "quiet",
+                "prism",
+                "Sketch the settings page",
+                "2026-11-29T00:00:00.000Z",
+            )
+        },
+        ThreadShell {
+            snoozed_until: Some(iso(18 * 60)),
+            snoozed_at: Some(iso(-30)),
+            ..tern_core::testing::thread(
+                "snoozed",
+                "tern",
+                "Look at the flaky test",
+                "2026-11-29T00:00:00.000Z",
+            )
+        },
+        ThreadShell {
+            settled_override: Some(SettledOverride::Settled),
+            settled_at: Some(iso(-24 * 60)),
+            ..tern_core::testing::thread(
+                "settled",
+                "tern",
+                "Bump the baseline",
+                "2026-11-29T00:00:00.000Z",
+            )
+        },
     ];
     Shell {
         projects,
@@ -118,34 +146,18 @@ pub fn shell(now: Timestamp) -> Shell {
     }
 }
 
-/// `base` with `extra`'s fields over it.
-fn merged(mut base: Value, extra: Value) -> Value {
-    if let (Value::Object(base), Value::Object(extra)) = (&mut base, extra) {
-        base.extend(extra);
-    }
-    base
-}
-
 fn project(id: &str, title: &str, root: &str) -> ProjectShell {
-    serde_json::from_value(json!({
-        "id": id, "title": title, "workspaceRoot": root,
-        "createdAt": "2026-11-01T00:00:00.000Z", "updatedAt": "2026-11-01T00:00:00.000Z",
-    }))
-    .expect("a fake project reads as the server's")
-}
-
-fn thread(id: &str, project: &str, title: &str, extra: Value) -> ThreadShell {
-    serde_json::from_value(merged(
-        json!({
-            "id": id, "projectId": project, "title": title,
-            "modelSelection": {"instanceId": "codex", "model": "gpt-5"},
-            "runtimeMode": "full-access", "interactionMode": "default",
-            "lineage": {"relationshipToParent": null}, "status": "idle",
-            "pendingRuntimeRequest": null, "latestVisibleMessage": null,
-            "createdAt": "2026-11-29T00:00:00.000Z", "updatedAt": "2026-11-29T00:00:00.000Z",
-            "archivedAt": null, "deletedAt": null,
-        }),
-        extra,
-    ))
-    .expect("a fake thread reads as the server's")
+    ProjectShell {
+        id: ProjectId(id.into()),
+        title: title.into(),
+        workspace_root: root.into(),
+        created_at: "2026-11-01T00:00:00.000Z".into(),
+        updated_at: "2026-11-01T00:00:00.000Z".into(),
+        archived_at: None,
+        default_model_selection: None,
+        default_thread_env_mode: None,
+        fallback_model_selection: None,
+        default_runtime_mode: None,
+        repository_identity: None,
+    }
 }

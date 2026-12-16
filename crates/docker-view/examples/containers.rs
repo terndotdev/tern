@@ -3,6 +3,8 @@
 //! were recorded with `docker inspect`, and their actions and logs reach no
 //! CLI.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use tern_docker_view::docker_panel::DockerPanel;
@@ -60,7 +62,12 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 cx.new(Example::new)
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             cx.activate(true);
         });
 }

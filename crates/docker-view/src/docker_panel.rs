@@ -318,9 +318,12 @@ impl DockerPanel {
             .label(t(cx).docker_retry)
             .disabled(self.looking)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.looking = true;
-                this.docker.retry();
-                cx.notify();
+                if this.docker.retry() {
+                    this.looking = true;
+                    cx.notify();
+                } else {
+                    this.restart(this.chosen.clone(), cx);
+                }
             }))
             .into_any_element()
     }
@@ -355,6 +358,13 @@ impl DockerPanel {
                     cx,
                 )
             }
+            CliStatus::StartFailed(error) => self.render_note(
+                t.docker_start_failed,
+                t.docker_start_failed_body.into(),
+                Some(error.clone().into()),
+                vec![self.retry_button(cx)],
+                cx,
+            ),
             CliStatus::NotRunning(error) => {
                 let buttons = vec![self.retry_button(cx)];
                 let detail = (!error.is_empty()).then(|| SharedString::from(error.clone()));

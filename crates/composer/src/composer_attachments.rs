@@ -244,7 +244,7 @@ impl<P> ComposerAttachments<P> {
     /// end of the list until [`finish`](Self::finish). `chipped` says whether
     /// its chip goes in the text. Returns it, for its id and chip.
     pub fn begin(&mut self, name: &str, chipped: bool) -> &Staged<P> {
-        self.items.push(Staged {
+        self.items.push_mut(Staged {
             id: Uuid::new_v4().to_string(),
             name: name.to_owned(),
             kind: Kind::of(name),
@@ -252,8 +252,7 @@ impl<P> ComposerAttachments<P> {
             preview: None,
             chipped,
             fingerprint: None,
-        });
-        self.items.last().expect("just pushed")
+        })
     }
 
     /// Ends taking the file `id`, as read and encoded or turned away. A

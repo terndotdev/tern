@@ -288,6 +288,10 @@ fn turns<'a>(entries: &[Entry<'a>]) -> Vec<TurnSpan<'a>> {
                 since: None,
             });
         }
+        #[expect(
+            clippy::expect_used,
+            reason = "the preceding branch pushes a turn whenever the vector is empty"
+        )]
         let turn = turns.last_mut().expect("a turn");
         if turn.run.is_none() {
             turn.run = entry_run(entry);
@@ -446,12 +450,13 @@ fn group<'a>(steps: Vec<Work<'a>>, live: bool, context: Context<'_>) -> Option<G
     let open = context.open_groups.contains(first.id.as_str());
     let images = images(&steps);
     let locale = context.locale;
-    let shape = if live && !alone && !steps.last().is_some_and(|step| step.failed) {
+    let last = steps.last()?;
+    let shape = if live && !alone && !last.failed {
         let step = steps
             .iter()
             .rev()
             .find(|step| step.status == WorkStatus::InProgress)
-            .unwrap_or_else(|| steps.last().expect("a step"));
+            .unwrap_or(last);
         let running = step.status == WorkStatus::InProgress;
         Shape::Live {
             label: live_label(step, running, locale),

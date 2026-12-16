@@ -4,6 +4,8 @@
 //! the search narrow the list as they do in the app. Leaving the page,
 //! opening a thread and starting one print what they would do.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use gpui_kit::component::Theme;
 use gpui_kit::*;
 use tern_listings_view::host::{Host, ListProject};
@@ -61,7 +63,12 @@ fn main() {
                 };
                 cx.new(|_| Page(page))
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             cx.activate(true);
         });
 }

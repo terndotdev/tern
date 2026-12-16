@@ -9,7 +9,7 @@
 
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc as sync_mpsc};
+use std::sync::{Arc, mpsc as sync_mpsc};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -23,7 +23,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
 
 use crate::device::{
-    AnnexbFeed, AvccChunk, AvccDemuxer, DecodeGate, Feed, HelperMessage, HubUrls, Turns,
+    AnnexbFeed, AvccChunk, AvccDemuxer, DecodeGate, Feed, HelperMessage, HubUrls, Screens,
     android_hub_url, android_keyframe_request, hub_urls, is_video_session, read_helper_message,
 };
 use crate::device_video::{Decoder, Rotator};
@@ -38,10 +38,7 @@ const FEEDS_WAIT: Duration = Duration::from_secs(2);
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
-    /// The stream whose frames are shown: the main one until the hub says.
-    shown: Mutex<Option<Feed>>,
-    /// How far each stream's frames turn.
-    turns: Mutex<Turns>,
+    screens: Screens,
 }
 
 /// A device being followed. Dropping it stops every part.
@@ -250,22 +247,16 @@ fn video(
                 let Some(decoded) = decoder.as_mut().and_then(|d| d.decode(&frame, feed)) else {
                     continue;
                 };
-                if shared.shown.lock().expect("shown").unwrap_or(Feed::Main) != feed {
-                    continue;
-                }
-                let (width, height) = decoded.size();
-                let degrees = shared
-                    .turns
-                    .lock()
-                    .expect("turns")
-                    .rotation(feed, width, height);
-                let shown = match rotator.as_mut() {
-                    Some(rotator) => rotator.rotate(&decoded, degrees),
-                    None => Some(decoded),
-                };
-                if let Some(shown) = shown {
-                    events.send(DeviceEvent::Frame(device.to_owned(), shown));
-                }
+                shared.screens.show_frame(
+                    feed,
+                    decoded.size(),
+                    |degrees| match rotator.as_mut() {
+                        Some(rotator) => rotator.rotate(&decoded, degrees),
+                        None => Some(decoded),
+                    },
+                    stopped,
+                    |shown| events.send(DeviceEvent::Frame(device.to_owned(), shown)),
+                );
             }
         }
         std::thread::sleep(RETRY_DELAY);
@@ -303,8 +294,7 @@ async fn helper(
                 message = stream.next() => match message {
                     Some(Ok(Message::Binary(bytes))) => match read_helper_message(&bytes) {
                         HelperMessage::Screen(screen) => {
-                            shared.turns.lock().expect("turns").record(&screen);
-                            *shared.shown.lock().expect("shown") = Some(screen.feed());
+                            shared.screens.record(&screen);
                             if let Some(feeds) = screen.feeds()
                                 && plan.as_ref() != Some(&feeds)
                             {

@@ -3,6 +3,8 @@
 //! A folder with an Xcode project offers to build its Mac app. `--denied`
 //! shows the tab as it is before macOS allows Screen Recording.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 #[cfg(target_os = "macos")]
 fn main() {
     use gpui_kit::component::Theme;
@@ -57,7 +59,12 @@ fn main() {
                     panel
                 })
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             cx.activate(true);
         });
 }

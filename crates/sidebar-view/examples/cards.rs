@@ -4,6 +4,8 @@
 //! header, the search and the footer belong to the app and show here only as
 //! the group's badge and name. Clicks do nothing.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::BTreeSet;
 
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
@@ -134,7 +136,12 @@ fn main() {
                     settings: SidebarSettings::default(),
                 })
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             cx.activate(true);
         });
 }

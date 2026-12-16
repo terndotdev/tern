@@ -633,6 +633,17 @@ impl<H: Host> Render for FilePicker<H> {
             .when(self.local, |command| {
                 command.footer(|_, window, cx| {
                     let t = crate::text::t(cx);
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "enter is a single key with no modifier prefix"
+                    )]
+                    let enter = Keystroke::parse("enter").expect("valid key");
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "FilePicker is a single ASCII identifier without operators"
+                    )]
+                    let context =
+                        KeyContext::parse(FILE_PICKER_CONTEXT).expect("valid file picker context");
                     let hint = |key, label| h_flex().gap_1().child(key).child(label);
                     h_flex()
                         .w_full()
@@ -643,16 +654,12 @@ impl<H: Host> Render for FilePicker<H> {
                         .border_color(cx.theme().border)
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(hint(
-                            Shortcut(Keystroke::parse("enter").expect("valid key")),
-                            t.open_file,
-                        ))
+                        .child(hint(Shortcut(enter), t.open_file))
                         .children(
                             window
                                 .highest_precedence_binding_for_action_in_context(
                                     &RevealPickedFile,
-                                    KeyContext::parse(FILE_PICKER_CONTEXT)
-                                        .expect("valid file picker context"),
+                                    context,
                                 )
                                 .and_then(Shortcut::from_binding)
                                 .map(|key| hint(key, t.reveal_in_finder)),

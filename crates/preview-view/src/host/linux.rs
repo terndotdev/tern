@@ -6,6 +6,7 @@ mod files;
 mod input;
 mod options;
 mod page;
+pub(crate) use page::PendingPage;
 mod signals;
 
 use std::cell::RefCell;
@@ -59,7 +60,7 @@ pub(super) struct LinuxWebView {
 }
 
 impl LinuxWebView {
-    pub(super) fn open(cx: &mut App, events: HostEvents) -> Option<(Self, Page)> {
+    pub(super) fn open(cx: &mut App, events: HostEvents) -> Option<(Self, PendingPage)> {
         let pump = gtk_pump(cx)?;
         let display = display::Display::open()?;
         // WebKitGTK 6 always sandboxes the web process. Storage is scoped
@@ -78,7 +79,7 @@ impl LinuxWebView {
         let state = signals::State::connect(&view, &network, files, events);
         let (damage, invalidated) = tokio::sync::mpsc::channel(1);
         let surface = Rc::new(page::Surface::new(view, display, damage));
-        let page = Page::new(Rc::downgrade(&surface), invalidated);
+        let page = PendingPage::new(Rc::downgrade(&surface), invalidated);
         let _ = state.events.send(HostEvent::Ready);
         Some((
             Self {
