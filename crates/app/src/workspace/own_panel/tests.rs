@@ -1,77 +1,18 @@
-use gpui_kit::component::Root;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
-use serde_json::json;
-use tern_backend::{Backend, Event};
+use gpui_kit::TestAppContext;
+use tern_backend::Event;
 use tern_connections::servers::ServerKey;
-use tern_connections::{local_server, saved};
 use tern_conversation::file_save::SaveTarget;
-use tern_core::Shell;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::project::ReadFileResult;
-use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell};
+use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 
 use crate::prefs::{self, panels::PanelMode};
-use crate::workspace::{Workspace, test_support};
-
-const SERVER: &str = "wss://fake.invalid";
-const FOLDER: &str = "/project";
-
-fn thread(id: &str) -> ThreadShell {
-    serde_json::from_value(json!({
-        "id": id, "projectId": "project", "title": id,
-        "modelSelection": { "instanceId": "codex", "model": "fake-model" },
-        "runtimeMode": "full-access", "interactionMode": "default",
-        "lineage": { "relationshipToParent": null }, "status": "idle",
-        "createdAt": "2026-12-01T12:00:00Z", "updatedAt": "2026-12-01T12:00:00Z"
-    }))
-    .unwrap()
-}
+use crate::workspace::Workspace;
+use crate::workspace::test_support::{self, FOLDER, SERVER, open_window};
 
 fn file_tab(name: &str) -> PanelTab {
     PanelTab::File(format!("{FOLDER}/{name}"))
-}
-
-/// A window on a server with a project and the threads `a` and `b`.
-fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        prefs::install(
-            prefs::Prefs {
-                dismissed_local: [local_server::home_origin(local_server::DEFAULT_PORT)].into(),
-                ..Default::default()
-            },
-            cx,
-        );
-    });
-    let mut made = None;
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
-        made = Some(view.clone());
-        Root::new(view, window, cx)
-    });
-    let workspace = made.unwrap();
-    cx.update(|_, cx| {
-        workspace.update(cx, |this, cx| {
-            let shell = Shell {
-                projects: vec![
-                    serde_json::from_value(json!({
-                        "id": "project", "title": "Project", "workspaceRoot": FOLDER,
-                        "createdAt": "2026-12-01T12:00:00Z",
-                        "updatedAt": "2026-12-01T12:00:00Z"
-                    }))
-                    .unwrap(),
-                ],
-                threads: vec![thread("a"), thread("b")],
-                synchronized: true,
-                ..Default::default()
-            };
-            let (backend, _) = Backend::record_requests();
-            let server = test_support::fake_server(backend, shell, cx);
-            this.servers.insert(ServerKey(SERVER.into()), server);
-        })
-    });
-    (workspace, cx)
 }
 
 fn select(this: &mut Workspace, id: &str, cx: &mut gpui_kit::Context<Workspace>) {
