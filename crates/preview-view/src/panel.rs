@@ -13,6 +13,7 @@
 
 mod automation;
 mod chrome;
+mod dialog;
 mod find_bar;
 mod servers;
 mod surface;
@@ -37,7 +38,7 @@ use tern_preview::session::{Readiness, Session};
 use tern_preview::{discovery, servers as listing};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::preview::DiscoveredLocalServer;
-use tern_protocol::preview_automation::{ColorScheme, Viewport};
+use tern_protocol::preview_automation::{ColorScheme, Dialog, Viewport};
 use tern_ui::look::{self, Lucide};
 use tern_ui::text;
 
@@ -127,6 +128,9 @@ pub struct PreviewPanel {
     /// Why what was typed opened nothing.
     address_error: Option<String>,
     find_input: Entity<InputState>,
+    /// The page's dialog as last drawn, and what a prompt of it is answered.
+    dialog: Option<Dialog>,
+    dialog_input: Entity<InputState>,
     surroundings: Surroundings,
     backend: Option<Backend>,
     /// The backend the tab follows the local servers on, while it shows
@@ -226,6 +230,8 @@ impl PreviewPanel {
             address_focused: false,
             address_error: None,
             find_input,
+            dialog: None,
+            dialog_input: cx.new(|cx| InputState::new(window, cx)),
             surroundings: Surroundings::default(),
             backend: None,
             watching: None,
@@ -645,6 +651,12 @@ impl Render for PreviewPanel {
         let find_bar = find_open.then(|| self.render_find_bar(cx)).flatten();
         let floating_find_bar = find_open.then(|| self.floating_find_bar(cx)).flatten();
         let overrides = self.render_overrides(cx);
+        let dialog = self.render_dialog(window, cx);
+        let (over, above) = if crate::host::COMPOSITED {
+            (dialog, None)
+        } else {
+            (None, dialog)
+        };
         let body = self.render_body(cx);
         v_flex()
             .id("preview-panel")
@@ -671,13 +683,15 @@ impl Render for PreviewPanel {
             .child(chrome)
             .children(overrides)
             .children(find_bar)
+            .children(above)
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .child(body)
-                    .children(floating_find_bar),
+                    .children(floating_find_bar)
+                    .children(over),
             )
     }
 }

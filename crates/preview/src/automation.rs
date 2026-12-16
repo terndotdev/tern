@@ -8,7 +8,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tern_backend::Backend;
 use tern_protocol::preview_automation::{
-    Address, REPORT, RESPOND, ReportInput, RequestItem, RespondInput, SUBSCRIBE_REQUESTS, Snapshot,
+    Action, Address, REPORT, RESPOND, ReportInput, RequestItem, RespondInput, SUBSCRIBE_REQUESTS,
+    Snapshot,
 };
 
 use crate::address::{self, AddressError, Target};
@@ -115,7 +116,7 @@ pub enum World {
 }
 
 /// Something tern reads from the page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
     /// Answers a [`PageState`].
     State,
@@ -127,6 +128,8 @@ pub enum Ask {
         text: Option<String>,
         url_includes: Option<String>,
     },
+    /// Does it, once the page can take it. Answers an [`Acted`].
+    Act(Action),
 }
 
 impl Ask {
@@ -142,6 +145,7 @@ impl Ask {
             } => json!({
                 "run": "matches", "locator": locator, "text": text, "urlIncludes": url_includes,
             }),
+            Self::Act(action) => json!({ "run": "act", "action": action }),
         };
         // JSON is a JavaScript expression, so nothing an agent passes is code.
         format!("const request = {request};\n{SCRIPT}")
@@ -163,6 +167,67 @@ pub fn parse<T: for<'de> Deserialize<'de>>(answer: &str) -> Result<T, String> {
         Ok(Answer::Error(why)) => Err(why),
         Err(_) => Err("The page's answer could not be read.".to_owned()),
     }
+}
+
+/// How an [`Ask::Act`] went.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Acted {
+    Done {
+        /// What is selected now, after a select.
+        #[serde(default)]
+        selected: Option<Vec<String>>,
+    },
+    /// Nothing yet, and why.
+    Wait(String),
+}
+
+/// The most a script's value may hold, in bytes of JSON.
+pub const MAX_VALUE: usize = 64 * 1024;
+
+/// The body of a function that runs an agent's `expression` in
+/// [`World::Page`], for [`parse_value`] to read. It runs as a script, whose
+/// last statement is its value, or as one expression when `as_expression`, for
+/// a page whose own policy forbids the first.
+pub fn evaluation(expression: &str, await_promise: bool, as_expression: bool) -> String {
+    let run = if as_expression {
+        format!("async () => (\n{expression}\n)")
+    } else {
+        format!("() => (0, eval)({})", json!(expression))
+    };
+    let guard = if as_expression {
+        ""
+    } else {
+        "try { (0, eval)('0'); } catch { return '{\"blocked\":true}'; }"
+    };
+    // Only a promise the agent does not wait for stays one.
+    let wait = if await_promise || as_expression {
+        "await "
+    } else {
+        ""
+    };
+    format!(
+        r#"{guard}
+const run = {run};
+try {{
+  const json = JSON.stringify({wait}run()) ?? "null";
+  if (new TextEncoder().encode(json).length > {MAX_VALUE}) {{
+    return JSON.stringify({{ error: "The value is over 64 KB. Return less of it." }});
+  }}
+  return `{{"ok":${{json}}}}`;
+}} catch (error) {{
+  return JSON.stringify({{ error: `The script failed: ${{error}}` }});
+}}"#
+    )
+}
+
+/// The value an [`evaluation`] came to, or none when the page forbids scripts
+/// made from text.
+pub fn parse_value(answer: &str) -> Result<Option<Value>, String> {
+    if answer == r#"{"blocked":true}"# {
+        return Ok(None);
+    }
+    parse(answer).map(Some)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -273,6 +338,17 @@ mod tests {
             script.contains(r#""locator":"\"; alert(1); \"""#),
             "{script}"
         );
+    }
+
+    #[test]
+    fn a_page_that_forbids_scripts_from_text_is_told_apart_from_a_value() {
+        assert_eq!(parse_value(r#"{"blocked":true}"#), Ok(None));
+        assert_eq!(parse_value(r#"{"ok":null}"#), Ok(Some(Value::Null)));
+        assert_eq!(
+            parse_value(r#"{"ok":{"blocked":true}}"#),
+            Ok(Some(json!({ "blocked": true })))
+        );
+        assert_eq!(parse_value(r#"{"error":"no"}"#), Err("no".to_owned()));
     }
 
     #[test]

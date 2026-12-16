@@ -107,6 +107,10 @@ impl WebView for FakeWebView {
         let _ = answer.send(Err("no page".into()));
     }
 
+    fn answer_dialog(&mut self, accept: bool, text: Option<&str>) {
+        self.record(format!("dialog {accept} {text:?}"));
+    }
+
     fn edit(&mut self, edit: Edit) {
         self.record(format!("edit {edit:?}"));
     }

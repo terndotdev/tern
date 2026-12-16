@@ -16,6 +16,7 @@ part = "view"
 base64.workspace = true
 gpui-kit.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tern-backend.workspace = true
 tern-l10n.workspace = true
 tern-preview.workspace = true

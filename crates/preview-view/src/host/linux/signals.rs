@@ -8,9 +8,11 @@ use gtk::prelude::*;
 use tern_preview::failure::Failure;
 use tern_preview::host::{HostEvent, HostEvents, Navigation};
 use tern_preview::navigation::{Decision, decide};
+use tern_protocol::preview_automation::{Dialog, DialogKind};
 use webkit6::{
     LoadEvent, NavigationPolicyDecision, NetworkError, NetworkSession, PolicyDecision,
-    PolicyDecisionType, PolicyError, ResponsePolicyDecision, WebView, prelude::*,
+    PolicyDecisionType, PolicyError, ResponsePolicyDecision, ScriptDialog, ScriptDialogType,
+    WebView, prelude::*,
 };
 
 use super::files::Files;
@@ -20,6 +22,8 @@ pub(super) struct State {
     pub files: Rc<Files>,
     pub find_ticket: Cell<u64>,
     navigation: RefCell<Navigation>,
+    /// The dialog the page waits on, which WebKit holds until it closes.
+    dialog: RefCell<Option<ScriptDialog>>,
 }
 
 impl State {
@@ -34,6 +38,7 @@ impl State {
             events,
             find_ticket: Cell::default(),
             navigation: RefCell::default(),
+            dialog: RefCell::default(),
         });
         let policy = state.clone();
         view.connect_decide_policy(move |view, decision, kind| policy.policy(view, decision, kind));
@@ -78,6 +83,8 @@ impl State {
         view.connect_web_process_terminated(move |view, _| {
             crashed.failed(view.uri().as_deref().unwrap_or_default(), Failure::Crashed);
         });
+        let asked = state.clone();
+        view.connect_script_dialog(move |_, dialog| asked.ask(dialog));
         // The preview has no UI to grant native resources or save downloads.
         view.connect_permission_request(|_, request| {
             request.deny();
@@ -86,6 +93,46 @@ impl State {
         network.connect_download_started(|_, download| download.cancel());
         view.connect_context_menu(|_, _, _| true);
         state
+    }
+
+    /// Holds a page's dialog for the tab to answer. Says whether it does;
+    /// WebKit would otherwise show one in a window of its own.
+    fn ask(&self, dialog: &ScriptDialog) -> bool {
+        let kind = match dialog.dialog_type() {
+            ScriptDialogType::Confirm => DialogKind::Confirm,
+            ScriptDialogType::Prompt => DialogKind::Prompt,
+            ScriptDialogType::Alert => DialogKind::Alert,
+            _ => {
+                // A page that asks to be stayed on is left all the same.
+                dialog.confirm_set_confirmed(true);
+                return true;
+            }
+        };
+        self.answer_dialog(false, None);
+        let default_value = match kind {
+            DialogKind::Prompt => dialog.prompt_get_default_text(),
+            _ => None,
+        };
+        let asked = Dialog {
+            kind,
+            message: dialog.message().unwrap_or_default().into(),
+            default_value: default_value.unwrap_or_default().into(),
+        };
+        self.dialog.replace(Some(dialog.clone()));
+        let _ = self.events.send(HostEvent::Dialog(asked));
+        true
+    }
+
+    pub(super) fn answer_dialog(&self, accept: bool, text: Option<&str>) {
+        let Some(dialog) = self.dialog.take() else {
+            return;
+        };
+        match dialog.dialog_type() {
+            ScriptDialogType::Confirm => dialog.confirm_set_confirmed(accept),
+            ScriptDialogType::Prompt if accept => dialog.prompt_set_text(text.unwrap_or_default()),
+            _ => {}
+        }
+        dialog.close();
     }
 
     pub(super) fn next_find(&self) -> u64 {

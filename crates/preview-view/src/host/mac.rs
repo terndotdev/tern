@@ -24,7 +24,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use block2::{DynBlock, RcBlock};
 use gpui_kit::{App, NativeView, Window};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
 use objc2_foundation::{
@@ -32,7 +32,7 @@ use objc2_foundation::{
     NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
 };
 use objc2_web_kit::{
-    WKContentWorld, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
+    WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
     WKNavigationDelegate, WKSnapshotConfiguration, WKUIDelegate, WKWebView, WKWebViewConfiguration,
     WKWindowFeatures,
 };
@@ -44,7 +44,7 @@ use tern_preview::host::{
     Answer, Edit, Frame, HostEvent, HostEvents, Navigation, PICTURE, WebView,
 };
 use tern_preview::navigation::{Decision, decide};
-use tern_protocol::preview_automation::Screenshot;
+use tern_protocol::preview_automation::{Dialog, DialogKind, Screenshot};
 
 /// The web view's properties the tab follows.
 const OBSERVED: [&str; 6] = [
@@ -77,6 +77,32 @@ struct State {
     events: HostEvents,
     /// The folder the file the tab loaded may read, none for a web page.
     file_root: RefCell<Option<PathBuf>>,
+    /// The dialog the page waits on.
+    dialog: RefCell<Option<Waiting>>,
+}
+
+/// What WebKit calls with the answer to a page's dialog. It must be called
+/// once, whatever becomes of the tab.
+enum Waiting {
+    Alert(RcBlock<dyn Fn()>),
+    Confirm(RcBlock<dyn Fn(Bool)>),
+    Prompt(RcBlock<dyn Fn(*mut NSString)>),
+}
+
+impl Waiting {
+    fn answer(self, accept: bool, text: Option<&str>) {
+        match self {
+            Self::Alert(answer) => answer.call(()),
+            Self::Confirm(answer) => answer.call((Bool::new(accept),)),
+            Self::Prompt(answer) => {
+                let text = accept.then(|| NSString::from_str(text.unwrap_or_default()));
+                let text = text.as_deref().map_or(std::ptr::null_mut(), |text| {
+                    std::ptr::from_ref(text).cast_mut()
+                });
+                answer.call((text,));
+            }
+        }
+    }
 }
 
 define_class!(
@@ -173,6 +199,40 @@ define_class!(
                 web_view.loadRequest(&action.request());
             }
             None
+        }
+
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn alert(
+            &self,
+            _web_view: &WKWebView,
+            message: &NSString,
+            _frame: &WKFrameInfo,
+            answer: &DynBlock<dyn Fn()>,
+        ) {
+            self.ask(DialogKind::Alert, message, None, Waiting::Alert(answer.copy()));
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn confirm(
+            &self,
+            _web_view: &WKWebView,
+            message: &NSString,
+            _frame: &WKFrameInfo,
+            answer: &DynBlock<dyn Fn(Bool)>,
+        ) {
+            self.ask(DialogKind::Confirm, message, None, Waiting::Confirm(answer.copy()));
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn prompt(
+            &self,
+            _web_view: &WKWebView,
+            message: &NSString,
+            default_text: Option<&NSString>,
+            _frame: &WKFrameInfo,
+            answer: &DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            self.ask(DialogKind::Prompt, message, default_text, Waiting::Prompt(answer.copy()));
         }
     }
 
@@ -271,9 +331,35 @@ impl Delegate {
         let this = Self::alloc(mtm).set_ivars(State {
             events,
             file_root: RefCell::new(None),
+            dialog: RefCell::new(None),
         });
         // SAFETY: `init` is NSObject's initializer, which `Delegate` keeps.
         unsafe { msg_send![super(this), init] }
+    }
+
+    fn ask(
+        &self,
+        kind: DialogKind,
+        message: &NSString,
+        default_value: Option<&NSString>,
+        answer: Waiting,
+    ) {
+        if let Some(before) = self.ivars().dialog.replace(Some(answer)) {
+            before.answer(false, None);
+        }
+        let _ = self.ivars().events.send(HostEvent::Dialog(Dialog {
+            kind,
+            message: message.to_string(),
+            default_value: default_value.map(ToString::to_string).unwrap_or_default(),
+        }));
+    }
+
+    fn answer_dialog(&self, accept: bool, text: Option<&str>) {
+        // Taken first: the page may ask again before the answer returns.
+        let waiting = self.ivars().dialog.take();
+        if let Some(waiting) = waiting {
+            waiting.answer(accept, text);
+        }
     }
 
     fn failed(&self, web_view: &WKWebView, error: &NSError) {
@@ -565,6 +651,10 @@ impl WebView for MacWebView {
         }
     }
 
+    fn answer_dialog(&mut self, accept: bool, text: Option<&str>) {
+        self.delegate.answer_dialog(accept, text);
+    }
+
     fn focus(&mut self) {}
 
     fn blur(&mut self) {}
@@ -607,6 +697,7 @@ impl WebView for MacWebView {
 
 impl Drop for MacWebView {
     fn drop(&mut self) {
+        self.delegate.answer_dialog(false, None);
         for key in OBSERVED {
             // SAFETY: `open` added the delegate as an observer of each key,
             // once.
