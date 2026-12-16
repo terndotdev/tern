@@ -477,7 +477,7 @@ impl Workspace {
                     Err(error) => {
                         self.error = tern_preview_view::text::t(cx)
                             .address_error(&error)
-                            .map(SharedString::from);
+                            .map(Into::into);
                         cx.notify();
                     }
                 }

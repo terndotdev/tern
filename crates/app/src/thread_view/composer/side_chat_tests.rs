@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+use tern_core::command::Attempt;
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::ThreadShell;
@@ -87,7 +88,7 @@ fn a_side_chat_that_does_not_start_gives_its_question_back(cx: &mut TestAppConte
     assert_eq!(value(&view, cx), "/side 반례가 있을까?");
     assert_eq!(
         view.read_with(cx, |view, _| view.command_error.clone()),
-        Some("the fork failed".into())
+        Some((Attempt::Message, "the fork failed".into()))
     );
 }
 

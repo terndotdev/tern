@@ -85,7 +85,7 @@ impl ThreadView {
         // thread, so one that says `/side` is not saved.
         if self.queued_edit.is_some() {
             if tern_composer::side_chat::parse(&typed).is_some() {
-                self.command_error = Some(t(cx).side_chat_not_queued.into());
+                self.command_error = Some((Attempt::Change, t(cx).side_chat_not_queued.into()));
                 cx.notify();
                 return;
             }
@@ -215,7 +215,7 @@ impl ThreadView {
                 Some(Blocked::Unsupported) => t.side_chat_unsupported,
                 Some(Blocked::NotStarted) | None => t.side_chat_before_first_message,
             };
-            self.command_error = Some(reason.into());
+            self.command_error = Some((Attempt::Message, reason.into()));
             cx.notify();
             return;
         };
@@ -252,7 +252,7 @@ impl ThreadView {
         reason: String,
         cx: &mut Context<Self>,
     ) {
-        self.command_error = Some(reason.into());
+        self.command_error = Some((Attempt::Message, reason.into()));
         let SideChatDraft {
             place,
             typed,
@@ -804,7 +804,7 @@ impl ThreadView {
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(Icon::new(Lucide::Info).size_3p5().flex_none())
-                        .child(notice),
+                        .child(div().flex_1().min_w_0().child(notice)),
                 )
             })
             .when_some(self.attach_error.clone(), |this, reason| {
@@ -815,10 +815,10 @@ impl ThreadView {
                         .text_xs()
                         .text_color(cx.theme().danger)
                         .child(Icon::new(Lucide::CircleAlert).size_3p5().flex_none())
-                        .child(reason),
+                        .child(div().flex_1().min_w_0().child(reason)),
                 )
             })
-            .when_some(self.command_error.clone(), |this, reason| {
+            .when_some(self.command_error.clone(), |this, (attempt, reason)| {
                 this.child(
                     h_flex()
                         .gap_1p5()
@@ -826,7 +826,13 @@ impl ThreadView {
                         .text_xs()
                         .text_color(cx.theme().danger)
                         .child(Icon::new(Lucide::CircleAlert).size_3p5().flex_none())
-                        .child((composer_t.could_not_send)(&reason)),
+                        // A long reason wraps.
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(composer_t.failed(attempt, &reason)),
+                        ),
                 )
             })
             .child(card)

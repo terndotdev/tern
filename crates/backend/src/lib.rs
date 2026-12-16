@@ -25,6 +25,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tern_core::activity::{self, Presence};
+use tern_core::command::Attempt;
 use tern_core::outgoing::{Outgoing, context_records};
 use tern_core::{ConnectError, Connection, Endpoint, RpcError, Subscription};
 use tern_protocol::activity::REPORT_CLIENT_ACTIVITY;
@@ -128,8 +129,9 @@ pub enum Event {
     /// The open thread's stream ended, with the reason, while the connection
     /// itself is still up.
     ThreadClosed(ThreadId, String),
-    /// The server refused a command, with the reason.
-    CommandFailed(String),
+    /// The server refused a request that was not a message, with what it was
+    /// meant to do and the reason.
+    CommandFailed(Attempt, String),
     /// A message, or the thread it starts, was not sent, with the reason.
     SendFailed(MessageId, String),
     /// The server started this thread.
@@ -1380,7 +1382,9 @@ async fn session(
                             .await;
                         let event = match result {
                             Ok(settings) => Event::Settings(settings),
-                            Err(error) => Event::CommandFailed(error.to_string()),
+                            Err(error) => {
+                                Event::CommandFailed(Attempt::Change, error.to_string())
+                            }
                         };
                         let _ = events.send(event);
                     });
@@ -1568,7 +1572,10 @@ async fn session(
                             // The item is gone, and so is its row.
                             Ok(GetTurnItemResult { item: None }) => {}
                             Err(error) => {
-                                let _ = events.send(Event::CommandFailed(error.to_string()));
+                                let _ = events.send(Event::CommandFailed(
+                                    Attempt::Action,
+                                    error.to_string(),
+                                ));
                             }
                         }
                     });
@@ -1576,12 +1583,20 @@ async fn session(
                 Request::MutateProject(mutation) => {
                     let connection = connection.clone();
                     let events = events.clone();
+                    let attempt = match &mutation {
+                        ProjectMutation::Rename { .. }
+                        | ProjectMutation::UpdateThreadDefaults { .. } => Attempt::Change,
+                        ProjectMutation::Create { .. } | ProjectMutation::Delete { .. } => {
+                            Attempt::Action
+                        }
+                    };
                     tokio::spawn(async move {
                         let result = connection
                             .call::<serde_json::Value>(PROJECTS_MUTATE, mutation)
                             .await;
                         if let Err(error) = result {
-                            let _ = events.send(Event::CommandFailed(error.to_string()));
+                            let _ =
+                                events.send(Event::CommandFailed(attempt, error.to_string()));
                         }
                     });
                 }
@@ -1625,9 +1640,10 @@ async fn session(
                             Command::MessageDispatch { message_id, .. } => Some(message_id.clone()),
                             _ => None,
                         };
+                        let attempt = Attempt::of(&command);
                         let failed = |error: String| match &message {
                             Some(message) => Event::SendFailed(message.clone(), error),
-                            None => Event::CommandFailed(error),
+                            None => Event::CommandFailed(attempt, error),
                         };
                         if let Command::MessageDispatch {
                             attachments,
@@ -1685,7 +1701,8 @@ async fn session(
                                     }
                                     Ok(_) => {}
                                     Err(error) => {
-                                        let _ = events.send(Event::CommandFailed(error));
+                                        let _ = events
+                                            .send(Event::CommandFailed(Attempt::Action, error));
                                         return;
                                     }
                                 }
@@ -1698,7 +1715,8 @@ async fn session(
                             .call::<DispatchResult>(DISPATCH_COMMAND, command)
                             .await;
                         if let Err(error) = result {
-                            let _ = events.send(Event::CommandFailed(error.to_string()));
+                            let _ = events
+                                .send(Event::CommandFailed(Attempt::Action, error.to_string()));
                         }
                     });
                 }

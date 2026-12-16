@@ -23,6 +23,7 @@ use tern_connections_view::text::t as servers_text;
 use tern_conversation::file_links::LinkItem;
 use tern_conversation::file_links::{self, OpenWith};
 use tern_conversation_view::text::t as conversation_text;
+use tern_core::command::Attempt;
 use tern_core::outgoing::Outgoing;
 use tern_core::shell::Shelves;
 use tern_core::{Endpoint, Shell, command, is_settled};
@@ -257,8 +258,8 @@ pub struct Workspace {
     /// Filters the thread list by title.
     search: Entity<InputState>,
     _search_changes: Subscription,
-    /// Why the last change the server refused failed.
-    error: Option<SharedString>,
+    /// What last failed, and why.
+    error: Option<Failure>,
     /// News of a change that went through, such as a title kept.
     notice: Option<SharedString>,
     /// An account's email in [`Self::notice`], which shows masked until the
@@ -1982,6 +1983,41 @@ pub fn open_link(href: &str, window: &mut Window, cx: &mut App) {
     };
     let workspace = workspace.clone();
     let _ = workspace.update(cx, |workspace, cx| workspace.open_link(href, window, cx));
+}
+
+/// Something that failed, as the sidebar says it.
+#[derive(Debug, Clone)]
+struct Failure {
+    attempt: Attempt,
+    reason: SharedString,
+}
+
+impl Failure {
+    fn says(&self, cx: &App) -> String {
+        tern_composer_view::text::t(cx).failed(self.attempt, &self.reason)
+    }
+}
+
+impl From<SharedString> for Failure {
+    /// A failure of something that was neither a message nor a change.
+    fn from(reason: SharedString) -> Self {
+        Self {
+            attempt: Attempt::Action,
+            reason,
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(reason: String) -> Self {
+        SharedString::from(reason).into()
+    }
+}
+
+impl From<&'static str> for Failure {
+    fn from(reason: &'static str) -> Self {
+        SharedString::from(reason).into()
+    }
 }
 
 /// Sends `command` through the workspace's backend.

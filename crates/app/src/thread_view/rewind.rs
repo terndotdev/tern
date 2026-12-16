@@ -23,7 +23,7 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         if self.thread.is_working() {
-            self.command_error = Some(t(cx).stop_before_rewinding.into());
+            self.command_error = Some((Attempt::Action, t(cx).stop_before_rewinding.into()));
             cx.notify();
             return;
         }
@@ -75,7 +75,7 @@ impl ThreadView {
             return;
         };
         let Some(command) = rewind::rewind(thread, projection, turn_count, restore_files) else {
-            self.command_error = Some(t(cx).nothing_to_rewind.into());
+            self.command_error = Some((Attempt::Action, t(cx).nothing_to_rewind.into()));
             cx.notify();
             return;
         };

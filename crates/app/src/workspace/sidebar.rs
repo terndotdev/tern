@@ -716,21 +716,17 @@ impl Workspace {
                 )
             })
             .when_some(self.error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .text_color(theme.danger)
-                        .child((t.could_not_do_that)(&error)),
-                )
-                .child(
-                    Button::new("dismiss-error")
-                        .ghost()
-                        .xsmall()
-                        .label(t.dismiss)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.error = None;
-                            cx.notify();
-                        })),
-                )
+                this.child(div().text_color(theme.danger).child(error.says(cx)))
+                    .child(
+                        Button::new("dismiss-error")
+                            .ghost()
+                            .xsmall()
+                            .label(t.dismiss)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.error = None;
+                                cx.notify();
+                            })),
+                    )
             });
         v_flex()
             .w_full()
