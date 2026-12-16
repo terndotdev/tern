@@ -22,7 +22,7 @@ A change to any setting here starts from an issue and updates this page in the s
 Anyone can open an issue with the templates and send a pull request from a fork. The rules in CONTRIBUTING.md apply as they do to members, with these differences:
 
 - **Picking an issue:** issues open to anyone carry `good first issue` or `help wanted`. Comment on the issue before you start, so a maintainer can assign it to you; only people with write or triage access can assign themselves.
-- **Branches:** the [branch name rules](#rulesets) cover branches in this repository only. Name a fork's branch the same way anyway (`feat/...`, `fix/...` or `chore/...`).
+- **Branches:** the [branch name rules](#rulesets) cover branches in this repository only. Name a fork's branch the same way anyway (`feat/...`, `fix/...`, `refactor/...` or `chore/...`).
 - **CI:** a first-time contributor's pull request runs its workflows only after a maintainer approves them. Workflows that run for a fork's pull request get a read-only token and no secrets.
 - **Review and merge:** a maintainer asks Codex for follow-up reviews and adds the pull request to the merge queue. The rest of the [flow](../CONTRIBUTING.md#flow) is the same.
 - **License:** a contribution is licensed under AGPL-3.0-only, as the rest of tern ([License](../CONTRIBUTING.md#license)). There is no separate contributor agreement.
@@ -38,8 +38,8 @@ Branches are guarded by repository rulesets, not by classic branch protection. N
 | Ruleset | Branches | Rules |
 | --- | --- | --- |
 | `main` | the default branch, `main` | No deletion and no force push. Changes come through a pull request, which needs no approving review, since Codex reviews instead, and merges by squash. The statuses `check` (CI) and `codex-review` (from GitHub Actions) must pass, without the branch being up to date. Merges go through the merge queue: squash, every entry must pass, up to five entries built and merged at once, no wait for a fuller group, and a 60-minute limit for statuses. |
-| `branch names` | every branch but the ones listed | Blocks creating a branch, so only `main`, `feat/**`, `fix/**`, `chore/**`, `dependabot/**`, `crate-map` and the merge queue's `gh-readonly-queue/main/**` can be created. |
-| `linear history` | `feat/**`, `fix/**`, `chore/**` | No merge commits. Bring a branch up to date with a rebase, not a merge. |
+| `branch names` | every branch but the ones listed | Blocks creating a branch, so only `main`, `feat/**`, `fix/**`, `refactor/**`, `chore/**`, `dependabot/**`, `crate-map` and the merge queue's `gh-readonly-queue/main/**` can be created. |
+| `linear history` | `feat/**`, `fix/**`, `refactor/**`, `chore/**` | No merge commits. Bring a branch up to date with a rebase, not a merge. |
 
 - The queue writes its entries on `gh-readonly-queue/main/**`. Removing that from `branch names` makes the queue drop every pull request at once ([CI](ci.md#the-merge-queue)).
 - `crate-map` holds the README's crate map, which `.github/workflows/crate-map.yml` redraws after each push to `main`.
