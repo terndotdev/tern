@@ -15,19 +15,52 @@ use super::xml::{
 };
 use super::{MAX_OUTPUT, Sink, TextPart};
 
-static XSTRING_ESCAPE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"_x005[Ff]_(x[0-9A-Fa-f]{4}_)|_x([0-9A-Fa-f]{4})_").unwrap());
-static NUM_FMT_INT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\t\n\r ]*[+-]?[0-9]+[\t\n\r ]*$").unwrap());
+#[expect(
+    clippy::expect_used,
+    reason = "both fixed escape alternatives use four hexadecimal digits"
+)]
+static XSTRING_ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"_x005[Ff]_(x[0-9A-Fa-f]{4}_)|_x([0-9A-Fa-f]{4})_")
+        .expect("valid xstring escape regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed integer pattern uses an optional sign and ASCII digit class"
+)]
+static NUM_FMT_INT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[\t\n\r ]*[+-]?[0-9]+[\t\n\r ]*$").expect("valid num fmt int regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed Heading capture is a single digit from 1 to 6"
+)]
 static HEADING_STYLE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^Heading([1-6])$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)^Heading([1-6])$").expect("valid heading style regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed heading name captures one digit from 1 to 6"
+)]
 static HEADING_NAME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^heading ([1-6])$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)^heading ([1-6])$").expect("valid heading name regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed span pattern captures ASCII digits after an optional literal plus"
+)]
 static EPUB_SPAN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\t\n\f\r ]*\+?([0-9]+)").unwrap());
-static DATE_1904: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[ \t\r\n]*(?:1|true)[ \t\r\n]*$").unwrap());
-static CELL_COL_LETTERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Z]+").unwrap());
+    LazyLock::new(|| Regex::new(r"^[\t\n\f\r ]*\+?([0-9]+)").expect("valid epub span regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed date flag matches the literals 1 and true with ASCII whitespace"
+)]
+static DATE_1904: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[ \t\r\n]*(?:1|true)[ \t\r\n]*$").expect("valid date 1904 regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed column pattern repeats the ASCII uppercase range"
+)]
+static CELL_COL_LETTERS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Z]+").expect("valid cell col letters regex"));
 
 const NOTES_PAGE_PLACEHOLDERS: &[&str] = &["sldImg", "sldNum", "dt", "hdr", "ftr"];
 
@@ -1689,4 +1722,16 @@ mod tests {
         emit_epub_table(root.child_nodes().next().unwrap(), &mut sink).unwrap();
         assert_eq!(sink.finish(false).unwrap(), "A\nB");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_patterns_compile() {
+    LazyLock::force(&XSTRING_ESCAPE);
+    LazyLock::force(&NUM_FMT_INT);
+    LazyLock::force(&HEADING_STYLE);
+    LazyLock::force(&HEADING_NAME);
+    LazyLock::force(&EPUB_SPAN);
+    LazyLock::force(&DATE_1904);
+    LazyLock::force(&CELL_COL_LETTERS);
 }

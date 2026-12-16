@@ -23,11 +23,15 @@ const PENDING_MAX_AGE_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 const PARTIAL_UPLOAD_MAX_AGE_MS: f64 = 60.0 * 60.0 * 1000.0;
 
 /// `ATTACHMENT_ID_PATTERN`.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed ID pattern uses bounded hex groups and an optional alphanumeric suffix"
+)]
 static ID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)^([a-z0-9_]+(?:-[a-z0-9_]+)*)-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:-([a-z0-9]{1,10}))?$",
     )
-    .expect("a valid regex")
+    .expect("valid id regex")
 });
 
 /// `normalizeAttachmentRelativePath`.

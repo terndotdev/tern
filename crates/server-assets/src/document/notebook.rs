@@ -15,10 +15,19 @@ use unicode_width::UnicodeWidthChar;
 use super::xml::{ExtractError, check_cancelled};
 use super::{Sink, TextPart};
 
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed erase pattern matches two literal CSI forms and a digit and semicolon class"
+)]
 static ERASE_IN_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:\x1b\[|\u{009b})[\d;]*K").unwrap());
-static ZERO_WIDTH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[\p{Mark}\p{Default_Ignorable_Code_Point}]").unwrap());
+    LazyLock::new(|| Regex::new(r"(?:\x1b\[|\u{009b})[\d;]*K").expect("valid erase in line regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "Mark and Default_Ignorable_Code_Point are supported Unicode properties"
+)]
+static ZERO_WIDTH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[\p{Mark}\p{Default_Ignorable_Code_Point}]").expect("valid zero width regex")
+});
 fn char_width(ch: char) -> usize {
     if ch.is_ascii() {
         return 1;
@@ -705,4 +714,11 @@ mod tests {
         let line = format!("a\x1b[{}C\x1b[2K\rOK", isize::MAX);
         assert_eq!(replay_line_edits(&line).as_deref(), Some("OK"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_patterns_compile() {
+    LazyLock::force(&ERASE_IN_LINE);
+    LazyLock::force(&ZERO_WIDTH);
 }
