@@ -15,7 +15,7 @@ use tern_protocol::thread::{
 use crate::mcp::MutedNotices;
 use crate::own_tools;
 use crate::thread::{Author, Message, SentAttachment};
-use crate::tool_output::{self, ToolInput};
+use crate::tool_output::{self, HtmlPage, ToolInput};
 use crate::user_message::{self, SteerMark};
 use crate::work_log::{self, Action};
 use tern_l10n::Locale;
@@ -27,6 +27,12 @@ pub enum Entry<'a> {
     Plan {
         id: &'a TurnItemId,
         markdown: &'a str,
+    },
+    /// A page the agent shows.
+    Page {
+        id: &'a TurnItemId,
+        run: Option<&'a RunId>,
+        page: HtmlPage<'a>,
     },
     /// Steps the agent took one after another, such as tool calls and
     /// thinking, drawn together.
@@ -357,6 +363,18 @@ pub fn entries<'a>(
                 id: &item.id,
                 markdown,
             },
+            TurnItemContent::DynamicTool {
+                tool_name, output, ..
+            } if item.status == TurnItemStatus::Completed
+                && let Some(page) =
+                    tool_output::html_page(tool_name.as_deref(), output.as_ref()) =>
+            {
+                Entry::Page {
+                    id: &item.id,
+                    run: item.run_id.as_ref(),
+                    page,
+                }
+            }
             _ => {
                 let work = work(item, fetched.get(&item.id), root, locale);
                 match entries.last_mut() {
@@ -1187,6 +1205,7 @@ mod tests {
             .map(|entry| match entry {
                 Entry::Message(message) => format!("{:?}", message.author),
                 Entry::Plan { .. } => "Plan".into(),
+                Entry::Page { .. } => "Page".into(),
                 Entry::Work(group) => format!("Work({})", group.len()),
             })
             .collect();

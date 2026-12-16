@@ -559,7 +559,7 @@ impl Find {
                     Entry::Plan { markdown, .. } => {
                         find::markdown_segments(&composed_link_labels(markdown), true)
                     }
-                    Entry::Work(_) => return None,
+                    Entry::Page { .. } | Entry::Work(_) => return None,
                 };
                 Some(Searched {
                     id,

@@ -118,7 +118,7 @@ pub fn entry_source<'a>(entry: &Entry<'a>) -> Option<(&'a TurnItemId, &'a str)> 
     match entry {
         Entry::Message(message) => Some((message.id, message.text)),
         Entry::Plan { id, markdown } => Some((id, markdown)),
-        Entry::Work(_) => None,
+        Entry::Page { .. } | Entry::Work(_) => None,
     }
 }
 

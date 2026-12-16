@@ -146,6 +146,16 @@ impl ScrollerState {
         true
     }
 
+    /// Scrolls `distance` further down, or up when negative, as a wheel over the
+    /// list does: no further than the rows reach.
+    pub fn scroll_by(&mut self, distance: Pixels, cx: &mut Context<Self>) {
+        self.pending = None;
+        let left = self.list_state.max_offset_for_scrollbar().y
+            + self.list_state.scroll_px_offset_for_scrollbar().y;
+        self.list_state.scroll_by(distance.min(left.max(px(0.))));
+        cx.notify();
+    }
+
     /// Scrolls the row at `index` to the top, if it exists.
     pub fn scroll_to_item(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
         self.pending = None;

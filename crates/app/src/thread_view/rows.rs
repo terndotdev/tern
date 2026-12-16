@@ -234,6 +234,7 @@ impl ThreadView {
             }
         });
         self.load_sent_images(cx);
+        self.load_pages(cx);
         self.find_refresh(cx);
     }
 
@@ -576,7 +577,7 @@ fn row_gap(row: &Row, next: Option<&Row>) -> Pixels {
             ..
         } => px(16.),
         Row::Message { .. } => px(8.),
-        Row::Plan { .. } => px(16.),
+        Row::Plan { .. } | Row::Page { .. } => px(16.),
         Row::Approval { .. } => px(8.),
         Row::Queue => px(0.),
         Row::Changes { .. } => px(12.),
@@ -591,7 +592,7 @@ fn row_gap(row: &Row, next: Option<&Row>) -> Pixels {
 fn row_ids<'a>(row: &work_log::Row<'a>) -> impl Iterator<Item = &'a TurnItemId> {
     let ids: Vec<&'a TurnItemId> = match row {
         work_log::Row::Message(message) => vec![message.id],
-        work_log::Row::Plan { id, .. } => vec![*id],
+        work_log::Row::Plan { id, .. } | work_log::Row::Page { id, .. } => vec![*id],
         work_log::Row::Work(group) => group.steps.iter().map(|step| step.id).collect(),
         work_log::Row::Turn(turn) if !turn.open => turn.hidden.clone(),
         work_log::Row::Turn(_) | work_log::Row::Working { .. } => Vec::new(),
@@ -749,6 +750,12 @@ pub(super) fn row(
                 markdown: share(old_markdown, &composed_link_labels(markdown)),
             }
         }
+        work_log::Row::Page { id, page } => Row::Page {
+            id: share(old.map(Row::id), id.as_str()),
+            attachment: page.attachment.to_owned().into(),
+            title: composed(page.title).into(),
+            height: page.height,
+        },
         work_log::Row::Turn(turn) => {
             let id = format!("turn-{}", turn.key);
             Row::Turn {
@@ -917,6 +924,18 @@ fn render_row(
         Row::Queue => view
             .upgrade()
             .map(|view| view.read(cx).render_queued(&view, window, cx))
+            .unwrap_or_else(|| div().into_any_element()),
+        Row::Page {
+            attachment,
+            title,
+            height,
+            ..
+        } => view
+            .upgrade()
+            .map(|view| {
+                view.read(cx)
+                    .render_page(attachment, title, *height, &view, cx)
+            })
             .unwrap_or_else(|| div().into_any_element()),
         Row::Message {
             id,
