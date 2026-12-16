@@ -87,7 +87,7 @@ Split commits into logical steps, refactors first. Each commit builds and passes
 
 ### Names and body
 
-- **Branches:** `feat/...`, `fix/...` or `chore/...`. The repository refuses other prefixes.
+- **Branches:** `feat/...`, `fix/...`, `refactor/...` or `chore/...`. The repository refuses other prefixes.
 - **Titles:** Conventional Commits with a crate scope, for example `feat(server-vcs): read pull request checks`. A slice of a stack carries its step, for example `(step 18g-3)`.
 - **Body:** fill in the [template](.github/pull_request_template.md).
   - Every slice of a stack except the last says `Part of #<issue>`; the last says `Closes #<issue>`.
