@@ -116,7 +116,7 @@ pub fn search(index: &Index, input: &Query<'_>) -> Result<Value, IndexError> {
         }
         index.mark_content_index_ready();
     }
-    let ignored = index.ignored_paths();
+    let ignored = index.ignored_paths()?;
     // fff reads glob and path syntax out of a query even in regex mode, so
     // only a bare word qualifies.
     let prefilter = input.whole_word && !input.use_regex && is_ascii_word(input.query);

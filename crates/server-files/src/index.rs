@@ -29,37 +29,38 @@ const QUERY_MAX_LENGTH: usize = 256;
 
 type Key = (Variant, String);
 
-struct Slot {
-    index: Mutex<Option<Arc<Index>>>,
-    last_used: Mutex<Instant>,
+type Slot = Arc<Mutex<Option<Arc<Index>>>>;
+
+struct Cached {
+    slot: Slot,
+    last_used: Instant,
 }
+
+type Slots = Mutex<HashMap<Key, Cached>>;
 
 #[derive(Default)]
 pub struct Indexes {
-    slots: Arc<Mutex<HashMap<Key, Arc<Slot>>>>,
-    sweeping: std::sync::OnceLock<()>,
+    slots: Arc<Slots>,
+    sweeping: std::sync::OnceLock<Result<(), IndexError>>,
 }
 
 impl Indexes {
     /// The index of `cwd`, made on first use. Callers for the same folder
     /// share one creation; a failed one is not kept.
     fn get(&self, variant: Variant, cwd: &str) -> Result<Arc<Index>, IndexError> {
-        self.start_sweeping();
+        self.start_sweeping()?;
         let key = (variant, cwd.to_owned());
         let slot = {
-            let mut slots = self.slots.lock().expect("indexes lock");
-            slots
-                .entry(key.clone())
-                .or_insert_with(|| {
-                    Arc::new(Slot {
-                        index: Mutex::new(None),
-                        last_used: Mutex::new(Instant::now()),
-                    })
-                })
-                .clone()
+            let mut slots = self.slots.lock().map_err(IndexError::poisoned)?;
+            let now = Instant::now();
+            let cached = slots.entry(key.clone()).or_insert_with(|| Cached {
+                slot: Slot::default(),
+                last_used: now,
+            });
+            cached.last_used = now;
+            cached.slot.clone()
         };
-        *slot.last_used.lock().expect("slot lock") = Instant::now();
-        let mut index = slot.index.lock().expect("slot lock");
+        let mut index = slot.lock().map_err(IndexError::poisoned)?;
         if let Some(index) = index.as_ref() {
             return Ok(index.clone());
         }
@@ -69,10 +70,7 @@ impl Indexes {
                 Ok(created)
             }
             Err(error) => {
-                let mut slots = self.slots.lock().expect("indexes lock");
-                if slots.get(&key).is_some_and(|kept| Arc::ptr_eq(kept, &slot)) {
-                    slots.remove(&key);
-                }
+                self.invalidate(&key, &slot)?;
                 Err(error)
             }
         }
@@ -80,32 +78,51 @@ impl Indexes {
 
     /// Drops indexes nobody used for `IDLE_TIME_TO_LIVE`, from a thread
     /// that ends with the indexes.
-    fn start_sweeping(&self) {
-        let slots: Weak<Mutex<HashMap<Key, Arc<Slot>>>> = Arc::downgrade(&self.slots);
-        self.sweeping.get_or_init(|| {
-            std::thread::spawn(move || {
-                loop {
-                    std::thread::sleep(SWEEP_INTERVAL);
-                    let Some(slots) = slots.upgrade() else {
-                        return;
-                    };
-                    let idle: Vec<Arc<Slot>> = {
-                        let mut slots = slots.lock().expect("indexes lock");
-                        let keys: Vec<Key> = slots
-                            .iter()
-                            .filter(|(_, slot)| {
-                                slot.last_used.lock().expect("slot lock").elapsed()
-                                    >= IDLE_TIME_TO_LIVE
-                            })
-                            .map(|(key, _)| key.clone())
-                            .collect();
-                        keys.iter().filter_map(|key| slots.remove(key)).collect()
-                    };
-                    // Dropped outside the lock: stopping fff's threads waits.
-                    drop(idle);
-                }
-            });
-        });
+    fn start_sweeping(&self) -> Result<(), IndexError> {
+        let slots: Weak<Slots> = Arc::downgrade(&self.slots);
+        self.sweeping
+            .get_or_init(|| {
+                std::thread::Builder::new()
+                    .spawn(move || {
+                        loop {
+                            std::thread::sleep(SWEEP_INTERVAL);
+                            let Some(slots) = slots.upgrade() else { return };
+                            let idle: Vec<_> = {
+                                let Ok(mut slots) = slots.lock() else {
+                                    tracing::error!(
+                                        "Cannot expire search indexes. Restart the server."
+                                    );
+                                    return;
+                                };
+                                slots
+                                    .extract_if(|_, cached| {
+                                        cached.last_used.elapsed() >= IDLE_TIME_TO_LIVE
+                                    })
+                                    .collect()
+                            };
+                            // Dropped outside the lock: stopping fff's threads waits.
+                            drop(idle);
+                        }
+                    })
+                    .map(|_| ())
+                    .map_err(|error| IndexError::CreateFailed {
+                        reason: format!(
+                            "Cannot start search index cleanup: {error}. Restart the server."
+                        ),
+                    })
+            })
+            .clone()
+    }
+
+    fn invalidate(&self, key: &Key, slot: &Slot) -> Result<(), IndexError> {
+        let mut slots = self.slots.lock().map_err(IndexError::poisoned)?;
+        if slots
+            .get(key)
+            .is_some_and(|kept| Arc::ptr_eq(&kept.slot, slot))
+        {
+            slots.remove(key);
+        }
+        Ok(())
     }
 
     /// Rescans the indexes of a folder something was just written to, as
@@ -118,28 +135,34 @@ impl Indexes {
             .unwrap_or_else(|| cwd.to_owned());
         for variant in [Variant::Paths, Variant::Content] {
             let key = (variant, normalized.clone());
-            let Some(slot) = self.slots.lock().expect("indexes lock").get(&key).cloned() else {
-                continue;
-            };
-            let idle = slot.last_used.lock().expect("slot lock").elapsed() >= IDLE_TIME_TO_LIVE;
-            let index = slot.index.lock().expect("slot lock").clone();
-            let invalidate = || {
-                let mut slots = self.slots.lock().expect("indexes lock");
-                if slots.get(&key).is_some_and(|kept| Arc::ptr_eq(kept, &slot)) {
-                    slots.remove(&key);
-                }
-            };
-            match index {
-                _ if idle => invalidate(),
-                None => {}
-                Some(index) => {
-                    if let Err(reason) = index.refresh() {
-                        tracing::warn!(cwd, ?variant, reason, "failed to refresh a search index");
-                        invalidate();
-                    }
-                }
+            if let Err(error) = self.refresh_one(&key) {
+                tracing::warn!(cwd, ?variant, ?error, "failed to refresh a search index");
             }
         }
+    }
+
+    fn refresh_one(&self, key: &Key) -> Result<(), IndexError> {
+        let slot = {
+            let mut slots = self.slots.lock().map_err(IndexError::poisoned)?;
+            let Some(cached) = slots.get(key) else {
+                return Ok(());
+            };
+            if cached.last_used.elapsed() >= IDLE_TIME_TO_LIVE {
+                let idle = slots.remove(key);
+                drop(slots);
+                drop(idle);
+                return Ok(());
+            }
+            cached.slot.clone()
+        };
+        let index = slot.lock().map_err(IndexError::poisoned)?.clone();
+        if let Some(index) = index
+            && let Err(reason) = index.refresh()
+        {
+            self.invalidate(key, &slot)?;
+            return Err(IndexError::SearchFailed { reason });
+        }
+        Ok(())
     }
 }
 

@@ -100,36 +100,64 @@ struct LinkScan {
     index_complete: bool,
 }
 
-/// A scan in progress, which readers can wait on.
+const LOCK_FAILURE: &str = "Search index lock poisoned. Restart the server to rebuild the index.";
+
+impl IndexError {
+    pub(super) fn poisoned<T>(_: std::sync::PoisonError<T>) -> Self {
+        Self::SearchFailed {
+            reason: LOCK_FAILURE.into(),
+        }
+    }
+}
+
+type ScanResult = Result<Arc<LinkScan>, IndexError>;
+
 #[derive(Default)]
 struct PendingScan {
-    done: Mutex<Option<Option<Arc<LinkScan>>>>,
+    done: Mutex<Option<ScanResult>>,
     finished: Condvar,
 }
 
 impl PendingScan {
-    fn finish(&self, scan: Option<Arc<LinkScan>>) {
-        *self.done.lock().expect("scan lock") = Some(scan);
+    fn finish(&self, scan: ScanResult) {
+        if let Ok(mut done) = self.done.lock() {
+            *done = Some(scan);
+        }
+        // Even a poisoned result lock must wake every waiter to report the error.
         self.finished.notify_all();
     }
 
-    /// The scan's result, waiting at most `timeout` (forever with `None`).
-    /// `Some(None)` when the scan ended without one.
-    fn wait(&self, timeout: Option<Duration>) -> Option<Option<Arc<LinkScan>>> {
-        let done = self.done.lock().expect("scan lock");
-        let done = match timeout {
-            None => self
-                .finished
-                .wait_while(done, |done| done.is_none())
-                .expect("scan lock"),
-            Some(timeout) => {
-                self.finished
-                    .wait_timeout_while(done, timeout, |done| done.is_none())
-                    .expect("scan lock")
-                    .0
-            }
-        };
-        done.clone()
+    fn wait(&self, timeout: Duration) -> Result<Option<Arc<LinkScan>>, IndexError> {
+        let done = self.done.lock().map_err(IndexError::poisoned)?;
+        let (done, _) = self
+            .finished
+            .wait_timeout_while(done, timeout, |done| done.is_none())
+            .map_err(IndexError::poisoned)?;
+        done.clone().transpose()
+    }
+}
+
+/// A worker that unwinds must also release readers and allow a retry.
+struct ScanWorker<'a> {
+    index: &'a Index,
+    pending: &'a PendingScan,
+    result: Option<ScanResult>,
+}
+
+impl Drop for ScanWorker<'_> {
+    fn drop(&mut self) {
+        let result = self.result.take().unwrap_or_else(|| {
+            Err(IndexError::SearchFailed {
+                reason: "Link scan stopped unexpectedly. Retry the search.".into(),
+            })
+        });
+        if result.is_err()
+            && let Ok(mut slot) = self.index.slot.lock()
+        {
+            slot.pending = None;
+            self.index.links.stale.store(true, Ordering::SeqCst);
+        }
+        self.pending.finish(result);
     }
 }
 
@@ -150,7 +178,11 @@ struct LinkWatch {
 
 impl LinkWatch {
     fn is_known_link(&self, absolute: &str) -> bool {
-        let known = self.known_link_paths.lock().expect("links lock").clone();
+        let Ok(known) = self.known_link_paths.lock() else {
+            tracing::error!("{LOCK_FAILURE}");
+            // Force a rescan so the next search reports the poisoned cache.
+            return true;
+        };
         [&self.cwd, &self.root]
             .iter()
             .any(|base| known.contains(&node::relative(base, absolute)))
@@ -250,7 +282,8 @@ impl Index {
             watch: Mutex::default(),
             refresh_permit: Mutex::new(()),
         });
-        *index.ignored_paths.write().expect("ignored lock") = Arc::new(index.load_ignored_paths());
+        *index.ignored_paths.write().map_err(IndexError::poisoned)? =
+            Arc::new(index.load_ignored_paths());
         if variant == Variant::Paths {
             match index.wait_for_index_ready() {
                 Ok(true) => {}
@@ -326,8 +359,12 @@ impl Index {
         self.content_index_pending.store(false, Ordering::SeqCst);
     }
 
-    pub fn ignored_paths(&self) -> Arc<HashSet<String>> {
-        self.ignored_paths.read().expect("ignored lock").clone()
+    pub fn ignored_paths(&self) -> Result<Arc<HashSet<String>>, IndexError> {
+        Ok(self
+            .ignored_paths
+            .read()
+            .map_err(IndexError::poisoned)?
+            .clone())
     }
 
     pub fn picker(&self) -> &SharedFilePicker {
@@ -445,7 +482,7 @@ impl Index {
         page_size: usize,
         execute: impl Fn(usize) -> Result<Page, String>,
     ) -> Result<Page, IndexError> {
-        let ignored = self.ignored_paths();
+        let ignored = self.ignored_paths()?;
         let mut size = page_size;
         loop {
             let fetched = size;
@@ -474,7 +511,7 @@ impl Index {
         let incomplete = self.has_incomplete_initial_scan();
         let result = self.search_visible(PAGE_SIZE, |size| self.mixed_search("", size))?;
         let mapped = map_mixed(result, MAX_ENTRIES);
-        let links = self.list_symlink_entries();
+        let links = self.list_symlink_entries()?;
         // fff's watcher can index a link the scan rejected; only accepted
         // links are listed.
         let mut all: Vec<Entry> = mapped
@@ -523,7 +560,7 @@ impl Index {
         kind: Option<Kind>,
         image_only: bool,
     ) -> Result<Found, IndexError> {
-        let links = self.list_symlink_entries();
+        let links = self.list_symlink_entries()?;
         let symlinks: Vec<Entry> = links
             .entries
             .iter()
@@ -585,14 +622,15 @@ impl Index {
 
     /// Rescans the folder, waiting for a refresh already running.
     pub fn refresh(&self) -> Result<(), String> {
-        let _permit = self.refresh_permit.lock().expect("refresh lock");
+        let _permit = self.refresh_permit.lock().map_err(|_| LOCK_FAILURE)?;
         self.picker
             .trigger_full_rescan_async(&self.frecency)
             .map_err(|error| format!("Failed to trigger rescan: {error}"))?;
         // A rescan that outlasts the wait keeps running, and fff answers from
         // its previous index until it finishes.
         self.wait_for_index_ready()?;
-        *self.ignored_paths.write().expect("ignored lock") = Arc::new(self.load_ignored_paths());
+        *self.ignored_paths.write().map_err(|_| LOCK_FAILURE)? =
+            Arc::new(self.load_ignored_paths());
         self.links.stale.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -602,39 +640,36 @@ impl Index {
     /// The links fff left out, from the last scan or a fresh one. Only the
     /// first read waits for a scan in full; later reads wait briefly for a
     /// rescan, then answer from the last finished one.
-    fn list_symlink_entries(self: &Arc<Self>) -> Arc<LinkScan> {
+    fn list_symlink_entries(self: &Arc<Self>) -> ScanResult {
         let (pending, last) = {
-            let mut slot = self.slot.lock().expect("slot lock");
+            let mut slot = self.slot.lock().map_err(IndexError::poisoned)?;
             if slot.expires_at.is_some_and(|at| Instant::now() >= at) {
                 self.links.stale.store(true, Ordering::SeqCst);
             }
             let pending = match &slot.pending {
                 Some(pending) => Some(pending.clone()),
                 None if slot.last.is_none() || self.links.stale.load(Ordering::SeqCst) => {
-                    Some(self.start_symlink_scan(&mut slot))
+                    Some(self.start_symlink_scan(&mut slot)?)
                 }
                 None => None,
             };
             (pending, slot.last.clone())
         };
-        let result = match (pending, last) {
-            (Some(pending), None) => pending.wait(None).flatten(),
-            (Some(pending), Some(last)) => match pending.wait(Some(SYMLINK_RESCAN_WAIT)) {
-                Some(Some(fresh)) => Some(fresh),
-                _ => Some(last),
-            },
-            (None, last) => last,
+        let scan = match (pending, last) {
+            (Some(pending), None) => pending
+                .wait(SCAN_TIMEOUT)?
+                .ok_or(IndexError::ScanTimedOut)?,
+            (Some(pending), Some(last)) => pending.wait(SYMLINK_RESCAN_WAIT)?.unwrap_or(last),
+            (None, Some(last)) => last,
+            (None, None) => {
+                return Err(IndexError::SearchFailed {
+                    reason: "Missing link scan. Retry the search.".into(),
+                });
+            }
         };
-        let scan = result.unwrap_or_else(|| {
-            Arc::new(LinkScan {
-                entries: Vec::new(),
-                link_paths: HashSet::new(),
-                index_complete: false,
-            })
-        });
         // Git's ignore rules hide a link the way they hide indexed files.
-        let ignored = self.ignored_paths();
-        Arc::new(LinkScan {
+        let ignored = self.ignored_paths()?;
+        Ok(Arc::new(LinkScan {
             entries: scan
                 .entries
                 .iter()
@@ -643,42 +678,57 @@ impl Index {
                 .collect(),
             link_paths: scan.link_paths.clone(),
             index_complete: scan.index_complete,
-        })
+        }))
     }
 
-    fn start_symlink_scan(self: &Arc<Self>, slot: &mut LinkSlot) -> Arc<PendingScan> {
+    fn start_symlink_scan(
+        self: &Arc<Self>,
+        slot: &mut LinkSlot,
+    ) -> Result<Arc<PendingScan>, IndexError> {
         self.links.stale.store(false, Ordering::SeqCst);
         let pending = Arc::new(PendingScan::default());
-        slot.pending = Some(pending.clone());
         let index = self.clone();
         let done = pending.clone();
-        std::thread::spawn(move || {
-            // Subscribing before the scan starts means no change during it
-            // goes unseen.
-            let watched = index.ensure_watching();
-            let scan = Arc::new(index.scan_symlink_entries());
-            *index.links.known_link_paths.lock().expect("links lock") =
-                Arc::new(scan.link_paths.clone());
-            {
-                let mut slot = index.slot.lock().expect("slot lock");
-                slot.last = Some(scan.clone());
-                // Without a watcher, or before fff has seen every folder, the
-                // result is kept only briefly.
-                slot.expires_at = (!(watched && scan.index_complete))
-                    .then(|| Instant::now() + UNWATCHED_SYMLINK_SCAN_TTL);
-                slot.pending = None;
-            }
-            done.finish(Some(scan));
-        });
-        pending
+        if let Err(error) = std::thread::Builder::new().spawn(move || {
+            let mut worker = ScanWorker {
+                index: &index,
+                pending: &done,
+                result: None,
+            };
+            worker.result = Some(index.run_scan());
+        }) {
+            self.links.stale.store(true, Ordering::SeqCst);
+            return Err(IndexError::SearchFailed {
+                reason: format!("Cannot start link scan: {error}. Retry the search."),
+            });
+        }
+        slot.pending = Some(pending.clone());
+        Ok(pending)
+    }
+
+    fn run_scan(&self) -> ScanResult {
+        // Subscribe first so no change during the scan goes unseen.
+        let watched = self.ensure_watching()?;
+        let scan = Arc::new(self.scan_symlink_entries()?);
+        let mut slot = self.slot.lock().map_err(IndexError::poisoned)?;
+        *self
+            .links
+            .known_link_paths
+            .lock()
+            .map_err(IndexError::poisoned)? = Arc::new(scan.link_paths.clone());
+        slot.last = Some(scan.clone());
+        slot.expires_at = (!(watched && scan.index_complete))
+            .then(|| Instant::now() + UNWATCHED_SYMLINK_SCAN_TTL);
+        slot.pending = None;
+        Ok(scan)
     }
 
     /// fff refuses subscriptions until its watcher is up, so each scan tries
     /// again until one is in place.
-    fn ensure_watching(&self) -> bool {
-        let mut watch = self.watch.lock().expect("watch lock");
+    fn ensure_watching(&self) -> Result<bool, IndexError> {
+        let mut watch = self.watch.lock().map_err(IndexError::poisoned)?;
         if watch.is_some() {
-            return true;
+            return Ok(true);
         }
         let links = self.links.clone();
         if let Ok(id) = self
@@ -689,17 +739,17 @@ impl Index {
         {
             *watch = Some(id);
         }
-        watch.is_some()
+        Ok(watch.is_some())
     }
 
-    fn list_indexed_directories(&self) -> Vec<String> {
+    fn list_indexed_directories(&self) -> Result<Vec<String>, IndexError> {
         let mut directories = Vec::new();
         // fff's page index is an offset into the results.
         let mut offset = 0;
         loop {
-            let Ok(page) = self.directory_search("", offset, SYMLINK_DIRECTORY_PAGE_SIZE) else {
-                return directories;
-            };
+            let page = self
+                .directory_search("", offset, SYMLINK_DIRECTORY_PAGE_SIZE)
+                .map_err(|reason| IndexError::SearchFailed { reason })?;
             let count = page.items.len();
             directories.extend(
                 page.items
@@ -708,16 +758,16 @@ impl Index {
                     .filter(|directory| !directory.is_empty()),
             );
             if count < SYMLINK_DIRECTORY_PAGE_SIZE {
-                return directories;
+                return Ok(directories);
             }
             offset += SYMLINK_DIRECTORY_PAGE_SIZE;
         }
     }
 
-    fn scan_symlink_entries(&self) -> LinkScan {
+    fn scan_symlink_entries(&self) -> Result<LinkScan, IndexError> {
         let index_complete = !self.is_scanning();
         let mut directories = vec![String::new()];
-        directories.extend(self.list_indexed_directories());
+        directories.extend(self.list_indexed_directories()?);
         let scanned: Vec<ScannedDirectory> = directories
             .par_iter()
             .map(|directory| scan_directory(&self.cwd, &self.links.root, directory))
@@ -731,11 +781,11 @@ impl Index {
             .flat_map(|directory| directory.link_paths.iter().cloned())
             .collect();
         if candidates.is_empty() {
-            return LinkScan {
+            return Ok(LinkScan {
                 entries: candidates,
                 link_paths,
                 index_complete,
-            };
+            });
         }
         let mut ignore_files: Vec<(&str, IgnoreFile)> = scanned
             .iter()
@@ -786,7 +836,7 @@ impl Index {
             .iter()
             .flat_map(|(repository, entries)| list_git_ignored(&self.cwd, repository, entries))
             .collect();
-        LinkScan {
+        Ok(LinkScan {
             entries: candidates
                 .iter()
                 .filter(|entry| match decisions[entry.path.as_str()] {
@@ -797,7 +847,7 @@ impl Index {
                 .collect(),
             link_paths,
             index_complete,
-        }
+        })
     }
 }
 
@@ -1273,3 +1323,6 @@ mod tests {
         assert!(!is_ignore_file_path("/w/x.ignore"));
     }
 }
+
+#[cfg(test)]
+mod failures;
