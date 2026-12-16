@@ -95,6 +95,10 @@ pub struct Http {
 
 impl Http {
     pub fn new(roots: rustls::RootCertStore, matcher: Matcher) -> Self {
+        #[expect(
+            clippy::expect_used,
+            reason = "ring’s default provider includes TLS 1.3 suites and key exchange groups compatible with rustls safe defaults"
+        )]
         let config = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))

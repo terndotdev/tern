@@ -104,6 +104,15 @@ pub enum VcsError {
 }
 
 impl VcsError {
+    fn unavailable(input: &GitInput<'_>, detail: &str) -> Self {
+        Self::Spawn {
+            operation: input.operation.into(),
+            cwd: input.cwd.into(),
+            detail: detail.into(),
+            missing_executable: false,
+        }
+    }
+
     pub fn is_timeout(&self) -> bool {
         matches!(self, Self::Timeout { .. })
     }
@@ -273,11 +282,12 @@ impl VcsProcess {
             input.operation == CHECKPOINT_CAPTURE_OPERATION && input.on_stdout_chunk.is_none();
 
         if !is_capture_retryable {
-            let _permit = self
-                .permits
-                .acquire()
-                .await
-                .expect("semaphore is never closed");
+            let _permit = self.permits.acquire().await.map_err(|_| {
+                VcsError::unavailable(
+                    &input,
+                    "Git workers have stopped. Restart the server and retry.",
+                )
+            })?;
             return self.run_unbounded(input).await;
         }
 
@@ -285,11 +295,12 @@ impl VcsProcess {
         let mut attempts = 0usize;
         loop {
             let result = {
-                let _permit = self
-                    .permits
-                    .acquire()
-                    .await
-                    .expect("semaphore is never closed");
+                let _permit = self.permits.acquire().await.map_err(|_| {
+                    VcsError::unavailable(
+                        &input,
+                        "Git workers have stopped. Restart the server and retry.",
+                    )
+                })?;
                 let attempt_input = GitInput {
                     operation: input.operation,
                     cwd: input.cwd,
@@ -434,8 +445,12 @@ impl VcsProcess {
 
         let stdin_bytes = input.stdin.clone();
         let stdin_pipe = child.stdin.take();
-        let stdout_pipe = child.stdout.take().expect("stdout piped");
-        let stderr_pipe = child.stderr.take().expect("stderr piped");
+        let stdout_pipe = child.stdout.take().ok_or_else(|| {
+            VcsError::unavailable(input, "Could not open Git stdout. Retry the command.")
+        })?;
+        let stderr_pipe = child.stderr.take().ok_or_else(|| {
+            VcsError::unavailable(input, "Could not open Git stderr. Retry the command.")
+        })?;
         let max_bytes = input.max_output_bytes;
         let output_mode = input.output_mode;
         let on_stdout_chunk = input.on_stdout_chunk.take();
@@ -640,6 +655,22 @@ fn is_index_locked_stderr(stderr: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn closed_workers_never_start_git() {
+        let repo = tempfile::tempdir().unwrap();
+        let cwd = repo.path().to_str().unwrap();
+        let process = VcsProcess::new();
+        process.permits.close();
+        for operation in ["test", CHECKPOINT_CAPTURE_OPERATION] {
+            let error = process
+                .run_git(GitInput::new(operation, cwd, vec!["init".into()]))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("Restart the server"));
+            assert!(!repo.path().join(".git").exists());
+        }
+    }
 
     #[test]
     fn classifies_index_lock_and_transient_errors() {

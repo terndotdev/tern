@@ -109,6 +109,10 @@ impl<F: FnMut(Value)> Progress<'_, F> {
             "cwd": self.request.cwd,
             "action": self.request.action,
         });
+        #[expect(
+            clippy::expect_used,
+            reason = "event is the object literal above and each private event call supplies an object literal"
+        )]
         event
             .as_object_mut()
             .expect("a progress event")
@@ -216,11 +220,13 @@ impl GitActions {
                 cwd,
             )));
         };
-        let _checkout = self.checkout(&top).await;
-        match self
-            .run_stacked(&request, &writer, source_control, &mut progress)
-            .await
-        {
+        let result = async {
+            let _checkout = self.checkout(&top).await?;
+            self.run_stacked(&request, &writer, source_control, &mut progress)
+                .await
+        }
+        .await;
+        match result {
             Ok(result) => {
                 progress.event(json!({"kind": "action_finished", "result": result}));
                 Answer::Exit(Ok(Value::Null))
@@ -415,9 +421,15 @@ impl GitActions {
         None
     }
 
-    async fn checkout(&self, top: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    async fn checkout(&self, top: &str) -> Result<tokio::sync::OwnedMutexGuard<()>> {
         let lock = {
-            let mut checkouts = self.checkouts.lock().expect("Git action lock table");
+            let mut checkouts = self.checkouts.lock().map_err(|_| {
+                Failure::manager(
+                    "checkout",
+                    top,
+                    "Git action locks are unavailable. Restart the server and retry.",
+                )
+            })?;
             checkouts.retain(|_, lock| lock.strong_count() > 0);
             if let Some(lock) = checkouts.get(top).and_then(std::sync::Weak::upgrade) {
                 lock
@@ -427,7 +439,7 @@ impl GitActions {
                 lock
             }
         };
-        lock.lock_owned().await
+        Ok(lock.lock_owned().await)
     }
 
     async fn run_git(&self, mut input: GitInput<'_>) -> Result<VcsOutput> {

@@ -370,7 +370,7 @@ impl PreparedIssueWrite<'_> {
             IssueMutation::SetState(state) if !self.already_in_state => {
                 (Method::PATCH, state.payload(), StatusCode::OK)
             }
-            IssueMutation::SetState(_) => return Ok(self.issue_result(requested_url)),
+            IssueMutation::SetState(_) => return self.issue_result(requested_url),
         };
         let response = self
             .auth
@@ -415,25 +415,27 @@ impl PreparedIssueWrite<'_> {
                 if !valid_comment {
                     return Err(self.operation.unconfirmed());
                 }
-                Ok(self.issue_result(requested_url))
+                self.issue_result(requested_url)
             }
             IssueMutation::SetState(state) => {
                 if self.target.verified_issue(body).is_none() || !state.matches(body) {
                     return Err(self.operation.unconfirmed());
                 }
-                Ok(self.issue_result(requested_url))
+                self.issue_result(requested_url)
             }
         }
     }
 
-    fn issue_result(&self, url: Option<&str>) -> Value {
-        let mut result = self
-            .target
-            .identity(self.target.number.expect("existing issue target"));
+    fn issue_result(&self, url: Option<&str>) -> Result<Value, Answer> {
+        let mut result = self.target.identity(
+            self.target
+                .number
+                .ok_or_else(|| self.operation.unconfirmed())?,
+        );
         if let Some(url) = url {
             result["url"] = json!(url);
         }
-        result
+        Ok(result)
     }
 }
 

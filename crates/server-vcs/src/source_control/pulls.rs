@@ -173,7 +173,7 @@ impl Reads {
         }
         if host.is_some_and(|host| host.eq_ignore_ascii_case("github.com"))
             && let Some(repo) = Repository::named(
-                Host::parse("github.com").expect("valid GitHub host"),
+                Host::parse("github.com").map_err(|_| unavailable())?,
                 repository,
             )
         {

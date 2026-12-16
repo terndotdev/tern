@@ -36,7 +36,7 @@ impl GitActions {
         progress: &mut Progress<'_, impl FnMut(Value) + Send>,
     ) -> Result<Value> {
         let stage = Stage::new(self, request).await;
-        let mut message = request.message.map(Message::custom);
+        let message = request.message.map(Message::custom);
 
         if request.feature_branch {
             progress.phase("branch", "Preparing feature branch...");
@@ -50,12 +50,11 @@ impl GitActions {
         }
         // A no-op must keep the index even when the requested files are unrelated to staged changes.
         // The preview has no effect on either the user's index or their object store.
-        match stage.preview(self, message.is_none()).await? {
-            Some(context) => {
-                if message.is_none() {
-                    message = Some(self.generate_message(request, writer, context).await?);
-                }
-            }
+        let message = match stage.preview(self, message.is_none()).await? {
+            Some(context) => match message {
+                Some(message) => message,
+                None => self.generate_message(request, writer, context).await?,
+            },
             None if request.feature_branch => {
                 return Err(Failure {
                     data: json!({
@@ -70,7 +69,6 @@ impl GitActions {
             None => return Ok(result(None, None)),
         };
 
-        let message = message.expect("a commit with changes has a message");
         if request.feature_branch {
             self.create_branch(request, &message, progress).await?;
         }
@@ -186,7 +184,13 @@ impl GitActions {
             )
             .await?;
         let preferred = feature_branch_name(message.branch.as_deref().unwrap_or(&message.subject));
-        let branch = available_feature_branch(&refs.stdout, &preferred);
+        let branch = available_feature_branch(&refs.stdout, &preferred).ok_or_else(|| {
+            Failure::manager(
+                "runFeatureBranchStep",
+                request.cwd,
+                "No feature branch name is free. Choose a different branch name and retry.",
+            )
+        })?;
         self.git(
             "GitVcsDriver.createRef",
             request.cwd,
@@ -220,7 +224,7 @@ impl GitActions {
     }
 }
 
-fn available_feature_branch(refs: &str, preferred: &str) -> String {
+fn available_feature_branch(refs: &str, preferred: &str) -> Option<String> {
     let names: HashSet<String> = refs.lines().map(str::to_lowercase).collect();
     let mut prefix = String::new();
     let mut parts = preferred.split('/').peekable();
@@ -230,20 +234,18 @@ fn available_feature_branch(refs: &str, preferred: &str) -> String {
         } else {
             format!("{prefix}/{part}")
         };
-        let mut candidates =
-            std::iter::once(base.clone()).chain((2..).map(|suffix| format!("{base}-{suffix}")));
+        let mut candidates = std::iter::once(base.clone())
+            .chain((2..=usize::MAX).map(|suffix| format!("{base}-{suffix}")));
         let last = parts.peek().is_none();
-        prefix = candidates
-            .find(|candidate| {
-                !names.contains(candidate)
-                    && (!last
-                        || !names
-                            .iter()
-                            .any(|name| name.starts_with(&format!("{candidate}/"))))
-            })
-            .expect("a finite list cannot contain every branch");
+        prefix = candidates.find(|candidate| {
+            !names.contains(candidate)
+                && (!last
+                    || !names
+                        .iter()
+                        .any(|name| name.starts_with(&format!("{candidate}/"))))
+        })?;
     }
-    prefix
+    Some(prefix)
 }
 
 fn conventional_subject(subject: &str) -> String {

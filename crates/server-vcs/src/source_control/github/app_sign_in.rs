@@ -34,6 +34,16 @@ struct Pending {
     result: watch::Receiver<Option<SignInResult>>,
 }
 
+async fn wait_for_sign_in(result: &mut watch::Receiver<Option<SignInResult>>) -> SignInResult {
+    let cancelled = || failure("cancelled", "GitHub App sign-in was cancelled.");
+    result
+        .wait_for(Option::is_some)
+        .await
+        .map_err(|_| cancelled())?
+        .clone()
+        .ok_or_else(cancelled)?
+}
+
 impl Drop for Pending {
     fn drop(&mut self) {
         self.task.abort();
@@ -195,14 +205,8 @@ impl Client {
                     .as_ref()
                     .map(|pending| pending.result.clone())
                     .ok_or_else(|| failure("not-started", "Start GitHub App sign-in first."))?;
-                let result = result
-                    .wait_for(Option::is_some)
+                wait_for_sign_in(&mut result)
                     .await
-                    .map_err(|_| failure("cancelled", "GitHub App sign-in was cancelled."))?;
-                result
-                    .as_ref()
-                    .expect("the result is ready")
-                    .clone()
                     .map(|account| json!({"account": account}))
             }
             "sourceControl.signInCancel" => {
@@ -264,7 +268,10 @@ impl Client {
         mut interval: u64,
         expected: Option<&str>,
     ) -> SignInResult {
-        let app = self.app.as_ref().expect("sign-in was started");
+        let app = self
+            .app
+            .as_ref()
+            .ok_or_else(|| failure("not-started", "Start GitHub App sign-in first."))?;
         loop {
             sleep_until(Instant::now() + Duration::from_secs(interval)).await;
             let Ok(grant) = self
@@ -334,5 +341,24 @@ impl Client {
             .filter(|login| account_name(login))
             .map(str::to_owned)
             .ok_or(Error::InvalidJson)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn closed_sign_in_watch_distinguishes_cancellation_from_a_final_result() {
+        let (send, mut receive) = watch::channel(None);
+        drop(send);
+        assert_eq!(
+            wait_for_sign_in(&mut receive).await.unwrap_err()["reason"],
+            "cancelled"
+        );
+        let (send, mut receive) = watch::channel(None);
+        send.send_replace(Some(Ok("example".into())));
+        drop(send);
+        assert_eq!(wait_for_sign_in(&mut receive).await.unwrap(), "example");
     }
 }

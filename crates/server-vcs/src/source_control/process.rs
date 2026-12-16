@@ -32,11 +32,7 @@ impl Process {
         max_bytes: usize,
     ) -> Result<Vec<u8>, ProcessError> {
         tokio::time::timeout(timeout, async move {
-            let _permit = self
-                .0
-                .acquire()
-                .await
-                .expect("process semaphore stays open");
+            let _permit = self.0.acquire().await.map_err(|_| ProcessError::Io)?;
             let mut child = command
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -51,7 +47,7 @@ impl Process {
             child
                 .stdout
                 .take()
-                .expect("stdout is piped")
+                .ok_or(ProcessError::Io)?
                 .take((max_bytes + 1) as u64)
                 .read_to_end(&mut bytes)
                 .await

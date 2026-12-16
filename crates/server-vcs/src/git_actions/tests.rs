@@ -259,3 +259,41 @@ async fn branches_recorded_under_the_former_names_are_kept() {
     git(&actions, cwd, &["branch", "t3code/pr-7/fix/a"]).await;
     assert_eq!(branch().await, "t3code/pr-7/fix/a");
 }
+#[tokio::test]
+async fn poisoned_action_table_preserves_the_index() {
+    let workspace = tempfile::tempdir().unwrap();
+    let cwd = workspace.path().to_str().unwrap();
+    let actions = GitActions::default();
+    repo(&actions, cwd).await;
+    std::fs::write(workspace.path().join("tracked"), "staged\n").unwrap();
+    git(&actions, cwd, &["add", "tracked"]).await;
+    std::fs::write(workspace.path().join("tracked"), "unstaged\n").unwrap();
+    let before = git(&actions, cwd, &["diff", "--cached"]).await;
+
+    let _ = std::panic::catch_unwind(|| {
+        let _guard = actions.checkouts.lock().unwrap();
+        panic!("stopped action");
+    });
+    let result = actions
+        .run(
+            &json!({"action": "commit", "actionId": "a", "cwd": cwd}),
+            Writer {
+                text: &text(cwd),
+                settings: &json!({}),
+                project_id: None,
+                pull_context: &Value::Null,
+            },
+            &crate::source_control::SourceControl::default(),
+            |_| {},
+        )
+        .await;
+
+    assert!(
+        matches!(result, Answer::Exit(Err(error)) if error["operation"] == "checkout" && error["detail"].as_str().unwrap().contains("Restart the server"))
+    );
+    assert_eq!(git(&actions, cwd, &["diff", "--cached"]).await, before);
+    assert_eq!(
+        wire::js_trim(&git(&actions, cwd, &["log", "-1", "--format=%s"]).await),
+        "base"
+    );
+}
