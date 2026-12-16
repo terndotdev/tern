@@ -5,12 +5,12 @@ use super::*;
 use crate::cloud::fake::{Fake, json_response};
 use crate::local::tools::AGENT_VERSION;
 
-fn fake_cli(base: &Path) -> (Processes, Cli) {
+fn fake_cli(base: &Path) -> std::io::Result<(Processes, Cli)> {
     let install = base.join("tools/agent-device").join(AGENT_VERSION);
     let entry = install.join("node_modules/agent-device/bin/agent-device.mjs");
-    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
-    std::fs::write(install.join(".install-complete"), AGENT_VERSION).unwrap();
-    std::fs::write(entry, "").unwrap();
+    std::fs::create_dir_all(install.join("node_modules/agent-device/bin"))?;
+    std::fs::write(install.join(".install-complete"), AGENT_VERSION)?;
+    std::fs::write(entry, "")?;
     let node = base.join("fake-node");
     std::fs::write(
         &node,
@@ -41,9 +41,8 @@ case "$command" in
     screenshot) printf '%s' "fake image" > "$file" ;;
 esac
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700)).unwrap();
+    )?;
+    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700))?;
     let mut processes = Processes::new(base);
     processes
         .env
@@ -57,13 +56,13 @@ esac
         "unrelated-token".into(),
     );
     let cli = Cli::new(base, processes.clone());
-    (processes, cli)
+    Ok((processes, cli))
 }
 
 #[tokio::test]
 async fn simlock_opens_a_shared_lease_through_the_cli_and_routes_only_live_leases() {
     let temp = tempfile::tempdir().unwrap();
-    let (processes, cli) = fake_cli(temp.path());
+    let (processes, cli) = fake_cli(temp.path()).unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let fake = Fake::start({
         let requests = requests.clone();
@@ -115,7 +114,7 @@ async fn simlock_opens_a_shared_lease_through_the_cli_and_routes_only_live_lease
     let id = host.boot(phone, None).await.unwrap();
     assert!(host.boot(phone, None).await.is_err());
     assert_eq!(id, "active-lease");
-    let lease = host.runtime.lease(&id).unwrap();
+    let lease = host.runtime.lease(&id).unwrap().unwrap();
     let log = std::fs::read_to_string(temp.path().join("cli.log")).unwrap();
     assert!(log.contains("open --platform android --device My Pixel --physical --os 15"));
     assert!(!log.contains("test-gateway-token"));
@@ -143,7 +142,7 @@ async fn simlock_opens_a_shared_lease_through_the_cli_and_routes_only_live_lease
         .is_none()
     );
     host.shutdown(&id, DevicePlatform::Android).await.unwrap();
-    assert!(host.runtime.lease(&id).is_none());
+    assert!(host.runtime.lease(&id).unwrap().is_none());
     assert!(host.agent_binding(&id).await.unwrap().is_none());
     assert!(
         requests
@@ -156,7 +155,7 @@ async fn simlock_opens_a_shared_lease_through_the_cli_and_routes_only_live_lease
 #[tokio::test]
 async fn leased_token_environment_is_scoped_to_the_configured_gateway() {
     let temp = tempfile::tempdir().unwrap();
-    let (mut processes, cli) = fake_cli(temp.path());
+    let (mut processes, cli) = fake_cli(temp.path()).unwrap();
     processes.env.insert(
         "AGENT_DEVICE_DAEMON_BASE_URL".into(),
         "https://local.invalid/v1/agent-device/".into(),
@@ -179,4 +178,36 @@ async fn leased_token_environment_is_scoped_to_the_configured_gateway() {
     };
     assert!(host("https://other.invalid").endpoint().await.is_err());
     assert!(host("https://local.invalid").endpoint().await.is_ok());
+}
+
+#[tokio::test]
+async fn interrupted_leases_are_not_treated_as_released() {
+    let temp = tempfile::tempdir().unwrap();
+    let (processes, cli) = fake_cli(temp.path()).unwrap();
+    let host = SimlockHost::new(
+        Config {
+            id: "fake".into(),
+            label: "Fake".into(),
+            gateway_url: "https://fake.invalid".into(),
+            ..Config::default()
+        }
+        .validate()
+        .unwrap(),
+        temp.path(),
+        processes,
+        cli,
+        tokio::sync::watch::channel(false).1,
+    );
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = host.runtime.leases.write().unwrap();
+        panic!("interrupted lease update");
+    }));
+    assert!(
+        host.shutdown("missing", DevicePlatform::Android)
+            .await
+            .is_err()
+    );
+    assert!(host.agent_binding("missing").await.is_err());
+    assert!(host.list().await.is_err());
+    host.stop().await;
 }
