@@ -83,30 +83,73 @@ pub fn is_hidden_tag(name: &str) -> bool {
     HIDDEN.contains(&name)
 }
 
-static XML_SCHEMA_TRUE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\t\n\r ]*(?:true|1)[\t\n\r ]*$").unwrap());
-static XML_SCHEMA_NONE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\t\n\r ]*none[\t\n\r ]*$").unwrap());
-static ODF_WS_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t\r\n]+").unwrap());
-static REPEAT_COUNT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[ \t\r\n]*\+?[0-9]+[ \t\r\n]*$").unwrap());
-static OUTLINE_INT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*[+-]?\d+\s*$").unwrap());
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed true pattern alternates literal true and 1 with XML whitespace"
+)]
+static XML_SCHEMA_TRUE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[\t\n\r ]*(?:true|1)[\t\n\r ]*$").expect("valid xml schema true regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed none pattern surrounds a literal with XML whitespace"
+)]
+static XML_SCHEMA_NONE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[\t\n\r ]*none[\t\n\r ]*$").expect("valid xml schema none regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed XML whitespace class contains only space, tab and line breaks"
+)]
+static ODF_WS_RUN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[ \t\r\n]+").expect("valid odf ws run regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed repeat pattern uses ASCII digits and an optional literal plus"
+)]
+static REPEAT_COUNT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[ \t\r\n]*\+?[0-9]+[ \t\r\n]*$").expect("valid repeat count regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed outline pattern combines whitespace, an optional sign and decimal digits"
+)]
+static OUTLINE_INT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*[+-]?\d+\s*$").expect("valid outline int regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed CSS pattern has balanced groups of display and visibility alternatives"
+)]
 static CSS_DISPLAY_NONE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\s*(?:!important\s*)?(?:;|$)",
     )
-    .unwrap()
+    .expect("valid css display none regex")
 });
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed declaration matches display or all and a negated exclamation class"
+)]
 static CSS_IMPORTANT_DECL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)^[\t\n\f\r ]*(display|all)[\t\n\f\r ]*:([^!]+)![\t\n\f\r ]*important[\t\n\f\r ]*$",
     )
-    .unwrap()
+    .expect("valid css important decl regex")
 });
-static CSS_NONE_VALUE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^[\t\n\f\r ]*none[\t\n\f\r ]*$").unwrap());
-static ARCHIVE_ENTRY_EXT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\.(xml|rels|xhtml|html|htm|opf|svg)$").unwrap());
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed value pattern surrounds literal none with CSS whitespace"
+)]
+static CSS_NONE_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[\t\n\f\r ]*none[\t\n\f\r ]*$").expect("valid css none value regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed archive suffixes are literal alternatives after an escaped dot"
+)]
+static ARCHIVE_ENTRY_EXT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\.(xml|rels|xhtml|html|htm|opf|svg)$").expect("valid archive entry ext regex")
+});
 
 #[derive(Debug)]
 pub enum ExtractError {
@@ -631,7 +674,9 @@ fn has_important_display_none(style: &str) -> bool {
             }
             declarations.push_str("\"\"");
         } else {
-            let ch = style[i..].chars().next().unwrap();
+            let Some(ch) = style.get(i..).and_then(|rest| rest.chars().next()) else {
+                return false;
+            };
             declarations.push(ch);
             i += ch.len_utf8();
         }
@@ -1143,10 +1188,10 @@ fn handle_close(
     word_styles: &mut Option<WordStylesMode<'_>>,
     odf_text_styles: &mut Option<&mut OdfTextStyles>,
 ) -> Result<(), ExtractError> {
-    if stack.len() <= 1 {
-        return Err(ExtractError::Message("Unexpected closing tag".into()));
-    }
-    let frame = stack.pop().unwrap();
+    let frame = stack
+        .pop()
+        .filter(|_| !stack.is_empty())
+        .ok_or_else(|| ExtractError::Message("Unexpected closing tag".into()))?;
     let mut node = frame.node;
     let raw_name = frame.raw_name;
     let raw_attrs = frame.raw_attrs;
@@ -1706,10 +1751,13 @@ pub fn parse_xml(
         }
     }
 
-    if stack.len() != 1 {
+    if stack.len() > 1 {
         return Err(ExtractError::Message("Unclosed XML tag".into()));
     }
-    Ok(stack.pop().unwrap().node)
+    stack
+        .pop()
+        .map(|frame| frame.node)
+        .ok_or_else(|| ExtractError::Message("Missing XML root".into()))
 }
 
 fn decode_xml_bytes(data: &[u8]) -> String {
@@ -1812,4 +1860,36 @@ pub fn read_archive(
         }
     }
     Ok(files)
+}
+
+#[cfg(test)]
+#[test]
+fn truncated_xml_does_not_affect_the_next_document() {
+    let cancelled = AtomicBool::new(false);
+    let parse = |text| parse_xml(text, ".docx", None, None, &cancelled);
+    assert!(parse("<p><t>partial").is_err());
+    assert!(parse("</p>").is_err());
+    assert_eq!(
+        parse("<p>한글</p>")
+            .unwrap()
+            .child_nodes()
+            .next()
+            .unwrap()
+            .name,
+        "p"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_patterns_compile() {
+    LazyLock::force(&XML_SCHEMA_TRUE);
+    LazyLock::force(&XML_SCHEMA_NONE);
+    LazyLock::force(&ODF_WS_RUN);
+    LazyLock::force(&REPEAT_COUNT);
+    LazyLock::force(&OUTLINE_INT);
+    LazyLock::force(&CSS_DISPLAY_NONE);
+    LazyLock::force(&CSS_IMPORTANT_DECL);
+    LazyLock::force(&CSS_NONE_VALUE);
+    LazyLock::force(&ARCHIVE_ENTRY_EXT);
 }

@@ -15,10 +15,19 @@ use unicode_width::UnicodeWidthChar;
 use super::xml::{ExtractError, check_cancelled};
 use super::{Sink, TextPart};
 
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed erase pattern matches two literal CSI forms and a digit and semicolon class"
+)]
 static ERASE_IN_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:\x1b\[|\u{009b})[\d;]*K").unwrap());
-static ZERO_WIDTH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[\p{Mark}\p{Default_Ignorable_Code_Point}]").unwrap());
+    LazyLock::new(|| Regex::new(r"(?:\x1b\[|\u{009b})[\d;]*K").expect("valid erase in line regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "Mark and Default_Ignorable_Code_Point are supported Unicode properties"
+)]
+static ZERO_WIDTH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[\p{Mark}\p{Default_Ignorable_Code_Point}]").expect("valid zero width regex")
+});
 fn char_width(ch: char) -> usize {
     if ch.is_ascii() {
         return 1;
@@ -197,7 +206,7 @@ fn replay_line_edits(line: &str) -> Option<String> {
     let bytes = line.as_bytes();
     let mut index: usize = 0;
     while index < line.len() {
-        let ch = line[index..].chars().next().unwrap();
+        let ch = line.get(index..)?.chars().next()?;
         let point = ch as u32;
         if point == 0x1b || (0x80..=0x9f).contains(&point) {
             let start = index;
@@ -264,9 +273,9 @@ fn replay_line_edits(line: &str) -> Option<String> {
                             if erase_budget < 0 {
                                 return None;
                             }
-                            for cell in &mut columns[..length] {
-                                *cell = 0;
-                            }
+                            // A zero-width prefix can extend the line past the allocated cells.
+                            let end = length.min(columns.len());
+                            columns[..end].fill(0);
                             length = 0;
                             prefixes.clear();
                             suffixes.clear();
@@ -283,9 +292,8 @@ fn replay_line_edits(line: &str) -> Option<String> {
                                     return None;
                                 }
                                 clear_boundary(boundary, &mut columns, &mut suffixes);
-                                for cell in &mut columns[s..e] {
-                                    *cell = 0;
-                                }
+                                let end = e.min(columns.len());
+                                columns[s.min(end)..end].fill(0);
                                 if !prefixes.is_empty() || !suffixes.is_empty() {
                                     for at in s..e {
                                         prefixes.remove(&at);
@@ -310,16 +318,16 @@ fn replay_line_edits(line: &str) -> Option<String> {
                         wrote_prefix = false;
                         col = 0;
                     } else if matches!(command, 'C' | 'D' | 'G' | 'H' | 'f') {
-                        let next: isize = match command {
-                            'C' => col as isize + distance as isize,
-                            'D' => col as isize - distance as isize,
-                            'G' => distance as isize - 1,
-                            _ => second.max(1) as isize - 1,
+                        let next = match command {
+                            'C' => col.saturating_add(distance),
+                            'D' => col.saturating_sub(distance),
+                            'G' => distance - 1,
+                            _ => second.max(1) - 1,
                         };
-                        let cap = length.max(line_utf16_len) as isize;
+                        let cap = length.max(line_utf16_len);
                         base = None;
                         wrote_prefix = false;
-                        col = next.clamp(0, cap) as usize;
+                        col = next.min(cap);
                     }
                     continue;
                 }
@@ -339,7 +347,7 @@ fn replay_line_edits(line: &str) -> Option<String> {
                 let mut cur = search_from;
                 let mut found_end = line.len();
                 while cur < line.len() {
-                    let c = line[cur..].chars().next().unwrap();
+                    let c = line.get(cur..)?.chars().next()?;
                     if c == '\x1b' {
                         if line.as_bytes().get(cur + 1) == Some(&b'\\') {
                             found_end = cur + 2;
@@ -681,4 +689,36 @@ pub fn extract_notebook(
         sink.push(TextPart::Str("\n\n"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erase_after_a_zero_width_prefix_in_unwritten_columns() {
+        for erase in ["2K", "K"] {
+            let line = format!("\x1b[4G\u{301}\r\x1b[{erase}\rOK");
+            assert_eq!(replay_line_edits(&line).unwrap().trim_end(), "OK");
+        }
+        assert_eq!(
+            replay_line_edits("\x1b[4G\u{301}\x1b[1K\rOK")
+                .unwrap()
+                .trim_end(),
+            "OK \u{301}"
+        );
+    }
+
+    #[test]
+    fn huge_cursor_moves_stay_inside_the_line() {
+        let line = format!("a\x1b[{}C\x1b[2K\rOK", isize::MAX);
+        assert_eq!(replay_line_edits(&line).as_deref(), Some("OK"));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_patterns_compile() {
+    LazyLock::force(&ERASE_IN_LINE);
+    LazyLock::force(&ZERO_WIDTH);
 }

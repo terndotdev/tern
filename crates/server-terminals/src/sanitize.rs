@@ -24,15 +24,36 @@ const INHERITED_INPUT_RESET: &str = "\x1b[?1049h\x1b[<100u\x1b[=0;1u\x1b[?1049l\
      \x1b[?1;9;66;67;1000;1002;1003;1004;1005;1006;1015;2004l\
      \x1b[?25;1035;1036h\x1b[<100u\x1b[=0;1u\x1b[>4m";
 
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed RGB pattern repeats three hex classes with bounds 1 through 4"
+)]
 static LONE_SHORT_RGB_SETTER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\d+;rgb:(?:[\da-f]{1,4}/[\da-f]{1,4}/[\da-f]{1,4})$").unwrap()
+    Regex::new(r"(?i)^\d+;rgb:(?:[\da-f]{1,4}/[\da-f]{1,4}/[\da-f]{1,4})$")
+        .expect("valid lone short rgb setter regex")
 });
-static FULL_RGB_SETTER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^\d+;rgb:[\da-f]{4}/[\da-f]{4}/[\da-f]{4}$").unwrap());
-static ALT_SCREEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\x1b(?:\[\?([0-9;]+)([hl])|(c))").unwrap());
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed full RGB pattern uses exactly four hex digits per component"
+)]
+static FULL_RGB_SETTER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\d+;rgb:[\da-f]{4}/[\da-f]{4}/[\da-f]{4}$")
+        .expect("valid full rgb setter regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed mode pattern uses escaped CSI punctuation and balanced capture groups"
+)]
+static ALT_SCREEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\x1b(?:\[\?([0-9;]+)([hl])|(c))").expect("valid alt screen re regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed terminal suffix uses digit groups and bounded UUID hex classes"
+)]
 static TERMINAL_NUMBER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^term(?:inal)?-(\d+)(?:-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})?$").unwrap()
+    Regex::new(r"(?i)^term(?:inal)?-(\d+)(?:-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})?$")
+        .expect("valid terminal number re regex")
 });
 
 pub fn terminal_label(terminal_id: &str) -> String {
@@ -456,8 +477,7 @@ pub fn sanitize_history_chunk(pending: &str, data: &str) -> SanitizedChunk {
     let mut index = 0usize;
     let mut c1_introducer = String::new();
 
-    while index < input.len() {
-        let ch = input[index..].chars().next().unwrap();
+    while let Some(ch) = input[index..].chars().next() {
         if !c1_introducer.is_empty() || ch == '\x1b' {
             let prefix = std::mem::take(&mut c1_introducer);
             let oversized = resumes_oversized && index == 0;
@@ -492,9 +512,9 @@ pub fn sanitize_history_chunk(pending: &str, data: &str) -> SanitizedChunk {
                         .collect()
                 };
                 let mut ended = false;
-                while cursor < input.len() {
-                    let b = input.as_bytes()[cursor];
-                    if b < 0x80 {
+                while let Some(full) = input[cursor..].chars().next() {
+                    if full.is_ascii() {
+                        let b = full as u8;
                         let cancelled = is_cancel_byte(b);
                         if cancelled || is_csi_final_byte(b) {
                             let body: String = input[content_start..cursor]
@@ -520,7 +540,6 @@ pub fn sanitize_history_chunk(pending: &str, data: &str) -> SanitizedChunk {
                         }
                         cursor += 1;
                     } else {
-                        let full = input[cursor..].chars().next().unwrap();
                         let end = cursor + full.len_utf8();
                         if let Some(effect) = c1_effect(full) {
                             if !oversized && effect.next.is_empty() && !effect.query {
@@ -686,6 +705,21 @@ mod tests {
     }
 
     #[test]
+    fn unfinished_queries_resume_across_empty_and_unicode_chunks() {
+        let text = "앞\x1b]10;?\x1b\\\x1b[6n끝";
+        for (split, _) in text.char_indices() {
+            let first = sanitize_history_chunk("", &text[..split]);
+            let gap = sanitize_history_chunk(&first.pending_control_sequence, "");
+            let last = sanitize_history_chunk(&gap.pending_control_sequence, &text[split..]);
+            assert_eq!(
+                first.visible_text + &gap.visible_text + &last.visible_text,
+                "앞끝"
+            );
+            assert!(last.pending_control_sequence.is_empty());
+        }
+    }
+
+    #[test]
     fn strips_terminal_queries_and_preserves_colors_across_chunks() {
         let first = sanitize_history_chunk("", "hi \x1b[31mred\x1b[0m \x1b[6n\x1b[?2004h\x1b[");
         assert_eq!(first.visible_text, "hi \x1b[31mred\x1b[0m \x1b[?2004h");
@@ -729,4 +763,13 @@ mod tests {
         assert_eq!(out.visible_text, "a\x1béc\x1b 😀ok");
         assert!(out.pending_control_sequence.is_empty());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_patterns_compile() {
+    LazyLock::force(&LONE_SHORT_RGB_SETTER);
+    LazyLock::force(&FULL_RGB_SETTER);
+    LazyLock::force(&ALT_SCREEN_RE);
+    LazyLock::force(&TERMINAL_NUMBER_RE);
 }

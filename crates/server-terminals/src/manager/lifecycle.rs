@@ -299,13 +299,17 @@ impl TerminalManager {
     }
 
     pub(super) fn evict_inactive_sessions_if_needed(&self) {
+        self.retain_inactive_sessions(MAX_RETAINED_INACTIVE_SESSIONS);
+    }
+
+    pub(super) fn retain_inactive_sessions(&self, limit: usize) {
         let mut sessions = self.sessions.lock_unpoisoned();
         let mut inactive: Vec<(String, SessionKey)> = sessions
             .iter()
-            .filter(|(_, s)| s.status != SessionStatus::Running)
+            .filter(|(_, s)| matches!(s.status, SessionStatus::Exited | SessionStatus::Error))
             .map(|(k, s)| (s.updated_at.clone(), k.clone()))
             .collect();
-        if inactive.len() <= MAX_RETAINED_INACTIVE_SESSIONS {
+        if inactive.len() <= limit {
             return;
         }
         inactive.sort_by(|a, b| {
@@ -313,7 +317,7 @@ impl TerminalManager {
                 .then(a.1.thread_id.cmp(&b.1.thread_id))
                 .then(a.1.terminal_id.cmp(&b.1.terminal_id))
         });
-        let to_evict = inactive.len() - MAX_RETAINED_INACTIVE_SESSIONS;
+        let to_evict = inactive.len() - limit;
         let mut closed = self.closed_keys.lock_unpoisoned();
         for (_, key) in inactive.into_iter().take(to_evict) {
             sessions.remove(&key);

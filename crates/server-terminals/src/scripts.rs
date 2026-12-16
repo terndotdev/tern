@@ -171,7 +171,11 @@ pub async fn run_script(
         .then(|| Uuid::new_v4().simple().to_string());
     let sentinel_pattern = token
         .as_deref()
-        .map(|t| Regex::new(&format!("{COMPLETION_SENTINEL_PREFIX}_{t}:(-?\\d+)")).unwrap());
+        .map(|t| Regex::new(&format!("{COMPLETION_SENTINEL_PREFIX}_{t}:(-?\\d+)")))
+        .transpose()
+        .map_err(|_| {
+            "Could not prepare terminal completion tracking. Retry the script.".to_owned()
+        })?;
 
     // Subscribe BEFORE opening the terminal so neither readiness nor sentinel can race.
     let mut ready_sub = terminals.subscribe();

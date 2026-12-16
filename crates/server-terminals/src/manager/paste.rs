@@ -137,15 +137,6 @@ impl TerminalManager {
             key: &key,
             pty: &pty,
         };
-        if phase.is_some()
-            && (viewer_id.is_none()
-                || input.binary
-                || input.reply
-                || (input.bracketed_paste.is_some() && input.plain_write.is_some()))
-        {
-            return Err(writer.error("Invalid split terminal write"));
-        }
-
         let Some(phase) = phase else {
             return self
                 .write_between_pastes(instance_id, &key, || {
@@ -153,7 +144,11 @@ impl TerminalManager {
                 })
                 .await;
         };
-        let viewer = viewer_id.expect("checked above");
+        let Some(viewer) = viewer_id.filter(|_| {
+            !input.binary && !input.reply && !(bracketed && input.plain_write.is_some())
+        }) else {
+            return Err(writer.error("Invalid split terminal write"));
+        };
         let Some(slot) = self
             .active_pastes
             .lock_unpoisoned()

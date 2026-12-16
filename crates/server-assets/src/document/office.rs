@@ -15,19 +15,52 @@ use super::xml::{
 };
 use super::{MAX_OUTPUT, Sink, TextPart};
 
-static XSTRING_ESCAPE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"_x005[Ff]_(x[0-9A-Fa-f]{4}_)|_x([0-9A-Fa-f]{4})_").unwrap());
-static NUM_FMT_INT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\t\n\r ]*[+-]?[0-9]+[\t\n\r ]*$").unwrap());
+#[expect(
+    clippy::expect_used,
+    reason = "both fixed escape alternatives use four hexadecimal digits"
+)]
+static XSTRING_ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"_x005[Ff]_(x[0-9A-Fa-f]{4}_)|_x([0-9A-Fa-f]{4})_")
+        .expect("valid xstring escape regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed integer pattern uses an optional sign and ASCII digit class"
+)]
+static NUM_FMT_INT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[\t\n\r ]*[+-]?[0-9]+[\t\n\r ]*$").expect("valid num fmt int regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed Heading capture is a single digit from 1 to 6"
+)]
 static HEADING_STYLE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^Heading([1-6])$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)^Heading([1-6])$").expect("valid heading style regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed heading name captures one digit from 1 to 6"
+)]
 static HEADING_NAME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^heading ([1-6])$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)^heading ([1-6])$").expect("valid heading name regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed span pattern captures ASCII digits after an optional literal plus"
+)]
 static EPUB_SPAN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\t\n\f\r ]*\+?([0-9]+)").unwrap());
-static DATE_1904: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[ \t\r\n]*(?:1|true)[ \t\r\n]*$").unwrap());
-static CELL_COL_LETTERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Z]+").unwrap());
+    LazyLock::new(|| Regex::new(r"^[\t\n\f\r ]*\+?([0-9]+)").expect("valid epub span regex"));
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed date flag matches the literals 1 and true with ASCII whitespace"
+)]
+static DATE_1904: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[ \t\r\n]*(?:1|true)[ \t\r\n]*$").expect("valid date 1904 regex")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed column pattern repeats the ASCII uppercase range"
+)]
+static CELL_COL_LETTERS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Z]+").expect("valid cell col letters regex"));
 
 const NOTES_PAGE_PLACEHOLDERS: &[&str] = &["sldImg", "sldNum", "dt", "hdr", "ftr"];
 
@@ -142,7 +175,11 @@ pub fn decode_xstring(value: &str) -> String {
     };
 
     for caps in XSTRING_ESCAPE.captures_iter(value) {
-        let m = caps.get(0).unwrap();
+        #[expect(
+            clippy::expect_used,
+            reason = "captures_iter only yields matches and group zero is the whole match"
+        )]
+        let m = caps.get(0).expect("whole XString escape");
         if m.start() > last {
             flush_high(&mut out, &mut pending_high);
             out.push_str(&value[last..m.start()]);
@@ -753,7 +790,7 @@ fn emit_epub_table(node: &XmlNode, sink: &mut Sink) -> Result<(), ExtractError> 
                     if !in_bounds && has_cell_text(cell) {
                         return Err(ExtractError::Truncation("Column limit"));
                     }
-                    if row_span != 1 {
+                    if in_bounds && row_span != 1 {
                         let end_row = if row_span == 0 {
                             u32::MAX
                         } else {
@@ -1386,7 +1423,7 @@ fn extract_xlsx(parts: &mut ArchiveParts<'_>, sink: &mut Sink) -> Result<(), Ext
                             .saturating_sub(1)
                     })
                     .unwrap_or(next_column);
-                next_column = column + 1;
+                next_column = column.saturating_add(1);
 
                 let is_populated = {
                     let value = find_first(cell, &["v"], &[]);
@@ -1672,4 +1709,29 @@ fn extract_epub(parts: &mut ArchiveParts<'_>, sink: &mut Sink) -> Result<bool, E
         emit_paragraphs(&chapter, sink)?;
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_spans_past_the_column_limit_leave_the_next_row_readable() {
+        let root = parse_xml(r#"<table><tr><td colspan="999">A</td><td rowspan="2"/></tr><tr><td>B</td></tr></table>"#, ".epub", None, None, &AtomicBool::new(false)).unwrap();
+        let mut sink = Sink::new(".epub");
+        emit_epub_table(root.child_nodes().next().unwrap(), &mut sink).unwrap();
+        assert_eq!(sink.finish(false).unwrap(), "A\nB");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_patterns_compile() {
+    LazyLock::force(&XSTRING_ESCAPE);
+    LazyLock::force(&NUM_FMT_INT);
+    LazyLock::force(&HEADING_STYLE);
+    LazyLock::force(&HEADING_NAME);
+    LazyLock::force(&EPUB_SPAN);
+    LazyLock::force(&DATE_1904);
+    LazyLock::force(&CELL_COL_LETTERS);
 }

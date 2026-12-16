@@ -47,9 +47,7 @@ fn legacy_filename(thread: &str) -> Option<String> {
     let legacy: String = thread
         .encode_utf16()
         .map(|unit| match unit {
-            0x30..=0x39 | 0x41..=0x5a | 0x61..=0x7a | 0x2d | 0x2e | 0x5f => {
-                char::from_u32(u32::from(unit)).unwrap()
-            }
+            0x30..=0x39 | 0x41..=0x5a | 0x61..=0x7a | 0x2d | 0x2e | 0x5f => char::from(unit as u8),
             _ => '_',
         })
         .collect();
