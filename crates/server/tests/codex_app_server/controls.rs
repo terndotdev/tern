@@ -2,12 +2,12 @@
 
 use super::*;
 
-pub(super) async fn run() {
-    let node = node();
-    let (_scratch, scratch) = scratch();
+pub(super) async fn run() -> TestResult {
+    let node = node()?;
+    let (_scratch, scratch) = scratch()?;
     let workspace = scratch.join("workspace");
     let home = scratch.join("bridge-home");
-    repository(&workspace);
+    repository(&workspace)?;
     git(
         &workspace,
         &[
@@ -20,16 +20,18 @@ pub(super) async fn run() {
             "-qm",
             "Replay baseline",
         ],
-    );
-    fs::create_dir(&home).unwrap();
+    )?;
+    fs::create_dir(&home)?;
 
     let mut transcript: Value =
-        serde_json::from_str(include_str!("../fixtures/codex-turn-replay.json")).unwrap();
-    let entries = transcript["entries"].as_array_mut().unwrap();
+        serde_json::from_str(include_str!("../fixtures/codex-turn-replay.json"))?;
+    let entries = transcript["entries"]
+        .as_array_mut()
+        .ok_or("missing replay entries")?;
     let answer = entries
         .iter()
         .position(|entry| entry["frame"]["params"]["item"]["type"] == "agentMessage")
-        .unwrap();
+        .ok_or("missing agent message")?;
     entries.splice(answer..answer, [
         json!({"type": "emit_inbound", "frame": {"id": "approval-rpc", "method": "item/commandExecution/requestApproval",
             "params": {"threadId": "codex-replay-thread", "turnId": "codex-replay-turn", "itemId": "approval-item",
@@ -102,14 +104,23 @@ pub(super) async fn run() {
         json!({"type": "emit_inbound", "frame": {"id": 9, "result": {"thread": {"id": thread}}}}),
     ]);
     let file = scratch.join("controls.json");
-    fs::write(&file, transcript.to_string()).unwrap();
-    let replay = Replay::setup_with(&scratch, "own", &node, &workspace, file.to_str().unwrap());
+    fs::write(&file, transcript.to_string())?;
+    let replay = Replay::setup_with(
+        &scratch,
+        "own",
+        &node,
+        &workspace,
+        file.to_str().ok_or("invalid replay path")?,
+    )?;
     let (own, address) = start_own_with(&replay.base, scratch_tools(&home)).await;
-    let mut command = source_bridge(&node)
+    let mut command = source_bridge(&node)?
         .env("HOME", &home)
         .env(
             "PATH",
-            format!("{}:/usr/bin:/bin", node.parent().unwrap().display()),
+            format!(
+                "{}:/usr/bin:/bin",
+                node.parent().ok_or("missing Node directory")?.display()
+            ),
         )
         .env("TMPDIR", &scratch)
         .env("npm_config_offline", "true");
@@ -133,14 +144,23 @@ pub(super) async fn run() {
     let request_id = tokio::time::timeout(Duration::from_secs(15), async {
         use rusqlite::OptionalExtension;
         loop {
-            let id = own.db.read(|tx| tx.query_row(
-                "SELECT runtime_request_id FROM orchestration_v2_projection_runtime_requests
-                 WHERE thread_id = ?1 AND status = 'pending'", [THREAD], |row| row.get::<_, String>(0),
-            ).optional()).unwrap();
-            if let Some(id) = id { break id; }
+            let id = own.db.read(|tx| {
+                tx.query_row(
+                    "SELECT runtime_request_id FROM orchestration_v2_projection_runtime_requests
+                 WHERE thread_id = ?1 AND status = 'pending'",
+                    [THREAD],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+            })?;
+            if let Some(id) = id {
+                break Ok::<_, rusqlite::Error>(id);
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }).await.expect("Codex's approval never reached the projection");
+    })
+    .await
+    .map_err(|_| "Codex's approval never reached the projection")??;
     let refresh = call(
         &mut socket,
         12,
@@ -183,7 +203,7 @@ pub(super) async fn run() {
         }
     })
     .await
-    .expect("Codex's updated quota did not reach the provider snapshot");
+    .map_err(|_| "Codex's updated quota did not reach the provider snapshot")?;
     replay::settle(own.db.path(), THREAD, 1).await;
     replay::effects_done(own.db.path(), THREAD).await;
     let mut compact = replay::message(THREAD, 1);
@@ -207,7 +227,7 @@ pub(super) async fn run() {
                 "SELECT EXISTS(SELECT 1 FROM orchestration_v2_projection_provider_turns
                  WHERE thread_id = ?1 AND json_extract(payload_json, '$.nativeTurnRef.nativeId') = ?2
                  AND json_extract(payload_json, '$.status') = 'running')", [target, fork_turn], |row| row.get::<_, bool>(0),
-            )).unwrap();
+            ))?;
             if running { break; }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -233,8 +253,8 @@ pub(super) async fn run() {
              FROM orchestration_v2_projection_threads WHERE thread_id = ?1",
             [THREAD],
             |row| row.get::<_, String>(0),
-        )).unwrap();
-        let before = watched();
+        ));
+        let before = watched()?;
         let scope = tern_server_provider::ids::root_scope(THREAD);
         let reply = call(&mut socket, 10, DISPATCH, &json!({
             "type": "checkpoint.rollback", "commandId": "codex-rewind", "threadId": THREAD,
@@ -243,30 +263,28 @@ pub(super) async fn run() {
         })).await;
         assert_eq!(reply["_tag"], "Success", "{reply}");
         replay::effects_done(own.db.path(), THREAD).await;
-        assert_eq!(watched(), before);
-        replay.assert_replay_complete().await;
+        assert_eq!(watched()?, before);
+        replay.assert_replay_complete().await
     })
     .await
-    .expect("Codex did not finish the history replay");
-    let statuses: (String, String) = own
-        .db
-        .read(|tx| {
-            tx.query_row(
-                "SELECT (SELECT status FROM orchestration_v2_projection_runs
+    .map_err(|_| "Codex did not finish the history replay")??;
+    let statuses: (String, String) = own.db.read(|tx| {
+        tx.query_row(
+            "SELECT (SELECT status FROM orchestration_v2_projection_runs
                      WHERE thread_id = ?1 AND ordinal = 2),
                     (SELECT status FROM orchestration_v2_projection_context_transfers
                      WHERE target_thread_id = 't-codex-fork' AND type = 'fork')",
-                [THREAD],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-        })
-        .unwrap();
+            [THREAD],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    })?;
     assert_eq!(statuses, ("rolled_back".into(), "consumed".into()));
-    let rows = dump(own.db.path(), &scratch, Some(TABLES));
+    let rows = dump(own.db.path(), &scratch, Some(TABLES))?;
     for value in ["Context compacted", forked] {
         assert!(
             rows.values().flatten().any(|row| row.contains(value)),
             "{rows:#?}"
         );
     }
+    Ok(())
 }

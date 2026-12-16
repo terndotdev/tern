@@ -391,7 +391,7 @@ impl RestFixture {
 async fn setup(
     base: &Path,
     pause: Option<Arc<PauseLookup>>,
-) -> (Arc<Own>, String, Socket, FakeGitHub) {
+) -> std::io::Result<(Arc<Own>, String, Socket, FakeGitHub)> {
     // The project identity enricher also probes unknown hosts with gh. Keep
     // those background probes out of the issue tool's credential counts.
     let mut tools = scratch_tools(base);
@@ -403,7 +403,7 @@ async fn setup(
     for (id, repo) in [(PROJECT, "demo"), ("same", "demo"), ("other", "other")] {
         project(&mut socket, base, id, id).await;
         let root = base.join(id);
-        repository(&root);
+        repository(&root)?;
         git(
             &root,
             &[
@@ -412,11 +412,11 @@ async fn setup(
                 "origin",
                 &forge.url(&format!("acme/{repo}.git")),
             ],
-        );
+        )?;
     }
     dispatch(&mut socket, thread(THREAD, PROJECT, "Issue owner")).await;
     dispatch(&mut socket, thread("other-thread", PROJECT, "Other")).await;
-    (own, address, socket, forge)
+    Ok((own, address, socket, forge))
 }
 
 async fn live_agent(own: &Own, address: &str, socket: &mut Socket) -> McpClient {
@@ -475,7 +475,7 @@ async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract()
         ("different", "other"),
     ] {
         let root = base.path().join(id);
-        repository(&root);
+        repository(&root).unwrap();
         git(
             &root,
             &[
@@ -484,7 +484,8 @@ async fn issue_reads_route_through_matching_projects_and_keep_the_mcp_contract()
                 "origin",
                 &forge.url(&format!("acme/{repo}.git")),
             ],
-        );
+        )
+        .unwrap();
     }
     let mut client = agent(&own, &address, "issue-reader").await;
     let mut outside = read_only_client(&own, port(&address));

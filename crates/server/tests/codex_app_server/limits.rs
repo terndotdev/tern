@@ -21,45 +21,51 @@ enum Case {
     Refused,
 }
 
-pub(super) async fn run() {
-    let node = node();
-    let (_scratch, scratch) = scratch();
+pub(super) async fn run() -> TestResult {
+    let node = node()?;
+    let (_scratch, scratch) = scratch()?;
     let bridge_home = scratch.join("bridge-home");
-    fs::create_dir(&bridge_home).unwrap();
+    fs::create_dir(&bridge_home)?;
     for case in [Case::Notified, Case::Asked, Case::Told, Case::Refused] {
         let scratch = scratch.join(format!("{case:?}"));
         let workspace = scratch.join("workspace");
-        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&workspace)?;
         let transcript = scratch.join("limit-replay.json");
-        fs::write(&transcript, limited(case).to_string()).unwrap();
+        fs::write(&transcript, limited(case)?.to_string())?;
         let replay = Replay::setup_with(
             &scratch,
             "own",
             &node,
             &workspace,
-            transcript.to_str().unwrap(),
-        );
+            transcript.to_str().ok_or("invalid replay path")?,
+        )?;
         let (own, address) = start_own_with(&replay.base, scratch_tools(&bridge_home)).await;
-        let mut command = source_bridge(&node)
+        let mut command = source_bridge(&node)?
             .env("HOME", &bridge_home)
             .env(
                 "PATH",
-                format!("{}:/usr/bin:/bin", node.parent().unwrap().display()),
+                format!(
+                    "{}:/usr/bin:/bin",
+                    node.parent().ok_or("missing Node directory")?.display()
+                ),
             )
             .env("TMPDIR", &scratch)
             .env("npm_config_offline", "true");
         command.clear_env = true;
         own.attach_bridge(command);
-        replay.run(&address, own.db.path(), &workspace).await;
-        check(&address, case).await;
+        replay.run(&address, own.db.path(), &workspace).await?;
+        check(&address, case).await?;
     }
+    Ok(())
 }
 
 /// The replay of a turn that answers, with its answer replaced by the limit.
-fn limited(case: Case) -> Value {
+fn limited(case: Case) -> TestResult<Value> {
     let mut transcript: Value =
-        serde_json::from_str(include_str!("../fixtures/codex-turn-replay.json")).unwrap();
-    let entries = transcript["entries"].as_array_mut().unwrap();
+        serde_json::from_str(include_str!("../fixtures/codex-turn-replay.json"))?;
+    let entries = transcript["entries"]
+        .as_array_mut()
+        .ok_or("missing replay entries")?;
     let inbound = |frame: Value| json!({ "type": "emit_inbound", "frame": frame });
     let error = json!({
         "message": match case {
@@ -77,7 +83,7 @@ fn limited(case: Case) -> Value {
         let start = entries
             .iter()
             .rposition(|entry| entry["label"] == "turn/start")
-            .unwrap();
+            .ok_or("missing turn/start")?;
         entries.truncate(start);
         entries.push(inbound(json!({ "id": 3, "error": {
             "code": -32603, "message": error["message"],
@@ -87,7 +93,7 @@ fn limited(case: Case) -> Value {
         let answer = entries
             .iter()
             .position(|entry| entry["frame"]["params"]["item"]["type"] == "agentMessage")
-            .unwrap();
+            .ok_or("missing agent message")?;
         entries.truncate(answer);
         if let Case::Notified = case {
             entries.push(inbound(
@@ -111,10 +117,10 @@ fn limited(case: Case) -> Value {
             inbound(json!({ "id": 4, "result": limits })),
         ]);
     }
-    transcript
+    Ok(transcript)
 }
 
-async fn check(address: &str, case: Case) {
+async fn check(address: &str, case: Case) -> TestResult {
     let mut socket = open(address).await;
     start_stream(&mut socket, 1, "orchestration.subscribeShell", &json!({})).await;
     let mut streamed = Streamed::default();
@@ -131,13 +137,13 @@ async fn check(address: &str, case: Case) {
     let reset_at = shell["usageLimitResetAt"].as_str().unwrap_or_default();
     if let Case::Told = case {
         // Codex tells its local time without seconds, so the reset is the minute after.
-        let reset: jiff::Timestamp = reset_at.parse().unwrap();
+        let reset: jiff::Timestamp = reset_at.parse()?;
         let told = jiff::civil::date(2099, 1, 1)
             .at(0, 1, 0, 0)
-            .to_zoned_datetime(jiff::tz::TimeZone::system())
-            .unwrap();
+            .to_zoned_datetime(jiff::tz::TimeZone::system())?;
         assert_eq!(reset, told.timestamp());
     } else {
         assert_eq!(reset_at, RESET_AT, "{case:?}: {shell}");
     }
+    Ok(())
 }

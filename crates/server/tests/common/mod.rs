@@ -32,12 +32,33 @@ pub const ROOT: &str = "/W";
 /// touches: sessions and pairing links for its clients.
 pub const RUNTIME_TABLES: &[&str] = &["auth_sessions", "auth_pairing_links"];
 
+pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Git in a scratch repository, bounded so a stalled process fails the test instead of
 /// hanging it.
-pub fn git(dir: &Path, args: &[&str]) {
-    let mut child = Command::new("git")
+pub fn git(dir: &Path, args: &[&str]) -> std::io::Result<()> {
+    run_git(Command::new("git"), dir, args)
+}
+
+/// Fixed dates keep the commits in both recorded workspaces identical.
+pub fn recorded_git(dir: &Path, args: &[&str]) -> std::io::Result<()> {
+    let mut command = Command::new("git");
+    command
+        .args(["-c", "advice.detachedHead=false"])
+        .env("GIT_AUTHOR_DATE", "2026-12-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2026-12-01T00:00:00Z")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE");
+    run_git(command, dir, args)
+}
+
+fn run_git(mut command: Command, dir: &Path, args: &[&str]) -> std::io::Result<()> {
+    use std::io::{Read, Seek};
+    // A pipe can fill before the parent finishes waiting.
+    let mut errors = tempfile::tempfile()?;
+    let mut child = command
         .arg("-C")
         .arg(dir)
         .args([
@@ -49,22 +70,36 @@ pub fn git(dir: &Path, args: &[&str]) {
         .args(["-c", "init.defaultBranch=main"])
         .args(args)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("git runs");
+        .stderr(errors.try_clone()?)
+        .spawn()?;
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("git is waited on") {
-            break status;
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("git {args:?} in {} took over 60 seconds", dir.display());
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert!(status.success(), "git {args:?} in {}", dir.display());
+    loop {
+        let failure = match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => {
+                errors.rewind()?;
+                let mut message = Vec::new();
+                errors.read_to_end(&mut message)?;
+                return Err(std::io::Error::other(format!(
+                    "git {args:?} in {} exited with {status}: {}",
+                    dir.display(),
+                    String::from_utf8_lossy(&message)
+                )));
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            Ok(None) => std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("git {args:?} in {} took over 60 seconds", dir.display()),
+            ),
+            Err(error) => error,
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(failure);
+    }
 }
 
 /// The login shell a scratch server's terminals and `PATH` probe run: the Mac's zsh, or bash
@@ -78,9 +113,9 @@ pub fn login_shell() -> &'static str {
     }
 }
 
-pub fn repository(path: &Path) {
-    std::fs::create_dir_all(path).unwrap();
-    git(path, &["init", "-q"]);
+pub fn repository(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    git(path, &["init", "-q"])
 }
 
 pub async fn connect(address: &str, token: &str) -> Socket {
@@ -206,14 +241,47 @@ pub async fn open(address_and_token: &str) -> Socket {
     connect(address, token).await
 }
 
-pub static TIME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?").unwrap());
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed date pattern has bounded digit counts, balanced groups and an escaped decimal point"
+)]
+pub static TIME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?")
+        .expect("valid fixed time pattern")
+});
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed UUID pattern repeats valid hexadecimal classes with small constant counts"
+)]
 pub static UUID: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").unwrap()
+    Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        .expect("valid fixed uuid pattern")
 });
 
 /// Times in epoch milliseconds, as a thread's opens keep them.
-pub static MILLIS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b1[789]\d{11}\b").unwrap());
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed milliseconds pattern uses word boundaries, a digit class and eleven digits"
+)]
+pub static MILLIS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b1[789]\d{11}\b").expect("valid fixed millis pattern"));
+
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed trace pattern repeats one valid hexadecimal class between literal quotes"
+)]
+pub static TRACE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""traceId":"[0-9a-f]+""#).expect("valid fixed trace pattern"));
+
+pub fn recorded_endpoint(address: &str) -> TestResult<(u16, &str)> {
+    let (url, token) = address.split_once('#').ok_or("missing test session")?;
+    let port = url
+        .strip_prefix("ws://127.0.0.1:")
+        .and_then(|rest| rest.split('/').next())
+        .ok_or("expected a loopback test server")?
+        .parse()?;
+    Ok((port, token))
+}
 
 /// Text with the workspace root, times and random ids taken out.
 pub fn normalize(text: &str, root: &Path) -> String {
@@ -223,31 +291,30 @@ pub fn normalize(text: &str, root: &Path) -> String {
     UUID.replace_all(&text, "<uuid>").into_owned()
 }
 
-pub fn normalize_value(value: &Value, root: &Path) -> Value {
-    serde_json::from_str(&normalize(&value.to_string(), root)).unwrap()
+pub fn normalize_value(value: &Value, root: &Path) -> serde_json::Result<Value> {
+    serde_json::from_str(&normalize(&value.to_string(), root))
 }
 
 /// Every table's rows as normalized JSON lines, sorted.
-pub fn dump(db: &Path, root: &Path, only: Option<&[&str]>) -> BTreeMap<String, Vec<String>> {
-    let connection = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+pub fn dump(
+    db: &Path,
+    root: &Path,
+    only: Option<&[&str]>,
+) -> rusqlite::Result<BTreeMap<String, Vec<String>>> {
+    let connection = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let tables: Vec<String> = connection
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
              AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' ORDER BY name",
-        )
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap();
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     let mut dumped = BTreeMap::new();
     for table in tables {
         if only.is_some_and(|only| !only.contains(&table.as_str())) {
             continue;
         }
-        let mut statement = connection
-            .prepare(&format!("SELECT * FROM \"{table}\""))
-            .unwrap();
+        let mut statement = connection.prepare(&format!("SELECT * FROM \"{table}\""))?;
         let columns: Vec<String> = statement.column_names().map(ToOwned::to_owned).collect();
         let mut objects: Vec<serde_json::Map<String, Value>> = statement
             .query_map([], |row| {
@@ -263,10 +330,8 @@ pub fn dump(db: &Path, root: &Path, only: Option<&[&str]>) -> BTreeMap<String, V
                     object.insert(column.clone(), value);
                 }
                 Ok(object)
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
+            })?
+            .collect::<rusqlite::Result<_>>()?;
         if table == "orchestration_events" {
             order_delivered_handoffs(&mut objects);
         }
@@ -292,7 +357,7 @@ pub fn dump(db: &Path, root: &Path, only: Option<&[&str]>) -> BTreeMap<String, V
         rows.sort();
         dumped.insert(table, rows);
     }
-    dumped
+    Ok(dumped)
 }
 
 /// Compare the run shape upstream recorded. Own mode's additional failure field is tested in
@@ -408,7 +473,12 @@ pub fn table_differences(
 /// Whether two values print the same. `Value`'s own equality ignores the order of an object's
 /// keys, which upstream's answers keep.
 pub fn same_text(left: &Value, right: &Value) -> bool {
-    serde_json::to_string(left).unwrap() == serde_json::to_string(right).unwrap()
+    #[expect(
+        clippy::expect_used,
+        reason = "Value contains only JSON data with string keys and the in-memory writer cannot fail"
+    )]
+    let encoded = |value: &Value| serde_json::to_vec(value).expect("JSON value encodes");
+    encoded(left) == encoded(right)
 }
 
 pub fn reply_differences(upstream: &[Value], own: &[Value]) -> Vec<String> {
@@ -425,41 +495,39 @@ pub fn reply_differences(upstream: &[Value], own: &[Value]) -> Vec<String> {
         .collect()
 }
 
-pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+pub fn free_port() -> std::io::Result<u16> {
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port())
 }
 
 /// The Claude adapter run from source with `node`, as own mode runs it in development. Fails
 /// saying what to run when its packages are not installed in `bridge/`.
-pub fn source_bridge(node: &Path) -> tern_server::bridge::Command {
+pub fn source_bridge(node: &Path) -> TestResult<tern_server::bridge::Command> {
     if let Some(missing) = own::source_bridge_missing() {
-        panic!("{missing}");
+        return Err(missing.into());
     }
-    own::source_bridge(node)
+    Ok(own::source_bridge(node))
 }
 
 /// An empty scratch folder for one test, removed when the guard drops, and its canonical path.
-pub fn scratch() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().canonicalize().unwrap();
-    (dir, path)
+pub fn scratch() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().canonicalize()?;
+    Ok((dir, path))
 }
 
 /// The Node a test runs: `TERN_NODE`, or the first `node` on `PATH`.
-pub fn node() -> PathBuf {
+pub fn node() -> TestResult<PathBuf> {
     if let Some(node) = std::env::var_os("TERN_NODE") {
-        return PathBuf::from(node);
+        return Ok(PathBuf::from(node));
     }
     std::env::var_os("PATH")
         .into_iter()
         .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
         .map(|dir| dir.join("node"))
         .find(|node| node.is_file())
-        .expect("Node is on PATH, or TERN_NODE names it")
+        .ok_or_else(|| "install Node on PATH or set TERN_NODE".into())
 }
 
 /// What a stream sent: its items in order, and its exit once it ended.
@@ -571,46 +639,52 @@ pub async fn http_get(port: u16, path: &str, headers: &[(&str, &str)]) -> (u16, 
 // ---- Recording ----
 
 /// Loads recorded rows into a database, the workspace root put back.
-pub fn load_rows(db: &Path, root: &Path, tables: &BTreeMap<String, Vec<Value>>) {
-    let mut connection = Connection::open(db).unwrap();
-    let transaction = connection.transaction().unwrap();
+pub fn load_rows(db: &Path, root: &Path, tables: &BTreeMap<String, Vec<Value>>) -> TestResult {
+    let mut connection = Connection::open(db)?;
+    let transaction = connection.transaction()?;
     for (table, rows) in tables {
-        transaction
-            .execute(&format!("DELETE FROM \"{table}\""), [])
-            .unwrap();
+        transaction.execute(&format!("DELETE FROM \"{table}\""), [])?;
         for row in rows {
-            let object = row.as_object().unwrap();
+            let object = row
+                .as_object()
+                .ok_or_else(|| format!("expected a row object in {table}"))?;
             let columns: Vec<String> = object.keys().map(|key| format!("\"{key}\"")).collect();
             let marks: Vec<String> = (1..=object.len())
                 .map(|index| format!("?{index}"))
                 .collect();
-            let values: Vec<rusqlite::types::Value> = object
+            use rusqlite::types::Value as SqlValue;
+            let values = object
                 .values()
-                .map(|value| match value {
-                    Value::Null => rusqlite::types::Value::Null,
-                    Value::Number(number) if number.is_i64() => {
-                        rusqlite::types::Value::Integer(number.as_i64().unwrap())
-                    }
-                    Value::Number(number) => rusqlite::types::Value::Real(number.as_f64().unwrap()),
-                    Value::String(text) => {
-                        rusqlite::types::Value::Text(text.replace(ROOT, &root.to_string_lossy()))
-                    }
-                    other => panic!("{table} holds {other}"),
+                .map(|value| {
+                    Ok(match value {
+                        Value::Null => SqlValue::Null,
+                        Value::Number(number) => match number.as_i64() {
+                            Some(integer) => SqlValue::Integer(integer),
+                            None => SqlValue::Real(
+                                number
+                                    .as_f64()
+                                    .ok_or_else(|| format!("invalid number in {table}"))?,
+                            ),
+                        },
+                        Value::String(text) => {
+                            SqlValue::Text(text.replace(ROOT, &root.to_string_lossy()))
+                        }
+                        _ => return Err(format!("unsupported SQLite value in {table}").into()),
+                    })
                 })
-                .collect();
-            transaction
-                .execute(
-                    &format!(
-                        "INSERT INTO \"{table}\" ({}) VALUES ({})",
-                        columns.join(", "),
-                        marks.join(", ")
-                    ),
-                    rusqlite::params_from_iter(values),
-                )
-                .unwrap();
+                .collect::<TestResult<Vec<_>>>()?;
+            transaction.execute(
+                &format!(
+                    "INSERT INTO \"{table}\" ({}) VALUES ({})",
+                    columns.join(", "),
+                    marks.join(", ")
+                ),
+                rusqlite::params_from_iter(values),
+            )?;
         }
     }
-    transaction.commit().unwrap();
+    transaction.commit()?;
+    Ok(())
 }
 
 /// FNV-1a over a text, with its length: what a recording keeps of an answer or a table.
@@ -634,11 +708,12 @@ const PROFILES: &[&str] = &[
 
 /// A scratch home whose shell profiles pin `PATH`, so a server that reads its login shell's
 /// `PATH` gets `path`, not the developer's.
-pub fn pinned_home(home: &Path, path: &str) {
-    std::fs::create_dir_all(home).unwrap();
+pub fn pinned_home(home: &Path, path: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(home)?;
     for profile in PROFILES {
-        std::fs::write(home.join(profile), format!("export PATH='{path}'\n")).unwrap();
+        std::fs::write(home.join(profile), format!("export PATH='{path}'\n"))?;
     }
+    Ok(())
 }
 
 /// Sends one streaming request and returns its items and its exit, acknowledging each chunk.

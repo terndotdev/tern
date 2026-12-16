@@ -9,10 +9,9 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::LazyLock;
+
 use std::time::Duration;
 
-use regex::Regex;
 use serde_json::{Value, json};
 use tern_server::own;
 
@@ -38,15 +37,6 @@ const RECORDED: &[&str] = &["t-empty", "t-show", "t-command", "t-question", "t-p
 
 /// One observation: a stream's items and exit, or a page's status and body.
 type Observation = (String, Value);
-
-static TRACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""traceId":"[0-9a-f]+""#).unwrap());
-
-fn normalize_observation(value: &Value, root: &Path) -> Value {
-    let text = TRACE
-        .replace_all(&value.to_string(), r#""traceId":"<trace>""#)
-        .into_owned();
-    serde_json::from_str(&normalize(&text, root)).unwrap()
-}
 
 fn subscribe_payload(thread: &str, after: Option<i64>, bounded: bool) -> Value {
     let mut payload = json!({
@@ -205,7 +195,12 @@ async fn reads(target: &Target<'_>, resumes: &BTreeMap<String, Vec<i64>>) -> Vec
 fn live_commands() -> Vec<Value> {
     let command = |id: &str, kind: &str, thread: &str, extra: Value| {
         let mut payload = json!({ "type": kind, "commandId": id, "threadId": thread });
-        for (key, value) in extra.as_object().unwrap() {
+        #[expect(
+            clippy::expect_used,
+            reason = "every call in this fixed script supplies a json! object literal"
+        )]
+        let fields = extra.as_object().expect("command fields are an object");
+        for (key, value) in fields {
             payload[key] = value.clone();
         }
         payload
@@ -324,10 +319,14 @@ fn first_difference(left: &Value, right: &Value) -> String {
     format!("…{}… ({} bytes)", &left[start..end], left.len())
 }
 
-fn normalized(observations: Vec<Observation>, root: &Path) -> Vec<Observation> {
+fn normalized(observations: Vec<Observation>, root: &Path) -> serde_json::Result<Vec<Observation>> {
     observations
         .into_iter()
-        .map(|(name, value)| (name, normalize_observation(&value, root)))
+        .map(|(name, value)| {
+            let text = value.to_string();
+            let text = TRACE.replace_all(&text, r#""traceId":"<trace>""#);
+            Ok((name, serde_json::from_str(&normalize(&text, root))?))
+        })
         .collect()
 }
 
@@ -342,54 +341,41 @@ fn digests(observations: &[Observation]) -> Vec<Observation> {
         .collect()
 }
 
-fn own_port(address: &str) -> u16 {
-    address
-        .strip_prefix("ws://127.0.0.1:")
-        .and_then(|rest| rest.split('/').next())
-        .and_then(|port| port.parse().ok())
-        .unwrap()
-}
-
-fn own_token(address: &str) -> &str {
-    address.split_once('#').unwrap().1
-}
-
 // ---- The recorded comparison ----
 
 #[tokio::test(flavor = "multi_thread")]
-async fn own_mode_matches_the_recorded_upstream() {
-    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE).unwrap()).unwrap();
-    let dir = tempfile::tempdir().unwrap();
+async fn own_mode_matches_the_recorded_upstream() -> TestResult {
+    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?;
+    let dir = tempfile::tempdir()?;
     let root = dir.path().join("workspace");
-    std::fs::create_dir_all(root.join("main")).unwrap();
+    std::fs::create_dir_all(root.join("main"))?;
     let base = dir.path().join("own");
     {
-        let db = own::db::Database::open(&base.join("userdata")).unwrap();
+        let db = own::db::Database::open(&base.join("userdata"))?;
         let path = db.path().to_owned();
         drop(db);
-        let seed: BTreeMap<String, Vec<Value>> =
-            serde_json::from_value(recorded["seed"].clone()).unwrap();
-        load_rows(&path, &root, &seed);
+        let seed: BTreeMap<String, Vec<Value>> = serde_json::from_value(recorded["seed"].clone())?;
+        load_rows(&path, &root, &seed)?;
     }
-    let resumes: BTreeMap<String, Vec<i64>> =
-        serde_json::from_value(recorded["resumes"].clone()).unwrap();
+    let resumes: BTreeMap<String, Vec<i64>> = serde_json::from_value(recorded["resumes"].clone())?;
     let (_own, address) = start_own(&base).await;
+    let (port, token) = recorded_endpoint(&address)?;
     let target = Target {
         address: &address,
-        port: own_port(&address),
-        token: own_token(&address),
+        port,
+        token,
         threads: RECORDED,
         paged: "t-paged",
     };
     let mut observations = reads(&target, &resumes).await;
     observations.extend(live(&address).await);
-    let recorded: Vec<Observation> =
-        serde_json::from_value(recorded["observations"].clone()).unwrap();
-    let observations = normalized(observations, &root);
+    let recorded: Vec<Observation> = serde_json::from_value(recorded["observations"].clone())?;
+    let observations = normalized(observations, &root)?;
     let differences = differences(&recorded, &digests(&observations));
     assert!(
         differences.is_empty(),
         "own mode differs from the recording:\n{}",
         differences.join("\n")
     );
+    Ok(())
 }

@@ -45,7 +45,7 @@ fn events(own: &Own) -> Vec<Value> {
 #[tokio::test(flavor = "multi_thread")]
 async fn link_and_unlink_preserve_copied_links_and_commit_only_changes() {
     let base = tempfile::tempdir().unwrap();
-    let (own, address, mut socket, forge) = setup(base.path(), None).await;
+    let (own, address, mut socket, forge) = setup(base.path(), None).await.unwrap();
     let mut client = live_agent(&own, &address, &mut socket).await;
     let manual = copied_link(&forge, 11);
     seed_links(&own, &json!([manual]));
@@ -126,7 +126,7 @@ async fn link_and_unlink_preserve_copied_links_and_commit_only_changes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn mutations_enforce_owner_client_modes_and_repository_before_issue_lookup() {
     let base = tempfile::tempdir().unwrap();
-    let (own, address, mut socket, forge) = setup(base.path(), None).await;
+    let (own, address, mut socket, forge) = setup(base.path(), None).await.unwrap();
     let mut reader = read_only_client(&own, port(&address));
     reader.open().await;
     let mut writer = client_with_scope(&own, port(&address), "orchestration:operate");
@@ -216,7 +216,8 @@ async fn link_rechecks_live_access_and_binding_after_issue_lookup() {
     for interruption in ["thread-credential", "client-session", "mode", "repository"] {
         let base = tempfile::tempdir().unwrap();
         let pause = Arc::new(PauseLookup::default());
-        let (own, address, mut socket, forge) = setup(base.path(), Some(pause.clone())).await;
+        let (own, address, mut socket, forge) =
+            setup(base.path(), Some(pause.clone())).await.unwrap();
         let mut caller = if interruption == "client-session" {
             let mut client = client_with_scope(&own, port(&address), "orchestration:operate");
             client.open().await;
@@ -255,7 +256,8 @@ async fn link_rechecks_live_access_and_binding_after_issue_lookup() {
             _ => git(
                 &base.path().join(PROJECT),
                 &["remote", "set-url", "origin", &forge.url("acme/other.git")],
-            ),
+            )
+            .unwrap(),
         };
         pause.resume.notify_one();
         let rejected = refusal(&pending.await.unwrap());

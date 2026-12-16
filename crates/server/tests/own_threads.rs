@@ -38,10 +38,11 @@ const MUTATE: &str = "projects.mutate";
 
 // ---- The workspace and the scripts ----
 
-fn build_workspace(root: &Path) {
+fn build_workspace(root: &Path) -> std::io::Result<()> {
     for folder in ["main", "gone"] {
-        std::fs::create_dir_all(root.join(folder)).unwrap();
+        std::fs::create_dir_all(root.join(folder))?;
     }
+    Ok(())
 }
 
 /// One request: a name for reports, its method and its payload.
@@ -49,7 +50,12 @@ type Step = (String, &'static str, Value);
 
 fn command(name: &str, kind: &str, thread: &str, fields: Value) -> Step {
     let mut payload = json!({ "type": kind, "commandId": name, "threadId": thread });
-    for (key, value) in fields.as_object().unwrap() {
+    #[expect(
+        clippy::expect_used,
+        reason = "every call in this fixed script supplies a json! object literal"
+    )]
+    let fields = fields.as_object().expect("command fields are an object");
+    for (key, value) in fields {
         payload[key] = value.clone();
     }
     (name.to_owned(), DISPATCH, payload)
@@ -230,48 +236,7 @@ async fn run(socket: &mut Socket, steps: &[Step]) -> Vec<Value> {
     replies
 }
 
-/// Loads recorded rows into a database, the workspace root put back.
-fn load_rows(db: &Path, root: &Path, tables: &BTreeMap<String, Vec<Value>>) {
-    let connection = Connection::open(db).unwrap();
-    for (table, rows) in tables {
-        connection
-            .execute(&format!("DELETE FROM \"{table}\""), [])
-            .unwrap();
-        for row in rows {
-            let object = row.as_object().unwrap();
-            let columns: Vec<String> = object.keys().map(|key| format!("\"{key}\"")).collect();
-            let marks: Vec<String> = (1..=object.len())
-                .map(|index| format!("?{index}"))
-                .collect();
-            let values: Vec<rusqlite::types::Value> = object
-                .values()
-                .map(|value| match value {
-                    Value::Null => rusqlite::types::Value::Null,
-                    Value::Number(number) if number.is_i64() => {
-                        rusqlite::types::Value::Integer(number.as_i64().unwrap())
-                    }
-                    Value::Number(number) => rusqlite::types::Value::Real(number.as_f64().unwrap()),
-                    Value::String(text) => {
-                        rusqlite::types::Value::Text(text.replace(ROOT, &root.to_string_lossy()))
-                    }
-                    other => panic!("{table} holds {other}"),
-                })
-                .collect();
-            connection
-                .execute(
-                    &format!(
-                        "INSERT INTO \"{table}\" ({}) VALUES ({})",
-                        columns.join(", "),
-                        marks.join(", ")
-                    ),
-                    rusqlite::params_from_iter(values),
-                )
-                .unwrap();
-        }
-    }
-}
-
-fn normalized(replies: &[Value], root: &Path) -> Vec<Value> {
+fn normalized(replies: &[Value], root: &Path) -> serde_json::Result<Vec<Value>> {
     replies
         .iter()
         .map(|reply| normalize_value(reply, root))
@@ -281,35 +246,65 @@ fn normalized(replies: &[Value], root: &Path) -> Vec<Value> {
 // ---- The recorded comparison ----
 
 #[tokio::test(flavor = "multi_thread")]
-async fn own_mode_matches_the_recorded_upstream() {
-    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE).unwrap()).unwrap();
-    let dir = tempfile::tempdir().unwrap();
+async fn own_mode_matches_the_recorded_upstream() -> TestResult {
+    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?;
+    let dir = tempfile::tempdir()?;
     let root = dir.path().join("workspace");
-    build_workspace(&root);
+    build_workspace(&root)?;
     let base = dir.path().join("own");
     {
         // A new folder gets upstream's schema; the seeded rows go in before own mode serves it.
-        let db = own::db::Database::open(&base.join("userdata")).unwrap();
+        let db = own::db::Database::open(&base.join("userdata"))?;
         let path = db.path().to_owned();
         drop(db);
-        let seed: BTreeMap<String, Vec<Value>> =
-            serde_json::from_value(recorded["seed"].clone()).unwrap();
-        load_rows(&path, &root, &seed);
+        let seed: BTreeMap<String, Vec<Value>> = serde_json::from_value(recorded["seed"].clone())?;
+        load_rows(&path, &root, &seed)?;
     }
     let (own, address) = start_own(&base).await;
     let mut socket = open(&address).await;
     let replies = run(&mut socket, &script()).await;
-    let tables = dump(own.db.path(), &root, Some(TABLES));
+    let tables = dump(own.db.path(), &root, Some(TABLES))?;
     let recorded_tables: BTreeMap<String, Vec<String>> =
-        serde_json::from_value(recorded["tables"].clone()).unwrap();
+        serde_json::from_value(recorded["tables"].clone())?;
     let mut differences = table_differences(&recorded_tables, &tables);
     differences.extend(reply_differences(
-        recorded["replies"].as_array().unwrap(),
-        &normalized(&replies, &root),
+        recorded["replies"]
+            .as_array()
+            .ok_or("missing recorded replies")?,
+        &normalized(&replies, &root)?,
     ));
     assert!(
         differences.is_empty(),
         "own mode differs from the recording:\n{}",
         differences.join("\n")
     );
+    Ok(())
+}
+
+#[test]
+fn invalid_recording_rolls_back_the_seed() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("seed.sqlite");
+    let connection = Connection::open(&db)?;
+    connection.execute_batch("CREATE TABLE items (id INTEGER); INSERT INTO items VALUES (7);")?;
+    let rows = BTreeMap::from([("items".into(), vec![json!({"id": 1}), json!({"id": []})])]);
+    let error = load_rows(&db, dir.path(), &rows).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unsupported SQLite value in items")
+    );
+    let ids = connection
+        .prepare("SELECT id FROM items")?
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(ids, [7]);
+    Ok(())
+}
+
+#[test]
+fn recorded_comparisons_keep_object_key_order() {
+    let value = json!({"a": 1, "b": 2});
+    assert!(same_text(&value, &value));
+    assert!(!same_text(&value, &json!({"b": 2, "a": 1})));
 }

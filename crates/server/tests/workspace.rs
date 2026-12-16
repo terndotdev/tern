@@ -322,10 +322,10 @@ async fn worktree_launches() {
         _dir,
     } = setup().await;
     let repository = root.join("main");
-    common::git(&repository, &["init", "-q"]);
+    common::git(&repository, &["init", "-q"]).unwrap();
     std::fs::write(repository.join("README.md"), "tern\n").unwrap();
-    common::git(&repository, &["add", "."]);
-    common::git(&repository, &["commit", "-qm", "first"]);
+    common::git(&repository, &["add", "."]).unwrap();
+    common::git(&repository, &["commit", "-qm", "first"]).unwrap();
     let db = own.db.path().to_owned();
     let mut socket = open(&address).await;
     // tern sends no scripts; a project copied from T3 Code carries them.
@@ -457,8 +457,8 @@ async fn checkout_status_follows_external_worktree_switches() {
         _dir,
     } = setup().await;
     let repository = root.join("main");
-    common::git(&repository, &["init", "-qb", "main"]);
-    common::git(&repository, &["commit", "--allow-empty", "-qm", "first"]);
+    common::git(&repository, &["init", "-qb", "main"]).unwrap();
+    common::git(&repository, &["commit", "--allow-empty", "-qm", "first"]).unwrap();
     let db = own.db.path();
     let mut socket = open(&address).await;
     let launched = call(
@@ -483,11 +483,11 @@ async fn checkout_status_follows_external_worktree_switches() {
     let initial = call(&mut socket, 3, "vcs.refreshStatus", &input).await;
     assert_eq!(initial["value"]["refName"], "feat/recorded", "{initial}");
 
-    common::git(worktree, &["switch", "-qc", "feat/actual"]);
+    common::git(worktree, &["switch", "-qc", "feat/actual"]).unwrap();
     let moved = call(&mut socket, 4, "vcs.refreshStatus", &input).await;
     assert_eq!(moved["value"]["refName"], "feat/actual", "{moved}");
 
-    common::git(worktree, &["switch", "-q", "--detach"]);
+    common::git(worktree, &["switch", "-q", "--detach"]).unwrap();
     let detached = call(&mut socket, 5, "vcs.refreshStatus", &input).await;
     assert_eq!(detached["value"]["isRepo"], true, "{detached}");
     assert_eq!(detached["value"]["refName"], Value::Null, "{detached}");
@@ -495,7 +495,8 @@ async fn checkout_status_follows_external_worktree_switches() {
     common::git(
         &repository,
         &["worktree", "remove", worktree.to_str().unwrap()],
-    );
+    )
+    .unwrap();
     let gone = call(&mut socket, 6, "vcs.refreshStatus", &input).await;
     assert!(
         gone["_tag"] == "Failure" || gone["value"]["isRepo"] == false,
@@ -581,10 +582,10 @@ async fn automatic_settlement() {
         _dir,
     } = setup().await;
     let repository = root.join("main");
-    common::git(&repository, &["init", "-q"]);
+    common::git(&repository, &["init", "-q"]).unwrap();
     std::fs::write(repository.join("README.md"), "tern\n").unwrap();
-    common::git(&repository, &["add", "."]);
-    common::git(&repository, &["commit", "-qm", "first"]);
+    common::git(&repository, &["add", "."]).unwrap();
+    common::git(&repository, &["commit", "-qm", "first"]).unwrap();
     let db = own.db.path().to_owned();
     let mut socket = open(&address).await;
     set_settle_script(&db, "printf settled > settled.txt");
@@ -674,10 +675,10 @@ async fn tracked_folder_launch_and_settlement() {
     let excluded = project.join("nested/z-excluded");
     for repository in [&first, &excluded] {
         std::fs::create_dir_all(repository).unwrap();
-        common::git(repository, &["init", "-qb", "main"]);
+        common::git(repository, &["init", "-qb", "main"]).unwrap();
         std::fs::write(repository.join("README.md"), "source\n").unwrap();
-        common::git(repository, &["add", "."]);
-        common::git(repository, &["commit", "-qm", "first"]);
+        common::git(repository, &["add", "."]).unwrap();
+        common::git(repository, &["commit", "-qm", "first"]).unwrap();
     }
     std::fs::write(project.join("notes"), "linked source file").unwrap();
     let db = own.db.path().to_owned();
@@ -785,8 +786,8 @@ async fn tracked_folder_launch_and_settlement() {
         r#"{"worktreeSparsePatternsPath":"missing-patterns"}"#,
     )
     .unwrap();
-    common::git(&excluded, &["add", "tern.json"]);
-    common::git(&excluded, &["commit", "-qm", "Missing patterns"]);
+    common::git(&excluded, &["add", "tern.json"]).unwrap();
+    common::git(&excluded, &["commit", "-qm", "Missing patterns"]).unwrap();
     let fails = launch(
         "c-tracked-fails",
         "t-tracked-fails",

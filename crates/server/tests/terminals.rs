@@ -15,23 +15,23 @@ mod scenario;
 mod support;
 
 use common::*;
-use support::{pinned_home, prepare_workspace};
+use support::prepare_workspace;
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Node; see the file's comment"]
 async fn terminals() {
-    let node = node();
-    let (_scratch, scratch) = scratch();
+    let node = node().unwrap();
+    let (_scratch, scratch) = scratch().unwrap();
     let path = format!(
         "{}:/usr/bin:/bin:/usr/sbin:/sbin",
         node.parent().unwrap().display()
     );
     let root = scratch.join("workspace");
-    prepare_workspace(&root);
+    prepare_workspace(&root).unwrap();
     let base = scratch.join("own");
     std::fs::create_dir_all(base.join("userdata")).unwrap();
     let home = scratch.join("home");
-    pinned_home(&home, &path);
+    pinned_home(&home, &path).unwrap();
     let (own, address) = start_own_with(&base, scratch_tools(&home)).await;
 
     let summary = scenario::run(
@@ -42,6 +42,7 @@ async fn terminals() {
     )
     .await;
     own.terminals.shutdown().await;
+    let summary = summary.unwrap();
 
     assert_eq!(summary.open_status, "running");
     assert_eq!(summary.missing_cwd_tag, "TerminalCwdNotFoundError");

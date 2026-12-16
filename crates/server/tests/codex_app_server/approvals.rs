@@ -96,11 +96,11 @@ fn asks() -> Vec<Ask> {
     ]
 }
 
-pub(super) async fn run() {
-    let node = node();
-    let (_scratch, scratch) = scratch();
+pub(super) async fn run() -> TestResult {
+    let node = node()?;
+    let (_scratch, scratch) = scratch()?;
     let bridge_home = scratch.join("bridge-home");
-    fs::create_dir(&bridge_home).unwrap();
+    fs::create_dir(&bridge_home)?;
     for mode in [
         "full-access",
         "approval-required",
@@ -109,16 +109,25 @@ pub(super) async fn run() {
     ] {
         let scratch = scratch.join(mode);
         let workspace = scratch.join("workspace");
-        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&workspace)?;
         let file = scratch.join("approvals-replay.json");
-        fs::write(&file, transcript(mode).to_string()).unwrap();
-        let replay = Replay::setup_with(&scratch, "own", &node, &workspace, file.to_str().unwrap());
+        fs::write(&file, transcript(mode)?.to_string())?;
+        let replay = Replay::setup_with(
+            &scratch,
+            "own",
+            &node,
+            &workspace,
+            file.to_str().ok_or("invalid replay path")?,
+        )?;
         let (own, address) = start_own_with(&replay.base, scratch_tools(&bridge_home)).await;
-        let mut command = source_bridge(&node)
+        let mut command = source_bridge(&node)?
             .env("HOME", &bridge_home)
             .env(
                 "PATH",
-                format!("{}:/usr/bin:/bin", node.parent().unwrap().display()),
+                format!(
+                    "{}:/usr/bin:/bin",
+                    node.parent().ok_or("missing Node directory")?.display()
+                ),
             )
             .env("TMPDIR", &scratch)
             .env("npm_config_offline", "true");
@@ -130,36 +139,41 @@ pub(super) async fn run() {
             .count();
         // Own mode's start takes over 10 seconds while macOS is slow to stop its file watches.
         tokio::time::timeout(Duration::from_secs(60), async {
-            decline_each(&address, own.db.path(), &workspace, mode, shown).await;
+            decline_each(&address, own.db.path(), &workspace, mode, shown).await?;
             replay::settle(own.db.path(), THREAD, 1).await;
-            replay.assert_replay_complete().await;
+            replay.assert_replay_complete().await
         })
         .await
-        .unwrap_or_else(|_| panic!("the {mode} turn did not finish its replay"));
+        .map_err(|_| format!("the {mode} turn did not finish its replay"))??;
         // Nothing more was shown than what a person declined.
-        assert_eq!(requests(own.db.path()).len(), shown, "{mode}");
+        assert_eq!(requests(own.db.path())?.len(), shown, "{mode}");
     }
+    Ok(())
 }
 
 /// The replay of a turn that answers, with the requests before its answer. The fake app-server
 /// sends each once the one before it has the answer the mode gives.
-fn transcript(mode: &str) -> Value {
+fn transcript(mode: &str) -> TestResult<Value> {
     let mut transcript: Value =
-        serde_json::from_str(include_str!("../fixtures/codex-turn-replay.json")).unwrap();
-    let entries = transcript["entries"].as_array_mut().unwrap();
+        serde_json::from_str(include_str!("../fixtures/codex-turn-replay.json"))?;
+    let entries = transcript["entries"]
+        .as_array_mut()
+        .ok_or("missing replay entries")?;
     let start = entries
         .iter_mut()
         .find(|entry| entry["frame"]["method"] == "turn/start")
-        .unwrap();
+        .ok_or("missing turn/start")?;
     if mode != "full-access" {
-        let params = start["frame"]["params"].as_object_mut().unwrap();
+        let params = start["frame"]["params"]
+            .as_object_mut()
+            .ok_or("missing turn/start params")?;
         params.remove("approvalPolicy");
         params.remove("sandboxPolicy");
     }
     let answer = entries
         .iter()
         .position(|entry| entry["frame"]["params"]["item"]["type"] == "agentMessage")
-        .unwrap();
+        .ok_or("missing agent message")?;
     let exchange = asks().into_iter().flat_map(|ask| {
         let result = ask.answer(mode);
         let mut params = ask.params;
@@ -173,11 +187,17 @@ fn transcript(mode: &str) -> Value {
         ]
     });
     entries.splice(answer..answer, exchange);
-    transcript
+    Ok(transcript)
 }
 
 /// Starts the turn in `mode` and declines each request as it is shown.
-async fn decline_each(address: &str, db: &Path, workspace: &Path, mode: &str, shown: usize) {
+async fn decline_each(
+    address: &str,
+    db: &Path,
+    workspace: &Path,
+    mode: &str,
+    shown: usize,
+) -> rusqlite::Result<()> {
     let mut socket = open(address).await;
     let project = json!({
         "type": "project.create", "commandId": "s-p-main", "projectId": "p-main",
@@ -198,7 +218,7 @@ async fn decline_each(address: &str, db: &Path, workspace: &Path, mode: &str, sh
     let mut declined = Vec::new();
     for index in 0..shown {
         let request = loop {
-            let pending = requests(db)
+            let pending = requests(db)?
                 .into_iter()
                 .find(|(id, status)| status == "pending" && !declined.contains(id));
             if let Some((id, _)) = pending {
@@ -214,22 +234,18 @@ async fn decline_each(address: &str, db: &Path, workspace: &Path, mode: &str, sh
         assert_eq!(reply["_tag"], "Success", "{reply}");
         declined.push(request);
     }
+    Ok(())
 }
 
 /// The requests shown for the thread, with their status.
-fn requests(db: &Path) -> Vec<(String, String)> {
+fn requests(db: &Path) -> rusqlite::Result<Vec<(String, String)>> {
     let connection =
-        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap();
-    let mut statement = connection
-        .prepare(
-            "SELECT runtime_request_id, status FROM orchestration_v2_projection_runtime_requests
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut statement = connection.prepare(
+        "SELECT runtime_request_id, status FROM orchestration_v2_projection_runtime_requests
              WHERE thread_id = ?1",
-        )
-        .unwrap();
+    )?;
     statement
-        .query_map([THREAD], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .map(Result::unwrap)
+        .query_map([THREAD], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect()
 }

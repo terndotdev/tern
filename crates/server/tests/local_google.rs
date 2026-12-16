@@ -39,31 +39,29 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(root: &Path) -> Self {
-        let root = root.canonicalize().unwrap();
+    fn new(root: &Path) -> common::TestResult<Self> {
+        let root = root.canonicalize()?;
         let home = root.join("home");
         let state = root.join("server/userdata");
         let managed_profile = state.join("providers/antigravity").join(SAVED_PROFILE);
         for name in ["bin", "config", "cache", "data", "runtime", "state"] {
-            fs::create_dir(root.join(name)).unwrap();
+            fs::create_dir(root.join(name))?;
         }
         let agy = root.join("bin/agy");
-        fs::write(&agy, include_str!("fixtures/fake-agy-usage.py")).unwrap();
-        fs::set_permissions(&agy, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(&agy, include_str!("fixtures/fake-agy-usage.py"))?;
+        fs::set_permissions(&agy, fs::Permissions::from_mode(0o700))?;
         fs::write(
             agy.with_extension("json"),
             r#"{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini_5h","window":"5 hours","remaining_fraction":0.875}]}]}"#,
-        )
-        .unwrap();
+        )?;
         let token = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
-        fs::create_dir_all(token.parent().unwrap()).unwrap();
+        fs::create_dir_all(token.parent().ok_or("missing fake token directory")?)?;
         fs::write(
             token,
             r#"{"token":{"refresh_token":"fake"},"id_token_email":"fixture@example.invalid"}"#,
-        )
-        .unwrap();
-        fs::create_dir_all(&managed_profile).unwrap();
-        fs::write(managed_profile.join("saved-profile"), "synthetic profile").unwrap();
+        )?;
+        fs::create_dir_all(&managed_profile)?;
+        fs::write(managed_profile.join("saved-profile"), "synthetic profile")?;
         let settings = json!({
             "enableProviderUpdateChecks": false,
             "providerInstances": {
@@ -75,25 +73,25 @@ impl Fixture {
             }
         })
         .to_string();
-        fs::write(state.join("settings.json"), &settings).unwrap();
-        Self {
+        fs::write(state.join("settings.json"), &settings)?;
+        Ok(Self {
             root,
             home,
             state,
             settings,
             managed_profile,
-        }
+        })
     }
 
-    async fn start(&self, local: bool) -> (Child, Socket) {
+    async fn start(&self, local: bool) -> common::TestResult<(Child, Socket)> {
         let path = format!("{}:/usr/bin:/bin", self.root.join("bin").display());
         // Every profile, not only `.zshenv`: on macOS `/etc/zprofile`'s `path_helper` runs after
         // it and puts Homebrew's folder first, where the developer's own agy would answer.
-        common::pinned_home(&self.home, &path);
+        common::pinned_home(&self.home, &path)?;
         let mut command = Command::new(env!("CARGO_BIN_EXE_tern-server"));
         command
             .args(["--listen", "127.0.0.1:0", "--exit-with-stdin", "--own"])
-            .arg(self.state.parent().unwrap())
+            .arg(self.state.parent().ok_or("missing fake server directory")?)
             .current_dir(&self.root)
             .env_clear()
             .env("PATH", &path)
@@ -115,41 +113,43 @@ impl Fixture {
         if local {
             command.args(["--app-session", "--no-dev-session"]);
         }
-        let mut child = command.spawn().unwrap();
-        let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
-        let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
+        let mut child = command.spawn()?;
+        let mut stdout =
+            BufReader::new(child.stdout.take().ok_or("missing server stdout")?).lines();
+        let mut stderr =
+            BufReader::new(child.stderr.take().ok_or("missing server stderr")?).lines();
         let token = if local {
-            read_prefix(&mut stdout, "tern-server session ").await
+            read_prefix(&mut stdout, "tern-server session ").await?
         } else {
             read_prefix(&mut stderr, "TERN_SERVER=")
-                .await
+                .await?
                 .split_once(" TERN_TOKEN=")
-                .unwrap()
+                .ok_or("missing test session")?
                 .1
                 .to_owned()
         };
-        let address = read_prefix(&mut stdout, "tern-server listening on http://").await;
+        let address = read_prefix(&mut stdout, "tern-server listening on http://").await?;
         let socket = tokio::time::timeout(PATIENCE, connect(&format!("ws://{address}/ws"), &token))
             .await
-            .expect("the server accepts connections");
-        (child, socket)
+            .map_err(|_| "server did not accept connections in time")?;
+        Ok((child, socket))
     }
 }
 
 async fn read_prefix<R: AsyncBufRead + Unpin>(
     lines: &mut tokio::io::Lines<R>,
     prefix: &str,
-) -> String {
+) -> common::TestResult<String> {
     tokio::time::timeout(PATIENCE, async {
-        while let Some(line) = lines.next_line().await.unwrap() {
+        while let Some(line) = lines.next_line().await? {
             if let Some(value) = line.strip_prefix(prefix) {
-                return value.to_owned();
+                return Ok(value.to_owned());
             }
         }
-        panic!("server stopped before {prefix}");
+        Err(format!("server stopped before {prefix}").into())
     })
     .await
-    .expect("the server starts in time")
+    .map_err(|_| "server startup timed out")?
 }
 
 async fn success(socket: &mut Socket, id: u64, method: &str, payload: Value) -> Value {
@@ -164,7 +164,7 @@ async fn save_provider(socket: &mut Socket, operation: &str, id: &str, instance:
     })).await
 }
 
-async fn assert_modes(socket: &mut Socket, local: bool) {
+async fn assert_modes(socket: &mut Socket, local: bool) -> common::TestResult {
     let mut stream = Streamed::default();
     start_stream(socket, 7, "subscribeServerConfig", &json!({})).await;
     let registered = |items: &[Value]| {
@@ -187,7 +187,7 @@ async fn assert_modes(socket: &mut Socket, local: bool) {
     );
 
     let result = success(socket, 1, "server.refreshProviders", json!({"fresh": true})).await;
-    let providers = result["providers"].as_array().unwrap();
+    let providers = result["providers"].as_array().ok_or("missing providers")?;
     for (id, existing) in [
         (SAVED, local),
         (NEW, local),
@@ -199,7 +199,7 @@ async fn assert_modes(socket: &mut Socket, local: bool) {
         let provider = providers
             .iter()
             .find(|row| row["instanceId"] == id)
-            .unwrap();
+            .ok_or_else(|| format!("missing provider {id}"))?;
         assert_eq!(provider["installed"], true, "{id}: {provider}");
         assert_eq!(
             provider["setup"]["canAuthenticate"], !existing,
@@ -233,14 +233,15 @@ async fn assert_modes(socket: &mut Socket, local: bool) {
         assert_eq!(cancel["_tag"], "Failure", "{id}: {cancel}");
         assert!(cancel.to_string().contains(detail), "{id}: {cancel}");
     }
+    Ok(())
 }
 
 #[tokio::test]
 async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_new_instances() {
     for local in [true, false] {
         let scratch = tempfile::tempdir().unwrap();
-        let fixture = Fixture::new(scratch.path());
-        let (mut child, mut socket) = fixture.start(local).await;
+        let fixture = Fixture::new(scratch.path()).unwrap();
+        let (mut child, mut socket) = fixture.start(local).await.unwrap();
         let settings_path = fixture.state.join("settings.json");
         assert_eq!(
             fs::read_to_string(&settings_path).unwrap(),
@@ -298,7 +299,7 @@ async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_n
                 mode
             );
         }
-        assert_modes(&mut socket, local).await;
+        assert_modes(&mut socket, local).await.unwrap();
 
         success(
             &mut socket,
