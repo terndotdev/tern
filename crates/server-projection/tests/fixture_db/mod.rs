@@ -5,19 +5,21 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, types::Value as Sql};
+use serde_json::Value;
+
 use tern_server_store::db::{Database, FILE_NAME};
 use tern_server_store::{ReadError, Snapshot, Source};
 
+pub type Fixture<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
 /// A new database at the baseline under `dir`, and the connection that writes it.
-pub fn create(dir: &Path) -> (Reader, Connection) {
-    Database::open(dir).unwrap();
+pub fn create(dir: &Path) -> Fixture<(Reader, Connection)> {
+    Database::open(dir)?;
     let path = dir.join(FILE_NAME);
-    let writer = Connection::open(&path).unwrap();
-    writer
-        .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
-        .unwrap();
-    (Reader(path), writer)
+    let writer = Connection::open(&path)?;
+    writer.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+    Ok((Reader(path), writer))
 }
 
 /// Reads the file, each read in one transaction.
@@ -73,4 +75,32 @@ impl tern_server_projection::shell::stream::Feed for Live {
     fn commits(&self) -> Self::Commits {
         self.commits.subscribe()
     }
+}
+
+/// Insert recorded rows in their original order so triggers see parent rows first.
+pub fn insert(writer: &Connection, table: &str, rows: &Value) -> Fixture<()> {
+    for row in rows.as_array().ok_or("expected an array of rows")? {
+        let row = row.as_object().ok_or("expected a row object")?;
+        let columns: Vec<&str> = row.keys().map(String::as_str).collect();
+        let sql = format!(
+            "INSERT INTO {table} ({}) VALUES ({})",
+            columns.join(", "),
+            vec!["?"; columns.len()].join(", ")
+        );
+        let values = row.values().map(sql_value).collect::<Fixture<Vec<_>>>()?;
+        writer.execute(&sql, rusqlite::params_from_iter(values))?;
+    }
+    Ok(())
+}
+
+fn sql_value(value: &Value) -> Fixture<Sql> {
+    Ok(match value {
+        Value::Null => Sql::Null,
+        Value::Number(n) => match n.as_i64() {
+            Some(integer) => Sql::Integer(integer),
+            None => Sql::Real(n.as_f64().ok_or("expected a real number")?),
+        },
+        Value::String(text) => Sql::Text(text.clone()),
+        _ => return Err("expected a scalar column".into()),
+    })
 }

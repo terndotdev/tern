@@ -57,19 +57,19 @@ struct Scratch {
 }
 
 impl Scratch {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+    fn new() -> std::io::Result<Self> {
+        let dir = tempfile::tempdir()?;
         // Git prints real paths, and macOS's temporary folder is behind a symlink.
-        let base = dir.path().canonicalize().unwrap();
+        let base = dir.path().canonicalize()?;
         let (cases, ssh_dir, home) = (base.join("cases"), base.join("ssh"), base.join("home"));
         for folder in [&cases, &ssh_dir, &home] {
-            std::fs::create_dir_all(folder).unwrap();
+            std::fs::create_dir_all(folder)?;
         }
         let gitconfig = base.join("gitconfig");
-        std::fs::write(&gitconfig, "").unwrap();
+        std::fs::write(&gitconfig, "")?;
         let ssh = base.join("ssh-fake");
-        std::fs::write(&ssh, FAKE_SSH).unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&ssh, FAKE_SSH)?;
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755))?;
         let set =
             |key: &str, value: &Path| (OsString::from(key), Some(value.as_os_str().to_owned()));
         let mut env = vec![
@@ -91,7 +91,7 @@ impl Scratch {
         ] {
             env.push((OsString::from(name), None));
         }
-        Self {
+        Ok(Self {
             _dir: dir,
             cases,
             tools: Tools {
@@ -99,15 +99,18 @@ impl Scratch {
                 ssh,
                 env,
             },
-        }
+        })
     }
 
-    fn build(&self, case: &Case) -> PathBuf {
+    fn build(&self, case: &Case) -> Result<PathBuf, Box<dyn std::error::Error>> {
         let dir = self.cases.join(&case.name);
-        std::fs::create_dir_all(&dir).unwrap();
-        let ssh_dir = self.cases.parent().unwrap().join("ssh");
+        std::fs::create_dir_all(&dir)?;
+        let ssh_dir = self.cases.parent().ok_or("missing parent")?.join("ssh");
         for (target, output) in &case.ssh {
-            std::fs::write(ssh_dir.join(target), output.as_str().unwrap()).unwrap();
+            std::fs::write(
+                ssh_dir.join(target),
+                output.as_str().ok_or("missing SSH output")?,
+            )?;
         }
         for step in &case.steps {
             match step {
@@ -120,7 +123,7 @@ impl Scratch {
                             None => git.env_remove(key),
                         };
                     }
-                    let output = git.output().unwrap();
+                    let output = git.output()?;
                     assert!(
                         output.status.success(),
                         "{}: git {args:?}: {output:?}",
@@ -129,33 +132,31 @@ impl Scratch {
                 }
                 Step::Write(path, content) => {
                     let path = dir.join(path);
-                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                    std::fs::write(path, content).unwrap();
+                    std::fs::create_dir_all(path.parent().ok_or("missing parent")?)?;
+                    std::fs::write(path, content)?;
                 }
-                Step::Mkdir(path) => std::fs::create_dir_all(dir.join(path)).unwrap(),
+                Step::Mkdir(path) => std::fs::create_dir_all(dir.join(path))?,
                 Step::Symlink(target, path) => {
-                    std::os::unix::fs::symlink(target, dir.join(path)).unwrap();
+                    std::os::unix::fs::symlink(target, dir.join(path))?;
                 }
             }
         }
-        dir.join(case.cwd.as_deref().unwrap_or("repo"))
+        Ok(dir.join(case.cwd.as_deref().unwrap_or("repo")))
     }
 
     /// The recorded JSON with this scratch folder in place of `<root>`.
-    fn expected(&self, recorded: &Value) -> String {
-        let root = self.cases.to_str().unwrap();
-        serde_json::to_string(recorded)
-            .unwrap()
-            .replace("<root>", root)
+    fn expected(&self, recorded: &Value) -> Result<String, Box<dyn std::error::Error>> {
+        let root = self.cases.to_str().ok_or("non-UTF-8 scratch path")?;
+        Ok(serde_json::to_string(recorded)?.replace("<root>", root))
     }
 }
 
-fn written(identity: &Identity) -> String {
-    match identity {
+fn written(identity: &Identity) -> serde_json::Result<String> {
+    Ok(match identity {
         Identity::None => "null".to_owned(),
-        Identity::Found(map) => serde_json::to_string(map).unwrap(),
+        Identity::Found(map) => serde_json::to_string(map)?,
         Identity::Unsure => "Unsure".to_owned(),
-    }
+    })
 }
 
 #[test]
@@ -163,11 +164,11 @@ fn identities_match_upstreams_byte_for_byte() {
     let cases: Vec<Case> = serde_json::from_str(RECORDED).unwrap();
     assert!(cases.len() >= 30, "only {} cases", cases.len());
 
-    let scratch = Scratch::new();
+    let scratch = Scratch::new().unwrap();
     let mut failures = Vec::new();
     let (mut found, mut unsure, mut null) = (0, 0, 0);
     for case in &cases {
-        let cwd = scratch.build(case);
+        let cwd = scratch.build(case).unwrap();
         let root = identity::root(&scratch.tools, cwd.to_str().unwrap());
         let (unrefined, refined) = match &root {
             Some(root) => (
@@ -183,25 +184,25 @@ fn identities_match_upstreams_byte_for_byte() {
         let expected_unrefined = if non_ascii {
             "Unsure".to_owned()
         } else {
-            scratch.expected(&case.identity)
+            scratch.expected(&case.identity).unwrap()
         };
         let expected_refined = if case.unsure.is_some() {
             "Unsure".to_owned()
         } else {
-            scratch.expected(&case.refined)
+            scratch.expected(&case.refined).unwrap()
         };
-        if written(&unrefined) != expected_unrefined {
+        if written(&unrefined).unwrap() != expected_unrefined {
             failures.push(format!(
                 "{} (resolved):\n  upstream {expected_unrefined}\n  rust     {}",
                 case.name,
-                written(&unrefined)
+                written(&unrefined).unwrap()
             ));
         }
-        if written(&refined) != expected_refined {
+        if written(&refined).unwrap() != expected_refined {
             failures.push(format!(
                 "{} (refined):\n  upstream {expected_refined}\n  rust     {}",
                 case.name,
-                written(&refined)
+                written(&refined).unwrap()
             ));
         }
         match refined {
