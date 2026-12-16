@@ -3,6 +3,7 @@
 //! Their names and inputs are upstream's `preview` and `previewControls`
 //! toolkits' (`apps/server/src/mcp/toolkits`).
 
+mod act;
 pub mod bridge;
 
 use std::path::Path;
@@ -11,8 +12,8 @@ use std::time::Duration;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use tern_protocol::preview_automation::{
-    Address, ColorScheme, DEFAULT_TIMEOUT_MS, Operation, Picture, Readiness, Snapshot, Status,
-    Viewport,
+    Action, Address, ColorScheme, DEFAULT_TIMEOUT_MS, Operation, Picture, Readiness, Snapshot,
+    Status, Viewport,
 };
 
 use super::{AgentTools, ToolResult, text};
@@ -38,6 +39,7 @@ impl AgentTools<'_> {
         let outcome = match name {
             "preview_snapshot" => return self.preview_snapshot(input).await,
             "tern_preview_list" => self.preview_list(input).await,
+            "preview_evaluate" => self.ask(name, input).await,
             _ => self.preview_status(name, input).await,
         };
         super::tool_result(outcome)
@@ -49,11 +51,17 @@ impl AgentTools<'_> {
         };
         let Call {
             tab,
-            operation,
+            mut operation,
             timeout,
         } = call(name, input)?;
         // Anyone's run may look at the thread's tabs; only one under way changes them.
-        self.caller_shell(!operation.is_read()).await?;
+        let shell = self.caller_shell(!operation.is_read()).await?;
+        if let Operation::Act {
+            action: Action::Upload { files, .. },
+        } = &mut operation
+        {
+            *files = self.uploads(&shell, input).await?;
+        }
         self.previews.request(thread, tab, operation, timeout).await
     }
 
@@ -236,6 +244,23 @@ fn call(name: &str, input: &Value) -> Result<Call, String> {
             },
         },
         "tern_preview_close" => Operation::Close,
+        "preview_act" => Operation::Act {
+            action: act::action(input)?,
+        },
+        "preview_evaluate" => {
+            let expression = text(input, "expression").trim();
+            if expression.is_empty() {
+                return Err("Pass an expression.".to_owned());
+            }
+            Operation::Evaluate {
+                expression: expression.to_owned(),
+                await_promise: input["awaitPromise"].as_bool().unwrap_or(true),
+            }
+        }
+        "preview_dialog" => Operation::Dialog {
+            accept: input["accept"] == true,
+            text: string("promptText"),
+        },
         _ => return Err(format!("Tool '{name}' is unavailable")),
     };
     if let Operation::Open {

@@ -2,7 +2,7 @@
   {
     "name": "preview_status",
     "title": "Get preview status",
-    "description": "Report the state of a browser tab in the panel beside this thread, which the user sees too: URL, title, loading, `loadError` and viewport. No tab (`tabId:null`): try `preview_open`. `tabs`: the thread's tabs.",
+    "description": "Report the state of a browser tab in the panel beside this thread, which the user sees too: URL, title, loading, `loadError`, viewport and the `dialog` the page waits on. No tab (`tabId:null`): try `preview_open`. `tabs`: the thread's tabs.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -385,6 +385,201 @@
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "preview_act",
+    "title": "Act in preview page",
+    "description": "Act on the chosen tab, in front of the user. Target with `locator='aria-ref=<ref>'` from `preview_snapshot`, `text=<text>` or a CSS selector; `x` and `y` go together, in CSS pixels. It waits until the target shows, is enabled and is not covered. Answers the tab's state. click: `button`, `clickCount` 1 to 3. type: literal `text`, `clear=true` replaces what is there. hover: runs the page's pointer handlers; styles of `:hover` do not show. select: `values` in one native <select>, by value or label; for a custom dropdown, click it open, then click the option. drag: `source` onto `target`. upload: `locator` is an <input type=file>, which gets the files at absolute `paths`, [] empties it. press: one `key`, such as 'Enter', with `modifiers`, to the focused element; click a field first to focus it. scroll: the page, or the container a locator is in; positive `deltaY` scrolls down, positive `deltaX` right.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "click",
+            "type",
+            "hover",
+            "select",
+            "drag",
+            "upload",
+            "press",
+            "scroll"
+          ]
+        },
+        "tabId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "locator": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "selector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "button": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right",
+            "middle"
+          ],
+          "description": "Default left."
+        },
+        "clickCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 100000
+        },
+        "clear": {
+          "type": "boolean"
+        },
+        "values": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string"
+          }
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "paths": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "modifiers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "Alt",
+              "Control",
+              "Meta",
+              "Shift"
+            ]
+          }
+        },
+        "deltaX": {
+          "type": "number"
+        },
+        "deltaY": {
+          "type": "number"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000,
+          "description": "Default 15000."
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "title": "Act in preview page",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "preview_evaluate",
+    "title": "Evaluate JavaScript in preview",
+    "description": "Run JavaScript in the page. It can change page state. Returns `{value}`, up to 64 KB of JSON. Page tools write only on user request.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tabId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "expression": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64000
+        },
+        "awaitPromise": {
+          "type": "boolean",
+          "description": "Default true."
+        }
+      },
+      "required": [
+        "expression"
+      ]
+    },
+    "annotations": {
+      "title": "Evaluate JavaScript in preview",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "preview_dialog",
+    "title": "Resolve browser dialog",
+    "description": "Answer the `dialog` `preview_status` reports: an alert, confirm or prompt the page waits on. The user sees it too and may answer first. `promptText` is what a prompt gets.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tabId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "accept": {
+          "type": "boolean"
+        },
+        "promptText": {
+          "type": "string",
+          "maxLength": 100000
+        }
+      },
+      "required": [
+        "accept"
+      ]
+    },
+    "annotations": {
+      "title": "Resolve browser dialog",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
       "openWorldHint": true
     }
   },
