@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use tern_server_threads::threads::delegation::{DelegationError, instance_enabled};
 use tern_server_wire::uri::encode_uri_component;
 
-use super::{AgentTools, Caller, ToolResult, text};
+use super::{AgentTools, Caller, ToolResult, remembered_options, text};
 
 /// Drivers whose catalogs are small enough to list whole (`FULL_CATALOG_DRIVERS`).
 const FULL_CATALOG_DRIVERS: &[&str] = &["codex", "claudeAgent", "muse", "grok"];
@@ -166,7 +166,7 @@ fn models(provider: &Value) -> &[Value] {
 }
 
 /// `advertisedModel`: by slug, then by alias in any case.
-fn advertised<'a>(provider: &'a Value, model: &str) -> Option<&'a Value> {
+pub(super) fn advertised<'a>(provider: &'a Value, model: &str) -> Option<&'a Value> {
     let models = models(provider);
     models
         .iter()
@@ -764,6 +764,8 @@ impl AgentTools<'_> {
         let mut selection = json!({"instanceId": instance, "model": model});
         if let Some(options) = options {
             selection["options"] = json!(options);
+        } else if !replaying {
+            remembered_options::fill(&mut selection, self.settings, Some(provider));
         }
         let modes = provider["supportedRuntimeModes"]
             .as_array()

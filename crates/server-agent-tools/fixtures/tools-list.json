@@ -4483,7 +4483,8 @@
             "instanceId": {},
             "model": {},
             "options": {
-              "type": "object"
+              "type": "object",
+              "description": "Omit to use the options the user last chose for the model. {} uses its defaults."
             }
           },
           "required": [

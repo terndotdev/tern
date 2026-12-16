@@ -14,6 +14,7 @@ mod orchestrator;
 pub mod preview;
 mod project;
 mod pull_request;
+mod remembered_options;
 mod scheduled;
 mod thread;
 mod thread_interrupt;
