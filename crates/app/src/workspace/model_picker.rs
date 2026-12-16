@@ -381,12 +381,14 @@ impl Workspace {
     }
 
     /// Sets option `id` of the current model to `value`.
-    fn set_option(&mut self, id: &str, value: OptionValue, cx: &mut Context<Self>) {
+    pub(super) fn set_option(&mut self, id: &str, value: OptionValue, cx: &mut Context<Self>) {
         let Some((target, selection, _)) = self.picked_choice() else {
             return;
         };
         let next = models::with_option(&selection, id, value);
-        prefs::remember_model_options(&next, cx);
+        if prefs::remember_model_options(&next, cx) {
+            self.send_model_options(&next);
+        }
         self.set_model(target, next, cx);
     }
 
