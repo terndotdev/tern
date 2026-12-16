@@ -797,7 +797,12 @@ pub fn apply(cx: &mut App) {
             context
         };
         let context = context.map(|context| {
-            Rc::new(KeyBindingContextPredicate::parse(context).expect("valid shortcut context"))
+            #[expect(
+                clippy::expect_used,
+                reason = "only built-in contexts and their terminal exclusions reach here, checked by shortcut_contexts_parse"
+            )]
+            let predicate = KeyBindingContextPredicate::parse(context).expect("valid shortcut context");
+            Rc::new(predicate)
         });
         if let Ok(binding) = KeyBinding::load(
             &keys.unparse(),
@@ -844,6 +849,23 @@ mod tests {
                     .any(|binding| binding.action().as_any().is::<FindInThread>())
             );
         });
+    }
+
+    #[test]
+    fn shortcut_contexts_parse() {
+        let terminal = tern_terminal_view::CONTEXT;
+        let find = tern_terminal_view::FIND_CONTEXT;
+        for shortcut in &SHORTCUTS {
+            let exclusion = format!("!{terminal} && !{find}");
+            let context = match shortcut.command.context {
+                Some(context) => {
+                    super::KeyBindingContextPredicate::parse(context).unwrap();
+                    format!("({context}) && {exclusion}")
+                }
+                None => exclusion,
+            };
+            super::KeyBindingContextPredicate::parse(&context).unwrap();
+        }
     }
 
     #[test]

@@ -46,6 +46,7 @@ pub fn describe(error: &AccountError, cx: &App) -> String {
         AccountError::InUse => at.error_in_use.to_owned(),
         AccountError::StillRunning => at.error_still_running.to_owned(),
         AccountError::DefaultHome => at.error_default.to_owned(),
+        AccountError::SaveInterrupted => at.error_save_interrupted.to_owned(),
         AccountError::NoServer => at.error_no_server.to_owned(),
         AccountError::LogoutFailed(error) => (at.error_logout)(error),
         AccountError::Failed(error) => (at.error_failed)(error),

@@ -61,6 +61,8 @@ pub fn strings(locale: Locale) -> &'static Strings {
 }
 
 pub struct Strings {
+    pub window_failed: &'static str,
+    pub backend_failed: &'static str,
     // The menu bar.
     pub menu_quit: &'static str,
     pub menu_file: &'static str,
@@ -358,6 +360,8 @@ pub struct Strings {
 }
 
 pub static EN: Strings = Strings {
+    window_failed: "Could not open the main window. Close other apps and restart tern.",
+    backend_failed: "Could not start a server connection. Close other apps and restart tern.",
     menu_quit: "Quit tern",
     menu_file: "File",
     menu_new_thread: "New Thread",
@@ -662,6 +666,8 @@ pub static EN: Strings = Strings {
 };
 
 pub static KO: Strings = Strings {
+    window_failed: "기본 창을 열지 못했어요. 다른 앱을 닫고 tern을 다시 여세요.",
+    backend_failed: "서버 연결을 시작하지 못했어요. 다른 앱을 닫고 tern을 다시 여세요.",
     menu_quit: "tern 종료",
     menu_file: "파일",
     menu_new_thread: "새 스레드",

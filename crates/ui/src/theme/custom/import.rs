@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::{Color, CustomTheme, Error, Palette, Role, ThemeMode, role};
+use super::{Color, CustomTheme, Error, Palette, ThemeMode, role};
 
 pub const MAX_THEME_BYTES: usize = 256 * 1024;
 
@@ -318,30 +318,26 @@ fn from_vscode(value: &Value) -> Result<CustomTheme, Error> {
         .collect::<String>();
     let mut theme = CustomTheme::new(mode).named(&name)?;
     let mut palette = Palette::default();
-    palette.set(role("background").expect("canvas token"), canvas)?;
+    let native = |token: &str| role(token).ok_or_else(|| Error::Role(token.to_owned()));
+    palette.set(native("background")?, canvas)?;
     for (source, target) in VSCODE_ROLES {
         if colors.get(*source).is_some() {
             let color = read(source).ok_or_else(|| Error::Color((*source).into()))?;
-            palette.set(role(target).expect("native equivalent"), color)?;
+            palette.set(native(target)?, color)?;
         }
     }
     for (index, name) in super::super::ANSI_NAMES.into_iter().enumerate() {
         let suffix = name.strip_prefix("bright_").unwrap_or(name);
-        let mut chars = suffix.chars();
-        let label = format!(
-            "{}{}",
-            chars.next().unwrap().to_ascii_uppercase(),
-            chars.as_str()
-        );
+        let mut label = suffix.to_owned();
+        label
+            .get_mut(..1)
+            .ok_or_else(|| Error::Role(name.into()))?
+            .make_ascii_uppercase();
         let brightness = if index < 8 { "" } else { "Bright" };
         let source = format!("terminal.ansi{brightness}{label}");
         if colors.get(&source).is_some() {
             let color = read(&source).ok_or_else(|| Error::Color(source.clone()))?;
-            let role = Role {
-                group: "terminal",
-                key: name,
-            };
-            palette.set(role, color)?;
+            palette.set(native(&format!("terminal.{name}"))?, color)?;
         }
     }
     theme.set_palette(mode, palette);

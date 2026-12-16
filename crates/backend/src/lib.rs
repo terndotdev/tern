@@ -13,6 +13,8 @@
 //! address or at the server tern runs on this Mac, and moves the connection
 //! when the route changes.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
@@ -389,11 +391,17 @@ struct Features(HashMap<TypeId, Box<dyn Any + Send>>);
 
 impl Features {
     fn get<S: Default + Send + 'static>(&mut self) -> &mut S {
-        self.0
+        #[expect(
+            clippy::expect_used,
+            reason = "this is the only insertion into Features and stores S under its own TypeId"
+        )]
+        let state = self
+            .0
             .entry(TypeId::of::<S>())
             .or_insert_with(|| Box::new(S::default()))
             .downcast_mut()
-            .expect("each state is kept by its own type")
+            .expect("each state is kept by its own type");
+        state
     }
 }
 
@@ -447,28 +455,51 @@ impl Backend {
     /// it goes on checking the providers while the window is in use.
     pub fn start(
         endpoint: Endpoint,
-        mut route: watch::Receiver<Route>,
+        route: impl FnOnce() -> watch::Receiver<Route>,
+        presence: watch::Receiver<Presence>,
+    ) -> std::io::Result<(Self, mpsc::UnboundedReceiver<Event>)> {
+        Self::start_with(
+            endpoint,
+            route,
+            presence,
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build(),
+            |job| {
+                std::thread::Builder::new()
+                    .name("tern-backend".into())
+                    .spawn(job)
+            },
+        )
+    }
+
+    fn start_with(
+        endpoint: Endpoint,
+        route: impl FnOnce() -> watch::Receiver<Route>,
         mut presence: watch::Receiver<Presence>,
-    ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        runtime: std::io::Result<tokio::runtime::Runtime>,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
+    ) -> std::io::Result<(Self, mpsc::UnboundedReceiver<Event>)> {
+        let runtime = runtime?;
         let (events, receiver) = mpsc::unbounded_channel();
         let (requests, mut pending) = mpsc::unbounded_channel();
         let (live, sessions) = watch::channel(None);
-        std::thread::Builder::new()
-            .name("tern-backend".into())
-            .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("failed to start the backend runtime");
-                runtime.block_on(async {
-                    tokio::select! {
-                        () = events.closed() => {}
-                        () = run(&endpoint, &mut route, &events, &mut pending, &mut presence, live) => {}
-                    }
-                });
-            })
-            .expect("failed to start the backend thread");
-        (Self { requests, sessions }, receiver)
+        // Resolving a route can start a local server. Wait until both the
+        // runtime and its worker exist before asking the UI to do that.
+        let (ready, waiting) = oneshot::channel();
+        spawn(Box::new(move || {
+            runtime.block_on(async {
+                let Ok(mut route) = waiting.await else { return };
+                tokio::select! {
+                    () = events.closed() => {}
+                    () = run(&endpoint, &mut route, &events, &mut pending, &mut presence, live) => {}
+                }
+            });
+        }))?;
+        ready
+            .send(route())
+            .map_err(|_| std::io::Error::other("backend stopped during startup"))?;
+        Ok((Self { requests, sessions }, receiver))
     }
 
     /// A backend with no server behind it: what is sent to it goes nowhere,
@@ -2210,5 +2241,62 @@ fn sign_in_error(error: &RpcError) -> String {
             .filter(|detail| !detail.trim().is_empty())
             .map_or_else(|| error.to_string(), str::to_owned),
         error => error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn startup_failures_do_not_start_a_server() {
+        for fail_runtime in [true, false] {
+            let runtime = if fail_runtime {
+                Err(std::io::Error::other("runtime"))
+            } else {
+                tokio::runtime::Builder::new_current_thread().build()
+            };
+            let result = Backend::start_with(
+                Endpoint {
+                    origin: "ws://127.0.0.1:3773".into(),
+                    bearer_token: "fake".into(),
+                },
+                || panic!("must not resolve a route"),
+                watch::channel(Presence::new(true, true, Instant::now())).1,
+                runtime,
+                |_| Err(std::io::Error::other("thread")),
+            );
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                if fail_runtime { "runtime" } else { "thread" }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_worker_stops_when_the_window_goes_away() {
+        let (_sender, route) = watch::channel(Route::Deciding);
+        let (backend, events) = Backend::start(
+            Endpoint {
+                origin: "ws://127.0.0.1:3773".into(),
+                bearer_token: "fake".into(),
+            },
+            || route,
+            watch::channel(Presence::new(true, true, Instant::now())).1,
+        )
+        .unwrap();
+        drop(events);
+        tokio::time::timeout(Duration::from_secs(5), backend.requests.closed())
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn feature_state_is_separate_for_each_type() {
+        let mut features = Features::default();
+        *features.get::<usize>() = 42;
+        features.get::<String>().push_str("kept");
+        assert_eq!(*features.get::<usize>(), 42);
+        assert_eq!(features.get::<String>(), "kept");
     }
 }

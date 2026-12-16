@@ -1,10 +1,12 @@
 //! Embeds the tern icon in tern.exe. Other targets skip it.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::path::Path;
 
 use embed_resource::{CompilationResult, ParamsIncludeDirs};
 
-fn main() {
+fn main() -> Result<(), String> {
     // Cargo reads these paths from the crate's folder.
     println!("cargo:rerun-if-changed=windows/tern.rc");
     println!("cargo:rerun-if-changed=windows/tern.ico");
@@ -16,6 +18,11 @@ fn main() {
             "cargo:warning=tern.exe is built without its icon: no resource compiler ({why}). \
              Install the Windows SDK, or windres for the GNU toolchain."
         ),
-        CompilationResult::Failed(why) => panic!("Could not embed the tern icon: {why}"),
+        CompilationResult::Failed(why) => {
+            return Err(format!(
+                "Could not embed the tern icon: {why}. Check windows/tern.rc and windows/tern.ico, then rebuild."
+            ));
+        }
     }
+    Ok(())
 }

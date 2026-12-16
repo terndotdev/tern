@@ -840,6 +840,8 @@ pub fn offer(local: bool, accounts: &Accounts, active: Option<&str>) -> Offer {
 /// Why a step with the accounts failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountError {
+    /// The account list could not be saved. Reload it before retrying.
+    SaveInterrupted,
     /// No folder is signed in to the account: sign in to it again.
     NeedsSignIn,
     AlreadyActive,

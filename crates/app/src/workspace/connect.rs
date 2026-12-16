@@ -38,3 +38,69 @@ impl Host for Workspace {
         Workspace::drop_server(self, key, cx);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::Root;
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use super::{Backend, ServerKey, Workspace, local_server, prefs, saved, test_support};
+
+    #[test]
+    fn failed_start_leaves_the_active_server_alone() {
+        test_support::run_in_scratch(&format!("{}::startup_in_scratch", module_path!()));
+    }
+
+    #[gpui_kit::test]
+    #[ignore = "runs in the subprocess with a scratch home"]
+    fn startup_in_scratch(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::install(
+                prefs::Prefs {
+                    dismissed_local: [local_server::home_origin(local_server::DEFAULT_PORT)].into(),
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        let mut made = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
+            made = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let workspace = made.unwrap();
+        cx.update(|_, cx| {
+            workspace.update(cx, |this, cx| {
+                let key = ServerKey("wss://fake.invalid".into());
+                let failure = || Err(std::io::Error::other("private detail"));
+                assert!(
+                    this.finish_start(key.clone(), "new".into(), failure(), cx)
+                        .is_none()
+                );
+                assert!(this.servers.is_empty());
+                let message = this.connect_form.error.as_ref().unwrap().to_string();
+                assert!(message.contains("restart tern"));
+                assert!(!message.contains("private detail"));
+                let backend = Backend::unconnected();
+                let (_, events) = tokio::sync::mpsc::unbounded_channel();
+                let started = Ok((backend.clone(), events));
+                assert_eq!(
+                    this.finish_start(key.clone(), "old".into(), started, cx),
+                    Some(key.clone())
+                );
+                this.switch_to(&key, cx);
+                assert!(
+                    this.finish_start(key.clone(), "new".into(), failure(), cx)
+                        .is_none()
+                );
+                assert!(this.servers.is_active(&key));
+                let current = this.servers.active().unwrap();
+                assert!(current.backend.same_backend(&backend));
+                assert_eq!(current.token, "old");
+                assert_eq!(this.notice.as_deref(), Some(message.as_str()));
+            })
+        });
+    }
+}
