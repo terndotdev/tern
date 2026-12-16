@@ -221,6 +221,7 @@ fn spawn_waiter_and_reader(
         let mut pending_utf8 = Vec::new();
         loop {
             match reader.read(&mut buf) {
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Ok(0) | Err(_) => {
                     if !pending_utf8.is_empty() {
                         let tail = String::from_utf8_lossy(&pending_utf8).into_owned();
@@ -255,32 +256,22 @@ fn spawn_waiter_and_reader(
 fn drain_valid_utf8(pending: &mut Vec<u8>) -> String {
     let mut out = String::new();
     let mut offset = 0;
-    loop {
-        match std::str::from_utf8(&pending[offset..]) {
-            Ok(valid) => {
-                out.push_str(valid);
-                offset = pending.len();
-                break;
-            }
-            Err(err) => {
-                let valid_up_to = err.valid_up_to();
-                if valid_up_to > 0 {
-                    out.push_str(
-                        std::str::from_utf8(&pending[offset..offset + valid_up_to])
-                            .expect("valid prefix checked by from_utf8"),
-                    );
-                    offset += valid_up_to;
-                }
-                match err.error_len() {
-                    // Incomplete multi-byte sequence at the end; hold until next read.
-                    None => break,
-                    Some(bad_len) => {
-                        out.push('\u{fffd}');
-                        offset += bad_len;
-                    }
-                }
-            }
+    for chunk in pending.utf8_chunks() {
+        out.push_str(chunk.valid());
+        offset += chunk.valid().len();
+        let invalid = chunk.invalid();
+        if invalid.is_empty() {
+            break;
         }
+        // A short invalid chunk can also precede a bad continuation byte. Only
+        // hold it when it reaches the end and a later read could complete it.
+        if offset + invalid.len() == pending.len()
+            && std::str::from_utf8(invalid).is_err_and(|err| err.error_len().is_none())
+        {
+            break;
+        }
+        out.push('\u{fffd}');
+        offset += invalid.len();
     }
     if offset > 0 {
         pending.drain(..offset);
@@ -324,6 +315,19 @@ mod tests {
         }
         assert_eq!(output, "scratch 24 80\r\n");
         assert_eq!(exit_code, Some(0));
+    }
+
+    #[test]
+    fn invalid_utf8_between_reads_does_not_swallow_following_output() {
+        let bytes = b"ok\xe2\x82!\xff\xf0\x9f\x98\x80end";
+        for split in 0..=bytes.len() {
+            let mut pending = bytes[..split].to_vec();
+            let mut text = drain_valid_utf8(&mut pending);
+            pending.extend_from_slice(&bytes[split..]);
+            text.push_str(&drain_valid_utf8(&mut pending));
+            assert_eq!(text, "ok�!�😀end", "split at {split}");
+            assert!(pending.is_empty());
+        }
     }
 
     #[test]

@@ -9,7 +9,12 @@ use regex::Regex;
 
 use crate::util::output_within;
 
-static FLAG_SPLIT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+-").unwrap());
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed flag separator is a whitespace repetition followed by a literal hyphen"
+)]
+static FLAG_SPLIT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\s+-").expect("valid flag split re regex"));
 
 const SHELL_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 
