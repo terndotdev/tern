@@ -52,9 +52,11 @@ impl ThreadView {
     }
 
     /// The trigger before the caret, while the composer has focus and the
-    /// user did not put it away.
+    /// user did not put it away. A recalled message that ends in one, such
+    /// as `/review`, opens no menu until it is edited, so the arrows keep
+    /// browsing history.
     fn active_trigger(&self, window: &Window, cx: &App) -> Option<Trigger> {
-        if self.open.is_none() && self.draft.is_none() {
+        if (self.open.is_none() && self.draft.is_none()) || self.browsing_history() {
             return None;
         }
         let composer = self.composer.read(cx);

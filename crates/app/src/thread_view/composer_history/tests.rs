@@ -57,6 +57,10 @@ fn value(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
     view.read_with(cx, |view, cx| view.composer.read(cx).value().to_string())
 }
 
+fn caret(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> usize {
+    view.read_with(cx, |view, cx| view.composer.read(cx).cursor())
+}
+
 #[gpui_kit::test]
 fn arrows_browse_sent_messages_and_restore_the_empty_composer(cx: &mut TestAppContext) {
     let (view, cx) = thread(&["First prompt", "Latest prompt"], cx);
@@ -82,9 +86,43 @@ fn arrows_move_inside_multiline_text_before_entering_history(cx: &mut TestAppCon
     cx.simulate_keystrokes("up");
     assert_eq!(value(&view, cx), "First line\nLast line");
     cx.simulate_keystrokes("down");
-    assert_eq!(value(&view, cx), "First line\nLast line");
-    cx.simulate_keystrokes("down");
     assert_eq!(value(&view, cx), draft);
+}
+
+#[gpui_kit::test]
+fn recalled_messages_put_the_caret_at_their_end(cx: &mut TestAppContext) {
+    let long = "첫 줄\n둘째 줄\n마지막 줄";
+    let (view, cx) = thread(&["Oldest", long, "Latest prompt"], cx);
+    cx.simulate_keystrokes("up");
+    assert_eq!(value(&view, cx), "Latest prompt");
+    assert_eq!(caret(&view, cx), "Latest prompt".len());
+    cx.simulate_keystrokes("up");
+    assert_eq!(value(&view, cx), long);
+    assert_eq!(caret(&view, cx), long.len());
+    // Up goes through the message's lines, then recalls the one before.
+    cx.simulate_keystrokes("up up");
+    assert_eq!(value(&view, cx), long);
+    assert!(caret(&view, cx) <= "첫 줄".len());
+    cx.simulate_keystrokes("up");
+    assert_eq!(value(&view, cx), "Oldest");
+    assert_eq!(caret(&view, cx), "Oldest".len());
+    cx.simulate_keystrokes("down");
+    assert_eq!(value(&view, cx), long);
+    assert_eq!(caret(&view, cx), long.len());
+}
+
+#[gpui_kit::test]
+fn recalled_triggers_open_no_menu_until_edited(cx: &mut TestAppContext) {
+    let (view, cx) = thread(&["Oldest", "/", "Ask @", "Use $"], cx);
+    for recalled in ["Use $", "Ask @", "/", "Oldest"] {
+        cx.simulate_keystrokes("up");
+        assert_eq!(value(&view, cx), recalled);
+    }
+    cx.simulate_keystrokes("down");
+    assert_eq!(value(&view, cx), "/");
+    cx.simulate_input("m");
+    cx.simulate_keystrokes("up");
+    assert_eq!(value(&view, cx), "/m");
 }
 
 #[gpui_kit::test]
