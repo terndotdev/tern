@@ -11,6 +11,8 @@
 //! hover card lists, and the search of the threads' messages. It knows
 //! nothing about the UI.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 pub mod archive;
 pub mod badge;
 pub mod command;

@@ -107,7 +107,7 @@ pub fn spread_keys(count: usize) -> Vec<String> {
                 *slot = DIGITS[(value % base) as usize];
                 value /= base;
             }
-            String::from_utf8(key).expect("ASCII digits")
+            key.into_iter().map(char::from).collect()
         })
         .collect()
 }

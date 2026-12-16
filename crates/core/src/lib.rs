@@ -15,6 +15,8 @@ pub mod menus;
 pub mod outgoing;
 pub mod panel;
 pub mod shell;
+#[cfg(any(debug_assertions, feature = "testing"))]
+pub mod testing;
 pub mod text_find;
 pub mod timestamps;
 pub mod tone;

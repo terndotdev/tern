@@ -14,7 +14,7 @@ part = "logic"
 
 [features]
 # Fake threads and projects for the sidebar's example.
-testing = []
+testing = ["tern-core/testing"]
 
 [dependencies]
 jiff.workspace = true
