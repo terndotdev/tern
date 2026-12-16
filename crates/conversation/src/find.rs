@@ -485,7 +485,18 @@ mod tests {
         );
         // Without code blocks of their own, the text view draws them.
         let found = find_in(&markdown_segments(source, false), "run");
-        assert!(found.iter().all(|found| found.place == Place::Text));
+        assert_eq!(
+            found,
+            source
+                .to_lowercase()
+                .match_indices("run")
+                .map(|(start, run)| Occurrence {
+                    place: Place::Text,
+                    range: start..start + run.len(),
+                })
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(found.len(), 3);
     }
 
     #[test]

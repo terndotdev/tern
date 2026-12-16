@@ -501,7 +501,7 @@ mod tests {
     fn the_server_prints_its_session_before_it_listens_and_the_log_never_holds_it() {
         let (binary, log) = stand_in(
             "own",
-            "echo 'tern-server session secret.token'; \
+            "echo 'tern-server session secret.token'; echo 'opened the database'; \
              echo 'tern-server listening on http://127.0.0.1:54321'; cat > /dev/null",
         );
         let (exits, exited) = mpsc::channel();
@@ -514,7 +514,10 @@ mod tests {
         front.stop();
         // Stopped by tern, so not reported.
         assert!(exited.recv_timeout(Duration::from_millis(200)).is_err());
-        let logged = std::fs::read_to_string(&log).unwrap_or_default();
+        // The line after the session was logged before the server counted as
+        // listening, so a log without it logged nothing.
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(logged.contains("opened the database\n"), "{logged}");
         assert!(!logged.contains("secret.token"), "{logged}");
         let _ = std::fs::remove_dir_all(binary.parent().unwrap());
     }

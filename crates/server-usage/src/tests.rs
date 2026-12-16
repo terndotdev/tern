@@ -1003,6 +1003,10 @@ async fn sums_as_the_recorded_upstream_answers() {
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .map(|line| serde_json::from_str(line["frame"].as_str().unwrap()).unwrap())
         .collect();
+    assert!(
+        !frames.is_empty(),
+        "usage-summary.jsonl holds no recorded calls"
+    );
     let usage = Usage::new("host".into());
     for pair in frames.chunks(2) {
         let request: UsageSummaryInput =

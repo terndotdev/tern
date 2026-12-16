@@ -227,14 +227,18 @@ async fn a_turn_retrying_past_the_budget_is_stopped_and_fails() {
     let mut harness = started("hello").await;
     harness.sdk.query(0).emit(api_retry(1));
     // The retry's row shows before time moves.
-    loop {
-        let Some(SessionEvent::Event { event, .. }) = harness.events.recv().await else {
-            continue;
-        };
-        if event["turnItem"]["type"] == "error" {
-            break;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = harness.events.recv().await;
+            if let SessionEvent::Event { event, .. } = event.expect("the session sends events")
+                && event["turnItem"]["type"] == "error"
+            {
+                break;
+            }
         }
-    }
+    })
+    .await
+    .expect("the retry's row shows");
     let events = after_the_budget(&mut harness).await;
     let terminal = of_type(&events, "turn.terminal")[0];
     assert_eq!(terminal["status"], "failed");

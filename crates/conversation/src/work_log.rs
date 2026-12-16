@@ -1283,7 +1283,17 @@ mod tests {
             }]),
         );
         let rows = rows(entries, context(&[], false));
-        assert!(!shape(&rows).iter().any(|row| row.starts_with("Turn")));
+        assert_eq!(
+            shape(&rows),
+            [
+                "User",
+                "Group(명령 1개 실행함 및 파일 1개 읽음)",
+                "Assistant",
+                "Step(e1)",
+                "Step(c2)",
+                "Assistant"
+            ]
+        );
     }
 
     #[test]

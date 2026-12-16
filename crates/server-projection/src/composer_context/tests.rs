@@ -10,7 +10,18 @@ fn recorded() -> Value {
 
 #[test]
 fn keeps_and_drops_records_as_upstream_decodes_them() {
-    for case in recorded()["decode"].as_array().unwrap() {
+    let recorded = recorded();
+    let cases = recorded["decode"].as_array().unwrap();
+    for refused in [true, false] {
+        assert!(
+            cases
+                .iter()
+                .any(|case| case["decoded"].is_null() == refused),
+            "no recorded input that upstream {}",
+            if refused { "refuses" } else { "accepts" }
+        );
+    }
+    for case in cases {
         let decoded = decode(&case["input"]);
         match &case["decoded"] {
             Value::Null => assert_eq!(decoded, Err(None), "{}", case["input"]),
@@ -26,7 +37,10 @@ fn keeps_and_drops_records_as_upstream_decodes_them() {
 
 #[test]
 fn gives_the_provider_the_text_upstream_gives_it() {
-    for case in recorded()["project"].as_array().unwrap() {
+    let recorded = recorded();
+    let cases = recorded["project"].as_array().unwrap();
+    assert!(!cases.is_empty(), "no recorded provider text");
+    for case in cases {
         let text = case["text"].as_str().unwrap();
         assert_eq!(
             for_provider(text, case["records"].as_array().unwrap()),

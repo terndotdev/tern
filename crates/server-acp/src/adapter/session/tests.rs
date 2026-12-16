@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server_provider::adapter::{Operation, SessionRuntime};
@@ -44,15 +45,31 @@ pub(super) struct Harness {
     pub events: mpsc::Receiver<SessionEvent>,
 }
 
+/// How long [`Harness::next`] waits, whatever other events come meanwhile.
+const EVENT_DEADLINE: Duration = Duration::from_secs(30);
+
 impl Harness {
-    /// The next event of `kind`, skipping the others.
+    /// The next event of `kind`, skipping the others. A test that waits out a longer delay on
+    /// the paused clock uses [`Harness::next_within`].
     pub(super) async fn next(&mut self, kind: &str) -> Value {
-        loop {
-            match self.events.recv().await.expect("an event") {
-                SessionEvent::Event { event, .. } if event["type"] == kind => return event,
-                _ => {}
+        self.next_within(kind, EVENT_DEADLINE)
+            .await
+            .unwrap_or_else(|| panic!("no {kind} event within {EVENT_DEADLINE:?}"))
+    }
+
+    /// The next event of `kind`, skipping the others, or `None` when `limit` passes first.
+    pub(super) async fn next_within(&mut self, kind: &str, limit: Duration) -> Option<Value> {
+        tokio::time::timeout(limit, async {
+            loop {
+                let event = self.events.recv().await;
+                match event.unwrap_or_else(|| panic!("the session ended before a {kind} event")) {
+                    SessionEvent::Event { event, .. } if event["type"] == kind => return event,
+                    _ => {}
+                }
             }
-        }
+        })
+        .await
+        .ok()
     }
 }
 

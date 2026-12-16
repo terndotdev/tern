@@ -55,33 +55,41 @@ impl Gate {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use futures_util::FutureExt as _;
 
     use super::*;
 
     #[tokio::test]
     async fn an_update_waits_for_running_work_and_holds_new_work_back() {
-        let gate = Arc::new(Gate::default());
+        let gate = Gate::default();
+        let codex = ["codex".to_owned()];
         let running = gate.execute("codex").await;
-        let update = tokio::spawn({
-            let gate = gate.clone();
-            async move { gate.update(&["codex".into()]).await }
-        });
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(!update.is_finished());
-        let later = tokio::spawn({
-            let gate = gate.clone();
-            async move { gate.execute("codex").await }
-        });
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(!later.is_finished());
+        // Polled once each, the update queues first and the later work behind it.
+        let mut update = Box::pin(gate.update(&codex));
+        assert!(update.as_mut().now_or_never().is_none());
+        let mut later = Box::pin(gate.execute("codex"));
+        assert!(later.as_mut().now_or_never().is_none());
         // Other instances are not held.
-        let _other = gate.execute("claudeAgent").await;
+        assert!(gate.execute("claudeAgent").now_or_never().is_some());
+
         drop(running);
-        let held = update.await.unwrap();
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(!later.is_finished());
+        assert!(
+            later.as_mut().now_or_never().is_none(),
+            "new work went ahead of the waiting update"
+        );
+        let held = update
+            .as_mut()
+            .now_or_never()
+            .expect("the update runs once the work before it ends");
+        assert!(
+            later.as_mut().now_or_never().is_none(),
+            "new work ran during the update"
+        );
+
         drop(held);
-        later.await.unwrap();
+        assert!(
+            later.as_mut().now_or_never().is_some(),
+            "new work runs once the update ends"
+        );
     }
 }

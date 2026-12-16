@@ -871,6 +871,16 @@ mod tests {
     #[test]
     fn every_default_reads_and_none_conflict() {
         let bindings = keybindings::resolve(commands(), &Overrides::default());
+        assert_eq!(
+            bindings
+                .iter()
+                .map(|binding| binding.command.id)
+                .collect::<Vec<_>>(),
+            commands()
+                .iter()
+                .map(|command| command.id)
+                .collect::<Vec<_>>()
+        );
         for binding in &bindings {
             let command = binding.command;
             assert_eq!(

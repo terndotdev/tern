@@ -161,6 +161,7 @@ async fn custom_prices_require_the_settings_scopes() {
 #[tokio::test]
 async fn refuses_what_upstream_refuses() {
     let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+    assert!(!fixture.cases.is_empty(), "scopes.json holds no cases");
     let dir = tempfile::tempdir().unwrap();
     let own = Own::open(dir.path(), dir.path()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -168,6 +169,7 @@ async fn refuses_what_upstream_refuses() {
     tokio::spawn(own::serve(listener, own.clone()));
     for (id, case) in (1..).zip(&fixture.cases) {
         let mut socket = open(&own, port, &case.scopes).await;
+        assert_eq!(case.exit["_tag"], "Failure", "{}", case.name);
         let exit = call(&mut socket, id, &case.tag, &case.payload).await;
         assert_eq!(exit, case.exit, "{}", case.name);
     }

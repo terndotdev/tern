@@ -93,12 +93,20 @@ async fn tool(harness: &mut Harness, update: &str, status: &str) {
         .await;
 }
 
+/// The turn's end once the watchdog stopped it.
+async fn timed_out(harness: &mut Harness) -> Value {
+    harness
+        .next_within("turn.terminal", 2 * TIMEOUT)
+        .await
+        .expect("the watchdog ends the turn")
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_silent_prompt_is_stopped_and_the_agent_restarted() {
     let mut harness = opened(Watching::default()).await;
     let started = Instant::now();
     start(&mut harness, "hi", "full-access").await;
-    let terminal = harness.next("turn.terminal").await;
+    let terminal = timed_out(&mut harness).await;
     assert!(started.elapsed() >= TIMEOUT);
     assert_eq!(terminal["status"], "failed");
     assert_eq!(
@@ -115,11 +123,11 @@ async fn a_running_tool_pauses_the_watchdog() {
     let mut harness = opened(Watching::default()).await;
     start(&mut harness, "test it", "full-access").await;
     tool(&mut harness, "tool_call", "in_progress").await;
-    let terminal = tokio::time::timeout(4 * TIMEOUT, harness.next("turn.terminal")).await;
-    assert!(terminal.is_err(), "the turn ended while its tool ran");
+    let terminal = harness.next_within("turn.terminal", 4 * TIMEOUT).await;
+    assert!(terminal.is_none(), "the turn ended while its tool ran");
     tool(&mut harness, "tool_call_update", "completed").await;
     let ended = Instant::now();
-    assert_eq!(harness.next("turn.terminal").await["status"], "failed");
+    assert_eq!(timed_out(&mut harness).await["status"], "failed");
     assert!(ended.elapsed() >= TIMEOUT);
 }
 
@@ -130,7 +138,7 @@ async fn a_silent_prompt_the_agent_had_finished_completes() {
     let outcome = flavor.outcome.clone();
     let mut harness = opened(flavor).await;
     start(&mut harness, "hi", "full-access").await;
-    assert_eq!(harness.next("turn.terminal").await["status"], "completed");
+    assert_eq!(timed_out(&mut harness).await["status"], "completed");
     assert_eq!(*outcome.retired.lock().unwrap(), Some(true));
 }
 

@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 
@@ -195,30 +195,51 @@ async fn a_session_report_covers_the_turn_but_a_manual_read_still_runs() {
 
 #[tokio::test(start_paused = true)]
 async fn limits_are_read_again_once_a_window_resets() {
+    /// How long before the reset the limits must still be unread. The reset is a wall-clock
+    /// time, so the real time the test itself takes brings it this much closer at most.
+    const MARGIN: Duration = Duration::from_secs(60);
     let dir = tempfile::tempdir().unwrap();
-    let reset = tern_server_wire::time::format_iso(
-        jiff::Timestamp::now() + std::time::Duration::from_secs(3600),
-    );
+    let until_reset = Duration::from_secs(3600);
+    let reset = tern_server_wire::time::format_iso(jiff::Timestamp::now() + until_reset);
+    let reads = Arc::new(AtomicUsize::new(0));
     let driver = FakeDriver::new("fake", move |id, _| {
         let mut snapshot = ready("fake", id, "t1");
         snapshot["usageLimits"] = json!({ "checkedAt": "2026-12-10T00:00:00.000Z", "windows": [
             { "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 100, "resetsAt": reset }] });
         snapshot
     })
-    .with_usage(|_, count| UsageProbe {
-        limits: Some(json!({ "checkedAt": format!("2026-12-10T0{count}:00:00.000Z"), "windows": [
-            { "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 0 }] })),
-        ..UsageProbe::default()
+    .with_usage({
+        let reads = reads.clone();
+        move |_, count| {
+            reads.store(count, Ordering::SeqCst);
+            UsageProbe {
+                limits: Some(json!({ "checkedAt": format!("2026-12-10T0{count}:00:00.000Z"), "windows": [
+                    { "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 0 }] })),
+                ..UsageProbe::default()
+            }
+        }
     });
     let instance = instance(&driver, dir.path()).await;
     let snapshot = instance.snapshot();
     let mut changes = snapshot.subscribe();
+    let used = |snapshot: &Value| snapshot["usageLimits"]["windows"][0]["usedPercent"].clone();
     snapshot.start();
-    loop {
-        changes.changed().await.unwrap();
-        if changes.borrow_and_update()["usageLimits"]["windows"][0]["usedPercent"] == 0 {
-            break;
-        }
-    }
+    tokio::time::timeout(MARGIN / 2, changes.wait_for(|now| used(now) == 100))
+        .await
+        .expect("the first check shows the spent window")
+        .unwrap();
+
+    tokio::time::sleep(until_reset - MARGIN).await;
+    assert_eq!(reads.load(Ordering::SeqCst), 0, "read before the reset");
+    assert_eq!(used(&snapshot.get()), 100);
+
+    tokio::time::timeout(
+        MARGIN + 2 * AFTER_RESET,
+        changes.wait_for(|now| used(now) == 0),
+    )
+    .await
+    .expect("the limits are read again once the window resets")
+    .unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
     snapshot.close();
 }

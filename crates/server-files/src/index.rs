@@ -76,6 +76,20 @@ impl Indexes {
         }
     }
 
+    /// Whether the content index of `cwd` is there and ready; it makes none.
+    pub(crate) fn content_ready(&self, cwd: &str) -> Result<bool, IndexError> {
+        let key = (Variant::Content, cwd.to_owned());
+        let slot = {
+            let slots = self.slots.lock().map_err(IndexError::poisoned)?;
+            slots.get(&key).map(|cached| cached.slot.clone())
+        };
+        let Some(slot) = slot else {
+            return Ok(false);
+        };
+        let index = slot.lock().map_err(IndexError::poisoned)?.clone();
+        index.map_or(Ok(false), |index| index.is_content_index_ready())
+    }
+
     /// Drops indexes nobody used for `IDLE_TIME_TO_LIVE`, from a thread
     /// that ends with the indexes.
     fn start_sweeping(&self) -> Result<(), IndexError> {

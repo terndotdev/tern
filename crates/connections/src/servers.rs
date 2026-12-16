@@ -302,19 +302,17 @@ mod tests {
     }
 
     #[test]
-    fn removing_the_active_server_activates_the_next_one() {
-        let mut servers = servers(&[A, B, C]);
-        servers.activate(&key(B));
-        servers.remove(&key(B));
-        assert_eq!(servers.active_key(), Some(&key(C)));
-    }
-
-    #[test]
-    fn removing_the_last_active_server_activates_the_one_before() {
-        let mut servers = servers(&[A, B, C]);
-        servers.activate(&key(C));
-        servers.remove(&key(C));
-        assert_eq!(servers.active_key(), Some(&key(B)));
+    fn removing_the_active_server_activates_the_next_one_or_the_one_before() {
+        for (removed, successor) in [(B, C), (C, B)] {
+            let mut servers = servers(&[A, B, C]);
+            assert!(servers.activate(&key(removed)));
+            servers.remove(&key(removed));
+            assert_eq!(
+                servers.active_key(),
+                Some(&key(successor)),
+                "after removing {removed}"
+            );
+        }
     }
 
     #[test]

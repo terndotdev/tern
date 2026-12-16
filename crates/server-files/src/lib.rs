@@ -82,6 +82,15 @@ impl Reads {
         Self::build(Some(home.to_owned()), paths)
     }
 
+    /// For tests: whether the content index of `cwd`, a resolved folder, has
+    /// finished its scan and warmup, so fff answers the next content search.
+    /// `false` while no search has started one.
+    pub fn content_index_ready(&self, cwd: &str) -> Result<bool, String> {
+        self.indexes
+            .content_ready(cwd)
+            .map_err(|error| format!("{error:?}"))
+    }
+
     fn build(home: Option<String>, paths: Option<ServerPaths>) -> Arc<Self> {
         Arc::new(Self {
             home,

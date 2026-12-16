@@ -118,9 +118,7 @@ async fn tool(harness: &mut Harness, update: &str, kind: &str, status: &str) {
 
 /// Whether no turn ends within `wait`.
 async fn stays_open(harness: &mut Harness, wait: Duration) -> bool {
-    tokio::time::timeout(wait, harness.next("turn.terminal"))
-        .await
-        .is_err()
+    harness.next_within("turn.terminal", wait).await.is_none()
 }
 
 /// Starts a turn, runs a command that outlives it, and ends the prompt; returns once the turn
@@ -204,7 +202,11 @@ async fn a_reply_the_agent_still_writes_holds_a_quiet_turn() {
         .agent
         .answer(&prompt, json!({ "stopReason": "end_turn" }))
         .await;
-    assert_eq!(harness.next("turn.terminal").await["status"], "completed");
+    let terminal = harness
+        .next_within("turn.terminal", Duration::from_secs(240))
+        .await
+        .expect("the turn ends once the reply stays quiet");
+    assert_eq!(terminal["status"], "completed");
     assert!(settled.elapsed() >= Duration::from_secs(120));
 }
 
@@ -328,7 +330,11 @@ async fn a_quiet_command_hold_completes_the_turn() {
     .await;
     held(&mut harness).await;
     let settled = Instant::now();
-    assert_eq!(harness.next("turn.terminal").await["status"], "completed");
+    let terminal = harness
+        .next_within("turn.terminal", Duration::from_secs(3600))
+        .await
+        .expect("the turn ends once the hold passes");
+    assert_eq!(terminal["status"], "completed");
     assert!(settled.elapsed() >= Duration::from_secs(1800));
 }
 
