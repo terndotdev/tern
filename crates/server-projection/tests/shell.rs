@@ -1017,3 +1017,49 @@ async fn a_resume_rust_cannot_replay_asks_for_the_http_snapshot_and_ends() {
     ));
     assert_eq!(sent(&mut received).await, Sent::Stop { streaming: false });
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupted_tail_read_stops_the_stream_after_the_snapshot() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[derive(Clone)]
+    struct Interrupted(Live, Arc<AtomicBool>);
+    impl Source for Interrupted {
+        fn view<T>(
+            &self,
+            read: impl FnOnce(&Snapshot<'_>) -> rusqlite::Result<T>,
+        ) -> Result<T, tern_server_store::ReadError> {
+            assert!(
+                !self.1.swap(true, Ordering::SeqCst),
+                "interrupt the tail reader"
+            );
+            self.0.view(read)
+        }
+    }
+    impl stream::Feed for Interrupted {
+        type Commits = tokio::sync::watch::Receiver<u64>;
+        fn commits(&self) -> Self::Commits {
+            self.0.commits()
+        }
+    }
+
+    let upstream = Upstream::new();
+    let store = Interrupted(upstream.live.clone(), Arc::default());
+    let enrichment = tokio::task::spawn_blocking(warmed).await.unwrap();
+    let (link, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let (acks, ack_received) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(stream::run(
+        Link(link),
+        ack_received,
+        store,
+        enrichment,
+        json!({}),
+    ));
+    assert!(matches!(sent(&mut received).await, Sent::Chunk(_)));
+    acks.send(()).unwrap();
+    assert_eq!(sent(&mut received).await, Sent::Stop { streaming: true });
+    task.await.unwrap();
+}

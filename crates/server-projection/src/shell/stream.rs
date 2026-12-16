@@ -463,6 +463,14 @@ pub trait Link: Send + Sync + 'static {
     fn stop(&self, why: Stop, streaming: bool) -> impl Future<Output = ()> + Send;
 }
 
+fn interrupted(error: tokio::task::JoinError) -> Stop {
+    tracing::warn!(
+        cancelled = error.is_cancelled(),
+        "Shell read interrupted. Reconnect to reload the shell."
+    );
+    Stop::Store
+}
+
 /// Runs the stream until the client interrupts it, the socket closes, or it stops.
 pub async fn run<F: Feed>(
     link: impl Link,
@@ -504,7 +512,7 @@ pub async fn run<F: Feed>(
             tracing::debug!(?why, "shell stream stopped before its first chunk");
             return link.stop(why, false).await;
         }
-        Err(_) => return link.stop(Stop::Store, false).await,
+        Err(error) => return link.stop(interrupted(error), false).await,
     };
 
     let mut dedupe = Dedupe::default();
@@ -551,14 +559,24 @@ pub async fn run<F: Feed>(
         }
         if catch_up && stop.is_none() {
             // Read until caught up, a page at a time so no read transaction runs long.
-            let mut current = follow.take().expect("the tail is kept between reads");
+            let Some(mut current) = follow.take() else {
+                stop = Some(Stop::Store);
+                continue;
+            };
             let (store, enrichment) = (store.clone(), enrichment.clone());
-            let (current, read) = tokio::task::spawn_blocking(move || {
+            let result = tokio::task::spawn_blocking(move || {
                 let read = store.view(|snapshot| current.next(snapshot, &enrichment));
                 (current, read)
             })
-            .await
-            .expect("the read does not panic");
+            .await;
+            let (current, read) = match result {
+                Ok(result) => result,
+                Err(error) => {
+                    // End after any outstanding ack, just like a failed store read.
+                    stop = Some(interrupted(error));
+                    continue;
+                }
+            };
             follow = Some(current);
             match read {
                 Ok(Ok((items, more))) => {
@@ -616,12 +634,12 @@ pub async fn run<F: Feed>(
                 let read = tokio::task::spawn_blocking(move || {
                     store.view(|snapshot| refresh(snapshot, &group))
                 })
-                .await
-                .expect("the read does not panic");
+                .await;
                 match read {
-                    Ok(Ok(item)) => refreshes.push(item),
-                    Ok(Err(why)) => stop = Some(why),
-                    Err(error) => stop = Some(error.into()),
+                    Ok(Ok(Ok(item))) => refreshes.push(item),
+                    Ok(Ok(Err(why))) => stop = Some(why),
+                    Ok(Err(error)) => stop = Some(error.into()),
+                    Err(error) => stop = Some(interrupted(error)),
                 }
                 if stop.is_some() {
                     buffer = Buffer::default();
