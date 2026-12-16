@@ -149,6 +149,11 @@ pub struct ServerSettings {
     /// until the server took them over from an older client's own settings.
     #[serde(default)]
     pub favorites: Option<Vec<ModelFavorite>>,
+    /// The options the user last chose for each model, by provider instance
+    /// and then by model slug, which threads agents start take (tern's
+    /// own). `None` on a server that does not keep them.
+    #[serde(default)]
+    pub model_options_by_model: Option<serde_json::Value>,
     /// Each provider instance's hidden models and model order, by instance
     /// id.
     #[serde(default)]
@@ -295,6 +300,10 @@ pub struct SettingsPatch {
     /// clients starring the same model do not undo each other.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub set_model_favorites: Option<Vec<FavoriteChange>>,
+    /// The options last chosen for models. Each selection replaces its
+    /// model's options whole, and one without options forgets them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_model_options: Option<Vec<ModelSelection>>,
     /// Each entry replaces one MCP server whole, and `None` removes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<BTreeMap<String, Option<McpServerConfig>>>,
