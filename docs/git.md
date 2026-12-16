@@ -27,6 +27,8 @@ Refactors, renames and moves go in their own commits, ahead of the change that n
 
 A pull request aims at 1,500 to 2,000 changed lines and stays under 3,000. `Cargo.lock` and recorded fixtures do not count. Each review, and each `@codex review` after a fix, reads the whole diff, so a large pull request costs its size again on every round. #330 (about 11,000 lines) was read four times.
 
+If an issue fits under 3,000 changed lines, keep it in one pull request and separate its phases or operations as commits. Do not split a small or medium issue into tiny per-file pull requests—every pull request pays a full CI, review and merge-queue round of its own—unless the issue or user explicitly asks for separate pull requests.
+
 A feature larger than that becomes several pull requests, stacked, each on the last, and each opened without waiting for the one below it to pass CI or review:
 
 - Each one is a slice a reviewer can read on its own, with its own tests, and leaves `main` working when it merges.
