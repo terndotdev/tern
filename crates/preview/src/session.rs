@@ -64,6 +64,8 @@ pub struct Session {
     navigation: Navigation,
     /// The page the last load asked for came.
     committed: bool,
+    /// Some page came and is still there, whatever a later load came to.
+    document: bool,
     /// The size the page has of its own, and how large it is drawn.
     viewport: (Option<(u32, u32)>, f64),
     failure: Option<(String, Failure)>,
@@ -86,6 +88,7 @@ impl Session {
             target: None,
             navigation: Navigation::default(),
             committed: false,
+            document: false,
             viewport: (None, 1.),
             failure: None,
             find: FindBar::default(),
@@ -135,9 +138,13 @@ impl Session {
                 }
                 self.sync_visible();
             }
-            HostEvent::Committed => self.committed = true,
+            HostEvent::Committed => {
+                self.committed = true;
+                self.document = true;
+            }
             HostEvent::Failed { url, failure } => {
                 self.failure = Some((url, failure));
+                self.document = false;
                 self.navigation.loading = false;
                 self.sync_visible();
             }
@@ -173,6 +180,30 @@ impl Session {
             (true, true) => Progress::Committed,
             (false, true) => Progress::Loading,
             (false, false) => Progress::Idle,
+        }
+    }
+
+    /// Whether loading `target` only moves within the page that is there, to
+    /// another `#fragment`, which starts no load.
+    pub fn moves_within(&self, target: &Target) -> bool {
+        let there = self
+            .navigation
+            .url
+            .as_deref()
+            .filter(|_| self.document && !self.navigation.loading && self.failure.is_none());
+        let asked = target.address();
+        let Some((page, _)) = asked.split_once('#') else {
+            return false;
+        };
+        there.is_some_and(|there| there.split('#').next() == Some(page))
+    }
+
+    /// The address that failed, else the page's. Unlike [`Self::address`], a
+    /// load that came to nothing does not count as one.
+    pub fn page_url(&self) -> Option<&str> {
+        match &self.failure {
+            Some((url, _)) => Some(url),
+            None => self.navigation.url.as_deref(),
         }
     }
 

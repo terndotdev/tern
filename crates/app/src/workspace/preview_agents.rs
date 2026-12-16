@@ -335,8 +335,7 @@ fn in_tab(
             None => panel.agent_resize(viewport, deadline, cx),
         },
         Operation::SetColorScheme { color_scheme } => {
-            panel.set_color_scheme(color_scheme, cx);
-            Task::ready(Ok(()))
+            Task::ready(panel.agent_set_color_scheme(color_scheme, cx))
         }
         // The workspace does these itself.
         Operation::Status

@@ -25,6 +25,14 @@ pub const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 /// hides while one is open.
 pub const COMPOSITED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
+/// A page takes a size of its own while its tab does not show. Linux lays a
+/// page out as it draws it.
+pub const SIZED_HIDDEN: bool = cfg!(target_os = "macos");
+
+/// Each page can be light or dark by itself. WebKitGTK reads the one GTK
+/// setting the whole app has.
+pub const PAGE_APPEARANCE: bool = cfg!(target_os = "macos");
+
 /// A tab's web view, and the handle that shows it in the window when the
 /// window holds it.
 pub struct Host {

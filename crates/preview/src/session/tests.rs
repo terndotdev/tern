@@ -247,3 +247,22 @@ fn a_page_gets_its_size_once_the_web_view_is_up() {
         ["viewport Some((390, 844)) 0.5", "viewport None 1"]
     );
 }
+
+#[test]
+fn only_a_fragment_of_the_page_that_is_there_moves_within_it() {
+    let (mut session, _) = session();
+    session.apply(HostEvent::Ready, &marks());
+    let (page, part) = (web("http://localhost:1/a"), web("http://localhost:1/a#b"));
+    // The address it was asked for is no page yet.
+    session.load(page.clone());
+    assert!(!session.moves_within(&part));
+    assert_eq!(session.page_url(), None);
+
+    session.apply(at("http://localhost:1/a", true), &marks());
+    session.apply(HostEvent::Committed, &marks());
+    session.apply(at("http://localhost:1/a", false), &marks());
+    assert!(session.moves_within(&part));
+    // The same address loads again, and may be a download now.
+    assert!(!session.moves_within(&page));
+    assert!(!session.moves_within(&web("http://localhost:1/c#b")));
+}

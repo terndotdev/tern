@@ -41,7 +41,7 @@ impl PreviewPanel {
             description: said(failure),
         });
         TabState {
-            url: Some(session.address()).filter(|url| !url.is_empty()),
+            url: session.page_url().map(str::to_owned),
             title: session.title(),
             loading: session.navigation().loading,
             visible: self.shown && !session.is_blank() && load_error.is_none(),
@@ -63,11 +63,12 @@ impl PreviewPanel {
     ) -> Task<Result<(), String>> {
         self.sync_appearance(cx);
         let asked = target.address();
+        let within = self.session.borrow().moves_within(&target);
         self.open(target, window, cx);
         if until == Until::None {
             return Task::ready(Ok(()));
         }
-        cx.spawn(async move |this, cx| load(&this, &asked, until, deadline, cx).await)
+        cx.spawn(async move |this, cx| load(&this, &asked, within, until, deadline, cx).await)
     }
 
     /// Reads the page, with a picture of it when one is asked for.
@@ -133,11 +134,17 @@ impl PreviewPanel {
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
         let size = viewport.size();
+        let shows = self.state().visible;
+        // A tab with no page yet only keeps the size for one.
+        let page = self.has_page().is_ok();
+        if size.is_some() && page && !shows && !crate::host::SIZED_HIDDEN {
+            return Task::ready(Err(
+                "On Linux a page takes a size only while its tab shows. Nothing was changed. Show the tab with preview_open, or ask the user to open this thread."
+                    .to_owned(),
+            ));
+        }
         self.set_viewport(viewport, cx);
-        // Linux lays a page out as it draws it, so a tab that does not show
-        // takes the size once it does.
-        let waits = self.state().visible || cfg!(target_os = "macos");
-        if !waits || self.has_page().is_err() {
+        if !page {
             return Task::ready(Ok(()));
         }
         cx.spawn(async move |this, cx| {
@@ -180,6 +187,22 @@ impl PreviewPanel {
         })
     }
 
+    /// Gives the page an appearance of its own, where the web view has one.
+    pub fn agent_set_color_scheme(
+        &mut self,
+        scheme: ColorScheme,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if scheme != ColorScheme::System && !crate::host::PAGE_APPEARANCE {
+            return Err(
+                "On Linux every browser tab has the appearance of tern itself, so one page cannot have its own. Nothing was changed."
+                    .to_owned(),
+            );
+        }
+        self.set_color_scheme(scheme, cx);
+        Ok(())
+    }
+
     pub fn set_color_scheme(&mut self, scheme: ColorScheme, cx: &mut Context<Self>) {
         self.color_scheme = scheme;
         self.sync_appearance(cx);
@@ -217,10 +240,12 @@ fn said(failure: &tern_preview::failure::Failure) -> String {
     crate::text::text(Locale::English).failure(failure)
 }
 
-/// Waits until the load the tab just started is as far as `until`.
+/// Waits until the load the tab just started is as far as `until`. One that
+/// moves `within` the page starts none.
 async fn load(
     this: &Panel,
     asked: &str,
+    within: bool,
     until: Until,
     deadline: Instant,
     cx: &mut AsyncApp,
@@ -243,13 +268,15 @@ async fn load(
                     return Ok(());
                 }
             }
-            // Nothing began: the address only moved within the page, or the web
-            // view turned it down, as it does one that downloads a file.
+            // Nothing began, or the web view turned down what came, as it does
+            // a file to download. The page that was there before still is.
             Progress::Idle if started.elapsed() >= START => {
                 let there = this
-                    .update(cx, |this, _| this.session.borrow().address())
+                    .update(cx, |this, _| {
+                        this.session.borrow().page_url() == Some(asked)
+                    })
                     .map_err(|_| CLOSED)?;
-                return if there == asked {
+                return if within && there {
                     Ok(())
                 } else {
                     Err(format!(
