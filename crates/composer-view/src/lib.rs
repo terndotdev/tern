@@ -4,6 +4,8 @@
 //! its attachments and the queue draw in the thread view, whose state they
 //! share (see `docs/crates.md`).
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 pub mod catalog;
 pub mod chips;
 pub mod intake;

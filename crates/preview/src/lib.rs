@@ -10,6 +10,8 @@
 //! `discovery`), and the boundary each platform's web view plugs into
 //! (`host`).
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 pub mod address;
 pub mod discovery;
 pub mod failure;

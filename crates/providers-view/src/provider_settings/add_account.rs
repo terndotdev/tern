@@ -238,18 +238,17 @@ impl AddAccount {
         let install = progress.install.as_ref();
         let auth = progress.auth.as_ref();
         let downloading = install.filter(|install| install.phase == InstallPhase::Downloading);
-        let line: SharedString = match (install.map(|install| install.phase), auth) {
+        let line: SharedString = match (install, auth) {
             _ if signed_in => pt.signed_in.into(),
-            (Some(InstallPhase::Downloading), _) => {
-                let install = downloading.expect("downloading");
-                (pt.downloading)(
-                    install.downloaded_bytes as f64 / 1_000_000.,
-                    install.total_bytes.map(|total| total as f64 / 1_000_000.),
-                )
-                .into()
+            (Some(install), _) if install.phase == InstallPhase::Downloading => (pt.downloading)(
+                install.downloaded_bytes as f64 / 1_000_000.,
+                install.total_bytes.map(|total| total as f64 / 1_000_000.),
+            )
+            .into(),
+            (Some(install), _) if install.phase == InstallPhase::Extracting => pt.extracting.into(),
+            (Some(install), _) if install.phase == InstallPhase::Verifying => {
+                pt.verifying_download.into()
             }
-            (Some(InstallPhase::Extracting), _) => pt.extracting.into(),
-            (Some(InstallPhase::Verifying), _) => pt.verifying_download.into(),
             (_, Some(auth)) if auth.phase == AuthPhase::Starting => pt.starting.into(),
             (_, Some(auth)) if auth.phase == AuthPhase::Verifying => pt.verifying.into(),
             (_, Some(auth)) if auth.phase == AuthPhase::Waiting => pt.finish_in_browser.into(),

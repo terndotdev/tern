@@ -3,6 +3,8 @@
 //! rows share (`marks`). The app hands it the rows and does what a click
 //! asks.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod marks;
 pub mod panel;
 pub mod text;

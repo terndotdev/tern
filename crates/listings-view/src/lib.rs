@@ -4,6 +4,8 @@
 //! opens them, puts its functions in [`host::Host`] and binds Esc to
 //! [`ClosePage`] in their key context, [`CONTEXT`].
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod common;
 mod glyph;
 pub mod host;

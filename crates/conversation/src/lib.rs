@@ -7,6 +7,8 @@
 //!
 //! It knows nothing about the UI, so its tests run without GPUI.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 pub mod command;
 pub mod context;
 pub mod file_links;
