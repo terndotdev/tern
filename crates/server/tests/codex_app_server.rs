@@ -509,9 +509,11 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) -> TestR
         );
         if matches!(case, CloseCase::LateRejection | CloseCase::LateNotLoaded) {
             tokio::time::pause();
-            let error = close.await.unwrap_err();
+            let result = close.await;
             tokio::time::resume();
-            assert!(matches!(error, Error::Timeout(method) if method == "thread/unsubscribe"));
+            assert!(
+                matches!(result, Err(Error::Timeout(method)) if method == "thread/unsubscribe")
+            );
         } else {
             drop(close);
         }
