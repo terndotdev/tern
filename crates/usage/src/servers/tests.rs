@@ -206,3 +206,69 @@ fn access_requests_stay_with_the_server_that_asked() {
     // The sum carries none, so none can reach the wrong server.
     assert!(fleet.shown().unwrap().summary.access_requests.is_none());
 }
+
+#[test]
+fn a_format_change_excludes_the_last_answer_until_a_compatible_read() {
+    let mut fleet = fleet(&["mac", "vps"]);
+    let id = fleet.start("mac");
+    fleet.finish("mac", id, Ok(answer("mac")));
+    let one = tokens(&fleet);
+    let mut vps = answer("vps");
+    vps.input.since_day = "2026-12-01".into();
+    let id = fleet.start("vps");
+    fleet.finish("vps", id, Ok(vps.clone()));
+    assert_eq!(tokens(&fleet), one * 2);
+    assert_eq!(fleet.shown().unwrap().input, vps.input);
+
+    let id = fleet.start("vps");
+    fleet.finish("vps", id, Err(Problem::Offline));
+    assert!(fleet.kept("vps"));
+    assert_eq!(tokens(&fleet), one * 2);
+
+    let mut incompatible = vps.clone();
+    incompatible.summary.contract_version = CONTRACT_VERSION + 1;
+    let id = fleet.start("vps");
+    fleet.finish("vps", id, Ok(incompatible));
+    assert!(!fleet.kept("vps"));
+    assert_eq!(tokens(&fleet), one);
+    assert_eq!(fleet.shown().unwrap().input, input());
+    assert_eq!(fleet.coverage().unwrap().contributing, ["mac"]);
+
+    let mut only_vps = Selection::default();
+    only_vps.toggle("mac", fleet.listed());
+    fleet.set_selection(only_vps);
+    assert!(fleet.kept("vps"));
+    assert_eq!(fleet.shown().unwrap().input, vps.input);
+    fleet.set_selection(Selection::default());
+    let id = fleet.start("vps");
+    fleet.finish("vps", id, Err(Problem::Offline));
+    assert!(!fleet.kept("vps"));
+    assert_eq!(tokens(&fleet), one);
+
+    let id = fleet.start("vps");
+    fleet.finish("vps", id, Ok(vps.clone()));
+    assert!(fleet.kept("vps"));
+    assert_eq!(tokens(&fleet), one * 2);
+    assert_eq!(fleet.shown().unwrap().input, vps.input);
+}
+
+#[test]
+fn two_selected_servers_with_incompatible_refreshes_have_no_sum() {
+    let mut fleet = fleet(&["mac", "vps"]);
+    for key in ["mac", "vps"] {
+        let id = fleet.start(key);
+        fleet.finish(key, id, Ok(answer(key)));
+        let mut old = answer(key);
+        old.summary.contract_version = CONTRACT_VERSION - 3;
+        let id = fleet.start(key);
+        fleet.finish(key, id, Ok(old));
+        assert!(fleet.shown().is_none());
+        assert!(fleet.coverage().is_none());
+    }
+    assert_eq!(fleet.body(false), Body::Problem);
+    assert_eq!(fleet.problems().len(), 2);
+    let id = fleet.start("mac");
+    fleet.finish("mac", id, Ok(answer("mac")));
+    assert_eq!(fleet.body(true), Body::Overview);
+    assert_eq!(fleet.coverage().unwrap().contributing, ["mac"]);
+}

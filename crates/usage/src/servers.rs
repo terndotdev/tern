@@ -120,7 +120,7 @@ pub struct Fleet {
     listed: Vec<Listed>,
     selection: Selection,
     reads: BTreeMap<String, Reads>,
-    /// When each server's answer landed, the last one highest: it gives the
+    /// When each mergeable answer landed, the last one highest: it gives the
     /// window the summed answer is drawn over.
     landed: BTreeMap<String, u64>,
     landings: u64,
@@ -181,11 +181,15 @@ impl Fleet {
         let Some(reads) = self.reads.get_mut(key) else {
             return false;
         };
-        let before = reads.shown().cloned();
         if !reads.finish(id, outcome) {
             return false;
         }
-        if reads.shown() != before.as_ref() {
+        // Reads keeps the previous answer for a server viewed alone. Once
+        // its format changes, even a later connection failure must not put
+        // that answer back in a combined total.
+        if matches!(reads.problem(), Some(Problem::Incompatible { .. })) {
+            self.landed.remove(key);
+        } else if reads.problem().is_none() {
             self.landings += 1;
             self.landed.insert(key.to_owned(), self.landings);
         }
@@ -243,9 +247,17 @@ impl Fleet {
 
     /// Whether `key`'s last answer still shows despite its problem.
     pub fn kept(&self, key: &str) -> bool {
-        self.reads
-            .get(key)
-            .is_some_and(|reads| reads.shown().is_some())
+        self.selected().any(|server| server.key == key)
+            && self
+                .counted_answer(key, self.selected().nth(1).is_some())
+                .is_some()
+    }
+
+    fn counted_answer(&self, key: &str, several: bool) -> Option<&Answer> {
+        if several && !self.landed.contains_key(key) {
+            return None;
+        }
+        self.reads.get(key)?.shown()
     }
 
     /// What the page draws, given whether the sum has tokens for the
@@ -339,9 +351,10 @@ impl Fleet {
     /// Sums the answers of the servers picked, over the window of the
     /// answer that landed last.
     fn merge(&mut self) {
+        let several = self.selected().nth(1).is_some();
         let answers: Vec<(&Listed, &Answer)> = self
             .selected()
-            .filter_map(|server| Some((server, self.reads.get(&server.key)?.shown()?)))
+            .filter_map(|server| Some((server, self.counted_answer(&server.key, several)?)))
             .collect();
         let latest = answers
             .iter()
