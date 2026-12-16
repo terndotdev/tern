@@ -105,7 +105,7 @@ fn byte_ranges_to_utf16(line: &str, ranges: &[(u32, u32)]) -> Vec<Range> {
 
 /// Upstream's `searchContents` on one index.
 pub fn search(index: &Index, input: &Query<'_>) -> Result<Value, IndexError> {
-    if !index.is_content_index_ready() {
+    if !index.is_content_index_ready()? {
         if let Some(result) = search_with_git(index, input) {
             return Ok(result);
         }
@@ -252,10 +252,9 @@ fn grep(
     cursor: Option<usize>,
     time_budget_ms: u64,
 ) -> Result<GrepPage, String> {
-    let guard = index
-        .picker()
-        .read()
-        .map_err(|error| format!("Failed to acquire file picker lock: {error}"))?;
+    let guard = index.picker().read().map_err(|error| {
+        format!("Failed to acquire file picker lock: {error}. Restart the server.")
+    })?;
     let picker = guard
         .as_ref()
         .ok_or_else(|| "File picker not initialized. Call fff_create_instance first.".to_owned())?;

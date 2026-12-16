@@ -295,10 +295,9 @@ impl Index {
     }
 
     fn with_picker<T>(&self, use_picker: impl FnOnce(&FilePicker) -> T) -> Result<T, String> {
-        let guard = self
-            .picker
-            .read()
-            .map_err(|error| format!("Failed to acquire file picker lock: {error}"))?;
+        let guard = self.picker.read().map_err(|error| {
+            format!("Failed to acquire file picker lock: {error}. Restart the server.")
+        })?;
         let picker = guard.as_ref().ok_or_else(|| {
             "File picker not initialized. Call fff_create_instance first.".to_owned()
         })?;
@@ -306,14 +305,7 @@ impl Index {
     }
 
     fn scan_progress(&self) -> Result<fff_search::file_picker::ScanProgress, String> {
-        let guard = self
-            .picker
-            .read()
-            .map_err(|error| format!("Failed to acquire file picker lock: {error}"))?;
-        let picker = guard
-            .as_ref()
-            .ok_or_else(|| "File picker not initialized".to_owned())?;
-        Ok(picker.get_scan_progress())
+        self.with_picker(|picker| picker.get_scan_progress())
     }
 
     /// Polls until the scan and any content warmup finish: `Ok(false)` when
@@ -332,27 +324,26 @@ impl Index {
         }
     }
 
-    fn is_scanning(&self) -> bool {
+    fn search_progress(&self) -> Result<fff_search::file_picker::ScanProgress, IndexError> {
         self.scan_progress()
-            .map_or(true, |progress| progress.is_scanning)
+            .map_err(|reason| IndexError::SearchFailed { reason })
     }
 
-    pub fn has_incomplete_initial_scan(&self) -> bool {
-        self.initial_scan_timed_out.load(Ordering::SeqCst) && self.is_scanning()
+    fn has_incomplete_initial_scan(&self) -> Result<bool, IndexError> {
+        Ok(self.initial_scan_timed_out.load(Ordering::SeqCst)
+            && self.search_progress()?.is_scanning)
     }
 
     /// Whether the content index is ready; once it is, it stays so.
-    pub fn is_content_index_ready(&self) -> bool {
+    pub fn is_content_index_ready(&self) -> Result<bool, IndexError> {
         if !self.content_index_pending.load(Ordering::SeqCst) {
-            return true;
+            return Ok(true);
         }
-        if let Ok(progress) = self.scan_progress()
-            && !progress.is_scanning
-            && progress.is_warmup_complete
-        {
-            self.content_index_pending.store(false, Ordering::SeqCst);
+        let progress = self.search_progress()?;
+        if !progress.is_scanning && progress.is_warmup_complete {
+            self.mark_content_index_ready();
         }
-        !self.content_index_pending.load(Ordering::SeqCst)
+        Ok(!self.content_index_pending.load(Ordering::SeqCst))
     }
 
     pub fn mark_content_index_ready(&self) {
@@ -508,7 +499,7 @@ impl Index {
 
     /// Every indexed entry with its folders, sorted, up to 25,000.
     pub fn list(self: &Arc<Self>) -> Result<Found, IndexError> {
-        let incomplete = self.has_incomplete_initial_scan();
+        let incomplete = self.has_incomplete_initial_scan()?;
         let result = self.search_visible(PAGE_SIZE, |size| self.mixed_search("", size))?;
         let mapped = map_mixed(result, MAX_ENTRIES);
         let links = self.list_symlink_entries()?;
@@ -542,7 +533,7 @@ impl Index {
         image_only: bool,
     ) -> Result<Found, IndexError> {
         let query = raw_query.replace('[', "");
-        let incomplete = self.has_incomplete_initial_scan();
+        let incomplete = self.has_incomplete_initial_scan()?;
         let mut found = self.search_names(&query, limit, kind, image_only)?;
         // `{` is dropped only when the query finds nothing as a glob, so
         // `*.{ts,tsx}` keeps working.
@@ -765,7 +756,7 @@ impl Index {
     }
 
     fn scan_symlink_entries(&self) -> Result<LinkScan, IndexError> {
-        let index_complete = !self.is_scanning();
+        let index_complete = !self.search_progress()?.is_scanning;
         let mut directories = vec![String::new()];
         directories.extend(self.list_indexed_directories()?);
         let scanned: Vec<ScannedDirectory> = directories
