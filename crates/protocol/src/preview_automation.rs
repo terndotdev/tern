@@ -133,6 +133,16 @@ pub enum Operation {
         /// What a prompt gets.
         text: Option<String>,
     },
+    /// Draws a page of the agent's own out of sight, in none of the tabs.
+    /// Answers a [`Rendered`].
+    #[serde(rename_all = "camelCase")]
+    Render {
+        /// Nothing in it points at a file: the server put its images in it.
+        html: String,
+        /// In CSS pixels.
+        width: u32,
+        color_scheme: ColorScheme,
+    },
 }
 
 /// Something done in a page.
@@ -228,7 +238,7 @@ impl Operation {
     pub fn is_read(&self) -> bool {
         matches!(
             self,
-            Self::Status | Self::Snapshot { .. } | Self::WaitFor { .. }
+            Self::Status | Self::Snapshot { .. } | Self::WaitFor { .. } | Self::Render { .. }
         )
     }
 }
@@ -494,6 +504,38 @@ pub struct Screenshot {
     /// Its size in pixels.
     pub width: u32,
     pub height: u32,
+}
+
+/// The tallest picture an [`Operation::Render`] takes, in CSS pixels.
+pub const MAX_RENDER_HEIGHT: u32 = 4_000;
+
+/// A page drawn by an [`Operation::Render`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rendered {
+    /// How tall the page is, in CSS pixels.
+    pub content_height: u32,
+    /// How much of it the picture shows, from its top.
+    pub captured_height: u32,
+    pub console_messages: Vec<ConsoleMessage>,
+    /// One pixel to a CSS pixel.
+    pub screenshot: Screenshot,
+}
+
+/// Something the page's scripts logged, or threw.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsoleMessage {
+    pub level: ConsoleLevel,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConsoleLevel {
+    Log,
+    Info,
+    Warning,
+    Error,
 }
 
 #[cfg(test)]

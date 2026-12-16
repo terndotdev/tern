@@ -108,6 +108,7 @@ impl Reads {
 }
 
 /// The server's folders.
+#[derive(Clone)]
 pub struct ServerPaths {
     pub base_dir: String,
     state_dir: String,

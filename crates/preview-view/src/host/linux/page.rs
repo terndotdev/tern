@@ -8,7 +8,7 @@ use std::sync::Arc;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_kit::*;
 use gtk::prelude::*;
-use tern_preview::host::{Frame, PICTURE};
+use tern_preview::host::{Detail, Frame, PICTURE};
 use tern_preview::session::Session;
 use tern_protocol::preview_automation::Screenshot;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -172,13 +172,13 @@ impl Surface {
 }
 
 /// `texture` as a PNG in base64, no larger than [`PICTURE`] unless `full`.
-pub(super) fn png(texture: &gtk::gdk::Texture, full: bool) -> Option<Screenshot> {
+pub(super) fn png(texture: &gtk::gdk::Texture, detail: Detail) -> Option<Screenshot> {
     let mut png = texture.save_to_png_bytes().to_vec();
     let (mut width, mut height) = (
         u32::try_from(texture.width()).ok()?,
         u32::try_from(texture.height()).ok()?,
     );
-    if !full && width.max(height) > PICTURE {
+    if detail == Detail::Capped && width.max(height) > PICTURE {
         let small = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
             .ok()?
             .thumbnail(PICTURE, PICTURE);

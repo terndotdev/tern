@@ -10,6 +10,7 @@ use serde::Deserialize;
 use tern_preview::automation::{
     Acted, Ask, POLL, Page, PageState, START, World, evaluation, parse, parse_value,
 };
+use tern_preview::host::Detail;
 use tern_preview::session::Progress;
 use tern_protocol::preview_automation::{
     Action, ColorScheme, Dialog, LoadError, Picture, Readiness as Until, Snapshot, Viewport,
@@ -93,9 +94,13 @@ impl PreviewPanel {
             let page: Page = ask(&this, &Ask::Snapshot, deadline, cx).await?;
             let mut snapshot = page.into_snapshot();
             if picture != Picture::None {
-                let full = picture == Picture::Full;
+                let detail = if picture == Picture::Full {
+                    Detail::Full
+                } else {
+                    Detail::Capped
+                };
                 let taken = this
-                    .update(cx, |this, _| this.session.borrow_mut().picture(full))
+                    .update(cx, |this, _| this.session.borrow_mut().picture(detail))
                     .map_err(|_| CLOSED)?;
                 snapshot.screenshot = Some(answered(taken, deadline, cx).await??);
             }

@@ -4,7 +4,7 @@
 
 pub mod custom;
 
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry};
+use gpui_kit::component::{ActiveTheme as _, Colorize as _, Theme, ThemeMode, ThemeRegistry};
 use std::rc::Rc;
 
 use custom::Palette;
@@ -180,6 +180,85 @@ pub fn message_surface(cx: &App) -> Hsla {
         ]
     });
     SURFACES[usize::from(cx.theme().is_dark())]
+}
+
+/// tern's light or dark theme as the CSS variables a page an agent wrote is
+/// given, named and matched as upstream's `htmlRenderTheme`
+/// (`packages/shared/src/htmlRender.ts`). The theme need not be the one on
+/// screen.
+pub fn page_variables(dark: bool, cx: &App) -> Vec<(&'static str, String)> {
+    let shown = cx.theme();
+    let mut theme = shown.clone();
+    let config = if dark {
+        shown.dark_theme.clone()
+    } else {
+        shown.light_theme.clone()
+    };
+    theme.apply_config(&config);
+    // Upstream's `errorSurface` and `warningSurface`, a wash of the color.
+    let wash = |color: Hsla| theme.background.blend(color.opacity(0.12));
+    // What a chart has past its first color, upstream's own.
+    let charts: [u32; 5] = if dark {
+        [0x2dd4bf, 0xfbbf24, 0xc084fc, 0xfb7185, 0xa3e635]
+    } else {
+        [0x0d9488, 0xd97706, 0x9333ea, 0xe11d48, 0x65a30d]
+    };
+    let colors = [
+        ("--background", theme.background),
+        ("--foreground", theme.foreground),
+        ("--muted", theme.muted),
+        ("--muted-foreground", theme.muted_foreground),
+        ("--card", theme.popover),
+        ("--card-foreground", theme.popover_foreground),
+        ("--popover", theme.popover),
+        ("--popover-foreground", theme.popover_foreground),
+        ("--secondary", theme.secondary),
+        ("--secondary-foreground", theme.secondary_foreground),
+        ("--border", theme.border),
+        ("--input", theme.input),
+        ("--ring", theme.ring),
+        ("--primary", theme.primary),
+        ("--primary-foreground", theme.primary_foreground),
+        // The color that stands out, where `theme.accent` is a hover fill.
+        ("--accent", theme.info),
+        ("--accent-foreground", theme.info_foreground),
+        ("--accent-surface", theme.accent),
+        ("--accent-surface-foreground", theme.accent_foreground),
+        ("--destructive", theme.danger),
+        ("--destructive-foreground", theme.red),
+        ("--destructive-surface", wash(theme.danger)),
+        ("--warning", theme.warning),
+        ("--warning-foreground", theme.yellow),
+        ("--warning-surface", wash(theme.warning)),
+        ("--success", theme.success),
+        ("--success-foreground", theme.green),
+        ("--info", theme.info),
+        ("--info-foreground", theme.link),
+        ("--code-background", theme.muted),
+        ("--code-foreground", theme.foreground),
+        ("--chart-1", theme.info),
+        ("--chart-2", rgb(charts[0]).into()),
+        ("--chart-3", rgb(charts[1]).into()),
+        ("--chart-4", rgb(charts[2]).into()),
+        ("--chart-5", rgb(charts[3]).into()),
+        ("--chart-6", rgb(charts[4]).into()),
+    ];
+    colors
+        .into_iter()
+        .map(|(name, color)| (name, color.to_hex()))
+        .chain([
+            ("--radius", "0.625rem".to_owned()),
+            (
+                "--font-sans",
+                "-apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif".to_owned(),
+            ),
+            (
+                "--font-mono",
+                "\"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+                    .to_owned(),
+            ),
+        ])
+        .collect()
 }
 
 /// The marks find leaves in the conversation, T3 Code's

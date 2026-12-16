@@ -7,7 +7,7 @@ use gtk::gio;
 use gtk::prelude::*;
 use tern_preview::failure::Failure;
 use tern_preview::host::{HostEvent, HostEvents, Navigation};
-use tern_preview::navigation::{Decision, decide};
+use tern_preview::navigation::{Decision, decide, decide_staying};
 use tern_protocol::preview_automation::{Dialog, DialogKind};
 use webkit6::{
     LoadEvent, NavigationPolicyDecision, NetworkError, NetworkSession, PolicyDecision,
@@ -21,6 +21,8 @@ pub(super) struct State {
     pub events: HostEvents,
     pub files: Rc<Files>,
     pub find_ticket: Cell<u64>,
+    /// The page is one an agent wrote, and stays.
+    pub stays: Cell<bool>,
     navigation: RefCell<Navigation>,
     /// The dialog the page waits on, which WebKit holds until it closes.
     dialog: RefCell<Option<ScriptDialog>>,
@@ -37,6 +39,7 @@ impl State {
             files,
             events,
             find_ticket: Cell::default(),
+            stays: Cell::default(),
             navigation: RefCell::default(),
             dialog: RefCell::default(),
         });
@@ -169,6 +172,9 @@ impl State {
     }
 
     fn decision(&self, uri: &str, main_frame: bool) -> Decision {
+        if self.stays.get() {
+            return decide_staying(uri, main_frame);
+        }
         if Files::is_scheme(uri) {
             return if self.files.address(uri).is_some() {
                 Decision::Allow

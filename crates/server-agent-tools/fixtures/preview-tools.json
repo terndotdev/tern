@@ -633,5 +633,44 @@
       "idempotentHint": false,
       "openWorldHint": true
     }
+  },
+  {
+    "name": "html_preview",
+    "title": "Preview HTML",
+    "description": "See how an HTML page you wrote looks, such as a chart, a diagram or a mockup, before you show it. Draws it out of the user's sight. Returns a PNG, `contentHeight` and console output. Self-contained: inline <style> and <script>. Local images as absolute paths are put in the page; `missingImages` names those that could not be. Remote URLs load as-is. Use theme CSS variables on :root, not fixed colors: --background, --foreground, --muted, --card, --popover, --secondary, --border, --ring, --primary, --accent, --destructive, --warning, --success, --info, --code-background (most have a matching -foreground; accent, destructive, and warning also have -surface), --chart-1 to --chart-6, --radius, --font-sans, --font-mono. The base sheet sets background, text, font and an 8px gutter. Let content set the height, and give charts fixed pixel heights: vh units are rejected.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Absolute .html file path. Full-access threads only; others pass html."
+        },
+        "html": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512000,
+          "description": "Inline HTML."
+        },
+        "width": {
+          "type": "integer",
+          "description": "CSS pixels, 240 to 1600. Default 728. Use about 390 for phones."
+        },
+        "appearance": {
+          "type": "string",
+          "enum": [
+            "dark",
+            "light"
+          ],
+          "description": "Default dark."
+        }
+      }
+    },
+    "annotations": {
+      "title": "Preview HTML",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
   }
 ]

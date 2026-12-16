@@ -49,6 +49,21 @@ pub fn decide(url: &str, file_root: Option<&Path>, main_frame: bool) -> Decision
     }
 }
 
+/// The address a page an agent wrote is given, as upstream's `PAGE_URL`. Nothing
+/// is loaded from it. With none, WebKit tells a script neither what it threw nor
+/// what it stored.
+pub const PAGE_URL: &str = "http://tern-page.localhost/page.html";
+
+/// What happens to a navigation to `url` of a page at [`PAGE_URL`], which the web
+/// view stays on. Only its frames load anything else.
+pub fn decide_staying(url: &str, main_frame: bool) -> Decision {
+    let own = url.split('#').next() == Some(PAGE_URL);
+    match decide(url, None, main_frame) {
+        Decision::Allow if !main_frame || own => Decision::Allow,
+        _ => Decision::Block,
+    }
+}
+
 /// `path` is `root` or under it, with `..` and links resolved where the file
 /// exists, so neither leads out.
 fn within(path: &Path, root: &Path) -> bool {
@@ -100,6 +115,31 @@ mod tests {
             Decision::Allow
         );
         assert_eq!(decide("about:blank", None, true), Decision::Allow);
+    }
+
+    #[test]
+    fn a_page_that_stays_loads_only_frames() {
+        assert_eq!(decide_staying(PAGE_URL, true), Decision::Allow);
+        assert_eq!(
+            decide_staying(&format!("{PAGE_URL}#part"), true),
+            Decision::Allow
+        );
+        let other = PAGE_URL.replace("/page", "/other");
+        assert_eq!(decide_staying(&other, true), Decision::Block);
+        assert_eq!(decide_staying("about:blank", true), Decision::Block);
+        assert_eq!(
+            decide_staying("https://example.com/", true),
+            Decision::Block
+        );
+        assert_eq!(
+            decide_staying("mailto:a@example.com", true),
+            Decision::Block
+        );
+        assert_eq!(
+            decide_staying("https://example.com/", false),
+            Decision::Allow
+        );
+        assert_eq!(decide_staying("file:///etc/passwd", false), Decision::Block);
     }
 
     #[test]

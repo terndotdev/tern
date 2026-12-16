@@ -8,9 +8,12 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tern_core::panel::{PanelTab, owners::Owner};
 use tern_preview::automation::{self, Ask};
+use tern_preview::page::Theme;
 use tern_preview_view::panel::PreviewPanel;
+use tern_preview_view::render::render;
 use tern_protocol::preview_automation::{
-    Operation, Readiness, ReportInput, ReportedTab, Request, RequestItem, Size, Status, Tab,
+    ColorScheme, Operation, Readiness, ReportInput, ReportedTab, Request, RequestItem, Size,
+    Status, Tab,
 };
 
 use super::*;
@@ -183,6 +186,28 @@ impl Workspace {
         let done = || Task::ready(Ok(Done::Seen));
         let (address, readiness, tab) = match operation {
             Operation::Status => return Ok((found, done())),
+            Operation::Render {
+                html,
+                width,
+                color_scheme,
+            } => {
+                let dark = match color_scheme {
+                    ColorScheme::Dark => true,
+                    ColorScheme::Light => false,
+                    ColorScheme::System => cx.theme().is_dark(),
+                };
+                let theme = Theme {
+                    dark,
+                    variables: tern_ui::theme::page_variables(dark, cx),
+                };
+                let drawn = render(&html, width, &theme, deadline, window, cx);
+                let doing = cx.background_spawn(async move {
+                    serde_json::to_value(drawn.await?)
+                        .map(Done::Value)
+                        .map_err(|error| error.to_string())
+                });
+                return Ok((None, doing));
+            }
             Operation::Open {
                 address,
                 show,
@@ -372,6 +397,7 @@ fn in_tab(
         ),
         // The workspace does these itself.
         Operation::Status
+        | Operation::Render { .. }
         | Operation::Open { .. }
         | Operation::Navigate { .. }
         | Operation::Close => Task::ready(Ok(())),

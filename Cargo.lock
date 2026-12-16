@@ -8722,6 +8722,8 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "jiff",
+ "quick-xml",
+ "rustix",
  "serde_json",
  "tempfile",
  "tern-protocol",

@@ -7,6 +7,7 @@ mod batch_creation;
 mod delegation;
 mod device;
 mod exposure;
+mod html;
 mod issues;
 mod mac_app;
 mod orchestrator;
@@ -86,6 +87,8 @@ pub struct AgentTools<'a> {
     pub mac_app: &'a Arc<tern_server_devices::mac_app::MacAppBridge>,
     /// The browser tabs of the tern apps connected to this server.
     pub previews: &'a Arc<preview::bridge::PreviewBridge>,
+    /// The server's own folders, whose secrets no page gets.
+    pub paths: &'a tern_server_files::ServerPaths,
     /// Where a snapshot's picture is saved.
     pub browser_artifacts: &'a std::path::Path,
     pub scheduled_tasks: &'a Arc<tern_server_scheduled::ScheduledTasks>,
@@ -214,7 +217,7 @@ impl AgentTools<'_> {
             return self.mac_app_available();
         }
         // `hiddenFromOutsideClients`: these act as the calling thread.
-        if preview::is_tool(name) {
+        if preview::is_tool(name) || html::is_tool(name) {
             return self.caller.thread_id().is_some();
         }
         if matches!(
@@ -347,6 +350,9 @@ impl AgentTools<'_> {
         }
         if preview::is_tool(name) {
             return Ok(self.preview(name, input).await);
+        }
+        if html::is_tool(name) {
+            return Ok(self.html(input).await);
         }
         if name.starts_with("mac_app_") {
             let result = self.mac_app(name, input).await;

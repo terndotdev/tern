@@ -12,8 +12,8 @@ use std::time::Duration;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use tern_protocol::preview_automation::{
-    Action, Address, ColorScheme, DEFAULT_TIMEOUT_MS, Operation, Picture, Readiness, Snapshot,
-    Status, Viewport,
+    Action, Address, ColorScheme, DEFAULT_TIMEOUT_MS, Operation, Picture, Readiness, Screenshot,
+    Snapshot, Status, Viewport,
 };
 
 use super::{AgentTools, ToolResult, text};
@@ -103,28 +103,43 @@ impl AgentTools<'_> {
         if !include && !save {
             return Ok(super::tool_result(Ok(meta)));
         }
-        let png = picture
-            .and_then(|picture| STANDARD.decode(picture.data).ok())
-            .filter(|png| png.len() >= 24 && png.starts_with(b"\x89PNG\r\n\x1a\n"))
-            .ok_or("The page's picture did not come back as a PNG. Try again.")?;
-        let side = |at: usize| u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]);
-        meta["screenshot"] =
-            json!({ "mimeType": "image/png", "width": side(16), "height": side(20) });
+        let (png, screenshot) = png(picture)?;
+        meta["screenshot"] = screenshot;
         if save {
             let path = save_picture(self.browser_artifacts, &url, &png).await?;
             meta["screenshotPath"] = path.into();
         }
-        let mut result = super::tool_result(Ok(meta));
-        if include && let Some(content) = result["content"].as_array_mut() {
-            content.push(
-                json!({ "type": "image", "data": STANDARD.encode(&png), "mimeType": "image/png" }),
-            );
-        }
-        Ok(result)
+        Ok(if include {
+            with_picture(meta, &png)
+        } else {
+            super::tool_result(Ok(meta))
+        })
     }
 }
 
-fn malformed() -> String {
+/// The PNG an app sent, and what is said of it.
+pub(crate) fn png(picture: Option<Screenshot>) -> Result<(Vec<u8>, Value), String> {
+    let png = picture
+        .and_then(|picture| STANDARD.decode(picture.data).ok())
+        .filter(|png| png.len() >= 24 && png.starts_with(b"\x89PNG\r\n\x1a\n"))
+        .ok_or("The page's picture did not come back as a PNG. Try again.")?;
+    let side = |at: usize| u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]);
+    let said = json!({ "mimeType": "image/png", "width": side(16), "height": side(20) });
+    Ok((png, said))
+}
+
+/// A tool's result with a picture beside what it says.
+pub(crate) fn with_picture(said: Value, png: &[u8]) -> Value {
+    let mut result = super::tool_result(Ok(said));
+    if let Some(content) = result["content"].as_array_mut() {
+        content.push(
+            json!({ "type": "image", "data": STANDARD.encode(png), "mimeType": "image/png" }),
+        );
+    }
+    result
+}
+
+pub(crate) fn malformed() -> String {
     "The tern app's answer could not be read. Update tern if its app and server are different versions.".to_owned()
 }
 

@@ -175,6 +175,36 @@ async fn an_agent_drives_the_tabs_of_the_app_that_shows_its_thread() {
     let (agent, snapped) = snapping.await.unwrap();
     assert!(says(&snapped).contains("PNG"), "{snapped}");
 
+    // A page of the agent's own goes to the app with its images in it. A thread without
+    // full access has no file read for it.
+    let image = base.path().join("p-preview/cat.png");
+    std::fs::write(&image, b"GIF89a").unwrap();
+    let html = format!("<img src='{}'><img src='/nowhere.png'>", image.display());
+    let previewing = invoke(agent, "html_preview", json!({ "html": html, "width": 100 }));
+    let request = next_request(&mut app).await;
+    assert_eq!(
+        request["operation"],
+        json!({
+            "kind": "render", "width": 240, "colorScheme": "dark",
+            "html": "<img src='data:image/png;base64,R0lGODlh'><img src='/nowhere.png'>",
+        })
+    );
+    let drawn = json!({
+        "contentHeight": 5000, "capturedHeight": 4000,
+        "consoleMessages": [{ "level": "error", "text": "Oops" }],
+        "screenshot": { "data": PNG, "width": 1600, "height": 1200 },
+    });
+    answer(&mut app, &request, drawn).await;
+    let (mut agent, previewed) = previewing.await.unwrap();
+    let said = success(&previewed);
+    assert_eq!(said["contentHeight"], 5000);
+    assert_eq!(said["missingImages"], json!(["/nowhere.png"]));
+    assert_eq!(said["consoleMessages"][0]["text"], "Oops");
+    assert_eq!(previewed["result"]["content"][1]["data"], PNG);
+    let page = json!({ "path": base.path().join("page.html") });
+    let denied = agent.invoke("html_preview", page, &[]).await;
+    assert!(says(&denied).contains("full-access"), "{denied}");
+
     // The app closes before it answers.
     let closing = invoke(agent, "tern_preview_close", json!({ "tabId": "tab-1" }));
     next_request(&mut app).await;

@@ -73,6 +73,7 @@ pub async fn route(request: Request<Incoming>, own: Arc<super::Own>) -> Response
     let settings = own.settings.current();
     let providers = own.providers.current();
     let browser_artifacts = own.state_dir().join("browser-artifacts");
+    let paths = own.server_paths();
     let tools = AgentTools {
         threads: &own.threads,
         shell: &own.shell,
@@ -84,6 +85,7 @@ pub async fn route(request: Request<Incoming>, own: Arc<super::Own>) -> Response
         devices: &own.devices,
         mac_app: &own.mac_app,
         previews: &own.previews,
+        paths: &paths,
         browser_artifacts: &browser_artifacts,
         scheduled_tasks: &own.scheduled_tasks,
         exposure: &own.mcp_exposure,
