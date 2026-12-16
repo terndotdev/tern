@@ -339,10 +339,10 @@ fn process_error(error: &io::Error) -> String {
 }
 
 pub(super) fn connect_error(target: &str, stderr: &str) -> Option<String> {
-    static AUTH: LazyLock<Regex> = LazyLock::new(|| {
+    static AUTH: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
         Regex::new(
-        r"^(?:\S+: (?:Permission denied \([a-zA-Z0-9,_-]+\)\.?|No supported authentication methods.*)|.*: Too many authentication failures)$",
-    ).unwrap()
+            r"^(?:\S+: (?:Permission denied \([a-zA-Z0-9,_-]+\)\.?|No supported authentication methods.*)|.*: Too many authentication failures)$",
+        )
     });
     let server = "the machine running this tern server";
     if stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
@@ -370,7 +370,7 @@ pub(super) fn connect_error(target: &str, stderr: &str) -> Option<String> {
                 "SSH encountered an untrusted host key while connecting to {target} from {server}. Connect once with ssh from there to identify the host and verify its key before accepting it."
             ));
         }
-        if AUTH.is_match(line) {
+        if AUTH.as_ref().is_ok_and(|pattern| pattern.is_match(line)) {
             return Some(format!(
                 "SSH login failed while connecting to {target}. SSH from {server} must log in without a prompt."
             ));

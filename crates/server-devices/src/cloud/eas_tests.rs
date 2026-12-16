@@ -125,7 +125,7 @@ async fn open_routes_preview_and_releases_the_agent_session_and_billing() {
         .await
         .unwrap();
     assert!(!host.ledger.exists());
-    assert!(host.running("session-1").is_none());
+    assert!(host.running("session-1").unwrap().is_none());
     assert_eq!(*requests.lock().unwrap(), [CREATE, SESSION, STOP]);
 }
 
@@ -175,4 +175,81 @@ async fn unresolved_create_is_reaped_after_restart_by_exact_owned_name() {
     replacement.api = api;
     replacement.list().await.unwrap();
     assert!(!replacement.ledger.exists());
+}
+
+#[tokio::test]
+async fn poisoned_sessions_never_clear_the_ledger_or_confirm_a_stop() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = EasHost::new(
+        config(),
+        temp.path(),
+        Processes::new(temp.path()),
+        tokio::sync::watch::channel(false).1,
+    );
+    std::fs::create_dir_all(host.ledger.parent().unwrap()).unwrap();
+    std::fs::write(&host.ledger, b"saved").unwrap();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = host.running.write().unwrap();
+        panic!("interrupted session update");
+    }));
+    assert!(host.list().await.is_err());
+    assert!(
+        host.shutdown("missing", DevicePlatform::Android)
+            .await
+            .is_err()
+    );
+    assert!(host.agent_binding("missing").await.is_err());
+    host.stop().await;
+    assert_eq!(std::fs::read(host.ledger).unwrap(), b"saved");
+}
+
+#[tokio::test]
+async fn release_rejects_malformed_and_unrelated_agent_replies_before_retry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let step = AtomicUsize::new(0);
+    let fake = Fake::start(
+        move |_, _, _, _, request| match step.fetch_add(1, Ordering::Relaxed) {
+            0 => (StatusCode::OK, Bytes::from_static(b"{")),
+            1 => json_response(json!({"jsonrpc":"2.0","id":"wrong","result":{"ok":true}})),
+            2 => json_response(
+                json!({"jsonrpc":"2.0","id":request["id"],"result":{"ok":true},"error":{"code":1}}),
+            ),
+            _ => json_response(json!({"jsonrpc":"2.0","id":request["id"],"result":{"ok":true}})),
+        },
+    )
+    .await;
+    let endpoint = Endpoint::new(&fake.origin, "fake-token", false).unwrap();
+    let http = Http::default();
+    let session = Session {
+        thread_id: "thread".into(),
+        host_id: "fake".into(),
+        device_id: "phone".into(),
+        platform: DevicePlatform::Android,
+        opened_at: String::new(),
+    };
+    for _ in 0..3 {
+        assert!(release(&http, &endpoint, &session).await.is_err());
+    }
+    release(&http, &endpoint, &session).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let disconnected = Endpoint::new(
+        &format!("http://{}", listener.local_addr().unwrap()),
+        "fake-token",
+        false,
+    )
+    .unwrap();
+    let worker = tokio::spawn(async move {
+        drop(listener.accept().await.unwrap());
+    });
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            release(&http, &disconnected, &session)
+        )
+        .await
+        .unwrap()
+        .is_err()
+    );
+    worker.await.unwrap();
+    release(&http, &endpoint, &session).await.unwrap();
 }

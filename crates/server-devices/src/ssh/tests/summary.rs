@@ -9,14 +9,16 @@ use super::{DeviceHost, DeviceService, Fixture, Registry, Settings, SshHost};
 use crate::ssh::{Probe, SUMMARY_FAILURE};
 use crate::{DevicePlatform, HostKind, HostStatus, Session};
 
-fn poison(host: &SshHost) {
+fn poison(host: &SshHost, interrupt: impl FnOnce()) {
     assert!(
         catch_unwind(AssertUnwindSafe(|| {
-            let mut summary = host.inner.summary.lock().unwrap();
+            let Ok(mut summary) = host.inner.summary.lock() else {
+                return;
+            };
             summary.id = "partial".into();
             summary.label = "partial".into();
             summary.hub_installed = true;
-            panic!("interrupted publication");
+            interrupt();
         }))
         .is_err()
     );
@@ -35,7 +37,7 @@ fn unavailable(error: Value) {
 
 #[tokio::test]
 async fn failed_read_and_publication_stop_waiters_before_ssh() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new().unwrap();
     let host = SshHost::new(fixture.connection("remote"), Arc::new(|_, _| {}));
     let connection = host.inner.connection.lock().await;
     let agent = host.inner.agent.lock().await;
@@ -53,7 +55,7 @@ async fn failed_read_and_publication_stop_waiters_before_ssh() {
             .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
             .is_pending()
     );
-    poison(&host);
+    poison(&host, || panic!("interrupted publication"));
     drop(connection);
     drop(agent);
 
@@ -84,7 +86,7 @@ async fn failed_read_and_publication_stop_waiters_before_ssh() {
         );
         assert!(!summary.hub_installed);
         assert!(host.inner.summary.is_poisoned());
-        assert!(fixture.records().is_empty());
+        assert!(fixture.records().unwrap().is_empty());
     })
     .await
     .unwrap();
@@ -101,7 +103,7 @@ async fn failed_read_and_publication_stop_waiters_before_ssh() {
 #[tokio::test]
 async fn failed_summary_blocks_agent_and_inventory_and_survives_reconciliation() {
     timeout(Duration::from_secs(12), async {
-        let fixture = Fixture::new();
+        let fixture = Fixture::new().unwrap();
         let path = fixture.base().join("settings.json");
         let mut config = json!({
             "enableDeviceSupport": true, "enableAgentDeviceAccess": true,
@@ -111,10 +113,10 @@ async fn failed_summary_blocks_agent_and_inventory_and_survives_reconciliation()
         let settings = Settings::open(&path);
         let mut service = DeviceService::new(settings.clone(), []);
         service.registry = Some(Registry::new(fixture.base(), fixture.processes.clone()));
-        service.sync_config().await;
+        service.sync_config().await.unwrap();
         let registry = service.registry.as_ref().unwrap();
-        let host = registry.ssh("remote").unwrap();
-        service.inspect().await;
+        let host = registry.ssh("remote").unwrap().unwrap();
+        service.inspect().await.unwrap();
         let healthy = host.summary();
         assert!(healthy.hub_installed);
         service.state.publish(|state| {
@@ -135,7 +137,7 @@ async fn failed_summary_blocks_agent_and_inventory_and_survives_reconciliation()
                 opened_at: "now".into(),
             });
         });
-        poison(&host);
+        poison(&host, || panic!("interrupted publication"));
         unavailable(
             service
                 .publish_inventory(&healthy, host.summary(), listed)
@@ -145,10 +147,10 @@ async fn failed_summary_blocks_agent_and_inventory_and_survives_reconciliation()
         assert!(state.host_statuses["remote"].status == HostStatus::Failed);
         assert_eq!(state.sessions.len(), 1);
         assert_eq!(state.devices.len(), 1);
-        let before = fixture.records().len();
+        let before = fixture.records().unwrap().len();
         unavailable(service.agent_ready("remote").await.unwrap_err());
-        service.inspect().await;
-        assert_eq!(fixture.records().len(), before);
+        service.inspect().await.unwrap();
+        assert_eq!(fixture.records().unwrap().len(), before);
         assert_eq!(
             service.state.snapshot().hosts[0]
                 .tool_inspection_error
@@ -167,7 +169,7 @@ async fn failed_summary_blocks_agent_and_inventory_and_survives_reconciliation()
             .push(json!({"id":"other","target":"other","label":"Other"}));
         std::fs::write(&path, config.to_string()).unwrap();
         settings.reload();
-        service.sync_config().await;
+        service.sync_config().await.unwrap();
         let state = service.state.snapshot();
         assert!(state.host_statuses["remote"].status == HostStatus::Failed);
         assert_eq!(
@@ -186,14 +188,14 @@ async fn failed_summary_blocks_agent_and_inventory_and_survives_reconciliation()
 
 #[tokio::test]
 async fn supervisor_reports_failure_and_stops_without_reconnecting() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new().unwrap();
     let (report, mut reports) = tokio::sync::mpsc::unbounded_channel();
     let host = SshHost::new(
         fixture.connection("remote"),
         Arc::new(move |status, detail| report.send((status, detail)).unwrap()),
     );
     host.inner.connection.lock().await.activated = true;
-    poison(&host);
+    poison(&host, || panic!("interrupted publication"));
     timeout(
         Duration::from_secs(3),
         crate::ssh::Inner::supervise(Arc::downgrade(&host.inner), 0),
@@ -204,5 +206,5 @@ async fn supervisor_reports_failure_and_stops_without_reconnecting() {
     assert!(status == HostStatus::Failed);
     assert_eq!(detail.as_deref(), Some(SUMMARY_FAILURE));
     assert!(reports.try_recv().is_err());
-    assert!(fixture.records().is_empty());
+    assert!(fixture.records().unwrap().is_empty());
 }

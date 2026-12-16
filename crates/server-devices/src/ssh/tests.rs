@@ -102,6 +102,11 @@ if 'exec node' in command:
             serveSimAxSettings='/remote/serve-sim/simax/serve-sim-ax-settings',
             serveSimCli='/remote/serve-sim/serve-sim.js'))
     if mode == 'agent-start':
+        if os.path.isfile(name + '.exit'):
+            sys.exit(255)
+        if os.path.isfile(name + '.malformed'):
+            print('{"daemonPort":false,"token":"fake-invalid"}')
+            sys.exit(0)
         result.update(daemonPort=45679, token='fake-agent-token')
     if mode not in ('stop', 'stop-agent'):
         print(json.dumps(result))
@@ -124,16 +129,16 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    fn new() -> std::io::Result<Self> {
         use std::os::unix::fs::PermissionsExt;
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir()?;
         let base = scratch.path();
         let log = base.join("ssh.log");
         let executable = base.join("bin/ssh");
-        fs::create_dir_all(executable.parent().unwrap()).unwrap();
-        fs::write(&executable, SSH).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(base.join("known_hosts"), "").unwrap();
+        fs::create_dir_all(base.join("bin"))?;
+        fs::write(&executable, SSH)?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+        fs::write(base.join("known_hosts"), "")?;
         let mut processes = Processes::new(base);
         processes.env.clear();
         for (name, path) in [
@@ -144,11 +149,11 @@ impl Fixture {
         ] {
             processes.env.insert(name.into(), path.into_os_string());
         }
-        Self {
+        Ok(Self {
             scratch,
             processes,
             log,
-        }
+        })
     }
 
     fn base(&self) -> &Path {
@@ -173,18 +178,18 @@ impl Fixture {
         )
     }
 
-    fn records(&self) -> Vec<Value> {
+    fn records(&self) -> serde_json::Result<Vec<Value>> {
         fs::read_to_string(&self.log)
             .unwrap_or_default()
             .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
+            .map(serde_json::from_str)
             .collect()
     }
 }
 
 #[tokio::test]
 async fn ssh_preflight_filters_only_real_local_destinations() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new().unwrap();
     assert!(local_target::is_local(&fixture.connection("mapped-loopback")).await);
     assert!(!local_target::is_local(&fixture.connection("proxied")).await);
     assert!(!local_target::is_local(&fixture.connection("custom-port")).await);
@@ -192,6 +197,7 @@ async fn ssh_preflight_filters_only_real_local_destinations() {
     assert!(
         fixture
             .records()
+            .unwrap()
             .iter()
             .all(|record| record["args"].as_array().unwrap().contains(&json!("-G")))
     );
@@ -200,16 +206,17 @@ async fn ssh_preflight_filters_only_real_local_destinations() {
     assert_eq!(quote("a'b"), "'a'\"'\"'b'");
 }
 
-async fn failed_probe(fixture: &Fixture) -> String {
-    match fixture.connection("remote").bootstrap(Mode::Probe).await {
-        Err(error) => error,
-        Ok(_) => panic!("the fake SSH probe should fail"),
-    }
+async fn failed_probe(fixture: &Fixture) -> Option<String> {
+    fixture
+        .connection("remote")
+        .bootstrap(Mode::Probe)
+        .await
+        .err()
 }
 
 #[tokio::test]
 async fn ssh_exit_255_is_classified_and_remote_failure_remains_a_bootstrap_error() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new().unwrap();
     fixture
         .processes
         .env
@@ -245,11 +252,13 @@ async fn ssh_exit_255_is_classified_and_remote_failure_remains_a_bootstrap_error
             .processes
             .env
             .insert("FAKE_ERROR".into(), diagnostic.into());
-        let error = failed_probe(&fixture).await;
+        let error = failed_probe(&fixture)
+            .await
+            .expect("the fake SSH probe should fail");
         assert!(error.contains(expected), "{error}");
     }
     assert_eq!(
-        fixture.records().len(),
+        fixture.records().unwrap().len(),
         7,
         "exit 255 never launches Windows detection"
     );
@@ -261,20 +270,24 @@ async fn ssh_exit_255_is_classified_and_remote_failure_remains_a_bootstrap_error
         "FAKE_ERROR".into(),
         "Host key verification failed.\nfake-secret".into(),
     );
-    let error = failed_probe(&fixture).await;
+    let error = failed_probe(&fixture)
+        .await
+        .expect("the fake SSH probe should fail");
     assert!(error.contains("probing tools (exit code 17)"));
     assert!(!error.contains("fake-secret"));
     fixture
         .processes
         .env
         .insert("FAKE_OS".into(), "Windows_NT".into());
-    let error = failed_probe(&fixture).await;
+    let error = failed_probe(&fixture)
+        .await
+        .expect("the fake SSH probe should fail");
     assert!(error.contains("this host runs Windows"));
 }
 
 #[tokio::test]
 async fn forwards_use_a_dedicated_connection_and_reconnect_after_exit() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new().unwrap();
     let mut ssh = fixture.connection("remote");
     ssh.config.port = Some(2222);
     ssh.config.identity_file = Some("/fake/key material".into());
@@ -283,7 +296,7 @@ async fn forwards_use_a_dedicated_connection_and_reconnect_after_exit() {
     let listed = host.list().await.unwrap();
     assert_eq!(listed.devices[0].id, "emulator-5554");
 
-    let records = fixture.records();
+    let records = fixture.records().unwrap();
     let probe = records
         .iter()
         .find(|entry| entry["mode"] == "probe")
@@ -364,6 +377,7 @@ async fn forwards_use_a_dedicated_connection_and_reconnect_after_exit() {
     assert!(
         fixture
             .records()
+            .unwrap()
             .iter()
             .any(|entry| entry["mode"] == "stop")
     );
@@ -371,7 +385,7 @@ async fn forwards_use_a_dedicated_connection_and_reconnect_after_exit() {
 
 #[tokio::test]
 async fn saved_ssh_hosts_feed_device_calls_and_survive_unrelated_edits() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new().unwrap();
     let path = fixture.base().join("settings.json");
     let settings = Settings::open(&path);
     let mut service = DeviceService::new(settings.clone(), []);
@@ -443,6 +457,7 @@ async fn saved_ssh_hosts_feed_device_calls_and_survive_unrelated_edits() {
     assert!(
         fixture
             .records()
+            .unwrap()
             .iter()
             .any(|entry| entry["mode"] == "stop")
     );
@@ -451,7 +466,7 @@ async fn saved_ssh_hosts_feed_device_calls_and_survive_unrelated_edits() {
 
 #[tokio::test]
 async fn remote_command_quotes_each_argument() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new().unwrap();
     let ssh = fixture.connection("remote");
     let output = ssh
         .run(
@@ -465,7 +480,7 @@ async fn remote_command_quotes_each_argument() {
         .await
         .unwrap();
     assert_eq!(output.code, 0);
-    let records = fixture.records();
+    let records = fixture.records().unwrap();
     let args = records[0]["args"].as_array().unwrap();
     let expected = quote(&format!(
         "{}cd \"$HOME/.tern/device/hosts/aabbccddeeff001122334455\" && exec 'adb' 'shell' {} {}",
@@ -478,7 +493,7 @@ async fn remote_command_quotes_each_argument() {
 
 #[tokio::test]
 async fn remote_simulators_use_the_hub_helpers_on_the_remote_mac() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new().unwrap();
     let host = SshHost::new(fixture.connection("remote"), Arc::new(|_, _| {}));
     host.ensure_ready(&|_, _| {}).await.unwrap();
     let device = crate::Device {
@@ -501,6 +516,7 @@ async fn remote_simulators_use_the_hub_helpers_on_the_remote_mac() {
 
     let commands: Vec<_> = fixture
         .records()
+        .unwrap()
         .into_iter()
         .filter(|entry| entry["mode"].is_null())
         .filter_map(|entry| {
@@ -556,12 +572,12 @@ fn quote_words(words: &[&str]) -> String {
 
 #[tokio::test]
 async fn agent_daemon_gets_a_separate_forward_and_can_stop_independently() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new().unwrap();
     let host = SshHost::new(fixture.connection("remote"), Arc::new(|_, _| {}));
     host.ensure_ready(&|_, _| {}).await.unwrap();
     assert!(host.agent_binding("emulator-5554").await.unwrap().is_some());
     assert!(host.agent_binding("emulator-5554").await.unwrap().is_some());
-    let records = fixture.records();
+    let records = fixture.records().unwrap();
     assert_eq!(
         records
             .iter()
@@ -582,10 +598,31 @@ async fn agent_daemon_gets_a_separate_forward_and_can_stop_independently() {
     assert!(
         fixture
             .records()
+            .unwrap()
             .iter()
             .any(|entry| entry["mode"] == "stop-agent")
     );
     host.stop().await;
+}
+
+#[tokio::test]
+async fn failed_agent_starts_leave_no_forward_and_a_retry_discovers_a_new_endpoint() {
+    let fixture = Fixture::new().unwrap();
+    let host = SshHost::new(fixture.connection("remote"), Arc::new(|_, _| {}));
+    for failure in ["exit", "malformed"] {
+        let marker = fixture.log.with_extension(format!("log.{failure}"));
+        fs::write(&marker, "").unwrap();
+        let (a, b) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(host.agent_binding("one"), host.agent_binding("two"))
+        })
+        .await
+        .unwrap();
+        assert!(a.is_err() && b.is_err());
+        assert!(host.inner.agent.lock().await.is_none());
+        fs::remove_file(marker).unwrap();
+    }
+    assert!(host.agent_binding("fresh").await.unwrap().is_some());
+    host.stop_agent().await;
 }
 
 mod summary;

@@ -126,29 +126,29 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
-        let scratch = tempfile::tempdir().unwrap();
+    fn new() -> std::io::Result<Self> {
+        let scratch = tempfile::tempdir()?;
         let base = scratch.path();
         let sdk = base.join("Android Sdk");
         let bin = base.join("bin");
         let log = base.join("commands");
         let mock = base.join("hub-fixture");
-        fs::write(&mock, FAKE_HUB).unwrap();
-        script(&sdk.join("platform-tools/adb"), ADB);
-        script(&sdk.join("emulator/emulator"), EMULATOR);
-        script(&bin.join("npm"), NPM);
+        fs::write(&mock, FAKE_HUB)?;
+        script(&sdk.join("platform-tools/adb"), ADB)?;
+        script(&sdk.join("emulator/emulator"), EMULATOR)?;
+        script(&bin.join("npm"), NPM)?;
         script(
             &bin.join("node"),
             "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n",
-        );
+        )?;
         script(
             &bin.join("ffmpeg"),
             "#!/bin/sh\nprintf ' V..... libx264 fake encoder\\n'\n",
-        );
+        )?;
         script(
             &bin.join("ps"),
             "#!/bin/sh\nprintf '%s\\n' \"${FAKE_PS:-fake process}\"\n",
-        );
+        )?;
         let mut processes = Processes::new(base);
         processes.env.clear();
         for (key, value) in [
@@ -160,13 +160,13 @@ impl Fixture {
         ] {
             processes.env.insert(key.into(), value.to_owned());
         }
-        Self {
+        Ok(Self {
             scratch,
             processes,
             sdk,
             bin,
             log,
-        }
+        })
     }
 
     fn base(&self) -> &Path {
@@ -188,23 +188,26 @@ impl Fixture {
     }
 }
 
-fn script(path: &Path, text: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+fn script(path: &Path, text: &str) -> std::io::Result<()> {
+    fs::create_dir_all(
+        path.parent()
+            .ok_or_else(|| std::io::Error::other("missing tool directory"))?,
+    )?;
+    fs::write(path, text)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
 }
 
-async fn rpc(service: &Arc<DeviceService>, method: &str, payload: Value) -> Value {
-    let request = Request::decode(method, Some(payload)).unwrap();
+async fn rpc(service: &Arc<DeviceService>, method: &str, payload: Value) -> Result<Value, Answer> {
+    let request = Request::decode(method, Some(payload))?;
     match service.call(request, None).await {
-        Answer::Exit(Ok(value)) => value,
-        answer => panic!("{method}: {answer:?}"),
+        Answer::Exit(Ok(value)) => Ok(value),
+        answer => Err(answer),
     }
 }
 
 #[test]
 fn sdk_prefers_a_working_explicit_root_and_resolves_adb_symlinks_on_path() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new().unwrap();
     fixture.processes.env.insert(
         "ANDROID_HOME".into(),
         format!(" {} ", fixture.sdk.display()).into(),
@@ -235,18 +238,22 @@ fn sdk_prefers_a_working_explicit_root_and_resolves_adb_symlinks_on_path() {
 
 #[tokio::test]
 async fn local_device_rpc_installs_and_runs_only_the_fake_android_stack() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new().unwrap();
     let host = fixture.host();
     let settings = Settings::open(fixture.base().join("settings.json"));
     let service = Arc::new(DeviceService::new(
         settings,
         [host.clone() as Arc<dyn DeviceHost>],
     ));
-    let inspect = rpc(&service, "device.list", json!({ "inspectOnly": true })).await;
+    let inspect = rpc(&service, "device.list", json!({ "inspectOnly": true }))
+        .await
+        .unwrap();
     assert_eq!(inspect["hosts"][0]["platforms"][1]["available"], true);
     assert!(!fixture.log.exists());
 
-    let state = rpc(&service, "device.configure", json!({ "enabled": true })).await;
+    let state = rpc(&service, "device.configure", json!({ "enabled": true }))
+        .await
+        .unwrap();
     assert_eq!(state["hostStatus"], "ready");
     assert_eq!(state["devices"][0]["id"], "Pixel_API_36");
     let opened = rpc(
@@ -256,7 +263,8 @@ async fn local_device_rpc_installs_and_runs_only_the_fake_android_stack() {
             "deviceId": "Pixel_API_36", "threadId": "test-thread", "platform": "android",
         }),
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(opened["deviceId"], "emulator-5554");
     let detail = rpc(
         &service,
@@ -266,7 +274,8 @@ async fn local_device_rpc_installs_and_runs_only_the_fake_android_stack() {
             "deviceId": "emulator-5554",
         }),
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(detail["foregroundApp"]["id"], "test.package");
     assert_eq!(
         detail["settings"],
@@ -291,7 +300,8 @@ async fn local_device_rpc_installs_and_runs_only_the_fake_android_stack() {
         "device.close",
         json!({ "threadId": "test-thread", "shutdown": true }),
     )
-    .await;
+    .await
+    .unwrap();
 
     let record = fixture.record().unwrap();
     let port = record["port"].as_u64().unwrap();
@@ -316,7 +326,9 @@ async fn local_device_rpc_installs_and_runs_only_the_fake_android_stack() {
     })
     .await
     .expect("the fake hub restarts");
-    let stopped = rpc(&service, "device.configure", json!({ "enabled": false })).await;
+    let stopped = rpc(&service, "device.configure", json!({ "enabled": false }))
+        .await
+        .unwrap();
     assert_eq!(stopped["hostStatus"], "disabled");
     assert!(host.hub_ready().await.is_none());
     assert!(fixture.record().is_none());
@@ -324,7 +336,7 @@ async fn local_device_rpc_installs_and_runs_only_the_fake_android_stack() {
 
 #[tokio::test]
 async fn maintenance_keeps_active_and_previous_tools_and_redacts_package_manager_output() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new().unwrap();
     let root = fixture.base().join("tools/agent-device");
     for (version, age) in [("0.20.0", 1), ("0.20.1", 2), ("0.20.2", 3)] {
         let dir = root.join(version);
@@ -366,7 +378,8 @@ async fn maintenance_keeps_active_and_previous_tools_and_redacts_package_manager
     script(
         &fixture.bin.join("npm"),
         "#!/bin/sh\nprintf fake-registry-secret >&2\nexit 19\n",
-    );
+    )
+    .unwrap();
     let error = host.update_tool(DeviceTool::Hub).await.unwrap_err();
     assert_eq!(error["exitCode"], 19);
     assert!(!error.to_string().contains("fake-registry-secret"));
@@ -386,12 +399,13 @@ async fn maintenance_keeps_active_and_previous_tools_and_redacts_package_manager
 async fn process_runner_caps_output_and_wait_time() {
     use crate::hub::{HubCommands, ProcessLimits};
 
-    let fixture = Fixture::new();
+    let fixture = Fixture::new().unwrap();
     script(
         &fixture.bin.join("output"),
         "#!/bin/sh\nprintf too-much-output\n",
-    );
-    script(&fixture.bin.join("slow"), "#!/bin/sh\n/bin/sleep 30\n");
+    )
+    .unwrap();
+    script(&fixture.bin.join("slow"), "#!/bin/sh\n/bin/sleep 30\n").unwrap();
     let output = fixture
         .processes
         .run(
@@ -416,4 +430,80 @@ async fn process_runner_caps_output_and_wait_time() {
         )
         .await;
     assert!(matches!(slow, Err(error) if error.kind() == std::io::ErrorKind::TimedOut));
+}
+
+#[tokio::test]
+async fn closed_hub_pipes_fail_waiters_before_the_startup_timeout_and_allow_retry() {
+    let fixture = Fixture::new().unwrap();
+    let host = fixture.host();
+    let marker = fixture.base().join("fail");
+    fs::write(&marker, "").unwrap();
+    fs::write(
+        fixture.base().join("hub-fixture"),
+        format!(
+            r#"import os, time
+if os.path.isfile(os.path.join(os.environ["HOME"],"fail")):
+    os.close(1)
+    os.close(2)
+    time.sleep(30)
+{FAKE_HUB}"#
+        ),
+    )
+    .unwrap();
+    let (a, b) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(host.ensure_ready(&|_, _| {}), host.ensure_ready(&|_, _| {}))
+    })
+    .await
+    .unwrap();
+    assert!(a.is_err() && b.is_err());
+    assert!(host.hub_ready().await.is_none());
+    fs::remove_file(marker).unwrap();
+    host.ensure_ready(&|_, _| {}).await.unwrap();
+    let devices = host.list().await.unwrap().devices;
+    assert!(devices.iter().any(|device| device.id == "Pixel_API_36"));
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn failed_device_listing_needs_a_fresh_healthy_registration() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let fixture = Fixture::new().unwrap();
+    fs::write(
+        fixture.base().join("hub-fixture"),
+        r#"import os, pathlib, sys
+state = pathlib.Path(os.environ["AGENT_DEVICE_STATE_DIR"])
+state.mkdir(parents=True, exist_ok=True)
+(state / "daemon.json").write_bytes((pathlib.Path(os.environ["HOME"]) / "reply").read_bytes())
+sys.exit(1)
+"#,
+    )
+    .unwrap();
+    let reply = fixture.base().join("reply");
+    fs::write(&reply, b"{").unwrap();
+    let host = fixture.host();
+    assert!(host.agent_binding("first").await.is_err());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fs::write(
+        &reply,
+        json!({"httpPort":listener.local_addr().unwrap().port(),"token":"fake-token"}).to_string(),
+    )
+    .unwrap();
+    let worker = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0; 12];
+        socket.read_exact(&mut request).await.unwrap();
+        assert!(request.starts_with(b"GET /health "));
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), host.agent_binding("second"))
+            .await
+            .unwrap()
+            .unwrap()
+            .is_some()
+    );
+    worker.await.unwrap();
 }

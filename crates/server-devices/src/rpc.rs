@@ -87,30 +87,36 @@ impl Request {
     }
 
     pub fn workspace_thread(&self) -> Option<&str> {
-        matches!(self.method, Method::Open).then(|| self.thread_id())
+        matches!(self.method, Method::Open)
+            .then(|| self.input["threadId"].as_str())
+            .flatten()
     }
 
     fn host_id(&self) -> Option<&str> {
         self.input["hostId"].as_str()
     }
 
-    fn device_id(&self) -> &str {
-        self.input["deviceId"]
-            .as_str()
-            .expect("the method requires a device id")
+    fn required(&self, key: &str) -> HostResult<&str> {
+        self.input[key].as_str().ok_or_else(|| {
+            crate::operation(
+                "device",
+                "invalid_request",
+                json!(format!(
+                    "Missing {key}. Check the device request and retry."
+                )),
+            )
+        })
     }
 
-    fn thread_id(&self) -> &str {
-        self.input["threadId"]
-            .as_str()
-            .expect("the method requires a thread id")
-    }
-
-    fn platform(&self) -> DevicePlatform {
-        match self.input["platform"].as_str() {
-            Some("android") => DevicePlatform::Android,
-            Some("ios") => DevicePlatform::Ios,
-            _ => unreachable!("the method requires a platform"),
+    fn platform(&self) -> HostResult<DevicePlatform> {
+        match self.required("platform")? {
+            "android" => Ok(DevicePlatform::Android),
+            "ios" => Ok(DevicePlatform::Ios),
+            _ => Err(crate::operation(
+                "device",
+                "invalid_request",
+                json!("Choose Android or iOS and retry."),
+            )),
         }
     }
 }
@@ -146,8 +152,9 @@ impl DeviceService {
         if !self
             .shutting_down
             .load(std::sync::atomic::Ordering::Acquire)
+            && let Err(error) = self.sync_config().await
         {
-            self.sync_config().await;
+            return Answer::Exit(Err(error));
         }
         if agent
             && matches!(request.method, Method::Open)
@@ -204,9 +211,9 @@ impl DeviceService {
                 let session = self
                     .open(
                         host,
-                        request.device_id(),
-                        request.platform(),
-                        request.thread_id(),
+                        request.required("deviceId")?,
+                        request.platform()?,
+                        request.required("threadId")?,
                         request.input["boot"] != false,
                         workspace_root,
                     )
@@ -215,7 +222,7 @@ impl DeviceService {
             }
             Method::Close => {
                 self.close(
-                    request.thread_id(),
+                    request.required("threadId")?,
                     request.host_id(),
                     request.input["deviceId"].as_str(),
                     request.input["shutdown"] == true,
@@ -224,13 +231,15 @@ impl DeviceService {
                 return Ok(Value::Null);
             }
             Method::Shutdown => {
-                self.shutdown(host, request.device_id(), request.platform())
+                self.shutdown(host, request.required("deviceId")?, request.platform()?)
                     .await?;
                 return Ok(Value::Null);
             }
             Method::Detail | Method::Action => {
                 let action = matches!(request.method, Method::Action).then_some(&request.input);
-                return self.detail(host, request.device_id(), action).await;
+                return self
+                    .detail(host, request.required("deviceId")?, action)
+                    .await;
             }
         }
         Ok(self.state.wire())
@@ -245,18 +254,18 @@ impl DeviceService {
                 DeviceTool::Agent
             };
             host.update_tool(tool).await?;
-            self.inspect().await;
+            self.inspect().await?;
             return Ok(());
         }
         if input["inspectOnly"] == true {
-            self.inspect().await;
+            self.inspect().await?;
         } else if let Some(id) = input["retryHostId"].as_str() {
             let (summary, host) = self.host(id)?;
             if enabled(&self.settings.current(), "enableDeviceSupport") {
                 self.list_host(&summary, host.as_ref()).await;
             }
         } else {
-            self.list().await;
+            self.list().await?;
         }
         Ok(())
     }

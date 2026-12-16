@@ -171,7 +171,7 @@ impl DeviceService {
         device_id: &str,
     ) -> HostResult<serde_json::Value> {
         let _lifecycle = self.lifecycle.lock().await;
-        self.sync_config().await;
+        self.sync_config().await?;
         self.check_agent_access()?;
         let state = self.state.snapshot();
         if !state.sessions.iter().any(|claim| {

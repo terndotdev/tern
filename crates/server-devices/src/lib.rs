@@ -1,5 +1,7 @@
 //! The provider-independent device service in own mode.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod agent;
 mod cloud;
 mod host;
@@ -115,9 +117,16 @@ impl DeviceService {
                 json!({ "_tag": "DeviceHostUnavailableError", "hostId": id, "reason": "The device service is stopping." }),
             );
         }
-        let entry = self.hosts.iter().find(|(summary, _)| summary.id == id).cloned()
-            .or_else(|| self.registry.as_ref().and_then(|ssh| ssh.get(id)))
-            .ok_or_else(|| json!({ "_tag": "DeviceHostUnavailableError", "hostId": id, "reason": "Unknown host." }))?;
+        let entry = if let Some(entry) = self.hosts.iter().find(|(summary, _)| summary.id == id) {
+            Some(entry.clone())
+        } else if let Some(registry) = &self.registry {
+            registry.get(id)?
+        } else {
+            None
+        };
+        let entry = entry.ok_or_else(|| {
+            json!({ "_tag": "DeviceHostUnavailableError", "hostId": id, "reason": "Unknown host." })
+        })?;
         self.check_ssh_summary(&entry.0)?;
         Ok(entry)
     }
@@ -129,7 +138,9 @@ impl DeviceService {
             && let Some(failed) = self
                 .registry
                 .as_ref()
-                .and_then(|registry| registry.ssh(&summary.id))
+                .map(|registry| registry.ssh(&summary.id))
+                .transpose()?
+                .flatten()
                 .and_then(|host| host.failed_summary())
         {
             let error = unavailable(&failed, ssh::SUMMARY_FAILURE);
@@ -149,15 +160,15 @@ impl DeviceService {
         Ok(())
     }
 
-    fn all_hosts(&self) -> Vec<HostEntry> {
+    fn all_hosts(&self) -> HostResult<Vec<HostEntry>> {
         let mut hosts = self.hosts.clone();
         if let Some(registry) = &self.registry {
-            hosts.extend(registry.entries());
+            hosts.extend(registry.entries()?);
         }
-        hosts
+        Ok(hosts)
     }
 
-    async fn sync_config(&self) {
+    async fn sync_config(&self) -> HostResult<()> {
         if let Some(registry) = &self.registry {
             let current = self.settings.current();
             let configs = json!({
@@ -169,7 +180,9 @@ impl DeviceService {
             });
             let configs = self.settings.for_bridge(&configs);
             let previous = self.state.snapshot().sessions;
-            registry.reconcile(&self.state, &configs, &self.hosts).await;
+            registry
+                .reconcile(&self.state, &configs, &self.hosts)
+                .await?;
             let remaining = self.state.snapshot().sessions;
             for claim in previous {
                 if !remaining
@@ -179,6 +192,13 @@ impl DeviceService {
                     self.remove_agent_launcher(&claim);
                 }
             }
+        }
+        Ok(())
+    }
+
+    async fn reload_settings(&self) {
+        if self.sync_config().await.is_err() || self.apply_device_settings(false).await.is_err() {
+            tracing::warn!("Cannot reload device hosts. Restart tern and retry.");
         }
     }
 
@@ -196,8 +216,7 @@ impl DeviceService {
             if self.shutting_down.load(Ordering::Acquire) {
                 return;
             }
-            self.sync_config().await;
-            self.apply_device_settings(false).await;
+            self.reload_settings().await;
         }
         let mut maintenance = tokio::time::interval(std::time::Duration::from_secs(20));
         maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -209,8 +228,7 @@ impl DeviceService {
                     }
                     let _lifecycle = self.lifecycle.lock().await;
                     if self.shutting_down.load(Ordering::Acquire) { return; }
-                    self.sync_config().await;
-                    self.apply_device_settings(false).await;
+                    self.reload_settings().await;
                 }
                 _ = maintenance.tick() => {
                     if let Ok(_lifecycle) = self.lifecycle.try_lock() {
@@ -227,7 +245,11 @@ impl DeviceService {
         }
         let state = self.state.snapshot();
         let enabled = enabled(&self.settings.current(), "enableDeviceSupport");
-        for (summary, host) in self.all_hosts() {
+        let Ok(hosts) = self.all_hosts() else {
+            tracing::warn!("Cannot maintain device hosts. Restart tern.");
+            return;
+        };
+        for (summary, host) in hosts {
             if host.has_cloud_cleanup()
                 || (summary.kind == HostKind::Simlock
                     && state
@@ -251,9 +273,12 @@ impl DeviceService {
             registry.shutdown.send_replace(true);
         }
         let _lifecycle = self.lifecycle.lock().await;
-        stream::iter(self.all_hosts())
-            .for_each_concurrent(4, |(_, host)| async move { host.stop().await })
-            .await;
+        stream::iter(self.all_hosts().unwrap_or_else(|_| {
+            tracing::warn!("Cannot stop remote hosts after a registry failure.");
+            self.hosts.clone()
+        }))
+        .for_each_concurrent(4, |(_, host)| async move { host.stop().await })
+        .await;
     }
 
     fn update_status(&self, id: &str, status: HostStatus, detail: Option<String>) {
@@ -369,30 +394,35 @@ impl DeviceService {
         }
     }
 
-    async fn list(&self) {
+    async fn list(&self) -> HostResult<()> {
         if enabled(&self.settings.current(), "enableDeviceSupport") {
-            for (summary, host) in self.all_hosts() {
+            for (summary, host) in self.all_hosts()? {
                 self.list_host(&summary, host.as_ref()).await;
             }
         }
+        Ok(())
     }
 
-    async fn inspect(&self) {
-        for (summary, host) in self.all_hosts() {
+    async fn inspect(&self) -> HostResult<()> {
+        for (summary, host) in self.all_hosts()? {
             let result = host.inspect().await;
             if self.check_ssh_summary(&summary).is_err() {
                 continue;
             }
-            self.state.publish(|state| {
-                let known = state.hosts.iter_mut().find(|known| known.id == summary.id).expect("known host");
+            self.state.publish_if(|state| {
+                let Some(known) = state.hosts.iter_mut().find(|known| known.id == summary.id) else {
+                    return false;
+                };
                 match result {
                     Ok(summary) => *known = summary,
                     Err(_) => known.tool_inspection_error = Some(
                         "Cannot check versions. Reconnect the host and check again. Installed tools have not been changed.".into(),
                     ),
                 }
+                true
             });
         }
+        Ok(())
     }
 
     async fn configure(&self, input: &Value) -> HostResult<()> {
@@ -412,12 +442,11 @@ impl DeviceService {
             .update(&json!({ "patch": patch }))
             .await
             .map_err(|cause| operation("configure", "settings_failed", cause))?;
-        self.apply_device_settings(true).await;
-        Ok(())
+        self.apply_device_settings(true).await
     }
 
     /// Call under the lifecycle lock so persisted flags and claims change together.
-    async fn apply_device_settings(&self, configure: bool) {
+    async fn apply_device_settings(&self, configure: bool) -> HostResult<()> {
         let settings = self.settings.current();
         let previous = self.state.snapshot();
         let is_enabled = enabled(&settings, "enableDeviceSupport");
@@ -430,14 +459,14 @@ impl DeviceService {
             && !agent_changed
             && previous.onboarding_completed == onboarding
         {
-            return;
+            return Ok(());
         }
         if (!is_enabled && (configure || support_changed)) || (agent_changed && !agent_enabled) {
             for claim in &previous.sessions {
                 self.remove_agent_launcher(claim);
             }
         }
-        for (_, host) in self.all_hosts() {
+        for (_, host) in self.all_hosts()? {
             if !is_enabled && (configure || support_changed) {
                 host.stop().await;
             } else if is_enabled && agent_changed && !agent_enabled {
@@ -459,8 +488,9 @@ impl DeviceService {
             }
         });
         if configure || support_changed {
-            self.list().await;
+            self.list().await?;
         }
+        Ok(())
     }
 }
 

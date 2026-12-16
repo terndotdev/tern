@@ -129,6 +129,10 @@ impl SimlockHost {
         }
     }
 
+    fn lease_error(&self) -> Value {
+        self.failure("Simlock lease state was interrupted. Restart tern before retrying.")
+    }
+
     fn failure(&self, reason: &str) -> Value {
         unavailable(&self.summary(), reason)
     }
@@ -185,7 +189,12 @@ impl SimlockHost {
 
     async fn open(&self, device: &Device, workspace: Option<&str>) -> HostResult<String> {
         let error = || self.failure("Could not open the Simlock lease.");
-        let count = self.runtime.leases.read().expect("Simlock leases").len();
+        let count = self
+            .runtime
+            .leases
+            .read()
+            .map_err(|_| self.lease_error())?
+            .len();
         if count >= self.config.max_leases {
             return Err(self.failure("The Simlock lease limit is reached. Close a lease first."));
         }
@@ -283,7 +292,7 @@ impl SimlockHost {
         self.runtime
             .leases
             .write()
-            .expect("Simlock leases")
+            .map_err(|_| self.lease_error())?
             .insert(id.clone(), lease.clone());
         tokio::spawn(renew_loop(
             Arc::downgrade(&self.runtime),
@@ -325,7 +334,7 @@ impl SimlockHost {
                 "stream",
             )
         };
-        let lease = self.runtime.lease(&id)?;
+        let lease = self.runtime.lease(&id).ok()??;
         Some(HubRoute {
             uri: format!(
                 "{}/v1/leases/{}/{action}",
@@ -341,20 +350,21 @@ impl SimlockHost {
 }
 
 impl Runtime {
-    fn lease(&self, id: &str) -> Option<Arc<Lease>> {
-        self.leases.read().expect("Simlock leases").get(id).cloned()
+    fn lease(&self, id: &str) -> Result<Option<Arc<Lease>>, ()> {
+        Ok(self.leases.read().map_err(|_| ())?.get(id).cloned())
     }
 
-    fn forget(&self, lease: &Lease) {
+    fn forget(&self, lease: &Lease) -> Result<(), ()> {
         if self
             .leases
             .write()
-            .expect("Simlock leases")
+            .map_err(|_| ())?
             .remove(&lease.device.id)
             .is_some()
         {
             lease.ended.notify_one();
         }
+        Ok(())
     }
 
     async fn get(&self, path: &str, endpoint: &Endpoint) -> Result<Value, ()> {
@@ -394,7 +404,7 @@ impl Runtime {
     }
 
     async fn release_locked(&self, lease: &Lease) -> Result<(), ()> {
-        if self.lease(&lease.device.id).is_none() {
+        if self.lease(&lease.device.id)?.is_none() {
             return Ok(());
         }
         let status = self
@@ -405,8 +415,7 @@ impl Runtime {
             )
             .await?;
         if status.is_success() || status == StatusCode::NOT_FOUND {
-            self.forget(lease);
-            Ok(())
+            self.forget(lease)
         } else {
             Err(())
         }
@@ -425,7 +434,7 @@ async fn renew_loop(runtime: Weak<Runtime>, lease: Arc<Lease>, max_age: Duration
             return;
         };
         let _renew = lease.renew.lock().await;
-        if runtime.lease(&lease.device.id).is_none() {
+        if !matches!(runtime.lease(&lease.device.id), Ok(Some(_))) {
             return;
         }
         let now = tokio::time::Instant::now();
@@ -435,7 +444,9 @@ async fn renew_loop(runtime: Weak<Runtime>, lease: Arc<Lease>, max_age: Duration
             }
             // End routing after the configured maximum age even on a lost response.
             // The gateway expires the lease because renewals stopped.
-            runtime.forget(&lease);
+            if runtime.forget(&lease).is_err() {
+                tracing::warn!("Simlock lease state unavailable. Restart tern.");
+            }
             tracing::warn!("Simlock did not confirm lease release at its maximum age");
             return;
         }
@@ -447,7 +458,9 @@ async fn renew_loop(runtime: Weak<Runtime>, lease: Arc<Lease>, max_age: Duration
             )
             .await;
         if result == Ok(StatusCode::NOT_FOUND) {
-            runtime.forget(&lease);
+            if runtime.forget(&lease).is_err() {
+                tracing::warn!("Simlock lease state unavailable. Restart tern.");
+            }
             return;
         }
         next = (tokio::time::Instant::now() + RENEW_INTERVAL).min(deadline);
@@ -478,12 +491,15 @@ impl DeviceHost for SimlockHost {
 
     fn list(&self) -> HostTask<'_, Inventory> {
         Box::pin(async {
+            if self.runtime.leases.is_poisoned() {
+                return Err(self.lease_error());
+            }
             let mut devices = self.catalog().await?;
             devices.extend(
                 self.runtime
                     .leases
                     .read()
-                    .expect("Simlock leases")
+                    .map_err(|_| self.lease_error())?
                     .values()
                     .map(|lease| lease.device.clone()),
             );
@@ -501,7 +517,7 @@ impl DeviceHost for SimlockHost {
 
     fn shutdown<'a>(&'a self, id: &'a str, _platform: DevicePlatform) -> HostTask<'a, ()> {
         Box::pin(async {
-            if let Some(lease) = self.runtime.lease(id) {
+            if let Some(lease) = self.runtime.lease(id).map_err(|_| self.lease_error())? {
                 self.runtime
                     .release(&lease)
                     .await
@@ -528,7 +544,11 @@ impl DeviceHost for SimlockHost {
                     json!("Could not screenshot the Simlock device."),
                 )
             };
-            let lease = self.runtime.lease(&device.id).ok_or_else(error)?;
+            let lease = self
+                .runtime
+                .lease(&device.id)
+                .map_err(|_| self.lease_error())?
+                .ok_or_else(error)?;
             let file = tempfile::Builder::new()
                 .suffix(".png")
                 .tempfile_in(lease.dir.path())
@@ -565,30 +585,33 @@ impl DeviceHost for SimlockHost {
 
     fn agent_binding<'a>(&'a self, device_id: &'a str) -> HostTask<'a, Option<Binding>> {
         Box::pin(async {
-            Ok(self.runtime.lease(device_id).map(|lease| {
-                Binding::shared(
-                    lease.endpoint.clone(),
-                    lease.session.clone(),
-                    lease.dir.path().to_owned(),
-                    lease.install_dir.clone(),
-                )
-            }))
+            Ok(self
+                .runtime
+                .lease(device_id)
+                .map_err(|_| self.lease_error())?
+                .map(|lease| {
+                    Binding::shared(
+                        lease.endpoint.clone(),
+                        lease.session.clone(),
+                        lease.dir.path().to_owned(),
+                        lease.install_dir.clone(),
+                    )
+                }))
         })
     }
 
     fn stop(&self) -> futures_util::future::BoxFuture<'_, ()> {
         Box::pin(async move {
-            let leases: Vec<_> = self
-                .runtime
-                .leases
-                .read()
-                .expect("Simlock leases")
-                .values()
-                .cloned()
-                .collect();
+            let leases: Vec<_> = match self.runtime.leases.read() {
+                Ok(leases) => leases.values().cloned().collect(),
+                Err(_) => {
+                    tracing::warn!("Simlock lease state unavailable. Restart tern.");
+                    return;
+                }
+            };
             stream::iter(leases).for_each_concurrent(4, |lease| async move {
                 if self.runtime.release(&lease).await.is_err() {
-                    self.runtime.forget(&lease);
+                    let _ = self.runtime.forget(&lease);
                     tracing::warn!(host = %self.config.id, "Simlock did not confirm lease release");
                 }
             }).await;

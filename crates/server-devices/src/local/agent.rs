@@ -87,6 +87,8 @@ impl Agent {
             endpoint = Some(registered);
         }
         if endpoint.is_none() {
+            // Listing devices can fail after it started a healthy daemon.
+            // Only a compatible registration that answers /health proves readiness.
             let _ = run_cli(
                 &processes,
                 &node,

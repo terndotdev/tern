@@ -227,8 +227,11 @@ impl Tools {
     }
 
     fn versions_of(&self, spec: Spec) -> io::Result<Vec<(String, PathBuf, SystemTime)>> {
-        static VERSION: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$").unwrap());
+        static VERSION: LazyLock<Result<Regex, regex::Error>> =
+            LazyLock::new(|| Regex::new(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$"));
+        let pattern = VERSION
+            .as_ref()
+            .map_err(|_| io::Error::other("Invalid device version pattern."))?;
         let entries = match fs::read_dir(self.root.join(spec.name)) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -238,7 +241,7 @@ impl Tools {
         for entry in entries {
             let entry = entry?;
             let name = entry.file_name();
-            if let Some(version) = name.to_str().filter(|name| VERSION.is_match(name))
+            if let Some(version) = name.to_str().filter(|name| pattern.is_match(name))
                 && spec.complete(&entry.path(), version)
             {
                 let written = fs::metadata(entry.path().join(".install-complete"))?.modified()?;
@@ -279,7 +282,7 @@ impl Maintenance {
         let nonce = candidate
             .path()
             .file_name()
-            .expect("the candidate has a filename")
+            .ok_or_else(|| io::Error::other("Invalid device maintenance directory."))?
             .to_string_lossy();
         let file = format!("{pid}.{nonce}.json");
         fs::write(

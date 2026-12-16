@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -33,8 +33,7 @@ pub(super) struct Forward {
 }
 
 struct Reader {
-    task: JoinHandle<()>,
-    text: Arc<Mutex<String>>,
+    task: JoinHandle<std::io::Result<String>>,
 }
 
 impl Drop for Reader {
@@ -56,8 +55,14 @@ impl Forward {
         let mut child = ssh
             .forward(port, started.hub_port)
             .map_err(|_| retry("Could not start the SSH device port forward."))?;
-        let stderr = Reader::start(child.stderr.take().expect("SSH stderr is piped"));
-        let origin = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("a loopback URL");
+        let stderr = Reader::start(
+            child
+                .stderr
+                .take()
+                .ok_or_else(|| retry("SSH did not provide a diagnostic stream."))?,
+        );
+        let origin = Url::parse(&format!("http://127.0.0.1:{port}/"))
+            .map_err(|_| retry("Could not build the SSH loopback URL."))?;
         let endpoint = HubEndpoint::new(origin.clone(), Some(&started.hub_token))
             .ok_or_else(|| retry("The SSH host did not send a usable device hub token."))?;
         let discovery = super::discovery(&started.probe.platforms);
@@ -81,8 +86,12 @@ impl Forward {
             loop {
                 if !forward.alive() {
                     // The stderr task can still have a final diagnostic to read from the pipe.
-                    let _ = (&mut forward.stderr.task).await;
-                    let stderr = forward.stderr.text.lock().expect("SSH diagnostic lock");
+                    let stderr = (&mut forward.stderr.task)
+                        .await
+                        .map_err(|_| {
+                            retry("The SSH diagnostic reader stopped. Reconnect the host.")
+                        })?
+                        .map_err(|_| retry("Cannot read SSH diagnostics. Reconnect the host."))?;
                     let error = forward
                         .child
                         .try_wait()
@@ -129,8 +138,11 @@ fn retry(message: &str) -> Error {
 }
 
 pub(super) async fn healthy(origin: &Url) -> bool {
+    let Ok(ready) = origin.join("readyz") else {
+        return false;
+    };
     let Ok(request) = Request::builder()
-        .uri(origin.join("readyz").expect("a readiness URL").as_str())
+        .uri(ready.as_str())
         .body(Empty::<Bytes>::new())
     else {
         return false;
@@ -143,25 +155,22 @@ pub(super) async fn healthy(origin: &Url) -> bool {
 
 impl Reader {
     fn start(mut input: impl AsyncRead + Unpin + Send + 'static) -> Self {
-        let text = Arc::new(Mutex::new(String::new()));
-        let task = tokio::spawn({
-            let text = text.clone();
-            async move {
-                let mut chunk = [0; 4096];
-                while let Ok(read) = input.read(&mut chunk).await {
-                    if read == 0 {
-                        break;
-                    }
-                    let mut text = text.lock().expect("SSH diagnostic lock");
-                    text.push_str(&String::from_utf8_lossy(&chunk[..read]));
-                    if text.len() > 4096 {
-                        let cut = text.ceil_char_boundary(text.len() - 4096);
-                        text.drain(..cut);
-                    }
+        let task = tokio::spawn(async move {
+            let mut text = String::new();
+            let mut chunk = [0; 4096];
+            loop {
+                let read = input.read(&mut chunk).await?;
+                if read == 0 {
+                    return Ok(text);
+                }
+                text.push_str(&String::from_utf8_lossy(&chunk[..read]));
+                if text.len() > 4096 {
+                    let cut = text.ceil_char_boundary(text.len() - 4096);
+                    text.drain(..cut);
                 }
             }
         });
-        Self { task, text }
+        Self { task }
     }
 }
 

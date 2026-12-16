@@ -13,8 +13,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
-        let scratch = tempfile::tempdir().unwrap();
+    fn new() -> std::io::Result<Self> {
+        let scratch = tempfile::tempdir()?;
         let mut processes = Processes::new(scratch.path());
         processes.env.clear();
         processes
@@ -23,7 +23,7 @@ impl Fixture {
         processes
             .env
             .insert("PATH".into(), scratch.path().join("bin").into_os_string());
-        Self { scratch, processes }
+        Ok(Self { scratch, processes })
     }
 
     fn base(&self) -> &Path {
@@ -31,11 +31,11 @@ impl Fixture {
     }
 
     /// An SDK with Platform-Tools and the emulator at `relative`.
-    fn sdk(&self, relative: &str) -> PathBuf {
+    fn sdk(&self, relative: &str) -> std::io::Result<PathBuf> {
         let root = self.base().join(relative);
-        tool(&root.join("platform-tools/adb"));
-        tool(&root.join("emulator/emulator"));
-        root
+        tool(&root.join("platform-tools/adb"))?;
+        tool(&root.join("emulator/emulator"))?;
+        Ok(root)
     }
 
     fn set(&mut self, name: &str, value: &Path) {
@@ -45,21 +45,26 @@ impl Fixture {
     }
 }
 
-fn tool(path: &Path) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, "#!/bin/sh\n").unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+fn tool(path: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(
+        path.parent()
+            .ok_or_else(|| std::io::Error::other("missing tool directory"))?,
+    )?;
+    fs::write(path, "#!/bin/sh\n")?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
 }
 
 /// Homebrew's `android-commandlinetools` keeps its SDK under its prefix's `share`, where neither
 /// Android Studio's folders nor `PATH` lead.
 #[test]
 fn a_homebrew_sdk_is_found_after_the_configured_and_android_studio_ones() {
-    let mut fixture = Fixture::new();
-    let homebrew = fixture.sdk("homebrew/share/android-commandlinetools");
+    let mut fixture = Fixture::new().unwrap();
+    let homebrew = fixture
+        .sdk("homebrew/share/android-commandlinetools")
+        .unwrap();
     // What the cask holds before `sdkmanager` installs anything.
     let bare = fixture.base().join("bare/share/android-commandlinetools");
-    tool(&bare.join("cmdline-tools/latest/bin/sdkmanager"));
+    tool(&bare.join("cmdline-tools/latest/bin/sdkmanager")).unwrap();
 
     assert_eq!(
         AndroidSdk::discover_among(&fixture.processes, []).root,
@@ -72,9 +77,9 @@ fn a_homebrew_sdk_is_found_after_the_configured_and_android_studio_ones() {
 
     let found =
         |processes: &Processes| AndroidSdk::discover_among(processes, [homebrew.clone()]).root;
-    let studio = fixture.sdk("Library/Android/sdk");
+    let studio = fixture.sdk("Library/Android/sdk").unwrap();
     assert_eq!(found(&fixture.processes), Some(studio));
-    let configured = fixture.sdk("configured");
+    let configured = fixture.sdk("configured").unwrap();
     fixture.set("ANDROID_SDK_ROOT", &configured);
     assert_eq!(found(&fixture.processes), Some(configured));
 }
@@ -84,8 +89,10 @@ fn a_homebrew_sdk_is_found_after_the_configured_and_android_studio_ones() {
 /// another folder.
 #[test]
 fn the_found_sdk_reaches_the_tools_environment() {
-    let mut fixture = Fixture::new();
-    let homebrew = fixture.sdk("homebrew/share/android-commandlinetools");
+    let mut fixture = Fixture::new().unwrap();
+    let homebrew = fixture
+        .sdk("homebrew/share/android-commandlinetools")
+        .unwrap();
     let sdk = AndroidSdk::discover_among(&fixture.processes, [homebrew.clone()]);
 
     let env = sdk.process_env(&fixture.processes);

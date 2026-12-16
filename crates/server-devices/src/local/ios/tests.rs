@@ -29,10 +29,10 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
-        let scratch = tempfile::tempdir().unwrap();
+    fn new() -> std::io::Result<Self> {
+        let scratch = tempfile::tempdir()?;
         let bin = scratch.path().join("bin");
-        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&bin)?;
         let mut processes = Processes::new(scratch.path());
         processes.env.clear();
         processes
@@ -42,17 +42,17 @@ impl Fixture {
             "FAKE_LOG".into(),
             scratch.path().join("log").into_os_string(),
         );
-        Self { scratch, processes }
+        Ok(Self { scratch, processes })
     }
 
     fn base(&self) -> &Path {
         self.scratch.path()
     }
 
-    fn tool(&self, name: &str, script: &str) -> PathBuf {
+    fn tool(&self, name: &str, script: &str) -> std::io::Result<PathBuf> {
         let path = self.base().join("bin").join(name);
-        write_executable(&path, script);
-        path
+        write_executable(&path, script)?;
+        Ok(path)
     }
 
     fn log(&self) -> Vec<String> {
@@ -64,10 +64,13 @@ impl Fixture {
     }
 }
 
-fn write_executable(path: &Path, script: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, script).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+fn write_executable(path: &Path, script: &str) -> std::io::Result<()> {
+    fs::create_dir_all(
+        path.parent()
+            .ok_or_else(|| std::io::Error::other("missing tool directory"))?,
+    )?;
+    fs::write(path, script)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
 }
 
 fn helpers() -> Helpers {
@@ -80,11 +83,11 @@ fn helpers() -> Helpers {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_mac_needs_xcrun_and_the_simulator_of_the_selected_xcode() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new().unwrap();
     let selected = fixture.base().join("xcode_select_link");
     assert_eq!(reason(&fixture.processes, &selected), Some(super::NO_XCRUN));
 
-    fixture.tool("xcrun", XCRUN);
+    fixture.tool("xcrun", XCRUN).unwrap();
     let tools_only = fixture.base().join("CommandLineTools");
     fs::create_dir_all(tools_only.join("usr/bin")).unwrap();
     std::os::unix::fs::symlink(&tools_only, &selected).unwrap();
@@ -99,7 +102,8 @@ fn a_mac_needs_xcrun_and_the_simulator_of_the_selected_xcode() {
     write_executable(
         &app.join("Contents/Developer/usr/bin/simctl"),
         "#!/bin/sh\n",
-    );
+    )
+    .unwrap();
     fixture
         .processes
         .env
@@ -118,8 +122,8 @@ fn a_mac_needs_xcrun_and_the_simulator_of_the_selected_xcode() {
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn only_a_mac_runs_ios_simulators() {
-    let fixture = Fixture::new();
-    fixture.tool("xcrun", XCRUN);
+    let fixture = Fixture::new().unwrap();
+    fixture.tool("xcrun", XCRUN).unwrap();
     assert_eq!(
         reason(&fixture.processes, Path::new("/nonexistent")),
         Some(super::NOT_MAC)
@@ -128,12 +132,12 @@ fn only_a_mac_runs_ios_simulators() {
 
 #[test]
 fn helpers_are_found_beside_the_installed_hub() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new().unwrap();
     let package = fixture.base().join("node_modules/expo-device-hub");
     let entry = package.join("dist/server/cli.mjs");
     assert_eq!(Helpers::beside(&entry), Helpers::default());
     let cli = package.join("vendor/serve-sim/dist/serve-sim.js");
-    write_executable(&cli, "");
+    write_executable(&cli, "").unwrap();
     let found = Helpers::beside(&entry);
     assert_eq!(found.serve_sim_cli.as_deref(), cli.to_str());
     assert_eq!(found.serve_sim_ax_settings, None);
@@ -141,8 +145,8 @@ fn helpers_are_found_beside_the_installed_hub() {
 
 #[tokio::test]
 async fn detail_reads_simctl_and_the_accessibility_helper() {
-    let fixture = Fixture::new();
-    fixture.tool("xcrun", XCRUN);
+    let fixture = Fixture::new().unwrap();
+    fixture.tool("xcrun", XCRUN).unwrap();
     let helpers = helpers();
     let detail = Simulator::new(&fixture.processes, "node", &helpers, "SIM-1")
         .read_detail()
@@ -170,9 +174,9 @@ async fn detail_reads_simctl_and_the_accessibility_helper() {
 
 #[tokio::test]
 async fn actions_run_the_simctl_commands_upstream_runs() {
-    let fixture = Fixture::new();
-    fixture.tool("xcrun", XCRUN);
-    let node = fixture.tool("node", NODE);
+    let fixture = Fixture::new().unwrap();
+    fixture.tool("xcrun", XCRUN).unwrap();
+    let node = fixture.tool("node", NODE).unwrap();
     let node = node.to_str().unwrap();
     let helpers = helpers();
     let simulator = Simulator::new(&fixture.processes, node, &helpers, "SIM-1");
@@ -221,8 +225,8 @@ async fn actions_run_the_simctl_commands_upstream_runs() {
 
 #[tokio::test]
 async fn actions_explain_what_they_cannot_do() {
-    let fixture = Fixture::new();
-    fixture.tool("xcrun", XCRUN);
+    let fixture = Fixture::new().unwrap();
+    fixture.tool("xcrun", XCRUN).unwrap();
     let none = Helpers::default();
     let simulator = &Simulator::new(&fixture.processes, "node", &none, "SIM-1");
     let error = |value: Value| async move { simulator.action(&value).await.unwrap_err() };
@@ -261,7 +265,7 @@ async fn actions_explain_what_they_cannot_do() {
     assert_eq!(failed["exitCode"], 3);
 
     // Without xcrun at all, the command cannot start.
-    let bare = Fixture::new();
+    let bare = Fixture::new().unwrap();
     let failed = Simulator::new(&bare.processes, "node", &none, "SIM-1")
         .action(&json!({ "type": "clearLocation" }))
         .await

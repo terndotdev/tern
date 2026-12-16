@@ -241,10 +241,10 @@ impl HubProxy {
             header::SEC_WEBSOCKET_VERSION,
             HeaderValue::from_static("13"),
         );
-        headers.insert(
-            header::SEC_WEBSOCKET_KEY,
-            HeaderValue::from_str(&key).expect("a base64 key"),
-        );
+        let Ok(key) = HeaderValue::from_str(&key) else {
+            return gateway();
+        };
+        headers.insert(header::SEC_WEBSOCKET_KEY, key);
         if !route.protocols.is_empty() {
             let Ok(mut protocols) = HeaderValue::from_str(&route.protocols.join(", ")) else {
                 return gateway();
@@ -421,11 +421,13 @@ fn secure_response(headers: &mut HeaderMap) {
 }
 
 fn text(status: StatusCode, message: &'static str) -> Response<Body> {
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(full(Bytes::from_static(message.as_bytes())))
-        .expect("a text response builds")
+    let mut response = Response::new(full(Bytes::from_static(message.as_bytes())));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    response
 }
 
 fn unavailable() -> Response<Body> {

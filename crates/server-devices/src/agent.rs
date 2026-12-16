@@ -219,6 +219,14 @@ pub(crate) async fn release(http: &Http, endpoint: &Endpoint, claim: &Session) -
         .await
         .map_err(|_| error())?;
     let value: Value = serde_json::from_slice(&data).map_err(|_| error())?;
+    // The daemon can return just the close outcome. If it includes an
+    // envelope, it must identify this request, never another session.
+    if value.get("jsonrpc").is_some_and(|version| version != "2.0")
+        || value.get("id").is_some_and(|id| id != &session)
+        || value.get("result").is_some() == value.get("error").is_some()
+    {
+        return Err(error());
+    }
     if (status.is_success() && value["result"]["ok"] == true)
         || ((status.is_success() || status == StatusCode::NOT_FOUND)
             && value["error"]["data"]["code"] == "SESSION_NOT_FOUND")
@@ -280,7 +288,7 @@ impl DeviceService {
 
     pub async fn agent_ready(&self, host_id: &str) -> HostResult<bool> {
         let _lifecycle = self.lifecycle.lock().await;
-        self.sync_config().await;
+        self.sync_config().await?;
         self.check_agent_access()?;
         let (summary, _) = self.host(host_id)?;
         if summary.kind == crate::HostKind::Local && !summary.platforms.iter().any(|p| p.available)
@@ -300,7 +308,7 @@ impl DeviceService {
         device_id: &str,
     ) -> HostResult<Option<PathBuf>> {
         let _lifecycle = self.lifecycle.lock().await;
-        self.sync_config().await;
+        self.sync_config().await?;
         self.check_agent_access()?;
         let Some(claim) = self.state.snapshot().sessions.into_iter().find(|claim| {
             claim.thread_id == thread_id && claim.host_id == host_id && claim.device_id == device_id
@@ -328,7 +336,7 @@ impl DeviceService {
         device_id: &str,
     ) -> HostResult<AgentTarget> {
         let _lifecycle = self.lifecycle.lock().await;
-        self.sync_config().await;
+        self.sync_config().await?;
         let (summary, host) = self.host(host_id)?;
         self.check_agent_access()?;
         let claim = self
@@ -530,7 +538,9 @@ mod tests {
         let script = target.launcher.with_file_name("agent-device-launcher.mjs");
         let source = std::fs::read_to_string(&script).unwrap();
         assert!(
-            bound_args(&source).ends_with(r#""--platform","android","--serial","emulator-5554"]"#)
+            bound_args(&source)
+                .unwrap()
+                .ends_with(r#""--platform","android","--serial","emulator-5554"]"#)
         );
         assert!(!source.contains("fake-private-token"));
         assert_eq!(
@@ -571,12 +581,11 @@ printf '%s\n' "$0" "$@"
     }
 
     /// The launcher's own `const bound = [...]` line, apart from the flags the script refuses.
-    fn bound_args(source: &str) -> &str {
+    fn bound_args(source: &str) -> Option<&str> {
         source
             .lines()
             .find_map(|line| line.strip_prefix("const bound = "))
-            .unwrap()
-            .trim_end_matches(';')
+            .map(|args| args.trim_end_matches(';'))
     }
 
     /// agent-device refused every command on an Android launcher that named its emulator with
@@ -614,7 +623,7 @@ printf '%s\n' "$0" "$@"
                 .unwrap();
             let script = target.launcher.with_file_name("agent-device-launcher.mjs");
             let source = std::fs::read_to_string(script).unwrap();
-            assert!(bound_args(&source).ends_with(expected), "{source}");
+            assert!(bound_args(&source).unwrap().ends_with(expected), "{source}");
         }
     }
 }

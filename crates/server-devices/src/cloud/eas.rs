@@ -140,12 +140,30 @@ impl EasHost {
         unavailable(&self.summary(), reason)
     }
 
-    fn credential(&self) -> Option<HeaderMap> {
+    fn state_error(&self) -> Value {
+        unavailable(
+            &summary(HostKind::Eas, &self.config.id, &self.config.label, true),
+            "Expo session state was interrupted. Restart tern before retrying.",
+        )
+    }
+
+    fn check_state(&self) -> HostResult<()> {
+        if self.running.is_poisoned()
+            || self.last_credential.is_poisoned()
+            || self.checked.is_poisoned()
+            || self.confirmed_absent.is_poisoned()
+        {
+            return Err(self.state_error());
+        }
+        Ok(())
+    }
+
+    fn read_credential(&self) -> Option<HeaderMap> {
         if self.config.reference != Reference::None {
             return None;
         }
         let token = self.config.access_token.as_str().unwrap_or_default().trim();
-        let credential = if !token.is_empty() {
+        if !token.is_empty() {
             bearer(token)
         } else if let Ok(token) = std::env::var("EXPO_TOKEN")
             && !token.trim().is_empty()
@@ -161,17 +179,24 @@ impl EasHost {
             let mut headers = HeaderMap::new();
             headers.insert(header::HeaderName::from_static("expo-session"), secret);
             Some(headers)
-        };
-        if let Some(credential) = &credential {
-            *self.last_credential.lock().expect("Expo credential") = Some(credential.clone());
         }
-        credential
+    }
+
+    fn credential(&self) -> HostResult<Option<HeaderMap>> {
+        let credential = self.read_credential();
+        if let Some(credential) = &credential {
+            *self
+                .last_credential
+                .lock()
+                .map_err(|_| self.state_error())? = Some(credential.clone());
+        }
+        Ok(credential)
     }
 
     async fn start_credential(&self) -> HostResult<HeaderMap> {
         if self.config.reference == Reference::None {
             return self
-                .credential()
+                .credential()?
                 .ok_or_else(|| self.failure("Sign in to Expo or configure an Expo access token."));
         }
         let token = self
@@ -182,17 +207,22 @@ impl EasHost {
             .map_err(|reason| self.failure(reason))?;
         let credential =
             bearer(&token).ok_or_else(|| self.failure("The Expo access token is invalid."))?;
-        *self.last_credential.lock().expect("Expo credential") = Some(credential.clone());
+        *self
+            .last_credential
+            .lock()
+            .map_err(|_| self.state_error())? = Some(credential.clone());
         Ok(credential)
     }
 
-    fn cleanup_credential(&self) -> Option<HeaderMap> {
-        self.credential().or_else(|| {
-            self.last_credential
-                .lock()
-                .expect("Expo credential")
-                .clone()
-        })
+    fn cleanup_credential(&self) -> HostResult<Option<HeaderMap>> {
+        if let Some(headers) = self.credential()? {
+            return Ok(Some(headers));
+        }
+        Ok(self
+            .last_credential
+            .lock()
+            .map_err(|_| self.state_error())?
+            .clone())
     }
 
     async fn graphql(
@@ -236,7 +266,8 @@ impl EasHost {
                 Err(_) => return Err(self.failure("Could not clear the Expo session record.")),
             }
         }
-        let bytes = serde_json::to_vec(records).expect("serialize Expo session records");
+        let bytes = serde_json::to_vec(records)
+            .map_err(|_| self.failure("Could not encode the Expo session record."))?;
         private_write(&self.ledger, &bytes)
             .map_err(|_| self.failure("Could not save the Expo session record."))
     }
@@ -265,7 +296,7 @@ impl EasHost {
     // Unanswered creates are reconciled only against exact names from our own ledger.
     async fn sweep(&self, headers: &HeaderMap, all: bool) -> HostResult<()> {
         let mut records = self.records()?;
-        let running = self.running.read().expect("Expo sessions").clone();
+        let running = self.running.read().map_err(|_| self.state_error())?.clone();
         let apps = records
             .iter()
             .filter(|record| record.session_id.is_none())
@@ -281,7 +312,10 @@ impl EasHost {
                 (app, result)
             }).buffer_unordered(4).collect().await;
         let now = now_ms();
-        *self.confirmed_absent.lock().expect("Expo pending creates") = records
+        *self
+            .confirmed_absent
+            .lock()
+            .map_err(|_| self.state_error())? = records
             .iter()
             .filter(|record| {
                 record.session_id.is_none() && now.saturating_sub(record.recorded_at) >= 5 * 60_000
@@ -345,7 +379,7 @@ impl EasHost {
         if !remove.is_empty() {
             self.running
                 .write()
-                .expect("Expo sessions")
+                .map_err(|_| self.state_error())?
                 .retain(|_, session| !remove.contains(&session.name));
             records.retain(|record| !remove.contains(&record.name));
             self.save(&records)?;
@@ -370,6 +404,7 @@ impl EasHost {
     }
 
     async fn open(&self, device: &Device, workspace_root: Option<&str>) -> HostResult<String> {
+        self.check_state()?;
         let headers = self.start_credential().await?;
         let configured = self
             .config
@@ -385,7 +420,10 @@ impl EasHost {
         .ok_or_else(|| self.failure("Choose an Expo project for this host in Settings."))?;
         let mut records = self.records()?;
         let pending = {
-            let absent = self.confirmed_absent.lock().expect("Expo pending creates");
+            let absent = self
+                .confirmed_absent
+                .lock()
+                .map_err(|_| self.state_error())?;
             records
                 .iter()
                 .filter(|record| !absent.contains(&record.name))
@@ -420,7 +458,12 @@ impl EasHost {
                 self.failure("Expo could not confirm the session. Its record is kept for cleanup.")
             })?
             .to_owned();
-        records.last_mut().expect("the reserved session").session_id = Some(id.clone());
+        records
+            .last_mut()
+            .ok_or_else(|| {
+                self.failure("The Expo reservation is missing. Check the session before retrying.")
+            })?
+            .session_id = Some(id.clone());
         let result = match self.save(&records) {
             Ok(()) => tokio::select! {
                 biased;
@@ -433,9 +476,9 @@ impl EasHost {
             Ok(session) => {
                 self.running
                     .write()
-                    .expect("Expo sessions")
+                    .map_err(|_| self.state_error())?
                     .insert(id.clone(), session);
-                *self.checked.lock().expect("Expo status check") = Some(Instant::now());
+                *self.checked.lock().map_err(|_| self.state_error())? = Some(Instant::now());
                 Ok(id)
             }
             Err(error) => {
@@ -484,7 +527,7 @@ impl EasHost {
                         let (_, prefix, _) = preview_paths(platform);
                         let uri: Uri = format!("{}{prefix}/api", &preview[..Position::BeforePath])
                             .parse()
-                            .expect("valid preview URL");
+                            .map_err(|_| self.failure("Expo supplied an invalid preview URL."))?;
                         let mut remote_id = None;
                         for retry in 0..4 {
                             if retry != 0 {
@@ -534,8 +577,13 @@ impl EasHost {
         .map_err(|_| self.failure("The Expo session did not start in time."))?
     }
 
-    fn running(&self, id: &str) -> Option<Running> {
-        self.running.read().expect("Expo sessions").get(id).cloned()
+    fn running(&self, id: &str) -> HostResult<Option<Running>> {
+        Ok(self
+            .running
+            .read()
+            .map_err(|_| self.state_error())?
+            .get(id)
+            .cloned())
     }
 
     fn route(&self, path: &str, query: &HubQuery) -> Option<HubRoute> {
@@ -550,7 +598,7 @@ impl EasHost {
         let helper = (platform == DevicePlatform::Ios)
             .then(|| suffix.strip_prefix("/helper/")?.split_once('/'))
             .flatten();
-        let running = self.running.read().expect("Expo sessions");
+        let running = self.running.read().ok()?;
         let id = match helper {
             Some((id, _)) => Some(
                 percent_encoding::percent_decode_str(id)
@@ -600,10 +648,14 @@ impl EasHost {
 impl DeviceHost for EasHost {
     fn summary(&self) -> HostSummary {
         let mut summary = summary(HostKind::Eas, &self.config.id, &self.config.label, true);
-        if self.config.reference == Reference::Invalid
-            || (self.config.reference == Reference::None && self.credential().is_none())
+        if self.check_state().is_err()
+            || self.config.reference == Reference::Invalid
+            || (self.config.reference == Reference::None
+                && !matches!(self.credential(), Ok(Some(_))))
         {
-            let reason = if self.config.reference == Reference::Invalid {
+            let reason = if self.check_state().is_err() {
+                "Expo session state was interrupted. Restart tern before retrying."
+            } else if self.config.reference == Reference::Invalid {
                 "The host's credential reference is invalid or its secret provider is unavailable."
             } else {
                 "Sign in to Expo or configure an Expo access token."
@@ -621,9 +673,10 @@ impl DeviceHost for EasHost {
         _phase: &'a (dyn Fn(crate::HostStatus, Option<String>) + Send + Sync),
     ) -> HostTask<'a, ()> {
         Box::pin(async {
+            self.check_state()?;
             if self.ledger.is_file()
                 && matches!(self.config.reference, Reference::OnePassword { .. })
-                && self.cleanup_credential().is_none()
+                && self.cleanup_credential()?.is_none()
             {
                 let _ = self.start_credential().await;
             }
@@ -633,14 +686,15 @@ impl DeviceHost for EasHost {
 
     fn list(&self) -> HostTask<'_, Inventory> {
         Box::pin(async {
+            self.check_state()?;
             let due = self
                 .checked
                 .lock()
-                .expect("Expo status check")
+                .map_err(|_| self.state_error())?
                 .is_none_or(|checked| checked.elapsed() >= Duration::from_secs(15));
-            if due && let Some(headers) = self.cleanup_credential() {
-                *self.checked.lock().expect("Expo status check") = Some(Instant::now());
+            if due && let Some(headers) = self.cleanup_credential()? {
                 self.sweep(&headers, false).await?;
+                *self.checked.lock().map_err(|_| self.state_error())? = Some(Instant::now());
             }
             let mut devices = vec![
                 Self::catalog(DevicePlatform::Ios, None),
@@ -649,7 +703,7 @@ impl DeviceHost for EasHost {
             devices.extend(
                 self.running
                     .read()
-                    .expect("Expo sessions")
+                    .map_err(|_| self.state_error())?
                     .iter()
                     .map(|(id, session)| Self::catalog(session.platform, Some(id.clone()))),
             );
@@ -671,18 +725,25 @@ impl DeviceHost for EasHost {
 
     fn shutdown<'a>(&'a self, id: &'a str, _platform: DevicePlatform) -> HostTask<'a, ()> {
         Box::pin(async move {
-            let Some(session) = self.running(id) else {
+            self.check_state()?;
+            let Some(session) = self.running(id)? else {
                 return Ok(());
             };
             let headers = self
-                .cleanup_credential()
+                .cleanup_credential()?
                 .ok_or_else(|| self.failure("Expo credentials are unavailable for cleanup."))?;
             if !self.stop_remote(&headers, id).await {
                 // The ledger keeps the slot reserved and the next sweep retries the stop.
-                self.running.write().expect("Expo sessions").remove(id);
+                self.running
+                    .write()
+                    .map_err(|_| self.state_error())?
+                    .remove(id);
                 return Err(self.failure("Expo did not confirm the stop. Cleanup will retry."));
             }
-            self.running.write().expect("Expo sessions").remove(id);
+            self.running
+                .write()
+                .map_err(|_| self.state_error())?
+                .remove(id);
             let mut records = self.records()?;
             records.retain(|record| record.name != session.name);
             self.save(&records)
@@ -743,14 +804,14 @@ impl DeviceHost for EasHost {
     fn agent_binding<'a>(&'a self, device_id: &'a str) -> HostTask<'a, Option<Binding>> {
         Box::pin(async {
             Ok(self
-                .running(device_id)
+                .running(device_id)?
                 .map(|running| Binding::device(running.agent, running.remote_id)))
         })
     }
 
     fn release<'a>(&'a self, session: &'a Session) -> HostTask<'a, ()> {
         Box::pin(async {
-            if let Some(running) = self.running(&session.device_id) {
+            if let Some(running) = self.running(&session.device_id)? {
                 release(&self.http, &running.agent, session).await?;
             }
             Ok(())
@@ -763,8 +824,15 @@ impl DeviceHost for EasHost {
 
     fn stop(&self) -> futures_util::future::BoxFuture<'_, ()> {
         Box::pin(async {
-            if let Some(headers) = self.cleanup_credential()
-                && self.sweep(&headers, true).await.is_err()
+            if async {
+                self.check_state()?;
+                if let Some(headers) = self.cleanup_credential()? {
+                    self.sweep(&headers, true).await?;
+                }
+                Ok::<_, Value>(())
+            }
+            .await
+            .is_err()
             {
                 tracing::warn!(host = %self.config.id, "could not update Expo session records during cleanup");
             }
@@ -809,10 +877,12 @@ fn read_json(path: &Path, limit: u64) -> std::io::Result<Value> {
 async fn project_id(processes: &Processes, root: &Path) -> Option<String> {
     use crate::hub::ProcessLimits;
     use std::ffi::OsStr;
-    static UUID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z")
-            .expect("UUID pattern")
-    });
+    static UUID: std::sync::LazyLock<Result<regex::Regex, regex::Error>> =
+        std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r"(?i)\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z",
+            )
+        });
     let (node, mut processes) = processes.node_and_tools_path();
     let node = node?;
     processes.env.remove(OsStr::new("NODE_OPTIONS"));
@@ -835,7 +905,7 @@ async fn project_id(processes: &Processes, root: &Path) -> Option<String> {
         .await
         .ok()?;
     let id = result.stdout.trim();
-    (result.code == 0 && UUID.is_match(id)).then(|| id.to_ascii_lowercase())
+    (result.code == 0 && UUID.as_ref().ok()?.is_match(id)).then(|| id.to_ascii_lowercase())
 }
 
 #[cfg(test)]
