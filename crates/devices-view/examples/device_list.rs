@@ -4,6 +4,8 @@
 
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::rc::Rc;
+
 use gpui_kit::component::Theme;
 use gpui_kit::*;
 use tern_devices_view::device_list::DeviceList;
@@ -36,7 +38,7 @@ fn main() {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
                 cx.new(|cx| {
-                    let mut list = DeviceList::new();
+                    let mut list = DeviceList::new(Rc::new(|_, _| {}));
                     let thread = Some(ThreadId("example".into()));
                     list.set(None, Some(&state), thread, cx);
                     list

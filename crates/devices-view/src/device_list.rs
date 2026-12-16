@@ -6,6 +6,7 @@
 //! `DeviceLoadingView.tsx`.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
@@ -25,6 +26,10 @@ use tern_backend::Backend;
 use tern_devices::server::{self as device_server, DeviceCall, DeviceCallError};
 use tern_ui::banner::{self, Banner, Tone};
 use tern_ui::look::{self, Lucide, SkeletonShape};
+
+/// Opens the setup of the server's devices. The list calls it rather than
+/// dispatching an action, which reaches the workspace only from its focus.
+pub type SetUpDevices = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// What the list asks of the workspace.
 pub enum DeviceListEvent {
@@ -58,6 +63,7 @@ fn body(loaded: bool, opening: bool, busy: bool) -> Body {
 }
 
 pub struct DeviceList {
+    set_up: SetUpDevices,
     backend: Option<Backend>,
     state: DeviceServiceState,
     /// Whether the server sent its devices yet.
@@ -80,15 +86,11 @@ pub struct DeviceList {
     _tasks: Vec<Task<()>>,
 }
 
-impl Default for DeviceList {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl DeviceList {
-    pub fn new() -> Self {
+    /// A list whose setup button calls `set_up`.
+    pub fn new(set_up: SetUpDevices) -> Self {
         Self {
+            set_up,
             backend: None,
             state: DeviceServiceState::default(),
             loaded: false,
@@ -539,6 +541,7 @@ impl Render for DeviceList {
         let strings = t(cx).devices;
         if self.loaded && devices::needs_setup(&self.state) {
             let theme = cx.theme();
+            let set_up = self.set_up.clone();
             return div()
                 .size_full()
                 .child(
@@ -548,9 +551,7 @@ impl Render for DeviceList {
                             .small()
                             .mt_2()
                             .label(strings.needs_setup_hint)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::SetUpDevices), cx)
-                            }),
+                            .on_click(move |_, window, cx| set_up(window, cx)),
                     ),
                 )
                 .bg(theme.background)
@@ -976,7 +977,34 @@ pub fn error_text(error: &DeviceCallError, name: &str, s: &DeviceStrings) -> Str
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, body};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt as _;
+    use tern_protocol::device::DeviceServiceState;
+
+    use super::{Body, DeviceList, body};
+
+    #[gpui_kit::test]
+    fn the_setup_button_opens_the_setup_with_nothing_focused(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let opened = Rc::new(Cell::new(0));
+        let count = opened.clone();
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut list = DeviceList::new(Rc::new(move |_, _| count.set(count.get() + 1)));
+            // A server that has yet to set up its devices.
+            list.set(None, Some(&DeviceServiceState::default()), None, cx);
+            list
+        });
+        let button = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.focused(cx).is_none());
+            window.find("device-set-up").bounds().center()
+        });
+        cx.simulate_click(button, Default::default());
+        assert_eq!(opened.get(), 1);
+    }
 
     #[test]
     fn a_snapshot_ends_the_skeleton_even_with_no_devices() {
