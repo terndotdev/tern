@@ -5,6 +5,8 @@
 //! whatever listens on their ports. Stopping one reaches no server.
 //! `TERN_EXAMPLE_ORIGIN=<x>,<y>` opens it there, in screen points.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex};
 use gpui_kit::*;
 use tern_preview_view::panel::{PreviewPanel, Surroundings};
@@ -103,7 +105,12 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 cx.new(|cx| Example::new(window, cx))
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             cx.activate(true);
         });
 }

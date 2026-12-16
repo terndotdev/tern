@@ -3,6 +3,8 @@
 //! mention, an image with its preview, an image still being read, and a
 //! file with its size, as the composer shows them.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::rc::Rc;
@@ -115,7 +117,12 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 cx.new(|cx| Example::new(window, cx))
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             cx.activate(true);
         });
 }

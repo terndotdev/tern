@@ -4,6 +4,8 @@
 //! the image's menu, as in a thread. The second file is an SVG, drawn with
 //! its code a toggle away.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -246,7 +248,12 @@ fn main() {
                 tern_ui::surfaces::apply_backdrop(cx);
                 cx.new(|_| Example::new())
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             cx.activate(true);
         });
 }

@@ -3,6 +3,8 @@
 //! recorded in a scratch repository, and opening or copying a file does
 //! nothing.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use tern_git_view::changes_panel::{ChangesEvent, ChangesPanel};
@@ -67,7 +69,12 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 cx.new(Example::new)
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             cx.activate(true);
         });
 }

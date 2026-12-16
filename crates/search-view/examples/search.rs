@@ -5,6 +5,8 @@
 //! server answers. The Search tab finds the fake project's lines. A row the
 //! user picks only closes the picker.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use jiff::Timestamp;
@@ -206,7 +208,12 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 cx.new(|cx| Example::new(window, cx))
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             // The palette opens over the window's root, which is there now.
             let _ = handle.update(cx, |_, window, cx| {
                 example.update(cx, |example, cx| {

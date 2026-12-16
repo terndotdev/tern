@@ -2,6 +2,8 @@
 //! `cargo run -p tern-terminal-view --example terminal`. It shows the
 //! shell's history in color; what is typed reaches no server.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use gpui_kit::component::Theme;
 use gpui_kit::*;
 use tern_backend::Backend;
@@ -46,7 +48,12 @@ fn main() {
                 view.update(cx, |view, cx| view.focus(window, cx));
                 view
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             cx.activate(true);
         });
 }

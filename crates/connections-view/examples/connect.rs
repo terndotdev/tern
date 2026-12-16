@@ -3,6 +3,8 @@
 //! ‘Use this Mac’ saves the server in tern's list under `HOME`, so run it
 //! with a scratch `HOME` and `TERN_KEYCHAIN=off`.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::BTreeSet;
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
@@ -90,7 +92,12 @@ fn main() {
                     form: ConnectForm::new(locale, window, cx),
                 })
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             cx.activate(true);
         });
 }

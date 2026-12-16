@@ -3,6 +3,8 @@
 //! panel`. A click on a thread selects its row, and the filter switches
 //! between all issues and the viewer's. The rest prints what it would do.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::BTreeMap;
 
 use gpui_kit::component::Theme;
@@ -93,7 +95,12 @@ fn main() {
                 .detach();
                 panel
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             cx.activate(true);
         });
 }

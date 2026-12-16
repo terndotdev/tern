@@ -5,6 +5,8 @@
 //! L switch between the cost, the tokens and the limits, which only the app
 //! draws. Closing the page and allowing access print what they would do.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Theme};
 use gpui_kit::*;
 use tern_ui::text;
@@ -82,7 +84,12 @@ fn main() {
                 page.read(cx).focus_handle().clone().focus(window, cx);
                 cx.new(|_| Example(page))
             })
-            .expect("failed to open the example window");
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "Could not open the example window. Check your display and try again. {error}"
+                );
+                std::process::exit(1);
+            });
             cx.activate(true);
         });
 }
