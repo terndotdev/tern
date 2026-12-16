@@ -248,7 +248,20 @@ fn stop() -> ! {
     std::process::exit(0);
 }
 
+/// Drops the allocator setting tern's app starts the server with
+/// (`crates/connections/src/front.rs`). The allocator read it before `main`,
+/// and the agents, terminals and commands the server runs would inherit it.
+#[cfg(target_os = "macos")]
+// `remove_var` is unsafe because another thread may read the environment
+// meanwhile. `main` calls this first, before it starts any thread.
+#[allow(unsafe_code)]
+fn drop_allocator_setting() {
+    unsafe { std::env::remove_var("MallocSpaceEfficient") };
+}
+
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    drop_allocator_setting();
     // A parent may start it with signals blocked, as a GPUI background
     // thread has them, and every thread inherits the mask. SIGTERM would then
     // wait forever, and Ctrl-C and child exits would never arrive.
