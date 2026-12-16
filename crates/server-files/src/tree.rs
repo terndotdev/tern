@@ -1,7 +1,7 @@
 //! Copies a folder for the server's repairs of a database copied from another base dir: the
 //! source is only read, and the copy is a new folder of this base's.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
 /// Copies `from`'s tree to a new folder `to`, reading `from` only. Links are copied as links,
@@ -64,12 +64,35 @@ fn copy_link(source: &Path, _target: &Path) -> io::Result<()> {
 /// Writes `contents` to `path` through a file beside it that is renamed into place, so a crash
 /// leaves the old contents or the new ones, never part of either.
 pub fn write_whole(path: &Path, contents: &str) -> io::Result<()> {
+    replace(path, |file| file.write_all(contents.as_bytes()))
+}
+
+fn replace(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // A writer must never truncate another writer's partial file or follow a
+    // pre-existing link. Only remove the file after we created it ourselves.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let partial = path.with_file_name(format!(".{name}.tern-write"));
-    std::fs::write(&partial, contents)?;
-    std::fs::rename(&partial, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&partial);
-    })
+    let partial = path.with_file_name(format!(
+        ".{name}.tern-write-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = std::fs::File::create_new(&partial)?;
+    let result = (|| {
+        write(&mut file)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&partial, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(partial);
+    }
+    result
 }
 
 #[cfg(all(test, unix))]
@@ -112,5 +135,36 @@ mod tests {
         assert!(to.join("src/.git").exists());
         // The destination must be new.
         assert!(copy(&from, &to, &[]).is_err());
+    }
+
+    #[test]
+    fn a_failed_partial_write_preserves_the_last_complete_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note");
+        write_whole(&path, "saved").unwrap();
+        let result = replace(&path, |file| {
+            file.write_all(b"partial")?;
+            Err(io::Error::other("simulated write failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "saved");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        write_whole(&path, "retry").unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "retry");
+    }
+
+    #[test]
+    fn overlapping_writes_do_not_publish_each_others_partial_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note");
+        replace(&path, |file| {
+            file.write_all(b"first")?;
+            write_whole(&path, "second")?;
+            file.write_all(b" complete")?;
+            assert_eq!(std::fs::read_to_string(&path)?, "second");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "first complete");
     }
 }

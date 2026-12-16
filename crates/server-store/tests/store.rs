@@ -1,3 +1,5 @@
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 //! The baseline check own mode opens a database with, against databases built
 //! from the schema recorded from a scratch upstream
 //! (`src/baseline/statev2-baseline.sql`).
@@ -9,15 +11,15 @@ use tern_server_store::baseline;
 const BASELINE: &str = include_str!("../src/baseline/statev2-baseline.sql");
 
 /// A new database at the baseline.
-fn database() -> Connection {
-    let connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(BASELINE).unwrap();
-    connection
+fn database() -> rusqlite::Result<Connection> {
+    let connection = Connection::open_in_memory()?;
+    connection.execute_batch(BASELINE)?;
+    Ok(connection)
 }
 
 #[test]
 fn takes_a_database_at_the_baseline() {
-    assert_eq!(baseline::check(&database()).unwrap(), Ok(()));
+    assert_eq!(baseline::check(&database().unwrap()).unwrap(), Ok(()));
 }
 
 #[test]
@@ -36,7 +38,7 @@ fn refuses_a_ledger_other_than_the_baseline() {
             (120, "ForkOnly"),
         ),
     ] {
-        let database = database();
+        let database = database().unwrap();
         database.execute(edit, []).unwrap();
         assert_eq!(
             baseline::check(&database).unwrap(),
@@ -62,7 +64,7 @@ fn takes_projections_at_a_version_it_knows() {
         (Some(3), Err(Mismatch::ProjectionVersion(Some(3)))),
         (None, Err(Mismatch::ProjectionVersion(None))),
     ] {
-        let database = database();
+        let database = database().unwrap();
         match version {
             Some(version) => database.execute(
                 "UPDATE orchestration_v2_projection_metadata SET schema_version = ?1 \

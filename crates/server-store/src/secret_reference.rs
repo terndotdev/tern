@@ -32,20 +32,19 @@ impl OnePassword {
         let provider = &providers[id];
         let account = provider["config"]["account"].as_str()?;
         let reference = value["reference"].as_str()?.trim();
-        static ACCOUNT: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\z").unwrap());
-        static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+        static ACCOUNT: LazyLock<Result<Regex, regex::Error>> =
+            LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\z"));
+        static REFERENCE: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
             let name = r"[A-Za-z0-9._-](?:[A-Za-z0-9 ._-]*[A-Za-z0-9._-])?";
             Regex::new(&format!(
                 r"\Aop://{name}(?:/{name}){{2,3}}(?:\?[a-z-]+=[A-Za-z0-9_-]+)?\z"
             ))
-            .unwrap()
         });
         (provider["kind"] == "one_password"
             && account.len() <= 253
             && reference.len() <= 1024
-            && ACCOUNT.is_match(account)
-            && REFERENCE.is_match(reference))
+            && ACCOUNT.as_ref().ok()?.is_match(account)
+            && REFERENCE.as_ref().ok()?.is_match(reference))
         .then(|| Self {
             account: account.to_owned(),
             reference: reference.to_owned(),

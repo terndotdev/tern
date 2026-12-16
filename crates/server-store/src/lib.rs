@@ -1,3 +1,5 @@
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 //! What tern-server keeps on disk: own mode's database (`db`) and how the ported reads see it, a
 //! [`Snapshot`] of one read transaction taken from a [`Source`]; the schema the database must
 //! hold (`baseline`) and its owner lock (`lock`); its maintenance in the background

@@ -77,6 +77,18 @@ const KEPT_READERS: usize = 4;
 /// Recent events whose `undefined` keys are kept for live subscriptions.
 const KEPT_UNDEFINED: usize = 4096;
 
+// Preserve the database API's error type while aborting before using a
+// connection or pool that may have been left mid-operation.
+fn lock_error() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ABORT),
+        Some(
+            "Database lock poisoned. Restart the server to reopen the database before retrying."
+                .into(),
+        ),
+    )
+}
+
 impl Database {
     /// Opens `statev2.sqlite` in `state_dir`, creating it from the recorded
     /// schema when the folder has none. Hold the owner lock first.
@@ -108,10 +120,12 @@ impl Database {
     /// Notes the keys an event written in this process carried as `undefined`, which a live
     /// subscription sends as `null` (`threads::decide::Event::undefined`).
     pub fn note_undefined(&self, sequence: i64, keys: Vec<&'static str>) {
-        let mut undefined = self
-            .undefined
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Ok(mut undefined) = self.undefined.lock() else {
+            tracing::error!(
+                "Cannot record event keys. Restart the server to restore live event metadata."
+            );
+            return;
+        };
         undefined.insert(sequence, keys);
         while undefined.len() > KEPT_UNDEFINED {
             undefined.pop_first();
@@ -120,11 +134,13 @@ impl Database {
 
     /// The keys [`note_undefined`](Self::note_undefined) noted for an event.
     pub fn undefined_keys(&self, sequence: i64) -> Option<Vec<&'static str>> {
-        self.undefined
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&sequence)
-            .cloned()
+        let Ok(undefined) = self.undefined.lock() else {
+            tracing::error!(
+                "Cannot read event keys. Restart the server to restore live event metadata."
+            );
+            return None;
+        };
+        undefined.get(&sequence).cloned()
     }
 
     /// Runs `read` in one read transaction on a query-only connection of
@@ -134,11 +150,7 @@ impl Database {
         &self,
         read: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
-        let reader = self
-            .readers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pop();
+        let reader = self.readers.lock().map_err(|_| lock_error())?.pop();
         let mut reader = match reader {
             Some(reader) => reader,
             None => {
@@ -154,10 +166,7 @@ impl Database {
             transaction.commit()?;
             value
         };
-        let mut readers = self
-            .readers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut readers = self.readers.lock().map_err(|_| lock_error())?;
         if readers.len() < KEPT_READERS {
             readers.push(reader);
         }
@@ -175,10 +184,7 @@ impl Database {
         &self,
         write: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
-        let mut connection = self
-            .connection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut connection = self.connection.lock().map_err(|_| lock_error())?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let value = write(&transaction)?;
         transaction.commit()?;
@@ -191,10 +197,7 @@ impl Database {
         &self,
         read: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
-        let mut connection = self
-            .connection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut connection = self.connection.lock().map_err(|_| lock_error())?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
         let value = read(&transaction)?;
         transaction.commit()?;
@@ -386,5 +389,70 @@ mod tests {
             })
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn a_panicking_writer_rolls_back_and_releases_the_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(Database::open(dir.path()).unwrap());
+        db.write(|tx| tx.execute_batch("CREATE TABLE sample(n); INSERT INTO sample VALUES(7)"))
+            .unwrap();
+        let changes = db.changes();
+        let writer = db.clone();
+        assert!(
+            std::thread::spawn(move || {
+                let _: rusqlite::Result<()> = writer.write(|tx| {
+                    tx.execute("UPDATE sample SET n=8", []).unwrap();
+                    panic!("interrupt transaction")
+                });
+            })
+            .join()
+            .is_err()
+        );
+        assert!(
+            db.connection
+                .try_lock()
+                .is_err_and(|err| matches!(err, std::sync::TryLockError::Poisoned(_)))
+        );
+        assert!(
+            db.read(|tx| tx.execute_batch("SELECT 1"))
+                .unwrap_err()
+                .to_string()
+                .contains("Restart")
+        );
+        assert!(
+            db.write(|tx| tx.execute("UPDATE sample SET n=9", []))
+                .is_err()
+        );
+        assert!(!changes.has_changed().unwrap());
+        drop(db);
+        let reopened = Database::open(dir.path()).unwrap();
+        let n: i64 = reopened
+            .read(|tx| tx.query_row("SELECT n FROM sample", [], |row| row.get(0)))
+            .unwrap();
+        assert_eq!(n, 7);
+    }
+
+    #[test]
+    fn poisoned_caches_never_return_partial_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path()).unwrap();
+        std::thread::scope(|scope| {
+            assert!(
+                scope
+                    .spawn(|| {
+                        let _guard = db.readers.lock().unwrap();
+                        db.undefined.lock().unwrap().insert(1, vec!["partial"]);
+                        let _keys = db.undefined.lock().unwrap();
+                        panic!("interrupt caches")
+                    })
+                    .join()
+                    .is_err()
+            );
+        });
+        assert!(db.snapshot(|tx| tx.execute_batch("SELECT 1")).is_err());
+        db.note_undefined(2, vec!["new"]);
+        assert_eq!(db.undefined_keys(1), None);
+        assert_eq!(db.undefined_keys(2), None);
     }
 }

@@ -1,3 +1,5 @@
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 //! Rust's answers to `vcs.listRefs`, checked against frames recorded from a
 //! real upstream server on the same repositories (`support::seed_refs`).
 
@@ -14,23 +16,22 @@ use tern_server_files::{self as reads, Outcome, Read, Reads};
 #[ignore = "writes to TERN_SEED_DIR, for recording fixtures"]
 fn seed_for_recording() {
     let dir = std::env::var_os("TERN_SEED_DIR").expect("set TERN_SEED_DIR");
-    support::seed_refs(Path::new(&dir));
+    support::seed_refs(Path::new(&dir)).unwrap();
 }
 
-fn answer(reads: &std::sync::Arc<Reads>, payload: &Value) -> Outcome {
-    let payload = RawValue::from_string(payload.to_string()).unwrap();
-    tokio::runtime::Builder::new_current_thread()
+fn answer(reads: &std::sync::Arc<Reads>, payload: &Value) -> std::io::Result<Outcome> {
+    let payload = RawValue::from_string(payload.to_string())?;
+    Ok(tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()
-        .unwrap()
-        .block_on(reads::answer(Read::ListRefs, Some(&payload), reads))
+        .build()?
+        .block_on(reads::answer(Read::ListRefs, Some(&payload), reads)))
 }
 
 #[test]
 fn ref_listings_answer_as_upstream() {
     let dir = tempfile::tempdir().unwrap();
     let seed = std::fs::canonicalize(dir.path()).unwrap();
-    support::seed_refs(&seed);
+    support::seed_refs(&seed).unwrap();
     let seed = seed.to_str().unwrap();
     let escaped = serde_json::to_string(seed).unwrap();
     let escaped = &escaped[1..escaped.len() - 1];
@@ -55,6 +56,6 @@ fn ref_listings_answer_as_upstream() {
         let payload = &pair[0]["payload"];
         assert_eq!(pair[1]["exit"]["_tag"], "Success", "{payload}");
         let expected = Outcome::Value(pair[1]["exit"]["value"].clone());
-        assert_eq!(answer(&reads, payload), expected, "{payload}");
+        assert_eq!(answer(&reads, payload).unwrap(), expected, "{payload}");
     }
 }
