@@ -8,6 +8,8 @@
 //! [`cli`] runs the commands off the UI thread, and this module builds their
 //! arguments and reads their JSON.
 
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 pub mod cli;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

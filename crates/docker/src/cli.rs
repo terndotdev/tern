@@ -41,6 +41,8 @@ const REFRESH_DELAY: Duration = Duration::from_millis(150);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Looking,
+    /// The local worker could not start. Retry needs a new worker.
+    StartFailed(String),
     /// No `docker` CLI was found.
     NotFound,
     /// The CLI could not reach an engine, with what it said.
@@ -98,25 +100,50 @@ impl Docker {
     /// Looks for the CLI, the `chosen` path first, and follows its
     /// containers.
     pub fn start(chosen: Option<String>) -> (Self, Events) {
-        let (events, receiver) = mpsc::unbounded_channel();
-        let (requests, pending) = mpsc::unbounded_channel();
-        std::thread::Builder::new()
-            .name("tern-docker".into())
-            .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
+        Self::start_with(
+            chosen,
+            |run| {
+                std::thread::Builder::new()
+                    .name("tern-docker".into())
+                    .spawn(run)
+                    .map(|_| ())
+            },
+            || {
+                tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .expect("failed to start the Docker runtime");
-                runtime.block_on(async {
-                    let mut runner = Runner::new(chosen, events.clone(), pending);
-                    tokio::select! {
-                        () = events.closed() => {}
-                        () = runner.run() => {}
-                    }
-                    // Dropping the runner kills the processes it runs.
-                });
-            })
-            .expect("failed to start the Docker thread");
+            },
+        )
+    }
+
+    fn start_with(
+        chosen: Option<String>,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+        runtime: impl FnOnce() -> std::io::Result<tokio::runtime::Runtime> + Send + 'static,
+    ) -> (Self, Events) {
+        let (events, receiver) = mpsc::unbounded_channel();
+        let (requests, pending) = mpsc::unbounded_channel();
+        let worker = events.clone();
+        if let Err(error) = spawn(Box::new(move || {
+            let runtime = match runtime() {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    drop(pending);
+                    let _ = worker.send(Event::Status(Status::StartFailed(error.to_string())));
+                    return;
+                }
+            };
+            runtime.block_on(async {
+                let mut runner = Runner::new(chosen, worker.clone(), pending);
+                tokio::select! {
+                    () = worker.closed() => {}
+                    () = runner.run() => {}
+                }
+                // Dropping the runner kills the processes it runs.
+            });
+        })) {
+            let _ = events.send(Event::Status(Status::StartFailed(error.to_string())));
+        }
         (Self { requests }, receiver)
     }
 
@@ -129,9 +156,9 @@ impl Docker {
     }
 
     /// Looks for the CLI and the engine again.
-    pub fn retry(&self) {
-        // A send fails only once the thread is gone, and it outlives the UI.
-        let _ = self.requests.send(Request::Retry);
+    /// Returns false if the worker is gone and needs to be started again.
+    pub fn retry(&self) -> bool {
+        self.requests.send(Request::Retry).is_ok()
     }
 
     pub fn container(&self, action: ContainerAction, id: String) {
@@ -633,4 +660,38 @@ fn check_version(path: &Path) -> Result<Version, String> {
     // It prints the client's version even when no engine answers.
     docker::parse_version(&String::from_utf8_lossy(&output.stdout))
         .ok_or_else(|| error_text(&output.stderr, &output.stdout))
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn thread_failure_reports_the_cause_and_requires_a_new_worker() {
+        let (docker, mut events) = Docker::start_with(
+            None,
+            |_| Err(std::io::Error::other("no thread")),
+            || panic!("runtime must not be started"),
+        );
+        assert!(
+            matches!(events.try_recv(),Ok(Event::Status(Status::StartFailed(error))) if error=="no thread")
+        );
+        assert!(!docker.retry());
+    }
+
+    #[test]
+    fn runtime_failure_reports_the_cause_and_requires_a_new_worker() {
+        let (docker, mut events) = Docker::start_with(
+            None,
+            |run| {
+                run();
+                Ok(())
+            },
+            || Err(std::io::Error::other("no runtime")),
+        );
+        assert!(
+            matches!(events.try_recv(),Ok(Event::Status(Status::StartFailed(error))) if error=="no runtime")
+        );
+        assert!(!docker.retry());
+    }
 }
