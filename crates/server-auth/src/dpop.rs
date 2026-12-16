@@ -234,6 +234,10 @@ fn decode(
 /// The JWK thumbprint (RFC 7638) upstream binds sessions to:
 /// `computeDpopJwkThumbprint`, SHA-256 over the sorted public members.
 pub fn thumbprint(x: &str, y: &str) -> String {
+    #[expect(
+        clippy::expect_used,
+        reason = "a str is valid UTF-8 and serde_json writes it to an in-memory String with no fallible fields"
+    )]
     let json = |text: &str| serde_json::to_string(text).expect("a string serializes");
     let input = format!(
         r#"{{"crv":"P-256","kty":"EC","x":{},"y":{}}}"#,

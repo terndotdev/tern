@@ -30,6 +30,10 @@ struct Recorded {
 }
 
 static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
+    #[expect(
+        clippy::expect_used,
+        reason = "the embedded scope tables are immutable and embedded_scopes_decode checks both maps against Recorded"
+    )]
     serde_json::from_str(include_str!("baseline/rpc-scopes.json"))
         .expect("the recorded RPC scopes are JSON")
 });
@@ -275,6 +279,14 @@ fn project_mutation(payload: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_scopes_decode() {
+        let scopes: Recorded =
+            serde_json::from_str(include_str!("baseline/rpc-scopes.json")).unwrap();
+        assert!(!scopes.methods.is_empty());
+        assert!(!scopes.required_scope_of.is_empty());
+    }
 
     fn held(scopes: &[&str]) -> Vec<String> {
         scopes.iter().map(|&scope| scope.to_owned()).collect()
