@@ -548,8 +548,12 @@ pub fn git_config_env_entries(
     key: &str,
     value: &str,
 ) -> Vec<(String, Option<String>)> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed count pattern uses valid byte escapes and balanced signed alternatives"
+    )]
     static COUNT_SYNTAX: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^[ \t\r\n\x0b\x0c]*(?:\+?\d+|-0+)$").unwrap());
+        LazyLock::new(|| Regex::new(r"^[ \t\r\n\x0b\x0c]*(?:\+?\d+|-0+)$").expect("valid regex"));
     let inherited = base_env.get("GIT_CONFIG_COUNT").map(String::as_str);
     if let Some(val) = inherited
         && !val.is_empty()
@@ -580,33 +584,55 @@ fn append_server_git_config(env: &mut HashMap<String, String>) {
 }
 
 fn is_transient_git_exit(stderr: &str) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed lock diagnostic uses balanced groups and escaped punctuation"
+    )]
     static LOCK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)unable to create [^\n]*\.lock['"]?: file exists"#).unwrap()
+        Regex::new(r#"(?i)unable to create [^\n]*\.lock['"]?: file exists"#).expect("valid regex")
     });
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed stat alternatives escape both literal opening parentheses"
+    )]
     static STAT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)(?:unable to stat|lstat\(|error: open\()[^\n]+: no such file or directory")
-            .unwrap()
+            .expect("valid regex")
     });
     LOCK.is_match(stderr) || STAT.is_match(stderr)
 }
 
 #[cfg(target_os = "macos")]
 fn can_retry_full_fsync(stderr: &str) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed multiline diagnostic uses a valid negated newline class"
+    )]
     static FSYNC: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?im)fsync error on [^\r\n]+: operation not supported\r?$").unwrap()
+        Regex::new(r"(?im)fsync error on [^\r\n]+: operation not supported\r?$")
+            .expect("valid regex")
     });
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed multiline diagnostic uses valid newline classes and an escaped dot"
+    )]
     static REF_LOCK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?im)cannot update ref [^\r\n]+: couldn't write '[^\r\n]+\.lock'\r?$").unwrap()
+        Regex::new(r"(?im)cannot update ref [^\r\n]+: couldn't write '[^\r\n]+\.lock'\r?$")
+            .expect("valid regex")
     });
     FSYNC.is_match(stderr) || REF_LOCK.is_match(stderr)
 }
 
 fn is_index_locked_stderr(stderr: &str) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed lock path escapes the backslash and both literal dots"
+    )]
     static INDEX_LOCK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?im)^fatal: unable to create ['"][^\r\n]*[/\\]index\.lock['"]: file exists\.?$"#,
         )
-        .unwrap()
+        .expect("valid regex")
     });
     INDEX_LOCK.is_match(stderr)
 }

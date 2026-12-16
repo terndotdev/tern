@@ -651,14 +651,33 @@ fn ignored_repositories(root: &str) -> Vec<String> {
 /// `parseGitmodulesPaths`: the submodule paths a `.gitmodules` file declares, relative to its
 /// folder with `/` separators.
 pub fn parse_gitmodules_paths(text: &str) -> Vec<String> {
-    static SECTION: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?s)^\s*\[((?:"(?:\\.|[^"\\])*"|[^\]"])*)\]"#).unwrap());
-    static SUBMODULE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?is)^submodule(?:\.([a-z0-9.-]*))?(?:\s+"((?:\\.|[^"\\])*)")?$"#).unwrap()
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed section pattern escapes literal brackets and balances quoted groups"
+    )]
+    static SECTION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?s)^\s*\[((?:"(?:\\.|[^"\\])*"|[^\]"])*)\]"#).expect("valid regex")
     });
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed section alternatives have balanced captures and escaped quotes"
+    )]
+    static SUBMODULE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)^submodule(?:\.([a-z0-9.-]*))?(?:\s+"((?:\\.|[^"\\])*)")?$"#)
+            .expect("valid regex")
+    });
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed entry pattern uses ordered ASCII ranges and balanced captures"
+    )]
     static ENTRY: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?is)^\s*([a-z][a-z0-9-]*)\s*=(.*)$").unwrap());
-    static ESCAPED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)\\(.)").unwrap());
+        LazyLock::new(|| Regex::new(r"(?is)^\s*([a-z][a-z0-9-]*)\s*=(.*)$").expect("valid regex"));
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed pattern matches an escaped backslash and one capture"
+    )]
+    static ESCAPED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)\\(.)").expect("valid regex"));
 
     let lines: Vec<&str> = text
         .split('\n')

@@ -60,6 +60,10 @@ pub struct Base<'a> {
 /// `isTemporaryWorktreeBranch`: `tern/<8 hex>`, `tern-<8 hex>`, or the `t3` and older
 /// `t3code` names from before #910.
 pub fn is_temporary_branch(name: &str) -> bool {
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed branch alternatives use balanced groups and bounded hex repetitions"
+    )]
     static TEMPORARY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             "^(?:(?:tern|t3)[-/][0-9a-f]{8}|t3code(?:[-/][0-9a-f]{8}|/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}))$",
