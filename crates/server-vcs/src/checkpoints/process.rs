@@ -578,7 +578,13 @@ pub fn git_config_env_entries(
     }
     let count: usize = match inherited {
         None | Some("") => 0,
-        Some(val) => val.trim().parse::<isize>().unwrap_or(0).max(0) as usize,
+        Some(val) => {
+            // An out-of-range or non-ASCII count must not replace an inherited entry at slot zero.
+            let Ok(count) = val.trim_start().parse::<isize>() else {
+                return Vec::new();
+            };
+            count as usize
+        }
     };
     vec![
         ("GIT_CONFIG_COUNT".to_owned(), Some((count + 1).to_string())),
@@ -683,6 +689,26 @@ mod tests {
         assert!(!is_index_locked_stderr(
             "fatal: unable to create '/repo/.git/refs/heads/main.lock': File exists.\n"
         ));
+    }
+
+    #[test]
+    fn invalid_counts_do_not_overwrite_inherited_git_config() {
+        for count in ["18446744073709551616", "١", "-1", "1 "] {
+            let mut env = HashMap::from([
+                ("GIT_CONFIG_COUNT".into(), count.into()),
+                ("GIT_CONFIG_KEY_0".into(), "lfs.storage".into()),
+            ]);
+            let before = env.clone();
+            append_server_git_config(&mut env);
+            assert_eq!(env, before);
+        }
+        for count in ["-0", "  +0", ""] {
+            let env = HashMap::from([("GIT_CONFIG_COUNT".into(), count.into())]);
+            assert_eq!(
+                git_config_env_entries(&env, "key", "value")[0].1.as_deref(),
+                Some("1")
+            );
+        }
     }
 
     #[test]
